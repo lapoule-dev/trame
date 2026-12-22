@@ -1009,6 +1009,18 @@ Raised by the decision on what parsing gives (5.9):
     be used freely exists, rather than the forty of section 5.4; the codecs
     of layers (zlib, lz4, zstd) come from existing crates, behind one
     module; the object file of point 16 is in phase 1, last.
+30. **Divisions.** Readings to confirm. A plan divides as the evaluator of
+    expressions does: the quotient rounded down, the remainder of the sign
+    of the divisor; the user guide of Kaitai states the second and not
+    the first. A number of a plan never fails: by zero it is 0, and the
+    lowest number by -1 wraps. The lowering puts a check before each
+    division whose divisor may be zero, so that a file on which Kaitai
+    would stop with an error does not match. Where Kaitai leaves a side
+    alone (`?:`, `and`, `or`, an instance whose `if` does not hold, the
+    later values of `any-of`), the plan works it out and drops it, and
+    nothing fails there. A divisor that may be zero, in a value given
+    back by a structure or handed to one from above, is refused: Kaitai
+    works such a value out only if it is used.
 
 ## 15. References
 

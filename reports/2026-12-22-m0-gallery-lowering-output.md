@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 134 (69.1 %)
-- Lowered with nothing left unread: 68 (35.1 %)
-- Refused: 60
+- Lowered: 138 (71.1 %)
+- Lowered with nothing left unread: 70 (36.1 %)
+- Refused: 56
 - Not read: 0
 
 ## What stands in the way
@@ -24,11 +24,9 @@
 | `expr/array` | 4 | 7 | 0 |
 | `expr/array: last` | 4 | 6 | 0 |
 | `expr/bytes as a value` | 4 | 5 | 0 |
-| `expr/division by other than a power of two` | 4 | 4 | 3 |
 | `valid/on a string` | 4 | 4 | 2 |
 | `bits/under a condition` | 3 | 7 | 1 |
 | `expr/array: size` | 3 | 3 | 0 |
-| `expr/remainder by other than a power of two` | 3 | 4 | 0 |
 | `process/zlib` | 3 | 7 | 1 |
 | `type/parameters on the first type` | 3 | 3 | 1 |
 | `valid/on a structure` | 3 | 27 | 0 |
@@ -52,7 +50,7 @@
 | `archive/android_bootldr_huawei.ksy` | 5 | 15 | 1 | |
 | `archive/android_bootldr_qcom.ksy` | 2 | 8 | 1 | |
 | `archive/android_dto.ksy` | 3 | 17 | 1 | |
-| `archive/android_img.ksy` | | | | `expr/instance read at a position`, `expr/remainder by other than a power of two`, `valid/on bytes` |
+| `archive/android_img.ksy` | | | | `expr/instance read at a position`, `valid/on bytes` |
 | `archive/android_sparse.ksy` | 6 | 21 | 0 | |
 | `archive/cpio_old_le.ksy` | | | | `expr/array`, `expr/bytes as a value` |
 | `archive/gzip.ksy` | 6 | 27 | 0 | |
@@ -66,7 +64,7 @@
 | `archive/xar.ksy` | | | | `process/zlib`, `valid/on a string` |
 | `archive/zchunk.ksy` | | | | `expr/array: size`, `expr/cast`, `expr/element of an array`, `valid/on a structure`, `valid/on bytes` |
 | `archive/zip.ksy` | 19 | 95 | 1 | |
-| `archive/zisofs.ksy` | | | | `expr/division by other than a power of two`, `expr/remainder by other than a power of two` |
+| `archive/zisofs.ksy` | 2 | 8 | 1 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
 | `common/bcd.ksy` | | | | `bits/in a choice of types`, `type/parameters on the first type` |
 | `common/bytes_with_io.ksy` | 1 | 1 | 0 | |
@@ -141,7 +139,7 @@
 | `hardware/dtb.ksy` | 1 | 10 | 3 | |
 | `hardware/edid.ksy` | 4 | 54 | 1 | |
 | `hardware/mifare/mifare_classic.ksy` | | | | `bits/repeated` |
-| `image/bmp.ksy` | | | | `expr/division by other than a power of two` |
+| `image/bmp.ksy` | 15 | 64 | 1 | |
 | `image/dicom.ksy` | | | | `expr/a string as a value`, `expr/array`, `expr/bytes as a value`, `expr/string` |
 | `image/exif.ksy` | 2 | 6 | 1 | |
 | `image/gif.ksy` | 14 | 45 | 0 | |
@@ -156,7 +154,7 @@
 | `image/png.ksy` | | | | `expr/method: to_s`, `expr/string`, `process/zlib`, `switch/case that is not an integer`, `valid/on a string`, `valid/on bytes` |
 | `image/psx_tim.ksy` | 2 | 10 | 0 | |
 | `image/tga.ksy` | 1 | 15 | 1 | |
-| `image/webp.ksy` | | | | `expr/division by other than a power of two` |
+| `image/webp.ksy` | 11 | 58 | 0 | |
 | `image/wmf.ksy` | 13 | 43 | 0 | |
 | `image/xwd.ksy` | 3 | 35 | 0 | |
 | `log/aix_utmp.ksy` | 3 | 15 | 0 | |
@@ -193,7 +191,7 @@
 | `media/tracker_modules/s3m.ksy` | 5 | 37 | 2 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 3 | 5 | 2 | |
-| `ml/gguf.ksy` | | | | `expr/array: last`, `expr/array: size`, `expr/cast`, `expr/element of an array`, `expr/instance read at a position`, `expr/remainder by other than a power of two`, `valid/on a structure` |
+| `ml/gguf.ksy` | | | | `expr/array: last`, `expr/array: size`, `expr/cast`, `expr/element of an array`, `expr/instance read at a position`, `valid/on a structure` |
 | `network/bitcoin_transaction.ksy` | 6 | 32 | 0 | |
 | `network/dime_message.ksy` | 6 | 26 | 0 | |
 | `network/dns_packet.ksy` | 14 | 50 | 1 | |
@@ -223,7 +221,7 @@
 | `scientific/nt_mdt/nt_mdt_pal.ksy` | | | | `expr/element of an array` |
 | `scientific/spectroscopy/avantes_roh60.ksy` | | | | `expr/a float as a value` |
 | `scientific/spectroscopy/specpr.ksy` | 10 | 55 | 0 | |
-| `security/efivar_signature_list.ksy` | | | | `expr/division by other than a power of two` |
+| `security/efivar_signature_list.ksy` | 4 | 21 | 0 | |
 | `security/openpgp_message.ksy` | | | | `bits/under a condition` |
 | `security/ssh_public_key.ksy` | | | | `expr/a string as a value`, `switch/case that is not an integer` |
 | `serialization/asn1/asn1_der.ksy` | 6 | 13 | 0 | |
