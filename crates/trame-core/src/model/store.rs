@@ -36,6 +36,7 @@ use super::{
     Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
+use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
 const VERSION: &[u8] = b"trame model 2\n";
@@ -448,6 +449,11 @@ impl Writer {
                 });
             }
             What::Opaque => self.tag(7),
+            What::Composite { hash, args } => {
+                self.tag(9);
+                self.out.extend_from_slice(hash.bytes());
+                self.list(args, Self::expr);
+            }
             What::Text(text) => {
                 self.tag(8);
                 // Beyond the bound, it is left at its tag, which is refused.
@@ -1036,6 +1042,10 @@ impl<'a> Reader<'a> {
                 self.depth -= 1;
                 What::Text(text)
             }
+            9 => What::Composite {
+                hash: Hash::from_bytes(self.array()?),
+                args: self.list(Self::expr)?,
+            },
             tag => return self.unknown("what a field holds", tag),
         })
     }

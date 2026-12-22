@@ -986,7 +986,7 @@ impl<'a> Lowerer<'a> {
                 (bits % 8 == 0).then_some(bits)?
             }
             (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
-            (None, What::Opaque | What::Text(_)) => return None,
+            (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
         };
         count.checked_mul(one)
     }
@@ -1723,6 +1723,7 @@ impl<'a> Lowerer<'a> {
             }
             What::Opaque => vec![self.no(scope, "enrich/opaque")],
             What::Text(_) => vec![self.no(scope, "enrich/text")],
+            What::Composite { .. } => vec![self.no(scope, "enrich/composite")],
         }
     }
 
@@ -3586,7 +3587,7 @@ fn sort(what: &What) -> Option<&'static str> {
         What::Number(Number::Exact(prim)) => float(prim.kind()),
         What::Number(Number::Default { kind, .. }) => float(*kind),
         What::Bits { .. } => None,
-        What::User { .. } => Some("a structure"),
+        What::User { .. } | What::Composite { .. } => Some("a structure"),
         What::Switch(choice) => {
             let cases = &choice.cases;
             let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));

@@ -11,9 +11,10 @@
 //! text held in text. An expression is recursed over as deep as it nests,
 //! which the parser of [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use super::hash::{cast_target, components, sizeof_target};
+use super::hash::{Hashes, cast_target, components, sizeof_target};
 use super::tree::Tree;
 use super::{
     Attr, Endian, Enum, Extent, InstanceBody, Level, Library, Number, Path, Process, Quantity,
@@ -50,6 +51,9 @@ pub enum Via {
     EnumOf,
     /// `enum::label` in an expression.
     Label,
+    /// A composite, which a field, an instance, a case or a text uses by
+    /// the hash of its description.
+    Composite,
 }
 
 impl Via {
@@ -75,13 +79,15 @@ pub struct Ref<'a> {
     pub target: Target<'a>,
 }
 
-/// A name of a type or of an enum that names nothing.
+/// A name of a type or of an enum that names nothing, or the hash of a
+/// composite that the library does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// The type that writes it.
     pub ty: usize,
     pub place: Place,
     pub via: Via,
+    /// The name as it is written; for a composite, its hash in hexadecimal.
     pub name: Path,
 }
 
@@ -131,11 +137,14 @@ impl<'a> Deps<'a> {
             }
         }
         let (mut refs, mut missing, mut outside) = (Vec::new(), Vec::new(), Vec::new());
+        // Worked out when the first composite is met.
+        let hashes = OnceCell::new();
         for ty in 0..tree.nodes().len() {
             let mut reader = Reader {
                 tree,
                 ty,
                 declared: &declared,
+                hashes: &hashes,
                 place: Place::Endian,
                 refs: Vec::new(),
                 missing: &mut missing,
@@ -250,6 +259,8 @@ struct Reader<'r, 'a> {
     tree: &'r Tree<'a>,
     ty: usize,
     declared: &'r HashMap<*const Enum, usize>,
+    /// The hash of each type, for the composites, which are used by it.
+    hashes: &'r OnceCell<Hashes>,
     place: Place,
     refs: Vec<Ref<'a>>,
     missing: &'r mut Vec<Missing>,
@@ -474,6 +485,14 @@ impl<'a> Reader<'_, 'a> {
                     left.push(Left::What(case, Via::Case));
                     left.push(Left::Key(key));
                 }
+            }
+            What::Composite { hash, args } => {
+                let hashes = self.hashes.get_or_init(|| Hashes::of(self.tree));
+                match hashes.root(self.tree, *hash) {
+                    Some(root) => self.found(Via::Composite, Target::Type(root)),
+                    None => self.lost(Via::Composite, vec![hash.to_string()]),
+                }
+                self.exprs(args);
             }
             What::Text(Text::Run { .. }) => {}
             What::Text(Text::Choice(alternatives)) => {

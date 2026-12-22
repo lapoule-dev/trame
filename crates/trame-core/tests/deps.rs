@@ -300,6 +300,52 @@ fn the_settings_of_every_layer_are_read() {
     assert_eq!(targets(root, 3), [1, 2, 3]);
 }
 
+#[test]
+fn a_composite_is_found_by_its_hash_wherever_it_is_used() {
+    let mut library = Library::alone(ty("root"));
+    let mut pair = ty("pair");
+    pair.seq = vec![attr(What::Bytes), attr(What::Bytes)];
+    let hash = library.define(pair);
+    let unknown = Library::alone(ty("nowhere")).hash();
+    let composite = |hash, args| What::Composite { hash, args };
+    let mut inner = ty("inner");
+    inner.seq = vec![attr(What::Text(Text::Choice(vec![attr(composite(
+        hash,
+        Vec::new(),
+    ))])))];
+    library.roots[0].seq = vec![
+        attr(composite(hash, vec![e("sizeof<inner>")])),
+        attr(composite(unknown, vec![e("sizeof<inner>")])),
+    ];
+    library.roots[0].types = vec![inner];
+    let tree = Tree::new(&library);
+    let deps = Deps::of(&tree);
+    assert_eq!(
+        refs(&tree, &deps, "root"),
+        [
+            "Seq(0) Composite pair",
+            "Seq(0) SizeOf root::inner",
+            "Seq(1) SizeOf root::inner",
+        ]
+    );
+    assert_eq!(refs(&tree, &deps, "root::inner"), ["Seq(0) Composite pair"]);
+    let lost = Missing {
+        ty: at(&tree, "root"),
+        place: Place::Seq(1),
+        via: Via::Composite,
+        name: vec![unknown.to_string()],
+    };
+    assert_eq!(deps.missing(), [lost]);
+    assert!(!Via::Composite.names_enum());
+    // The composite is read before what uses it.
+    let pair = at(&tree, "pair");
+    assert!(deps.component(pair) < deps.component(at(&tree, "root::inner")));
+    assert_eq!(
+        deps.reachable(at(&tree, "root")),
+        [at(&tree, "root::inner"), pair]
+    );
+}
+
 fn named(at: usize) -> What {
     What::User {
         path: path(&format!("t{at}")),

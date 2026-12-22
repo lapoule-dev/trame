@@ -21,6 +21,7 @@
 //! structure that uses none of it means what it means in Kaitai.
 
 use crate::expr::Expr;
+use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
 pub mod deps;
@@ -39,7 +40,9 @@ pub use enrich::{
 /// descriptions it imports, by the name of their root type.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Library {
-    /// The first is the description that is read with.
+    /// The first is the description that is read with. The others are read
+    /// through it: those it imports, by name, and the composites, by their
+    /// hash ([`What::Composite`]).
     pub roots: Vec<Type>,
     /// For each description, where those it imports are in `roots`.
     pub imports: Vec<Vec<usize>>,
@@ -52,6 +55,23 @@ impl Library {
             roots: vec![root],
             imports: vec![Vec::new()],
         }
+    }
+
+    /// Keeps a composite: a structure with a name and parameters, for any
+    /// structure of the library to use by the hash this gives. One that is
+    /// there already, under whatever name, is not kept twice.
+    ///
+    /// It stands alone. The names it uses are its own, and it takes nothing
+    /// from the structure around a use but its arguments.
+    pub fn define(&mut self, composite: Type) -> Hash {
+        let hash = Library::alone(composite.clone()).hash();
+        let tree = tree::Tree::new(self);
+        let known = hash::Hashes::of(&tree).root(&tree, hash).is_some();
+        if !known {
+            self.roots.push(composite);
+            self.imports.resize(self.roots.len(), Vec::new());
+        }
+        hash
     }
 }
 
@@ -222,6 +242,13 @@ pub enum What {
     },
     User {
         path: Path,
+        args: Vec<Expr>,
+    },
+    /// A composite: a description of the library, by its content hash. So
+    /// another composite of the same name is not taken for it, and none can
+    /// hold itself this way.
+    Composite {
+        hash: Hash,
         args: Vec<Expr>,
     },
     /// `switch-on`. A case is never itself a switch.
