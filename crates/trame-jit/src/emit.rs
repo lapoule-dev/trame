@@ -57,6 +57,57 @@ const SPAN_FIELD: i32 = offset_of!(Span, field) as i32;
 
 const I64: types::Type = types::I64;
 
+/// How many bytes of a run are read one at a time before sixteen are read
+/// at once. Most runs are empty or short, optional white space above all:
+/// one byte settles those before a vector is loaded. Measured with the
+/// bench `compare` on 0, 1, 2, 3, 4, 6, 8 and 16: 1 is the fastest on JSON,
+/// YAML, lines of ASCII and the scan of a JPEG alike.
+const RUN_HEAD: i64 = 1;
+
+/// How many bytes one vector instruction tests.
+const WIDE: i64 = 16;
+
+/// The most ranges a vector of bytes is compared with.
+const MAX_RANGES: usize = 4;
+
+/// The fewest bytes a set holds for its runs to be read with vectors. Runs
+/// of a small set (white space, digits, one separator) are short, and the
+/// vector code of every run is paid for when the plan is compiled: without
+/// this rule the code of the JSON plan is 66 % larger, with it 8 %.
+const WIDE_SET: u32 = 16;
+
+/// The ranges of bytes that make `set`, each with its first and last byte.
+pub(crate) fn ranges(set: ByteSet) -> Vec<(u8, u8)> {
+    let mut found: Vec<(u8, u8)> = Vec::new();
+    for byte in (0..=u8::MAX).filter(|byte| set.has(*byte)) {
+        match found.last_mut() {
+            Some((_, last)) if *last + 1 == byte => *last = byte,
+            _ => found.push((byte, byte)),
+        }
+    }
+    found
+}
+
+/// What a vector of bytes is compared with to find the end of a run of
+/// `set`: a few ranges, and whether they are the set or what is outside it.
+/// `None` when the set is small, or when both take more than a few ranges,
+/// or none.
+pub(crate) fn few_ranges(set: ByteSet) -> Option<(Vec<(u8, u8)>, bool)> {
+    if set.len() < WIDE_SET {
+        return None;
+    }
+    let (within, outside) = (ranges(set), ranges(set.inverted()));
+    // Fewer ranges are fewer comparisons.
+    let (chosen, inside) = if outside.len() < within.len() {
+        (outside, false)
+    } else {
+        (within, true)
+    };
+    (1..=MAX_RANGES)
+        .contains(&chosen.len())
+        .then_some((chosen, inside))
+}
+
 /// The byte sets that are tested through a table, in the order the code
 /// refers to them.
 #[derive(Default)]
@@ -391,27 +442,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             }
             Op::Run { set, min } => {
                 let start = self.pos();
-                let (head, test, step, after) = (
-                    self.b.create_block(),
-                    self.b.create_block(),
-                    self.b.create_block(),
-                    self.b.create_block(),
-                );
-                self.b.ins().jump(head, &[]);
-                self.b.switch_to_block(head);
-                let pos = self.pos();
-                let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, limit);
-                self.b.ins().brif(more, test, &[], after, &[]);
-                self.b.switch_to_block(test);
-                let here = self.b.ins().iadd(self.input, pos);
-                let byte = self.b.ins().load(types::I8, bytes(), here, 0);
-                let member = self.member(*set, byte);
-                self.b.ins().brif(member, step, &[], after, &[]);
-                self.b.switch_to_block(step);
-                let next = self.b.ins().iadd_imm_s(pos, 1);
-                self.b.def_var(self.pos, next);
-                self.b.ins().jump(head, &[]);
-                self.b.switch_to_block(after);
+                self.run(*set, limit);
                 if *min > 0 {
                     let pos = self.pos();
                     let run = self.b.ins().isub(pos, start);
@@ -667,6 +698,143 @@ impl<'a, 'b> Emit<'a, 'b> {
     }
 
     /// Not zero when `byte` is in `set`.
+    /// Moves the position past the bytes of `set` that follow it in the view.
+    ///
+    /// The first bytes are read one at a time: most runs are short, and a
+    /// short run is over before a vector is loaded. A run that goes on is
+    /// read sixteen bytes at a time while the view has as many, and what is
+    /// left one byte at a time again.
+    fn run(&mut self, set: ByteSet, limit: Value) {
+        if set.is_empty() {
+            return;
+        }
+        if set.inverted().is_empty() {
+            // Every byte is in the set: the run is what is left of the view.
+            self.b.def_var(self.pos, limit);
+            return;
+        }
+        let wide = few_ranges(set);
+        // Where reading one byte at a time stops.
+        let near = self.b.declare_var(I64);
+        let first = match wide {
+            Some(_) => {
+                let start = self.pos();
+                let far = self.b.ins().iadd_imm_s(start, RUN_HEAD);
+                self.b.ins().umin(far, limit)
+            }
+            None => limit,
+        };
+        self.b.def_var(near, first);
+        let (head, test, step, rest, after) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.ins().jump(head, &[]);
+        self.b.switch_to_block(head);
+        let (pos, bound) = (self.pos(), self.b.use_var(near));
+        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, bound);
+        self.b.ins().brif(more, test, &[], rest, &[]);
+        self.b.switch_to_block(test);
+        let here = self.here();
+        let byte = self.b.ins().load(types::I8, bytes(), here, 0);
+        let member = self.member(set, byte);
+        self.b.ins().brif(member, step, &[], after, &[]);
+        self.b.switch_to_block(step);
+        let one = self.b.ins().iconst(I64, 1);
+        self.advance(one);
+        self.b.ins().jump(head, &[]);
+        self.b.switch_to_block(rest);
+        let Some((ranges, inside)) = wide else {
+            self.b.ins().jump(after, &[]);
+            self.b.switch_to_block(after);
+            return;
+        };
+        let (block, whole, part, last, again) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        let left = self.left(limit);
+        let enough = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, WIDE);
+        self.b.ins().brif(enough, block, &[], last, &[]);
+        // One comparison per range says which of sixteen bytes are in it.
+        self.b.switch_to_block(block);
+        let here = self.here();
+        let bytes = self.b.ins().load(types::I8X16, bytes(), here, 0);
+        let found = self.in_ranges(&ranges, bytes);
+        let found = self.b.ins().vhigh_bits(types::I32, found);
+        let all = if inside { (1 << WIDE) - 1 } else { 0 };
+        let through = self.b.ins().icmp_imm_u(IntCC::Equal, found, all);
+        self.b.ins().brif(through, whole, &[], part, &[]);
+        // The whole block is in the run. The next position does not wait
+        // for the comparison: it is sixteen further.
+        self.b.switch_to_block(whole);
+        let sixteen = self.b.ins().iconst(I64, WIDE);
+        self.advance(sixteen);
+        self.b.ins().jump(rest, &[]);
+        // The run ends in this block, at the first byte that is not in it.
+        self.b.switch_to_block(part);
+        let ends = if inside {
+            self.b.ins().bnot(found)
+        } else {
+            found
+        };
+        let ran = self.b.ins().ctz(ends);
+        let ran = self.b.ins().uextend(I64, ran);
+        self.advance(ran);
+        self.b.ins().jump(after, &[]);
+        // Fewer than sixteen bytes are left: one at a time to the limit.
+        self.b.switch_to_block(last);
+        let pos = self.pos();
+        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, limit);
+        self.b.ins().brif(more, again, &[], after, &[]);
+        self.b.switch_to_block(again);
+        self.b.def_var(near, limit);
+        self.b.ins().jump(test, &[]);
+        self.b.switch_to_block(after);
+    }
+
+    /// For sixteen bytes at once, which of them are in one of `ranges`.
+    fn in_ranges(&mut self, ranges: &[(u8, u8)], block: Value) -> Value {
+        let mut found = None;
+        for (first, last) in ranges {
+            let splat = |emit: &mut Self, byte: u8| {
+                let byte = emit.b.ins().iconst(types::I8, i64::from(byte));
+                emit.b.ins().splat(types::I8X16, byte)
+            };
+            let within = if first == last {
+                let wanted = splat(self, *first);
+                self.b.ins().icmp(IntCC::Equal, block, wanted)
+            } else {
+                // As for one byte: moved down to zero, then one comparison.
+                let offset = match *first {
+                    0 => block,
+                    first => {
+                        let from = splat(self, first);
+                        self.b.ins().isub(block, from)
+                    }
+                };
+                let width = splat(self, last - first);
+                self.b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, offset, width)
+            };
+            found = Some(match found {
+                Some(found) => self.b.ins().bor(found, within),
+                None => within,
+            });
+        }
+        found.expect("at least one range")
+    }
+
     fn member(&mut self, set: ByteSet, byte: Value) -> Value {
         let byte = self.b.ins().uextend(I64, byte);
         let outside = set.inverted();

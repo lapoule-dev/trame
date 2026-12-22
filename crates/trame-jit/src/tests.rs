@@ -4,6 +4,7 @@
 //! of `trame_core::plan::run`? On the real files, on damaged copies of them,
 //! on plans and inputs drawn at random, at the bounds.
 
+use crate::emit::{few_ranges, ranges};
 use crate::{CompileError, Program, ir, more_room};
 use trame_core::plan::build::*;
 use trame_core::plan::{ByteSet, Case, Error, MAX_DEPTH, Num, NumOp, Op, Plan, Rule, known, run};
@@ -504,6 +505,190 @@ fn errors_say_what_went_wrong_and_room_for_spans_grows_fourfold() {
     assert_eq!(more_room(usize::MAX), usize::MAX);
 }
 
+/// Sets of every shape a run is compiled for: one to four ranges, what is
+/// outside one to four ranges, more than four both ways, everything, nothing.
+fn sets_of_every_shape() -> Vec<ByteSet> {
+    let few = [
+        ByteSet::of(b"a"),
+        ByteSet::span(0x20, 0x7e),
+        ByteSet::span(0x00, 0x1f),
+        ByteSet::span(0x80, 0xff),
+        ByteSet::span(b'a', b'z').and_bytes(b"_"),
+        ByteSet::span(0x00, 0x08).and_span(0xf0, 0xff),
+        ByteSet::span(b'a', b'z')
+            .and_span(b'A', b'Z')
+            .and_span(b'0', b'9'),
+        ByteSet::of(b"\t\n\r "),
+        ByteSet::span(b'a', b'z')
+            .and_span(b'A', b'Z')
+            .and_span(b'0', b'9')
+            .and_bytes(b"+"),
+        ByteSet::of(b"\x10\x40\x80\xc0"),
+        ByteSet::of(b"\x10\x20\x40\x80\xa0"),
+        ByteSet::span(0x00, 0x0f).and_bytes(b"\x20\x40\x80\xa0"),
+        ByteSet::span(b'a', b'o'),
+        ByteSet::span(b'a', b'p'),
+        ByteSet::EMPTY,
+    ];
+    few.iter().flat_map(|set| [*set, set.inverted()]).collect()
+}
+
+#[test]
+fn a_set_is_cut_into_its_ranges() {
+    assert_eq!(ranges(ByteSet::EMPTY), []);
+    assert_eq!(ranges(ByteSet::EMPTY.inverted()), [(0x00, 0xff)]);
+    assert_eq!(ranges(ByteSet::of(b"a")), [(b'a', b'a')]);
+    assert_eq!(ranges(ByteSet::of(b"ac")), [(b'a', b'a'), (b'c', b'c')]);
+    assert_eq!(
+        ranges(ByteSet::of(b"\x00\xff")),
+        [(0x00, 0x00), (0xff, 0xff)]
+    );
+    assert_eq!(
+        ranges(ByteSet::of(b"abc xyz")),
+        [(b' ', b' '), (b'a', b'c'), (b'x', b'z')]
+    );
+    // The fewer ranges are taken, of the set or of what is outside it, and
+    // the set itself when both count the same.
+    let printable = ByteSet::span(0x20, 0x7e);
+    assert_eq!(few_ranges(printable), Some((vec![(0x20, 0x7e)], true)));
+    let not_at = ByteSet::of(b"@").inverted();
+    assert_eq!(few_ranges(not_at), Some((vec![(b'@', b'@')], false)));
+    let not_last = ByteSet::of(b"\xff").inverted();
+    assert_eq!(few_ranges(not_last), Some((vec![(0x00, 0xfe)], true)));
+    let line = ByteSet::of(b"\r\n").inverted();
+    assert_eq!(
+        few_ranges(line),
+        Some((vec![(b'\n', b'\n'), (b'\r', b'\r')], false))
+    );
+    let digits = ByteSet::span(b'a', b'z')
+        .and_span(b'A', b'Z')
+        .and_span(b'0', b'9')
+        .and_bytes(b"+");
+    let four = vec![(b'+', b'+'), (b'0', b'9'), (b'A', b'Z'), (b'a', b'z')];
+    assert_eq!(few_ranges(digits), Some((four, true)));
+    let singles = ByteSet::of(b"\x10\x40\x80\xc0").inverted();
+    let four = vec![(0x10, 0x10), (0x40, 0x40), (0x80, 0x80), (0xc0, 0xc0)];
+    assert_eq!(few_ranges(singles), Some((four, false)));
+    // Nothing to compare with, or too much.
+    assert_eq!(few_ranges(ByteSet::EMPTY), None);
+    assert_eq!(few_ranges(ByteSet::EMPTY.inverted()), None);
+    let five = ByteSet::span(0x00, 0x0f).and_bytes(b"\x20\x40\x80\xa0");
+    assert_eq!(few_ranges(five), None);
+    assert_eq!(few_ranges(five.inverted()), None);
+    assert_eq!(
+        few_ranges(ByteSet::span(0x01, 0x10).and_bytes(b"\x20\x40\x80\xa0")),
+        None
+    );
+    // A small set makes short runs: sixteen bytes are the least.
+    assert_eq!(few_ranges(ByteSet::span(b'a', b'o')), None);
+    assert_eq!(
+        few_ranges(ByteSet::span(b'a', b'p')),
+        Some((vec![(b'a', b'p')], true))
+    );
+    assert_eq!(few_ranges(ByteSet::of(b"a")), None);
+    assert_eq!(few_ranges(ByteSet::of(b"\t\n\r ")), None);
+}
+
+#[test]
+fn a_run_ends_at_the_first_byte_outside_its_set_whatever_its_length() {
+    let any = ByteSet::EMPTY.inverted();
+    for set in sets_of_every_shape() {
+        let (inside, outside): (Vec<u8>, Vec<u8>) = (0..=u8::MAX).partition(|byte| set.has(*byte));
+        // One byte to skip, the run, then the rest.
+        let open = one(0, seq([skip(1), field(0, bytes(set)), bytes(any)]));
+        let open_program = Program::compile(&open).unwrap();
+        // The first byte says how long the view of the run is.
+        let view = seq([
+            keep(Prim::U8, 0),
+            sub(slot(0), field(0, bytes1(set))),
+            bytes(any),
+        ]);
+        let view = one(1, view);
+        let view_program = Program::compile(&view).unwrap();
+        let ran = |program: &Program, input: &[u8]| {
+            let parsed = program.run(input).unwrap()?;
+            Some((parsed.spans[0].start, parsed.spans[0].end))
+        };
+        let run_of = |length: usize| -> Vec<u8> {
+            (0..length)
+                .map(|at| inside[(at * 7 + length) % inside.len().max(1)])
+                .collect()
+        };
+        for length in 0..=50usize {
+            if inside.is_empty() && length > 0 {
+                break;
+            }
+            let run = run_of(length);
+            let what = || format!("{set:?}, a run of {length}");
+            // To the end of the input.
+            let input = [b"!", &run[..]].concat();
+            assert_eq!(
+                ran(&open_program, &input),
+                Some((1, 1 + length as u64)),
+                "{}",
+                what()
+            );
+            agree(&open, &open_program, &input, &what);
+            // To a byte outside the set, with more of the set after it.
+            let every = [0, 1, 2, 15, 16, 17, 18, 33].contains(&length);
+            let ends: Vec<u8> = match outside.len() {
+                0 => Vec::new(),
+                _ if every => outside.clone(),
+                count => vec![outside[0], outside[count / 2], outside[count - 1]],
+            };
+            for end in ends {
+                let input = [b"!", &run[..], &[end], &run[..]].concat();
+                assert_eq!(
+                    ran(&open_program, &input),
+                    Some((1, 1 + length as u64)),
+                    "{}, then {end:#04x}",
+                    what()
+                );
+                agree(&open, &open_program, &input, &what);
+            }
+            // To the limit of a view, with more of the set after it: the
+            // run stops at the limit, and fills the view or the view fails.
+            if length > 0 {
+                let more = run_of(20);
+                let input = [&[length as u8], &run[..], &more[..]].concat();
+                assert_eq!(
+                    ran(&view_program, &input),
+                    Some((1, 1 + length as u64)),
+                    "{}, in a view",
+                    what()
+                );
+                agree(&view, &view_program, &input, &what);
+                for cut in outside.iter().take(1) {
+                    let mut input = input.clone();
+                    input[length] = *cut;
+                    assert_eq!(
+                        view_program.run(&input),
+                        Ok(None),
+                        "{}, cut short in a view",
+                        what()
+                    );
+                    agree(&view, &view_program, &input, &what);
+                }
+            }
+        }
+        // Every byte at every place of the sixteen that are read at once.
+        if let Some(filler) = inside.first() {
+            for byte in 0..=u8::MAX {
+                for place in 0..18 {
+                    let mut input = vec![*filler; 40];
+                    input[2 + place] = byte;
+                    let end = if set.has(byte) { 40 } else { 2 + place as u64 };
+                    assert_eq!(
+                        ran(&open_program, &input),
+                        Some((1, end)),
+                        "{set:?}, {byte:#04x} at {place}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn one(slots: usize, body: Op) -> Plan {
     rules(vec![(0, slots, body)])
 }
@@ -714,8 +899,19 @@ fn drawn_plan(rng: &mut Rng) -> Plan {
 }
 
 fn drawn_input(rng: &mut Rng) -> Vec<u8> {
-    let len = rng.pick(&[0, 1, 2, 3, 4, 6, 8, 9, 12, 17, 20]);
-    (0..len).map(|_| rng.pick(ALPHABET)).collect()
+    let len = rng.pick(&[0, 1, 2, 3, 4, 6, 8, 9, 12, 17, 20, 33, 40]);
+    // Half of the inputs repeat their bytes: runs long enough to be read
+    // sixteen bytes at a time.
+    let stretched = rng.one_in(2);
+    let mut input: Vec<u8> = Vec::with_capacity(len);
+    for _ in 0..len {
+        let byte = match input.last() {
+            Some(last) if stretched && !rng.one_in(8) => *last,
+            _ => rng.pick(ALPHABET),
+        };
+        input.push(byte);
+    }
+    input
 }
 
 #[test]
@@ -780,6 +976,34 @@ fn generated_code_takes_the_short_way() {
     );
     assert_eq!(count(&one(0, bytes(any)), at_least), 0);
     assert_eq!(count(&one(0, bytes1(any)), at_least), 1);
+    // A run is read sixteen bytes at a time when its set, or what is outside
+    // it, is a few ranges: one comparison each, one byte compared as it is.
+    // One byte at a time, a set that is not one range is looked up in a
+    // table: a second load.
+    let wide = |set: ByteSet| {
+        let plan = one(0, bytes(set));
+        ["load.i8x16", "splat.i8x16", "load.i8 "].map(|what| count(&plan, what))
+    };
+    assert_eq!(wide(ByteSet::of(b"a").inverted()), [1, 1, 1]);
+    assert_eq!(wide(ByteSet::span(0x00, 0x1f)), [1, 1, 1]);
+    assert_eq!(wide(ByteSet::span(0x20, 0x7e)), [1, 2, 1]);
+    assert_eq!(wide(ByteSet::span(0x20, 0x7e).and_bytes(b"\t")), [1, 3, 2]);
+    let singles = ByteSet::of(b"\x10\x40\x80\xc0");
+    assert_eq!(wide(singles.inverted()), [1, 4, 2]);
+    // Too many ranges, or too few bytes for its runs to be long.
+    let five = ByteSet::span(0x00, 0x0f).and_bytes(b"\x20\x40\x80\xa0");
+    assert_eq!(wide(five), [0, 0, 2]);
+    assert_eq!(wide(singles), [0, 0, 2]);
+    assert_eq!(wide(ByteSet::of(b"a")), [0, 0, 1]);
+    assert_eq!(wide(ByteSet::span(b'a', b'o')), [0, 0, 1]);
+    assert_eq!(wide(ByteSet::span(b'a', b'p')), [1, 2, 1]);
+    // A run of any byte is the rest of the view, and a run of none is nothing.
+    assert_eq!(wide(any), [0, 0, 0]);
+    assert_eq!(wide(ByteSet::EMPTY), [0, 0, 0]);
+    assert_eq!(
+        count(&one(0, bytes(any)), "brif"),
+        count(&one(0, seq([])), "brif")
+    );
     // What can record no span leaves the count of spans alone.
     let span_count = "v0+16";
     let quiet = [

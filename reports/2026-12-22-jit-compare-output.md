@@ -8,11 +8,11 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 1.63 ms | 614 | ×1.00 |
-| trame, reference engine | delimits | 11.80 ms | 85 | ×7.25 |
-| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 973.8 µs | 1027 | ×0.60 |
-| serde_json, `Value` | builds the tree, converts numbers and strings | 7.80 ms | 128 | ×4.79 |
-| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 1.45 ms | 692 | ×0.89 |
+| **trame, compiled** | delimits | 1.33 ms | 750 | ×1.00 |
+| trame, reference engine | delimits | 12.03 ms | 83 | ×9.02 |
+| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 968.7 µs | 1032 | ×0.73 |
+| serde_json, `Value` | builds the tree, converts numbers and strings | 7.80 ms | 128 | ×5.85 |
+| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 1.43 ms | 697 | ×1.08 |
 
 ### JSON, indented
 
@@ -20,11 +20,11 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 1.64 ms | 609 | ×1.00 |
-| trame, reference engine | delimits | 10.11 ms | 99 | ×6.16 |
-| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 896.6 µs | 1116 | ×0.55 |
-| serde_json, `Value` | builds the tree, converts numbers and strings | 5.70 ms | 175 | ×3.48 |
-| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 1.14 ms | 874 | ×0.70 |
+| **trame, compiled** | delimits | 1.38 ms | 723 | ×1.00 |
+| trame, reference engine | delimits | 10.07 ms | 99 | ×7.27 |
+| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 917.8 µs | 1090 | ×0.66 |
+| serde_json, `Value` | builds the tree, converts numbers and strings | 6.31 ms | 159 | ×4.56 |
+| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 1.17 ms | 858 | ×0.84 |
 
 ### Base64, one line
 
@@ -32,11 +32,11 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 323.2 µs | 3094 | ×1.00 |
-| trame, reference engine | delimits | 6.16 ms | 162 | ×19.0 |
-| base64-simd, `check` | validates, trailing bits included | 20.4 µs | 49065 | ×0.063 |
-| base64-simd, `decode` | decodes | 101.4 µs | 9861 | ×0.31 |
-| base64, `decode_slice` | decodes | 338.1 µs | 2958 | ×1.05 |
+| **trame, compiled** | delimits | 323.6 µs | 3090 | ×1.00 |
+| trame, reference engine | delimits | 5.87 ms | 170 | ×18.1 |
+| base64-simd, `check` | validates, trailing bits included | 20.4 µs | 48910 | ×0.063 |
+| base64-simd, `decode` | decodes | 98.5 µs | 10153 | ×0.30 |
+| base64, `decode_slice` | decodes | 326.0 µs | 3067 | ×1.01 |
 
 ### YAML, block style
 
@@ -44,9 +44,9 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 3.13 ms | 319 | ×1.00 |
-| trame, reference engine | delimits | 24.14 ms | 41 | ×7.71 |
-| saphyr-parser, events | all of YAML; an event for each node, scalars copied | 19.59 ms | 51 | ×6.26 |
+| **trame, compiled** | delimits | 2.27 ms | 441 | ×1.00 |
+| trame, reference engine | delimits | 23.67 ms | 42 | ×10.4 |
+| saphyr-parser, events | all of YAML; an event for each node, scalars copied | 18.92 ms | 53 | ×8.35 |
 
 ### Lines of ASCII
 
@@ -54,12 +54,12 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 646.5 µs | 1547 | ×1.00 |
-| trame, reference engine | delimits | 1.29 ms | 774 | ×2.00 |
-| std, `is_ascii` | a weaker test: control bytes pass; no lines | 11.8 µs | 84864 | ×0.018 |
-| std, `str::from_utf8` | another test: UTF-8; no lines | 30.7 µs | 32557 | ×0.048 |
-| memchr, count of `\n` | finds the lines, tests nothing | 26.0 µs | 38417 | ×0.040 |
-| `is_ascii` and memchr | both of the above | 37.8 µs | 26464 | ×0.058 |
+| **trame, compiled** | delimits | 273.6 µs | 3656 | ×1.00 |
+| trame, reference engine | delimits | 1.26 ms | 793 | ×4.61 |
+| std, `is_ascii` | a weaker test: control bytes pass; no lines | 11.7 µs | 85146 | ×0.043 |
+| std, `str::from_utf8` | another test: UTF-8; no lines | 23.0 µs | 43460 | ×0.084 |
+| memchr, count of `\n` | finds the lines, tests nothing | 25.5 µs | 39257 | ×0.093 |
+| `is_ascii` and memchr | both of the above | 37.1 µs | 26951 | ×0.14 |
 
 ### JPEG, 1024 × 1024, restart markers
 
@@ -67,11 +67,11 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 312.4 µs | 3195 | ×1.00 |
-| trame, reference engine | delimits | 654.4 µs | 1525 | ×2.10 |
-| by hand, with memchr | the same segments and the same scan; records nothing | 20.3 µs | 49259 | ×0.065 |
-| img-parts, `Jpeg::from_bytes` | delimits the segments up to the scan and stops there | 354 ns | — | ×0.001 |
-| memchr, count of `ff` | not a parser: the fastest look at every byte | 26.0 µs | 38374 | ×0.083 |
+| **trame, compiled** | delimits | 56.5 µs | 17670 | ×1.00 |
+| trame, reference engine | delimits | 651.7 µs | 1532 | ×11.5 |
+| by hand, with memchr | the same segments and the same scan; records nothing | 19.7 µs | 50677 | ×0.35 |
+| img-parts, `Jpeg::from_bytes` | delimits the segments up to the scan and stops there | 340 ns | — | ×0.006 |
+| memchr, count of `ff` | not a parser: the fastest look at every byte | 25.5 µs | 39211 | ×0.45 |
 
 ### PNG, 1024 × 1024
 
@@ -79,11 +79,11 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 29 ns | — | ×1.00 |
-| trame, reference engine | delimits | 404 ns | — | ×13.9 |
-| img-parts, `Png::from_bytes` | delimits the chunks and verifies each checksum | 25.4 µs | 64838 | ×877 |
-| png, `read_info` | reads the chunks before the image data | 342 ns | — | ×11.8 |
-| png, `next_frame` | decodes the image | 9.29 ms | 177 | ×320641 |
+| **trame, compiled** | delimits | 30 ns | — | ×1.00 |
+| trame, reference engine | delimits | 401 ns | — | ×13.3 |
+| img-parts, `Png::from_bytes` | delimits the chunks and verifies each checksum | 27.1 µs | 60809 | ×896 |
+| png, `read_info` | reads the chunks before the image data | 320 ns | — | ×10.6 |
+| png, `next_frame` | decodes the image | 9.19 ms | 179 | ×303767 |
 
 ### WAV
 
@@ -91,9 +91,9 @@ Samples of 20 ms, the fastest of 25.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 27 ns | — | ×1.00 |
-| trame, reference engine | delimits | 548 ns | — | ×20.4 |
-| img-parts, `RiffChunk::from_bytes` | delimits the chunks | 150 ns | — | ×5.57 |
+| **trame, compiled** | delimits | 24 ns | — | ×1.00 |
+| trame, reference engine | delimits | 371 ns | — | ×15.7 |
+| img-parts, `RiffChunk::from_bytes` | delimits the chunks | 133 ns | — | ×5.63 |
 
 ## Small files
 
@@ -105,11 +105,11 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 822 ns | 587 | ×1.00 |
-| trame, reference engine | delimits | 5.6 µs | 86 | ×6.82 |
-| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 475 ns | 1015 | ×0.58 |
-| serde_json, `Value` | builds the tree, converts numbers and strings | 1.9 µs | 258 | ×2.28 |
-| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 642 ns | 752 | ×0.78 |
+| **trame, compiled** | delimits | 671 ns | 719 | ×1.00 |
+| trame, reference engine | delimits | 5.6 µs | 86 | ×8.40 |
+| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 463 ns | 1043 | ×0.69 |
+| serde_json, `Value` | builds the tree, converts numbers and strings | 1.8 µs | 261 | ×2.75 |
+| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 643 ns | 750 | ×0.96 |
 
 ### compact.json
 
@@ -117,11 +117,11 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 432 ns | 645 | ×1.00 |
-| trame, reference engine | delimits | 7.1 µs | 39 | ×16.5 |
-| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 334 ns | 833 | ×0.77 |
-| serde_json, `Value` | builds the tree, converts numbers and strings | 1.8 µs | 155 | ×4.16 |
-| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 650 ns | 428 | ×1.50 |
+| **trame, compiled** | delimits | 395 ns | 705 | ×1.00 |
+| trame, reference engine | delimits | 5.5 µs | 51 | ×13.8 |
+| serde_json, `IgnoredAny` | validates, UTF-8 included; builds nothing | 345 ns | 808 | ×0.87 |
+| serde_json, `Value` | builds the tree, converts numbers and strings | 1.8 µs | 159 | ×4.43 |
+| simd-json, `to_tape` | builds a tape, converts numbers and strings; time of the copy it needs included | 623 ns | 447 | ×1.58 |
 
 ### tiny.png.b64, on one line
 
@@ -129,11 +129,11 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 93 ns | 2349 | ×1.00 |
-| trame, reference engine | delimits | 1.7 µs | 130 | ×18.1 |
-| base64-simd, `check` | validates, trailing bits included | 10 ns | 20923 | ×0.11 |
-| base64-simd, `decode` | decodes | 25 ns | 8551 | ×0.27 |
-| base64, `decode_slice` | decodes | 75 ns | 2900 | ×0.81 |
+| **trame, compiled** | delimits | 94 ns | 2322 | ×1.00 |
+| trame, reference engine | delimits | 1.6 µs | 134 | ×17.3 |
+| base64-simd, `check` | validates, trailing bits included | 12 ns | 18613 | ×0.12 |
+| base64-simd, `decode` | decodes | 26 ns | 8219 | ×0.28 |
+| base64, `decode_slice` | decodes | 75 ns | 2887 | ×0.80 |
 
 ### sample.yaml
 
@@ -141,9 +141,9 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 1.1 µs | 305 | ×1.00 |
-| trame, reference engine | delimits | 17.2 µs | 19 | ×16.3 |
-| saphyr-parser, events | all of YAML; an event for each node, scalars copied | 11.6 µs | 28 | ×11.0 |
+| **trame, compiled** | delimits | 989 ns | 326 | ×1.00 |
+| trame, reference engine | delimits | 16.6 µs | 19 | ×16.7 |
+| saphyr-parser, events | all of YAML; an event for each node, scalars copied | 11.3 µs | 29 | ×11.4 |
 
 ### tiny.jpg
 
@@ -151,11 +151,11 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 565 ns | 2784 | ×1.00 |
-| trame, reference engine | delimits | 2.4 µs | 643 | ×4.33 |
-| by hand, with memchr | the same segments and the same scan; records nothing | 76 ns | 20805 | ×0.13 |
-| img-parts, `Jpeg::from_bytes` | delimits the segments up to the scan and stops there | 378 ns | 4159 | ×0.67 |
-| memchr, count of `ff` | not a parser: the fastest look at every byte | 43 ns | 36891 | ×0.075 |
+| **trame, compiled** | delimits | 182 ns | 8633 | ×1.00 |
+| trame, reference engine | delimits | 2.1 µs | 759 | ×11.4 |
+| by hand, with memchr | the same segments and the same scan; records nothing | 78 ns | 20240 | ×0.43 |
+| img-parts, `Jpeg::from_bytes` | delimits the segments up to the scan and stops there | 383 ns | 4103 | ×2.10 |
+| memchr, count of `ff` | not a parser: the fastest look at every byte | 45 ns | 35224 | ×0.25 |
 
 ### tiny.png
 
@@ -163,11 +163,11 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 29 ns | 2764 | ×1.00 |
-| trame, reference engine | delimits | 403 ns | 201 | ×13.7 |
-| img-parts, `Png::from_bytes` | delimits the chunks and verifies each checksum | 88 ns | 920 | ×3.00 |
-| png, `read_info` | reads the chunks before the image data | 589 ns | 138 | ×20.1 |
-| png, `next_frame` | decodes the image | 1.4 µs | 59 | ×46.7 |
+| **trame, compiled** | delimits | 30 ns | 2735 | ×1.00 |
+| trame, reference engine | delimits | 400 ns | 203 | ×13.5 |
+| img-parts, `Png::from_bytes` | delimits the chunks and verifies each checksum | 89 ns | 908 | ×3.01 |
+| png, `read_info` | reads the chunks before the image data | 328 ns | 247 | ×11.1 |
+| png, `next_frame` | decodes the image | 728 ns | 111 | ×24.6 |
 
 ### tiny.wav
 
@@ -175,18 +175,18 @@ The samples of `trame-core/tests/data`: what one call costs.
 
 | Parser | What it does | Time | MiB/s | Against compiled |
 |---|---|---:|---:|---:|
-| **trame, compiled** | delimits | 34 ns | 1692 | ×1.00 |
-| trame, reference engine | delimits | 649 ns | 88 | ×19.2 |
-| img-parts, `RiffChunk::from_bytes` | delimits the chunks | 165 ns | 348 | ×4.86 |
+| **trame, compiled** | delimits | 23 ns | 2452 | ×1.00 |
+| trame, reference engine | delimits | 367 ns | 156 | ×15.7 |
+| img-parts, `RiffChunk::from_bytes` | delimits the chunks | 132 ns | 433 | ×5.66 |
 
 ## From a plan to code
 
 | Plan | Rules | Text of the IR | Plan to text | Plan to code | Text to code |
 |---|---:|---:|---:|---:|---:|
-| PNG | 2 | 7272 bytes | 115.1 µs | 904.2 µs | 1.14 ms |
-| RIFF | 2 | 7687 bytes | 118.1 µs | 701.0 µs | 917.3 µs |
-| JPEG | 2 | 13747 bytes | 131.1 µs | 1.02 ms | 1.27 ms |
-| base64 | 1 | 10077 bytes | 94.0 µs | 693.4 µs | 970.3 µs |
-| JSON | 5 | 43522 bytes | 415.0 µs | 3.21 ms | 3.89 ms |
-| YAML | 6 | 119951 bytes | 1.13 ms | 8.29 ms | 9.64 ms |
-| ASCII lines | 1 | 4220 bytes | 40.6 µs | 311.3 µs | 402.1 µs |
+| PNG | 2 | 7272 bytes | 71.1 µs | 572.6 µs | 711.9 µs |
+| RIFF | 2 | 7687 bytes | 75.4 µs | 627.7 µs | 771.4 µs |
+| JPEG | 2 | 14838 bytes | 142.4 µs | 1.17 ms | 1.40 ms |
+| base64 | 1 | 10077 bytes | 94.1 µs | 703.0 µs | 876.5 µs |
+| JSON | 5 | 47147 bytes | 465.6 µs | 3.43 ms | 4.15 ms |
+| YAML | 6 | 159377 bytes | 1.53 ms | 10.81 ms | 12.87 ms |
+| ASCII lines | 1 | 6820 bytes | 67.4 µs | 551.6 µs | 678.9 µs |
