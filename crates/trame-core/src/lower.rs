@@ -47,6 +47,12 @@
 //! Kaitai: that of a type every field of which is always there and has a
 //! size of its own. Anything else has no such size and is refused.
 //!
+//! What `valid` says bytes or a string must be is looked for in the bytes
+//! ahead, before the field is read. The value is what Kaitai checks: the
+//! bytes without their padding, then up to their terminator. A constant
+//! string is compared by its bytes in the encoding of the field: ASCII,
+//! UTF-8, or UTF-16 where no terminator ends it.
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -72,7 +78,7 @@ use crate::model::{
 };
 use crate::plan::build::{
     ahead, also, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit, many,
-    num, peek, set, skip, slot, sub, switch, switch_or, times,
+    num, peek, seq, set, skip, slot, sub, switch, switch_or, times,
 };
 use crate::plan::{ByteSet, MAX_SLOTS, Num, NumOp, Op, Plan, Rule};
 use crate::prim::{Kind, Order, Prim};
@@ -183,6 +189,39 @@ fn unsupported(at: &str, construct: impl Into<String>) -> Unsupported {
     Unsupported {
         at: at.to_string(),
         construct: construct.into(),
+    }
+}
+
+/// Bytes or a string written in a description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fixed {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+impl Fixed {
+    /// A string, or a list of numbers that are each a byte.
+    fn of(expr: &Expr) -> Option<Fixed> {
+        let byte = |item: &Expr| match item {
+            Expr::Int(value) => u8::try_from(*value).ok(),
+            _ => None,
+        };
+        match expr {
+            Expr::Str(text) => Some(Fixed::Text(text.clone())),
+            // Nothing says what an empty list is a list of.
+            Expr::Array(items) if !items.is_empty() => {
+                Some(Fixed::Bytes(items.iter().map(byte).collect::<Option<_>>()?))
+            }
+            _ => None,
+        }
+    }
+
+    /// What it is, as [`sort`] says it of a field.
+    fn sort(&self) -> &'static str {
+        match self {
+            Fixed::Bytes(_) => "bytes",
+            Fixed::Text(_) => "a string",
+        }
     }
 }
 
@@ -895,12 +934,29 @@ impl<'a> Lowerer<'a> {
 
         // One element, with what is checked of it.
         scope.index = attr.repeat.as_ref().map(|_| None);
-        let mut one = self.element(scope, attr, &attr.what, value);
+        let mut one = match text(sort) {
+            Some(_) => self.recognised(scope, attr),
+            None => Vec::new(),
+        };
+        one.extend(self.element(scope, attr, &attr.what, value));
         match (&attr.valid, value, sort) {
             (Some(valid), Some(value), _) => {
                 scope.own = true;
                 one.extend(self.valid(scope, attr, valid, value));
                 scope.own = false;
+            }
+            (Some(valid), _, Some(sort)) if text(Some(sort)).is_some() => {
+                if valid.min.is_some() || valid.max.is_some() {
+                    self.refuse(scope, format!("valid/min or max on {sort}"));
+                }
+                if valid.in_enum {
+                    self.refuse(scope, format!("valid/in-enum on {sort}"));
+                }
+                if let Some(holds) = &valid.expr {
+                    (scope.own, scope.it) = (true, It::Other(sort));
+                    one.push(check(self.num(scope, holds)));
+                    (scope.own, scope.it) = (false, It::Nothing);
+                }
             }
             (Some(_), _, Some(sort)) => self.refuse(scope, format!("valid/on {sort}")),
             _ => {}
@@ -1112,18 +1168,8 @@ impl<'a> Lowerer<'a> {
         let ender = match &attr.extent {
             // A terminator or a padding inside counted bytes changes the
             // value, not what is read.
-            Some(Extent::Sized {
-                size,
-                terminator,
-                pad_right,
-            }) => {
-                let zero = zero_ended.then_some((0, false));
-                let ender = terminator.map(|ender| (ender.byte, ender.include));
-                let cut = Cut {
-                    pad: *pad_right,
-                    terminator: ender.or(zero),
-                };
-                let id = self.field(scope, attr, reading(cut));
+            Some(extent @ Extent::Sized { size, .. }) => {
+                let id = self.field(scope, attr, reading(cut(extent, zero_ended)));
                 let len = self.size(scope, size);
                 return vec![field(id, skip(len))];
             }
@@ -1250,6 +1296,105 @@ impl<'a> Lowerer<'a> {
             }
         }
         ops
+    }
+
+    // Bytes and strings.
+
+    /// What is looked for in the bytes ahead of a field of bytes or a
+    /// string: what it must be.
+    fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        let sort = sort(&attr.what).unwrap_or_default();
+        let zero_ended = matches!(
+            attr.what,
+            What::Str {
+                zero_ended: true,
+                ..
+            }
+        );
+        let (len, cut) = match (&attr.what, &attr.extent) {
+            (What::Magic(fixed), _) => (num(fixed.len() as i64), Cut::default()),
+            (_, Some(extent @ Extent::Sized { size, .. })) => {
+                (self.size(scope, size), cut(extent, zero_ended))
+            }
+            (_, Some(extent)) => (Num::Left, cut(extent, zero_ended)),
+            // Only a zero can end it: anything else is refused where it is
+            // read.
+            (_, None) => {
+                let ender = Extent::Terminated(Terminator::new(0));
+                (Num::Left, cut(&ender, zero_ended))
+            }
+        };
+        let mut ops = Vec::new();
+        if let Some(valid) = &attr.valid {
+            let any = Some(&valid.any_of[..]).filter(|any| !any.is_empty());
+            for allowed in [valid.eq.as_ref().map(std::slice::from_ref), any] {
+                let mut found = Vec::new();
+                for expr in allowed.unwrap_or_default() {
+                    match Fixed::of(expr).filter(|fixed| fixed.sort() == sort) {
+                        Some(fixed) => found.extend(self.is_fixed(scope, attr, &cut, &fixed)),
+                        None => {
+                            let construct = format!("valid/on {sort} with other than a constant");
+                            self.refuse(scope, construct);
+                        }
+                    }
+                }
+                ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
+            }
+        }
+        ops
+    }
+
+    /// Matches a view that holds the bytes of a field when its value is
+    /// this constant. Nothing when it never is, or when the constant is
+    /// refused.
+    fn is_fixed(&mut self, scope: &Scope, attr: &Attr, cut: &Cut, fixed: &Fixed) -> Option<Op> {
+        let fixed = match fixed {
+            Fixed::Bytes(bytes) => bytes.clone(),
+            Fixed::Text(text) => {
+                let own = match &attr.what {
+                    What::Str { encoding, .. } => encoding.clone(),
+                    _ => None,
+                };
+                let encoding = own.or_else(|| self.encoding(scope.ty));
+                match encoded(text, encoding.as_deref(), cut.terminator.is_some()) {
+                    Ok(bytes) => bytes,
+                    Err(construct) => {
+                        self.refuse(scope, construct);
+                        return None;
+                    }
+                }
+            }
+        };
+        // Where the constant holds the terminator, and what may follow the
+        // constant in the bytes of the field.
+        let ender = |(ender, _)| fixed.iter().position(|byte| *byte == ender);
+        let at = cut.terminator.and_then(ender);
+        let mut rest = Vec::new();
+        // The value goes up to the padding, or to the end.
+        let last = fixed.last().copied();
+        if at.is_none() && (cut.pad.is_none() || last != cut.pad) {
+            rest.push(match cut.pad {
+                Some(pad) => seq([bytes(ByteSet::of(&[pad])), end()]),
+                None => end(),
+            });
+        }
+        match (cut.terminator, at) {
+            // The value stops before a terminator.
+            (Some((ender, false)), None) => {
+                rest.push(seq([byte(ByteSet::of(&[ender])), skip(Num::Left)]));
+            }
+            // The value stops after one. A terminator that is also padding
+            // is taken off, unless something else follows it.
+            (Some((ender, true)), Some(at)) if at + 1 == fixed.len() => {
+                let pad = ByteSet::of(&[ender]);
+                rest.push(match cut.pad == Some(ender) {
+                    true => seq([bytes(pad), byte(pad.inverted()), skip(Num::Left)]),
+                    false => skip(Num::Left),
+                });
+            }
+            _ => {}
+        }
+        (!rest.is_empty()).then(|| seq([lit(&fixed), choice(rest)]))
     }
 
     // Numbers.
@@ -1739,6 +1884,55 @@ fn sort(what: &What) -> Option<&'static str> {
             (!integers).then_some("a structure")
         }
     }
+}
+
+/// What an attribute reads when that is bytes or a string.
+fn text(sort: Option<&'static str>) -> Option<&'static str> {
+    sort.filter(|sort| matches!(*sort, "bytes" | "a string"))
+}
+
+/// What is taken off the end of bytes that have this extent, or of a string
+/// that a zero ends when nothing else is said to.
+fn cut(extent: &Extent, zero_ended: bool) -> Cut {
+    let (terminator, pad) = match extent {
+        Extent::Sized {
+            terminator,
+            pad_right,
+            ..
+        } => (*terminator, *pad_right),
+        Extent::Terminated(ender) => (Some(*ender), None),
+    };
+    let zero = zero_ended.then_some((0, false));
+    let ender = terminator.map(|ender| (ender.byte, ender.include));
+    Cut {
+        pad,
+        terminator: ender.or(zero),
+    }
+}
+
+/// The bytes of a constant string in the encoding of a field, or why it is
+/// not compared: a decoder must give the constant for these bytes and for
+/// no others.
+fn encoded(text: &str, encoding: Option<&str>, ended: bool) -> Result<Vec<u8>, String> {
+    let Some(name) = encoding else {
+        return Err("encoding/none for a string that is compared".into());
+    };
+    let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
+    let bytes = match (name.to_ascii_uppercase().as_str(), ended) {
+        ("ASCII" | "US-ASCII", _) => Some(text).filter(|text| text.is_ascii()).map(Into::into),
+        ("UTF-8" | "UTF8", _) => Some(text.into()),
+        ("UTF-16LE", false) => Some(units(u16::to_le_bytes)),
+        ("UTF-16BE", false) => Some(units(u16::to_be_bytes)),
+        // A zero that ends such a string is two bytes in Kaitai, and one
+        // here.
+        ("UTF-16LE" | "UTF-16BE", true) => {
+            return Err(format!("encoding/{name} up to a terminator"));
+        }
+        _ => return Err(format!("encoding/{name}")),
+    };
+    // Bytes that are not text may be read as the replacement character.
+    let bytes = bytes.filter(|_| !text.contains(char::REPLACEMENT_CHARACTER));
+    bytes.ok_or_else(|| "encoding/cannot write a constant".into())
 }
 
 /// Whether a sequence ends inside a byte: its last fields are bit fields

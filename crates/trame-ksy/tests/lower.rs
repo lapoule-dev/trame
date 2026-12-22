@@ -2690,6 +2690,57 @@ enums:
 }
 
 #[test]
+fn bytes_and_strings_are_checked_where_they_are_read() {
+    let of = |lines: &str| {
+        let source = format!("meta:\n  id: t\n  encoding: ASCII\nseq:\n  - id: x\n{lines}\n");
+        lowered(&source).plan
+    };
+    let yes = |plan: &Plan, inputs: &[&[u8]]| {
+        for input in inputs {
+            let found = read(plan, input);
+            assert!(found.contains(": t/x 0.."), "{input:?}: {found}");
+        }
+    };
+    let no = |plan: &Plan, inputs: &[&[u8]]| {
+        for input in inputs {
+            assert_eq!(read(plan, input), "no match", "{input:?}");
+        }
+    };
+    let eq = of("    size: 2\n    valid: '[1, 2]'");
+    yes(&eq, &[b"\x01\x02", b"\x01\x02\x03"]);
+    no(&eq, &[b"\x01\x03", b"\x02\x02", b"\x01", b""]);
+    // Nothing is kept for it.
+    assert_eq!(eq.rules[0].slots, 0);
+    let any = of("    size: 2\n    valid:\n      any-of:\n        - '[1, 2]'\n        - '[2, 1]'");
+    yes(&any, &[b"\x01\x02", b"\x02\x01"]);
+    no(&any, &[b"\x01\x01", b"\x02\x02"]);
+    let eq = of("    type: str\n    size: 2\n    valid:\n      eq: '\"MZ\"'");
+    yes(&eq, &[b"MZ"]);
+    no(&eq, &[b"ZM"]);
+    let any = of("    type: strz\n    valid:\n      any-of: ['\"MZ\"', '\"ZM\"']");
+    yes(&any, &[b"MZ\0", b"ZM\0"]);
+    no(&any, &[b"MZ", b"MM\0", b"MZM\0", b"M\0"]);
+    // Both, when both are written.
+    let both = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[1]', '[2]']");
+    yes(&both, &[b"\x01"]);
+    no(&both, &[b"\x02"]);
+    let neither = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[2]']");
+    no(&neither, &[b"\x01", b"\x02"]);
+    // The value is checked, not the bytes it stands in.
+    let padded = of("    type: str\n    size: 3\n    pad-right: 0\n    valid: '\"a\"'");
+    yes(&padded, &[b"a\0\0"]);
+    no(&padded, &[b"a\0a", b"ab\0"]);
+    // A value that padding never leaves is never read.
+    let never = of("    size: 1\n    pad-right: 0\n    valid: '[0]'");
+    no(&never, &[b"\0", b"a"]);
+
+    // Each element of a repeated field is checked.
+    let each = of("    size: 1\n    valid: '[1]'\n    repeat: expr\n    repeat-expr: 2");
+    yes(&each, &[b"\x01\x01"]);
+    no(&each, &[b"\x01\x02", b"\x02\x01"]);
+}
+
+#[test]
 fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     // The description is lowered when the field is one a plan can say.
     assert_eq!(refused(&with_field("    size: 1")), ["lowered"]);
@@ -2720,9 +2771,38 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    type: u1\n    enum: missing::kinds", "enum/not found"),
         ("    size: kinds::two", "enum/value not found"),
         ("    size: missing::one", "enum/value not found"),
-        ("    size: 1\n    valid: 1", "valid/on bytes"),
-        ("    contents: a\n    valid: 1", "valid/on bytes"),
-        ("    type: strz\n    valid: 1", "valid/on a string"),
+        (
+            "    size: 1\n    valid: 1",
+            "valid/on bytes with other than a constant",
+        ),
+        (
+            "    contents: a\n    valid: '\"a\"'",
+            "valid/on bytes with other than a constant",
+        ),
+        (
+            "    type: strz\n    encoding: ASCII\n    valid: '[97]'",
+            "valid/on a string with other than a constant",
+        ),
+        (
+            "    type: strz\n    encoding: ASCII\n    valid:\n      any-of: ['\"a\"', text]",
+            "valid/on a string with other than a constant",
+        ),
+        (
+            "    size: 1\n    valid:\n      min: '[1]'",
+            "valid/min or max on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      max: '[1]'",
+            "valid/min or max on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      in-enum: true",
+            "valid/in-enum on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      expr: _.length == 1",
+            "expr/bytes: length",
+        ),
         ("    type: f4\n    valid: 1", "valid/on a float"),
         ("    type: f4be\n    valid: 1", "valid/on a float"),
         ("    type: pair\n    valid: 1", "valid/on a structure"),
