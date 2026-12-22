@@ -1,5 +1,6 @@
 use super::build::*;
 use super::*;
+use crate::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use crate::prim::Prim;
 
 const A: u32 = 0;
@@ -370,6 +371,61 @@ fn numbers_wrap_and_compare_as_signed() {
     assert!(!holds(num(2).is_not(2)));
     assert!(!holds(num(0)));
     assert!(holds(num(-5)));
+}
+
+/// Numbers where a division goes wrong first.
+const EDGES: [i64; 14] = [
+    0,
+    1,
+    -1,
+    2,
+    -2,
+    3,
+    -3,
+    7,
+    -7,
+    1 << 32,
+    i64::MIN,
+    i64::MIN + 1,
+    i64::MAX,
+    i64::MAX - 1,
+];
+
+#[test]
+fn a_plan_divides_as_the_expression_language_does() {
+    struct Nothing;
+    impl Env for Nothing {
+        fn name(&self, name: &str) -> Result<Value, EvalError> {
+            Err(EvalError::UnknownName(name.into()))
+        }
+    }
+    let exact = |op, a: i64, b: i64| {
+        let int = |value: i64| Box::new(Expr::Int(value.into()));
+        match eval(&Expr::Binary(op, int(a), int(b)), &Nothing) {
+            // Its numbers are wider: the one result that does not fit,
+            // the lowest number by -1, wraps.
+            Ok(Value::Int(value)) => value as i64,
+            other => panic!("{a} {op:?} {b}: {other:?}"),
+        }
+    };
+    for a in EDGES {
+        // By zero the language fails; a number of a plan never does.
+        assert_eq!(
+            (NumOp::Div.apply(a, 0), NumOp::Rem.apply(a, 0)),
+            (0, 0),
+            "{a}"
+        );
+        for b in EDGES.into_iter().filter(|&b| b != 0) {
+            assert_eq!(NumOp::Div.apply(a, b), exact(BinOp::Div, a, b), "{a} / {b}");
+            assert_eq!(NumOp::Rem.apply(a, b), exact(BinOp::Rem, a, b), "{a} % {b}");
+        }
+    }
+    assert_eq!(NumOp::Div.apply(i64::MIN, -1), i64::MIN);
+    assert_eq!(NumOp::Rem.apply(i64::MIN, -1), 0);
+    let holds = |value: Num| stop(&one(check(value)), b"") == Some(0);
+    assert!(holds((num(-7) / 2).is(-4)));
+    assert!(holds((num(-7) % 2).is(1)));
+    assert!(holds((num(7) % -2).is(-1)));
 }
 
 #[test]
