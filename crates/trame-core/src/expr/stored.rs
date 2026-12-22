@@ -360,6 +360,7 @@ mod tests {
         for src in [
             "a ? b : c ? d : e",
             "not a == b and c or d",
+            "a == false ? true : false",
             "-a.b + ~c[0] * 2.5e-3",
             r#"s.to_i(16) + "é\"\\\t\u0001".length"#,
             "x.as<foo::bar>.items[i + 1].first",
@@ -403,6 +404,18 @@ mod tests {
             let tree = parse(src).unwrap();
             assert_eq!(parse(&tree.to_string()), Ok(tree.clone()), "{src}");
             reads_back(&tree);
+        }
+    }
+
+    #[test]
+    fn what_is_printed_is_what_a_stored_library_holds() {
+        // Changing a letter of it changes every stored library: each text
+        // here is written out.
+        let text = Expr::Str("\u{1}\u{1f} \u{e9}\"\\\n".into());
+        assert_eq!(text.to_string(), r#""\u0001\u001f é\"\\\n""#);
+        // Only a number below zero is put in parentheses.
+        for src in ["0.to_s", "1[0]", "(-1).to_s", "x.as<u1>"] {
+            assert_eq!(parse(src).unwrap().to_string(), src);
         }
     }
 
