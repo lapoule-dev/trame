@@ -7,10 +7,23 @@
 //! among the descriptions it imports.
 //!
 //! What the plan reads is what Kaitai reads when it is handed a file: the
-//! sequence of each type. An instance read at a position is read by Kaitai
-//! only when it is asked for, and the plan does not read it:
-//! [`Lowered::unread`] lists those. A computed instance is written out where
-//! it is used.
+//! sequence of each type, then its instances read at a position, in the
+//! order they are declared. A computed instance is written out where it is
+//! used.
+//!
+//! An instance read at a position is read once each time its type is read.
+//! One that an expression names is read before the field where it is first
+//! named. Its position counts from the start of the stream its type is read
+//! in, or of the one that `io` names: the stream of a structure above
+//! (`_root._io`, `_parent._io`), or that of a structure read before it
+//! (`header._io`). It is a field like another, that holds what is found
+//! there ([`Field::instance`]). Two fields may cover the same bytes: nothing
+//! is checked of that.
+//!
+//! An instance that cannot be written as a plan is left out when no
+//! expression needs it, and [`Lowered::unread`] lists it. Which ones can is
+//! found by trying: the plan is written with none but those that are
+//! needed, then again with more of them as long as it can be written.
 //!
 //! A plan says where each field is, not what it is. [`Lowered::fields`] says
 //! that for each field of the plan: a structure, an array, or bytes read
@@ -76,6 +89,12 @@
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
 //!   Bytes or a string that were not read are equal to no constant.
+//! - Kaitai reads an instance when it is asked for, and a plan reads them
+//!   all: a file in which an instance that nobody asks for cannot be read
+//!   does not match. One under an `if` that does not hold is not read.
+//! - Structures that instances put inside one another without end, as a
+//!   list whose last element points back at its first, go as deep as an
+//!   engine goes, which is an error.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -86,8 +105,8 @@ use crate::model::{
     Size, Switch, Terminator, Type, Valid, ValueType, What,
 };
 use crate::plan::build::{
-    ahead, also, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit, many,
-    num, peek, seq, set, skip, slot, sub, switch, switch_or, times,
+    ahead, also, at, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit,
+    many, num, peek, seq, set, skip, slot, sub, switch, switch_or, times,
 };
 use crate::plan::{ByteSet, MAX_SLOTS, Num, NumOp, Op, Plan, Rule};
 use crate::prim::{Kind, Order, Prim};
@@ -116,8 +135,8 @@ pub struct Lowered {
     /// The names that integers may have: each list is the values of one
     /// enum, with the name of each.
     pub enums: Vec<Vec<(i64, String)>>,
-    /// Instances read at a position, `type/instance`, sorted: the plan does
-    /// not read them.
+    /// Instances read at a position that the plan does not read,
+    /// `type/instance`, sorted: they cannot be written as a plan yet.
     pub unread: Vec<String>,
 }
 
@@ -189,7 +208,41 @@ impl fmt::Display for Unsupported {
 /// The plan that reads the first description of the library, or every
 /// construct that cannot be written as a plan yet, sorted.
 pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
+    let mut read = Instances::new();
+    let mut out = Instances::new();
+    let (mut lowered, mut aside) = settle(library, &read)?;
+    // Each instance is kept or left out once. One that is kept may bring
+    // types whose own instances are then to be tried. They are tried
+    // together, and by halves where that fails.
+    loop {
+        let left: Vec<_> = aside.difference(&out).copied().collect();
+        if left.is_empty() {
+            return Ok(lowered);
+        }
+        let mut groups = vec![&left[..]];
+        while let Some(group) = groups.pop() {
+            let mut more = read.clone();
+            more.extend(group);
+            match settle(library, &more) {
+                Ok(found) => ((lowered, aside), read) = (found, more),
+                Err(_) if group.len() == 1 => out.extend(group),
+                Err(_) => {
+                    let (first, second) = group.split_at(group.len() / 2);
+                    groups.extend([second, first]);
+                }
+            }
+        }
+    }
+}
+
+/// Instances, each as a type and its place among the instances of the type.
+type Instances = BTreeSet<(usize, usize)>;
+
+/// The plan that reads these instances and those that expressions need, with
+/// the instances it leaves aside.
+fn settle(library: &Library, read: &Instances) -> Result<(Lowered, Instances), Vec<Unsupported>> {
     let mut lowerer = Lowerer::new(library);
+    lowerer.wanted.clone_from(read);
     let Some(&root) = lowerer.roots.first() else {
         return Err(vec![unsupported("", "library/no description")]);
     };
@@ -274,7 +327,8 @@ struct Lowerer<'a> {
     /// writes it.
     gives: HashMap<usize, Vec<Expr>>,
     /// What each field is asked for of the structure it reads, as a type
-    /// and the place of the field in its sequence.
+    /// and the place of the field in it: in its sequence, or after it for
+    /// an instance.
     asked: HashMap<(usize, usize), Vec<Expr>>,
     /// The constants that bytes and strings are compared with. The number
     /// of each is its place, from 1 on.
@@ -285,6 +339,9 @@ struct Lowerer<'a> {
     /// Likewise for what a type takes from outside or gives back, as the
     /// type and the value it writes.
     among: HashMap<(usize, String), BTreeSet<i64>>,
+    /// Instances that are read: those asked for from the start, and those
+    /// that an expression needs.
+    wanted: Instances,
     changed: bool,
 
     // What one pass writes.
@@ -301,7 +358,8 @@ struct Lowerer<'a> {
     /// Where each enum is in that list, by its address in the library.
     enum_ids: HashMap<usize, usize>,
     refused: BTreeSet<Unsupported>,
-    unread: BTreeSet<String>,
+    /// Instances that are not read.
+    aside: Instances,
 }
 
 /// What `_` stands for.
@@ -326,6 +384,16 @@ struct Bits {
     followed: bool,
 }
 
+/// Where an instance is read.
+struct Away {
+    pos: Num,
+    end: Num,
+    /// What the position must be, checked first.
+    good: Option<Op>,
+    /// The start of its stream when it is not that of its type.
+    stream: Option<Num>,
+}
+
 /// Where a rule is in the writing of its body.
 struct Scope {
     key: Key,
@@ -345,6 +413,17 @@ struct Scope {
     among: BTreeSet<i64>,
     /// How many fields of the sequence are read.
     read: usize,
+    /// The instance being written, by its place after the sequence.
+    reading: Option<usize>,
+    /// The instances that are written, by their places in the type.
+    done: BTreeSet<usize>,
+    /// What reads the instances that the field being written needs, before
+    /// it.
+    early: Vec<Op>,
+    /// Where the instance about to be written is read.
+    away: Option<Away>,
+    /// The start of the stream being read, when it is not that of the type.
+    stream: Option<Num>,
     /// Whether the field being written is read too: its checks come after
     /// it, and may name it.
     own: bool,
@@ -367,9 +446,19 @@ impl Scope {
         self.slots - 1
     }
 
+    /// The place in the type of the field being written.
+    fn place(&self) -> usize {
+        self.reading.unwrap_or(self.read)
+    }
+
+    /// How many fields of the sequence can be named.
+    fn known(&self) -> usize {
+        self.read + usize::from(self.own && self.reading.is_none())
+    }
+
     /// The slot that keeps the number of a field.
-    fn hold(&mut self, attr: &Attr) -> usize {
-        let Some(id) = &attr.id else {
+    fn hold(&mut self, id: Option<&String>) -> usize {
+        let Some(id) = id else {
             return self.take();
         };
         if let Some(&held) = self.held.get(id) {
@@ -441,6 +530,7 @@ impl<'a> Lowerer<'a> {
             constants: Vec::new(),
             compared: HashMap::new(),
             among: HashMap::new(),
+            wanted: Instances::new(),
             changed: false,
             rules: Vec::new(),
             index: HashMap::new(),
@@ -451,7 +541,7 @@ impl<'a> Lowerer<'a> {
             enums: Vec::new(),
             enum_ids: HashMap::new(),
             refused: BTreeSet::new(),
-            unread: BTreeSet::new(),
+            aside: Instances::new(),
         }
     }
 
@@ -466,7 +556,7 @@ impl<'a> Lowerer<'a> {
         self.enums.clear();
         self.enum_ids.clear();
         self.refused.clear();
-        self.unread.clear();
+        self.aside.clear();
         // Nobody calls the first type: nothing can be handed to it.
         if !self.nodes[root].ty.params.is_empty() {
             let at = self.nodes[root].path.clone();
@@ -496,7 +586,7 @@ impl<'a> Lowerer<'a> {
         !self.changed
     }
 
-    fn finish(self) -> Result<Lowered, Vec<Unsupported>> {
+    fn finish(self) -> Result<(Lowered, Instances), Vec<Unsupported>> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
@@ -507,12 +597,19 @@ impl<'a> Lowerer<'a> {
             let at = &plan.rules[error.rule].name;
             return Err(vec![unsupported(at, format!("plan/{}", error.what))]);
         }
-        Ok(Lowered {
+        let named = |&(ty, index): &(usize, usize)| {
+            let node: &Node = &self.nodes[ty];
+            format!("{}/{}", node.path, node.ty.instances[index].id)
+        };
+        let mut unread: Vec<String> = self.aside.iter().map(named).collect();
+        unread.sort();
+        let lowered = Lowered {
             plan,
             fields: self.shapes,
             enums: self.enums,
-            unread: self.unread.into_iter().collect(),
-        })
+            unread,
+        };
+        Ok((lowered, self.aside))
     }
 
     fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
@@ -783,6 +880,11 @@ impl<'a> Lowerer<'a> {
             which: HashMap::new(),
             among: BTreeSet::new(),
             read: 0,
+            reading: None,
+            done: BTreeSet::new(),
+            early: Vec::new(),
+            away: None,
+            stream: None,
             own: false,
             bits: None,
             it: It::Nothing,
@@ -791,19 +893,18 @@ impl<'a> Lowerer<'a> {
             depth: 0,
             expanding: Vec::new(),
         };
-        for instance in &ty.instances {
-            if matches!(instance.body, InstanceBody::Read { .. }) {
-                self.unread.insert(format!("{path}/{}", instance.id));
-            }
-        }
         let mut body = match &ty.endian {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
             Some(Endian::Switch(choice)) => {
                 let (on, keys) = self.chosen(&mut scope, choice);
                 let (mut cases, mut default) = (Vec::new(), None);
+                // What the order depends on is read before it is known.
+                let mut ops = std::mem::take(&mut scope.early);
+                let done = scope.done.clone();
                 for ((_, order), key) in choice.cases.iter().zip(keys) {
                     scope.order = Some(*order);
+                    scope.done.clone_from(&done);
                     let body = self.seq(&mut scope, ty);
                     match key {
                         None => default = Some(Box::new(body)),
@@ -811,7 +912,14 @@ impl<'a> Lowerer<'a> {
                         Some(None) => self.refuse(&scope, "switch/case that is not a constant"),
                     }
                 }
-                Op::Switch { on, cases, default }
+                let choice = Op::Switch { on, cases, default };
+                match ops.is_empty() {
+                    true => choice,
+                    false => {
+                        ops.push(choice);
+                        Op::Seq(ops)
+                    }
+                }
             }
             _ => self.seq(&mut scope, ty),
         };
@@ -885,8 +993,142 @@ impl<'a> Lowerer<'a> {
         }
         scope.bits = None;
         scope.read = ty.seq.len();
+        for (index, instance) in ty.instances.iter().enumerate() {
+            let InstanceBody::Read { .. } = instance.body else {
+                continue;
+            };
+            if self.wanted.contains(&(scope.ty, index)) {
+                self.reach(scope, index);
+            } else if !scope.done.contains(&index) {
+                self.aside.insert((scope.ty, index));
+            }
+        }
+        ops.append(&mut scope.early);
         scope.at = path;
         Op::Seq(ops)
+    }
+
+    /// Writes what reads an instance, once, before the field being written.
+    fn reach(&mut self, scope: &mut Scope, index: usize) {
+        let ty = self.nodes[scope.ty].ty;
+        let instance = &ty.instances[index];
+        let InstanceBody::Read { pos, io, attr } = &instance.body else {
+            unreachable!("only what is read is reached");
+        };
+        if scope.done.contains(&index) {
+            return;
+        }
+        if scope.expanding.contains(&instance.id) {
+            self.refuse(scope, "instance/defined by itself");
+            return;
+        }
+        if self.wanted.insert((scope.ty, index)) {
+            self.changed = true;
+        }
+        let path = &self.nodes[scope.ty].path;
+        let bits = match attr.what {
+            What::Bits { order, .. } => Some(Bits {
+                taken: 0,
+                order: order.unwrap_or_else(|| self.bit_order(scope.ty)),
+                turned: false,
+                followed: false,
+            }),
+            _ => None,
+        };
+        // The instance is written from the same rule, and as if nothing
+        // else was being written.
+        let inner = Scope {
+            key: scope.key,
+            ty: scope.ty,
+            order: scope.order,
+            slots: scope.slots,
+            held: std::mem::take(&mut scope.held),
+            members: std::mem::take(&mut scope.members),
+            which: std::mem::take(&mut scope.which),
+            among: BTreeSet::new(),
+            read: scope.read,
+            reading: Some(ty.seq.len() + index),
+            done: std::mem::take(&mut scope.done),
+            early: std::mem::take(&mut scope.early),
+            away: None,
+            stream: None,
+            own: false,
+            bits,
+            it: It::Nothing,
+            index: None,
+            at: format!("{path}/{}", instance.id),
+            depth: scope.depth,
+            expanding: std::mem::take(&mut scope.expanding),
+        };
+        let outer = std::mem::replace(scope, inner);
+        scope.expanding.push(instance.id.clone());
+        scope.away = self.away(scope, pos.as_ref(), io.as_ref());
+        if scope.away.is_some() {
+            let ops = self.attr(scope, attr);
+            scope.early.extend(ops);
+        }
+        scope.expanding.pop();
+        scope.done.insert(index);
+        let inner = std::mem::replace(scope, outer);
+        scope.slots = inner.slots;
+        scope.held = inner.held;
+        scope.members = inner.members;
+        scope.which = inner.which;
+        scope.done = inner.done;
+        scope.early = inner.early;
+        scope.expanding = inner.expanding;
+    }
+
+    /// Where an instance is read: its position in the stream of its type,
+    /// or in the one that `io` names, up to the end of that stream.
+    fn away(&mut self, scope: &mut Scope, pos: Option<&Expr>, io: Option<&Expr>) -> Option<Away> {
+        let Some(pos) = pos else {
+            self.refuse(scope, "instance/with no position");
+            return None;
+        };
+        let pos = self.num(scope, pos);
+        let good = match pos {
+            Num::Const(0..) => None,
+            _ => Some(check(pos.clone().at_least(0))),
+        };
+        // The stream of the first type is its own.
+        let root = self.nodes[scope.ty].parent.is_none();
+        let own = |io: &&Expr| match chain(io).as_deref() {
+            Some(["_io"]) => true,
+            Some(["_root", "_io"]) => root,
+            _ => false,
+        };
+        let Some(io) = io.filter(|io| !own(io)) else {
+            return Some(Away {
+                pos: self.start(scope) + pos,
+                end: Num::Pos + Num::Left,
+                good,
+                stream: None,
+            });
+        };
+        // A stream is named as one, or by a computed instance.
+        let stands = |name: &str| {
+            let mut instances = self.nodes[scope.ty].ty.instances.iter();
+            instances.any(|one| one.id == name && matches!(one.body, InstanceBody::Value { .. }))
+        };
+        let named = match chain(io).as_deref() {
+            Some([.., "_io"]) => true,
+            Some([name]) => stands(name),
+            _ => false,
+        };
+        if !named {
+            self.refuse(scope, "instance/io that is not the stream of a structure");
+            return None;
+        }
+        let of = |member: &str| Expr::Member(Box::new(io.clone()), member.into());
+        let start = self.num(scope, &of(START));
+        let size = self.num(scope, &of("size"));
+        Some(Away {
+            pos: start.clone() + pos,
+            end: start.clone() + size,
+            good,
+            stream: Some(start),
+        })
     }
 
     // Fields.
@@ -911,13 +1153,14 @@ impl<'a> Lowerer<'a> {
             index
         });
         let name = scope.at.rsplit('/').next().unwrap_or_default().to_string();
+        let after = self.nodes[scope.ty].ty.seq.len();
         let shape = Field {
             name,
             reading,
             names,
-            instance: None,
+            instance: scope.reading.map(|place| place - after),
         };
-        let ids = self.field_ids.entry((scope.ty, scope.read)).or_default();
+        let ids = self.field_ids.entry((scope.ty, scope.place())).or_default();
         if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {
             return id;
         }
@@ -943,6 +1186,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn attr(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {
+        let away = scope.away.take();
         // A repeated field is one field around those of its elements.
         let id = match attr.repeat {
             Some(_) => self.field(scope, attr, Reading::Array),
@@ -968,17 +1212,27 @@ impl<'a> Lowerer<'a> {
         }
         // What is said once, before the first element.
         let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
+        scope.stream = away.as_ref().and_then(|away| away.stream.clone());
         let count = match &attr.repeat {
             Some(Repeat::Times(count)) => self.num(scope, count),
             _ => num(0),
         };
 
+        // An instance that has the name of a field cannot be named.
+        let name = match scope.reading {
+            Some(place) => {
+                let ty = self.nodes[scope.ty].ty;
+                let id = &ty.instances[place - ty.seq.len()].id;
+                Some(id).filter(|id| self.instance_at(scope.ty, id) == Some(place))
+            }
+            None => attr.id.as_ref(),
+        };
         let named = |id: &String| self.kept.contains(&(scope.ty, id.clone()));
-        let kept = attr.id.as_ref().is_some_and(named);
+        let kept = name.is_some_and(named);
         let until = matches!(attr.repeat, Some(Repeat::Until(_)));
         let wanted = kept || until || attr.valid.is_some();
         let sort = sort(&attr.what);
-        let value = (wanted && sort.is_none()).then(|| scope.hold(attr));
+        let value = (wanted && sort.is_none()).then(|| scope.hold(name));
 
         // One element, with what is checked of it.
         scope.index = attr.repeat.as_ref().map(|_| None);
@@ -1049,10 +1303,18 @@ impl<'a> Lowerer<'a> {
                 ops.push(check(slot(flag).is_not(0)));
             }
         }
-        match cond {
-            Some(cond) => vec![switch_or(cond, [case(0, nothing())], Op::Seq(ops))],
-            None => ops,
+        scope.stream = None;
+        if let Some(Away { pos, end, good, .. }) = away {
+            let found = at(pos, end, Op::Seq(ops));
+            ops = good.into_iter().chain([found]).collect();
         }
+        if let Some(cond) = cond {
+            ops = vec![switch_or(cond, [case(0, nothing())], Op::Seq(ops))];
+        }
+        // What the field needs is read before it, whether it is read or not.
+        let mut before = std::mem::take(&mut scope.early);
+        before.append(&mut ops);
+        before
     }
 
     /// One element of an attribute, as a field, with what must follow it.
@@ -1281,7 +1543,10 @@ impl<'a> Lowerer<'a> {
                 // Where the stream of the callee starts: here, or where
                 // this one does.
                 "_io" if narrowed => Num::Pos,
-                "_io" => self.start(scope),
+                "_io" => match &scope.stream {
+                    Some(start) => start.clone(),
+                    None => self.start(scope),
+                },
                 "_parent" => self.num(scope, &strip(&need)),
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.num(scope, &need),
@@ -1293,12 +1558,12 @@ impl<'a> Lowerer<'a> {
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
         // What the rule gives back, and what this field is asked for of it.
-        let asked = self.asked.get(&(scope.ty, scope.read));
+        let asked = self.asked.get(&(scope.ty, scope.place()));
         let wanted = |give: &Expr| asked.is_some_and(|asked| asked.contains(give));
         let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
         let into: Vec<Option<usize>> = gives
             .iter()
-            .map(|give| wanted(give).then(|| scope.member(scope.read, give)))
+            .map(|give| wanted(give).then(|| scope.member(scope.place(), give)))
             .collect();
         self.fitted(scope, attr, id, before, call_into(rule, given, into))
     }
@@ -1408,13 +1673,37 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The attribute at a place of a type: a field of its sequence, or an
+    /// instance after them.
+    fn attr_at(&self, ty: usize, place: usize) -> &'a Attr {
+        let ty = self.nodes[ty].ty;
+        match ty.seq.get(place) {
+            Some(attr) => attr,
+            None => match &ty.instances[place - ty.seq.len()].body {
+                InstanceBody::Read { attr, .. } => attr,
+                InstanceBody::Value { .. } => unreachable!("only what is read has a place"),
+            },
+        }
+    }
+
+    /// The place of an instance read at a position, by its name: nothing
+    /// when a parameter or a field has that name.
+    fn instance_at(&self, ty: usize, name: &str) -> Option<usize> {
+        let ty = self.nodes[ty].ty;
+        let index = ty.instances.iter().position(|one| one.id == name)?;
+        let shadowed = ty.params.iter().any(|param| param.id == name)
+            || ty.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
+        let read = matches!(ty.instances[index].body, InstanceBody::Read { .. });
+        (read && !shadowed).then_some(ty.seq.len() + index)
+    }
+
     /// Which constant a field of this type is, by its name, or the refusal
     /// of what cannot be compared with a constant. Nothing for a name that
     /// is not one of a field, of a parameter or of the language.
     fn which_field(&mut self, scope: &mut Scope, name: &str) -> Option<Num> {
         let ty = self.nodes[scope.ty].ty;
         let index = match name {
-            "_" if !matches!(scope.it, It::Nothing) => scope.read,
+            "_" if !matches!(scope.it, It::Nothing) => scope.place(),
             "_index" | "_sizeof" => return Some(self.unlike(scope, "a number")),
             name if name.starts_with('_') => return Some(self.name(scope, name)),
             _ => {
@@ -1422,17 +1711,20 @@ impl<'a> Lowerer<'a> {
                     return Some(self.unlike(scope, "a parameter"));
                 }
                 let is = |attr: &Attr| attr.id.as_deref() == Some(name);
-                let index = ty.seq.iter().position(is)?;
-                if ty.seq[index].repeat.is_some() {
+                let instance = self.instance_at(scope.ty, name);
+                let index = ty.seq.iter().position(is).or(instance)?;
+                if self.attr_at(scope.ty, index).repeat.is_some() {
                     return Some(self.unlike(scope, "an array"));
                 }
-                if index >= scope.read + usize::from(scope.own) {
+                if instance.is_some() {
+                    self.reach(scope, index - ty.seq.len());
+                } else if index >= scope.known() {
                     return Some(self.bad(scope, "expr/field that is not read yet"));
                 }
                 index
             }
         };
-        let sort = sort(&ty.seq[index].what).unwrap_or("a number");
+        let sort = sort(&self.attr_at(scope.ty, index).what).unwrap_or("a number");
         let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
         if scope.among.iter().any(unlike) {
             return Some(self.unlike(scope, sort));
@@ -1537,11 +1829,11 @@ impl<'a> Lowerer<'a> {
                 ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
             }
         }
-        let compared = self.compared.get(&(scope.ty, scope.read));
+        let compared = self.compared.get(&(scope.ty, scope.place()));
         if let Some(compared) = compared.cloned() {
-            let next = scope.which.get(&scope.read).copied();
+            let next = scope.which.get(&scope.place()).copied();
             let kept = next.unwrap_or_else(|| scope.take());
-            scope.which.insert(scope.read, kept);
+            scope.which.insert(scope.place(), kept);
             let mut found = Vec::new();
             for number in compared {
                 let fixed = self.constants[number as usize - 1].clone();
@@ -1673,7 +1965,8 @@ impl<'a> Lowerer<'a> {
 
     fn binary(&mut self, scope: &mut Scope, op: BinOp, a: &Expr, b: &Expr) -> Num {
         // What is left of the stream, said in two parts.
-        if op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
+        let own = scope.stream.is_none();
+        if own && op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
             return Num::Left;
         }
         if matches!(op, BinOp::Div | BinOp::Rem) {
@@ -1756,6 +2049,9 @@ impl<'a> Lowerer<'a> {
                 {
                     return self.read(scope, &ty.seq[index], index, name);
                 }
+                if let Some(place) = self.instance_at(scope.ty, name) {
+                    return self.read(scope, self.attr_at(scope.ty, place), place, name);
+                }
                 match ty.instances.iter().find(|instance| instance.id == name) {
                     Some(instance) => self.instance(scope, instance),
                     None => self.bad(scope, "expr/name not found"),
@@ -1773,7 +2069,10 @@ impl<'a> Lowerer<'a> {
         if let Some(sort) = sort(&attr.what) {
             return self.bad(scope, format!("expr/{sort} as a value"));
         }
-        if index >= scope.read + usize::from(scope.own) {
+        let after = self.nodes[scope.ty].ty.seq.len();
+        if index >= after {
+            self.reach(scope, index - after);
+        } else if index >= scope.known() {
             return self.bad(scope, "expr/field that is not read yet");
         }
         if self.kept.insert((scope.ty, name.to_string())) {
@@ -1785,7 +2084,7 @@ impl<'a> Lowerer<'a> {
     /// A computed instance, written out where it is used.
     fn instance(&mut self, scope: &mut Scope, instance: &Instance) -> Num {
         let InstanceBody::Value { value, cond, .. } = &instance.body else {
-            return self.bad(scope, "expr/instance read at a position");
+            unreachable!("an instance that is read is a field");
         };
         if scope.expanding.contains(&instance.id) {
             return self.bad(scope, "instance/defined by itself");
@@ -1827,7 +2126,11 @@ impl<'a> Lowerer<'a> {
             return self.outside(scope, whole);
         }
         if matches!(base, Expr::Name(io) if io == "_io") {
+            if scope.stream.is_some() {
+                return self.bad(scope, "expr/_io in what is read in another stream");
+            }
             return match name {
+                START => self.start(scope),
                 "eof" => Num::Left.is(0),
                 "pos" => Num::Pos - self.start(scope),
                 "size" => Num::Pos + Num::Left - self.start(scope),
@@ -1846,7 +2149,9 @@ impl<'a> Lowerer<'a> {
             let ty = self.nodes[scope.ty].ty;
             let (first, rest) = (names[0], &names[1..]);
             if let Some(field) = self.structure(scope, first) {
-                if first != "_" && field >= scope.read {
+                if first != "_" && field >= ty.seq.len() {
+                    self.reach(scope, field - ty.seq.len());
+                } else if first != "_" && field >= scope.read {
                     return self.bad(scope, "expr/field that is not read yet");
                 }
                 return self.given(scope, field, rest);
@@ -1879,14 +2184,15 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The field that holds one structure of a known type, by the name an
-    /// expression gives it: a field of the sequence, or `_` for the element
-    /// a repetition just read.
+    /// expression gives it: a field of the sequence, an instance read at a
+    /// position, or `_` for the element a repetition just read.
     fn structure(&self, scope: &Scope, name: &str) -> Option<usize> {
         let ty = self.nodes[scope.ty].ty;
-        let one = |index: usize| matches!(ty.seq[index].what, What::User { .. });
+        let attr = |place: usize| self.attr_at(scope.ty, place);
+        let one = |place: usize| matches!(attr(place).what, What::User { .. });
         if name == "_" {
             let read = matches!(scope.it, It::Other("a structure"));
-            return (read && one(scope.read)).then_some(scope.read);
+            return (read && one(scope.place())).then_some(scope.place());
         }
         if ty.params.iter().any(|param| param.id == name) {
             return None;
@@ -1894,22 +2200,22 @@ impl<'a> Lowerer<'a> {
         let index = ty
             .seq
             .iter()
-            .position(|attr| attr.id.as_deref() == Some(name))?;
-        (one(index) && ty.seq[index].repeat.is_none()).then_some(index)
+            .position(|attr| attr.id.as_deref() == Some(name))
+            .or_else(|| self.instance_at(scope.ty, name))?;
+        (one(index) && attr(index).repeat.is_none()).then_some(index)
     }
 
     /// A value of the structure a field holds, named from that structure
     /// on. Asking for it is what makes the rule of the structure give it
     /// back and the field keep it, the next time everything is written.
     fn given(&mut self, scope: &mut Scope, field: usize, names: &[&str]) -> Num {
-        let ty = self.nodes[scope.ty].ty;
         // The stream of a structure is the one it was read from: where that
         // stream is by now is not something the structure knew when it ended.
         let stream = names.iter().position(|name| *name == "_io");
-        if stream.is_some_and(|at| names[at + 1..] != ["size"]) {
+        if stream.is_some_and(|at| !matches!(names[at + 1..], ["size" | START])) {
             return self.bad(scope, "expr/stream of a structure, other than its size");
         }
-        let What::User { path, .. } = &ty.seq[field].what else {
+        let What::User { path, .. } = &self.attr_at(scope.ty, field).what else {
             unreachable!("a field that holds one structure");
         };
         let Some(callee) = self.find_type(scope.ty, path) else {
@@ -1958,12 +2264,11 @@ impl<'a> Lowerer<'a> {
                     return "expr/member of a parameter".into();
                 }
                 let field = ty.seq.iter().find(|attr| attr.id.as_ref() == Some(base));
-                let instance = ty.instances.iter().find(|instance| instance.id == *base);
-                match (field, instance) {
-                    (Some(attr), _) if attr.repeat.is_some() => format!("expr/array: {name}"),
-                    (Some(attr), _) => of(sort(&attr.what)),
-                    (None, Some(_)) => "expr/instance read at a position".into(),
-                    (None, None) => "expr/name not found".into(),
+                let instance = self.instance_at(scope.ty, base);
+                match field.or(instance.map(|place| self.attr_at(scope.ty, place))) {
+                    Some(attr) if attr.repeat.is_some() => format!("expr/array: {name}"),
+                    Some(attr) => of(sort(&attr.what)),
+                    None => "expr/name not found".into(),
                 }
             }
             Expr::Member(of, member) => self.member_of(scope, of, member),
@@ -2280,10 +2585,9 @@ fn reads_left(value: &Num) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::build::at;
 
-    /// The lowering does not read at a position yet: what it will write
-    /// there is guarded like the rest.
+    /// Both numbers of a place are guarded before it is gone to, and what is
+    /// read there is guarded there.
     #[test]
     fn a_division_is_guarded_where_a_plan_reads_somewhere_else() {
         let mut op = at(slot(0) / slot(1), slot(2) % slot(3), skip(num(8) / slot(4)));

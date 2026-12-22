@@ -23,7 +23,8 @@ seq:
     type: u1
 ";
 
-/// The same, with an instance the parser leaves unread.
+/// The same, with an instance the parser leaves unread: what it names as
+/// its stream is a number.
 const FAR: &str = "\
 meta:
   id: far
@@ -32,6 +33,7 @@ seq:
     type: u1
 instances:
   far:
+    io: n
     pos: 0
     type: u1
 ";
