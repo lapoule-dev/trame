@@ -1495,7 +1495,8 @@ Raised by the decision on what parsing gives (5.9):
       the model; it is lowered to a plan that both engines run; and the
       values the test suite states for it are found. The first measure
       on the test suite is the report of 2026-12-22 on Kaitai's tests:
-      337 of 339 imported, 333 read with their imports, 257 lowered;
+      337 of 339 imported, 333 read with their imports, 257 lowered; and
+      of its 320 specifications 228 pass (point 46);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1558,6 +1559,41 @@ Raised by the decision on what parsing gives (5.9):
     `Library::define` (point 43) is still there. No engine reads a
     composite yet: the lowering refuses a type parameter as it does a
     composite (`enrich/composite`).
+46. **What Kaitai's test suite says (step 2 of 11.1, point 44).** The
+    `suite` command reads each of the 320 specifications with both
+    engines and judges its asserts (report of 2026-12-22 on the suite):
+    228 pass, 69 are refused by the lowering, 11 are not fully judged,
+    12 contradict trame, and the engines never disagree. As built, to
+    confirm:
+    - what is judged is the data trame writes, the JSON, walked beside
+      the model. A computed value is not in it: the evaluator of
+      expressions works it out, and the engines are asked by lowering
+      the description again with a field that matches only when the two
+      sides are equal, where that can be lowered (120 asserts of 285);
+    - an error expected passes when both engines say no match: the
+      reason is printed, not compared with the name of Kaitai's error;
+    - the command ends with 0 only when nothing trame read is
+      contradicted. A refusal and an assert that cannot be judged do not
+      count: they are work left to do;
+    - a float held in four bytes is compared as four bytes; bytes that
+      are not text in the encoding said count as a value found.
+
+    Faults of trame that the suite shows, to fix: the padding of bytes
+    and strings is cut before the terminator is looked for, and Kaitai
+    looks for the terminator first (point 31 said the opposite, as a
+    reading); a string in UTF-16 ends at one zero byte, not at two; a
+    repetition whose element takes no byte is refused, and Kaitai reads
+    it (points 22 and 38); an instance of the type's own type is read
+    without end (point 36, decided). A reading to change: `_root`, in a
+    first type that reads itself, is the outermost structure, where for
+    trame each is its own root.
+
+    Readings the suite confirms: division rounds down and the remainder
+    has the sign of the divisor, by any divisor (point 30); a bit field
+    is never signed. Readings it contradicts without a failure: a
+    computed instance whose `if` does not hold is nothing for Kaitai,
+    and a number for trame (point 22). On a number cast to a type that
+    cannot hold it (point 42) the suite is silent.
 
 ## 15. References
 

@@ -1,0 +1,119 @@
+# The values Kaitai's test suite expects, found by trame
+
+Date: 2026-12-22. Brief, section 11.1, step 2, the third level: a
+description of Kaitai is not only imported and lowered, the values its
+test suite states for it are found. The suite has 320 specifications, each
+a description, a file of bytes, and asserts: an expression on what was
+read, and the value it must have, or the error that must come.
+
+## Reproduce
+
+```sh
+git submodule update --init kaitai/tests
+cargo run --release -p trame-bench --bin suite -- kaitai/tests \
+  https://github.com/kaitai-io/kaitai_struct_tests \
+  > reports/2026-12-22-kaitai-suite-output.md
+```
+
+The run is deterministic and takes no seed or budget: two runs give the
+same bytes. It ends with 1, since some asserts fail. Every figure below
+comes from [`2026-12-22-kaitai-suite-output.md`](2026-12-22-kaitai-suite-output.md),
+the unedited output.
+
+## How it judges
+
+Both engines read the bytes. What is judged is the data trame writes, the
+JSON a user gets, walked beside the model of the description, which says
+what the JSON does not: text from bytes, the name of an enum, the type of
+a structure. Both sides of an assert are expressions of Kaitai's language,
+read by trame's own parser of expressions.
+
+A computed instance is not in the data. The evaluator of expressions
+works it out, and so that it does not only test itself, the engines are
+asked too: the description is lowered again with one more field, which
+matches only when the two sides are equal. That can be asked for 120 of
+the 285 asserts concerned; for the others the output names the construct
+that stops the lowering.
+
+Where an error is expected, the specification passes when both engines
+say that the bytes do not match. The output prints trame's reason beside
+the error expected: the 30 were read, and each reason fits.
+
+## Result
+
+| Outcome | Specifications |
+|---|---:|
+| passes | 228 |
+| refused: the description is not lowered | 69 |
+| not judged: what could be judged holds, an assert could not be | 11 |
+| fails | 9 |
+| values expected, and the bytes do not match | 2 |
+| the engines give up | 1 |
+| the engines disagree | 0 |
+| an error expected, and none given | 0 |
+
+Of the 1 141 asserts on bytes that were read, 1 093 hold. Of the 228 that
+pass, 198 pass on values and 30 on an error expected.
+
+## What fails, by cause
+
+Twelve specifications contradict trame. Four causes are faults of trame,
+one is a reading that Kaitai does not share, one is not a fault.
+
+| Cause | Specifications | Whose |
+|---|---|---|
+| The padding is cut before the terminator is looked for. With the same byte as `terminator` and `pad-right`, and `include: true`, Kaitai keeps the terminator: it looks for it first. | `bytes_pad_term_equal`, `str_pad_term_equal`, `str_eos_pad_term_equal` | trame |
+| A string in UTF-16 with a terminator ends at one zero byte. It ends at two, at an even place: the low byte of U+0200 is zero. | `str_pad_term_utf16`, `term_strz_utf16_v1` to `_v4` | trame |
+| A repetition whose element takes no byte is refused as one that does not move. Kaitai reads it: a terminator that is not consumed, twice. | `repeat_n_term_bytes` | trame |
+| An instance of the first type's own type, read whether asked for or not, is read without end. Kaitai reads an instance when asked. | `cast_to_top` | trame (point 36: decided, to do) |
+| `_root`, in a first type that reads itself, is the outermost structure. For trame each is its own root. | `nav_root_recursive` | a reading to change |
+| The data read before an error is expected (`ks-debug`). trame gives no data for a file that does not match. | `debug_array_user_eof_exception` | not a fault |
+
+## What stands in the way
+
+69 specifications are refused by the lowering. The first lines, with the
+count of those that nothing else stops:
+
+| Construct | Specifications | Alone |
+|---|---:|---:|
+| `process: xor` | 16 | 14 |
+| A structure read up to a terminator | 8 | 6 |
+| A structure as a value | 5 | 3 |
+| An array as a value | 4 | 1 |
+| A `process` written outside the description | 4 | 3 |
+| `parent` set on a field | 3 | 1 |
+| A terminator or padding around a structure | 3 | 2 |
+| Bit fields under a condition, repeated, or over more than eight bytes | 6 | 6 |
+
+## What the suite says of readings taken without proof
+
+- **Bit fields.** Where they are lowered, everything agrees: both bit
+  orders, enums, the alignment to the next byte, the end of the bytes (19
+  specifications). A bit field is never signed. For those still refused
+  the values wait: in the middle of a byte `_io.pos` counts the byte
+  begun; `_io.eof` does not hold while bits of the last byte are left;
+  repeated bit fields are packed with no alignment between them; 64 bits
+  that start inside a byte span nine.
+- **Division.** The quotient is rounded down and the remainder has the
+  sign of the divisor: -9837 / 13 is -757 and -9837 % 13 is 4. Both
+  engines give that, by any divisor (brief, point 30).
+- **What is not read.** A computed instance whose `if` does not hold is
+  nothing, and stays nothing when another names it. For trame it is a
+  number (point 22). No data shows it, so those specifications pass.
+- **Casts of a number to a type that cannot hold it.** The suite is
+  silent: the reading of point 42 stays a reading.
+- **Instances.** One whose `if` does not hold is not read, even at a
+  place that does not exist; one that an expression asks for and that
+  fails its `valid` is an error. trame agrees on both.
+
+## What this does not say
+
+- A specification that passes says that what trame reads is what Kaitai
+  reads, for the asserts the suite makes, on the one file it gives.
+- 23 of the 228 rest in part on the evaluator alone, for a computed value
+  that no engine works out: the output lists them by construct.
+- 29 asserts in 11 specifications are not judged: text in IBM437 and in
+  Shift-JIS, which trame gives as bytes; an instance left unread; the
+  order of bytes against a written list; the stream of a choice.
+- The 156 descriptions that a parser must refuse (`formats_err`) are not
+  run.
