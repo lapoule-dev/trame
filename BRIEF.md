@@ -62,7 +62,8 @@ lineage.
 - No decryption, no custom decompression beyond trying standard codecs.
 - No GUI. A CLI, a JSON report and a static HTML map are enough.
 - No LLM and no neural network before milestone M10. When they come, they
-  propose; they never judge.
+  propose; they never judge. A learned value may steer a search (section
+  12.1); acceptance and ranking stay with the judge.
 - Do not embed or link the Kaitai compiler (GPL). Reading and emitting `.ksy`
   files with our own code is fine.
 
@@ -373,6 +374,10 @@ partial structure has decoded a length, what follows is determined: exploit
 that. Expansions are moves (8.0): only legal continuations are generated.
 This is the reference that evolution must beat.
 
+Write R1 against a small game interface: a state, its legal moves, applying a
+move, and the outcome of a finished game. MCTS runs on it now; a learned
+search can run on the same game later (section 12.1).
+
 ### 8.3 Evolution
 
 ```
@@ -527,6 +532,7 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 | **M8** | CLI, JSON report, HTML byte map, `.ksy` export, next-evidence suggestion | Usable end to end on an unseen file | — |
 | **M9** | Comparison with Cweex, codecforge, autostruct and BinaryInferno on the sealed set | Clear advantage on at least one regime | Consider contributing the useful parts upstream |
 | **M10** | Learned proposer (section 12) | Gain at equal compute on unseen format families, larger than seed-to-seed variance | Leave it out |
+| **M11** | Search in the style of AlphaGo (section 12.1), to be refined | Gain at equal compute, network cost included, over the best search kept so far, on unseen format families | Leave it out |
 
 ## 12. Learned proposer (M10, not before)
 
@@ -553,6 +559,30 @@ labelled instances outside the sealed set.
 
 An LLM as an additional proposer of blocks comes after this, under the same
 rules, with every surprising gain audited for evaluator exploitation.
+
+### 12.1 Search in the style of AlphaGo (after M10, to be refined)
+
+The design leaves room for a search of the AlphaGo and AlphaZero family: a
+tree search guided by learned functions and trained on its own games. This is
+a direction, not yet a specification.
+
+- **The game.** A state is a valid partial structure. The legal moves are the
+  verified moves of section 8.0. A finished game is an individual, and its
+  outcome is the judge's cost.
+- **Policy.** It says which moves to try first. It replaces no check: a move
+  is still verified before it is played.
+- **Value.** It estimates the final cost of a partial structure and stands in
+  for rollouts in the tree search. It steers; it does not judge. Acceptance
+  and the final ranking use the judge's real costs.
+- **Training.** Self-play on generated formats, then on structures the search
+  validated on unlabelled files. The judge stays frozen: it is the rules of
+  the game.
+- **Needed now.** Nothing learned. Only that R1 is written against the game
+  interface of section 8.2.
+- **Evaluation.** As in 8.5 and above: equal compute, format families absent
+  from training, with and without the networks, surprising gains audited.
+  Budgets are counted in bytes evaluated, so the cost of running the networks
+  is converted into that unit at a rate fixed before the comparison.
 
 ## 13. Engineering rules
 
@@ -611,6 +641,9 @@ The research behind this brief is summarised in
 - Neural-guided genetic programming seeding, NeurIPS 2021:
   https://arxiv.org/abs/2111.00053
 - bGPT, byte-level pretrained model, 2024: https://arxiv.org/abs/2402.19155
+- AlphaGo, Nature 2016: https://www.nature.com/articles/nature16961
+- AlphaGo Zero, Nature 2017: https://www.nature.com/articles/nature24270
+- AlphaZero, 2017: https://arxiv.org/abs/1712.01815
 - "Evolution or Illusion?", evaluation of evolutionary search, 2026:
   https://arxiv.org/abs/2609.19799
 - Survey of techniques (in Japanese), NyxFoundation:

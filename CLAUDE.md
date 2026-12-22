@@ -41,6 +41,8 @@ Taken by Laurent on 2026-12-22.
 Later decisions are written straight into the brief:
 
 - 2026-12-22: only the possible is proposed (brief 8.0).
+- 2026-12-22: room for a search in the style of AlphaGo, to be refined
+  (brief 12.1, milestone M11).
 
 Working readings, to confirm:
 
