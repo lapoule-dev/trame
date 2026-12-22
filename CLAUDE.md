@@ -149,6 +149,11 @@ cargo test
 - No number is reported without the command, seed and budget that reproduce
   it.
 
+### Third-party material
+
+Descriptions and sample files written by others are not committed: each has
+its own licence. A report names the source and the revision it used.
+
 The other engineering rules are in section 13 of the brief.
 
 ## Layout
@@ -157,10 +162,11 @@ The other engineering rules are in section 13 of the brief.
 crates/
   trame-core    structure language; later views, parse, serialize, hashing
     expr        expression language: parser, storage form, evaluator
+  trame-ksy     the only crate that knows `.ksy`: YAML tree, construct census
+reports/        dated Markdown reports, with the command behind every number
 ```
 
-Milestone in progress: M0 (representation). Reports go in `reports/`, one
-dated Markdown file per milestone.
+Milestone in progress: M0 (representation).
 
 ## Keeping this file current
 
