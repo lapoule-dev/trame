@@ -1,0 +1,8 @@
+[submodule "kaitai/formats"]
+	path = kaitai/formats
+	url = https://github.com/kaitai-io/kaitai_struct_formats
+	shallow = true
+[submodule "kaitai/tests"]
+	path = kaitai/tests
+	url = https://github.com/kaitai-io/kaitai_struct_tests
+	shallow = true
