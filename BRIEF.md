@@ -202,9 +202,9 @@ format cannot be found without it. Whether bit-sized fields are needed is decide
 ### 5.4 Sufficiency study (milestone M0)
 
 1. Model the grammar in Rust, then write a `.ksy` importer and an
-   **interpreter**: it takes a description at run time, parses a file into
-   our tree and tells, for every byte, which field covers it. No code
-   generation.
+   **execution engine** (section 5.8): it takes a description at run time,
+   parses a file into our tree, tells for every byte which field covers it,
+   and writes the file back.
 2. Pick about 40 gallery formats for variety, with real files: chunked
    (PNG, RIFF), pointer-based (ZIP, ELF, TIFF), tag-length-value, fixed
    records (pcap, DBF), bit fields (GIF), compressed parts, nested containers.
@@ -241,8 +241,23 @@ something else, which is described in turn, and back again.
 - The engine finds layers and explores what they contain on its own, at any
   node and to any depth.
 
-Like every construct, a layer serializes as well as it parses. What that
-requires is an open point (section 14).
+Like every construct, a layer serializes as well as it parses. Decoding
+discards things: compression settings, non-canonical base64, the whitespace
+and comments of a syntax. Each use of a layer therefore works at one of three
+levels:
+
+1. **Exact.** Encoding again with a few recorded parameters gives the
+   original bytes: compression level and window, base64 alphabet, padding and
+   line width.
+2. **Lossless tree.** For a syntax, the tree keeps whitespace, comments and
+   the raw text of scalars, so writing it back is exact by construction.
+3. **Frozen.** No set of parameters gives the bytes back. The original bytes
+   are kept and written back while the content is unchanged; changed content
+   is encoded with default parameters. Confidence is capped.
+
+What a layer has to keep is paid for in bits, so the judge prefers the first
+level that works. Under a frozen layer, gate 4 compares the decoded content,
+not the bytes.
 
 ### 5.7 Composite nodes
 
@@ -250,6 +265,41 @@ Above the base grammar, composite nodes can be built: named structures made
 of base nodes and of other composites, such as a length-prefixed string, a
 tag-length-value run or a chunk with its checksum. They are tried on real
 data like any other hypothesis.
+
+**Reuse.** A sub-structure, a layer or a composite is a named piece of a
+structure, identified by its content hash. Search and genetics can reuse it:
+refer to it again elsewhere in the same individual, or carry it from one
+individual, or from the library, into another (section 8.3). A reuse is a
+move: it is verified before it is proposed (8.0). What is used several times
+is paid once (6.2).
+
+### 5.8 Execution engine
+
+Structures change at run time, so they cannot be compiled with the program.
+They are not walked node by node with name lookups either.
+
+- **Plan.** A structure is lowered to a plan before it runs: names resolved
+  to slots, constant sizes folded, runs of fixed-size fields fused under one
+  bounds check.
+- **Generated machine code.** The engine compiles a plan to optimised native
+  code at run time with Cranelift, a dedicated code-generation crate, rather
+  than a generator of our own. Compiled code is cached by node hash.
+- **Every construct compiles.** Whatever the grammar can say, from Kaitai or
+  from our enrichments, becomes one optimised program: base nodes,
+  composites, layers above or below any node. A composite is compiled into
+  the structure that uses it; a codec the grammar cannot express is a call
+  to a kernel. No construct is left to the reference executor alone.
+- **Native kernels.** Reading, writing and decoding whole columns of each
+  primitive are written once, by macro, and compiled ahead of time, so the
+  Rust compiler vectorises them. Generated code calls them for bulk work.
+  Cranelift does not vectorise by itself, so SIMD comes from these kernels;
+  a hand-written vector path is added only on a measured gain.
+- **Reference executor.** The same plan also runs in plain Rust, without
+  `unsafe`. It is the oracle: generated code must give the same tree, the
+  same bytes and the same errors, checked by property tests. It also runs
+  where compiling is not worth its cost.
+
+Both directions are covered: parse and serialize.
 
 ## 6. The judge
 
@@ -474,6 +524,7 @@ verified move (8.0), or nothing:
 | short high-entropy field at the end of records | checksum search |
 | parse derails from one point | change width, signedness or endianness upstream |
 | same subtree in several places | factor it into a shared type |
+| a block that may explain bytes elsewhere | reuse it: sub-structure, layer or composite, from this individual, another one or the library |
 | `Opaque` with periodic content | try `Repeat` or `Chain` |
 
 Keep two blind mutations (random subtree replacement, random parameter
@@ -552,6 +603,8 @@ Metrics:
 crates/
   trame-core        views, structure language (Kaitai's grammar, enriched),
                     parse and serialize, hashing
+  trame-jit         plans compiled to machine code: the only crate that
+                    generates code and calls it
   trame-ksy         the only crate that knows .ksy: importer, later exporter
   trame-judge       gates, costs, ledger, held-out records, confidence
   trame-engines     exact, statistical and pattern engines
@@ -645,7 +698,10 @@ a direction, not yet a specification.
 - Property tests for the round trip, for cache equivalence, for
   "window costs sum to the total" and for closed operators: from random valid
   parents, each operator returns a valid individual or none (8.0).
-- No `unsafe` outside a memory-mapped file reader.
+- No `unsafe` outside a memory-mapped file reader and the crate that runs
+  generated machine code (section 5.8).
+- Generated machine code is checked against the reference executor on every
+  PR that touches either.
 - Parallelism with a work-stealing pool, results independent of thread count.
   Work can also be distributed over machines (section 8.4).
 - Never report a number without the command, seed and budget that reproduce it.
@@ -667,23 +723,22 @@ Readings of decisions already taken, to confirm:
 5. **Text and layers (5.5, 5.6).** For a JSON or YAML file, inference means
    recognising the layer and then finding the structure of its tree. trame
    does not rediscover the syntax of JSON from bytes.
-6. **Composites (5.7).** A composite is written in the structure language
-   itself, with parameters, not in Rust, so adding one needs no change to the
-   interpreter. Composites form a library that engines and search draw from,
-   and the judge charges for a composite once however often it is used
-   (6.2). A layer is either built in, when the grammar cannot express it
-   (gzip), or a composite.
+6. **Composites (5.7).** Reuse by search requires a composite to be data.
+   So a composite is written in the structure language itself, with
+   parameters, not in Rust, and adding one needs no change to the engine.
+   Composites form a library that engines and search draw from. A layer is
+   either built in, when the grammar cannot express it (gzip), or a
+   composite.
 7. **Distribution (8.4).** A unit of work is a pure function of its explicit
    inputs (structure, view, seed, budget), with no global state, so it can
    be cached by content hash and shipped to another thread or machine.
    Results do not depend on how the work was split.
 
+8. **Execution engine (5.8).** The reference executor is written first,
+   since generated code is checked against it.
+
 Points raised while implementing, to settle:
 
-8. **Layer round trip (5.6).** A layer must round-trip byte for byte, but
-   decoding discards things: gzip settings, non-canonical base64, the
-   whitespace, key order and comments of JSON or YAML. A layer has to keep
-   what it discards, or say that it cannot.
 9. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
    combinations assumes costs add up per zone. Column models fitted over all
    records of a `Repeat`, and shared sub-structures paid once, break that.
