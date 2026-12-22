@@ -12,6 +12,13 @@
 //! [`Lowered::unread`] lists those. A computed instance is written out where
 //! it is used.
 //!
+//! A plan says where each field is, not what it is. [`Lowered::fields`] says
+//! that for each field of the plan: a structure, an array, or bytes read
+//! as a number, as bits, as text or as they are. A field of the
+//! description is several fields of the plan when it is read in several
+//! ways: an array and each of its elements, a type chosen by a value, a
+//! number under a byte order that a value chooses. They have one name.
+//!
 //! What a plan cannot say yet is refused, by name: [`lower`] gives every
 //! construct that stands in the way, with the type and the field it was
 //! found in. Nothing is left out in silence.
@@ -69,13 +76,64 @@ const PASSES: usize = 64;
 /// description can write it.
 const START: &str = "start of the stream";
 
-/// A plan, and what it leaves aside.
+/// A plan, what its fields are, and what it leaves aside.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lowered {
     pub plan: Plan,
+    /// What each field of the plan is, in the order of [`Plan::fields`].
+    pub fields: Vec<Field>,
+    /// The names that integers may have: each list is the values of one
+    /// enum, with the name of each.
+    pub enums: Vec<Vec<(i64, String)>>,
     /// Instances read at a position, `type/instance`, sorted: the plan does
     /// not read them.
     pub unread: Vec<String>,
+}
+
+/// What a field of a plan is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Its name in the structure that holds it.
+    pub name: String,
+    pub reading: Reading,
+    /// The names of its values, as an index into [`Lowered::enums`].
+    pub names: Option<usize>,
+}
+
+/// How the bytes of a field are read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    /// A structure: it holds the fields found inside it.
+    Structure,
+    /// A repeated field: its elements are the fields found inside it.
+    Array,
+    Number(crate::prim::Prim),
+    /// Bits of the bytes of the field: `width` of them, after the `taken`
+    /// first bits of the first byte, counted from the highest bit down
+    /// when the order is big and from the lowest up when it is little.
+    Bits {
+        taken: u8,
+        width: u8,
+        order: Order,
+    },
+    Bytes(Cut),
+    /// Text in an encoding, named as the description names it. `None`: the
+    /// description names none.
+    Text {
+        encoding: Option<String>,
+        cut: Cut,
+    },
+}
+
+/// What is taken off the end of the bytes of a field to get its value:
+/// first the padding, then what follows a terminator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// Bytes of this value at the end are padding.
+    pub pad: Option<u8>,
+    /// The value ends at the first byte of this value, which is part of it
+    /// or not.
+    pub terminator: Option<(u8, bool)>,
 }
 
 /// A construct that cannot be written as a plan yet.
@@ -157,7 +215,14 @@ struct Lowerer<'a> {
     index: HashMap<Key, usize>,
     queue: Vec<(Key, usize)>,
     fields: Vec<String>,
-    field_ids: HashMap<(usize, usize), u32>,
+    /// What each field is, beside its name.
+    shapes: Vec<Field>,
+    /// The fields of the plan that a field of a type is, one for each way
+    /// it is read.
+    field_ids: HashMap<(usize, usize), Vec<u32>>,
+    enums: Vec<Vec<(i64, String)>>,
+    /// Where each enum is in that list, by its address in the library.
+    enum_ids: HashMap<usize, usize>,
     refused: BTreeSet<Unsupported>,
     unread: BTreeSet<String>,
 }
@@ -296,7 +361,10 @@ impl<'a> Lowerer<'a> {
             index: HashMap::new(),
             queue: Vec::new(),
             fields: Vec::new(),
+            shapes: Vec::new(),
             field_ids: HashMap::new(),
+            enums: Vec::new(),
+            enum_ids: HashMap::new(),
             refused: BTreeSet::new(),
             unread: BTreeSet::new(),
         }
@@ -308,7 +376,10 @@ impl<'a> Lowerer<'a> {
         self.rules.clear();
         self.index.clear();
         self.fields.clear();
+        self.shapes.clear();
         self.field_ids.clear();
+        self.enums.clear();
+        self.enum_ids.clear();
         self.refused.clear();
         self.unread.clear();
         // Nobody calls the first type: nothing can be handed to it.
@@ -351,8 +422,12 @@ impl<'a> Lowerer<'a> {
             let at = &plan.rules[error.rule].name;
             return Err(vec![unsupported(at, format!("plan/{}", error.what))]);
         }
-        let unread = self.unread.into_iter().collect();
-        Ok(Lowered { plan, unread })
+        Ok(Lowered {
+            plan,
+            fields: self.shapes,
+            enums: self.enums,
+            unread: self.unread.into_iter().collect(),
+        })
     }
 
     fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
@@ -591,7 +666,7 @@ impl<'a> Lowerer<'a> {
             } else {
                 unfinished = None;
             }
-            ops.extend(self.attr(scope, attr, index));
+            ops.extend(self.attr(scope, attr));
         }
         scope.bits = None;
         scope.read = ty.seq.len();
@@ -601,18 +676,62 @@ impl<'a> Lowerer<'a> {
 
     // Fields.
 
-    /// The field of the plan that an attribute is.
-    fn field(&mut self, scope: &Scope, index: usize) -> u32 {
-        let next = self.fields.len() as u32;
-        let id = *self.field_ids.entry((scope.ty, index)).or_insert(next);
-        if id == next {
-            self.fields.push(scope.at.clone());
+    /// The field of the plan that the attribute being written is when it
+    /// is read this way.
+    fn field(&mut self, scope: &Scope, attr: &Attr, reading: Reading) -> u32 {
+        let integer = matches!(reading, Reading::Number(_) | Reading::Bits { .. });
+        let names = match &attr.enum_name {
+            Some(path) if integer => self.find_enum(scope.ty, path),
+            _ => None,
+        };
+        let names = names.map(|names| {
+            let next = self.enums.len();
+            let known = self.enum_ids.entry(std::ptr::from_ref(names) as usize);
+            let index = *known.or_insert(next);
+            if index == next {
+                let named = |(value, name): &(i128, String)| Some((word(*value)?, name.clone()));
+                self.enums
+                    .push(names.values.iter().filter_map(named).collect());
+            }
+            index
+        });
+        let name = scope.at.rsplit('/').next().unwrap_or_default().to_string();
+        let shape = Field {
+            name,
+            reading,
+            names,
+        };
+        let ids = self.field_ids.entry((scope.ty, scope.read)).or_default();
+        if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {
+            return id;
         }
+        let id = self.fields.len() as u32;
+        ids.push(id);
+        self.fields.push(scope.at.clone());
+        self.shapes.push(shape);
         id
     }
 
-    fn attr(&mut self, scope: &mut Scope, attr: &'a Attr, index: usize) -> Vec<Op> {
-        let id = self.field(scope, index);
+    /// The encoding of the strings of a type that do not give theirs: its
+    /// own, or that of the nearest type around it that gives one.
+    fn encoding(&self, ty: usize) -> Option<String> {
+        let mut at = Some(ty);
+        while let Some(index) = at {
+            let node = &self.nodes[index];
+            if node.ty.encoding.is_some() {
+                return node.ty.encoding.clone();
+            }
+            at = node.parent;
+        }
+        None
+    }
+
+    fn attr(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {
+        // A repeated field is one field around those of its elements.
+        let id = match attr.repeat {
+            Some(_) => self.field(scope, attr, Reading::Array),
+            None => 0,
+        };
         if attr.parent.is_some() {
             self.refuse(scope, "attr/parent");
         }
@@ -647,7 +766,7 @@ impl<'a> Lowerer<'a> {
 
         // One element, with what is checked of it.
         scope.index = attr.repeat.as_ref().map(|_| None);
-        let mut one = self.element(scope, attr, &attr.what, id, value);
+        let mut one = self.element(scope, attr, &attr.what, value);
         match (&attr.valid, value, sort) {
             (Some(valid), Some(value), _) => {
                 scope.own = true;
@@ -709,31 +828,40 @@ impl<'a> Lowerer<'a> {
         scope: &mut Scope,
         attr: &'a Attr,
         what: &'a What,
-        id: u32,
         value: Option<usize>,
     ) -> Vec<Op> {
         match what {
-            What::Magic(fixed) => vec![field(id, lit(fixed))],
-            What::Number(number) => {
-                let read = match (*number, scope.order) {
-                    (Number::Exact(prim), _) => Op::Prim { prim, into: value },
-                    (number, Some(order)) => Op::Prim {
-                        prim: number.prim(order),
-                        into: value,
-                    },
-                    (_, None) => self.no(scope, "type/number with no byte order"),
-                };
-                self.fitted(scope, attr, id, Vec::new(), read)
+            What::Magic(fixed) => {
+                let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+                vec![field(id, lit(fixed))]
             }
-            What::Bytes => self.raw(scope, attr, id, false),
-            What::Str { zero_ended, .. } => self.raw(scope, attr, id, *zero_ended),
-            What::Bits { width, .. } => self.bits(scope, attr, id, usize::from(*width), value),
-            What::User { path, args } => self.user(scope, attr, id, path, args),
+            What::Number(number) => {
+                let prim = match (*number, scope.order) {
+                    (Number::Exact(prim), _) => prim,
+                    (number, Some(order)) => number.prim(order),
+                    (_, None) => return vec![self.no(scope, "type/number with no byte order")],
+                };
+                let id = self.field(scope, attr, Reading::Number(prim));
+                self.fitted(scope, attr, id, Vec::new(), Op::Prim { prim, into: value })
+            }
+            What::Bytes => self.raw(scope, attr, None),
+            What::Str {
+                zero_ended,
+                encoding,
+            } => {
+                let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
+                self.raw(scope, attr, Some((encoding, *zero_ended)))
+            }
+            What::Bits { width, .. } => self.bits(scope, attr, usize::from(*width), value),
+            What::User { path, args } => {
+                let id = self.field(scope, attr, Reading::Structure);
+                self.user(scope, attr, id, path, args)
+            }
             What::Switch(choice) => {
                 let on = self.num(scope, &choice.on);
                 let (mut cases, mut default) = (Vec::new(), None);
                 for (when, what) in &choice.cases {
-                    let body = Op::Seq(self.element(scope, attr, what, id, value));
+                    let body = Op::Seq(self.element(scope, attr, what, value));
                     match when.as_ref().map(|when| self.constant(scope.ty, when)) {
                         None => default = Some(body),
                         Some(Some(key)) => cases.push(case(key, body)),
@@ -744,7 +872,7 @@ impl<'a> Lowerer<'a> {
                 // given an extent stay bytes, and nothing is read otherwise.
                 let default = match (default, &attr.extent) {
                     (Some(default), _) => default,
-                    (None, Some(_)) => Op::Seq(self.raw(scope, attr, id, false)),
+                    (None, Some(_)) => Op::Seq(self.raw(scope, attr, None)),
                     (None, None) => nothing(),
                 };
                 vec![switch_or(on, cases, default)]
@@ -760,13 +888,18 @@ impl<'a> Lowerer<'a> {
         &mut self,
         scope: &mut Scope,
         attr: &Attr,
-        id: u32,
         width: usize,
         value: Option<usize>,
     ) -> Vec<Op> {
         let Some(bits) = scope.bits else {
             return vec![self.no(scope, "bits/in a choice of types")];
         };
+        let reading = Reading::Bits {
+            taken: bits.taken as u8,
+            width: width as u8,
+            order: bits.order,
+        };
+        let id = self.field(scope, attr, reading);
         let reach = bits.taken + width;
         let refused = [
             (attr.repeat.is_some(), "bits/repeated"),
@@ -834,11 +967,34 @@ impl<'a> Lowerer<'a> {
     /// Bytes or a string: a count of bytes, or a run up to a terminator.
     /// The field is the value: a terminator that is not part of it comes
     /// after the field.
-    fn raw(&mut self, scope: &mut Scope, attr: &Attr, id: u32, zero_ended: bool) -> Vec<Op> {
+    /// Bytes, or text when an encoding and whether a zero ends it are
+    /// given.
+    fn raw(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        text: Option<(Option<String>, bool)>,
+    ) -> Vec<Op> {
+        let zero_ended = matches!(text, Some((_, true)));
+        let reading = |cut: Cut| match text.clone() {
+            Some((encoding, _)) => Reading::Text { encoding, cut },
+            None => Reading::Bytes(cut),
+        };
         let ender = match &attr.extent {
             // A terminator or a padding inside counted bytes changes the
             // value, not what is read.
-            Some(Extent::Sized { size, .. }) => {
+            Some(Extent::Sized {
+                size,
+                terminator,
+                pad_right,
+            }) => {
+                let zero = zero_ended.then_some((0, false));
+                let ender = terminator.map(|ender| (ender.byte, ender.include));
+                let cut = Cut {
+                    pad: *pad_right,
+                    terminator: ender.or(zero),
+                };
+                let id = self.field(scope, attr, reading(cut));
                 let len = self.size(scope, size);
                 return vec![field(id, skip(len))];
             }
@@ -846,6 +1002,8 @@ impl<'a> Lowerer<'a> {
             None if zero_ended => Terminator::new(0),
             None => return vec![self.no(scope, "attr/bytes with no size")],
         };
+        // The field stops where its value does.
+        let id = self.field(scope, attr, reading(Cut::default()));
         let set = ByteSet::of(&[ender.byte]);
         let mut found = match ender.consume {
             true => byte(set),

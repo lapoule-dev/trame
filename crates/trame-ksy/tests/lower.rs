@@ -4,13 +4,13 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Cut, Field, Lowered, Reading, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
 use trame_core::plan::build::{
     also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
 };
 use trame_core::plan::{self, Num, Op, Plan, known};
-use trame_core::prim::Prim;
+use trame_core::prim::{Order, Prim};
 use trame_ksy::import::import;
 
 fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
@@ -98,7 +98,7 @@ types:
       - id: all
         size: _io.size - _io.pos
 ";
-    let Lowered { plan, unread } = lowered(source);
+    let Lowered { plan, unread, .. } = lowered(source);
     assert_eq!(unread, Vec::<String>::new());
     let fields = [
         "file/magic",
@@ -975,6 +975,253 @@ types:
 }
 
 #[test]
+fn the_lowering_says_what_each_field_of_the_plan_is() {
+    let source = "
+meta:
+  id: t
+  endian: le
+  encoding: UTF-8
+seq:
+  - id: magic
+    contents: AB
+  - id: kind
+    type: u1
+    enum: kinds
+  - id: flag
+    type: b1
+  - id: mode
+    type: b3
+    enum: sub::modes
+  - id: low
+    type: b4
+  - id: name
+    type: str
+    size: 4
+    pad-right: 0x20
+    terminator: 0x2e
+  - id: label
+    type: strz
+    encoding: ASCII
+  - id: fixed
+    type: strz
+    size: 3
+  - id: raw
+    size: 2
+  - id: ended
+    terminator: 0xff
+    include: true
+  - id: items
+    type: sub
+    repeat: expr
+    repeat-expr: 2
+  - id: either
+    type:
+      switch-on: kind
+      cases:
+        1: u2
+        2: sub
+        3: u2be
+        4: u2
+    enum: kinds
+  - id: real
+    type: f4
+  - size: 1
+  - id: again
+    type: u1
+    enum: kinds
+  - id: codes
+    type: u1
+    enum: kinds
+    repeat: expr
+    repeat-expr: 2
+types:
+  sub:
+    seq:
+      - id: n
+        type: s2
+      - id: text
+        type: str
+        size: 1
+    enums:
+      modes:
+        5: five
+enums:
+  kinds:
+    1: one
+    2: two
+    0x1_0000_0000_0000_0000: too_wide
+";
+    let Lowered {
+        plan,
+        fields,
+        enums,
+        ..
+    } = lowered(source);
+    let whole = Cut::default();
+    let utf8 = || Some("UTF-8".to_string());
+    let text = |cut| Reading::Text {
+        encoding: utf8(),
+        cut,
+    };
+    let bits = |taken, width| Reading::Bits {
+        taken,
+        width,
+        order: Order::Big,
+    };
+    let expected = [
+        ("t/magic", Reading::Bytes(whole), None),
+        ("t/kind", Reading::Number(Prim::U8), Some(0)),
+        ("t/flag", bits(0, 1), None),
+        ("t/mode", bits(1, 3), Some(1)),
+        ("t/low", bits(4, 4), None),
+        // The padding goes first, then what follows the terminator.
+        (
+            "t/name",
+            text(Cut {
+                pad: Some(0x20),
+                terminator: Some((0x2e, false)),
+            }),
+            None,
+        ),
+        // A string that ends at a zero stops where its value does.
+        (
+            "t/label",
+            Reading::Text {
+                encoding: Some("ASCII".into()),
+                cut: whole,
+            },
+            None,
+        ),
+        // In a fixed size, the zero is looked for in the value.
+        (
+            "t/fixed",
+            text(Cut {
+                pad: None,
+                terminator: Some((0, false)),
+            }),
+            None,
+        ),
+        ("t/raw", Reading::Bytes(whole), None),
+        ("t/ended", Reading::Bytes(whole), None),
+        // An array, then what each element is.
+        ("t/items", Reading::Array, None),
+        ("t/items", Reading::Structure, None),
+        // One field of the plan for each way the field is read.
+        // Integers have names. A structure has none, nor an array: its
+        // elements do.
+        ("t/either", Reading::Number(Prim::U16Le), Some(0)),
+        ("t/either", Reading::Structure, None),
+        ("t/either", Reading::Number(Prim::U16Be), Some(0)),
+        ("t/real", Reading::Number(Prim::F32Le), None),
+        ("t/_unnamed13", Reading::Bytes(whole), None),
+        ("t/again", Reading::Number(Prim::U8), Some(0)),
+        ("t/codes", Reading::Array, None),
+        ("t/codes", Reading::Number(Prim::U8), Some(0)),
+        ("t::sub/n", Reading::Number(Prim::S16Le), None),
+        ("t::sub/text", text(whole), None),
+    ];
+    let found: Vec<(&str, Reading, Option<usize>)> = plan
+        .fields
+        .iter()
+        .zip(&fields)
+        .map(|(at, field)| (at.as_str(), field.reading.clone(), field.names))
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(plan.fields.len(), fields.len());
+    // The name of a field is the one it has in its structure.
+    let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+    assert_eq!(names[..3], ["magic", "kind", "flag"]);
+    assert_eq!(names[10..12], ["items", "items"]);
+    let last = ["_unnamed13", "again", "codes", "codes", "n", "text"];
+    assert_eq!(names[16..], last);
+    // Each enum once, in the order it is first used, without the values a
+    // plan cannot hold.
+    let kinds = vec![(1, "one".to_string()), (2, "two".to_string())];
+    assert_eq!(enums, [kinds, vec![(5, "five".to_string())]]);
+
+    // Under a byte order that a value chooses, a number is two fields.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: mark
+    type: u1
+  - id: rest
+    type: rest
+types:
+  rest:
+    meta:
+      encoding: ASCII
+      endian:
+        switch-on: _root.mark
+        cases:
+          1: le
+          2: be
+    seq:
+      - id: len
+        type: u2
+      - id: inner
+        type: inner
+    types:
+      inner:
+        seq:
+          - id: text
+            type: str
+            size: 1
+          - id: bare
+            type: str
+            size: 1
+            encoding: UTF-16LE
+  bare:
+    seq:
+      - id: text
+        type: str
+        size: 1
+";
+    let Lowered { plan, fields, .. } = lowered(&source.replace(
+        "type: inner",
+        "type: inner\n      - id: b\n        type: bare",
+    ));
+    let found: Vec<(&str, &Reading)> = plan
+        .fields
+        .iter()
+        .zip(&fields)
+        .map(|(at, field)| (at.as_str(), &field.reading))
+        .collect();
+    let ascii = Reading::Text {
+        encoding: Some("ASCII".into()),
+        cut: whole,
+    };
+    let utf16 = Reading::Text {
+        encoding: Some("UTF-16LE".into()),
+        cut: whole,
+    };
+    // No encoding is given to the last type, here or around it.
+    let none = Reading::Text {
+        encoding: None,
+        cut: whole,
+    };
+    let expected = [
+        ("t/mark", &Reading::Number(Prim::U8)),
+        ("t/rest", &Reading::Structure),
+        ("t::rest/len", &Reading::Number(Prim::U16Le)),
+        ("t::rest/inner", &Reading::Structure),
+        ("t::rest/b", &Reading::Structure),
+        ("t::rest/len", &Reading::Number(Prim::U16Be)),
+        ("t::rest::inner/text", &ascii),
+        ("t::rest::inner/bare", &utf16),
+        ("t::bare/text", &none),
+    ];
+    assert_eq!(found, expected);
+    let field = |name: &str| Field {
+        name: name.into(),
+        reading: Reading::Structure,
+        names: None,
+    };
+    assert_eq!(fields[1], field("rest"));
+}
+
+#[test]
 fn a_type_knows_where_it_is_in_its_stream() {
     let source = "
 meta:
@@ -1071,7 +1318,7 @@ instances:
   here:
     type: u1
 ";
-    let Lowered { plan, unread } = lowered(source);
+    let Lowered { plan, unread, .. } = lowered(source);
     assert_eq!(unread, ["t/far", "t/here"]);
     // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1.
     assert_eq!(
