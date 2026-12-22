@@ -34,3 +34,7 @@ harness = false
 [[bench]]
 name = "tiers"
 harness = false
+
+[[bench]]
+name = "store"
+harness = false
