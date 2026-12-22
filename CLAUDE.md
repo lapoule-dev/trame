@@ -27,6 +27,7 @@ row here. All of these were taken on 2026-12-22.
 | A parser compiled from a description is a secondary product: a library, then a command | 1, 5.9 |
 | Code is compiled piece by piece: a part already compiled is reused | 5.8 |
 | Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
+| Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
 
 What is still open is in section 14 of the brief: decisions awaiting the
 maintainer, readings of decisions to confirm, and points raised while

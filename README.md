@@ -187,10 +187,11 @@ optimised native parser from the `.ksy` description of a known format, with
 no source to generate and build. A library first, then a command:
 
 ```sh
-trame parse format.ksy file...   # the tree of fields, as JSON
+trame parse format.ksy file...   # what the file holds, as JSON: the fields and their data
+trame check format.ksy file...   # only whether each file is what the description says
 ```
 
-The command is not there yet: it is the next thing to land.
+The commands are not there yet: they are the next thing to land.
 
 ## Roadmap
 
