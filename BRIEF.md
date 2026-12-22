@@ -1082,16 +1082,17 @@ Raised by the decision on what parsing gives (5.9):
     works such a value out only if it is used.
 31. **Bytes and strings compared.** A plan keeps numbers: every constant
     of a description has a number, and a field that is compared keeps the
-    number of the constant it is, or 0. Readings to confirm: the padding
-    is taken off before the terminator is looked for, as the data does;
+    number of the constant it is, or 0. Readings to confirm: the value
+    compared is the one the data gives, up to the terminator, or without
+    the padding when there is no terminator (point 50; the first reading
+    took the padding off first, and Kaitai's suite says otherwise);
     bytes or a string that were not read, their `if` not holding, are
     equal to no constant, not even the empty one; an empty list `[]` is
     not taken as bytes; a constant that holds the character U+FFFD is
     refused, since a decoder gives it for bytes that are no text.
-    Raised while implementing, and not corrected: a string in UTF-16
-    ended by a terminator is ended at the first zero byte, where Kaitai
-    (0.11) ends it at a zero of two bytes. Such a field is read wrongly;
-    comparing one is refused.
+    Raised while implementing, and corrected since (point 50): a string
+    in UTF-16 ended by a terminator was ended at the first zero byte,
+    where Kaitai (0.11) ends it at a zero of two bytes.
 32. **The content hash of a type (5.3).** As built, to confirm. The hash
     covers what a type reads and every name the data or an expression can
     use: its parameters, its sequence and its instances, in order, with
@@ -1515,7 +1516,8 @@ Raised by the decision on what parsing gives (5.9):
       on the test suite is the report of 2026-12-22 on Kaitai's tests:
       337 of 339 imported, 333 read with their imports, 257 lowered. The
       second: all 339 imported and read with their imports, 263 lowered
-      (point 49); and of its 320 specifications 231 pass (point 46);
+      (point 49). The third: 271 lowered (point 50); and of its 320
+      specifications 247 pass (point 46);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1585,8 +1587,8 @@ Raised by the decision on what parsing gives (5.9):
 46. **What Kaitai's test suite says (step 2 of 11.1, point 44).** The
     `suite` command reads each of the 320 specifications with both
     engines and judges its asserts (report of 2026-12-22 on the suite):
-    231 pass, 67 are refused by the lowering, 11 are not fully judged,
-    11 contradict trame, and the engines never disagree. As built, to
+    247 pass, 59 are refused by the lowering, 11 are not fully judged,
+    3 contradict trame, and the engines never disagree. As built, to
     confirm:
     - what is judged is the data trame writes, the JSON, walked beside
       the model. A computed value is not in it: the evaluator of
@@ -1601,13 +1603,13 @@ Raised by the decision on what parsing gives (5.9):
     - a float held in four bytes is compared as four bytes; bytes that
       are not text in the encoding said count as a value found.
 
-    Faults of trame that the suite shows, to fix: the padding of bytes
-    and strings is cut before the terminator is looked for, and Kaitai
-    looks for the terminator first (point 31 said the opposite, as a
-    reading); a string in UTF-16 ends at one zero byte, not at two; an
-    instance of the type's own type is read without end (point 36,
-    decided). A fourth, a repetition whose element takes no byte being
-    refused where Kaitai reads it, is fixed (point 48). A reading to change: `_root`, in a
+    A fault of trame that the suite shows, to fix: an instance of the
+    type's own type is read without end (point 36, decided). Three
+    others are fixed: the padding of bytes and strings was cut before
+    the terminator was looked for, where Kaitai looks for the terminator
+    first, and a string in UTF-16 ended at one zero byte, not at two
+    (point 50); a repetition whose element takes no byte was refused
+    where Kaitai reads it (point 48). A reading to change: `_root`, in a
     first type that reads itself, is the outermost structure, where for
     trame each is its own root.
 
@@ -1734,6 +1736,38 @@ Raised by the decision on what parsing gives (5.9):
       the writing `f"..."`. Nothing stored before changes and the
       version line stays `trame model 3`; a reader from before refuses
       such a text as an expression it cannot read.
+50. **Terminators and padding (5.2, points 31 and 46).** As built, to
+    confirm. Kaitai's compiler was not read for this: the user guide,
+    the notes of release 0.11 and the suite are what is followed.
+    - **The order.** The first terminator is looked for among all the
+      bytes of a field, and the value ends there, with it or without.
+      The padding is taken off only when no terminator is found. The
+      guide is silent; the suite decides (`bytes_pad_term_equal`);
+    - **The zero that ends a string in UTF-16 or UTF-32** is a whole
+      code unit, two bytes or four, looked for at the multiples of that
+      width from the start of the string. The notes of release 0.11 say
+      so; the suite shows it for UTF-16LE alone, and has no string in
+      UTF-32. Such a string can now be compared with a constant, in
+      UTF-16;
+    - **A structure** read up to a terminator, or in counted bytes that
+      a terminator or padding cuts, is read in the bytes of that value:
+      they are its stream, `_io` and the places inside count from their
+      start, and the structure need not fill them. The end of the value
+      is found by looking ahead and kept, then the structure is read.
+    - Chosen where nothing public settles it, and only Kaitai's code
+      would: `type: str` with `terminator: 0` ends at a wide zero as
+      `strz` does; a terminator other than zero is one byte in any
+      encoding; the encodings taken as wide are UTF-16LE, UTF-16BE,
+      UTF-32LE and UTF-32BE, in any case of letters, and no other name;
+      where a string of no stated size ends with its stream inside a
+      code unit and that is no error, the bytes left are part of the
+      value; a terminator that is kept and not consumed stays refused,
+      for a structure as for bytes; the field of a structure in counted
+      bytes spans all of them, and up to a terminator spans the value.
+    - Raised: each type of a choice read in cut bytes keeps the end of
+      its value on its own, so a choice of sixteen types or more with a
+      terminator or padding is refused (`type/more than 16 values
+      kept`). No description of the gallery or of the suite has one.
 
 ## 15. References
 

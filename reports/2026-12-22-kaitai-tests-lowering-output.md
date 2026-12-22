@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 263 (77.6 %)
-- Lowered with nothing left unread: 261 (77.0 %)
-- Refused: 76
+- Lowered: 271 (79.9 %)
+- Lowered with nothing left unread: 269 (79.4 %)
+- Refused: 68
 - Not read: 0
 
 ## What stands in the way
@@ -14,15 +14,13 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/xor` | 16 | 22 | 14 |
-| `attr/structure up to a terminator` | 8 | 22 | 6 |
+| `process/xor` | 16 | 22 | 15 |
 | `type/parameters on the first type` | 7 | 7 | 7 |
 | `expr/a structure as a value` | 5 | 5 | 3 |
 | `expr/an array as a value` | 4 | 4 | 1 |
-| `process/custom` | 4 | 8 | 3 |
+| `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 3 |
 | `attr/parent` | 3 | 3 | 1 |
-| `attr/terminator or padding around a structure` | 3 | 12 | 2 |
 | `expr/array` | 3 | 3 | 1 |
 | `expr/bytes: length` | 3 | 3 | 1 |
 | `process/rol` | 3 | 4 | 1 |
@@ -265,8 +263,8 @@
 | `process_repeat_usertype_dynarg_rotate.ksy` | | | | `process/rol`, `process/ror` |
 | `process_repeat_usertype_dynarg_xor.ksy` | | | | `process/xor` |
 | `process_rotate.ksy` | | | | `process/rol`, `process/ror` |
-| `process_struct_pad_term.ksy` | | | | `attr/terminator or padding around a structure`, `process/xor` |
-| `process_term_struct.ksy` | | | | `attr/structure up to a terminator`, `process/custom` |
+| `process_struct_pad_term.ksy` | | | | `process/xor` |
+| `process_term_struct.ksy` | | | | `process/custom` |
 | `process_to_user.ksy` | | | | `process/rol` |
 | `process_xor4_const.ksy` | | | | `process/xor` |
 | `process_xor4_value.ksy` | | | | `process/xor` |
@@ -280,7 +278,7 @@
 | `repeat_eos_bytes_pad_term.ksy` | 1 | 2 | 0 | |
 | `repeat_eos_struct.ksy` | 2 | 4 | 0 | |
 | `repeat_eos_term_bytes.ksy` | 1 | 2 | 0 | |
-| `repeat_eos_term_struct.ksy` | | | | `attr/structure up to a terminator` |
+| `repeat_eos_term_struct.ksy` | 2 | 3 | 0 | |
 | `repeat_eos_u4.ksy` | 1 | 2 | 0 | |
 | `repeat_n_bytes.ksy` | 1 | 2 | 0 | |
 | `repeat_n_bytes_pad.ksy` | 1 | 2 | 0 | |
@@ -289,7 +287,7 @@
 | `repeat_n_strz.ksy` | 1 | 3 | 0 | |
 | `repeat_n_strz_double.ksy` | 1 | 5 | 0 | |
 | `repeat_n_term_bytes.ksy` | 1 | 6 | 0 | |
-| `repeat_n_term_struct.ksy` | | | | `attr/structure up to a terminator` |
+| `repeat_n_term_struct.ksy` | 2 | 7 | 0 | |
 | `repeat_until_bytes.ksy` | | | | `expr/element of bytes` |
 | `repeat_until_bytes_pad.ksy` | | | | `expr/bytes: length` |
 | `repeat_until_bytes_pad_term.ksy` | 1 | 2 | 0 | |
@@ -298,7 +296,7 @@
 | `repeat_until_s4.ksy` | 1 | 3 | 0 | |
 | `repeat_until_sized.ksy` | 2 | 4 | 0 | |
 | `repeat_until_term_bytes.ksy` | | | | `expr/bytes compared with no constant`, `expr/bytes: length` |
-| `repeat_until_term_struct.ksy` | | | | `attr/structure up to a terminator`, `expr/bytes as a value`, `expr/bytes: length` |
+| `repeat_until_term_struct.ksy` | | | | `expr/bytes as a value`, `expr/bytes: length` |
 | `str_encodings.ksy` | 1 | 8 | 0 | |
 | `str_encodings_default.ksy` | 2 | 9 | 0 | |
 | `str_encodings_escaping_enc.ksy` | 5 | 12 | 0 | |
@@ -317,8 +315,8 @@
 | `str_pad_term_roundtrip.ksy` | 1 | 4 | 0 | |
 | `str_pad_term_utf16.ksy` | 1 | 3 | 0 | |
 | `str_pad_term_zero_size.ksy` | 1 | 4 | 0 | |
-| `struct_pad_term.ksy` | | | | `attr/terminator or padding around a structure` |
-| `struct_pad_term_equal.ksy` | | | | `attr/terminator or padding around a structure` |
+| `struct_pad_term.ksy` | 2 | 5 | 0 | |
+| `struct_pad_term_equal.ksy` | 2 | 5 | 0 | |
 | `switch_bytearray.ksy` | 4 | 6 | 0 | |
 | `switch_cast.ksy` | 4 | 6 | 0 | |
 | `switch_else_only.ksy` | | | | `expr/bytes as a value` |
@@ -341,10 +339,10 @@
 | `term_bytes2.ksy` | 1 | 3 | 0 | |
 | `term_bytes3.ksy` | 1 | 3 | 0 | |
 | `term_bytes4.ksy` | 4 | 8 | 0 | |
-| `term_struct.ksy` | | | | `attr/structure up to a terminator` |
-| `term_struct2.ksy` | | | | `attr/structure up to a terminator` |
-| `term_struct3.ksy` | | | | `attr/structure up to a terminator` |
-| `term_struct4.ksy` | | | | `attr/structure up to a terminator` |
+| `term_struct.ksy` | 2 | 4 | 0 | |
+| `term_struct2.ksy` | 2 | 4 | 0 | |
+| `term_struct3.ksy` | 2 | 4 | 0 | |
+| `term_struct4.ksy` | 5 | 9 | 0 | |
 | `term_strz.ksy` | 1 | 3 | 0 | |
 | `term_strz2.ksy` | 1 | 3 | 0 | |
 | `term_strz3.ksy` | 1 | 3 | 0 | |
