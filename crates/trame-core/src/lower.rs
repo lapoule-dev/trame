@@ -22,6 +22,13 @@
 //! body and the bodies it calls are written, so everything is written again
 //! until nothing more is asked for.
 //!
+//! A value of a structure that a field holds (`header.len`) is worked out
+//! by the rule of that structure where it ends, and given back to the call
+//! that reads the field: the call keeps it in a slot. A rule gives back
+//! what any of its callers asks for, and each call keeps what the type it
+//! stands in asks of that field. `_.len` is the same of the element that a
+//! repetition just read.
+//!
 //! The span of a bit field is the bytes that hold its bits, so two bit
 //! fields may share a byte, and its number is worked out from those bytes.
 //! A field that is not a bit field starts at the next whole byte, as in
@@ -36,6 +43,8 @@
 //!   element that is empty fails.
 //! - A division or a remainder is by a constant power of two.
 //! - A computed instance is a number whatever its `if` says.
+//! - A field that was not read, under a condition that did not hold, is 0
+//!   where it is named, and so is anything of a structure that was not read.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -46,8 +55,8 @@ use crate::model::{
     Size, Terminator, Type, Valid, ValueType, What,
 };
 use crate::plan::build::{
-    ahead, also, byte, bytes, call, case, check, choice, end, fail, field, lit, many, num, peek,
-    set, skip, slot, sub, switch, switch_or, times,
+    ahead, also, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit, many,
+    num, peek, set, skip, slot, sub, switch, switch_or, times,
 };
 use crate::plan::{ByteSet, MAX_SLOTS, Num, Op, Plan, Rule};
 use crate::prim::{Kind, Order};
@@ -135,6 +144,12 @@ struct Lowerer<'a> {
     /// Values each rule is given from outside, in the order of its extra
     /// arguments, each as the rule itself writes it.
     needs: HashMap<Key, Vec<Expr>>,
+    /// What the rules of each type give back, each as the type itself
+    /// writes it.
+    gives: HashMap<usize, Vec<Expr>>,
+    /// What each field is asked for of the structure it reads, as a type
+    /// and the place of the field in its sequence.
+    asked: HashMap<(usize, usize), Vec<Expr>>,
     changed: bool,
 
     // What one pass writes.
@@ -178,6 +193,9 @@ struct Scope {
     slots: usize,
     /// The slot of each field whose number is kept.
     held: HashMap<String, usize>,
+    /// The slot of each value that the structure of a field gave back: the
+    /// place of the field, the value as that structure writes it, the slot.
+    members: Vec<(usize, Expr, usize)>,
     /// How many fields of the sequence are read.
     read: usize,
     /// Whether the field being written is read too: its checks come after
@@ -213,6 +231,17 @@ impl Scope {
         let held = self.take();
         self.held.insert(id.clone(), held);
         held
+    }
+
+    /// The slot that keeps a value the structure of a field gives back.
+    fn member(&mut self, field: usize, value: &Expr) -> usize {
+        let known = |(at, of, _): &&(usize, Expr, usize)| *at == field && of == value;
+        if let Some((.., kept)) = self.members.iter().find(known) {
+            return *kept;
+        }
+        let kept = self.take();
+        self.members.push((field, value.clone(), kept));
+        kept
     }
 
     /// A number for an operation that runs in a narrower view: computed
@@ -260,6 +289,8 @@ impl<'a> Lowerer<'a> {
             roots,
             kept: BTreeSet::new(),
             needs: HashMap::new(),
+            gives: HashMap::new(),
+            asked: HashMap::new(),
             changed: false,
             rules: Vec::new(),
             index: HashMap::new(),
@@ -469,6 +500,7 @@ impl<'a> Lowerer<'a> {
             order,
             slots: params,
             held: HashMap::new(),
+            members: Vec::new(),
             read: 0,
             own: false,
             bits: None,
@@ -502,6 +534,16 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.seq(&mut scope, ty),
         };
+        // What its callers ask of it, worked out where it ends.
+        let gives = self.gives.get(&index).cloned().unwrap_or_default();
+        let gives: Vec<Num> = gives
+            .iter()
+            .map(|give| self.num(&mut scope, give))
+            .collect();
+        if gives.len() > MAX_SLOTS {
+            let construct = format!("type/more than {MAX_SLOTS} values given back");
+            self.refuse(&scope, construct);
+        }
         if scope.slots > MAX_SLOTS {
             self.refuse(&scope, format!("type/more than {MAX_SLOTS} values kept"));
         }
@@ -516,7 +558,7 @@ impl<'a> Lowerer<'a> {
             params,
             slots: scope.slots,
             body,
-            gives: Vec::new(),
+            gives,
         }
     }
 
@@ -864,7 +906,15 @@ impl<'a> Lowerer<'a> {
             };
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
-        self.fitted(scope, attr, id, before, call(rule, given))
+        // What the rule gives back, and what this field is asked for of it.
+        let asked = self.asked.get(&(scope.ty, scope.read));
+        let wanted = |give: &Expr| asked.is_some_and(|asked| asked.contains(give));
+        let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
+        let into: Vec<Option<usize>> = gives
+            .iter()
+            .map(|give| wanted(give).then(|| scope.member(scope.read, give)))
+            .collect();
+        self.fitted(scope, attr, id, before, call_into(rule, given, into))
     }
 
     /// What a number must be, as checks after it.
@@ -1076,8 +1126,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn member(&mut self, scope: &mut Scope, whole: &Expr, base: &Expr, name: &str) -> Num {
-        let above = |expr: &Expr| matches!(expr, Expr::Member(of, io) if io == "_io" && outer(of));
-        if outer(base) || above(base) {
+        if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
         if matches!(base, Expr::Name(io) if io == "_io") {
@@ -1092,46 +1141,136 @@ impl<'a> Lowerer<'a> {
         if name == "to_i" {
             return self.num(scope, base);
         }
+        if name == "_sizeof" {
+            return self.bad(scope, "expr/_sizeof");
+        }
+        if let Some(names) = chain(whole) {
+            let ty = self.nodes[scope.ty].ty;
+            let (first, rest) = (names[0], &names[1..]);
+            if let Some(field) = self.structure(scope, first) {
+                if first != "_" && field >= scope.read {
+                    return self.bad(scope, "expr/field that is not read yet");
+                }
+                return self.given(scope, field, rest);
+            }
+            // A computed instance that stands for a structure is written
+            // out, as one that stands for a number is.
+            let named = |id: &str| id == first;
+            let shadowed = ty.params.iter().any(|param| named(&param.id))
+                || ty
+                    .seq
+                    .iter()
+                    .any(|attr| attr.id.as_deref().is_some_and(named));
+            let instance = ty.instances.iter().find(|instance| named(&instance.id));
+            if let (false, Some(instance)) = (shadowed, instance)
+                && let InstanceBody::Value { value, .. } = &instance.body
+            {
+                if scope.expanding.iter().any(|id| named(id)) {
+                    return self.bad(scope, "instance/defined by itself");
+                }
+                let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
+                let written = rest.iter().fold(value.clone(), member);
+                scope.expanding.push(instance.id.clone());
+                let value = self.num(scope, &written);
+                scope.expanding.pop();
+                return value;
+            }
+        }
         let construct = self.member_of(scope, base, name);
         self.bad(scope, construct)
+    }
+
+    /// The field that holds one structure of a known type, by the name an
+    /// expression gives it: a field of the sequence, or `_` for the element
+    /// a repetition just read.
+    fn structure(&self, scope: &Scope, name: &str) -> Option<usize> {
+        let ty = self.nodes[scope.ty].ty;
+        let one = |index: usize| matches!(ty.seq[index].what, What::User { .. });
+        if name == "_" {
+            let read = matches!(scope.it, It::Other("a structure"));
+            return (read && one(scope.read)).then_some(scope.read);
+        }
+        if ty.params.iter().any(|param| param.id == name) {
+            return None;
+        }
+        let index = ty
+            .seq
+            .iter()
+            .position(|attr| attr.id.as_deref() == Some(name))?;
+        (one(index) && ty.seq[index].repeat.is_none()).then_some(index)
+    }
+
+    /// A value of the structure a field holds, named from that structure
+    /// on. Asking for it is what makes the rule of the structure give it
+    /// back and the field keep it, the next time everything is written.
+    fn given(&mut self, scope: &mut Scope, field: usize, names: &[&str]) -> Num {
+        let ty = self.nodes[scope.ty].ty;
+        // The stream of a structure is the one it was read from: where that
+        // stream is by now is not something the structure knew when it ended.
+        let stream = names.iter().position(|name| *name == "_io");
+        if stream.is_some_and(|at| names[at + 1..] != ["size"]) {
+            return self.bad(scope, "expr/stream of a structure, other than its size");
+        }
+        let What::User { path, .. } = &ty.seq[field].what else {
+            unreachable!("a field that holds one structure");
+        };
+        let Some(callee) = self.find_type(scope.ty, path) else {
+            return self.bad(scope, "type/not found");
+        };
+        let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
+        let value = names[1..]
+            .iter()
+            .fold(Expr::Name(names[0].to_string()), member);
+        for asked in [
+            self.gives.entry(callee).or_default(),
+            self.asked.entry((scope.ty, field)).or_default(),
+        ] {
+            if !asked.contains(&value) {
+                asked.push(value.clone());
+                self.changed = true;
+            }
+        }
+        let kept = |(at, of, _): &&(usize, Expr, usize)| *at == field && *of == value;
+        scope
+            .members
+            .iter()
+            .find(kept)
+            .map_or(num(0), |(.., kept)| slot(*kept))
     }
 
     /// Why a member of something is not a number the plan can compute.
     fn member_of(&self, scope: &Scope, base: &Expr, name: &str) -> String {
         let ty = self.nodes[scope.ty].ty;
-        let structure = "expr/field of a structure".to_string();
+        // A structure of one type was asked what it gives: this one is of
+        // a type chosen among several.
+        let of = |sort: Option<&str>| match sort {
+            Some("a structure") => "expr/field of a choice of types".to_string(),
+            Some("bytes") => format!("expr/bytes: {name}"),
+            Some("a string") => format!("expr/string: {name}"),
+            _ => format!("expr/method: {name}"),
+        };
         match base {
             Expr::Name(it) if it == "_" => match scope.it {
-                It::Other("a structure") => structure,
-                It::Other("bytes") => format!("expr/bytes: {name}"),
-                It::Other("a string") => format!("expr/string: {name}"),
-                _ => format!("expr/method: {name}"),
+                It::Other(sort) => of(Some(sort)),
+                _ => of(None),
             },
             Expr::Name(base) => {
+                if ty.params.iter().any(|param| param.id == *base) {
+                    return "expr/member of a parameter".into();
+                }
                 let field = ty.seq.iter().find(|attr| attr.id.as_ref() == Some(base));
                 let instance = ty.instances.iter().find(|instance| instance.id == *base);
                 match (field, instance) {
                     (Some(attr), _) if attr.repeat.is_some() => format!("expr/array: {name}"),
-                    (Some(attr), _) => match &attr.what {
-                        What::User { .. } | What::Switch(_) => structure,
-                        What::Bytes | What::Magic(_) => format!("expr/bytes: {name}"),
-                        What::Str { .. } => format!("expr/string: {name}"),
-                        _ => format!("expr/method: {name}"),
-                    },
-                    (None, Some(instance)) => match instance.body {
-                        InstanceBody::Read { .. } => "expr/instance read at a position".into(),
-                        InstanceBody::Value { .. } => "expr/member of a computed value".into(),
-                    },
-                    (None, None) if ty.params.iter().any(|param| param.id == *base) => {
-                        "expr/member of a parameter".into()
-                    }
+                    (Some(attr), _) => of(sort(&attr.what)),
+                    (None, Some(_)) => "expr/instance read at a position".into(),
                     (None, None) => "expr/name not found".into(),
                 }
             }
-            Expr::Member(of, _) if outer(of) => structure,
             Expr::Member(of, member) => self.member_of(scope, of, member),
             Expr::Index(..) => "expr/element of an array".into(),
-            _ => format!("expr/method: {name}"),
+            Expr::Cast(..) => "expr/cast".into(),
+            _ => of(None),
         }
     }
 
@@ -1254,14 +1393,23 @@ fn counts(param: &Param) -> bool {
     }
 }
 
-/// Whether an expression is a structure above: `_parent`, `_root`, and
-/// the same of those.
-fn outer(expr: &Expr) -> bool {
-    let above = |name: &str| name == "_parent" || name == "_root";
-    match expr {
-        Expr::Name(name) => above(name),
-        Expr::Member(base, name) => above(name) && outer(base),
-        _ => false,
+/// A chain of members as its names, the first one first: `a.b.c`. Nothing
+/// for anything else.
+fn chain(expr: &Expr) -> Option<Vec<&str>> {
+    let (mut names, mut expr) = (Vec::new(), expr);
+    loop {
+        match expr {
+            Expr::Member(base, name) => {
+                names.push(name.as_str());
+                expr = base;
+            }
+            Expr::Name(name) => {
+                names.push(name);
+                names.reverse();
+                return Some(names);
+            }
+            _ => return None,
+        }
     }
 }
 

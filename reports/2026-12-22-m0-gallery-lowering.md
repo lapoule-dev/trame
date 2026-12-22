@@ -30,13 +30,21 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **90** | **46.4 %** |
-| of which nothing is left unread | 41 | 21.1 % |
-| Refused | 104 | 53.6 % |
+| **Lowered to a plan** | **128** | **66.0 %** |
+| of which nothing is left unread | 66 | 34.0 % |
+| Refused | 66 | 34.0 % |
 
-The first measure, before bit fields were lowered, was 71 descriptions
-(36.6 %), 30 of them with nothing left unread: bit fields stood in the way
-of 62 descriptions, and alone in the way of 15.
+Three measures were taken, each with the command above:
+
+| Lowering | Lowered | Nothing left unread |
+|---|---:|---:|
+| First | 71 (36.6 %) | 30 |
+| With bit fields | 90 (46.4 %) | 41 |
+| With the fields of a structure (`header.len`) | 128 (66.0 %) | 66 |
+
+Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
+A field of a structure named in an expression stood in the way of 77, and
+alone in the way of 46.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -48,25 +56,45 @@ named, with its type and field.
 What the plan reads is what Kaitai reads when it is handed a file: the
 sequence of each type, from the root down. Kaitai reads an instance at a
 position only when it is asked for. The plan does not read those at all,
-and says which: 49 of the 90 plans leave some unread. A parser that must
+and says which: 62 of the 128 plans leave some unread. A parser that must
 say which field covers every byte has to read them, and that needs an
 operation a plan does not have: read somewhere else, and come back.
 
 ## What stands in the way
 
-The first line of the output decides the next step:
+The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| A field of a structure, in an expression (`header.len`) | 77 | 46 |
+| An element of an array, in an expression (`entries[0]`) | 15 | 5 |
+| An instance read at a position, in an expression | 15 | 8 |
+| The size of a field or of a type (`header._sizeof`) | 14 | 6 |
+| A string as a value (compared, or chosen on) | 14 | 1 |
+| A choice of types on something that is not an integer | 11 | 0 |
 
-A rule gives nothing back to the rule that calls it: a number lives in the
-slots of one rule. The type that is asked for a field has to be written
-inside the rule that asks, or rules have to give numbers back.
+Then come strings written in an expression (8 descriptions), casts
+(7), checks on bytes (7), divisions by other than a power of two (4),
+`zlib` (3). Three descriptions take parameters on their first type: they
+are written to be used by another description, and nobody calls them here.
 
-Then come elements of arrays (14 descriptions), instances read at a
-position that an expression needs (12), switches on a string (11), strings
-and bytes as values (comparisons, lengths), `_sizeof`, `zlib`.
+## Fields of a structure
+
+An expression that names a field of a structure the type holds
+(`header.len`, `header.flags.has_index`, `_.size` for the element a
+repetition just read) is lowered since the third measure. The rule of the
+structure works the number out where it ends and gives it back; the call
+that reads the field keeps it in a slot. A rule gives what any of its
+callers asks for, and each call keeps what its own field is asked for.
+
+What is named may be anything the structure can name itself: a field, a
+parameter, a computed instance, a field of a structure it holds in turn,
+a value it takes from above, the size of its stream. Where its stream is
+by the time the expression is worked out (`header._io.pos`) is refused: the
+structure gave what it knew when it ended. No description of the gallery
+asks for it.
+
+Still refused: a field of a structure chosen among several types, which
+needs a cast in Kaitai too; a field of an element of an array.
 
 ## Bit fields
 
@@ -92,6 +120,9 @@ These are stated in `trame_core::lower` and tested:
 - A division or a remainder is by a constant power of two, written as a
   shift or a mask. Anything else is refused: a plan has no division.
 - A computed instance is a number whatever its `if` says.
+- A field that was not read, under a condition that did not hold, is 0
+  where an expression names it, and so is anything of a structure that was
+  not read. Kaitai stops there.
 - A type whose sequence ends inside a byte is read only from a stream it
   has to itself (a field with a size). In a stream that goes on, Kaitai
   lets the next bit field start from the middle of that byte: this is
@@ -110,7 +141,12 @@ These are stated in `trame_core::lower` and tested:
   value and every span. The masks that the user guide of Kaitai Struct
   gives as the meaning of bit fields (version 0.11, section 4.15) are a
   test too. They are not compared with what Kaitai's own code reads.
-- **Not checked:** that the 71 plans read real files of their formats.
+- A value given back by a structure is tested on bytes for each thing it
+  may name, under a condition that does not hold, in a repetition, in a
+  structure that holds one of its own type, and under a byte order that a
+  value chooses. The engines are tested on what a rule gives back in
+  `trame-core` and `trame-jit`.
+- **Not checked:** that the plans read real files of their formats.
   There is no such file in the repository yet: the corpus is the next
   thing M0 needs (brief, section 9). Until then, "lowered" says that a plan
   was written, not that it is right.

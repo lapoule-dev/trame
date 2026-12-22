@@ -872,8 +872,9 @@ Raised by lowering structures to plans (5.8):
 22. **Where a plan and Kaitai differ.** Numbers are 64 bits wide and wrap;
     every round of a repetition takes at least one byte; a division is by
     a constant power of two; a computed instance is a number whatever its
-    `if` says. To settle for each: the engine changes, or a description
-    that depends on it is refused.
+    `if` says; a field that was not read, under a condition that did not
+    hold, is 0 where it is named, where Kaitai stops. To settle for each:
+    the engine changes, or a description that depends on it is refused.
 23. **Instances read at a position.** Kaitai reads them when asked. The
     plan does not read them and says which. A parser that says which field
     covers every byte must read them all: that needs an operation that
@@ -890,6 +891,8 @@ Raised by lowering structures to plans (5.8):
     compiled once and used again, and would spend the sixteen slots of the
     asking rule on the numbers of the type it holds. What a rule gives is
     part of its key: asking a type for one more number makes another unit.
+    The lowering uses it: a rule gives what any field that reads its type
+    is asked for, and each call keeps what its own field is asked for.
 25. **Bits and spans.** A plan counts in bytes. The span of a bit field is
     the bytes that hold its bits, so two bit fields of one byte have the
     same span, and which bits are whose is not in the plan. To settle when
