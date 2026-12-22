@@ -83,6 +83,9 @@ GitHub's Stacks API.
 4. When a lower PR changes, rebase the branches above it and push them with
    `--force-with-lease`. Only ever force-push branches of the stack.
 5. Laurent merges. Claude never merges or approves.
+6. When the bottom of the stack is merged, GitHub rebases the PRs above it
+   onto `main`: their branches get new commits with the same content. Before
+   any further work, fetch and reset each local branch to its remote.
 
 A PR title follows the commit convention. Its body says what changed, why,
 and how it was checked.
