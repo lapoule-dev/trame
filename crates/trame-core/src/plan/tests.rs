@@ -163,9 +163,161 @@ fn times_repeats_an_exact_number_of_rounds() {
     assert_eq!(stop(&one(times(num(-1), lit(b"a"))), b"aaa"), None);
     assert_eq!(stop(&one(times(num(3), lit(b"a"))), b"aaa"), Some(3));
     assert_eq!(stop(&one(times(num(4), lit(b"a"))), b"aaa"), None);
-    // A round that does not move is refused.
-    assert_eq!(stop(&one(times(num(1), seq([]))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(0), seq([]))), b"aaa"), Some(0));
+    assert_eq!(stop(&one(times(num(0), lit(b"a"))), b"aaa"), Some(0));
+}
+
+#[test]
+fn a_counted_round_may_read_nothing() {
+    let a = ByteSet::of(b"a");
+    assert_eq!(stop(&one(times(num(1), seq([]))), b"aaa"), Some(0));
+    // More rounds than bytes, all of them empty or some.
+    assert_eq!(stop(&one(times(num(9), seq([]))), b""), Some(0));
+    assert_eq!(spans(&one(times(3, field(A, end()))), b""), [(A, 0, 0); 3]);
+    let sized = times(3, seq([keep(Prim::U8, 0), field(A, skip(slot(0)))]));
+    let found = spans(&one(sized), b"\x01x\0\x02xy");
+    assert_eq!(found, [(A, 1, 2), (A, 3, 3), (A, 4, 6)]);
+    assert_eq!(
+        spans(&one(times(5, field(A, bytes(a)))), b"aab")[0],
+        (A, 0, 2)
+    );
+    // A round that fails is a failure all the same, and so is a count that
+    // is negative.
+    assert_eq!(stop(&one(times(num(4), seq([check(0)]))), b"aaa"), None);
+    assert_eq!(stop(&one(times(num(-1), seq([]))), b"aaa"), None);
+    assert_eq!(stop(&one(times(num(i64::MIN), seq([]))), b"aaa"), None);
+    // A huge count ends at the bound on steps, not before.
+    let huge = one(times(num(i64::MAX), field(A, seq([]))));
+    let most = most_steps(3);
+    assert_eq!(run(&huge, b"aaa"), Err(Error::TooManySteps { most }));
+    let counted = one(times(num(100), seq([])));
+    assert_eq!(steps(&counted, b""), 101);
+    assert_eq!(run_bounded(&counted, b"", 101).0.unwrap().unwrap().end, 0);
+    let gave_up = Err(Error::TooManySteps { most: 100 });
+    assert_eq!(run_bounded(&counted, b"", 100).0, gave_up);
+    // One of elements that take a byte at least fails before any round,
+    // through a call too. As many rounds as bytes are tried.
+    let calls = |count: i64| rules(vec![(0, 0, times(count, call(1, []))), (0, 0, lit(b"a"))]);
+    for count in [4, i64::MAX] {
+        assert_eq!(run(&calls(count), b"aaa"), Ok(None));
+        assert_eq!(steps(&calls(count), b"aaa"), 1);
+    }
+    assert_eq!(steps(&calls(3), b"aaa"), 7);
+    // With no count, every round moves or ends the repetition.
+    assert_eq!(stop(&one(many(seq([]))), b"aaa"), Some(0));
+    assert_eq!(stop(&one(many1(seq([]))), b"aaa"), None);
+    assert_eq!(stop(&one(seq([many(bytes(a)), end()])), b"aab"), None);
+}
+
+#[test]
+fn what_cannot_match_without_moving_is_known_from_the_plan() {
+    let a = || lit(b"a");
+    let nothing = || seq([]);
+    let any = ByteSet::EMPTY.inverted();
+    let moving = [
+        a(),
+        byte(any),
+        prim(Prim::U8),
+        keep(Prim::U32Le, 0),
+        bytes1(any),
+        skip(1),
+        seq([nothing(), a(), nothing()]),
+        choice([a(), skip(2)]),
+        choice([]),
+        choice([a(), fail()]),
+        many1(nothing()),
+        many1(a()),
+        times(2, a()),
+        sub(1, bytes(any)),
+        sub(slot(0), a()),
+        switch(slot(0), [case(0, a()), case(1, skip(1))]),
+        switch(slot(0), []),
+        switch_or(slot(0), [case(0, a())], a()),
+        field(A, a()),
+    ];
+    for op in moving {
+        assert!(op.moves(&[]), "{op:?}");
+    }
+    let staying = [
+        nothing(),
+        lit(b""),
+        bytes(any),
+        skip(0),
+        skip(-1),
+        skip(slot(0)),
+        choice([a(), nothing()]),
+        choice([nothing(), a()]),
+        many(a()),
+        times(0, a()),
+        times(slot(0), a()),
+        times(2, nothing()),
+        sub(0, bytes(any)),
+        sub(slot(0), bytes(any)),
+        switch(slot(0), [case(0, a()), case(1, nothing())]),
+        switch_or(slot(0), [case(0, a())], nothing()),
+        field(A, nothing()),
+        ahead(a()),
+        also(a()),
+        not(a()),
+        at(0, 1, a()),
+        set(0, 1),
+        check(1),
+        check(slot(0)),
+        end(),
+    ];
+    for op in staying {
+        assert!(!op.moves(&[]), "{op:?}");
+    }
+    // Through calls, whichever rule comes first.
+    let bodies = [
+        call(1, []),
+        choice([call(2, []), a()]),
+        bytes(any),
+        seq([call(2, []), call(4, [])]),
+        field(A, call(5, [])),
+        a(),
+    ];
+    let plan = rules(bodies.map(|body| (0, 1, body)).into());
+    assert_eq!(plan.moves(), [false, false, false, true, true, true]);
+    // Each learns it from the one before, however long the chain.
+    let chain = [bytes(any), call(0, []), call(1, []), call(2, [])];
+    let plan = rules(chain.map(|body| (0, 0, body)).into());
+    assert_eq!(plan.moves(), [false; 4]);
+    // A rule that calls itself: what it does when it does not.
+    let list = |inner: Op| choice([seq([call(0, []), a()]), inner]);
+    assert_eq!(one(list(skip(1))).moves(), [true]);
+    assert_eq!(one(list(nothing())).moves(), [false]);
+    assert_eq!(one(choice([call(0, []), a()])).moves(), [true]);
+    assert_eq!(one(choice([call(0, []), nothing()])).moves(), [false]);
+}
+
+#[test]
+fn counted_repetitions_come_in_the_order_they_are_written() {
+    let round = |index: i64, body: Op| times(1, seq([skip(index), body]));
+    let nothing = || seq([]);
+    let op = seq([
+        round(0, round(1, nothing())),
+        choice([many(round(2, nothing())), field(A, round(3, nothing()))]),
+        switch_or(0, [case(0, round(4, nothing()))], round(5, nothing())),
+        sub(1, round(6, nothing())),
+        at(0, 0, round(7, nothing())),
+        ahead(round(8, nothing())),
+        not(round(9, nothing())),
+        also(round(10, nothing())),
+        call(0, []),
+    ]);
+    let found: Vec<i64> = op
+        .counted()
+        .iter()
+        .map(|body| match body {
+            Op::Seq(items) => match items[0] {
+                Op::Skip(Num::Const(index)) => index,
+                _ => panic!("{body:?}"),
+            },
+            _ => panic!("{body:?}"),
+        })
+        .collect();
+    assert_eq!(found, (0..=10).collect::<Vec<i64>>());
+    assert_eq!(times(1, seq([])).counted(), [&seq([])]);
 }
 
 #[test]
@@ -1315,7 +1467,7 @@ fn each_reason_is_told_where_the_operation_stands() {
             1,
             Reason::NoCase(7),
         ),
-        (after(times(1, seq([]))), b".x", 1, Reason::Stuck),
+        (after(many1(seq([]))), b".x", 1, Reason::Stuck),
         (after(at(3, 9, seq([]))), b".12", 1, outside(3, 9, None)),
         (after(at(-1, 2, seq([]))), b".12", 1, outside(-1, 2, None)),
         (after(at(2, 1, seq([]))), b".12", 1, outside(2, 1, None)),
@@ -1593,6 +1745,9 @@ fn agrees(plan: &Plan, input: &[u8]) -> Option<usize> {
     let largest = plan.rules.iter().map(|rule| size(&rule.body)).max();
     assert!(work.ops <= steps * largest.unwrap() as u64, "{plan:?}");
     assert!(work.bytes < RUN_STEP * (steps + work.ops), "{plan:?}");
+    if let (Ok(Some(parsed)), true) = (&plain, plan.moves()[0]) {
+        assert!(parsed.end > 0, "{plan:?} on {input:?}");
+    }
     let (answer, stopped) = run_explained(plan, input);
     assert_eq!(answer, plain, "{plan:?} on {input:?}");
     assert_eq!(

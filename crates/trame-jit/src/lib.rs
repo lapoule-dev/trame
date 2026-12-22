@@ -51,7 +51,7 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Error, MAX_FIELDS, MAX_SLOTS, Parsed, Plan, PlanError, Rule, Span, Unit, most_steps,
+    Error, MAX_FIELDS, MAX_SLOTS, Op, Parsed, Plan, PlanError, Rule, Span, Unit, most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -111,7 +111,7 @@ fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
 fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
     plan.check().map_err(CompileError::Plan)?;
     let units: Vec<Unit> = plan.rules.iter().map(Rule::unit).collect();
-    for (rule, unit) in units.iter().enumerate() {
+    for (rule, (unit, held)) in units.iter().zip(&plan.rules).enumerate() {
         let refused = |count: usize, things: &str| {
             let what = format!("{count} {things}, at most {}", record::MOST);
             Err(CompileError::Plan(PlanError { rule, what }))
@@ -121,6 +121,10 @@ fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
         }
         if unit.fields.len() > record::MOST {
             return refused(unit.fields.len(), "fields recorded");
+        }
+        let counted = held.body.counted().len();
+        if counted > record::MOST {
+            return refused(counted, "counted repetitions");
         }
     }
     Ok(units)
@@ -389,7 +393,7 @@ impl Units {
                 None => self.keep(unit.key, self.make(rule, unit)?),
             });
         }
-        Ok(Program::link(&units, codes))
+        Ok(Program::link(plan, &units, codes))
     }
 
     /// How long compiling this plan is expected to take: nothing for the
@@ -501,17 +505,23 @@ impl Program {
     }
 
     /// Puts a program together: the record of each rule gets the address
-    /// of the code and of the record of every rule it calls.
-    fn link(units: &[Unit], codes: Vec<Arc<Code>>) -> Program {
+    /// of the code and of the record of every rule it calls, and whether
+    /// each of its counted repetitions may have more rounds than bytes.
+    fn link(plan: &Plan, units: &[Unit], codes: Vec<Arc<Code>>) -> Program {
+        let counted: Vec<Vec<&Op>> = (plan.rules.iter())
+            .map(|rule| rule.body.counted())
+            .collect();
+        let moves = plan.moves();
         let mut starts = Vec::with_capacity(units.len());
         let mut words = 0;
-        for unit in units {
+        for (unit, counted) in units.iter().zip(&counted) {
             starts.push(words);
-            words += record::words(unit.calls.len(), unit.fields.len());
+            words += record::words(unit.calls.len(), unit.fields.len(), counted.len());
         }
         let mut records = vec![0u64; words];
         let base = records.as_ptr();
-        for ((unit, code), start) in units.iter().zip(&codes).zip(&starts) {
+        for (((unit, code), start), counted) in units.iter().zip(&codes).zip(&starts).zip(&counted)
+        {
             let record = &mut records[*start..];
             record[record::TABLES] = code.tables.as_ptr() as u64;
             for (number, called) in unit.calls.iter().enumerate() {
@@ -521,6 +531,13 @@ impl Program {
             }
             for (number, field) in unit.fields.iter().enumerate() {
                 record[record::field(unit.calls.len(), number)] = u64::from(*field);
+            }
+            for (number, body) in counted.iter().enumerate() {
+                let word = record::rounds(unit.calls.len(), unit.fields.len(), number);
+                record[word] = match body.moves(&moves) {
+                    true => 0,
+                    false => i64::MAX as u64,
+                };
             }
         }
         Program { codes, records }
@@ -606,9 +623,10 @@ impl Program {
             // record of each rule it calls, both kept by this program as
             // long as it lives, the code having the signature the call
             // gives it since a checked plan passes each rule as many
-            // arguments as it takes; its fields. It keeps no pointer after
-            // it returns. A slice is never longer than `isize::MAX`, so the
-            // length fits.
+            // arguments as it takes; its fields; a number for each of its
+            // counted repetitions, which bounds rounds and no address. It
+            // keeps no pointer after it returns. A slice is never longer
+            // than `isize::MAX`, so the length fits.
             let end = unsafe {
                 entry(
                     &mut context,

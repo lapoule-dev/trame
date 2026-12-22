@@ -112,6 +112,9 @@ fn agree_within(
         "{}\ncompiled:  {compiled:?}\nreference: {reference:?}",
         what()
     );
+    if let Ok(Some(parsed)) = &reference.0 {
+        assert!(parsed.end > 0 || !plan.moves()[0], "{}", what());
+    }
     reference
 }
 
@@ -914,6 +917,12 @@ fn a_unit_reaches_many_rules_and_fields_and_not_too_many() {
         refusal(&recording(record::MOST + 1)),
         "rule 0: 65537 fields recorded, at most 65536"
     );
+    let repeating = |count: usize| one(0, seq(vec![times(1, end()); count]));
+    assert_eq!(refusal(&repeating(record::MOST)), "accepted");
+    assert_eq!(
+        refusal(&repeating(record::MOST + 1)),
+        "rule 0: 65537 counted repetitions, at most 65536"
+    );
     let too_many = recording(record::MOST + 1);
     assert!(matches!(
         Program::compile(&too_many),
@@ -924,9 +933,11 @@ fn a_unit_reaches_many_rules_and_fields_and_not_too_many() {
         Units::new().learn(&too_many, &[]),
         Err(CompileError::Plan(_))
     ));
-    // The record of a unit: its tables, two words a call, one a field.
-    assert_eq!(record::words(0, 0), 1);
-    assert_eq!(record::words(3, 5), 12);
+    // The record of a unit: its tables, two words a call, one a field and
+    // one a counted repetition.
+    assert_eq!(record::words(0, 0, 0), 1);
+    assert_eq!(record::words(3, 5, 2), 14);
+    assert_eq!([record::rounds(0, 0, 0), record::rounds(3, 5, 1)], [1, 13]);
     assert_eq!([record::code(0), record::code(2)], [1, 5]);
     assert_eq!([record::field(0, 0), record::field(3, 4)], [1, 11]);
 }
@@ -1536,6 +1547,68 @@ fn a_run_gives_up_at_the_same_step_as_the_reference_engine() {
         program.run(b"ab"),
         Err(Error::TooManySteps { most: 262_176 })
     );
+}
+
+#[test]
+fn counted_rounds_may_read_nothing_and_end_as_in_the_reference_engine() {
+    let taken = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        let steps = agree_at_the_bound(plan, &program, input, &|| format!("{plan:?}"));
+        (
+            program.run(input).map(|parsed| parsed.map(|p| p.end)),
+            steps,
+        )
+    };
+    let nothing = || seq([]);
+    assert_eq!(
+        taken(&one(0, times(9, nothing())), b"abc"),
+        (Ok(Some(0)), 10)
+    );
+    let spanned = one(0, times(9, field(0, nothing())));
+    assert_eq!(taken(&spanned, b""), (Ok(Some(0)), 10));
+    assert_eq!(taken(&one(0, times(-1, nothing())), b"abc"), (Ok(None), 1));
+    let lowest = one(0, times(i64::MIN, nothing()));
+    assert_eq!(taken(&lowest, b"abc"), (Ok(None), 1));
+    let sized = seq([keep(Prim::U8, 0), field(0, skip(slot(0)))]);
+    let sized = one(1, times(3, sized));
+    assert_eq!(taken(&sized, b"\x01x\0\x02xy"), (Ok(Some(6)), 4));
+    // A huge count: at the bound when a round may be empty, at once when
+    // none can.
+    let huge = |body: Op| one(1, times(i64::MAX, body));
+    let most = most_steps(3);
+    let gave_up = (Err(Error::TooManySteps { most }), most);
+    assert_eq!(taken(&huge(field(0, nothing())), b"abc"), gave_up);
+    assert_eq!(taken(&huge(skip(1)), b"abc"), (Ok(None), 1));
+    assert_eq!(taken(&one(0, times(4, skip(1))), b"abc"), (Ok(None), 1));
+    assert_eq!(taken(&one(0, times(3, skip(1))), b"abc"), (Ok(Some(3)), 4));
+    // With no count, a round that reads nothing ends the repetition.
+    let still = one(0, seq([many(nothing()), end()]));
+    assert_eq!(taken(&still, b"abc"), (Ok(None), 2));
+
+    // Whether a round can be empty is not in the code of the rule: the same
+    // unit serves rules that call one that can and one that cannot. Of two
+    // repetitions, each has its own answer.
+    let calling = |first: Op, second: Op| {
+        let both = seq([
+            field(1, choice([times(5, call(1, [])), nothing()])),
+            field(2, choice([times(5, call(2, [])), nothing()])),
+        ]);
+        rules(vec![(0, 0, both), (0, 0, first), (0, 0, second)])
+    };
+    let any = ByteSet::EMPTY.inverted();
+    let units = Units::new();
+    for (first, second, steps) in [
+        (skip(1), skip(1), 1),
+        (skip(1), bytes(any), 11),
+        (bytes(any), skip(1), 11),
+        (bytes(any), bytes(any), 21),
+    ] {
+        let plan = calling(first, second);
+        let program = units.compile(&plan).unwrap();
+        let what = || format!("{plan:?}");
+        assert_eq!(agree_at_the_bound(&plan, &program, b"abc", &what), steps);
+    }
+    assert_eq!(units.len(), 3);
 }
 
 #[test]
