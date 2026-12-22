@@ -4,7 +4,7 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
-use trame_core::lower::{Cut, Field, Lowered, Reading, Unsupported, lower};
+use trame_core::lower::{Cut, Ender, Field, Lowered, Reading, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
 use trame_core::plan::build::{
     also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
@@ -1079,7 +1079,11 @@ enums:
             "t/name",
             text(Cut {
                 pad: Some(0x20),
-                terminator: Some((0x2e, false)),
+                terminator: Some(Ender {
+                    byte: 0x2e,
+                    width: 1,
+                    included: false,
+                }),
             }),
             None,
         ),
@@ -1097,7 +1101,11 @@ enums:
             "t/fixed",
             text(Cut {
                 pad: None,
-                terminator: Some((0, false)),
+                terminator: Some(Ender {
+                    byte: 0,
+                    width: 1,
+                    included: false,
+                }),
             }),
             None,
         ),
@@ -2999,15 +3007,13 @@ seq:
             "\u{fffd}",
             "cannot write a constant",
         ),
+        // UTF-16 is compared whatever ends the string: UTF-32 is not
+        // written yet.
+        ("strz\n    encoding: UTF-32LE", "a", "UTF-32LE"),
         (
-            "strz\n    encoding: UTF-16LE",
+            "str\n    size: 4\n    terminator: 0\n    encoding: utf-32be",
             "a",
-            "UTF-16LE up to a terminator",
-        ),
-        (
-            "str\n    size: 4\n    terminator: 0\n    encoding: utf-16be",
-            "a",
-            "utf-16be up to a terminator",
+            "utf-32be",
         ),
     ];
     for (field, constant, expected) in cases {

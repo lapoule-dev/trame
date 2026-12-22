@@ -274,12 +274,16 @@ fn float(out: &mut String, prim: Prim, word: u64) {
 }
 
 /// The bytes of a value among those of its field: up to the first
-/// terminator, or without the padding at their end when there is none.
+/// terminator, or without the padding at their end when there is none. A
+/// terminator of several bytes is looked for at the multiples of its width.
 fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
-    if let Some((ender, included)) = cut.terminator
-        && let Some(at) = bytes.iter().position(|byte| *byte == ender)
-    {
-        return &bytes[..at + usize::from(included)];
+    if let Some(ender) = cut.terminator {
+        let width = usize::from(ender.width.max(1));
+        let mut units = bytes.chunks_exact(width);
+        let ends = |unit: &[u8]| unit.iter().all(|byte| *byte == ender.byte);
+        if let Some(at) = units.position(ends) {
+            return &bytes[..(at + usize::from(ender.included)) * width];
+        }
     }
     let padding = |pad: u8| bytes.iter().rev().take_while(|byte| **byte == pad).count();
     &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
@@ -338,6 +342,7 @@ fn string(out: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lower::Ender;
     use crate::plan::{Plan, Span};
 
     type Described<'a> = (&'a str, Reading, Option<usize>);
@@ -635,8 +640,14 @@ mod tests {
 
     #[test]
     fn bytes_are_hexadecimal_and_cut_as_their_field_says() {
-        let bytes =
-            |pad, terminator, input: &[u8]| one(Reading::Bytes(Cut { pad, terminator }), input);
+        let bytes = |pad, terminator: Option<(u8, bool)>, input: &[u8]| {
+            let terminator = terminator.map(|(byte, included)| Ender {
+                byte,
+                width: 1,
+                included,
+            });
+            one(Reading::Bytes(Cut { pad, terminator }), input)
+        };
         assert_eq!(bytes(None, None, &[0, 0x0a, 0xff]), "\"000aff\"");
         assert_eq!(bytes(None, None, &[]), "\"\"");
         // Padding is taken off the end only.
@@ -660,6 +671,37 @@ mod tests {
             "\"612062\""
         );
         assert_eq!(bytes(Some(b' '), Some((b'.', false)), b"    "), "\"\"");
+    }
+
+    #[test]
+    fn a_terminator_of_several_bytes_is_found_at_a_multiple_of_its_width() {
+        let wide = |width, included, pad, input: &[u8]| {
+            let terminator = Some(Ender {
+                byte: 0,
+                width,
+                included,
+            });
+            one(Reading::Bytes(Cut { pad, terminator }), input)
+        };
+        // Two zero bytes at an odd place are no terminator of two bytes.
+        let input = [0x61, 0, 0, 2, 0, 0, 0x62, 0];
+        assert_eq!(wide(2, false, None, &input), "\"61000002\"");
+        assert_eq!(wide(2, true, None, &input), "\"610000020000\"");
+        assert_eq!(wide(1, false, None, &input), "\"61\"");
+        assert_eq!(wide(1, true, None, &input), "\"6100\"");
+        // Four of them, for one of four bytes.
+        let input = [0x61, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7];
+        assert_eq!(wide(4, false, None, &input), "\"6100000000000100\"");
+        assert_eq!(wide(4, true, None, &input), "\"610000000000010000000000\"");
+        assert_eq!(wide(2, false, None, &input), "\"6100\"");
+        // None: the padding is taken off, whatever the width. Bytes left
+        // after the last whole terminator are not one.
+        assert_eq!(wide(2, false, Some(0), &[0x61, 0, 0]), "\"61\"");
+        assert_eq!(wide(2, true, Some(0x2b), &[0x61, 0, 0, 0x2b]), "\"610000\"");
+        assert_eq!(wide(4, false, None, &[0, 0, 0]), "\"000000\"");
+        assert_eq!(wide(2, false, None, &[]), "\"\"");
+        // A width that no lowering gives is that of one byte, not a crash.
+        assert_eq!(wide(0, false, None, &[0x61, 0, 0x62]), "\"61\"");
     }
 
     #[test]
@@ -708,7 +750,11 @@ mod tests {
         // The value is cut before it is decoded.
         let cut = Cut {
             pad: Some(b' '),
-            terminator: Some((0, false)),
+            terminator: Some(Ender {
+                byte: 0,
+                width: 1,
+                included: false,
+            }),
         };
         let reading = Reading::Text {
             encoding: Some("ASCII".into()),
