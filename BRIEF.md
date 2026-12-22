@@ -282,13 +282,18 @@ They are not walked node by node with name lookups either.
   to slots, constant sizes folded, runs of fixed-size fields fused under one
   bounds check.
 - **Generated machine code.** The engine compiles a plan to optimised native
-  code at run time, with a dedicated code-generation crate rather than a
-  generator of our own. Compiled code is cached by node hash.
+  code at run time with Cranelift, a dedicated code-generation crate, rather
+  than a generator of our own. Compiled code is cached by node hash.
+- **Every construct compiles.** Whatever the grammar can say, from Kaitai or
+  from our enrichments, becomes one optimised program: base nodes,
+  composites, layers above or below any node. A composite is compiled into
+  the structure that uses it; a codec the grammar cannot express is a call
+  to a kernel. No construct is left to the reference executor alone.
 - **Native kernels.** Reading, writing and decoding whole columns of each
   primitive are written once, by macro, and compiled ahead of time, so the
   Rust compiler vectorises them. Generated code calls them for bulk work.
-  SIMD is taken wherever the tools give it automatically; a hand-written
-  vector path is added only on a measured gain.
+  Cranelift does not vectorise by itself, so SIMD comes from these kernels;
+  a hand-written vector path is added only on a measured gain.
 - **Reference executor.** The same plan also runs in plain Rust, without
   `unsafe`. It is the oracle: generated code must give the same tree, the
   same bytes and the same errors, checked by property tests. It also runs
@@ -729,24 +734,17 @@ Readings of decisions already taken, to confirm:
    be cached by content hash and shipped to another thread or machine.
    Results do not depend on how the work was split.
 
-8. **Execution engine (5.8).** The code-generation crate is Cranelift: pure
-   Rust, no system dependency, built to compile fast. It does not vectorise
-   by itself, so SIMD comes from the ahead-of-time kernels. LLVM would
-   vectorise generated code, but needs a system LLVM of a fixed version and
-   compiles much more slowly; plans keep the back end replaceable if a
-   measurement asks for it.
-9. **Execution engine (5.8).** The reference executor is written first,
+8. **Execution engine (5.8).** The reference executor is written first,
    since generated code is checked against it.
 
 Points raised while implementing, to settle:
 
-10. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
-    combinations assumes costs add up per zone. Column models fitted over
-    all records of a `Repeat`, and shared sub-structures paid once, break
-    that.
-11. **Anti-passthrough gate (6.1, gate 3).** It depends on a competing
+9. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
+   combinations assumes costs add up per zone. Column models fitted over all
+   records of a `Repeat`, and shared sub-structures paid once, break that.
+10. **Anti-passthrough gate (6.1, gate 3).** It depends on a competing
     individual, so it is not a function of the individual alone.
-12. **Round-trip criterion of M0.** It is trivially met unless derived fields
+11. **Round-trip criterion of M0.** It is trivially met unless derived fields
     are really recomputed.
 
 ## 15. References
