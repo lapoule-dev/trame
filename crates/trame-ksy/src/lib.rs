@@ -13,6 +13,7 @@ pub mod coverage;
 pub mod deps;
 pub mod gallery;
 pub mod import;
+pub mod kst;
 pub mod load;
 pub mod report;
 pub mod scan;
