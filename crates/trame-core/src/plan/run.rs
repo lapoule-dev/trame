@@ -216,6 +216,7 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
         room: bounds.fields,
         left: bounds.steps,
         nesting,
+        moves: None,
         given: [0; MAX_SLOTS],
         work: Work::default(),
         watch,
@@ -309,14 +310,6 @@ fn first_field(op: &Op) -> Option<u32> {
     }
 }
 
-fn bytes_left(wanted: u64, left: u64) -> Reason {
-    Reason::Short { wanted, left }
-}
-
-fn rounds_left(rounds: u64, left: u64) -> Reason {
-    Reason::Rounds { rounds, left }
-}
-
 /// Where an operation stands: its position, the end of its view, and how
 /// many operations enclose it at run time, calls included.
 #[derive(Clone, Copy)]
@@ -342,6 +335,8 @@ struct Machine<'a, W> {
     left: u64,
     /// How deep the operations of each rule nest.
     nesting: Vec<usize>,
+    /// Which rules cannot match without moving, once it was asked.
+    moves: Option<Vec<bool>>,
     /// What the rule that last matched gives back.
     given: Slots,
     work: Work,
@@ -518,22 +513,38 @@ impl<W: Watch> Machine<'_, W> {
 
     #[inline(never)]
     fn times(&mut self, count: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
-        let rounds = self.length(count, slots, at, rounds_left)?;
+        let rounds = self.rounds(count, body, slots, at)?;
         let mut pos = at.pos;
         for _ in 0..rounds {
             self.step(1)?;
-            let next = self.op(body, slots, at.moved(pos))?;
-            if next == pos {
-                return self.fail(pos, || Reason::Stuck);
-            }
-            pos = next;
+            pos = self.op(body, slots, at.moved(pos))?;
         }
         Ok(pos)
     }
 
+    /// How many rounds a repetition is given. A number that is negative
+    /// fails, and so does one larger than what is left of the view when a
+    /// round takes a byte at least.
+    #[inline(never)]
+    fn rounds(&mut self, count: &Num, body: &Op, slots: &Slots, at: Place) -> Result<u64, Stop> {
+        let count = self.num(count, slots, at);
+        let left = (at.limit - at.pos) as u64;
+        let Ok(rounds) = u64::try_from(count) else {
+            return self.fail(at.pos, || Reason::BadLength(count));
+        };
+        if rounds > left {
+            let plan = self.plan;
+            let moves = self.moves.get_or_insert_with(|| plan.moves());
+            if body.moves(moves) {
+                return self.fail(at.pos, || Reason::Rounds { rounds, left });
+            }
+        }
+        Ok(rounds)
+    }
+
     #[inline(never)]
     fn sub(&mut self, len: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
-        let end = at.pos + self.length(len, slots, at, bytes_left)?;
+        let end = at.pos + self.length(len, slots, at)?;
         let stopped = self.op(body, slots, Place { limit: end, ..at })?;
         match stopped == end {
             true => Ok(end),
@@ -697,7 +708,7 @@ impl<W: Watch> Machine<'_, W> {
                 }
                 Ok(pos + prim.size())
             }
-            Op::Skip(len) => Ok(pos + self.length(len, slots, at, bytes_left)?),
+            Op::Skip(len) => Ok(pos + self.length(len, slots, at)?),
             Op::Let { slot, value } => {
                 slots[*slot] = self.num(value, slots, at);
                 Ok(pos)
@@ -715,21 +726,16 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     /// A length is good when it is neither negative nor past the view.
-    /// `past` says why one that is past it is not: it is a number of bytes,
-    /// or a number of rounds, which take a byte each at least.
-    fn length(
-        &mut self,
-        value: &Num,
-        slots: &Slots,
-        at: Place,
-        past: fn(u64, u64) -> Reason,
-    ) -> Result<usize, Stop> {
+    fn length(&mut self, value: &Num, slots: &Slots, at: Place) -> Result<usize, Stop> {
         let value = self.num(value, slots, at);
         let left = at.limit - at.pos;
         match usize::try_from(value) {
             Ok(len) if len <= left => Ok(len),
             _ => self.fail(at.pos, || match u64::try_from(value) {
-                Ok(wanted) => past(wanted, left as u64),
+                Ok(wanted) => Reason::Short {
+                    wanted,
+                    left: left as u64,
+                },
                 Err(_) => Reason::BadLength(value),
             }),
         }

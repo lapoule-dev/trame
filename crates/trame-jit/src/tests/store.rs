@@ -232,13 +232,18 @@ fn an_entry_made_for_another_machine_is_compiled_again() {
     small.refused(&std::fs::read(theirs).unwrap(), "another unit");
 }
 
-/// Code from before steps were counted would run without a bound.
+/// Code from before steps were counted would run without a bound, and code
+/// from before a counted round could read nothing would refuse one.
 #[test]
-fn a_unit_stored_before_steps_were_counted_is_not_taken() {
+fn a_unit_stored_by_a_version_before_is_not_taken() {
+    (1..emit::CODE).for_each(not_taken_from);
+}
+
+fn not_taken_from(version: u32) {
     let (dir, plan) = (Dir::new(), doubling(20));
     let before = Maker {
-        layout: 1,
-        code: 1,
+        layout: version,
+        code: version,
         ..maker()
     };
     let units = Units::made_by(&dir.0, &before).unwrap();
@@ -295,7 +300,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 2] = [
+    let ever: [(u32, &[usize]); 3] = [
         (
             1,
             &[
@@ -311,6 +316,15 @@ fn what_generated_code_reads_changes_with_its_version() {
                 0, 8, 16, 24, 32, 160, 168, 176, // the context
                 0, 8, 16, 20, 24, // a span
                 0, 1, 5, 7, 11, 16, // a record
+            ],
+        ),
+        // The rounds of counted repetitions, after the fields.
+        (
+            3,
+            &[
+                0, 8, 16, 24, 32, 160, 168, 176, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
         ),
     ];
@@ -333,7 +347,9 @@ fn what_generated_code_reads_changes_with_its_version() {
         record::code(2),
         record::field(3, 0),
         record::field(3, 4),
-        record::words(3, 9),
+        record::rounds(3, 9, 0),
+        record::rounds(3, 9, 4),
+        record::words(3, 9, 5),
     ];
     assert_eq!(ever[ever.len() - 1], (emit::LAYOUT, &now[..]));
     for (index, (version, _)) in ever.iter().enumerate() {
@@ -363,8 +379,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            2,
-            "afca2d8978969d3febd85c738c387a4a6c36a611455d9d8abe856a884105efa7"
+            3,
+            "d60e611d7a34ee60a3dee9427e3353e3d62190ef410e3c3ea87c448017495b13"
         )
     );
 }

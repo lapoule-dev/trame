@@ -52,6 +52,7 @@ pub mod build;
 mod check;
 mod explain;
 pub mod known;
+mod moves;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -115,7 +116,10 @@ pub enum Op {
     /// The body as many times as it matches and moves forward, at least
     /// `min` times.
     Many { min: u32, body: Box<Op> },
-    /// The body exactly `count` times. Every round must move forward.
+    /// The body exactly `count` times. A round may read nothing: it is a
+    /// step as any other. A negative count fails, and so does, before any
+    /// round, one larger than what is left of the view when the body cannot
+    /// match without taking a byte ([`Op::moves`]).
     Times { count: Num, body: Box<Op> },
     /// These exact bytes.
     Lit(Vec<u8>),

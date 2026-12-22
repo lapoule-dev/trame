@@ -7,9 +7,9 @@
 //!
 //! - An operation that cannot go on by itself is a failure: a leaf that
 //!   does not match, a switch with no case, a length that does not fit, a
-//!   repetition that does not move, a [`Op::Sub`](super::Op::Sub) that is
-//!   not used up, a position outside the input. An operation that fails
-//!   because one it holds failed adds nothing.
+//!   repetition with no count that does not move, a
+//!   [`Op::Sub`](super::Op::Sub) that is not used up, a position outside the
+//!   input. An operation that fails because one it holds failed adds nothing.
 //! - Failures that were caught count too: of all those met, the ones at the
 //!   furthest position are kept, as an ordered-choice parser does. The
 //!   position is where the failing operation stands, except for a run of
@@ -53,8 +53,8 @@ pub enum Reason {
     /// The view, or the input, ends too soon: so many bytes were wanted
     /// and so many were left.
     Short { wanted: u64, left: u64 },
-    /// More rounds asked for than there are bytes left: each takes one at
-    /// least.
+    /// More rounds asked for than there are bytes left, where each takes
+    /// one at least.
     Rounds { rounds: u64, left: u64 },
     /// A length or a number of rounds that is negative.
     BadLength(i64),
@@ -62,7 +62,7 @@ pub enum Reason {
     Check,
     /// A switch with no case for this number.
     NoCase(i64),
-    /// A repetition whose body matched without moving.
+    /// A repetition with no count whose body matched without moving.
     Stuck,
     /// Something read at a position that is not in the input: from `pos`,
     /// in a view that ends at `end`. `field` is the first field that would

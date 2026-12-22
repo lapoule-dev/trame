@@ -47,13 +47,13 @@ pub(crate) const TOO_LONG: i64 = -4;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 2;
+pub(crate) const LAYOUT: u32 = 3;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 2;
+pub(crate) const CODE: u32 = 3;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -73,10 +73,15 @@ pub(crate) struct Context {
 /// What a function is handed besides the context: a record, made when a
 /// program is put together. Words of eight bytes: the address of the tables
 /// of the unit, then for each rule it calls the address of its code and
-/// that of its record, then the field each of its field numbers stands for.
+/// that of its record, then the field each of its field numbers stands for,
+/// then for each counted repetition, in the order of `Op::counted`, how many
+/// rounds it may have when that is more than the bytes left: 0 when a round
+/// takes a byte at least, `i64::MAX` when it may take none. That depends on
+/// the rules the unit calls, so it is not in its code.
 pub(crate) mod record {
-    /// The most rules a unit may call, and the most fields it may record:
-    /// every place in a record is then well inside what an offset holds.
+    /// The most rules a unit may call, the most fields it may record and the
+    /// most counted repetitions it may hold: every place in a record is then
+    /// well inside what an offset holds.
     pub const MOST: usize = 1 << 16;
 
     /// The word that holds the address of the tables.
@@ -94,9 +99,15 @@ pub(crate) mod record {
         code(calls) + number
     }
 
+    /// The word that holds the rounds of a counted repetition, in a unit
+    /// that calls `calls` rules and records `fields` fields.
+    pub fn rounds(calls: usize, fields: usize, number: usize) -> usize {
+        field(calls, fields) + number
+    }
+
     /// How many words the record of a unit takes.
-    pub fn words(calls: usize, fields: usize) -> usize {
-        field(calls, fields)
+    pub fn words(calls: usize, fields: usize, counted: usize) -> usize {
+        rounds(calls, fields, counted)
     }
 }
 
@@ -217,6 +228,8 @@ struct Emit<'a, 'b> {
     calls: HashMap<usize, usize>,
     /// The number the unit gives each field it records.
     fields: HashMap<u32, usize>,
+    /// How many counted repetitions were met so far.
+    counted: usize,
     /// The signatures of the rules called so far, by number of arguments.
     signatures: Vec<(usize, SigRef)>,
     tables: &'a mut Tables,
@@ -304,6 +317,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             conv,
             calls: (unit.calls.iter().copied().zip(0..)).collect(),
             fields: (unit.fields.iter().copied().zip(0..)).collect(),
+            counted: 0,
             signatures: Vec::new(),
             tables,
             context,
@@ -508,7 +522,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 }
             }
             Op::Times { count, body } => {
-                let rounds = self.length(count, limit, fail);
+                let rounds = self.rounds(count, limit, fail);
                 let done = self.b.declare_var(I64);
                 let zero = self.b.ins().iconst(I64, 0);
                 self.b.def_var(done, zero);
@@ -524,11 +538,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.ins().brif(more, round, &[], after, &[]);
                 self.b.switch_to_block(round);
                 self.step();
-                let before = self.pos();
                 self.op(body, limit, fail, inside);
-                let pos = self.pos();
-                let moved = self.b.ins().icmp(IntCC::NotEqual, pos, before);
-                self.guard(moved, fail);
                 let next = self.b.ins().iadd_imm_s(so_far, 1);
                 self.b.def_var(done, next);
                 self.b.ins().jump(head, &[]);
@@ -736,6 +746,26 @@ impl<'a, 'b> Emit<'a, 'b> {
             .icmp(IntCC::UnsignedLessThanOrEqual, value, left);
         self.guard(fits, fail);
         value
+    }
+
+    /// The number of rounds of the counted repetition that comes next: it
+    /// fails when negative, or past what is left of the view and what the
+    /// record allows.
+    fn rounds(&mut self, count: &Num, limit: Value, fail: Block) -> Value {
+        let count = self.num(count, limit);
+        let left = self.left(limit);
+        let word = record::rounds(self.calls.len(), self.fields.len(), self.counted);
+        self.counted += 1;
+        let allowed = self.word(word);
+        let most = self.b.ins().umax(left, allowed);
+        // A negative number is a huge one when read as unsigned: past
+        // `i64::MAX`, so past whatever is allowed.
+        let fits = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, count, most);
+        self.guard(fits, fail);
+        count
     }
 
     fn num(&mut self, value: &Num, limit: Value) -> Value {
