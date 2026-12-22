@@ -53,7 +53,11 @@
 //!   above `2^63` compares as negative.
 //! - Every round of a repetition takes at least one byte: a repeated
 //!   element that is empty fails.
-//! - A division or a remainder is by a constant power of two.
+//! - A division or a remainder by zero is no match, as Kaitai stops there
+//!   with an error: only where Kaitai works it out, so not in the side of a
+//!   `?:`, an `and` or an `or` that it leaves alone. One that may be by zero
+//!   is refused in a value that a structure gives back or is handed from
+//!   above, which Kaitai works out only if it is used.
 //! - A computed instance is a number whatever its `if` says.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
@@ -70,7 +74,7 @@ use crate::plan::build::{
     ahead, also, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit, many,
     num, peek, set, skip, slot, sub, switch, switch_or, times,
 };
-use crate::plan::{ByteSet, MAX_SLOTS, Num, Op, Plan, Rule};
+use crate::plan::{ByteSet, MAX_SLOTS, Num, NumOp, Op, Plan, Rule};
 use crate::prim::{Kind, Order, Prim};
 
 /// How many times everything is written again before giving up. Each time
@@ -709,7 +713,7 @@ impl<'a> Lowerer<'a> {
                 self.unread.insert(format!("{path}/{}", instance.id));
             }
         }
-        let body = match &ty.endian {
+        let mut body = match &ty.endian {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
             Some(Endian::Switch(choice)) => {
@@ -734,6 +738,12 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|give| self.num(&mut scope, give))
             .collect();
+        // It is worked out whether a caller comes to use it or not, so
+        // nothing there can stand for the error of a division by zero.
+        if gives.iter().any(divides) {
+            self.refuse(&scope, HANDED);
+        }
+        guard(&mut body);
         if gives.len() > MAX_SLOTS {
             let construct = format!("type/more than {MAX_SLOTS} values given back");
             self.refuse(&scope, construct);
@@ -1181,6 +1191,9 @@ impl<'a> Lowerer<'a> {
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.num(scope, &need),
             };
+            if divides(&value) {
+                self.refuse(scope, HANDED);
+            }
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
         // What the rule gives back, and what this field is asked for of it.
@@ -1206,9 +1219,13 @@ impl<'a> Lowerer<'a> {
         if let Some(max) = &valid.max {
             ops.push(check(slot(value).at_most(self.num(scope, max))));
         }
-        let mut any = None;
+        let mut any: Option<Num> = None;
         for one in &valid.any_of {
-            let same = slot(value).is(self.num(scope, one));
+            let mut same = slot(value).is(self.num(scope, one));
+            // Kaitai stops at the first that is the number.
+            if let Some(any) = &any {
+                same = under(same, &any.clone().is(0));
+            }
             any = Some(match any {
                 Some(any) => any | same,
                 None => same,
@@ -1277,6 +1294,8 @@ impl<'a> Lowerer<'a> {
                 let cond = self.num(scope, cond);
                 let then = self.num(scope, then);
                 let other = self.num(scope, other);
+                let then = under(then, &cond);
+                let other = under(other, &cond.clone().is(0));
                 other.clone() + (then - other) * cond
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
@@ -1307,11 +1326,17 @@ impl<'a> Lowerer<'a> {
             return match (op, power) {
                 (BinOp::Div, Some(by @ 1..)) => a >> i64::from(by.trailing_zeros()),
                 (_, Some(by @ 1..)) => a & (by - 1),
-                (BinOp::Div, _) => self.bad(scope, "expr/division by other than a power of two"),
-                _ => self.bad(scope, "expr/remainder by other than a power of two"),
+                (BinOp::Div, _) => a / self.num(scope, b),
+                _ => a % self.num(scope, b),
             };
         }
-        let (a, b) = (self.num(scope, a), self.num(scope, b));
+        let (a, mut b) = (self.num(scope, a), self.num(scope, b));
+        // The right side is only worked out when the left leaves it open.
+        match op {
+            BinOp::And => b = under(b, &a),
+            BinOp::Or => b = under(b, &a.clone().is(0)),
+            _ => {}
+        }
         match op {
             BinOp::Add => a + b,
             BinOp::Sub => a - b,
@@ -1401,14 +1426,21 @@ impl<'a> Lowerer<'a> {
 
     /// A computed instance, written out where it is used.
     fn instance(&mut self, scope: &mut Scope, instance: &Instance) -> Num {
-        let InstanceBody::Value { value, .. } = &instance.body else {
+        let InstanceBody::Value { value, cond, .. } = &instance.body else {
             return self.bad(scope, "expr/instance read at a position");
         };
         if scope.expanding.contains(&instance.id) {
             return self.bad(scope, "instance/defined by itself");
         }
         scope.expanding.push(instance.id.clone());
-        let value = self.num(scope, value);
+        let mut value = self.num(scope, value);
+        // Kaitai does not divide when the `if` of the instance says no.
+        if let Some(cond) = cond
+            && divides(&value)
+        {
+            let cond = self.num(scope, cond);
+            value = under(value, &cond);
+        }
         scope.expanding.pop();
         value
     }
@@ -1598,6 +1630,87 @@ fn nothing() -> Op {
     Op::Seq(Vec::new())
 }
 
+const HANDED: &str = "expr/division handed to another structure";
+
+/// Whether a divisor may be zero: all but a constant other than zero, and
+/// 1 shifted left, which keeps its bit however far it goes.
+fn may_be_zero(divisor: &Num) -> bool {
+    match divisor {
+        Num::Const(by) => *by == 0,
+        Num::Bin(NumOp::Shl, one, _) => **one != Num::Const(1),
+        _ => true,
+    }
+}
+
+/// Adds the divisors of a number that may be zero, each once.
+fn divisors(value: &Num, found: &mut Vec<Num>) {
+    let Num::Bin(op, a, b) = value else {
+        return;
+    };
+    divisors(a, found);
+    divisors(b, found);
+    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(b) && !found.contains(b) {
+        found.push(Num::clone(b));
+    }
+}
+
+/// Whether working a number out may divide by zero.
+fn divides(value: &Num) -> bool {
+    let mut found = Vec::new();
+    divisors(value, &mut found);
+    !found.is_empty()
+}
+
+/// A number that Kaitai works out only when `holds`, which is 0 or 1, is 1.
+/// A plan works it out all the same and then drops it: where `holds` is 0,
+/// each divisor that may be zero is made odd, so that nothing fails there.
+fn under(value: Num, holds: &Num) -> Num {
+    let Num::Bin(op, a, b) = value else {
+        return value;
+    };
+    let (a, mut b) = (under(*a, holds), under(*b, holds));
+    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(&b) {
+        b = b | holds.clone().is(0);
+    }
+    Num::Bin(op, Box::new(a), Box::new(b))
+}
+
+/// Puts before each operation a check that none of the numbers it works out
+/// divides by zero: a number of a plan never fails by itself.
+fn guard(op: &mut Op) {
+    let mut found = Vec::new();
+    match op {
+        Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(guard),
+        Op::Many { body, .. }
+        | Op::Ahead(body)
+        | Op::Not(body)
+        | Op::Also(body)
+        | Op::Field { body, .. } => guard(body),
+        Op::Times { count: value, body } | Op::Sub { len: value, body } => {
+            divisors(value, &mut found);
+            guard(body);
+        }
+        Op::At { pos, end, body } => {
+            divisors(pos, &mut found);
+            divisors(end, &mut found);
+            guard(body);
+        }
+        Op::Switch { on, cases, default } => {
+            divisors(on, &mut found);
+            cases.iter_mut().for_each(|case| guard(&mut case.body));
+            default.iter_mut().for_each(|body| guard(body));
+        }
+        Op::Call { args, .. } => args.iter().for_each(|arg| divisors(arg, &mut found)),
+        Op::Skip(value) | Op::Check(value) | Op::Let { value, .. } => divisors(value, &mut found),
+        Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => {}
+    }
+    if !found.is_empty() {
+        let checks = found.into_iter().map(|divisor| check(divisor.is_not(0)));
+        let guarded = std::mem::replace(op, nothing());
+        *op = Op::Seq(checks.chain([guarded]).collect());
+    }
+}
+
 /// A whole number of the description as the 64 bits of a plan: signed, or
 /// unsigned and wrapped.
 fn word(value: i128) -> Option<i64> {
@@ -1734,5 +1847,26 @@ fn reads_left(value: &Num) -> bool {
         Num::Left => true,
         Num::Bin(_, a, b) => reads_left(a) || reads_left(b),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::build::at;
+
+    /// The lowering does not read at a position yet: what it will write
+    /// there is guarded like the rest.
+    #[test]
+    fn a_division_is_guarded_where_a_plan_reads_somewhere_else() {
+        let mut op = at(slot(0) / slot(1), slot(2) % slot(3), skip(num(8) / slot(4)));
+        guard(&mut op);
+        let inside = Op::Seq(vec![check(slot(4).is_not(0)), skip(num(8) / slot(4))]);
+        let expected = Op::Seq(vec![
+            check(slot(1).is_not(0)),
+            check(slot(3).is_not(0)),
+            at(slot(0) / slot(1), slot(2) % slot(3), inside),
+        ]);
+        assert_eq!(op, expected);
     }
 }

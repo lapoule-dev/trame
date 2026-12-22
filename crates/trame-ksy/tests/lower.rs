@@ -1579,6 +1579,360 @@ seq:
 }
 
 #[test]
+fn any_division_and_remainder_are_read_as_kaitai_works_them_out() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: a
+    type: s1
+  - id: b
+    type: s1
+  - id: q
+    size: a / b + 10
+  - id: r
+    size: a % b + 10
+  - id: many
+    type: u1
+    repeat: expr
+    repeat-expr: a % 3
+";
+    // a = -7, b = 2: the quotient is -4, the remainder 1, and -7 % 3 is 2.
+    assert_eq!(
+        reads(source, b"\xf9\x02qqqqqqrrrrrrrrrrrmm"),
+        "21: t/a 0..1, t/b 1..2, t/q 2..8, t/r 8..19, t/many 19..21, t/many 19..20, t/many 20..21"
+    );
+    // a = 7, b = -2: -4 and -1.
+    assert_eq!(
+        reads(source, b"\x07\xfeqqqqqqrrrrrrrrrm"),
+        "18: t/a 0..1, t/b 1..2, t/q 2..8, t/r 8..17, t/many 17..18, t/many 17..18"
+    );
+    // By zero, though the quotient would be a size that is there.
+    assert_eq!(reads(source, b"\x07\x00qqqqqqqqqqrrrrrrrrrrm"), "no match");
+
+    // Each of the two alone stops the reading.
+    for size in ["7 / n", "7 % n"] {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: x
+    size: '({size}) * 0 + 1'
+"
+        );
+        assert_eq!(reads(&source, b"\x02x"), "2: t/n 0..1, t/x 1..2", "{size}");
+        assert_eq!(reads(&source, b"\x00x"), "no match", "{size}");
+    }
+}
+
+#[test]
+fn a_division_kaitai_does_not_work_out_stops_nothing() {
+    // `x` is `size` bytes long, read after `d` and `e`.
+    let with = |size: &str| {
+        format!(
+            "
+meta:
+  id: t
+seq:
+  - id: d
+    type: u1
+  - id: e
+    type: u1
+  - id: x
+    size: '{size}'
+"
+        )
+    };
+    // What each reads of `x` when `d` and then `e` are zero or not.
+    let cases: &[(&str, [Option<usize>; 4])] = &[
+        ("d != 0 ? 4 / d : 1", [Some(1), Some(1), Some(2), Some(2)]),
+        (
+            "d == 0 ? 1 : 4 % d + 3",
+            [Some(1), Some(1), Some(3), Some(3)],
+        ),
+        ("d == 0 ? 4 / d : 1", [None, None, Some(1), Some(1)]),
+        ("d != 0 ? 1 : 4 / d", [None, None, Some(1), Some(1)]),
+        (
+            "(d != 0 and 4 / d > 1).to_i + 1",
+            [Some(1), Some(1), Some(2), Some(2)],
+        ),
+        (
+            "(d == 0 and 4 / d > 1).to_i + 1",
+            [None, None, Some(1), Some(1)],
+        ),
+        (
+            "(d == 0 or 4 / d > 1).to_i + 1",
+            [Some(2), Some(2), Some(2), Some(2)],
+        ),
+        (
+            "(d != 0 or 4 / d > 1).to_i + 1",
+            [None, None, Some(2), Some(2)],
+        ),
+        // One side inside another: the divisor is that of both.
+        (
+            "d != 0 ? (e != 0 ? 4 / d + 4 / e : 1) : 2",
+            [Some(2), Some(2), Some(1), Some(4)],
+        ),
+        // A divisor that is itself divided.
+        (
+            "d != 0 ? 4 / (4 / d) : 1",
+            [Some(1), Some(1), Some(2), Some(2)],
+        ),
+        // A condition that divides, where it is worked out at all.
+        (
+            "d != 0 ? (4 / d > 1 ? 2 : 3) : 1",
+            [Some(1), Some(1), Some(2), Some(2)],
+        ),
+    ];
+    for (size, wanted) in cases {
+        let plan = lowered(&with(size)).plan;
+        for (input, wanted) in [(0, 0), (0, 2), (2, 0), (2, 2)].into_iter().zip(wanted) {
+            let bytes = [input.0, input.1, b'x', b'x', b'x', b'x'];
+            let expected = match wanted {
+                Some(len) => format!("{}: t/d 0..1, t/e 1..2, t/x 2..{}", 2 + len, 2 + len),
+                None => "no match".into(),
+            };
+            assert_eq!(read(&plan, &bytes), expected, "{size} with {input:?}");
+        }
+    }
+}
+
+#[test]
+fn a_division_is_guarded_wherever_a_number_is_used() {
+    // Each use of `8 / d` or `8 % d`, and the bytes after `d` that match it
+    // when `d` is 4.
+    let cases: &[(&str, &[u8])] = &[
+        ("    size: 8 / d", b"xx"),
+        ("    type: u1\n    if: 8 / d > 0", b"x"),
+        (
+            "    type: u1\n    repeat: expr\n    repeat-expr: 8 / d",
+            b"xx",
+        ),
+        (
+            "    type: u1\n    repeat: until\n    repeat-until: _ == 8 / d",
+            b"\x02",
+        ),
+        ("    type: u1\n    valid: 8 / d", b"\x02"),
+        (
+            "    type:\n      switch-on: 8 / d\n      cases:\n        2: u1",
+            b"x",
+        ),
+        ("    type: sized(8 / d)", b"xx"),
+        (
+            "    type:\n      switch-on: d * 0\n      cases:\n        0: sized(8 / d)",
+            b"xx",
+        ),
+        (
+            "    type:\n      switch-on: d * 0\n      cases:\n        1: u1\n        _: sized(8 / d)",
+            b"xx",
+        ),
+        // By zero the quotient would end the repetition at once.
+        (
+            "    type: u1\n    repeat: until\n    repeat-until: _ >= 8 / d",
+            b"\x02",
+        ),
+        ("    size: 2\n    type: sized(8 / d)", b"xx"),
+        ("    type: held\n    size: 8 / d", b"xx"),
+        ("    type: chosen\n    size: 2", b"xx"),
+    ];
+    for (lines, rest) in cases {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: d
+    type: u1
+  - id: x
+{lines}
+types:
+  sized:
+    params:
+      - id: n
+        type: u1
+    seq:
+      - id: p
+        size: n
+  held:
+    seq:
+      - id: p
+        size-eos: true
+  chosen:
+    meta:
+      endian:
+        switch-on: 8 / _root.d
+        cases:
+          2: le
+    seq:
+      - id: p
+        type: u2
+"
+        );
+        let plan = lowered(&source).plan;
+        let input = |d| [&[d], *rest].concat();
+        assert_ne!(read(&plan, &input(4)), "no match", "{lines}");
+        assert_eq!(read(&plan, &input(0)), "no match", "{lines}");
+    }
+    // Not where the field is not read: under its condition, or in a
+    // repetition of no rounds.
+    for lines in [
+        "    size: 8 / d\n    if: d != 0",
+        "    size: 8 / d\n    repeat: expr\n    repeat-expr: d",
+    ] {
+        let source = format!("meta:\n  id: t\nseq:\n  - id: d\n    type: u1\n  - id: x\n{lines}\n");
+        assert_eq!(
+            reads(&source, b"\x00"),
+            match lines.contains("repeat") {
+                true => "1: t/d 0..1, t/x 1..1",
+                false => "1: t/d 0..1",
+            }
+        );
+    }
+}
+
+#[test]
+fn what_is_only_worked_out_for_one_that_matches_divides_nothing() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: d
+    type: u1
+  - id: x
+    type: u1
+    valid:
+      any-of: [1, 8 / d]
+  - id: y
+    size: 'd != 0 ? per : 1'
+  - id: z
+    size: '(shared == 0).to_i + 1'
+instances:
+  per:
+    value: 8 / d
+  shared:
+    value: 8 / d
+    if: d != 0
+";
+    let plan = lowered(source).plan;
+    // With d = 0, `x` is 1, so Kaitai never comes to the second of
+    // `any-of`; `shared` is not there, so it does not divide for it.
+    assert_eq!(
+        read(&plan, b"\x00\x01yz"),
+        "4: t/d 0..1, t/x 1..2, t/y 2..3, t/z 3..4"
+    );
+    assert_eq!(read(&plan, b"\x00\x02yz"), "no match");
+    assert_eq!(
+        read(&plan, b"\x04\x02yyz"),
+        "5: t/d 0..1, t/x 1..2, t/y 2..4, t/z 4..5"
+    );
+    // An instance with no `if` divides wherever it is used.
+    let used = "
+meta:
+  id: t
+seq:
+  - id: d
+    type: u1
+  - id: x
+    size: '(per == 0).to_i + 1'
+instances:
+  per:
+    value: 8 / d
+    if: d == 0 or d != 0
+";
+    assert_eq!(reads(used, b"\x00xx"), "no match");
+}
+
+#[test]
+fn a_division_handed_to_another_structure_is_refused() {
+    let source = |lines: &str| {
+        format!(
+            "
+meta:
+  id: t
+seq:
+  - id: d
+    type: u1
+  - id: part
+    type: part
+  - id: x
+    size: {lines}
+instances:
+  per:
+    value: 8 / d
+types:
+  part:
+    seq:
+      - id: n
+        type: u1
+    instances:
+      share:
+        value: 8 / n
+      half:
+        value: n / 2
+      third:
+        value: n / 3
+        if: false
+      power:
+        value: 64 / (1 << n)
+      doubled:
+        value: 64 / (2 << n)
+"
+        )
+    };
+    let handed = "expr/division handed to another structure";
+    // Given back to the structure above.
+    assert_eq!(
+        refused(&source("part.share")),
+        [format!("t::part: {handed}")]
+    );
+    // By a power of two or a constant there is nothing to fail.
+    assert_eq!(refused(&source("part.half")), ["lowered"]);
+    // 1 shifted left is never zero; another number may be shifted out.
+    assert_eq!(refused(&source("part.power")), ["lowered"]);
+    assert_eq!(
+        refused(&source("part.doubled")),
+        [format!("t::part: {handed}")]
+    );
+    // Handed down.
+    let down = source("1").replace(
+        "      - id: n\n        type: u1\n",
+        "      - id: n\n        size: _parent.per\n",
+    );
+    assert_eq!(refused(&down), [format!("t/part: {handed}")]);
+}
+
+#[test]
+fn a_division_by_a_constant_that_is_not_zero_has_no_check() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: x
+    size: n / 3
+";
+    let plan = lowered(source).plan;
+    assert!(!format!("{plan:?}").contains("Check"), "{plan:?}");
+    assert_eq!(read(&plan, b"\x07xx"), "3: t/n 0..1, t/x 1..3");
+    // Two divisions by one number are one check.
+    let twice = lowered(&source.replace("n / 3", "7 / n + 6 / n")).plan;
+    assert_eq!(
+        format!("{twice:?}").matches("Check").count(),
+        1,
+        "{twice:?}"
+    );
+    // By the constant zero, never.
+    assert_eq!(
+        reads(&source.replace("n / 3", "n % 0"), b"\x07xx"),
+        "no match"
+    );
+}
+
+#[test]
 fn a_number_is_checked_against_what_it_must_be() {
     let source = "
 meta:
@@ -2436,34 +2790,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         (
             "    size: bitsizeof<t>",
             "expr/bitsizeof of what has no fixed size",
-        ),
-        (
-            "    size: n / 3",
-            "expr/division by other than a power of two",
-        ),
-        (
-            "    size: n / 0",
-            "expr/division by other than a power of two",
-        ),
-        (
-            "    size: n / -4",
-            "expr/division by other than a power of two",
-        ),
-        (
-            "    size: n / n",
-            "expr/division by other than a power of two",
-        ),
-        (
-            "    size: n % 3",
-            "expr/remainder by other than a power of two",
-        ),
-        (
-            "    size: n % 0",
-            "expr/remainder by other than a power of two",
-        ),
-        (
-            "    size: n % -4",
-            "expr/remainder by other than a power of two",
         ),
         ("    size: _", "expr/_ where nothing was just read"),
         ("    size: _index", "expr/_index outside a repetition"),
