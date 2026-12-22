@@ -5,7 +5,9 @@ use trame_core::expr::{Expr, parse as e};
 use trame_core::hash::Hash;
 use trame_core::lower::lower;
 use trame_core::model::enrich::{align, measured};
+use trame_core::model::hash::Hashes;
 use trame_core::model::store::{Error, ErrorKind, MAX_TEXT_DEPTH, Nesting, parse, to_bytes};
+use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Knob, Layer, Level, Library,
     Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text, Type, What,
@@ -470,6 +472,85 @@ fn the_lowering_refuses_a_layer_by_name() {
     assert_eq!(refused(&json), ["t/_unnamed0: enrich/layer"]);
 }
 
+fn composite(hash: Hash, args: &[&str]) -> Attr {
+    let args = args.iter().map(|arg| expr(arg)).collect();
+    Attr::new(What::Composite { hash, args })
+}
+
+/// A structure of one field, `width` bytes wide.
+fn piece(id: &str, width: &str) -> Type {
+    let prim = Prim::from_name(width).unwrap();
+    let number = What::Number(Number::Exact(prim));
+    Type {
+        id: id.into(),
+        seq: vec![Attr::new(number)],
+        ..Type::default()
+    }
+}
+
+#[test]
+fn a_composite_is_kept_once_and_found_by_its_hash() {
+    let mut library = holding(vec![]);
+    let one = library.define(piece("one", "u1"));
+    let two = library.define(piece("two", "u2le"));
+    assert_ne!(one, two);
+    // The name is no part of what it is.
+    assert_eq!(library.define(piece("again", "u1")), one);
+    assert_eq!(library.roots.len(), 3);
+    assert_eq!(library.imports, [vec![], vec![], Vec::<usize>::new()]);
+    library.roots[0].seq = vec![composite(two, &[]), composite(one, &[])];
+    kept(&library);
+    let tree = Tree::new(&library);
+    let hashes = Hashes::of(&tree);
+    let name = |hash| Some(tree.path(hashes.root(&tree, hash)?));
+    assert_eq!(name(one).as_deref(), Some("one"));
+    assert_eq!(name(two).as_deref(), Some("two"));
+    assert_eq!(name(Hash::of(b"nothing")), None);
+}
+
+/// Only a description stands alone: a type inside another does not.
+#[test]
+fn a_type_inside_another_is_no_composite() {
+    let mut library = holding(vec![]);
+    library.roots[0].types = vec![piece("one", "u1")];
+    let hash = library.define(piece("one", "u1"));
+    assert_eq!(library.roots.len(), 2);
+    let tree = Tree::new(&library);
+    let root = Hashes::of(&tree).root(&tree, hash);
+    assert_eq!(root, Some(2));
+}
+
+/// A use is written as what it refers to: where a piece is declared changes
+/// nothing.
+#[test]
+fn a_composite_hashes_as_the_same_type_written_inside() {
+    let path = vec!["piece".to_string()];
+    let args = vec![expr("1")];
+    let mut inside = holding(vec![Attr::new(What::User { path, args })]);
+    inside.roots[0].types = vec![piece("piece", "u1")];
+    let mut library = Library::default();
+    let hash = library.define(piece("other", "u1"));
+    let used = holding(vec![composite(hash, &["1"])]);
+    assert_eq!(used.hash(), inside.hash());
+}
+
+#[test]
+fn composites_and_their_arguments_count_in_the_hash() {
+    let (a, b) = (Hash::of(b"a"), Hash::of(b"b"));
+    told_apart(&[
+        holding(vec![composite(a, &[])]),
+        holding(vec![composite(b, &[])]),
+        holding(vec![composite(a, &["1"])]),
+        holding(vec![composite(a, &["1", "2"])]),
+    ]);
+}
+
+#[test]
+fn the_lowering_refuses_a_composite_by_name() {
+    let one = holding(vec![composite(Hash::of(b"a"), &[])]);
+    assert_eq!(refused(&one), ["t/_unnamed0: enrich/composite"]);
+}
+
 #[test]
 fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
     let sum = checksum(Algorithm::Adler32, Region::span("a", "b"));
@@ -485,6 +566,7 @@ fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
     ]);
     cut_and_changed(&holding(vec![text(choice)]));
     cut_and_changed(&exact(Knob::Window, Some("15")));
+    cut_and_changed(&holding(vec![composite(Hash::of(b"a"), &["1"])]));
 }
 
 #[test]

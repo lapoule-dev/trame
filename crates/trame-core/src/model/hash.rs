@@ -83,6 +83,13 @@ impl Hashes {
     pub fn get(&self, ty: usize) -> Hash {
         self.of[ty]
     }
+
+    /// The description whose root has this hash: what a
+    /// [`super::What::Composite`] refers to.
+    pub fn root(&self, tree: &Tree, hash: Hash) -> Option<usize> {
+        let is = |&root: &usize| self.of[root] == hash;
+        tree.roots().iter().copied().find(is)
+    }
 }
 
 impl Library {
@@ -527,6 +534,12 @@ impl<'a> Writer<'_, 'a> {
             What::User { path, args } => {
                 self.tag(5);
                 self.type_ref(path);
+                self.list(args, Self::expr);
+            }
+            // As a use of a type that is written here is, its hash filled.
+            What::Composite { hash, args } => {
+                self.writing.out.extend_from_slice(&[5, 0, 0]);
+                self.writing.out.extend_from_slice(hash.bytes());
                 self.list(args, Self::expr);
             }
             What::Switch(choice) => {
