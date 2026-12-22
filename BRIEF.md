@@ -883,6 +883,14 @@ Raised by lowering structures to plans (5.8):
     structure (`header.len`) is what stops most descriptions of the
     gallery: 77 of 194 (report of 2026-12-22 on the lowering). Either the
     type is written inside the rule that asks, or rules give numbers back.
+25. **Bits and spans.** A plan counts in bytes. The span of a bit field is
+    the bytes that hold its bits, so two bit fields of one byte have the
+    same span, and which bits are whose is not in the plan. To settle when
+    fields are printed and when a structure is priced: a table beside the
+    plan that gives the bits of each field, or spans that count in bits.
+    Bit fields whose place depends on a value (under a condition,
+    repeated, chosen by a value) are refused: they need a position in
+    bits at run time.
 
 ## 15. References
 

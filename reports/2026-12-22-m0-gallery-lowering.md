@@ -30,9 +30,13 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **71** | **36.6 %** |
-| of which nothing is left unread | 30 | 15.5 % |
-| Refused | 123 | 63.4 % |
+| **Lowered to a plan** | **90** | **46.4 %** |
+| of which nothing is left unread | 41 | 21.1 % |
+| Refused | 104 | 53.6 % |
+
+The first measure, before bit fields were lowered, was 71 descriptions
+(36.6 %), 30 of them with nothing left unread: bit fields stood in the way
+of 62 descriptions, and alone in the way of 15.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -44,29 +48,37 @@ named, with its type and field.
 What the plan reads is what Kaitai reads when it is handed a file: the
 sequence of each type, from the root down. Kaitai reads an instance at a
 position only when it is asked for. The plan does not read those at all,
-and says which: 41 of the 71 plans leave some unread. A parser that must
+and says which: 49 of the 90 plans leave some unread. A parser that must
 say which field covers every byte has to read them, and that needs an
 operation a plan does not have: read somewhere else, and come back.
 
 ## What stands in the way
 
-The two first lines of the output decide the next steps:
+The first line of the output decides the next step:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| A field of a structure, in an expression (`header.len`) | 77 | 26 |
-| A bit field | 62 | 15 |
+| A field of a structure, in an expression (`header.len`) | 77 | 46 |
 
-- **A field of a structure.** A rule gives nothing back to the rule that
-  calls it: a number lives in the slots of one rule. The type that is asked
-  for a field has to be written inside the rule that asks, or rules have to
-  give numbers back.
-- **Bit fields.** A plan reads bytes. Bit fields that fill whole bytes can
-  be written with what a plan has: read the bytes, then shift and mask.
+A rule gives nothing back to the rule that calls it: a number lives in the
+slots of one rule. The type that is asked for a field has to be written
+inside the rule that asks, or rules have to give numbers back.
 
 Then come elements of arrays (14 descriptions), instances read at a
 position that an expression needs (12), switches on a string (11), strings
 and bytes as values (comparisons, lengths), `_sizeof`, `zlib`.
+
+## Bit fields
+
+The span of a bit field is the bytes that hold its bits: a plan counts in
+bytes. Two bit fields of one byte have the same span, and which bits are
+whose is not in the plan. The number of a bit field is exact: it is worked
+out from those bytes.
+
+Seven descriptions have bit fields a plan does not say, two of them with
+nothing else in the way. In all of them, where the bits are depends on a
+value: a bit field under a condition (3 descriptions), repeated (2), or one
+of the types a value chooses among (2).
 
 ## Where a plan and Kaitai differ
 
@@ -80,6 +92,10 @@ These are stated in `trame_core::lower` and tested:
 - A division or a remainder is by a constant power of two, written as a
   shift or a mask. Anything else is refused: a plan has no division.
 - A computed instance is a number whatever its `if` says.
+- A type whose sequence ends inside a byte is read only from a stream it
+  has to itself (a field with a size). In a stream that goes on, Kaitai
+  lets the next bit field start from the middle of that byte: this is
+  refused. No description of the gallery does it.
 
 ## What was checked, and what was not
 
@@ -89,6 +105,11 @@ These are stated in `trame_core::lower` and tested:
   formats.
 - Every construct that is lowered has a test on bytes written for it, and
   every construct that is refused a test of its name.
+- Bit fields are compared with a reader written for the tests that takes
+  one bit at a time: 20 layouts, both orders of bits, 8 inputs each, every
+  value and every span. The masks that the user guide of Kaitai Struct
+  gives as the meaning of bit fields (version 0.11, section 4.15) are a
+  test too. They are not compared with what Kaitai's own code reads.
 - **Not checked:** that the 71 plans read real files of their formats.
   There is no such file in the repository yet: the corpus is the next
   thing M0 needs (brief, section 9). Until then, "lowered" says that a plan

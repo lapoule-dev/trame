@@ -234,19 +234,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let field = |keys: &str| format!("  - id: a\n{keys}");
+        let xor = "    size: 1\n    process: xor(1)\n";
+        let zlib = "    size: 1\n    process: zlib\n";
         let files = [
             ("whole", field("    type: u1\n")),
             (
                 "partly",
                 field("    type: u1\ninstances:\n  far:\n    pos: 0\n    type: u1\n"),
             ),
-            ("bits", field("    type: b4\n  - id: b\n    type: b4\n")),
-            (
-                "both",
-                field("    type: b4\n  - id: b\n    size: 1\n    process: zlib\n"),
-            ),
-            ("zipped", field("    size: 1\n    process: zlib\n")),
-            ("flags", field("    type: b8\n")),
+            ("masked", field(&format!("{xor}  - id: b\n{xor}"))),
+            ("both", field(&format!("{xor}  - id: b\n{zlib}"))),
+            ("zipped", field(zlib)),
+            ("one", field(xor)),
             ("broken", "  - id: a\n    sise: 1 | 2\n".to_string()),
         ];
         let mut outcomes = Vec::new();
@@ -273,7 +272,7 @@ mod tests {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/bit field` | 3 | 4 | 2 |
+| `process/xor` | 3 | 4 | 2 |
 | `process/zlib` | 2 | 2 | 1 |
 
 ## Descriptions
@@ -282,10 +281,10 @@ mod tests {
 |---|---:|---:|---:|---|
 | `whole.ksy` | 1 | 1 | 0 | |
 | `partly.ksy` | 1 | 1 | 1 | |
-| `bits.ksy` | | | | `type/bit field` |
-| `both.ksy` | | | | `process/zlib`, `type/bit field` |
+| `masked.ksy` | | | | `process/xor` |
+| `both.ksy` | | | | `process/xor`, `process/zlib` |
 | `zipped.ksy` | | | | `process/zlib` |
-| `flags.ksy` | | | | `type/bit field` |
+| `one.ksy` | | | | `process/xor` |
 | `broken.ksy` | | | | not read: unknown key/attribute: sise: not known |
 ";
         let source = ["Source: somewhere".to_string()];
