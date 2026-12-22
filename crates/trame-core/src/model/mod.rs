@@ -17,16 +17,19 @@
 //! What the model keeps is structure. Documentation, titles, licences and
 //! cross-references of a description are not part of it.
 //!
-//! The enrichments of the brief (section 5.2: stated relations, checksums,
-//! opaque regions, text, layers, composites, evidence) are not here yet.
+//! What Kaitai's grammar cannot say (brief, section 5.2) is in [`enrich`]. A
+//! structure that uses none of it means what it means in Kaitai.
 
 use crate::expr::Expr;
 use crate::prim::{Kind, Order, Prim};
 
 pub mod deps;
+pub mod enrich;
 pub mod hash;
 pub mod store;
 pub mod tree;
+
+pub use enrich::{Algorithm, Quantity, Region, Relation};
 
 /// A description and those it imports, directly or not.
 ///
@@ -169,6 +172,26 @@ pub struct Attr {
     /// What `_parent` is inside the user type read here, when it is not the
     /// type that reads it.
     pub parent: Option<Expr>,
+    /// What the number read is, when it follows from the structure.
+    pub relation: Option<Relation>,
+}
+
+impl Attr {
+    /// A field of which nothing more is said.
+    pub fn new(what: What) -> Attr {
+        Attr {
+            id: None,
+            what,
+            extent: None,
+            process: None,
+            enum_name: None,
+            valid: None,
+            repeat: None,
+            cond: None,
+            parent: None,
+            relation: None,
+        }
+    }
 }
 
 /// What stands in the bytes of a field.

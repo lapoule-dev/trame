@@ -34,8 +34,8 @@ use std::collections::HashMap;
 
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path, Process,
-    Repeat, Size, Switch, Terminator, Valid, ValueType, What,
+    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
+    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -449,7 +449,14 @@ impl Writer<'_, '_> {
             repeat,
             cond,
             parent,
+            relation,
         } = attr;
+        // What Kaitai cannot say comes first, under a tag that starts no
+        // field without it: such a field is written as it always was.
+        if relation.is_some() {
+            self.tag(2);
+            self.option(relation.as_ref(), Self::relation);
+        }
         self.option(id.as_deref(), Self::text);
         self.what(what);
         self.option(extent.as_ref(), Self::extent);
@@ -647,6 +654,44 @@ impl Writer<'_, '_> {
                 self.expr(ended);
             }
         }
+    }
+
+    fn relation(&mut self, relation: &Relation) {
+        let Relation { of, value } = relation;
+        self.list(of, Self::quantity);
+        self.expr(value);
+    }
+
+    fn quantity(&mut self, quantity: &Quantity) {
+        match quantity {
+            Quantity::Len(region) => {
+                self.tag(0);
+                self.region(region);
+            }
+            Quantity::Count(of) => {
+                self.tag(1);
+                self.expr(of);
+            }
+            Quantity::Offset(of) => {
+                self.tag(2);
+                self.expr(of);
+            }
+            Quantity::Checksum { algorithm, region } => {
+                self.tag(3);
+                self.tag(match algorithm {
+                    Algorithm::Crc32 => 0,
+                    Algorithm::Adler32 => 1,
+                    Algorithm::Sum => 2,
+                });
+                self.region(region);
+            }
+        }
+    }
+
+    fn region(&mut self, region: &Region) {
+        let Region { first, last } = region;
+        self.expr(first);
+        self.expr(last);
     }
 
     fn instance(&mut self, instance: &Instance) {
@@ -853,20 +898,10 @@ mod tests {
         let path = path.iter().map(|part| part.to_string()).collect();
         Type {
             id: id.into(),
-            seq: vec![Attr {
-                id: None,
-                what: What::User {
-                    path,
-                    args: Vec::new(),
-                },
-                extent: None,
-                process: None,
-                enum_name: None,
-                valid: None,
-                repeat: None,
-                cond: None,
-                parent: None,
-            }],
+            seq: vec![Attr::new(What::User {
+                path,
+                args: Vec::new(),
+            })],
             types,
             ..Type::default()
         }

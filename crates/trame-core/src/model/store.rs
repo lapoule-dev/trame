@@ -29,13 +29,14 @@
 use std::fmt;
 
 use super::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path, Process,
-    Repeat, Size, Switch, Terminator, Type, Valid, ValueType, What,
+    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
+    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Type, Valid, ValueType,
+    What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::prim::{Kind, Order, Prim};
 
-const VERSION: &[u8] = b"trame model 1\n";
+const VERSION: &[u8] = b"trame model 2\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
@@ -94,7 +95,7 @@ impl fmt::Display for Error {
         match &self.kind {
             ErrorKind::NotAModel => f.write_str("not a stored model"),
             ErrorKind::Version(found) => {
-                write!(f, "a stored model of version `{found}`, not 1")
+                write!(f, "a stored model of version `{found}`, not 2")
             }
             ErrorKind::Truncated => f.write_str("the input is cut short"),
             ErrorKind::Trailing => f.write_str("bytes after the end"),
@@ -370,6 +371,7 @@ impl Writer {
             repeat,
             cond,
             parent,
+            relation,
         } = attr;
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -380,6 +382,7 @@ impl Writer {
         self.option(repeat.as_ref(), Self::repeat);
         self.option(cond.as_ref(), Self::expr);
         self.option(parent.as_ref(), Self::expr);
+        self.option(relation.as_ref(), Self::relation);
     }
 
     fn what(&mut self, what: &What) {
@@ -512,6 +515,44 @@ impl Writer {
                 self.expr(ended);
             }
         }
+    }
+
+    fn relation(&mut self, relation: &Relation) {
+        let Relation { of, value } = relation;
+        self.list(of, Self::quantity);
+        self.expr(value);
+    }
+
+    fn quantity(&mut self, quantity: &Quantity) {
+        match quantity {
+            Quantity::Len(region) => {
+                self.tag(0);
+                self.region(region);
+            }
+            Quantity::Count(of) => {
+                self.tag(1);
+                self.expr(of);
+            }
+            Quantity::Offset(of) => {
+                self.tag(2);
+                self.expr(of);
+            }
+            Quantity::Checksum { algorithm, region } => {
+                self.tag(3);
+                self.tag(match algorithm {
+                    Algorithm::Crc32 => 0,
+                    Algorithm::Adler32 => 1,
+                    Algorithm::Sum => 2,
+                });
+                self.region(region);
+            }
+        }
+    }
+
+    fn region(&mut self, region: &Region) {
+        let Region { first, last } = region;
+        self.expr(first);
+        self.expr(last);
     }
 
     fn instance(&mut self, instance: &Instance) {
@@ -844,6 +885,7 @@ impl<'a> Reader<'a> {
             repeat: self.option(Self::repeat)?,
             cond: self.option(Self::expr)?,
             parent: self.option(Self::expr)?,
+            relation: self.option(Self::relation)?,
         })
     }
 
@@ -931,6 +973,38 @@ impl<'a> Reader<'a> {
             2 => Ok(Repeat::Until(self.expr()?)),
             tag => self.unknown("a repetition", tag),
         }
+    }
+
+    fn relation(&mut self) -> Result<Relation, Error> {
+        Ok(Relation {
+            of: self.list(Self::quantity)?,
+            value: self.expr()?,
+        })
+    }
+
+    fn quantity(&mut self) -> Result<Quantity, Error> {
+        Ok(match self.byte()? {
+            0 => Quantity::Len(self.region()?),
+            1 => Quantity::Count(self.expr()?),
+            2 => Quantity::Offset(self.expr()?),
+            3 => Quantity::Checksum {
+                algorithm: match self.byte()? {
+                    0 => Algorithm::Crc32,
+                    1 => Algorithm::Adler32,
+                    2 => Algorithm::Sum,
+                    tag => return self.unknown("a checksum", tag),
+                },
+                region: self.region()?,
+            },
+            tag => return self.unknown("a quantity", tag),
+        })
+    }
+
+    fn region(&mut self) -> Result<Region, Error> {
+        Ok(Region {
+            first: self.expr()?,
+            last: self.expr()?,
+        })
     }
 
     fn instance(&mut self) -> Result<Instance, Error> {

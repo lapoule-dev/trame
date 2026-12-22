@@ -6,8 +6,8 @@ use trame_core::expr::{Expr, parse};
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat,
-    Size, Switch, Type, Valid, ValueType, What,
+    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process,
+    Quantity, Region, Relation, Repeat, Size, Switch, Type, Valid, ValueType, What,
 };
 use trame_core::prim::{Kind, Order};
 
@@ -38,17 +38,7 @@ fn e(text: &str) -> Expr {
 }
 
 fn attr(what: What) -> Attr {
-    Attr {
-        id: None,
-        what,
-        extent: None,
-        process: None,
-        enum_name: None,
-        valid: None,
-        repeat: None,
-        cond: None,
-        parent: None,
-    }
+    Attr::new(what)
 }
 
 fn user(name: &str) -> Attr {
@@ -240,6 +230,44 @@ fn every_expression_of_a_type_is_read() {
         })
         .collect();
     assert_eq!(targets, (1..=19).collect::<Vec<usize>>());
+}
+
+/// The types a root refers to, in the order it names them, when they are
+/// `count` types nested in it and named `t0`, `t1`, and so on.
+fn targets(mut root: Type, count: usize) -> Vec<usize> {
+    root.types = (0..count).map(|at| ty(&format!("t{at}"))).collect();
+    let library = Library::alone(root);
+    let tree = Tree::new(&library);
+    let target = |one: &Ref| match one.target {
+        Target::Type(ty) => ty,
+        Target::Enum { .. } => panic!("an enum"),
+    };
+    Deps::of(&tree).refs(0).iter().map(target).collect()
+}
+
+#[test]
+fn every_expression_of_a_relation_is_read() {
+    let s = |at: usize| e(&format!("sizeof<t{at}>"));
+    let region = |at: usize| Region {
+        first: s(at),
+        last: s(at + 1),
+    };
+    let mut field = attr(What::Bytes);
+    field.relation = Some(Relation {
+        of: vec![
+            Quantity::Len(region(0)),
+            Quantity::Count(s(2)),
+            Quantity::Offset(s(3)),
+            Quantity::Checksum {
+                algorithm: Algorithm::Crc32,
+                region: region(4),
+            },
+        ],
+        value: s(6),
+    });
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 7), (1..=7).collect::<Vec<usize>>());
 }
 
 #[test]
