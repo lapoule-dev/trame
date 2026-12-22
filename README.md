@@ -112,6 +112,10 @@ Read it for what it is:
   counts work and reads no clock, so a run is the same on every machine.
   [`reports/2026-12-22-jit-tiers.md`](reports/2026-12-22-jit-tiers.md) has
   the measure.
+- **Compiled once for every process.** Units can be kept in a directory:
+  what one process compiled, the next takes up in tens of microseconds
+  instead of compiling it in milliseconds
+  ([report](reports/2026-12-22-jit-store.md)).
 
 Machine, versions, seeds and the one command that gives every figure are in
 [`reports/2026-12-22-jit-compare.md`](reports/2026-12-22-jit-compare.md):

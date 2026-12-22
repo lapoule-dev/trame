@@ -215,8 +215,9 @@ crates/
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
-                and when that pays (tiers), checked against the reference
-                engine; the only crate with `unsafe`
+                and when that pays (tiers), kept on disk for other
+                processes (store), checked against the reference engine;
+                the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
                 census, coverage reports, the round trip through the store

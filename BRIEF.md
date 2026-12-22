@@ -857,7 +857,8 @@ Points raised while implementing, to settle:
 13. **Who may write to the shared cache (5.8).** A plan is checked before it
     runs; code generated elsewhere is not, and it runs with the rights of
     the process. Either only trusted machines write to the cache, or a
-    machine compiles again what it receives and compares.
+    machine compiles again what it receives and compares. On disk, as
+    built, the directory is trusted as the program is (point 37).
 14. **CLIF between versions (5.8).** Cranelift states no compatibility of
     its text format from one version to the next. Machines of one run must
     use the same version, or fall back to the plan. The same holds for
@@ -906,7 +907,8 @@ Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
     be copied into its caller, as a further tier.
 20. **Freeing compiled units (5.8).** Search creates units without end, and
     machine code is not freed unit by unit. Units need generations, or a
-    limit and an eviction rule.
+    limit and an eviction rule. Nothing is removed from the store on disk
+    either (point 37).
 
 Raised by the model and the importer (5.2):
 
@@ -1147,6 +1149,37 @@ Raised by the decision on what parsing gives (5.9):
     that limit: 21 bytes take 1.7 s in the reference engine. A run needs a
     bound on its work, the same in both engines. A long list read through
     instances, sound and with no loop, also ends at the limit of depth.
+37. **Compiled units on disk (5.8, step 6 of 11.1).** As built, to
+    confirm. A store is a directory with one file for each unit: its
+    machine code and its tables, under a name that is the hash of the key
+    of the unit and of all that made the code (the version of Cranelift,
+    the kind of machine and what its processor can do, the settings of
+    the compiler, the version of what generated code reads, the version
+    of the generated code), with a hash of the content. An entry that is
+    damaged or made otherwise is left aside and its unit compiled again.
+    Machine code is kept, not CLIF: it is what a process on the same kind
+    of machine needs, and it has nothing to resolve since a unit names
+    nothing outside itself. Cranelift's own cache of compilations was
+    left aside: its key needs the function built first, it has no hash of
+    the content, and it brings fourteen crates. Readings: the version of
+    the generated code is a number raised by hand, and a test that states
+    the hash of the code of known and drawn plans says when; a unit in
+    the store counts for 20 µs in the rule of tiers, so it is not "used
+    at once" as 5.8 says but after a few small files; opening a store is
+    a safe function although it runs code read from disk, as learning a
+    unit from its text already is; what is learnt from a text is neither
+    read from the store nor written to it; a write that fails does not
+    fail the compilation; nothing waits for the disk, so an entry cut
+    short by a loss of power is damage.
+
+    For the maintainer: where the directory is by default, and whether
+    the commands use it without being asked. As built no command does.
+    And point 13 as it stands on disk: whoever can write to the directory
+    runs code in the process.
+
+    Still to do in step 6: the cache over the network, removing entries
+    (point 20), the rule of tiers on a first input (point 18), the object
+    file if kept (point 16).
 
 ## 15. References
 
