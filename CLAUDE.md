@@ -20,6 +20,9 @@ row here. All of these were taken by Laurent on 2026-12-22.
 | Corpus partitioned by file type, in a store outside git | 9 |
 | Only the possible is proposed | 8.0 |
 | Room for a search in the style of AlphaGo, to be refined | 12.1, M11 |
+| Layer round trip at three levels: exact, lossless tree, frozen | 5.6 |
+| Search and genetics reuse sub-structures, layers and composites | 5.7, 8.3 |
+| The engine generates optimised machine code with a dedicated crate | 5.8, 13 |
 
 What is still open is in section 14 of the brief: decisions awaiting Laurent,
 readings of his decisions to confirm, and points raised while implementing.
