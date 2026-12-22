@@ -129,6 +129,10 @@ pub struct Field {
     pub reading: Reading,
     /// The names of its values, as an index into [`Lowered::enums`].
     pub names: Option<usize>,
+    /// For an instance read at a position, its place among the instances of
+    /// its type. Its bytes may be anywhere in the input: they need not be
+    /// among those of the structure that holds it.
+    pub instance: Option<usize>,
 }
 
 /// How the bytes of a field are read.
@@ -911,6 +915,7 @@ impl<'a> Lowerer<'a> {
             name,
             reading,
             names,
+            instance: None,
         };
         let ids = self.field_ids.entry((scope.ty, scope.read)).or_default();
         if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {

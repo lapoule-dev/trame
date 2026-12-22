@@ -1217,6 +1217,7 @@ types:
         name: name.into(),
         reading: Reading::Structure,
         names: None,
+        instance: None,
     };
     assert_eq!(fields[1], field("rest"));
 }
