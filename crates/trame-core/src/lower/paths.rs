@@ -68,7 +68,7 @@ impl Lowerer<'_> {
                 Cast::NotFound => return None,
                 _ => Expr::Cast(boxed(base)?, written.clone()),
             },
-            Expr::Call(..) => return None,
+            Expr::Call(..) | Expr::Interp(_) => return None,
         })
     }
 }

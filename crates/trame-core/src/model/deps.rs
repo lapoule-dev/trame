@@ -548,7 +548,7 @@ impl<'a> Reader<'_, 'a> {
                 _ => {}
             },
             Expr::EnumLit { path, label: _ } => self.enum_path(Via::Label, path),
-            Expr::Array(items) => self.exprs(items),
+            Expr::Array(items) | Expr::Interp(items) => self.exprs(items),
             Expr::Unary(_, inner) => self.expr(inner),
             Expr::Binary(_, a, b) | Expr::Index(a, b) => {
                 self.expr(a);

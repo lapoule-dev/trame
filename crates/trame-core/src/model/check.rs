@@ -608,7 +608,7 @@ fn parts(expr: &Expr) -> Vec<&Expr> {
         | Expr::Name(_)
         | Expr::EnumLit { .. }
         | Expr::SizeOf { .. } => Vec::new(),
-        Expr::Array(items) => items.iter().collect(),
+        Expr::Array(items) | Expr::Interp(items) => items.iter().collect(),
         Expr::Unary(_, inner) | Expr::Member(inner, _) | Expr::Cast(inner, _) => vec![inner],
         Expr::Binary(_, a, b) | Expr::Index(a, b) => vec![a, b],
         Expr::Ternary(cond, then, other) => vec![cond, then, other],

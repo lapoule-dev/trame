@@ -161,6 +161,19 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         Expr::Index(base, index) => index_into(sub(base)?, sub(index)?)?,
         Expr::Cast(base, ty) => env.cast(sub(base)?, ty)?,
         Expr::SizeOf { ty, bits } => Value::Int(env.size_of(ty, *bits)?),
+        // A string is put as it is and an integer in decimal, as `to_s`
+        // writes it. How a value of another kind is written is not known.
+        Expr::Interp(parts) => {
+            let mut text = String::new();
+            for part in parts {
+                match sub(part)? {
+                    Value::Str(value) => text.push_str(&value),
+                    Value::Int(value) => text.push_str(&value.to_string()),
+                    other => return Err(mismatch("f\"\"", &[&other])),
+                }
+            }
+            Value::Str(text)
+        }
     })
 }
 
