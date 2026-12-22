@@ -753,6 +753,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "trame-bench"
+version = "0.0.0"
+dependencies = [
+ "trame-core",
+]
+
+[[package]]
 name = "trame-cli"
 version = "0.0.0"
 dependencies = [
