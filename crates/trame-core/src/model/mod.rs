@@ -18,12 +18,14 @@
 //! cross-references of a description are not part of it.
 //!
 //! What Kaitai's grammar cannot say (brief, section 5.2) is in [`enrich`]. A
-//! structure that uses none of it means what it means in Kaitai.
+//! structure that uses none of it means what it means in Kaitai. What of it
+//! cannot mean anything is listed by [`check`].
 
 use crate::expr::Expr;
 use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
+pub mod check;
 pub mod deps;
 pub mod enrich;
 pub mod hash;
