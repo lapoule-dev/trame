@@ -347,8 +347,14 @@ costs little beyond it, and does not change the order of work.
 - **A library first.** Description, structure, plan, program: the program
   is a value in memory that turns bytes into a tree of fields. The plan is
   what is stored and sent (5.8).
-- **A command on top.** `trame parse format.ksy file...` prints the tree of
-  fields as JSON. It adds no logic of its own.
+- **A command on top.** `trame parse format.ksy file...` prints what the
+  file holds as JSON: the tree of fields with the data itself, each number,
+  string and run of bytes, not only where it is. The JSON is the same
+  whichever engine ran, the reference executor or compiled code. The
+  command adds no logic of its own.
+- **Checking is a command of its own.** Saying only whether a file is what
+  the description says builds no data and prints none: it is not an option
+  of `parse` (section 14, points 26 and 27).
 - **No generated crate.** Rust source generated for each format would be a
   second code generator to keep equal to the engine, and it is what Kaitai's
   own compiler already offers.
@@ -901,6 +907,25 @@ Raised by lowering structures to plans (5.8):
     Bit fields whose place depends on a value (under a condition,
     repeated, chosen by a value) are refused: they need a position in
     bits at run time.
+
+Raised by the decision on what parsing gives (5.9):
+
+26. **What the JSON holds.** Reading to confirm: a structure is an object,
+    a repeated field an array, and a field its value: an integer or a
+    float as a number, a string decoded as its encoding says, bytes in
+    hexadecimal, a value of an enum by its name with its number. Computed
+    instances are there, and so are instances read at a position (point
+    23). To settle: integers JSON readers do not keep exactly (beyond
+    `2^53`), bytes too long to print, and whether each value comes with
+    the bytes it was read from. So that no engine can differ from another,
+    the values are worked out from what every engine already gives, the
+    fields and where they are, with a table the lowering writes beside the
+    plan (how the bytes of each field are read, point 25 included), and a
+    test compares the JSON of the engines.
+27. **The checking command.** Reading to confirm: `trame check format.ksy
+    file...` says for each file whether it is what the description says,
+    and ends in error if one is not. It may run faster than `parse`: it
+    need not record where fields are.
 
 ## 15. References
 
