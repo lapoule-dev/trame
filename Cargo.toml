@@ -6,3 +6,8 @@ members = ["crates/*"]
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/lapoule-dev/trame"
+
+# Dependencies are built once. Optimised, the tests that compile plans with
+# Cranelift do not wait on an unoptimised code generator.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,811 @@
+//! Generated code against the reference engine.
+//!
+//! Every test here asks one thing: does the compiled program give the answer
+//! of `trame_core::plan::run`? On the real files, on damaged copies of them,
+//! on plans and inputs drawn at random, at the bounds.
+
+use crate::{CompileError, Program, ir, more_room};
+use trame_core::plan::build::*;
+use trame_core::plan::{ByteSet, Case, Error, MAX_DEPTH, Num, NumOp, Op, Plan, Rule, known, run};
+use trame_core::prim::Prim;
+
+const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
+const WAV: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.wav");
+const JPEG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.jpg");
+const BASE64: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png.b64");
+const JSON: &[u8] = include_bytes!("../../trame-core/tests/data/sample.json");
+const COMPACT_JSON: &[u8] = include_bytes!("../../trame-core/tests/data/compact.json");
+const YAML: &[u8] = include_bytes!("../../trame-core/tests/data/sample.yaml");
+const LICENCE: &[u8] = include_bytes!("../../../LICENSE");
+
+const SAMPLES: [&[u8]; 8] = [PNG, WAV, JPEG, BASE64, JSON, COMPACT_JSON, YAML, LICENCE];
+
+/// Each known plan with a file it matches.
+fn known_plans() -> [(Plan, &'static [u8]); 7] {
+    [
+        (known::png(), PNG),
+        (known::riff(), WAV),
+        (known::jpeg(), JPEG),
+        (known::base64(), BASE64),
+        (known::json(), JSON),
+        (known::yaml(), YAML),
+        (known::ascii_lines(), LICENCE),
+    ]
+}
+
+/// xorshift64*: the tests draw from it and from nothing else.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+}
+
+/// How many cases a test draws: `default`, or what `TRAME_JIT_CASES` says.
+fn cases_to_draw(default: usize) -> usize {
+    let asked = std::env::var("TRAME_JIT_CASES")
+        .ok()
+        .and_then(|count| count.parse().ok());
+    asked.unwrap_or(default)
+}
+
+fn agree(plan: &Plan, program: &Program, input: &[u8], what: &dyn Fn() -> String) {
+    let (compiled, reference) = (program.run(input), run(plan, input));
+    assert!(
+        compiled == reference,
+        "{}\ncompiled:  {compiled:?}\nreference: {reference:?}",
+        what()
+    );
+}
+
+#[test]
+fn the_known_plans_find_the_same_fields_in_real_files() {
+    for (plan, own) in known_plans() {
+        let name = plan.rules[0].name.clone();
+        let program = Program::compile(&plan).unwrap();
+        // Its own file matches, with spans: the comparison is not of two refusals.
+        let parsed = program.run(own).unwrap().expect("its own file matches");
+        assert_eq!(parsed.end, own.len(), "{name}");
+        assert!(!parsed.spans.is_empty(), "{name}");
+        for (index, sample) in SAMPLES.iter().enumerate() {
+            agree(&plan, &program, sample, &|| {
+                format!("{name} on sample {index}")
+            });
+        }
+    }
+}
+
+#[test]
+fn the_known_plans_agree_on_every_beginning_of_every_file() {
+    for (plan, _) in known_plans() {
+        let name = plan.rules[0].name.clone();
+        let program = Program::compile(&plan).unwrap();
+        for (index, sample) in SAMPLES.iter().enumerate() {
+            for len in 0..sample.len() {
+                agree(&plan, &program, &sample[..len], &|| {
+                    format!("{name} on the first {len} bytes of sample {index}")
+                });
+            }
+        }
+    }
+}
+
+/// A copy of `sample` with a few changes: bytes replaced, removed, inserted
+/// or repeated, or the end cut off.
+fn damaged(rng: &mut Rng, sample: &[u8]) -> Vec<u8> {
+    let mut bytes = sample.to_vec();
+    for _ in 0..1 + rng.below(3) {
+        if bytes.is_empty() {
+            break;
+        }
+        let at = rng.below(bytes.len());
+        match rng.below(6) {
+            0 => bytes[at] = rng.next() as u8,
+            1 => bytes[at] ^= 1 << rng.below(8),
+            2 => drop(bytes.remove(at)),
+            3 => bytes.insert(at, sample[rng.below(sample.len())]),
+            4 => {
+                let len = rng.below(16).min(bytes.len() - at);
+                let piece = bytes[at..at + len].to_vec();
+                bytes.splice(at..at, piece);
+            }
+            _ => bytes.truncate(at),
+        }
+    }
+    bytes
+}
+
+#[test]
+fn the_known_plans_agree_on_damaged_files() {
+    let cases = cases_to_draw(1_500);
+    for (number, (plan, own)) in known_plans().into_iter().enumerate() {
+        let name = plan.rules[0].name.clone();
+        let program = Program::compile(&plan).unwrap();
+        let mut rng = Rng(0x7261_6d65 + number as u64);
+        let mut matched = 0;
+        for case in 0..cases {
+            let input = damaged(&mut rng, own);
+            agree(&plan, &program, &input, &|| {
+                format!("{name}, damaged file {case}: {input:?}")
+            });
+            matched += usize::from(program.run(&input).unwrap().is_some());
+        }
+        // Both answers are exercised: some damage is harmless, most is not.
+        assert!(
+            matched > 0 && matched < cases,
+            "{name}: {matched} of {cases} still match"
+        );
+    }
+}
+
+#[test]
+fn nesting_too_deep_is_the_same_error_at_the_same_depth() {
+    let plan = known::json();
+    let program = Program::compile(&plan).unwrap();
+    let nested = |depth: usize| [vec![b'['; depth], vec![b']'; depth]].concat();
+    let refused = |depth: &usize| run(&plan, &nested(*depth)).is_err();
+    let first = (1..MAX_DEPTH)
+        .find(refused)
+        .expect("no depth of JSON is refused");
+    for depth in [1, first - 1, first, first + 1, MAX_DEPTH, 100_000] {
+        agree(&plan, &program, &nested(depth), &|| {
+            format!("{depth} levels of JSON")
+        });
+    }
+    assert!(program.run(&nested(first - 1)).unwrap().is_some());
+    assert_eq!(program.run(&nested(first)), Err(Error::TooDeep));
+    // A rule that calls itself without moving.
+    let forever = one(0, call(0, []));
+    assert_eq!(
+        Program::compile(&forever).unwrap().run(b"abc"),
+        Err(Error::TooDeep)
+    );
+    // The error is not a failure: nothing that catches failures hides it.
+    for catcher in [
+        choice([call(1, []), seq([])]),
+        not(call(1, [])),
+        many(call(1, [])),
+        ahead(call(1, [])),
+    ] {
+        let plan = rules(vec![(0, 0, catcher), (0, 0, call(1, []))]);
+        let program = Program::compile(&plan).unwrap();
+        assert_eq!(program.run(b""), Err(Error::TooDeep));
+        agree(&plan, &program, b"", &|| {
+            "a catcher around a rule that never ends".into()
+        });
+    }
+}
+
+/// A rule with every slot in use on both sides of a call to itself, called
+/// as deep as the bound allows: the largest frames, the most of them.
+fn deepest_recursion() -> Plan {
+    let slots = trame_core::plan::MAX_SLOTS;
+    let args: Vec<Num> = (0..slots).map(|index| slot(index) + 1).collect();
+    let sum = (1..slots).fold(slot(0), |sum, index| sum + slot(index));
+    let body = seq([call(1, args), check(sum.above(0))]);
+    let start: Vec<Num> = (0..slots).map(|index| num(index as i64)).collect();
+    rules(vec![(0, 0, call(1, start)), (slots, slots, body)])
+}
+
+#[test]
+fn the_deepest_recursion_runs_in_the_stack_of_an_ordinary_thread() {
+    let plan = deepest_recursion();
+    let program = Program::compile(&plan).unwrap();
+    // 2 MiB is what Rust gives a thread by default. TRAME_TEST_STACK, in
+    // bytes, is there to measure how much is really needed.
+    let asked = std::env::var("TRAME_TEST_STACK")
+        .ok()
+        .and_then(|size| size.parse().ok());
+    let thread = std::thread::Builder::new().stack_size(asked.unwrap_or(2 << 20));
+    let compiled = thread
+        .spawn(move || program.run(b""))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(compiled, Err(Error::TooDeep));
+    assert_eq!(run(&plan, b""), Err(Error::TooDeep));
+}
+
+#[test]
+fn more_spans_than_there_was_room_for_are_all_kept() {
+    let plan = known::json();
+    let program = Program::compile(&plan).unwrap();
+    for count in [0, 1, 255, 256, 257, 1023, 1024, 1025, 20_000] {
+        let numbers: Vec<String> = (0..count).map(|number| number.to_string()).collect();
+        let input = format!("[{}]", numbers.join(","));
+        agree(&plan, &program, input.as_bytes(), &|| {
+            format!("an array of {count} numbers")
+        });
+        let parsed = program.run(input.as_bytes()).unwrap().unwrap();
+        assert_eq!(parsed.spans.len(), count + 1);
+    }
+    // A list that is kept between runs is emptied, and holds the spans of the last one.
+    let mut spans = Vec::new();
+    assert_eq!(program.run_into(b"[1,2,3]", &mut spans), Ok(Some(7)));
+    assert_eq!(spans.len(), 4);
+    assert_eq!(program.run_into(b"[1,2", &mut spans), Ok(None));
+    assert_eq!(program.run_into(b"7", &mut spans), Ok(Some(1)));
+    assert_eq!(spans, run(&plan, b"7").unwrap().unwrap().spans);
+}
+
+#[test]
+fn a_program_travels_as_text() {
+    for (plan, _) in known_plans() {
+        let name = plan.rules[0].name.clone();
+        let text = ir(&plan).unwrap();
+        // The same plan gives the same text: it can be the value of a cache.
+        assert_eq!(text, ir(&plan).unwrap(), "{name}");
+        assert_eq!(
+            text.matches("\nfunction ").count() + 1,
+            plan.rules.len(),
+            "{name}"
+        );
+        let program = Program::from_ir(&plan, &text).unwrap();
+        for (index, sample) in SAMPLES.iter().enumerate() {
+            agree(&plan, &program, sample, &|| {
+                format!("{name} from text, on sample {index}")
+            });
+        }
+    }
+    let (png, json) = (known::png(), known::json());
+    let refused = |plan: &Plan, text: &str| match Program::from_ir(plan, text) {
+        Err(CompileError::Ir(what)) => what,
+        Err(other) => panic!("another error: {other}"),
+        Ok(_) => panic!("accepted"),
+    };
+    assert_eq!(
+        refused(&json, &ir(&png).unwrap()),
+        "2 functions for 5 rules"
+    );
+    assert!(refused(&png, "function nonsense").contains("1:"));
+    // A rule with a parameter is not a rule without one.
+    let with = rules(vec![(0, 0, call(1, [num(1)])), (1, 1, seq([]))]);
+    let without = rules(vec![(0, 0, call(1, [])), (0, 0, seq([]))]);
+    assert_eq!(
+        refused(&without, &ir(&with).unwrap()),
+        "rule 1 has another signature"
+    );
+}
+
+#[test]
+fn a_plan_that_fails_its_check_is_not_compiled() {
+    let wrong = one(0, call(3, []));
+    match Program::compile(&wrong) {
+        Err(CompileError::Plan(error)) => {
+            assert_eq!(error.to_string(), "rule 0: call to rule 3 of 1")
+        }
+        _ => panic!("compiled"),
+    }
+    assert!(matches!(ir(&wrong), Err(CompileError::Plan(_))));
+    assert!(matches!(
+        Program::from_ir(&wrong, ""),
+        Err(CompileError::Plan(_))
+    ));
+}
+
+#[test]
+fn one_program_runs_on_several_threads_and_programs_are_freed() {
+    let plan = known::json();
+    let program = Program::compile(&plan).unwrap();
+    let expected = run(&plan, JSON);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..200).for_each(|_| assert_eq!(program.run(JSON), expected)));
+        }
+    });
+    // Built on one thread, dropped on another.
+    std::thread::spawn(move || drop(program)).join().unwrap();
+    for _ in 0..50 {
+        let program = Program::compile(&plan).unwrap();
+        assert_eq!(
+            program.run(b"[]").unwrap().map(|parsed| parsed.end),
+            Some(2)
+        );
+    }
+}
+
+#[test]
+fn literals_of_every_length_match_exactly() {
+    for len in 0..=26usize {
+        // Bytes that are all different, some of them above 0x7f.
+        let literal: Vec<u8> = (0..len).map(|index| 0x79 + index as u8 * 5).collect();
+        let plan = one(0, seq([skip(1), lit(&literal), end()]));
+        let program = Program::compile(&plan).unwrap();
+        let exact = [b"!", &literal[..]].concat();
+        assert_eq!(
+            program.run(&exact).unwrap().map(|parsed| parsed.end),
+            Some(len + 1),
+            "{len}"
+        );
+        agree(&plan, &program, &exact, &|| {
+            format!("a literal of {len} bytes")
+        });
+        for at in 0..len {
+            for flip in [0x01, 0x80] {
+                let mut wrong = exact.clone();
+                wrong[at + 1] ^= flip;
+                assert_eq!(
+                    program.run(&wrong),
+                    Ok(None),
+                    "{len} bytes, byte {at} changed"
+                );
+                agree(&plan, &program, &wrong, &|| {
+                    format!("{len} bytes, byte {at} changed")
+                });
+            }
+        }
+        if len > 0 {
+            // One byte short, and a view one byte short of a literal that is all there.
+            assert_eq!(
+                program.run(&exact[..len]),
+                Ok(None),
+                "{len} bytes, cut short"
+            );
+            let view = one(0, seq([sub(num(len as i64 - 1), lit(&literal)), skip(1)]));
+            let program = Program::compile(&view).unwrap();
+            assert_eq!(
+                program.run(&literal),
+                Ok(None),
+                "{len} bytes in a view of one less"
+            );
+            agree(&view, &program, &literal, &|| {
+                format!("{len} bytes in a view of one less")
+            });
+        }
+    }
+}
+
+#[test]
+fn arguments_reach_their_slots_and_the_other_slots_start_at_zero() {
+    let callee = |wanted: [i64; 5]| {
+        let checks = wanted
+            .iter()
+            .enumerate()
+            .map(|(index, value)| check(slot(index).is(*value)));
+        let zeroes = (5..7).map(|index| check(slot(index).is(0)));
+        seq(checks
+            .chain(zeroes)
+            .chain([skip(slot(0) - 10)])
+            .collect::<Vec<_>>())
+    };
+    let caller = seq([
+        skip(2),
+        set(1, 99),
+        call(1, [num(11), num(22), slot(1) - 66, Num::Pos, Num::Left]),
+    ]);
+    let plan = |wanted| rules(vec![(0, 2, caller.clone()), (5, 7, callee(wanted))]);
+    // Called at position 2 of 5 bytes, with 3 left.
+    let right = plan([11, 22, 33, 2, 3]);
+    let program = Program::compile(&right).unwrap();
+    assert_eq!(
+        program.run(b"abcde").unwrap().map(|parsed| parsed.end),
+        Some(3)
+    );
+    agree(&right, &program, b"abcde", &|| "five arguments".into());
+    for index in 0..5 {
+        let mut wanted = [11, 22, 33, 2, 3];
+        wanted[index] += 1;
+        let wrong = plan(wanted);
+        let program = Program::compile(&wrong).unwrap();
+        assert_eq!(program.run(b"abcde"), Ok(None), "argument {index}");
+        agree(&wrong, &program, b"abcde", &|| format!("argument {index}"));
+    }
+}
+
+#[test]
+fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
+    let any = ByteSet::EMPTY.inverted();
+    // Records one span and moves one byte.
+    let inner = || field(0, byte(any));
+    type Wrap = fn(Op) -> Op;
+    let wrappers: [(&str, Wrap); 11] = [
+        ("itself", |op| op),
+        ("seq", |op| seq([op])),
+        ("choice", |op| choice([fail(), op])),
+        ("many", many1),
+        ("times", |op| times(num(1), op)),
+        ("sub", |op| sub(num(1), op)),
+        ("case", |op| switch(peek(0), [cases(0, 255, op)])),
+        ("default", |op| switch_or(num(7), [case(0, fail())], op)),
+        ("field", |op| field(1, op)),
+        ("call", |_| call(1, [])),
+        ("not not", |op| seq([not(not(op.clone())), op])),
+    ];
+    for (name, wrap) in wrappers {
+        let recorded = || wrap(inner());
+        let plain = || field(2, skip(1));
+        let catchers = [
+            ("choice", choice([seq([recorded(), fail()]), plain()])),
+            (
+                "choice, second try",
+                choice([fail(), seq([recorded(), fail()]), plain()]),
+            ),
+            (
+                "many",
+                seq([many(seq([recorded(), check(Num::Pos.below(2))])), plain()]),
+            ),
+            ("not", seq([not(seq([recorded(), fail()])), plain()])),
+            ("ahead", seq([ahead(recorded()), plain()])),
+            (
+                "not, matching",
+                choice([seq([not(recorded()), plain()]), plain()]),
+            ),
+        ];
+        for (catcher, body) in catchers {
+            let plan = rules(vec![(0, 0, body), (0, 0, inner())]);
+            let program = Program::compile(&plan).unwrap();
+            let what = || format!("{name} under {catcher}");
+            agree(&plan, &program, b"abc", &what);
+            let parsed = program
+                .run(b"abc")
+                .unwrap()
+                .unwrap_or_else(|| panic!("no match: {}", what()));
+            // The span of `plain` is always the last, and nothing of a failed try is left before it.
+            let last = parsed.spans.last().unwrap();
+            assert_eq!((last.field, last.end - last.start), (2, 1), "{}", what());
+            // Under `many`, the first round stands: one span, two when the
+            // wrapper adds its own, none when the wrapper took every byte.
+            let kept = match (catcher, name) {
+                ("many", "many") => 0,
+                ("many", "field") => 2,
+                ("many", _) => 1,
+                _ => 0,
+            };
+            assert_eq!(
+                parsed.spans.len() - 1,
+                kept,
+                "{}: {:?}",
+                what(),
+                parsed.spans
+            );
+        }
+    }
+}
+
+#[test]
+fn errors_say_what_went_wrong_and_room_for_spans_grows_fourfold() {
+    let wrong = one(0, call(3, []));
+    let error = Program::compile(&wrong).err().unwrap();
+    assert_eq!(error.to_string(), "rule 0: call to rule 3 of 1");
+    let error = Program::from_ir(&known::png(), "function nonsense")
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .starts_with("intermediate representation: "),
+        "{error}"
+    );
+    assert_eq!(
+        CompileError::Machine("pointers of 4 bytes".into()).to_string(),
+        "no code generator for this machine: pointers of 4 bytes"
+    );
+    assert_eq!(
+        CompileError::Codegen("x".into()).to_string(),
+        "code generation: x"
+    );
+    assert_eq!([0, 1, 256, 1024].map(more_room), [256, 256, 1024, 4096]);
+    assert_eq!(more_room(usize::MAX), usize::MAX);
+}
+
+fn one(slots: usize, body: Op) -> Plan {
+    rules(vec![(0, slots, body)])
+}
+
+fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
+    let rule = |(params, slots, body)| Rule {
+        name: String::new(),
+        params,
+        slots,
+        body,
+    };
+    Plan {
+        rules: list.into_iter().map(rule).collect(),
+        fields: vec!["a".into(), "b".into(), "c".into()],
+    }
+}
+
+/// Bytes that inputs and plans are both drawn from, so that they often meet.
+const ALPHABET: &[u8] = b"ab01 \n\x00\xff";
+
+/// Draws plans that pass the check: every index points somewhere.
+struct Draw<'a> {
+    rng: &'a mut Rng,
+    /// The number of parameters of every rule of the plan.
+    params: Vec<usize>,
+    /// The slots of the rule being drawn.
+    slots: usize,
+}
+
+impl Draw<'_> {
+    fn set(&mut self) -> ByteSet {
+        let letter = |draw: &mut Self| draw.rng.pick(ALPHABET);
+        let (a, b) = (letter(self), letter(self));
+        let set = match self.rng.below(7) {
+            0 => ByteSet::EMPTY,
+            1 => ByteSet::of(&[a]),
+            2 => ByteSet::span(a.min(b), a.max(b)),
+            3 => ByteSet::of(&[a, b, b'0']),
+            4 => ByteSet::span(b'0', b'9').and_span(b'a', b'z'),
+            5 => ByteSet::of(&[a]).and_bytes(b" \n").and_span(0x80, 0xff),
+            _ => ByteSet::EMPTY.inverted(),
+        };
+        if self.rng.one_in(3) {
+            set.inverted()
+        } else {
+            set
+        }
+    }
+
+    fn num(&mut self, budget: usize) -> Num {
+        let leaves = if self.slots > 0 { 6 } else { 5 };
+        if budget > 0 && self.rng.one_in(3) {
+            const OPS: [NumOp; 12] = [
+                NumOp::Add,
+                NumOp::Sub,
+                NumOp::Mul,
+                NumOp::And,
+                NumOp::Or,
+                NumOp::Xor,
+                NumOp::Shl,
+                NumOp::Shr,
+                NumOp::Eq,
+                NumOp::Ne,
+                NumOp::Lt,
+                NumOp::Le,
+            ];
+            let op = self.rng.pick(&OPS);
+            return Num::Bin(
+                op,
+                Box::new(self.num(budget - 1)),
+                Box::new(self.num(budget - 1)),
+            );
+        }
+        match self.rng.below(leaves) {
+            0 => Num::Const(self.rng.below(6) as i64 - 1),
+            1 => Num::Const(
+                self.rng
+                    .pick(&[i64::MIN, i64::MAX, -1, 63, 64, 65, 255, 1 << 32]),
+            ),
+            2 => Num::Pos,
+            3 => Num::Left,
+            4 => Num::Peek(self.rng.pick(&[0, 0, 1, 2, 5, u32::MAX])),
+            _ => Num::Slot(self.rng.below(self.slots)),
+        }
+    }
+
+    fn op(&mut self, budget: usize) -> Op {
+        if budget == 0 || self.rng.one_in(3) {
+            return self.leaf();
+        }
+        let inner = budget - 1;
+        let several = |draw: &mut Self| {
+            (0..draw.rng.below(4))
+                .map(|_| draw.op(inner))
+                .collect::<Vec<_>>()
+        };
+        match self.rng.below(11) {
+            0 | 1 => Op::Seq(several(self)),
+            2 => Op::Choice(several(self)),
+            3 => Op::Many {
+                min: self.rng.below(3) as u32,
+                body: Box::new(self.op(inner)),
+            },
+            4 => Op::Times {
+                count: self.num(1),
+                body: Box::new(self.op(inner)),
+            },
+            5 => Op::Sub {
+                len: self.num(1),
+                body: Box::new(self.op(inner)),
+            },
+            6 => {
+                let cases = (0..self.rng.below(4))
+                    .map(|_| {
+                        let (a, b) = (
+                            self.rng.below(260) as i64 - 2,
+                            self.rng.below(260) as i64 - 2,
+                        );
+                        Case {
+                            lo: a.min(b),
+                            hi: if self.rng.one_in(2) {
+                                a.min(b)
+                            } else {
+                                a.max(b)
+                            },
+                            body: self.op(inner),
+                        }
+                    })
+                    .collect();
+                let default = self.rng.one_in(2).then(|| Box::new(self.op(inner)));
+                Op::Switch {
+                    on: self.num(1),
+                    cases,
+                    default,
+                }
+            }
+            7 => Op::Ahead(Box::new(self.op(inner))),
+            8 => Op::Not(Box::new(self.op(inner))),
+            9 => {
+                let rule = self.rng.below(self.params.len());
+                let args = (0..self.params[rule]).map(|_| self.num(1)).collect();
+                Op::Call { rule, args }
+            }
+            _ => Op::Field {
+                field: self.rng.below(3) as u32,
+                body: Box::new(self.op(inner)),
+            },
+        }
+    }
+
+    fn leaf(&mut self) -> Op {
+        let kinds = if self.slots > 0 { 9 } else { 7 };
+        match self.rng.below(kinds) {
+            0 => {
+                let len = self.rng.pick(&[0, 1, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17]);
+                Op::Lit((0..len).map(|_| self.rng.pick(ALPHABET)).collect())
+            }
+            1 => Op::Byte(self.set()),
+            2 => Op::Run {
+                set: self.set(),
+                min: self.rng.below(3) as u32,
+            },
+            3 => Op::Prim {
+                prim: self.rng.pick(Prim::ALL),
+                into: None,
+            },
+            4 => Op::Skip(self.num(1)),
+            5 => Op::Check(self.num(2)),
+            6 => Op::End,
+            7 => Op::Prim {
+                prim: self.rng.pick(Prim::ALL),
+                into: Some(self.rng.below(self.slots)),
+            },
+            _ => Op::Let {
+                slot: self.rng.below(self.slots),
+                value: self.num(2),
+            },
+        }
+    }
+}
+
+fn drawn_plan(rng: &mut Rng) -> Plan {
+    let count = 1 + rng.below(3);
+    let params: Vec<usize> = (0..count)
+        .map(|rule| if rule == 0 { 0 } else { rng.below(3) })
+        .collect();
+    let rules = (0..count)
+        .map(|index| {
+            let slots = params[index] + rng.below(3);
+            let mut draw = Draw {
+                rng,
+                params: params.clone(),
+                slots,
+            };
+            let body = draw.op(4);
+            Rule {
+                name: format!("r{index}"),
+                params: params[index],
+                slots,
+                body,
+            }
+        })
+        .collect();
+    Plan {
+        rules,
+        fields: vec!["a".into(), "b".into(), "c".into()],
+    }
+}
+
+fn drawn_input(rng: &mut Rng) -> Vec<u8> {
+    let len = rng.pick(&[0, 1, 2, 3, 4, 6, 8, 9, 12, 17, 20]);
+    (0..len).map(|_| rng.pick(ALPHABET)).collect()
+}
+
+#[test]
+fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
+    let cases = cases_to_draw(2_000);
+    let mut rng = Rng(0x0074_7261_6d65);
+    let (mut matched, mut failed, mut too_deep) = (0, 0, 0);
+    for case in 0..cases {
+        let plan = drawn_plan(&mut rng);
+        assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
+        let program = Program::compile(&plan)
+            .unwrap_or_else(|error| panic!("case {case}: {error}\n{plan:?}"));
+        for _ in 0..6 {
+            let input = drawn_input(&mut rng);
+            agree(&plan, &program, &input, &|| {
+                format!("case {case}, input {input:?}\n{plan:?}")
+            });
+            match run(&plan, &input) {
+                Ok(Some(_)) => matched += 1,
+                Ok(None) => failed += 1,
+                Err(_) => too_deep += 1,
+            }
+        }
+    }
+    // The draw is worth something only if all three answers come up.
+    let share = |count: usize| count * 100 / (cases * 6);
+    assert!(
+        share(matched) >= 10 && share(failed) >= 10 && too_deep > 0,
+        "{matched} {failed} {too_deep}"
+    );
+}
+
+/// These choices change no answer, so nothing above would notice them gone.
+/// They are why the code is generated at all: the text of the code is read.
+#[test]
+fn generated_code_takes_the_short_way() {
+    let count = |plan: &Plan, what: &str| ir(plan).unwrap().matches(what).count();
+    // A literal is compared with the widest loads that cover it, the last
+    // one overlapping the one before when the literal is long.
+    let loads = |len: usize| {
+        let plan = one(0, lit(&vec![b'x'; len]));
+        ["load.i64 notrap little", "load.i32", "load.i16", "load.i8"].map(|load| count(&plan, load))
+    };
+    assert_eq!(loads(0), [0, 0, 0, 0]);
+    assert_eq!(loads(1), [0, 0, 0, 1]);
+    assert_eq!(loads(2), [0, 0, 1, 0]);
+    assert_eq!(loads(3), [0, 0, 1, 1]);
+    assert_eq!(loads(4), [0, 1, 0, 0]);
+    assert_eq!(loads(7), [0, 1, 1, 1]);
+    assert_eq!(loads(8), [1, 0, 0, 0]);
+    assert_eq!(loads(11), [2, 0, 0, 0]);
+    assert_eq!(loads(16), [2, 0, 0, 0]);
+    assert_eq!(loads(17), [3, 0, 0, 0]);
+    // Without a minimum, a repetition counts nothing and compares nothing.
+    let any = ByteSet::EMPTY.inverted();
+    let at_least = "icmp uge";
+    assert_eq!(count(&one(0, many(byte(any))), at_least), 1);
+    assert_eq!(count(&one(0, many1(byte(any))), at_least), 2);
+    assert_eq!(
+        count(&one(0, many(byte(any))), "iadd"),
+        count(&one(0, many1(byte(any))), "iadd") - 1
+    );
+    assert_eq!(count(&one(0, bytes(any)), at_least), 0);
+    assert_eq!(count(&one(0, bytes1(any)), at_least), 1);
+    // What can record no span leaves the count of spans alone.
+    let span_count = "v0+16";
+    let quiet = [
+        choice([lit(b"a"), lit(b"b")]),
+        many(byte(any)),
+        not(lit(b"a")),
+        ahead(seq([
+            skip(1),
+            switch_or(
+                peek(0),
+                [case(1, end())],
+                times(num(2), sub(num(1), skip(1))),
+            ),
+        ])),
+    ];
+    for body in quiet {
+        assert_eq!(count(&one(0, body.clone()), span_count), 0, "{body:?}");
+    }
+    let recording = [
+        choice([field(0, lit(b"a")), lit(b"b")]),
+        many(call(0, [])),
+        not(switch(peek(0), [case(1, field(0, end()))])),
+        ahead(switch_or(peek(0), [], field(0, end()))),
+        choice([times(num(1), sub(num(1), field(0, skip(1))))]),
+    ];
+    for body in recording {
+        assert!(count(&one(0, body.clone()), span_count) > 0, "{body:?}");
+    }
+}

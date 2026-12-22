@@ -1,0 +1,16 @@
+[package]
+name = "trame-jit"
+version = "0.0.0"
+description = "trame plans compiled to machine code with Cranelift"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
+cranelift-reader = "0.138"
+trame-core = { path = "../trame-core" }

@@ -1,0 +1,693 @@
+//! From a plan to Cranelift's intermediate representation.
+//!
+//! One function per rule. Nothing here depends on the process that builds
+//! it: no address is written into the code, tables of byte sets are reached
+//! through the context, and rules call each other by index. The same plan
+//! gives the same text on every machine of one kind.
+//!
+//! Every function has the signature
+//! `(context, position, limit, depth, parameters...) -> result`, all 64-bit
+//! integers. The result is the position after the rule, or one of the
+//! negative codes below.
+//!
+//! Inside a function the position and the slots are variables; the limit of
+//! the current view is a value handed down, so leaving a sub-view restores
+//! nothing. An operation that fails jumps to the block its caller gave it.
+//! What catches failures puts the position and the number of spans back,
+//! exactly where the reference engine does.
+
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{
+    AbiParam, Block, Endianness, ExtFuncData, ExternalName, FuncRef, Function, InstBuilder,
+    MemFlagsData, Signature, UserExternalName, UserFuncName, Value, types,
+};
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use std::mem::{offset_of, size_of};
+use trame_core::plan::{ByteSet, MAX_DEPTH, Num, NumOp, Op, Plan, Rule, Span};
+use trame_core::prim::{Kind, Order, Prim};
+
+/// The rule does not match.
+pub(crate) const FAIL: i64 = -1;
+/// Operations nested deeper than the bound.
+pub(crate) const TOO_DEEP: i64 = -2;
+/// No room left for a span: the caller runs again with more.
+pub(crate) const SPANS_FULL: i64 = -3;
+
+/// What generated code reads and writes besides its arguments.
+#[repr(C)]
+pub(crate) struct Context {
+    pub input: *const u8,
+    pub spans: *mut Span,
+    pub span_len: u64,
+    pub span_cap: u64,
+    /// One table of 256 bytes per byte set that needs one.
+    pub tables: *const u8,
+}
+
+const INPUT: i32 = offset_of!(Context, input) as i32;
+const SPANS: i32 = offset_of!(Context, spans) as i32;
+const SPAN_LEN: i32 = offset_of!(Context, span_len) as i32;
+const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
+const TABLES: i32 = offset_of!(Context, tables) as i32;
+const SPAN_SIZE: i64 = size_of::<Span>() as i64;
+const SPAN_START: i32 = offset_of!(Span, start) as i32;
+const SPAN_END: i32 = offset_of!(Span, end) as i32;
+const SPAN_FIELD: i32 = offset_of!(Span, field) as i32;
+
+const I64: types::Type = types::I64;
+
+/// The byte sets that are tested through a table, in the order the code
+/// refers to them.
+#[derive(Default)]
+pub(crate) struct Tables {
+    sets: Vec<ByteSet>,
+}
+
+impl Tables {
+    fn index(&mut self, set: ByteSet) -> usize {
+        match self.sets.iter().position(|known| *known == set) {
+            Some(index) => index,
+            None => {
+                self.sets.push(set);
+                self.sets.len() - 1
+            }
+        }
+    }
+
+    /// The tables, one after the other.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        self.sets.iter().flat_map(|set| set.table()).collect()
+    }
+}
+
+/// The signature of a rule that takes `params` parameters.
+pub(crate) fn signature(conv: CallConv, params: usize) -> Signature {
+    let mut signature = Signature::new(conv);
+    let count = 4 + params;
+    signature
+        .params
+        .extend((0..count).map(|_| AbiParam::new(I64)));
+    signature.returns.push(AbiParam::new(I64));
+    signature
+}
+
+/// One function per rule of a checked plan, and the tables they use.
+pub(crate) fn functions(plan: &Plan, machine: &dyn TargetIsa) -> (Vec<Function>, Tables) {
+    let (conv, config) = (machine.default_call_conv(), machine.frontend_config());
+    let mut tables = Tables::default();
+    let mut context = FunctionBuilderContext::new();
+    let nesting: Vec<usize> = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
+    let build = |(index, rule): (usize, &Rule)| {
+        let name = UserFuncName::user(0, index as u32);
+        let mut function = Function::with_name_signature(name, signature(conv, rule.params));
+        let calls: Vec<FuncRef> = plan
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(callee, target)| {
+                let signature = function.import_signature(signature(conv, target.params));
+                let name = function
+                    .declare_imported_user_function(UserExternalName::new(0, callee as u32));
+                function.import_function(ExtFuncData {
+                    name: ExternalName::user(name),
+                    signature,
+                    colocated: true,
+                    patchable: false,
+                })
+            })
+            .collect();
+        let builder = FunctionBuilder::new(&mut function, &mut context);
+        Emit::rule(builder, config, rule, nesting[index], &calls, &mut tables);
+        function
+    };
+    let functions = plan.rules.iter().enumerate().map(build).collect();
+    (functions, tables)
+}
+
+struct Emit<'a, 'b> {
+    b: FunctionBuilder<'b>,
+    calls: &'a [FuncRef],
+    tables: &'a mut Tables,
+    context: Value,
+    input: Value,
+    spans: Value,
+    table_base: Value,
+    depth: Value,
+    pos: Variable,
+    slots: Vec<Variable>,
+    /// Holds a negative result on its way out of the function.
+    result: Variable,
+    /// Returns what `result` holds.
+    leave: Block,
+}
+
+/// Memory that is known to be there: a field of the context or of a span.
+fn field() -> MemFlagsData {
+    MemFlagsData::new().with_notrap().with_aligned(true)
+}
+
+/// Bytes of the input, read after a check against the limit of the view.
+fn bytes() -> MemFlagsData {
+    MemFlagsData::new()
+        .with_notrap()
+        .with_endianness(Endianness::Little)
+}
+
+/// Whether running `op` can add a span.
+fn records(op: &Op) -> bool {
+    match op {
+        Op::Field { .. } | Op::Call { .. } => true,
+        Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
+        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
+        Op::Ahead(body) | Op::Not(body) => records(body),
+        Op::Switch { cases, default, .. } => {
+            cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
+        }
+        _ => false,
+    }
+}
+
+impl<'a, 'b> Emit<'a, 'b> {
+    fn rule(
+        mut b: FunctionBuilder<'b>,
+        config: TargetFrontendConfig,
+        rule: &Rule,
+        nesting: usize,
+        calls: &'a [FuncRef],
+        tables: &'a mut Tables,
+    ) {
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let (context, limit, depth) = (params[0], params[2], params[3]);
+        let pos = b.declare_var(I64);
+        b.def_var(pos, params[1]);
+        let result = b.declare_var(I64);
+        let zero = b.ins().iconst(I64, 0);
+        b.def_var(result, zero);
+        // The first slots hold the parameters, the others start at zero.
+        let slots: Vec<Variable> = (0..rule.slots)
+            .map(|slot| {
+                let variable = b.declare_var(I64);
+                b.def_var(variable, params.get(4 + slot).copied().unwrap_or(zero));
+                variable
+            })
+            .collect();
+        let leave = b.create_block();
+        let mut emit = Emit {
+            input: zero,
+            spans: zero,
+            table_base: zero,
+            b,
+            calls,
+            tables,
+            context,
+            depth,
+            pos,
+            slots,
+            result,
+            leave,
+        };
+        // A rule is refused for the depth it could reach, as in the reference engine.
+        let deepest = emit.b.ins().iadd_imm_s(depth, nesting as i64);
+        let shallow =
+            emit.b
+                .ins()
+                .icmp_imm_s(IntCC::SignedLessThanOrEqual, deepest, MAX_DEPTH as i64);
+        let too_deep = emit.b.create_block();
+        emit.guard(shallow, too_deep);
+        emit.input = emit.b.ins().load(I64, field(), context, INPUT);
+        emit.spans = emit.b.ins().load(I64, field(), context, SPANS);
+        emit.table_base = emit.b.ins().load(I64, field(), context, TABLES);
+        let fail = emit.b.create_block();
+        emit.op(&rule.body, limit, fail, 1);
+        let end = emit.b.use_var(pos);
+        emit.b.ins().return_(&[end]);
+        emit.leave_with(fail, FAIL);
+        emit.leave_with(too_deep, TOO_DEEP);
+        emit.b.switch_to_block(leave);
+        let code = emit.b.use_var(result);
+        emit.b.ins().return_(&[code]);
+        emit.b.seal_all_blocks();
+        emit.b.finalize(config);
+    }
+
+    /// Fills `block` so that it leaves the function with `code`.
+    fn leave_with(&mut self, block: Block, code: i64) {
+        self.b.switch_to_block(block);
+        let code = self.b.ins().iconst(I64, code);
+        self.b.ins().return_(&[code]);
+    }
+
+    /// Goes on when `holds` is not zero, to `otherwise` when it is.
+    fn guard(&mut self, holds: Value, otherwise: Block) {
+        let next = self.b.create_block();
+        self.b.ins().brif(holds, next, &[], otherwise, &[]);
+        self.b.switch_to_block(next);
+    }
+
+    fn pos(&mut self) -> Value {
+        self.b.use_var(self.pos)
+    }
+
+    fn advance(&mut self, by: Value) {
+        let pos = self.pos();
+        let next = self.b.ins().iadd(pos, by);
+        self.b.def_var(self.pos, next);
+    }
+
+    fn left(&mut self, limit: Value) -> Value {
+        let pos = self.pos();
+        self.b.ins().isub(limit, pos)
+    }
+
+    /// Fails unless at least `count` bytes are left in the view.
+    fn need(&mut self, count: usize, limit: Value, fail: Block) {
+        let left = self.left(limit);
+        let enough = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, count as i64);
+        self.guard(enough, fail);
+    }
+
+    /// The address of the byte at the position.
+    fn here(&mut self) -> Value {
+        let pos = self.pos();
+        self.b.ins().iadd(self.input, pos)
+    }
+
+    fn span_len(&mut self) -> Value {
+        self.b.ins().load(I64, field(), self.context, SPAN_LEN)
+    }
+
+    /// What a catcher keeps to put things back: the position and, when the
+    /// body can add spans, how many there were.
+    fn mark(&mut self, body: &Op) -> (Value, Option<Value>) {
+        let pos = self.pos();
+        (pos, records(body).then(|| self.span_len()))
+    }
+
+    fn restore(&mut self, (pos, spans): (Value, Option<Value>)) {
+        self.b.def_var(self.pos, pos);
+        if let Some(count) = spans {
+            self.b.ins().store(field(), count, self.context, SPAN_LEN);
+        }
+    }
+
+    /// Emits `op`. Control continues after it when it matches and reaches
+    /// `fail` when it does not. `level` is how deep `op` stands in its rule.
+    fn op(&mut self, op: &Op, limit: Value, fail: Block, level: i64) {
+        let inside = level + 1;
+        match op {
+            Op::Seq(items) => items
+                .iter()
+                .for_each(|item| self.op(item, limit, fail, inside)),
+            Op::Choice(alternatives) => {
+                let done = self.b.create_block();
+                for alternative in alternatives {
+                    let mark = self.mark(alternative);
+                    let next = self.b.create_block();
+                    self.op(alternative, limit, next, inside);
+                    self.b.ins().jump(done, &[]);
+                    self.b.switch_to_block(next);
+                    self.restore(mark);
+                }
+                self.b.ins().jump(fail, &[]);
+                self.b.switch_to_block(done);
+            }
+            Op::Many { min, body } => {
+                let rounds = self.b.declare_var(I64);
+                let zero = self.b.ins().iconst(I64, 0);
+                self.b.def_var(rounds, zero);
+                let (head, again, stop) = (
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                );
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                let mark = self.mark(body);
+                self.op(body, limit, stop, inside);
+                let pos = self.pos();
+                let moved = self.b.ins().icmp(IntCC::UnsignedGreaterThan, pos, mark.0);
+                self.b.ins().brif(moved, again, &[], stop, &[]);
+                self.b.switch_to_block(again);
+                if *min > 0 {
+                    let count = self.b.use_var(rounds);
+                    let count = self.b.ins().iadd_imm_s(count, 1);
+                    self.b.def_var(rounds, count);
+                }
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(stop);
+                self.restore(mark);
+                if *min > 0 {
+                    let count = self.b.use_var(rounds);
+                    let enough = self.b.ins().icmp_imm_u(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        count,
+                        i64::from(*min),
+                    );
+                    self.guard(enough, fail);
+                }
+            }
+            Op::Times { count, body } => {
+                let rounds = self.length(count, limit, fail);
+                let done = self.b.declare_var(I64);
+                let zero = self.b.ins().iconst(I64, 0);
+                self.b.def_var(done, zero);
+                let (head, round, after) = (
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                );
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                let so_far = self.b.use_var(done);
+                let more = self.b.ins().icmp(IntCC::UnsignedLessThan, so_far, rounds);
+                self.b.ins().brif(more, round, &[], after, &[]);
+                self.b.switch_to_block(round);
+                let before = self.pos();
+                self.op(body, limit, fail, inside);
+                let pos = self.pos();
+                let moved = self.b.ins().icmp(IntCC::NotEqual, pos, before);
+                self.guard(moved, fail);
+                let next = self.b.ins().iadd_imm_s(so_far, 1);
+                self.b.def_var(done, next);
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(after);
+            }
+            Op::Lit(literal) => self.lit(literal, limit, fail),
+            Op::Byte(set) => {
+                self.need(1, limit, fail);
+                let here = self.here();
+                let byte = self.b.ins().load(types::I8, bytes(), here, 0);
+                let member = self.member(*set, byte);
+                self.guard(member, fail);
+                let one = self.b.ins().iconst(I64, 1);
+                self.advance(one);
+            }
+            Op::Run { set, min } => {
+                let start = self.pos();
+                let (head, test, step, after) = (
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                );
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                let pos = self.pos();
+                let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, limit);
+                self.b.ins().brif(more, test, &[], after, &[]);
+                self.b.switch_to_block(test);
+                let here = self.b.ins().iadd(self.input, pos);
+                let byte = self.b.ins().load(types::I8, bytes(), here, 0);
+                let member = self.member(*set, byte);
+                self.b.ins().brif(member, step, &[], after, &[]);
+                self.b.switch_to_block(step);
+                let next = self.b.ins().iadd_imm_s(pos, 1);
+                self.b.def_var(self.pos, next);
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(after);
+                if *min > 0 {
+                    let pos = self.pos();
+                    let run = self.b.ins().isub(pos, start);
+                    let enough = self.b.ins().icmp_imm_u(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        run,
+                        i64::from(*min),
+                    );
+                    self.guard(enough, fail);
+                }
+            }
+            Op::Prim { prim, into } => {
+                self.need(prim.size(), limit, fail);
+                if let Some(slot) = into {
+                    let word = self.read(*prim);
+                    self.b.def_var(self.slots[*slot], word);
+                }
+                let size = self.b.ins().iconst(I64, prim.size() as i64);
+                self.advance(size);
+            }
+            Op::Skip(len) => {
+                let len = self.length(len, limit, fail);
+                self.advance(len);
+            }
+            Op::Sub { len, body } => {
+                let len = self.length(len, limit, fail);
+                let pos = self.pos();
+                let end = self.b.ins().iadd(pos, len);
+                self.op(body, end, fail, inside);
+                let pos = self.pos();
+                let used_up = self.b.ins().icmp(IntCC::Equal, pos, end);
+                self.guard(used_up, fail);
+            }
+            Op::Switch { on, cases, default } => {
+                let value = self.num(on, limit);
+                let done = self.b.create_block();
+                for case in cases {
+                    // lo <= value <= hi, as one unsigned comparison.
+                    let offset = self.b.ins().iadd_imm_s(value, case.lo.wrapping_neg());
+                    let width = case.hi.wrapping_sub(case.lo);
+                    let width = self.b.ins().iconst(I64, width);
+                    let taken = self
+                        .b
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, offset, width);
+                    let (hit, miss) = (self.b.create_block(), self.b.create_block());
+                    self.b.ins().brif(taken, hit, &[], miss, &[]);
+                    self.b.switch_to_block(hit);
+                    self.op(&case.body, limit, fail, inside);
+                    self.b.ins().jump(done, &[]);
+                    self.b.switch_to_block(miss);
+                }
+                match default {
+                    Some(body) => {
+                        self.op(body, limit, fail, inside);
+                        self.b.ins().jump(done, &[]);
+                    }
+                    None => {
+                        self.b.ins().jump(fail, &[]);
+                    }
+                }
+                self.b.switch_to_block(done);
+            }
+            Op::Ahead(body) => {
+                let mark = self.mark(body);
+                self.op(body, limit, fail, inside);
+                self.restore(mark);
+            }
+            Op::Not(body) => {
+                let mark = self.mark(body);
+                let absent = self.b.create_block();
+                self.op(body, limit, absent, inside);
+                self.b.ins().jump(fail, &[]);
+                self.b.switch_to_block(absent);
+                self.restore(mark);
+            }
+            Op::Call { rule, args } => {
+                let pos = self.pos();
+                let depth = self.b.ins().iadd_imm_s(self.depth, level);
+                let mut values = vec![self.context, pos, limit, depth];
+                values.extend(args.iter().map(|arg| self.num(arg, limit)));
+                let call = self.b.ins().call(self.calls[*rule], &values);
+                let end = self.b.inst_results(call)[0];
+                // A negative result is a failure, or something that ends the run.
+                let matched = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, end, 0);
+                let negative = self.b.create_block();
+                self.b.def_var(self.result, end);
+                let after = self.b.create_block();
+                self.b.ins().brif(matched, after, &[], negative, &[]);
+                self.b.switch_to_block(negative);
+                let failed = self.b.ins().icmp_imm_s(IntCC::Equal, end, FAIL);
+                self.b.ins().brif(failed, fail, &[], self.leave, &[]);
+                self.b.switch_to_block(after);
+                self.b.def_var(self.pos, end);
+            }
+            Op::Field { field: index, body } => {
+                let count = self.span_len();
+                let room = self.b.ins().load(I64, field(), self.context, SPAN_CAP);
+                let full = self.b.ins().icmp(IntCC::Equal, count, room);
+                let (no_room, write) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(full, no_room, &[], write, &[]);
+                self.b.switch_to_block(no_room);
+                let code = self.b.ins().iconst(I64, SPANS_FULL);
+                self.b.def_var(self.result, code);
+                self.b.ins().jump(self.leave, &[]);
+                self.b.switch_to_block(write);
+                let offset = self.b.ins().imul_imm_s(count, SPAN_SIZE);
+                let span = self.b.ins().iadd(self.spans, offset);
+                let pos = self.pos();
+                self.b.ins().store(field(), pos, span, SPAN_START);
+                self.b.ins().store(field(), pos, span, SPAN_END);
+                let index = self.b.ins().iconst(types::I32, i64::from(*index));
+                self.b.ins().store(field(), index, span, SPAN_FIELD);
+                let more = self.b.ins().iadd_imm_s(count, 1);
+                self.b.ins().store(field(), more, self.context, SPAN_LEN);
+                self.op(body, limit, fail, inside);
+                let pos = self.pos();
+                self.b.ins().store(field(), pos, span, SPAN_END);
+            }
+            Op::Let { slot, value } => {
+                let value = self.num(value, limit);
+                self.b.def_var(self.slots[*slot], value);
+            }
+            Op::Check(value) => {
+                let value = self.num(value, limit);
+                self.guard(value, fail);
+            }
+            Op::End => {
+                let pos = self.pos();
+                let at_end = self.b.ins().icmp(IntCC::Equal, pos, limit);
+                self.guard(at_end, fail);
+            }
+        }
+    }
+
+    /// A number used as a length: it fails when negative or past the view.
+    fn length(&mut self, value: &Num, limit: Value, fail: Block) -> Value {
+        let value = self.num(value, limit);
+        let left = self.left(limit);
+        // A negative number is a huge one when read as unsigned.
+        let fits = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, value, left);
+        self.guard(fits, fail);
+        value
+    }
+
+    fn num(&mut self, value: &Num, limit: Value) -> Value {
+        match value {
+            Num::Const(value) => self.b.ins().iconst(I64, *value),
+            Num::Slot(slot) => self.b.use_var(self.slots[*slot]),
+            Num::Pos => self.pos(),
+            Num::Left => self.left(limit),
+            Num::Peek(ahead) => {
+                let peeked = self.b.declare_var(I64);
+                let none = self.b.ins().iconst(I64, -1);
+                self.b.def_var(peeked, none);
+                let left = self.left(limit);
+                let ahead = self.b.ins().iconst(I64, i64::from(*ahead));
+                let there = self.b.ins().icmp(IntCC::UnsignedGreaterThan, left, ahead);
+                let (read, after) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(there, read, &[], after, &[]);
+                self.b.switch_to_block(read);
+                let here = self.here();
+                let at = self.b.ins().iadd(here, ahead);
+                let byte = self.b.ins().load(types::I8, bytes(), at, 0);
+                let byte = self.b.ins().uextend(I64, byte);
+                self.b.def_var(peeked, byte);
+                self.b.ins().jump(after, &[]);
+                self.b.switch_to_block(after);
+                self.b.use_var(peeked)
+            }
+            Num::Bin(op, a, b) => {
+                let (a, b) = (self.num(a, limit), self.num(b, limit));
+                let compare = |emit: &mut Self, how| {
+                    let flag = emit.b.ins().icmp(how, a, b);
+                    emit.b.ins().uextend(I64, flag)
+                };
+                // The same results as `NumOp::apply`: wrapping, shifts by the
+                // low six bits, comparisons signed and worth 0 or 1.
+                match op {
+                    NumOp::Add => self.b.ins().iadd(a, b),
+                    NumOp::Sub => self.b.ins().isub(a, b),
+                    NumOp::Mul => self.b.ins().imul(a, b),
+                    NumOp::And => self.b.ins().band(a, b),
+                    NumOp::Or => self.b.ins().bor(a, b),
+                    NumOp::Xor => self.b.ins().bxor(a, b),
+                    NumOp::Shl => self.b.ins().ishl(a, b),
+                    NumOp::Shr => self.b.ins().sshr(a, b),
+                    NumOp::Eq => compare(self, IntCC::Equal),
+                    NumOp::Ne => compare(self, IntCC::NotEqual),
+                    NumOp::Lt => compare(self, IntCC::SignedLessThan),
+                    NumOp::Le => compare(self, IntCC::SignedLessThanOrEqual),
+                }
+            }
+        }
+    }
+
+    /// The word of a primitive at the position, which is known to hold it.
+    fn read(&mut self, prim: Prim) -> Value {
+        let here = self.here();
+        let narrow = types::Type::int_with_byte_size(prim.size() as u16)
+            .expect("a primitive of 1, 2, 4 or 8 bytes");
+        let raw = self.b.ins().load(narrow, bytes(), here, 0);
+        let ordered = match prim.order() {
+            Some(Order::Big) => self.b.ins().bswap(raw),
+            _ => raw,
+        };
+        match (prim.size(), prim.kind()) {
+            (8, _) => ordered,
+            (_, Kind::Signed) => self.b.ins().sextend(I64, ordered),
+            (_, Kind::Unsigned | Kind::Float) => self.b.ins().uextend(I64, ordered),
+        }
+    }
+
+    /// Matches a literal: the widest loads that cover it, each compared with
+    /// a constant.
+    fn lit(&mut self, literal: &[u8], limit: Value, fail: Block) {
+        if literal.is_empty() {
+            return;
+        }
+        self.need(literal.len(), limit, fail);
+        let here = self.here();
+        let mut offset = 0;
+        while offset < literal.len() {
+            let left = literal.len() - offset;
+            // The last load of a long literal overlaps the one before.
+            let (at, width) = match left {
+                8.. => (offset, 8),
+                _ if literal.len() >= 8 => (literal.len() - 8, 8),
+                4.. => (offset, 4),
+                2..4 => (offset, 2),
+                _ => (offset, 1),
+            };
+            let mut wanted = [0u8; 8];
+            wanted[..width].copy_from_slice(&literal[at..at + width]);
+            let narrow = types::Type::int_with_byte_size(width as u16)
+                .expect("a load of 1, 2, 4 or 8 bytes");
+            let loaded = self.b.ins().load(narrow, bytes(), here, at as i32);
+            let same = self
+                .b
+                .ins()
+                .icmp_imm_u(IntCC::Equal, loaded, i64::from_le_bytes(wanted));
+            self.guard(same, fail);
+            offset = at + width;
+        }
+        let len = self.b.ins().iconst(I64, literal.len() as i64);
+        self.advance(len);
+    }
+
+    /// Not zero when `byte` is in `set`.
+    fn member(&mut self, set: ByteSet, byte: Value) -> Value {
+        let byte = self.b.ins().uextend(I64, byte);
+        let outside = set.inverted();
+        // One comparison when the set, or what is outside it, is a range. The
+        // empty set and the full one are such ranges.
+        let (range, inside) = match (set.as_span(), outside.as_span()) {
+            (Some(range), _) => (Some(range), true),
+            (None, Some(range)) => (Some(range), false),
+            (None, None) => (None, true),
+        };
+        if let Some((lo, hi)) = range {
+            let offset = self.b.ins().iadd_imm_s(byte, -i64::from(lo));
+            let how = if inside {
+                IntCC::UnsignedLessThanOrEqual
+            } else {
+                IntCC::UnsignedGreaterThan
+            };
+            return self.b.ins().icmp_imm_u(how, offset, i64::from(hi - lo));
+        }
+        let table = self.tables.index(set) as i32 * 256;
+        let entry = self.b.ins().iadd(self.table_base, byte);
+        self.b.ins().load(types::I8, field(), entry, table)
+    }
+}
