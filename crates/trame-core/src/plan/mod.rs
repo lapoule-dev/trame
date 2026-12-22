@@ -1,0 +1,298 @@
+//! Plans: the form in which a structure runs.
+//!
+//! A plan is a small parsing program: rules made of operations over the
+//! bytes of a view. It says how to recognise a layout and which byte ranges
+//! are fields. Nothing in it is looked up by name: there are only slots,
+//! numbers and rule indices. Structures of the language are lowered to
+//! plans, and so are syntaxes such as JSON.
+//!
+//! Two engines run a plan and must agree on every input: [`run`], in plain
+//! Rust, which is the reference, and the machine code that `trame-jit`
+//! generates.
+//!
+//! What both engines implement:
+//!
+//! - An operation **matches**, moving the position forward, or **fails**.
+//!   [`Op::Choice`], [`Op::Many`], [`Op::Ahead`] and [`Op::Not`] catch a
+//!   failure: they put the position and the list of spans back as they
+//!   were. Slots are not put back.
+//! - A **view** is the range of bytes an operation may read. [`Op::Sub`]
+//!   narrows it for its body.
+//! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
+//!   or larger than what is left of the view fails.
+//! - A [`Op::Field`] records a span when it is entered, so spans come in the
+//!   order of a walk from the root, parents first.
+//! - Rules may call each other, themselves included. Operations may nest
+//!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
+//!   would let its rule go deeper is an error, not a failure.
+
+pub mod build;
+mod check;
+mod run;
+#[cfg(test)]
+mod tests;
+
+pub use check::PlanError;
+pub use run::{Error, Parsed, Span, run};
+
+use crate::prim::Prim;
+use std::fmt;
+
+/// Slots a rule may use, parameters included.
+pub const MAX_SLOTS: usize = 16;
+
+/// How deep operations and numbers may nest inside one rule.
+pub const MAX_NESTING: usize = 32;
+
+/// How deep operations may nest at run time, counting through calls.
+///
+/// A call is refused when the deepest operation of the rule it calls would
+/// pass this bound, whether or not the input leads there.
+///
+/// The reference engine recurses once per level. At this depth it was
+/// measured to need just under 1 MiB of stack in a debug build and 224 KiB
+/// in a release build, so the 2 MiB of an ordinary thread are enough.
+pub const MAX_DEPTH: usize = 1024;
+
+/// A parsing program. Rule 0 is where it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub rules: Vec<Rule>,
+    /// Names of the fields that spans refer to.
+    pub fields: Vec<String>,
+}
+
+/// One rule: a body, with slots to keep numbers in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub name: String,
+    /// The first `params` slots receive the arguments of a call.
+    pub params: usize,
+    /// Number of slots, parameters included. The others start at zero.
+    pub slots: usize,
+    pub body: Op,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Each operation after the other.
+    Seq(Vec<Op>),
+    /// The first alternative that matches.
+    Choice(Vec<Op>),
+    /// The body as many times as it matches and moves forward, at least
+    /// `min` times.
+    Many { min: u32, body: Box<Op> },
+    /// The body exactly `count` times. Every round must move forward.
+    Times { count: Num, body: Box<Op> },
+    /// These exact bytes.
+    Lit(Vec<u8>),
+    /// One byte of the set.
+    Byte(ByteSet),
+    /// The longest run of bytes of the set, at least `min` long.
+    Run { set: ByteSet, min: u32 },
+    /// A primitive. Its word is kept in a slot when `into` is given.
+    Prim { prim: Prim, into: Option<usize> },
+    /// That many bytes, whatever they are.
+    Skip(Num),
+    /// The body must match exactly the next `len` bytes, which are its view.
+    Sub { len: Num, body: Box<Op> },
+    /// The body of the first case whose range holds the number.
+    Switch {
+        on: Num,
+        cases: Vec<Case>,
+        default: Option<Box<Op>>,
+    },
+    /// Matches where the body matches, without moving.
+    Ahead(Box<Op>),
+    /// Matches where the body fails, without moving.
+    Not(Box<Op>),
+    /// Another rule, with its arguments.
+    Call { rule: usize, args: Vec<Num> },
+    /// The bytes the body covers are a field.
+    Field { field: u32, body: Box<Op> },
+    /// Sets a slot.
+    Let { slot: usize, value: Num },
+    /// Fails when the number is zero.
+    Check(Num),
+    /// The end of the view.
+    End,
+}
+
+impl Op {
+    /// How deep operations nest in this one, itself included.
+    ///
+    /// Call it on checked plans only: it recurses as deep as the answer.
+    pub fn nesting(&self) -> usize {
+        let deepest = |items: &[Op]| items.iter().map(Op::nesting).max().unwrap_or(0);
+        1 + match self {
+            Op::Seq(items) | Op::Choice(items) => deepest(items),
+            Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
+            Op::Ahead(body) | Op::Not(body) | Op::Field { body, .. } => body.nesting(),
+            Op::Switch { cases, default, .. } => {
+                let of_cases = cases
+                    .iter()
+                    .map(|case| case.body.nesting())
+                    .max()
+                    .unwrap_or(0);
+                of_cases.max(default.as_ref().map_or(0, |body| body.nesting()))
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// One branch of a [`Op::Switch`]: taken when `lo <= number <= hi`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    pub lo: i64,
+    pub hi: i64,
+    pub body: Op,
+}
+
+/// A number computed while parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Num {
+    Const(i64),
+    Slot(usize),
+    /// The position in the input. Only differences of positions mean
+    /// something to a structure.
+    Pos,
+    /// Bytes left in the view.
+    Left,
+    /// The byte that many places ahead, or -1 past the end of the view.
+    Peek(u32),
+    Bin(NumOp, Box<Num>, Box<Num>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumOp {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    /// Shifts use the low six bits of their right operand.
+    Shl,
+    /// Arithmetic shift.
+    Shr,
+    /// Comparisons give 1 or 0.
+    Eq,
+    Ne,
+    Lt,
+    Le,
+}
+
+impl NumOp {
+    /// The one definition of the arithmetic. Generated code must match it.
+    pub fn apply(self, a: i64, b: i64) -> i64 {
+        match self {
+            NumOp::Add => a.wrapping_add(b),
+            NumOp::Sub => a.wrapping_sub(b),
+            NumOp::Mul => a.wrapping_mul(b),
+            NumOp::And => a & b,
+            NumOp::Or => a | b,
+            NumOp::Xor => a ^ b,
+            NumOp::Shl => a.wrapping_shl(b as u32),
+            NumOp::Shr => a.wrapping_shr(b as u32),
+            NumOp::Eq => i64::from(a == b),
+            NumOp::Ne => i64::from(a != b),
+            NumOp::Lt => i64::from(a < b),
+            NumOp::Le => i64::from(a <= b),
+        }
+    }
+}
+
+/// A set of byte values.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    pub const EMPTY: ByteSet = ByteSet([0; 4]);
+
+    /// The bytes listed.
+    pub const fn of(bytes: &[u8]) -> ByteSet {
+        ByteSet::EMPTY.and_bytes(bytes)
+    }
+
+    /// The bytes from `lo` to `hi`, both included.
+    pub const fn span(lo: u8, hi: u8) -> ByteSet {
+        ByteSet::EMPTY.and_span(lo, hi)
+    }
+
+    /// This set, with the bytes listed.
+    pub const fn and_bytes(mut self, bytes: &[u8]) -> ByteSet {
+        let mut i = 0;
+        while i < bytes.len() {
+            self.0[(bytes[i] >> 6) as usize] |= 1 << (bytes[i] & 63);
+            i += 1;
+        }
+        self
+    }
+
+    /// This set, with the bytes from `lo` to `hi`, both included.
+    pub const fn and_span(mut self, lo: u8, hi: u8) -> ByteSet {
+        let mut b = lo as usize;
+        while b <= hi as usize {
+            self.0[b >> 6] |= 1 << (b & 63);
+            b += 1;
+        }
+        self
+    }
+
+    /// Every byte that is not in this set.
+    pub const fn inverted(self) -> ByteSet {
+        ByteSet([!self.0[0], !self.0[1], !self.0[2], !self.0[3]])
+    }
+
+    pub const fn has(self, byte: u8) -> bool {
+        self.0[(byte >> 6) as usize] >> (byte & 63) & 1 == 1
+    }
+
+    /// Number of bytes in the set.
+    pub const fn len(self) -> u32 {
+        self.0[0].count_ones()
+            + self.0[1].count_ones()
+            + self.0[2].count_ones()
+            + self.0[3].count_ones()
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The first and last byte, when the set is one unbroken range.
+    pub fn as_span(self) -> Option<(u8, u8)> {
+        let lo = (0..=255).find(|&b| self.has(b))?;
+        let hi = (0..=255).rev().find(|&b| self.has(b))?;
+        (u32::from(hi - lo) + 1 == self.len()).then_some((lo, hi))
+    }
+
+    /// One entry per byte value: 1 when it is in the set.
+    pub fn table(self) -> [u8; 256] {
+        std::array::from_fn(|b| u8::from(self.has(b as u8)))
+    }
+}
+
+impl fmt::Debug for ByteSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut spans = Vec::new();
+        let mut b = 0usize;
+        while b < 256 {
+            if self.has(b as u8) {
+                let lo = b;
+                while b < 256 && self.has(b as u8) {
+                    b += 1;
+                }
+                spans.push(if lo == b - 1 {
+                    format!("{lo:02x}")
+                } else {
+                    format!("{lo:02x}-{:02x}", b - 1)
+                });
+            } else {
+                b += 1;
+            }
+        }
+        write!(f, "[{}]", spans.join(" "))
+    }
+}
