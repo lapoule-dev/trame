@@ -92,9 +92,21 @@ fn the_known_plans_find_the_same_fields_in_real_files() {
         let parsed = program.run(own).unwrap().expect("its own file matches");
         assert_eq!(parsed.end, own.len(), "{name}");
         assert!(!parsed.spans.is_empty(), "{name}");
+        // Without its fields, it stops at the same place and records
+        // nothing.
+        let bare = plan.bare();
+        let unrecorded = Program::compile(&bare).unwrap();
+        let nothing = Parsed {
+            end: own.len(),
+            spans: Vec::new(),
+        };
+        assert_eq!(unrecorded.run(own), Ok(Some(nothing)), "{name}");
         for (index, sample) in SAMPLES.iter().enumerate() {
             agree(&plan, &program, sample, &|| {
                 format!("{name} on sample {index}")
+            });
+            agree(&bare, &unrecorded, sample, &|| {
+                format!("{name} without its fields on sample {index}")
             });
         }
     }

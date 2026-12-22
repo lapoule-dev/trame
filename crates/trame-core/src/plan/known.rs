@@ -521,6 +521,39 @@ mod tests {
     }
 
     #[test]
+    fn every_plan_stops_at_the_same_place_without_its_fields() {
+        let plans = [
+            png(),
+            riff(),
+            jpeg(),
+            base64(),
+            json(),
+            yaml(),
+            ascii_lines(),
+        ];
+        let samples = [PNG, WAV, JPEG, BASE64, JSON, COMPACT_JSON, YAML, LICENCE];
+        let mut matched = 0;
+        for plan in &plans {
+            let name = &plan.rules[0].name;
+            let bare = plan.bare();
+            assert_eq!(bare.check(), Ok(()), "{name}");
+            for (index, sample) in samples.iter().enumerate() {
+                let with = parse(plan, sample);
+                let without = parse(&bare, sample);
+                let end = with.as_ref().map(|parsed| parsed.end);
+                let nothing = Parsed {
+                    end: end.unwrap_or(0),
+                    spans: Vec::new(),
+                };
+                assert_eq!(without, end.map(|_| nothing), "{name} on sample {index}");
+                // Every plan here records fields in the file it matches.
+                matched += usize::from(with.is_some_and(|parsed| !parsed.spans.is_empty()));
+            }
+        }
+        assert!(matched >= plans.len(), "{matched}");
+    }
+
+    #[test]
     fn every_plan_says_where_the_file_ends() {
         let samples = [
             (png(), PNG),

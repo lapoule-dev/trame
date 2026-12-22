@@ -164,6 +164,75 @@ impl Op {
 }
 
 /// One branch of a [`Op::Switch`]: taken when `lo <= number <= hi`.
+impl Plan {
+    /// The same plan without its fields: it matches the same inputs up to
+    /// the same place and records nothing, however long the input. For
+    /// whoever asks only whether an input matches.
+    ///
+    /// A field is one level of nesting, so a plan without them stays
+    /// within the bounds the plan was within.
+    pub fn bare(&self) -> Plan {
+        let bare = |rule: &Rule| Rule {
+            body: rule.body.bare(),
+            ..rule.clone()
+        };
+        Plan {
+            rules: self.rules.iter().map(bare).collect(),
+            fields: Vec::new(),
+        }
+    }
+}
+
+impl Op {
+    /// The operation with what is inside each field in place of the field.
+    fn bare(&self) -> Op {
+        let all = |items: &[Op]| items.iter().map(Op::bare).collect();
+        let boxed = |body: &Op| Box::new(body.bare());
+        match self {
+            Op::Field { body, .. } => body.bare(),
+            Op::Seq(items) => Op::Seq(all(items)),
+            Op::Choice(items) => Op::Choice(all(items)),
+            Op::Many { min, body } => Op::Many {
+                min: *min,
+                body: boxed(body),
+            },
+            Op::Times { count, body } => Op::Times {
+                count: count.clone(),
+                body: boxed(body),
+            },
+            Op::Sub { len, body } => Op::Sub {
+                len: len.clone(),
+                body: boxed(body),
+            },
+            Op::Switch { on, cases, default } => {
+                let bare = |case: &Case| Case {
+                    body: case.body.bare(),
+                    ..case.clone()
+                };
+                Op::Switch {
+                    on: on.clone(),
+                    cases: cases.iter().map(bare).collect(),
+                    default: default.as_deref().map(boxed),
+                }
+            }
+            Op::Ahead(body) => Op::Ahead(boxed(body)),
+            Op::Not(body) => Op::Not(boxed(body)),
+            Op::Also(body) => Op::Also(boxed(body)),
+            // Named one by one: an operation added later that holds others
+            // must say here what it becomes.
+            Op::Lit(_)
+            | Op::Byte(_)
+            | Op::Run { .. }
+            | Op::Prim { .. }
+            | Op::Skip(_)
+            | Op::Call { .. }
+            | Op::Let { .. }
+            | Op::Check(_)
+            | Op::End => self.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
     pub lo: i64,
