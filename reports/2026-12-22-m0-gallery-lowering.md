@@ -31,11 +31,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **168** | **86.6 %** |
-| of which nothing is left unread | 141 | 72.7 % |
-| Refused | 26 | 13.4 % |
+| **Lowered to a plan** | **173** | **89.2 %** |
+| of which nothing is left unread | 145 | 74.7 % |
+| Refused | 21 | 10.8 % |
 
-Eight measures were taken, each with the command above:
+Nine measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -47,6 +47,7 @@ Eight measures were taken, each with the command above:
 | With bytes and strings compared with constants | 152 (78.4 %) | 79 |
 | With instances read at a position | 162 (83.5 %) | 133 |
 | With elements of arrays and their number | 168 (86.6 %) | 141 |
+| With casts (`.as<type>`) | 173 (89.2 %) | 145 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -59,7 +60,8 @@ instance read at a position, named in an expression, stood in the way of
 15, and alone in the way of 10; and 54 plans that left instances unread
 now read them all. An element of an array stood in the way of 16, its
 last element of 4 and its number of 3; 6 more descriptions are lowered
-with them.
+with them. A cast stood in the way of 7, and alone in the way of 5, which
+are lowered with it.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -73,7 +75,7 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 27 of the 168 plans leave
+expression needs it, and the plan says which: 28 of the 173 plans leave
 some unread. At the seventh measure, when they were 29 of 162, what kept
 them out was, most often first: an element of an array, an instance with
 no position, a value of a structure that is still being read, a division
@@ -86,9 +88,9 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| A cast (`.as<type>`) | 7 | 5 |
 | A bit field under a condition | 3 | 3 |
 | `zlib` | 3 | 2 |
+| More than 16 numbers kept by a rule | 3 | 1 |
 | Parameters on the first type | 3 | 1 |
 | A check on a structure | 3 | 0 |
 
@@ -96,8 +98,41 @@ The three descriptions that take parameters on their first type are
 written to be used by another description, and nobody calls them here.
 Then come, with 2 descriptions each: bit fields in a choice of types or
 repeated, an element of bytes, a member of a parameter, a part of a
-string, a string turned into a number. One description, `rpm`, needs 18
-numbers kept where a rule has 16 slots.
+string, a string turned into a number. A rule has 16 slots for the
+numbers it keeps: `rpm` needs 18, and two descriptions that a cast no
+longer stops, `zchunk` and `gguf`, now stop there among other things.
+
+## Casts
+
+A cast (`x.as<type>`) is lowered since the ninth measure, wherever a
+description has an expression.
+
+To an integer (`u1` to `s8`, with or without a byte order), a number
+keeps its value. When the type cannot hold it there is no match, only
+where Kaitai looks for the value; it is not cut to the size of the type.
+Eight bytes hold every number of a plan, so `.as<u8>` and `.as<s8>`
+change nothing: a negative number seen as `u8` is the number of the same
+64 bits, which `vlq_base128_le` relies on.
+
+To a type of the description, the structure is asked what a structure of
+that type is asked: its numbers, its instances, its bytes and strings
+compared with constants, its arrays, the size of its stream, and the
+stream itself for an instance read there. The structure may be a field,
+an instance, an element of an array, `_` in `repeat-until`, `_parent`,
+`_root`, an argument. A field with a choice of types keeps one more
+number, which says which of them was read. Asking a member of another
+type than the one read, or of a field that was not read or was left as
+bytes, is no match, only where Kaitai looks for the member.
+
+Refused by name: a cast to `bool`, to bits, to a float, to a string, to
+bytes, to `struct`, `io` or `any`, to an array (`.as<type[]>`), to a type
+that is not found, to a type that the field never reads, and a cast in a
+computed instance that depends on where the stream is.
+
+Five descriptions are lowered with it: `vlq_base128_le`, `java_class`,
+`standard_midi_file` and `google_protobuf` with nothing left unread, and
+`tplink_minifs` with two instances unread. `dex`, which imports
+`vlq_base128_le`, leaves 1 instance unread where it left 4.
 
 ## Arrays as values
 
@@ -281,6 +316,10 @@ These are stated in `trame_core::lower` and tested:
 - A repetition whose element reads no byte does not match: every round
   of a plan must move forward. Real files have such elements: a page of
   an Ogg file with a segment of length 0.
+- A number cast to a type that cannot hold it is a file that does not
+  match, where the user guide says nothing of numbers. A member asked
+  through a cast of a field that was not read is no match, where a plain
+  field that was not read is 0.
 - A type whose sequence ends inside a byte is read only from a stream it
   has to itself (a field with a size). In a stream that goes on, Kaitai
   lets the next bit field start from the middle of that byte: this is
@@ -317,13 +356,18 @@ These are stated in `trame_core::lower` and tested:
 - Arrays are tested on bytes for each form, each kind of repetition, each
   place an array may be named from, both bounds of an index, and each
   refusal by name.
+- Casts are tested on bytes for each integer type at both ends of what it
+  holds, for each place an expression goes, for each thing a structure
+  seen as a type may be named from and asked, and each refusal by name.
+  The tests of the repository run the reference engine; the worker ran
+  the same 26 through both engines from outside it, and they agree.
 - 21 050 descriptions made from those of the gallery by changing
   expressions at random were handed to `trame check` with an empty file.
   More than 10 700 reached the lowering, and 4 637 of those became plans
   that were run. None made the command stop otherwise than with an answer
   or a refusal. The tool that makes them is not in the repository: this
   is a check that was made, not a measure that can be made again.
-- The plans of 103 formats are run on real files by both engines, which
+- The plans of 106 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was

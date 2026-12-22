@@ -1,10 +1,11 @@
 # Descriptions lowered to plans
 
+- Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 168 (86.6 %)
-- Lowered with nothing left unread: 141 (72.7 %)
-- Refused: 26
+- Lowered: 173 (89.2 %)
+- Lowered with nothing left unread: 145 (74.7 %)
+- Refused: 21
 - Not read: 0
 
 ## What stands in the way
@@ -13,9 +14,9 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `expr/cast` | 7 | 14 | 5 |
 | `bits/under a condition` | 3 | 7 | 3 |
 | `process/zlib` | 3 | 7 | 2 |
+| `type/more than 16 values kept` | 3 | 5 | 1 |
 | `type/parameters on the first type` | 3 | 3 | 1 |
 | `valid/on a structure` | 3 | 27 | 0 |
 | `bits/in a choice of types` | 2 | 2 | 1 |
@@ -30,11 +31,11 @@
 | `expr/bytes: last` | 1 | 1 | 0 |
 | `expr/bytes: max` | 1 | 3 | 0 |
 | `expr/bytes: size` | 1 | 3 | 0 |
-| `expr/element of a list written out` | 1 | 1 | 0 |
+| `expr/division handed to another structure` | 1 | 1 | 0 |
+| `expr/element of a list written out` | 1 | 2 | 0 |
 | `expr/field that is not read yet` | 1 | 1 | 1 |
 | `expr/method: to_s` | 1 | 2 | 0 |
 | `expr/string: length` | 1 | 1 | 0 |
-| `type/more than 16 values kept` | 1 | 1 | 1 |
 
 ## Descriptions
 
@@ -57,7 +58,7 @@
 | `archive/respack.ksy` | 2 | 6 | 0 | |
 | `archive/rpm.ksy` | | | | `type/more than 16 values kept` |
 | `archive/xar.ksy` | | | | `process/zlib` |
-| `archive/zchunk.ksy` | | | | `expr/cast`, `expr/element of bytes`, `valid/on a structure` |
+| `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept`, `valid/on a structure` |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 2 | 8 | 1 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
@@ -68,16 +69,16 @@
 | `common/utf16_with_bom.ksy` | 1 | 3 | 0 | |
 | `common/utf8_string.ksy` | 3 | 4 | 0 | |
 | `common/vlq_base128_be.ksy` | 2 | 4 | 0 | |
-| `common/vlq_base128_le.ksy` | | | | `expr/cast` |
+| `common/vlq_base128_le.ksy` | 2 | 4 | 0 | |
 | `database/dbf.ksy` | 7 | 41 | 0 | |
 | `database/gettext_mo.ksy` | 9 | 28 | 0 | |
 | `database/sqlite3.ksy` | 3 | 33 | 1 | |
 | `database/tsm.ksy` | 7 | 20 | 0 | |
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
-| `executable/dex.ksy` | 13 | 70 | 4 | |
+| `executable/dex.ksy` | 24 | 117 | 1 | |
 | `executable/dos_mz.ksy` | 5 | 22 | 0 | |
 | `executable/elf.ksy` | 17 | 130 | 7 | |
-| `executable/java_class.ksy` | | | | `expr/cast` |
+| `executable/java_class.ksy` | 29 | 93 | 0 | |
 | `executable/mach_o.ksy` | 76 | 301 | 2 | |
 | `executable/mach_o_fat.ksy` | 78 | 311 | 2 | |
 | `executable/microsoft_pe.ksy` | 15 | 103 | 1 | |
@@ -96,7 +97,7 @@
 | `filesystem/luks.ksy` | 4 | 21 | 0 | |
 | `filesystem/lvm2.ksy` | 12 | 36 | 0 | |
 | `filesystem/mbr_partition_table.ksy` | 3 | 13 | 0 | |
-| `filesystem/tplink_minifs.ksy` | | | | `expr/cast` |
+| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | |
 | `filesystem/tr_dos_image.ksy` | 9 | 35 | 0 | |
 | `filesystem/ubifs.ksy` | 1 | 0 | 6 | |
 | `filesystem/vdi.ksy` | 11 | 43 | 1 | |
@@ -180,13 +181,13 @@
 | `media/magicavoxel_vox.ksy` | 9 | 39 | 0 | |
 | `media/ogg.ksy` | 2 | 17 | 0 | |
 | `media/quicktime_mov.ksy` | 9 | 48 | 0 | |
-| `media/standard_midi_file.ksy` | | | | `expr/cast` |
+| `media/standard_midi_file.ksy` | 16 | 39 | 0 | |
 | `media/stl.ksy` | 3 | 11 | 0 | |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | | | | `expr/a structure as a value`, `expr/member of a parameter` |
 | `media/tracker_modules/s3m.ksy` | 13 | 72 | 0 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 21 | 84 | 0 | |
-| `ml/gguf.ksy` | | | | `expr/cast`, `expr/element of a list written out`, `valid/on a structure` |
+| `ml/gguf.ksy` | | | | `expr/division handed to another structure`, `expr/element of a list written out`, `type/more than 16 values kept`, `valid/on a structure` |
 | `network/bitcoin_transaction.ksy` | 6 | 32 | 0 | |
 | `network/dime_message.ksy` | 6 | 26 | 0 | |
 | `network/dns_packet.ksy` | 15 | 51 | 0 | |
@@ -222,7 +223,7 @@
 | `serialization/asn1/asn1_der.ksy` | 6 | 13 | 0 | |
 | `serialization/bson.ksy` | 14 | 42 | 0 | |
 | `serialization/chrome_pak.ksy` | 4 | 15 | 1 | |
-| `serialization/google_protobuf.ksy` | | | | `expr/cast` |
+| `serialization/google_protobuf.ksy` | 5 | 12 | 0 | |
 | `serialization/microsoft_cfb.ksy` | 5 | 41 | 0 | |
 | `serialization/msgpack.ksy` | 2 | 25 | 0 | |
 | `serialization/php_serialized_value.ksy` | | | | `expr/string: to_i` |

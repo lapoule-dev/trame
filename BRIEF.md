@@ -1354,6 +1354,41 @@ Raised by the decision on what parsing gives (5.9):
     at most on the others, on a loaded machine: the gap is not
     explained. The deepest plan needs 1 280 KiB of stack in a debug
     build, where it needed 1 216 at most.
+42. **Casts, as lowered (5.2).** Readings to confirm. The user guide of
+    Kaitai Struct says that a cast enforces the type of an expression
+    that cannot be inferred, and that a wrong one is an error in most
+    languages; it says nothing of numbers.
+    - A number cast to an integer type keeps its value. When the type
+      cannot hold it (`256.as<u1>`, `-1.as<u4>`) there is no match, only
+      where the value is looked for: it is neither cut to the size of the
+      type nor kept as it is. Set aside: cutting it, which is what a cast
+      does in C and what a reader may expect.
+    - `.as<u8>` and `.as<s8>` change nothing: a plan has numbers of 64
+      bits, and a negative one seen as `u8` is the number of the same
+      bits. It still compares as signed (point 22).
+    - A member asked through a cast of a field that read another type,
+      that was left as bytes, or that was not read, is no match, only
+      where the member is looked for. This is stricter than a plain
+      field that was not read, which is 0.
+    - A cast to the only type a field has changes nothing: what was not
+      read is 0, as without the cast.
+    - A condition or an enum cast to an integer is its number. Refusing
+      it would take expressions that know their type.
+    - `_parent.as<t>` where several types read this one is lowered: a
+      caller of another type says the value is not there. Where no
+      reader is a `t`, it is lowered too and fails wherever it is used.
+
+    Refused by name: a cast to `bool`, bits, a float, a string, bytes,
+    `struct`, `io`, `any`, an array, a type that is not found, a type
+    that the field never reads, and a cast in a computed instance that
+    depends on where the stream is.
+
+    Raised. Each choice of types seen through a cast costs a rule one of
+    its 16 slots, and one more for each value asked: three descriptions
+    of the gallery now stop at that limit, one alone. `java_class` reads
+    its constant pool again from the start for each name it looks up: no
+    time was measured on a large class. A `long` of that pool is followed
+    by an entry of no byte, which the rule of point 38 stops.
 
 ## 15. References
 
