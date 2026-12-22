@@ -219,6 +219,10 @@ pub enum What {
     },
     /// `switch-on`. A case is never itself a switch.
     Switch(Switch<What>),
+    /// Bytes left unexplained, and said to be: not a field that holds bytes
+    /// but a part of the file nothing is known of. The extent of the field
+    /// says how far they go.
+    Opaque,
 }
 
 /// How far a field goes.

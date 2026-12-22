@@ -984,7 +984,7 @@ impl<'a> Lowerer<'a> {
                 let bits = self.bits_of_type(callee, inside)?;
                 (bits % 8 == 0).then_some(bits)?
             }
-            (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
+            (None, What::Bytes | What::Str { .. } | What::Switch(_) | What::Opaque) => return None,
         };
         count.checked_mul(one)
     }
@@ -1715,6 +1715,7 @@ impl<'a> Lowerer<'a> {
                 ops.push(switch_or(on, cases, default));
                 ops
             }
+            What::Opaque => vec![self.no(scope, "enrich/opaque")],
         }
     }
 
@@ -3573,7 +3574,7 @@ fn integer(what: &What) -> bool {
 fn sort(what: &What) -> Option<&'static str> {
     let float = |kind: Kind| (kind == Kind::Float).then_some("a float");
     match what {
-        What::Magic(_) | What::Bytes => Some("bytes"),
+        What::Magic(_) | What::Bytes | What::Opaque => Some("bytes"),
         What::Str { .. } => Some("a string"),
         What::Number(Number::Exact(prim)) => float(prim.kind()),
         What::Number(Number::Default { kind, .. }) => float(*kind),
