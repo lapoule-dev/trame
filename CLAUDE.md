@@ -7,7 +7,7 @@ decisions taken since the brief was first written.
 ## Decisions
 
 A decision is written into the brief, in the PR that records it, and gets a
-row here. All of these were taken by Laurent on 2026-12-22.
+row here. All of these were taken on 2026-12-22.
 
 | Decision | Brief |
 |---|---|
@@ -28,23 +28,27 @@ row here. All of these were taken by Laurent on 2026-12-22.
 | Code is compiled piece by piece: a part already compiled is reused | 5.8 |
 | Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
 
-What is still open is in section 14 of the brief: decisions awaiting Laurent,
-readings of his decisions to confirm, and points raised while implementing.
+What is still open is in section 14 of the brief: decisions awaiting the
+maintainer, readings of decisions to confirm, and points raised while
+implementing.
 
 ## How we work
 
 ### Identity and attribution
 
-- Commits are authored and committed as `Laurent Valdes <laurent@lapoule.dev>`.
-  Once per clone:
+- Commits are authored and committed under the maintainer's identity, never
+  under that of a session. This file names nobody: set the name and the
+  address the maintainer gave, once per clone.
 
   ```sh
-  git config user.name "Laurent Valdes"
-  git config user.email "laurent@lapoule.dev"
+  git config user.name "<name>"
+  git config user.email "<address>"
   git config commit.gpgsign false
   ```
 
-  Commits are unsigned: a session's signing key is not Laurent's.
+  Commits are unsigned: a session's signing key is not the maintainer's.
+- Repository documents name no individual: they say "the maintainer". The
+  copyright holder is lapoule.dev.
 - No Claude annotation anywhere: no `Co-Authored-By`, no session link, no
   "Generated with" footer, no model name. This covers commit messages, PR
   titles and bodies, branch names, code and documents.
@@ -89,7 +93,7 @@ GitHub's Stacks API.
    numbers, from the current top upward.
 4. When a lower PR changes, rebase the branches above it and push them with
    `--force-with-lease`. Only ever force-push branches of the stack.
-5. Laurent merges. Claude never merges or approves.
+5. The maintainer merges. Claude never merges or approves.
 6. When the bottom of the stack is merged, GitHub rebases the PRs above it
    onto `main`: their branches get new commits with the same content. Before
    any further work, fetch and reset each local branch to its remote.
