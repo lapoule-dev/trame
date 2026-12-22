@@ -1119,6 +1119,7 @@ Raised by the decision on what parsing gives (5.9):
     does not match gives no data at all. Each of the ten files that did
     not match took a change to a description to explain. To do with the
     engines: the furthest place reached, with the field and the reason.
+    It is point 41.
 36. **Instances read at a position, as lowered (5.2, point 23).** Readings
     to confirm. An instance is read once each time its type is read:
     after the sequence, in declared order, or before the field whose
@@ -1306,6 +1307,53 @@ Raised by the decision on what parsing gives (5.9):
     are worked out. The model takes its classes of bytes from the plans
     (`plan::ByteSet`), which may belong to neither. The gate of step 3
     holds (report of 2026-12-22 on the enrichments).
+41. **Where a run stopped, and why (5.4, 9, point 35).** As built, to
+    confirm. For an input that does not match, the reference engine
+    gives the furthest position it reached and what could not go on
+    there (`plan::run_explained`): the fields being read, outermost
+    first, an element of a repeated field by its number; the field last
+    read before; and the reason, one of: the bytes are not a constant,
+    a byte is not of a class, the end comes too soon, more rounds asked
+    than bytes left, a negative length, a check that does not hold, no
+    case for a number, a repetition that does not move, a position
+    outside the input, bytes left where a view should end, something
+    found that must not be there. It is the plain run, watched: the two
+    share their code and give the same answer. Readings:
+    - failures that were caught count, as in a parser that tries its
+      alternatives in order: of all those met, the ones at the furthest
+      position are told, each once, 8 at most;
+    - what fails under a negation is how it matches and does not count;
+      that its body matched does. What fails while reading ahead counts,
+      at its position;
+    - a position read elsewhere says nothing of how far the run went:
+      when what is read at a position matches, what failed in it is
+      forgotten; when it does not, what failed in it is kept before
+      anything met elsewhere, however far that was;
+    - a repetition that stops because its element read nothing is noted
+      even when the run goes on: it is often why what follows fails;
+    - a position outside the input names the first field that would
+      have been read there, since a plan holds no name for an instance;
+    - the last field read is the field that holds no other and ends
+      furthest without passing the end reached; a field read at a
+      position beyond that end does not count;
+    - the bytes given to a field are those covered by at least one
+      field that holds no other, each counted once, wherever it was
+      read. A structure in which nothing is read counts as such a
+      field.
+
+    `trame check` prints the place and the reason on standard error for
+    a file that does not match, and names the last field read for one
+    read in part; what it prints on standard output and its exit codes
+    do not change. The compiled engine says nothing more than before:
+    the reference engine is run again when the answer is no. Where the
+    lowering writes a check before an operation (a position that must
+    not be negative), the reason is only that a check does not hold.
+    The plain run did the same number of instructions before and after
+    on JSON (60 027 637 then 59 994 111, counted with callgrind on one
+    run of the plan of JSON) and was timed 5 % slower on that input, 3 %
+    at most on the others, on a loaded machine: the gap is not
+    explained. The deepest plan needs 1 280 KiB of stack in a debug
+    build, where it needed 1 216 at most.
 
 ## 15. References
 

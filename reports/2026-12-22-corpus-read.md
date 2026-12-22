@@ -54,7 +54,8 @@ Four measures were taken, each with the commands above:
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
-that end. How many bytes are given to a field is not measured yet.
+that end. How many bytes are given to a field was not measured then: it
+is since, below.
 
 Since the second measure the command ends with 1: one file makes both
 engines give up, and at the third some files are not read.
@@ -140,6 +141,41 @@ DER. Their first bytes read as a tag and a length, which is why they
 "matched" in part. Two certificates in DER replace them since the third
 measure, and both are read whole.
 
+## Where files stop, and the bytes given to a field
+
+Since these measures the reference engine says, for an input that does
+not match, the furthest byte it reached, the field it was reading there
+and why it could not go on, and the report has two more things. The
+counts above do not change.
+
+**Where each of the 33 files that do not match stopped**, in the last
+table of the output: the byte, the field as a path from the first type
+with an element of a repeated field by its number, and the reason.
+`rar14.rar` stops "at byte 0, in magic/magic1: expected the bytes 52 61
+72 21 1a 07, found 52 45 7e 5e 07 00"; `flac.ogg` "at byte 796, in
+pages/2/segments, after pages/2/segments/3: a repetition does not move:
+an element takes no byte". Each of the 33 fits the cause found by hand
+for the tables above, which had taken a change to a description each
+time. Three say less than the cause: for the `mach_o` and `mach_o_fat`
+files the reason is "a check does not hold", which is the check the
+lowering writes before reading at a position, and does not give the
+position, -8.
+
+**How many bytes are given to a field**: those covered by at least one
+field that holds no other, each counted once, wherever it was read. It is
+counted for the 193 files that match and are at most 1 MiB.
+
+| | |
+|---|---:|
+| Files of which every byte is given to a field | 112 of 193 |
+| Bytes given to a field, in those 193 files | 3 856 717 of 6 368 267 |
+
+That is 60.6 % of the bytes. The table of types gives both for each
+type. A file read whole is not always one of the 112: bytes of a sized
+field that nothing inside reads belong to no field that holds no other.
+And a file read in part can be one: `check` counts to the end of the
+sequence of the first type, and what instances read is beyond it.
+
 ## What this shows
 
 - The engines agree wherever they both run, on real files, data included.
@@ -162,5 +198,8 @@ measure, and both are read whole.
   file where each structure points twice at the next costs twice as much
   at each step: a run needs a bound on its work (point 36).
 - Finding why a file does not match took a change to a description each
-  time: the answer has no place, no field and no reason. That is asked of
-  the engines in point 35 of section 14.
+  time, when the answer had no place, no field and no reason. The
+  reference engine now gives them, and `trame check` prints them (brief,
+  section 14, point 41).
+- The gate of the corpus asks for every byte given to a field: 112 files
+  of the 193 measured are there, and 60.6 % of their bytes.
