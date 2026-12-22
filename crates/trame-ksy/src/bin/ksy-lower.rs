@@ -1,25 +1,30 @@
 //! Lowers every `.ksy` file under a directory to a plan and prints what was
 //! lowered and what stood in the way, in Markdown. The directory is also
-//! where imports that start with `/` are read from.
+//! where imports that start with `/` are read from, after the directories
+//! given with `-I`, in the order they are given ([`trame_ksy::args`]).
 //!
 //! ```sh
-//! cargo run -p trame-ksy --bin ksy-lower -- <directory> [where it came from]
+//! cargo run -p trame-ksy --bin ksy-lower -- [-I <directory>]... <directory> [where it came from]
 //! ```
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use trame_core::lower::lower;
-use trame_ksy::load::load;
+use trame_ksy::args::{Given, usage};
+use trame_ksy::load::load_from;
 use trame_ksy::{coverage, gallery};
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let Some(root) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: ksy-lower <directory> [where it came from]");
+    let Some(given) = Given::read(std::env::args().skip(1)) else {
+        eprintln!("{}", usage("ksy-lower"));
         return ExitCode::from(2);
     };
-    let files = match gallery::ksy_files(&root) {
+    if let Some(error) = given.not_listed() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    let root = &given.root;
+    let files = match gallery::ksy_files(root) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("{}: {e}", root.display());
@@ -29,11 +34,11 @@ fn main() -> ExitCode {
     let outcomes: Vec<_> = files
         .iter()
         .map(|path| {
-            let outcome = load(path, &root).map(|library| lower(&library));
-            (gallery::name(&root, path), outcome)
+            let outcome = load_from(path, &given.dirs).map(|library| lower(&library));
+            (gallery::name(root, path), outcome)
         })
         .collect();
-    let source = gallery::source(&root, args.next());
+    let source = gallery::source(root, given.origin.clone());
     print!("{}", coverage::lowering(&outcomes, &source));
     ExitCode::SUCCESS
 }

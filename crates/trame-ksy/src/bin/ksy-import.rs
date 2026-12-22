@@ -1,24 +1,30 @@
 //! Imports every `.ksy` file under a directory into the model and prints
-//! what was imported and what was refused, in Markdown.
+//! what was imported and what was refused, in Markdown. Each description is
+//! read alone: `-I` is taken as the other commands of this crate take it
+//! ([`trame_ksy::args`]), and changes nothing here.
 //!
 //! ```sh
-//! cargo run -p trame-ksy --bin ksy-import -- <directory> [where it came from]
+//! cargo run -p trame-ksy --bin ksy-import -- [-I <directory>]... <directory> [where it came from]
 //! ```
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
+use trame_ksy::args::{Given, usage};
 use trame_ksy::import::{ImportError, import};
 use trame_ksy::{coverage, gallery};
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let Some(root) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: ksy-import <directory> [where it came from]");
+    let Some(given) = Given::read(std::env::args().skip(1)) else {
+        eprintln!("{}", usage("ksy-import"));
         return ExitCode::from(2);
     };
-    let files = match gallery::ksy_files(&root) {
+    if let Some(error) = given.not_listed() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    let root = &given.root;
+    let files = match gallery::ksy_files(root) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("{}: {e}", root.display());
@@ -35,12 +41,12 @@ fn main() -> ExitCode {
         .map(|path| {
             let source = fs::read_to_string(path).map_err(unreadable);
             (
-                gallery::name(&root, path),
+                gallery::name(root, path),
                 source.and_then(|src| import(&src)),
             )
         })
         .collect();
-    let source = gallery::source(&root, args.next());
+    let source = gallery::source(root, given.origin.clone());
     print!("{}", coverage::render(&outcomes, &source));
     ExitCode::SUCCESS
 }

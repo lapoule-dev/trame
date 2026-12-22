@@ -1,8 +1,9 @@
 //! A description read from a file, with the descriptions it imports.
 //!
 //! An import is written as a path without its `.ksy`: from the directory of
-//! the description that writes it, or, when it starts with `/`, from the
-//! directory given for those. Nothing is read outside that directory.
+//! the description that writes it, or, when it starts with `/`, from one of
+//! the directories given for those, the first that has it. Nothing is read
+//! outside those directories.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -35,6 +36,15 @@ impl std::error::Error for LoadError {}
 /// is the directory that imports starting with `/` are read from, and the
 /// one no import may leave.
 pub fn load(file: &Path, root: &Path) -> Result<Library, LoadError> {
+    load_from(file, &[root])
+}
+
+/// Reads a description and everything it imports, directly or not, with
+/// several directories for the imports that start with `/`: each is looked
+/// in, in the order given, and the first that has the description gives
+/// it. No import may leave them: whatever is imported, by a path that
+/// starts with `/` or not, is in one of them.
+pub fn load_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Library, LoadError> {
     let failed = |file: &Path, construct: &str, msg: String| LoadError {
         file: file.to_path_buf(),
         error: ImportError {
@@ -45,7 +55,11 @@ pub fn load(file: &Path, root: &Path) -> Result<Library, LoadError> {
     };
     let unreadable =
         |file: &Path, error: std::io::Error| failed(file, "file/not readable", error.to_string());
-    let root = fs::canonicalize(root).map_err(|error| unreadable(root, error))?;
+    let mut roots = Vec::new();
+    for dir in dirs {
+        let dir = dir.as_ref();
+        roots.push(fs::canonicalize(dir).map_err(|error| unreadable(dir, error))?);
+    }
     let first = fs::canonicalize(file).map_err(|error| unreadable(file, error))?;
 
     let mut files = vec![first.clone()];
@@ -61,15 +75,12 @@ pub fn load(file: &Path, root: &Path) -> Result<Library, LoadError> {
         })?;
         let mut imports = Vec::new();
         for written in &ty.imports {
-            let from = match written.strip_prefix('/') {
-                Some(rest) => root.join(rest),
-                None => file.parent().unwrap_or(&root).join(written),
+            let found = match written.strip_prefix('/') {
+                Some(rest) => roots.iter().find_map(|root| described(root.join(rest))),
+                None => described(file.with_file_name(written)),
             };
-            let mut path = from.into_os_string();
-            path.push(".ksy");
-            let path = fs::canonicalize(&path)
-                .map_err(|_| failed(&file, "import/not found", written.clone()))?;
-            if !path.starts_with(&root) {
+            let path = found.ok_or_else(|| failed(&file, "import/not found", written.clone()))?;
+            if !roots.iter().any(|root| path.starts_with(root)) {
                 return Err(failed(
                     &file,
                     "import/outside the directory",
@@ -91,6 +102,14 @@ pub fn load(file: &Path, root: &Path) -> Result<Library, LoadError> {
         library.imports.push(imports);
     }
     Ok(library)
+}
+
+/// The description that a path without its `.ksy` names, when there is
+/// one.
+fn described(path: PathBuf) -> Option<PathBuf> {
+    let mut path = path.into_os_string();
+    path.push(".ksy");
+    fs::canonicalize(&path).ok()
 }
 
 #[cfg(test)]
