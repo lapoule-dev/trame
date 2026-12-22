@@ -9,7 +9,11 @@
 //! samples of `trame-core`. `TRAME_BENCH_MS` is the length of one sample in
 //! milliseconds (default 20) and `TRAME_BENCH_SAMPLES` how many are taken
 //! (default 25). The time given is that of the fastest sample: what else
-//! runs on the machine only ever adds to a time.
+//! runs on the machine only ever adds to a time. The lines of a table are
+//! sampled in turn, one sample of each per round, so that a busy moment of
+//! the machine does not fall on one line alone. `TRAME_BENCH_ONLY=compiled`
+//! times only the lines whose name holds that text, to try a change of the
+//! code generator without waiting for the rest.
 //!
 //! A plan delimits and decodes nothing. What each other parser does besides
 //! is written next to its name: the comparison is of times, not of equal
@@ -288,24 +292,45 @@ impl Timer {
         }
     }
 
-    /// Time of one call in the fastest sample, in nanoseconds.
-    fn time<T>(&self, mut call: impl FnMut() -> T) -> f64 {
-        let mut batch = |count: u64| {
+    /// The time of one call of each of `calls`, in nanoseconds: that of its
+    /// fastest sample. Samples are taken in turn, one of each per round.
+    fn time(&self, calls: &mut [Call<'_>]) -> Vec<f64> {
+        let batch = |call: &mut Call<'_>, count: u64| {
             let start = Instant::now();
             for _ in 0..count {
-                black_box(call());
+                call();
             }
             start.elapsed()
         };
-        // As many calls as fill one sample.
-        let mut count = 1;
-        while batch(count) < self.sample && count < 1 << 30 {
-            count *= 2;
+        // For each, as many calls as fill one sample.
+        let counts: Vec<u64> = calls
+            .iter_mut()
+            .map(|call| {
+                let mut count = 1;
+                while batch(call, count) < self.sample && count < 1 << 30 {
+                    count *= 2;
+                }
+                count
+            })
+            .collect();
+        let mut best = vec![f64::INFINITY; calls.len()];
+        for _ in 0..self.samples {
+            for (index, call) in calls.iter_mut().enumerate() {
+                let nanos = batch(call, counts[index]).as_nanos() as f64 / counts[index] as f64;
+                best[index] = best[index].min(nanos);
+            }
         }
-        (0..self.samples)
-            .map(|_| batch(count).as_nanos() as f64 / count as f64)
-            .fold(f64::INFINITY, f64::min)
+        best
     }
+}
+
+/// Something to time.
+type Call<'a> = Box<dyn FnMut() + 'a>;
+
+fn call<'a, T>(mut work: impl FnMut() -> T + 'a) -> Call<'a> {
+    Box::new(move || {
+        black_box(work());
+    })
 }
 
 fn pretty_time(nanos: f64) -> String {
@@ -319,13 +344,15 @@ fn pretty_time(nanos: f64) -> String {
 struct Table<'a> {
     timer: &'a Timer,
     bytes: usize,
-    rows: Vec<(String, String, f64)>,
+    /// The name of each line and what its parser does.
+    rows: Vec<(String, String)>,
+    calls: Vec<Call<'a>>,
 }
 
 impl<'a> Table<'a> {
     /// Opens with the two engines of this repository, after checking that
     /// they give the same answer and that it is a match.
-    fn new(timer: &'a Timer, title: &str, plan: &Plan, input: &[u8]) -> Table<'a> {
+    fn new(timer: &'a Timer, title: &str, plan: &Plan, input: &'a [u8]) -> Table<'a> {
         let program = Program::compile(plan).unwrap();
         let reference = run(plan, input)
             .unwrap()
@@ -345,27 +372,34 @@ impl<'a> Table<'a> {
             timer,
             bytes: input.len(),
             rows: Vec::new(),
+            calls: Vec::new(),
         };
         let mut spans: Vec<Span> = Vec::with_capacity(reference.spans.len());
-        table.row("**trame, compiled**", "delimits", || {
+        table.row("**trame, compiled**", "delimits", move || {
             program.run_into(input, &mut spans).unwrap()
         });
-        table.row("trame, reference engine", "delimits", || {
-            run(plan, input).unwrap().map(|parsed| parsed.spans.len())
+        let plan = plan.clone();
+        table.row("trame, reference engine", "delimits", move || {
+            run(&plan, input).unwrap().map(|parsed| parsed.spans.len())
         });
         table
     }
 
-    fn row<T>(&mut self, name: &str, does: &str, call: impl FnMut() -> T) {
-        self.rows
-            .push((name.to_string(), does.to_string(), self.timer.time(call)));
+    fn row<T>(&mut self, name: &str, does: &str, work: impl FnMut() -> T + 'a) {
+        let skipped = std::env::var("TRAME_BENCH_ONLY").is_ok_and(|only| !name.contains(&only));
+        if self.rows.is_empty() || !skipped {
+            self.rows.push((name.to_string(), does.to_string()));
+            self.calls.push(call(work));
+        }
     }
 
-    fn print(self) {
-        let ours = self.rows[0].2;
+    /// Times every line and prints the table.
+    fn print(mut self) {
+        let times = self.timer.time(&mut self.calls);
+        let ours = times[0];
         println!("| Parser | What it does | Time | MiB/s | Against compiled |");
         println!("|---|---|---:|---:|---:|");
-        for (name, does, nanos) in self.rows {
+        for ((name, does), nanos) in self.rows.into_iter().zip(times) {
             let rate = self.bytes as f64 / (1 << 20) as f64 / (nanos / 1e9);
             let rate = if rate >= 100_000.0 {
                 "—".to_string()
@@ -391,18 +425,18 @@ fn json_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "serde_json, `IgnoredAny`",
         "validates, UTF-8 included; builds nothing",
-        || serde_json::from_slice::<serde::de::IgnoredAny>(input).unwrap(),
+        move || serde_json::from_slice::<serde::de::IgnoredAny>(input).unwrap(),
     );
     table.row(
         "serde_json, `Value`",
         "builds the tree, converts numbers and strings",
-        || serde_json::from_slice::<serde_json::Value>(input).unwrap(),
+        move || serde_json::from_slice::<serde_json::Value>(input).unwrap(),
     );
     let mut copy = input.to_vec();
     table.row(
         "simd-json, `to_tape`",
         "builds a tape, converts numbers and strings; time of the copy it needs included",
-        || {
+        move || {
             copy.copy_from_slice(input);
             simd_json::to_tape(&mut copy).unwrap().0.len()
         },
@@ -416,15 +450,16 @@ fn base64_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "base64-simd, `check`",
         "validates, trailing bits included",
-        || base64_simd::STANDARD.check(input).unwrap(),
+        move || base64_simd::STANDARD.check(input).unwrap(),
     );
-    table.row("base64-simd, `decode`", "decodes", || {
+    table.row("base64-simd, `decode`", "decodes", move || {
         base64_simd::STANDARD
             .decode(input, base64_simd::Out::from_slice(&mut decoded))
             .unwrap()
             .len()
     });
-    table.row("base64, `decode_slice`", "decodes", || {
+    let mut decoded = vec![0u8; input.len()];
+    table.row("base64, `decode_slice`", "decodes", move || {
         base64::engine::general_purpose::STANDARD
             .decode_slice(input, &mut decoded)
             .unwrap()
@@ -439,7 +474,7 @@ fn yaml_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "saphyr-parser, events",
         "all of YAML; an event for each node, scalars copied",
-        || {
+        move || {
             saphyr_parser::Parser::new_from_str(text)
                 .fold(0usize, |count, event| count + usize::from(event.is_ok()))
         },
@@ -452,19 +487,19 @@ fn ascii_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "std, `is_ascii`",
         "a weaker test: control bytes pass; no lines",
-        || assert!(input.is_ascii()),
+        move || assert!(input.is_ascii()),
     );
     table.row(
         "std, `str::from_utf8`",
         "another test: UTF-8; no lines",
-        || std::str::from_utf8(input).unwrap().len(),
+        move || std::str::from_utf8(input).unwrap().len(),
     );
     table.row(
         "memchr, count of `\\n`",
         "finds the lines, tests nothing",
-        || memchr::memchr_iter(b'\n', input).count(),
+        move || memchr::memchr_iter(b'\n', input).count(),
     );
-    table.row("`is_ascii` and memchr", "both of the above", || {
+    table.row("`is_ascii` and memchr", "both of the above", move || {
         assert!(input.is_ascii());
         memchr::memchr_iter(b'\n', input).count()
     });
@@ -477,7 +512,7 @@ fn png_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "img-parts, `Png::from_bytes`",
         "delimits the chunks and verifies each checksum",
-        || {
+        move || {
             img_parts::png::Png::from_bytes(shared.clone())
                 .unwrap()
                 .chunks()
@@ -487,7 +522,7 @@ fn png_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "png, `read_info`",
         "reads the chunks before the image data",
-        || {
+        move || {
             png::Decoder::new(Cursor::new(input))
                 .read_info()
                 .unwrap()
@@ -503,7 +538,7 @@ fn png_table(timer: &Timer, title: &str, input: &[u8]) {
             .output_buffer_size()
             .unwrap()
     ];
-    table.row("png, `next_frame`", "decodes the image", || {
+    table.row("png, `next_frame`", "decodes the image", move || {
         let mut reader = png::Decoder::new(Cursor::new(input)).read_info().unwrap();
         reader.next_frame(&mut image).unwrap().width
     });
@@ -525,13 +560,13 @@ fn jpeg_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "by hand, with memchr",
         "the same segments and the same scan; records nothing",
-        || jpeg_by_hand(input).unwrap(),
+        move || jpeg_by_hand(input).unwrap(),
     );
     let shared = img_parts::Bytes::copy_from_slice(input);
     table.row(
         "img-parts, `Jpeg::from_bytes`",
         "delimits the segments up to the scan and stops there",
-        || {
+        move || {
             img_parts::jpeg::Jpeg::from_bytes(shared.clone())
                 .unwrap()
                 .segments()
@@ -541,7 +576,7 @@ fn jpeg_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "memchr, count of `ff`",
         "not a parser: the fastest look at every byte",
-        || memchr::memchr_iter(0xff, input).count(),
+        move || memchr::memchr_iter(0xff, input).count(),
     );
     table.print();
 }
@@ -552,7 +587,7 @@ fn riff_table(timer: &Timer, title: &str, input: &[u8]) {
     table.row(
         "img-parts, `RiffChunk::from_bytes`",
         "delimits the chunks",
-        || {
+        move || {
             img_parts::riff::RiffChunk::from_bytes(shared.clone())
                 .unwrap()
                 .len()
@@ -582,18 +617,22 @@ fn compile_table(timer: &Timer) {
         ("YAML", known::yaml()),
         ("ASCII lines", known::ascii_lines()),
     ];
-    for (name, plan) in plans {
-        let text = ir(&plan).unwrap();
-        let to_text = timer.time(|| ir(&plan).unwrap().len());
-        let to_code = timer.time(|| Program::compile(&plan).unwrap());
-        let from_text = timer.time(|| Program::from_ir(&plan, &text).unwrap());
+    let texts: Vec<String> = plans.iter().map(|(_, plan)| ir(plan).unwrap()).collect();
+    let mut calls = Vec::new();
+    for ((_, plan), text) in plans.iter().zip(&texts) {
+        calls.push(call(|| ir(plan).unwrap().len()));
+        calls.push(call(|| Program::compile(plan).unwrap()));
+        calls.push(call(|| Program::from_ir(plan, text).unwrap()));
+    }
+    let times = timer.time(&mut calls);
+    for (((name, plan), text), times) in plans.iter().zip(&texts).zip(times.chunks(3)) {
         println!(
             "| {name} | {} | {} bytes | {} | {} | {} |",
             plan.rules.len(),
             text.len(),
-            pretty_time(to_text),
-            pretty_time(to_code),
-            pretty_time(from_text)
+            pretty_time(times[0]),
+            pretty_time(times[1]),
+            pretty_time(times[2])
         );
     }
 }

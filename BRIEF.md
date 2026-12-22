@@ -766,6 +766,13 @@ Points raised while implementing, to settle:
 14. **CLIF between versions (5.8).** Cranelift states no compatibility of
     its text format from one version to the next. Machines of one run must
     use the same version, or fall back to the plan.
+15. **Vectors in generated code (5.8).** Runs of bytes are read sixteen at a
+    time by vector instructions that the generated code holds itself, not
+    by a kernel: a call to a kernel measured slower on runs of 16 to 100
+    bytes, which is what text is made of (report of 2026-12-22 on run
+    times). Kernels remain the plan for decoding whole columns. Cranelift
+    generates 128-bit vector code only: wider vectors would come from
+    kernels or from a second code generator.
 
 ## 15. References
 
