@@ -86,9 +86,10 @@
 //! constant that the value of the field is, or 0, among those it is
 //! compared with; the comparison is then one of numbers. That number is
 //! passed on and given back as any other. The value is what Kaitai
-//! compares: the bytes without their padding, then up to their terminator.
-//! A constant string is compared by its bytes in the encoding of the
-//! field: ASCII, UTF-8, or UTF-16 where no terminator ends it.
+//! compares: the bytes up to their terminator, or without their padding
+//! when no terminator is found. A constant string is compared by its bytes
+//! in the encoding of the field: ASCII, UTF-8, or UTF-16 where no
+//! terminator ends it.
 //!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
@@ -217,11 +218,13 @@ pub enum Reading {
     },
 }
 
-/// What is taken off the end of the bytes of a field to get its value:
-/// first the padding, then what follows a terminator.
+/// What is taken off the end of the bytes of a field to get its value. The
+/// terminator is looked for first, as Kaitai does: the value ends at the
+/// first one. The padding is taken off only when there is none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cut {
-    /// Bytes of this value at the end are padding.
+    /// Bytes of this value at the end are padding, when no terminator ends
+    /// the value.
     pub pad: Option<u8>,
     /// The value ends at the first byte of this value, which is part of it
     /// or not.

@@ -273,20 +273,16 @@ fn float(out: &mut String, prim: Prim, word: u64) {
     }
 }
 
-/// The bytes of a value among those of its field: without the padding at
-/// their end, then up to the terminator.
+/// The bytes of a value among those of its field: up to the first
+/// terminator, or without the padding at their end when there is none.
 fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
-    let mut kept = bytes;
-    if let Some(pad) = cut.pad {
-        let padding = kept.iter().rev().take_while(|byte| **byte == pad).count();
-        kept = &kept[..kept.len() - padding];
-    }
     if let Some((ender, included)) = cut.terminator
-        && let Some(at) = kept.iter().position(|byte| *byte == ender)
+        && let Some(at) = bytes.iter().position(|byte| *byte == ender)
     {
-        kept = &kept[..at + usize::from(included)];
+        return &bytes[..at + usize::from(included)];
     }
-    kept
+    let padding = |pad: u8| bytes.iter().rev().take_while(|byte| **byte == pad).count();
+    &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
 }
 
 /// Text in a known encoding, or nothing when the encoding is not known or
@@ -650,9 +646,20 @@ mod tests {
         assert_eq!(bytes(None, Some((0, false)), b"ab\0c\0"), "\"6162\"");
         assert_eq!(bytes(None, Some((0, true)), b"ab\0c\0"), "\"616200\"");
         assert_eq!(bytes(None, Some((0, true)), b"abc"), "\"616263\"");
-        // Padding first: the terminator is then looked for in what is left.
-        assert_eq!(bytes(Some(b'.'), Some((b'.', true)), b"ab.."), "\"6162\"");
+        // The terminator first, among all the bytes: one that is also the
+        // padding is found, and kept when it is part of the value.
+        assert_eq!(bytes(Some(b'.'), Some((b'.', true)), b"ab.."), "\"61622e\"");
+        assert_eq!(bytes(Some(b'.'), Some((b'.', false)), b"ab.."), "\"6162\"");
         assert_eq!(bytes(Some(b' '), Some((b'.', false)), b"a.b. "), "\"61\"");
+        // Padding before a terminator is part of the value.
+        assert_eq!(bytes(Some(b' '), Some((b'.', false)), b"a . "), "\"6120\"");
+        assert_eq!(bytes(Some(b' '), Some((b'.', true)), b"a . "), "\"61202e\"");
+        // The padding is taken off only when no terminator is found.
+        assert_eq!(
+            bytes(Some(b' '), Some((b'.', true)), b"a b  "),
+            "\"612062\""
+        );
+        assert_eq!(bytes(Some(b' '), Some((b'.', false)), b"    "), "\"\"");
     }
 
     #[test]

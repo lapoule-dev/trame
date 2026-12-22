@@ -1074,7 +1074,7 @@ enums:
         ("t/flag", bits(0, 1), None),
         ("t/mode", bits(1, 3), Some(1)),
         ("t/low", bits(4, 4), None),
-        // The padding goes first, then what follows the terminator.
+        // The terminator is looked for first, then the padding.
         (
             "t/name",
             text(Cut {
@@ -2774,17 +2774,18 @@ types:
     assert_eq!(read(&plan, b"RIFFfmt"), "no match");
 }
 
-/// The value of bytes as Kaitai takes it: their padding is taken off, then
-/// what follows their terminator.
+/// The value of bytes as Kaitai takes it: what follows their terminator is
+/// taken off, or their padding when no terminator is found.
 fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8> {
     let mut value = bytes.to_vec();
-    while pad.is_some() && value.last().copied() == pad {
-        value.pop();
-    }
     if let Some((ender, included)) = ender
         && let Some(at) = value.iter().position(|byte| *byte == ender)
     {
         value.truncate(at + usize::from(included));
+        return value;
+    }
+    while pad.is_some() && value.last().copied() == pad {
+        value.pop();
     }
     value
 }
@@ -2806,7 +2807,7 @@ fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn a_constant_is_compared_with_the_value_without_padding_and_terminator() {
+fn a_constant_is_compared_with_the_value_up_to_a_terminator_or_without_padding() {
     let letters = [b'a', 0, b' '];
     // Whatever comes first of a constant and of one it starts with.
     let shortest_first = words(&letters, 3)[1..].to_vec();
