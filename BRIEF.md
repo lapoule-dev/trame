@@ -938,7 +938,7 @@ Raised by lowering structures to plans (5.8):
     the first type must. Reading to confirm: a field found there is inside
     the field that was being read, so the list of spans is the tree of the
     structure and no longer one of bytes that hold each other. The
-    lowering does not use it yet.
+    lowering uses it for instances (point 36).
 24. **A number out of a rule.** An expression that names a field of a
     structure (`header.len`) is what stops most descriptions of the
     gallery: 77 of 194 (report of 2026-12-22 on the lowering). Either the
@@ -1107,6 +1107,37 @@ Raised by the decision on what parsing gives (5.9):
     does not match gives no data at all. Each of the ten files that did
     not match took a change to a description to explain. To do with the
     engines: the furthest place reached, with the field and the reason.
+36. **Instances read at a position, as lowered (5.2, point 23).** Readings
+    to confirm. An instance is read once each time its type is read:
+    after the sequence, in declared order, or before the field whose
+    expressions first name it, even when the `if` of that field does not
+    hold. In the data it comes after the fields of the sequence. Its
+    position counts from the start of the stream of its type, or of the
+    one `io` names; with no `pos` it is left unread. Which instances can
+    be written is found by trying, so one that nothing needs and that
+    would pass a limit of the plan is left unread without a word of why.
+    In an instance read in another stream, `_io` means that stream in its
+    size and arguments, which is refused, and the stream of the type in
+    its `pos` and `if`. A computed instance that names the place in the
+    stream keeps the value of its first use before a field. An instance
+    with the name of a field is read and cannot be named; the data then
+    has that name twice.
+
+    For the maintainer: a plan reads every instance, where Kaitai reads
+    one when asked. On the first corpus 15 files that matched no longer
+    do, each for an instance that truly cannot be read (report of
+    2026-12-22 on the corpus read). Either that stays, and such files are
+    outside their description; or an instance that cannot be read is left
+    out and told, and the file matches.
+
+    Raised, to do in the engines. A structure that holds itself, as a
+    directory its own entry `.`, is followed to the limit of depth and the
+    engines give up: reading everything has no end there, and what to
+    read once is to be said. A file with no loop, where each structure
+    points twice at the next, doubles the work at each step well before
+    that limit: 21 bytes take 1.7 s in the reference engine. A run needs a
+    bound on its work, the same in both engines. A long list read through
+    instances, sound and with no loop, also ends at the limit of depth.
 
 ## 15. References
 

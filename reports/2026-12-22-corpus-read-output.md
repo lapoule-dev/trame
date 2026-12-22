@@ -25,87 +25,87 @@ when there is no parser.
 | | Reference | Compiled |
 |---|---:|---:|
 | Read whole | 71 | 71 |
-| Read in part | 98 | 98 |
-| Does not match | 10 | 10 |
-| Gave up | 0 | 0 |
+| Read in part | 83 | 83 |
+| Does not match | 24 | 24 |
+| Gave up | 1 | 1 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 0 | 0 |
 | Not run: description refused | 0 | 0 |
 | Not run: not compiled | 0 | 0 |
 
 - Engines agree: 179 of 179 files both ran on
-- Data: 159 same, 0 differ, 0 not written, 10 over 1 MiB
+- Data: 146 same, 0 differ, 0 not written, 8 over 1 MiB
 
 ## Types
 
 | Type | Files | Whole | In part | No match | Not read | Disagree | Unread |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `3d/gltf_binary.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `archive/android_bootldr_huawei.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
+| `archive/android_bootldr_huawei.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `archive/android_sparse.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | `archive/gzip.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `archive/lzh.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 |
-| `archive/mozilla_mar.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 1 |
+| `archive/mozilla_mar.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | `archive/rar.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 |
-| `archive/zip.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 1 |
-| `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 2 |
+| `archive/zip.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 |
+| `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 1 |
 | `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 9 |
-| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 3 |
-| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 12 |
-| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 4 |
+| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 7 |
+| `executable/mach_o.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 2 |
+| `executable/mach_o_fat.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 2 |
+| `executable/microsoft_pe.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 1 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 |
 | `filesystem/amlogic_emmc_partitions.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
-| `filesystem/apm_partition_table.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 2 |
-| `filesystem/cramfs.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 3 |
+| `filesystem/apm_partition_table.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| `filesystem/cramfs.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | `filesystem/ext2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
-| `filesystem/gpt_partition_table.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
-| `filesystem/iso9660.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
-| `filesystem/luks.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 2 |
-| `filesystem/lvm2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 2 |
+| `filesystem/gpt_partition_table.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 |
+| `filesystem/iso9660.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
+| `filesystem/luks.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| `filesystem/lvm2.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | `filesystem/mbr_partition_table.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
-| `filesystem/vfat.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 2 |
-| `filesystem/vmware_vmdk.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 3 |
+| `filesystem/vfat.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
+| `filesystem/vmware_vmdk.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | `filesystem/zx_spectrum_tap.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `firmware/ines.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 |
-| `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `font/pcf_font.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 3 |
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `game/quake2_md2.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 5 |
+| `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| `game/quake2_md2.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | `game/quake_mdl.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 |
 | `geospatial/shapefile_index.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `geospatial/shapefile_main.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `hardware/dtb.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 3 |
-| `hardware/edid.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `image/exif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `hardware/dtb.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| `hardware/edid.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| `image/exif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
 | `image/gif.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `image/gimp_brush.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `image/gimp_brush.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | `image/icc_4.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 1 |
-| `image/ico.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
-| `image/pcx.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
+| `image/ico.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| `image/pcx.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 |
+| `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `image/psx_tim.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 |
-| `image/tga.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `image/tga.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 |
 | `image/wmf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `image/xwd.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `log/glibc_utmp.ksy` | 2 | 1 | 0 | 1 | 0 | 0 | 0 |
-| `log/windows_evt_log.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 2 |
+| `log/windows_evt_log.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | `machine_code/code_6502.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `macos/ds_store.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
-| `macos/resource_fork.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
+| `macos/resource_fork.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
 | `media/au.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `media/avi.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 |
-| `media/id3v1_1.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
+| `media/id3v1_1.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | `media/magicavoxel_vox.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `media/tracker_modules/s3m.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
+| `media/tracker_modules/s3m.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 0 |
 | `media/vp8_duck_ivf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `media/stl.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `media/wav.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 2 |
+| `media/wav.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | `network/bitcoin_transaction.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
-| `network/dns_packet.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 1 |
+| `network/dns_packet.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | `network/ethernet_frame.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `network/ipv4_packet.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `network/ipv6_packet.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
@@ -115,11 +115,11 @@ when there is no parser.
 | `serialization/asn1/asn1_der.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 |
 | `serialization/bson.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | `serialization/chrome_pak.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `serialization/microsoft_cfb.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 2 |
+| `serialization/microsoft_cfb.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | `serialization/msgpack.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `serialization/python_pickle.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `windows/windows_lnk_file.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 |
-| `windows/windows_minidump.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
+| `windows/windows_lnk_file.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| `windows/windows_minidump.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 
 ## Files
 
@@ -160,11 +160,11 @@ when there is no parser.
 | `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same |
-| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | part: 1456 | part: 1456 | yes | same |
+| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | no match | no match | yes | - |
 | `executable/mach_o_fat.ksy` | `executable/mach_o_fat/MachO-iOS-armv7-armv7s-arm64-Helloworld` | 306240 | part: 68 | part: 68 | yes | same |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | part: 48 | part: 48 | yes | same |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | part: 48 | part: 48 | yes | same |
-| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | part: 64 | part: 64 | yes | same |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | no match | no match | yes | - |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | no match | no match | yes | - |
+| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | no match | no match | yes | - |
 | `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | 273083 | part: 64 | part: 64 | yes | same |
 | `executable/microsoft_pe.ksy` | `test_data/test_pe.exe` | 3072 | part: 64 | part: 64 | yes | same |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/01_dead_code.pyc` | 275 | whole | whole | yes | same |
@@ -172,14 +172,14 @@ when there is no parser.
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/05_24_float.pyc` | 269 | part: 65 | part: 65 | yes | same |
 | `filesystem/amlogic_emmc_partitions.ksy` | `filesystem/amlogic_emmc_partitions/amlogic-s905y2.bin` | 1304 | part: 744 | part: 744 | yes | same |
 | `filesystem/apm_partition_table.ksy` | `test_data/apm.dmg` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB |
-| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | 4096 | part: 76 | part: 76 | yes | same |
+| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | 4096 | no match | no match | yes | - |
 | `filesystem/ext2.ksy` | `test_data/ext2.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB |
 | `filesystem/gpt_partition_table.ksy` | `test_data/gpt.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB |
-| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | 8388608 | part: 0 | part: 0 | yes | over 1 MiB |
+| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | 8388608 | no match | no match | yes | - |
 | `filesystem/gpt_partition_table.ksy` | `test_data/gpt_empty.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB |
-| `filesystem/iso9660.ksy` | `test_data/iso9660.raw` | 366592 | part: 0 | part: 0 | yes | same |
+| `filesystem/iso9660.ksy` | `test_data/iso9660.raw` | 366592 | gave up: operations nested more than 1024 deep | gave up: operations nested more than 1024 deep | yes | - |
 | `filesystem/luks.ksy` | `test_data/luks1.raw` | 10485760 | part: 592 | part: 592 | yes | over 1 MiB |
-| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | 10485760 | part: 4120 | part: 4120 | yes | over 1 MiB |
+| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | 10485760 | no match | no match | yes | - |
 | `filesystem/mbr_partition_table.ksy` | `tests/inputs/mbr.bin` | 5120 | part: 512 | part: 512 | yes | same |
 | `filesystem/mbr_partition_table.ksy` | `test_data/mbr.raw` | 4194304 | part: 512 | part: 512 | yes | over 1 MiB |
 | `filesystem/vfat.ksy` | `test_data/fat12.raw` | 4194304 | part: 62 | part: 62 | yes | over 1 MiB |
@@ -189,9 +189,9 @@ when there is no parser.
 | `firmware/ines.ksy` | `format/nes/testdata/nestest.nes` | 24592 | whole | whole | yes | same |
 | `firmware/ines.ksy` | `format/nes/testdata/header_ines_31.nes` | 24592 | whole | whole | yes | same |
 | `firmware/ines.ksy` | `format/nes/testdata/header_nes20_4_0.nes` | 65552 | no match | no match | yes | - |
-| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | 281696 | part: 152 | part: 152 | yes | same |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | 25860 | part: 152 | part: 152 | yes | same |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | 25860 | part: 152 | part: 152 | yes | same |
+| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | 281696 | no match | no match | yes | - |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | 25860 | no match | no match | yes | - |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | 25860 | no match | no match | yes | - |
 | `font/ttf.ksy` | `Tests/fonts/ArefRuqaa-Regular.ttf` | 113020 | part: 252 | part: 252 | yes | same |
 | `font/ttf.ksy` | `Tests/fonts/BungeeColor-Regular_colr_Windows.ttf` | 75348 | part: 252 | part: 252 | yes | same |
 | `font/ttf.ksy` | `Tests/fonts/AdobeVFPrototype.ttf` | 183752 | part: 348 | part: 348 | yes | same |
@@ -231,12 +231,12 @@ when there is no parser.
 | `image/ico.ksy` | `Tests/images/hopper.ico` | 1406 | part: 22 | part: 22 | yes | same |
 | `image/pcx.ksy` | `Tests/images/odd_stride.pcx` | 14313 | part: 128 | part: 128 | yes | same |
 | `image/pcx.ksy` | `Tests/images/p_4_planes.pcx` | 136 | part: 128 | part: 128 | yes | same |
-| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | part: 128 | part: 128 | yes | same |
+| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | no match | no match | yes | - |
 | `image/pcx_dcx.ksy` | `Tests/images/hopper.dcx` | 55024 | part: 12 | part: 12 | yes | same |
 | `image/psx_tim.ksy` | `examples/graphics/balls/ball16c.tim` | 192 | whole | whole | yes | same |
 | `image/psx_tim.ksy` | `examples/graphics/gte/texture.tim` | 16928 | part: 800 | part: 800 | yes | same |
 | `image/psx_tim.ksy` | `libpsn00b/psxgpu/dbugfont.tim` | 2112 | part: 80 | part: 80 | yes | same |
-| `image/tga.ksy` | `targa.tga` | 47 | part: 18 | part: 18 | yes | same |
+| `image/tga.ksy` | `targa.tga` | 47 | no match | no match | yes | - |
 | `image/tga.ksy` | `Tests/images/la.tga` | 7205 | part: 18 | part: 18 | yes | same |
 | `image/tga.ksy` | `autotest/gdrivers/data/tga/ref_test_suite/cbw8.tga` | 8759 | part: 44 | part: 44 | yes | same |
 | `image/wmf.ksy` | `WindowsMetafile.wmf` | 224 | whole | whole | yes | same |
@@ -260,8 +260,8 @@ when there is no parser.
 | `media/quicktime_mov.ksy` | `Mpeg4.mp4` | 262 | whole | whole | yes | same |
 | `media/quicktime_mov.ksy` | `format/prores/testdata/prores_frame.mov` | 28415 | whole | whole | yes | same |
 | `media/quicktime_mov.ksy` | `format/isobmff/testdata/avc.mp4` | 4320 | whole | whole | yes | same |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | part: 236 | part: 236 | yes | same |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | part: 216 | part: 216 | yes | same |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | no match | no match | yes | - |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | no match | no match | yes | - |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/format_s3m_schism.s3m` | 320 | part: 134 | part: 134 | yes | same |
 | `media/vp8_duck_ivf.ksy` | `vp80-00-comprehensive-001.ivf` | 15850 | whole | whole | yes | same |
 | `media/vp8_duck_ivf.ksy` | `vp80-00-comprehensive-002.ivf` | 18055 | whole | whole | yes | same |
