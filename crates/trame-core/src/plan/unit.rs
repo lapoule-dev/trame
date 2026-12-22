@@ -24,6 +24,9 @@ pub struct Unit {
     pub calls: Vec<usize>,
     /// The field each field number stands for, in this rule's plan.
     pub fields: Vec<u32>,
+    /// How many bytes the writing of the unit takes: how much there is to
+    /// compile.
+    pub size: usize,
 }
 
 impl Rule {
@@ -40,6 +43,7 @@ impl Rule {
             key: Hash::of(&writing.out),
             calls: writing.calls.in_order,
             fields: writing.fields.in_order,
+            size: writing.out.len(),
         }
     }
 }
@@ -427,5 +431,11 @@ mod tests {
             everything.unit().key.to_string(),
             "07f0cb948803d427091a5074bfe3fd9c4955b629b81306d752900693f0806c7d"
         );
+        // The size of a unit is that of its writing. The prefix and the two
+        // counts of the rule take 37 bytes; an empty sequence 9 more, its tag
+        // and its length; three literal bytes 12, with theirs.
+        assert_eq!(everything.unit().size, 1751);
+        assert_eq!(rule(0, 0, seq([])).unit().size, 37 + 9);
+        assert_eq!(rule(0, 0, lit(b"abc")).unit().size, 37 + 12);
     }
 }

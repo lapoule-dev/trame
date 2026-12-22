@@ -25,6 +25,56 @@ fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
     }
 }
 
+#[test]
+fn a_run_is_counted_for_what_it_asks_whatever_its_answer() {
+    let work = |plan: &Plan, input: &[u8]| run_counted(plan, input).1;
+    let asked = |ops, bytes| Work { ops, bytes };
+    // One operation each, and a sequence one more for itself.
+    assert_eq!(work(&one(lit(b"ab")), b"ab"), asked(1, 0));
+    assert_eq!(work(&one(seq([lit(b"a"), lit(b"b")])), b"ab"), asked(3, 0));
+    // A sequence stops at the first part that fails.
+    assert_eq!(work(&one(seq([lit(b"a"), lit(b"b")])), b"xb"), asked(2, 0));
+    // A run counts the bytes it goes over, enough of them or not.
+    let digits = |min| one(seq([lit(b"a"), Op::Run { set: digit(), min }]));
+    assert_eq!(work(&digits(0), b"a123x"), asked(3, 3));
+    assert_eq!(work(&digits(5), b"a123x"), asked(3, 3));
+    assert_eq!(work(&digits(0), b"ax"), asked(3, 0));
+    // Each round of a repetition, the one that fails included.
+    assert_eq!(work(&one(many(lit(b"a"))), b"aaab"), asked(5, 0));
+    // A call counts, and so does the body of its rule.
+    let called = rules(vec![(0, 0, call(1, [])), (0, 0, lit(b"a"))]);
+    assert_eq!(work(&called, b"a"), asked(2, 0));
+
+    // The answer is that of `run`, and failures and errors are counted too.
+    let forever = one(call(0, []));
+    let (answer, deep) = run_counted(&forever, b"");
+    assert_eq!(answer, Err(Error::TooDeep));
+    assert_eq!(answer, run(&forever, b""));
+    assert_eq!(deep, asked(MAX_DEPTH as u64, 0));
+    let (answer, some) = run_counted(&digits(5), b"a123x");
+    assert_eq!((answer, some), (Ok(None), asked(3, 3)));
+    let (answer, found) = run_counted(&digits(3), b"a123x");
+    assert_eq!(answer, run(&digits(3), b"a123x"));
+    assert_eq!(answer.unwrap().unwrap().end, 4);
+    assert_eq!(found, asked(3, 3));
+    // A plan that is refused asks nothing.
+    let wrong = one(call(3, []));
+    let (answer, none) = run_counted(&wrong, b"a");
+    assert!(matches!(answer, Err(Error::Plan(_))));
+    assert_eq!(none, Work::default());
+
+    // Real files: the same count every time.
+    let sample = |name: &str| {
+        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    assert_eq!(work(&known::png(), &sample("tiny.png")), asked(43, 0));
+    assert_eq!(
+        work(&known::json(), &sample("sample.json")),
+        asked(859, 407)
+    );
+    assert_eq!(work(&known::jpeg(), &sample("tiny.jpg")), asked(184, 1283));
+}
+
 /// Where the plan stops, or `None` when the input does not match.
 fn stop(plan: &Plan, input: &[u8]) -> Option<usize> {
     run(plan, input).unwrap().map(|parsed| parsed.end)
