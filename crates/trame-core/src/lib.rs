@@ -9,6 +9,7 @@
 
 pub mod expr;
 pub mod hash;
+pub mod lower;
 pub mod model;
 pub mod plan;
 pub mod prim;

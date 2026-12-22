@@ -1,0 +1,1142 @@
+//! Structures lowered to plans.
+//!
+//! [`lower`] writes the plan that reads what a description says: a rule for
+//! each type, a field for each attribute, a slot for each number that an
+//! expression names. A plan names nothing, so this is where names are
+//! resolved: types and enums from the type that uses them outwards, then
+//! among the descriptions it imports.
+//!
+//! What the plan reads is what Kaitai reads when it is handed a file: the
+//! sequence of each type. An instance read at a position is read by Kaitai
+//! only when it is asked for, and the plan does not read it:
+//! [`Lowered::unread`] lists those. A computed instance is written out where
+//! it is used.
+//!
+//! What a plan cannot say yet is refused, by name: [`lower`] gives every
+//! construct that stands in the way, with the type and the field it was
+//! found in. Nothing is left out in silence.
+//!
+//! Values that a type takes from outside (`_parent.x`, `_root.x`, where its
+//! stream starts) reach its rule as arguments, after its parameters: each
+//! caller passes its own. Which values a rule needs is only known once its
+//! body and the bodies it calls are written, so everything is written again
+//! until nothing more is asked for.
+//!
+//! Where the plan and Kaitai differ:
+//!
+//! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
+//!   above `2^63` compares as negative.
+//! - Every round of a repetition takes at least one byte: a repeated
+//!   element that is empty fails.
+//! - A division or a remainder is by a constant power of two.
+//! - A computed instance is a number whatever its `if` says.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+
+use crate::expr::{self, BinOp, Expr, UnOp};
+use crate::model::{
+    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat,
+    Size, Terminator, Type, Valid, ValueType, What,
+};
+use crate::plan::build::{
+    ahead, byte, bytes, call, case, check, choice, end, fail, field, lit, many, num, set, skip,
+    slot, sub, switch, switch_or, times,
+};
+use crate::plan::{ByteSet, MAX_SLOTS, Num, Op, Plan, Rule};
+use crate::prim::{Kind, Order};
+
+/// How many times everything is written again before giving up. Each time
+/// brings at least one more value to keep or to pass on.
+const PASSES: usize = 64;
+
+/// The member of `_io` that stands for where a stream starts. No
+/// description can write it.
+const START: &str = "start of the stream";
+
+/// A plan, and what it leaves aside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lowered {
+    pub plan: Plan,
+    /// Instances read at a position, `type/instance`, sorted: the plan does
+    /// not read them.
+    pub unread: Vec<String>,
+}
+
+/// A construct that cannot be written as a plan yet.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unsupported {
+    /// The type, and the field when there is one: `png::chunk/len`.
+    pub at: String,
+    /// What it is, as `group/label`.
+    pub construct: String,
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.at, self.construct)
+    }
+}
+
+/// The plan that reads the first description of the library, or every
+/// construct that cannot be written as a plan yet, sorted.
+pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
+    let mut lowerer = Lowerer::new(library);
+    let Some(&root) = lowerer.roots.first() else {
+        return Err(vec![unsupported("", "library/no description")]);
+    };
+    for _ in 0..PASSES {
+        if lowerer.pass(root) {
+            return lowerer.finish();
+        }
+    }
+    let at = &lowerer.nodes[root].path;
+    Err(vec![unsupported(at, "type/values that do not settle")])
+}
+
+fn unsupported(at: &str, construct: impl Into<String>) -> Unsupported {
+    Unsupported {
+        at: at.to_string(),
+        construct: construct.into(),
+    }
+}
+
+/// A type and the byte order it is read in when a caller decides it.
+type Key = (usize, Option<Order>);
+
+/// A type in the tree of the types of a library.
+struct Node<'a> {
+    ty: &'a Type,
+    /// The type it is nested in.
+    parent: Option<usize>,
+    /// The description it comes from, as an index in the library.
+    file: usize,
+    /// `root::nested::type`
+    path: String,
+    /// The types nested in it.
+    children: Vec<usize>,
+}
+
+struct Lowerer<'a> {
+    library: &'a Library,
+    nodes: Vec<Node<'a>>,
+    /// The root type of each description.
+    roots: Vec<usize>,
+
+    // What is learnt from one pass to the next.
+    /// Fields whose number is kept in a slot, as a type and a name.
+    kept: BTreeSet<(usize, String)>,
+    /// Values each rule is given from outside, in the order of its extra
+    /// arguments, each as the rule itself writes it.
+    needs: HashMap<Key, Vec<Expr>>,
+    changed: bool,
+
+    // What one pass writes.
+    rules: Vec<Option<Rule>>,
+    index: HashMap<Key, usize>,
+    queue: Vec<(Key, usize)>,
+    fields: Vec<String>,
+    field_ids: HashMap<(usize, usize), u32>,
+    refused: BTreeSet<Unsupported>,
+    unread: BTreeSet<String>,
+}
+
+/// What `_` stands for.
+enum It {
+    Nothing,
+    Value(Num),
+    /// Something that is not a number, by its kind.
+    Other(&'static str),
+}
+
+/// Where a rule is in the writing of its body.
+struct Scope {
+    key: Key,
+    ty: usize,
+    order: Option<Order>,
+    /// Slots given out so far.
+    slots: usize,
+    /// The slot of each field whose number is kept.
+    held: HashMap<String, usize>,
+    /// How many fields of the sequence are read.
+    read: usize,
+    /// Whether the field being written is read too: its checks come after
+    /// it, and may name it.
+    own: bool,
+    it: It,
+    /// Inside a repetition: the slot that counts its rounds, once asked for.
+    index: Option<Option<usize>>,
+    /// The type and the field being written, for what is refused.
+    at: String,
+    /// How deep the expression being written is.
+    depth: usize,
+    /// Computed instances being written out.
+    expanding: Vec<String>,
+}
+
+impl Scope {
+    fn take(&mut self) -> usize {
+        self.slots += 1;
+        self.slots - 1
+    }
+
+    /// The slot that keeps the number of a field.
+    fn hold(&mut self, attr: &Attr) -> usize {
+        let Some(id) = &attr.id else {
+            return self.take();
+        };
+        if let Some(&held) = self.held.get(id) {
+            return held;
+        }
+        let held = self.take();
+        self.held.insert(id.clone(), held);
+        held
+    }
+
+    /// A number for an operation that runs in a narrower view: computed
+    /// before it when it reads what is left of this one.
+    fn hoisted(&mut self, value: Num, narrowed: bool, before: &mut Vec<Op>) -> Num {
+        if !(narrowed && reads_left(&value)) {
+            return value;
+        }
+        let kept = self.take();
+        before.push(set(kept, value));
+        slot(kept)
+    }
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(library: &'a Library) -> Lowerer<'a> {
+        let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
+        for (file, root) in library.roots.iter().enumerate() {
+            // Types nest as deep as a description says: no recursion here.
+            let mut todo = vec![(root, None::<usize>)];
+            while let Some((ty, parent)) = todo.pop() {
+                let index = nodes.len();
+                let path = match parent {
+                    Some(parent) => format!("{}::{}", nodes[parent].path, ty.id),
+                    None => ty.id.clone(),
+                };
+                match parent {
+                    Some(parent) => nodes[parent].children.push(index),
+                    None => roots.push(index),
+                }
+                let children = Vec::new();
+                nodes.push(Node {
+                    ty,
+                    parent,
+                    file,
+                    path,
+                    children,
+                });
+                todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
+            }
+        }
+        Lowerer {
+            library,
+            nodes,
+            roots,
+            kept: BTreeSet::new(),
+            needs: HashMap::new(),
+            changed: false,
+            rules: Vec::new(),
+            index: HashMap::new(),
+            queue: Vec::new(),
+            fields: Vec::new(),
+            field_ids: HashMap::new(),
+            refused: BTreeSet::new(),
+            unread: BTreeSet::new(),
+        }
+    }
+
+    /// Writes every rule again. Says whether nothing more was asked for.
+    fn pass(&mut self, root: usize) -> bool {
+        self.changed = false;
+        self.rules.clear();
+        self.index.clear();
+        self.fields.clear();
+        self.field_ids.clear();
+        self.refused.clear();
+        self.unread.clear();
+        let key = self.key(root, None);
+        // A root that is given something is given where its stream starts:
+        // a rule before it says so.
+        let given = self.needs.get(&key).map_or(0, Vec::len);
+        if given > 0 {
+            self.rules.push(None);
+        }
+        let first = self.rule(key);
+        while let Some((key, index)) = self.queue.pop() {
+            self.rules[index] = Some(self.body(key));
+        }
+        if given > 0 {
+            self.rules[0] = Some(Rule {
+                name: self.nodes[root].path.clone(),
+                params: 0,
+                slots: 0,
+                body: call(first, vec![Num::Pos; given]),
+            });
+        }
+        !self.changed
+    }
+
+    fn finish(self) -> Result<Lowered, Vec<Unsupported>> {
+        if !self.refused.is_empty() {
+            return Err(self.refused.into_iter().collect());
+        }
+        let rules = self.rules.into_iter().flatten().collect();
+        let fields = self.fields;
+        let plan = Plan { rules, fields };
+        if let Err(error) = plan.check() {
+            let at = &plan.rules[error.rule].name;
+            return Err(vec![unsupported(at, format!("plan/{}", error.what))]);
+        }
+        let unread = self.unread.into_iter().collect();
+        Ok(Lowered { plan, unread })
+    }
+
+    fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
+        self.refused.insert(unsupported(&scope.at, construct));
+    }
+
+    /// Refuses a construct where a number was to be written.
+    fn bad(&mut self, scope: &Scope, construct: impl Into<String>) -> Num {
+        self.refuse(scope, construct);
+        num(0)
+    }
+
+    /// Refuses a construct where an operation was to be written.
+    fn no(&mut self, scope: &Scope, construct: impl Into<String>) -> Op {
+        self.refuse(scope, construct);
+        fail()
+    }
+
+    // Names.
+
+    /// The type a path names, looked up from a type outwards, then among
+    /// the descriptions that its own imports.
+    fn find_type(&self, from: usize, path: &[String]) -> Option<usize> {
+        let (first, rest) = path.split_first()?;
+        let named = |nodes: &[usize]| {
+            let is = |&&node: &&usize| self.nodes[node].ty.id == *first;
+            nodes.iter().find(is).copied()
+        };
+        let mut found = None;
+        let mut at = Some(from);
+        while let (None, Some(index)) = (found, at) {
+            let node = &self.nodes[index];
+            // A root is known inside itself by its own name.
+            let itself = (node.parent.is_none() && node.ty.id == *first).then_some(index);
+            found = named(&node.children).or(itself);
+            at = node.parent;
+        }
+        let imported = || {
+            let imports = self.library.imports.get(self.nodes[from].file)?;
+            let roots: Vec<usize> = imports
+                .iter()
+                .filter_map(|&file| self.roots.get(file).copied())
+                .collect();
+            named(&roots)
+        };
+        let start = found.or_else(imported)?;
+        rest.iter().try_fold(start, |ty, part| {
+            let is = |&&nested: &&usize| self.nodes[nested].ty.id == *part;
+            self.nodes[ty].children.iter().find(is).copied()
+        })
+    }
+
+    /// The enum a path names: in the type the path leads to, or, with a
+    /// bare name, in the nearest type around that has one.
+    fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum> {
+        let (name, types) = path.split_last()?;
+        let named = |ty: usize| self.nodes[ty].ty.enums.iter().find(|one| one.id == *name);
+        if !types.is_empty() {
+            return named(self.find_type(from, types)?);
+        }
+        let mut at = Some(from);
+        while let Some(ty) = at {
+            if let Some(found) = named(ty) {
+                return Some(found);
+            }
+            at = self.nodes[ty].parent;
+        }
+        None
+    }
+
+    /// A number that is known without reading anything.
+    fn constant(&self, from: usize, expr: &Expr) -> Option<i64> {
+        match expr {
+            Expr::Int(value) => word(*value),
+            Expr::Bool(value) => Some(i64::from(*value)),
+            Expr::EnumLit { path, label } => {
+                let values = &self.find_enum(from, path)?.values;
+                word(values.iter().find(|(_, name)| name == label)?.0)
+            }
+            _ => None,
+        }
+    }
+
+    // Rules.
+
+    /// The byte order a type says, or the nearest type around it, and which
+    /// of them says it.
+    fn endian(&self, ty: usize) -> Option<(usize, &'a Endian)> {
+        let mut at = Some(ty);
+        while let Some(index) = at {
+            let node = &self.nodes[index];
+            if let Some(endian) = &node.ty.endian {
+                return Some((index, endian));
+            }
+            at = node.parent;
+        }
+        None
+    }
+
+    /// The rule of a type for a caller that reads in this order. The order
+    /// of the caller only counts for a type whose order is computed by a
+    /// type around it.
+    fn key(&self, ty: usize, caller: Option<Order>) -> Key {
+        match self.endian(ty) {
+            Some((_, Endian::Fixed(order))) => (ty, Some(*order)),
+            Some((by, Endian::Switch(_))) if by != ty => (ty, caller),
+            _ => (ty, None),
+        }
+    }
+
+    /// The index of a rule, written later if it is new.
+    fn rule(&mut self, key: Key) -> usize {
+        if let Some(&index) = self.index.get(&key) {
+            return index;
+        }
+        let index = self.rules.len();
+        self.rules.push(None);
+        self.index.insert(key, index);
+        self.queue.push((key, index));
+        index
+    }
+
+    fn body(&mut self, key: Key) -> Rule {
+        let (index, order) = key;
+        let ty = self.nodes[index].ty;
+        let path = self.nodes[index].path.clone();
+        let params = ty.params.len() + self.needs.get(&key).map_or(0, Vec::len);
+        let mut scope = Scope {
+            key,
+            ty: index,
+            order,
+            slots: params,
+            held: HashMap::new(),
+            read: 0,
+            own: false,
+            it: It::Nothing,
+            index: None,
+            at: path.clone(),
+            depth: 0,
+            expanding: Vec::new(),
+        };
+        for instance in &ty.instances {
+            if matches!(instance.body, InstanceBody::Read { .. }) {
+                self.unread.insert(format!("{path}/{}", instance.id));
+            }
+        }
+        let body = match &ty.endian {
+            // The order is computed here: the sequence is written once for
+            // each order, and the number chooses.
+            Some(Endian::Switch(choice)) => {
+                let on = self.num(&mut scope, &choice.on);
+                let (mut cases, mut default) = (Vec::new(), None);
+                for (when, order) in &choice.cases {
+                    scope.order = Some(*order);
+                    let body = self.seq(&mut scope, ty);
+                    match when.as_ref().map(|when| self.constant(index, when)) {
+                        None => default = Some(Box::new(body)),
+                        Some(Some(value)) => cases.push(case(value, body)),
+                        Some(None) => self.refuse(&scope, "switch/case that is not a constant"),
+                    }
+                }
+                Op::Switch { on, cases, default }
+            }
+            _ => self.seq(&mut scope, ty),
+        };
+        if scope.slots > MAX_SLOTS {
+            self.refuse(&scope, format!("type/more than {MAX_SLOTS} values kept"));
+        }
+        let decided = matches!(self.endian(index), Some((_, Endian::Switch(_))));
+        let name = match order.filter(|_| decided) {
+            Some(Order::Little) => format!("{path}@le"),
+            Some(Order::Big) => format!("{path}@be"),
+            None => path,
+        };
+        Rule {
+            name,
+            params,
+            slots: scope.slots,
+            body,
+        }
+    }
+
+    fn seq(&mut self, scope: &mut Scope, ty: &'a Type) -> Op {
+        let path = self.nodes[scope.ty].path.clone();
+        let mut ops = Vec::new();
+        for (index, attr) in ty.seq.iter().enumerate() {
+            let name = match &attr.id {
+                Some(id) => id.clone(),
+                None => format!("_unnamed{index}"),
+            };
+            scope.at = format!("{path}/{name}");
+            scope.read = index;
+            ops.extend(self.attr(scope, attr, index));
+        }
+        scope.read = ty.seq.len();
+        scope.at = path;
+        Op::Seq(ops)
+    }
+
+    // Fields.
+
+    /// The field of the plan that an attribute is.
+    fn field(&mut self, scope: &Scope, index: usize) -> u32 {
+        let next = self.fields.len() as u32;
+        let id = *self.field_ids.entry((scope.ty, index)).or_insert(next);
+        if id == next {
+            self.fields.push(scope.at.clone());
+        }
+        id
+    }
+
+    fn attr(&mut self, scope: &mut Scope, attr: &'a Attr, index: usize) -> Vec<Op> {
+        let id = self.field(scope, index);
+        if attr.parent.is_some() {
+            self.refuse(scope, "attr/parent");
+        }
+        if let Some(process) = &attr.process {
+            let name = match process {
+                Process::Xor(_) => "xor",
+                Process::Rol(_) => "rol",
+                Process::Ror(_) => "ror",
+                Process::Zlib => "zlib",
+                Process::Custom { .. } => "custom",
+            };
+            self.refuse(scope, format!("process/{name}"));
+        }
+        if let Some(path) = &attr.enum_name
+            && self.find_enum(scope.ty, path).is_none()
+        {
+            self.refuse(scope, "enum/not found");
+        }
+        // What is said once, before the first element.
+        let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
+        let count = match &attr.repeat {
+            Some(Repeat::Times(count)) => self.num(scope, count),
+            _ => num(0),
+        };
+
+        let named = |id: &String| self.kept.contains(&(scope.ty, id.clone()));
+        let kept = attr.id.as_ref().is_some_and(named);
+        let until = matches!(attr.repeat, Some(Repeat::Until(_)));
+        let wanted = kept || until || attr.valid.is_some();
+        let value = (wanted && integer(&attr.what)).then(|| scope.hold(attr));
+
+        // One element, with what is checked of it.
+        scope.index = attr.repeat.as_ref().map(|_| None);
+        let mut one = self.element(scope, attr, &attr.what, id, value);
+        match (&attr.valid, value) {
+            (Some(valid), Some(value)) => {
+                scope.own = true;
+                one.extend(self.valid(scope, attr, valid, value));
+                scope.own = false;
+            }
+            (Some(_), None) => self.refuse(scope, format!("valid/on {}", kind(&attr.what))),
+            (None, _) => {}
+        }
+        let ended = match &attr.repeat {
+            Some(Repeat::Until(ended)) => {
+                scope.it = match value {
+                    Some(value) => It::Value(slot(value)),
+                    None => It::Other(kind(&attr.what)),
+                };
+                let ended = self.num(scope, ended);
+                scope.it = It::Nothing;
+                ended
+            }
+            _ => num(0),
+        };
+        let counter = scope.index.take().flatten();
+        let next = counter.map(|counter| set(counter, slot(counter) + 1));
+
+        let mut ops: Vec<Op> = counter.map(|counter| set(counter, 0)).into_iter().collect();
+        match &attr.repeat {
+            None => ops = one,
+            Some(Repeat::Times(_)) => {
+                one.extend(next);
+                ops.push(field(id, times(count, Op::Seq(one))));
+            }
+            Some(Repeat::ToEnd) => {
+                one.extend(next);
+                ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
+            }
+            // A flag says that the last element was read. A round that
+            // starts with the flag up fails, and that ends the rounds.
+            Some(Repeat::Until(_)) => {
+                let flag = scope.take();
+                let mut round = vec![check(slot(flag).is(0))];
+                round.extend(one);
+                round.push(set(flag, ended));
+                round.extend(next);
+                ops.push(set(flag, 0));
+                ops.push(field(id, many(Op::Seq(round))));
+                ops.push(check(slot(flag).is_not(0)));
+            }
+        }
+        match cond {
+            Some(cond) => vec![switch_or(cond, [case(0, nothing())], Op::Seq(ops))],
+            None => ops,
+        }
+    }
+
+    /// One element of an attribute, as a field, with what must follow it.
+    fn element(
+        &mut self,
+        scope: &mut Scope,
+        attr: &'a Attr,
+        what: &'a What,
+        id: u32,
+        value: Option<usize>,
+    ) -> Vec<Op> {
+        match what {
+            What::Magic(fixed) => vec![field(id, lit(fixed))],
+            What::Number(number) => {
+                let read = match (*number, scope.order) {
+                    (Number::Exact(prim), _) => Op::Prim { prim, into: value },
+                    (number, Some(order)) => Op::Prim {
+                        prim: number.prim(order),
+                        into: value,
+                    },
+                    (_, None) => self.no(scope, "type/number with no byte order"),
+                };
+                self.fitted(scope, attr, id, Vec::new(), read)
+            }
+            What::Bytes => self.raw(scope, attr, id, false),
+            What::Str { zero_ended, .. } => self.raw(scope, attr, id, *zero_ended),
+            What::Bits { .. } => vec![self.no(scope, "type/bit field")],
+            What::User { path, args } => self.user(scope, attr, id, path, args),
+            What::Switch(choice) => {
+                let on = self.num(scope, &choice.on);
+                let (mut cases, mut default) = (Vec::new(), None);
+                for (when, what) in &choice.cases {
+                    let body = Op::Seq(self.element(scope, attr, what, id, value));
+                    match when.as_ref().map(|when| self.constant(scope.ty, when)) {
+                        None => default = Some(body),
+                        Some(Some(key)) => cases.push(case(key, body)),
+                        Some(None) => self.refuse(scope, "switch/case that is not an integer"),
+                    }
+                }
+                // No case for the number and no default: bytes that were
+                // given an extent stay bytes, and nothing is read otherwise.
+                let default = match (default, &attr.extent) {
+                    (Some(default), _) => default,
+                    (None, Some(_)) => Op::Seq(self.raw(scope, attr, id, false)),
+                    (None, None) => nothing(),
+                };
+                vec![switch_or(on, cases, default)]
+            }
+        }
+    }
+
+    /// What is read, as a field, within the extent its attribute gives.
+    fn fitted(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        mut before: Vec<Op>,
+        read: Op,
+    ) -> Vec<Op> {
+        let inside = match &attr.extent {
+            None => read,
+            // A structure need not fill the bytes it is given.
+            Some(Extent::Sized {
+                size,
+                terminator: None,
+                pad_right: None,
+            }) => {
+                let len = self.size(scope, size);
+                sub(len, Op::Seq(vec![read, skip(Num::Left)]))
+            }
+            Some(Extent::Sized { .. }) => {
+                self.no(scope, "attr/terminator or padding around a structure")
+            }
+            Some(Extent::Terminated(_)) => self.no(scope, "attr/structure up to a terminator"),
+        };
+        before.push(field(id, inside));
+        before
+    }
+
+    fn size(&mut self, scope: &mut Scope, size: &Size) -> Num {
+        match size {
+            Size::Bytes(len) => self.num(scope, len),
+            Size::ToEnd => Num::Left,
+        }
+    }
+
+    /// Bytes or a string: a count of bytes, or a run up to a terminator.
+    /// The field is the value: a terminator that is not part of it comes
+    /// after the field.
+    fn raw(&mut self, scope: &mut Scope, attr: &Attr, id: u32, zero_ended: bool) -> Vec<Op> {
+        let ender = match &attr.extent {
+            // A terminator or a padding inside counted bytes changes the
+            // value, not what is read.
+            Some(Extent::Sized { size, .. }) => {
+                let len = self.size(scope, size);
+                return vec![field(id, skip(len))];
+            }
+            Some(Extent::Terminated(ender)) => *ender,
+            None if zero_ended => Terminator::new(0),
+            None => return vec![self.no(scope, "attr/bytes with no size")],
+        };
+        let set = ByteSet::of(&[ender.byte]);
+        let mut found = match ender.consume {
+            true => byte(set),
+            false => ahead(byte(set)),
+        };
+        if !ender.eos_error {
+            found = choice([found, end()]);
+        }
+        let run = bytes(set.inverted());
+        match (ender.include, ender.consume) {
+            (false, _) => vec![field(id, run), found],
+            (true, true) => vec![field(id, Op::Seq(vec![run, found]))],
+            (true, false) => vec![self.no(scope, "attr/terminator kept and not consumed")],
+        }
+    }
+
+    /// A type of the description: a call to its rule, with its arguments
+    /// and then the values it needs from outside.
+    fn user(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        path: &[String],
+        args: &[Expr],
+    ) -> Vec<Op> {
+        let Some(callee) = self.find_type(scope.ty, path) else {
+            return vec![self.no(scope, "type/not found")];
+        };
+        if args.len() != self.nodes[callee].ty.params.len() {
+            let construct = "type/arguments that do not match its parameters";
+            return vec![self.no(scope, construct)];
+        }
+        let key = self.key(callee, scope.order);
+        let rule = self.rule(key);
+        // The call runs in the view of the field when the field has one.
+        let narrowed = attr.extent.is_some();
+        let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
+        let (mut before, mut given) = (Vec::new(), Vec::new());
+        for arg in args {
+            let value = self.num(scope, arg);
+            given.push(scope.hoisted(value, narrowed, &mut before));
+        }
+        for need in self.needs.get(&key).cloned().unwrap_or_default() {
+            let value = match anchor(&need) {
+                // Where the stream of the callee starts: here, or where
+                // this one does.
+                "_io" if narrowed => Num::Pos,
+                "_io" => self.start(scope),
+                "_parent" => self.num(scope, &strip(&need)),
+                _ if abroad => self.bad(scope, "expr/_root of another description"),
+                _ => self.num(scope, &need),
+            };
+            given.push(scope.hoisted(value, narrowed, &mut before));
+        }
+        self.fitted(scope, attr, id, before, call(rule, given))
+    }
+
+    /// What a number must be, as checks after it.
+    fn valid(&mut self, scope: &mut Scope, attr: &Attr, valid: &Valid, value: usize) -> Vec<Op> {
+        let mut ops = Vec::new();
+        if let Some(eq) = &valid.eq {
+            ops.push(check(slot(value).is(self.num(scope, eq))));
+        }
+        if let Some(min) = &valid.min {
+            ops.push(check(slot(value).at_least(self.num(scope, min))));
+        }
+        if let Some(max) = &valid.max {
+            ops.push(check(slot(value).at_most(self.num(scope, max))));
+        }
+        let mut any = None;
+        for one in &valid.any_of {
+            let same = slot(value).is(self.num(scope, one));
+            any = Some(match any {
+                Some(any) => any | same,
+                None => same,
+            });
+        }
+        ops.extend(any.map(check));
+        if let Some(holds) = &valid.expr {
+            scope.it = It::Value(slot(value));
+            ops.push(check(self.num(scope, holds)));
+            scope.it = It::Nothing;
+        }
+        if valid.in_enum {
+            let path = attr.enum_name.as_deref().unwrap_or_default();
+            match self.find_enum(scope.ty, path) {
+                Some(found) => {
+                    let known = |(value, _): &(i128, String)| word(*value);
+                    let cases: Vec<_> = found.values.iter().filter_map(known).collect();
+                    let cases: Vec<_> = cases.into_iter().map(|at| case(at, nothing())).collect();
+                    ops.push(switch(slot(value), cases));
+                }
+                None => self.refuse(scope, "valid/in-enum with no enum"),
+            }
+        }
+        ops
+    }
+
+    // Numbers.
+
+    fn num(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        if scope.depth >= expr::MAX_DEPTH {
+            let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
+            return self.bad(scope, construct);
+        }
+        scope.depth += 1;
+        let value = self.value(scope, expr);
+        scope.depth -= 1;
+        value
+    }
+
+    fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        match expr {
+            Expr::Int(value) => match word(*value) {
+                Some(value) => num(value),
+                None => self.bad(scope, "expr/integer wider than 64 bits"),
+            },
+            Expr::Bool(value) => num(i64::from(*value)),
+            Expr::Float(_) => self.bad(scope, "expr/float"),
+            Expr::Str(_) => self.bad(scope, "expr/string"),
+            Expr::Array(_) => self.bad(scope, "expr/array"),
+            Expr::Name(name) => self.name(scope, name),
+            Expr::EnumLit { .. } => match self.constant(scope.ty, expr) {
+                Some(value) => num(value),
+                None => self.bad(scope, "enum/value not found"),
+            },
+            Expr::Unary(op, inner) => {
+                let inner = self.num(scope, inner);
+                match op {
+                    UnOp::Neg => num(0) - inner,
+                    UnOp::BitNot => inner ^ num(-1),
+                    UnOp::Not => inner.is(0),
+                }
+            }
+            Expr::Binary(op, a, b) => self.binary(scope, *op, a, b),
+            // One or the other without a branch: the condition is 0 or 1.
+            Expr::Ternary(cond, then, other) => {
+                let cond = self.num(scope, cond);
+                let then = self.num(scope, then);
+                let other = self.num(scope, other);
+                other.clone() + (then - other) * cond
+            }
+            Expr::Member(base, name) => self.member(scope, expr, base, name),
+            Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
+            Expr::Index(..) => self.bad(scope, "expr/element of an array"),
+            Expr::Cast(..) => self.bad(scope, "expr/cast"),
+            Expr::SizeOf { .. } => self.bad(scope, "expr/sizeof"),
+        }
+    }
+
+    fn binary(&mut self, scope: &mut Scope, op: BinOp, a: &Expr, b: &Expr) -> Num {
+        // What is left of the stream, said in two parts.
+        if op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
+            return Num::Left;
+        }
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            // Rounded down, as the expression language divides: a shift
+            // and a mask do that for a power of two.
+            let power = self.constant(scope.ty, b).filter(|by| by.count_ones() == 1);
+            let a = self.num(scope, a);
+            return match (op, power) {
+                (BinOp::Div, Some(by @ 1..)) => a >> i64::from(by.trailing_zeros()),
+                (_, Some(by @ 1..)) => a & (by - 1),
+                (BinOp::Div, _) => self.bad(scope, "expr/division by other than a power of two"),
+                _ => self.bad(scope, "expr/remainder by other than a power of two"),
+            };
+        }
+        let (a, b) = (self.num(scope, a), self.num(scope, b));
+        match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Shl => a << b,
+            BinOp::Shr => a >> b,
+            // Conditions are 0 or 1, so these are the logic too.
+            BinOp::BitAnd | BinOp::And => a & b,
+            BinOp::BitOr | BinOp::Or => a | b,
+            BinOp::BitXor => a ^ b,
+            BinOp::Eq => a.is(b),
+            BinOp::Ne => a.is_not(b),
+            BinOp::Lt => a.below(b),
+            BinOp::Le => a.at_most(b),
+            BinOp::Gt => a.above(b),
+            BinOp::Ge => a.at_least(b),
+            BinOp::Div | BinOp::Rem => unreachable!("written above"),
+        }
+    }
+
+    fn name(&mut self, scope: &mut Scope, name: &str) -> Num {
+        let ty = self.nodes[scope.ty].ty;
+        match name {
+            "_" => match &scope.it {
+                It::Value(value) => value.clone(),
+                It::Other(kind) => {
+                    let construct = format!("expr/{kind} as a value");
+                    self.bad(scope, construct)
+                }
+                It::Nothing => self.bad(scope, "expr/_ where nothing was just read"),
+            },
+            "_index" => match scope.index {
+                Some(Some(counter)) => slot(counter),
+                Some(None) => {
+                    let counter = scope.take();
+                    scope.index = Some(Some(counter));
+                    slot(counter)
+                }
+                None => self.bad(scope, "expr/_index outside a repetition"),
+            },
+            "_io" => self.bad(scope, "expr/a stream as a value"),
+            "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
+            _ => {
+                let params = ty.params.iter();
+                let fields = ty.seq.iter();
+                if let Some(index) = params.clone().position(|param| param.id == name) {
+                    return match counts(&ty.params[index]) {
+                        true => slot(index),
+                        false => self.bad(scope, "expr/parameter that is not an integer"),
+                    };
+                }
+                if let Some(index) = fields
+                    .clone()
+                    .position(|attr| attr.id.as_deref() == Some(name))
+                {
+                    return self.read(scope, &ty.seq[index], index, name);
+                }
+                match ty.instances.iter().find(|instance| instance.id == name) {
+                    Some(instance) => self.instance(scope, instance),
+                    None => self.bad(scope, "expr/name not found"),
+                }
+            }
+        }
+    }
+
+    /// The number of a field that was read. Asking for it is what makes the
+    /// field keep it, the next time everything is written.
+    fn read(&mut self, scope: &mut Scope, attr: &Attr, index: usize, name: &str) -> Num {
+        if attr.repeat.is_some() {
+            return self.bad(scope, "expr/an array as a value");
+        }
+        if !integer(&attr.what) {
+            let construct = format!("expr/{} as a value", kind(&attr.what));
+            return self.bad(scope, construct);
+        }
+        if index >= scope.read + usize::from(scope.own) {
+            return self.bad(scope, "expr/field that is not read yet");
+        }
+        if self.kept.insert((scope.ty, name.to_string())) {
+            self.changed = true;
+        }
+        scope.held.get(name).map_or(num(0), |&held| slot(held))
+    }
+
+    /// A computed instance, written out where it is used.
+    fn instance(&mut self, scope: &mut Scope, instance: &Instance) -> Num {
+        let InstanceBody::Value { value, .. } = &instance.body else {
+            return self.bad(scope, "expr/instance read at a position");
+        };
+        if scope.expanding.contains(&instance.id) {
+            return self.bad(scope, "instance/defined by itself");
+        }
+        scope.expanding.push(instance.id.clone());
+        let value = self.num(scope, value);
+        scope.expanding.pop();
+        value
+    }
+
+    fn member(&mut self, scope: &mut Scope, whole: &Expr, base: &Expr, name: &str) -> Num {
+        let above = |expr: &Expr| matches!(expr, Expr::Member(of, io) if io == "_io" && outer(of));
+        if outer(base) || above(base) {
+            return self.outside(scope, whole);
+        }
+        if matches!(base, Expr::Name(io) if io == "_io") {
+            return match name {
+                "eof" => Num::Left.is(0),
+                "pos" => Num::Pos - self.start(scope),
+                "size" => Num::Pos + Num::Left - self.start(scope),
+                _ => self.bad(scope, format!("expr/stream: {name}")),
+            };
+        }
+        // An integer, an enum or a condition as an integer: itself.
+        if name == "to_i" {
+            return self.num(scope, base);
+        }
+        let construct = self.member_of(scope, base, name);
+        self.bad(scope, construct)
+    }
+
+    /// Why a member of something is not a number the plan can compute.
+    fn member_of(&self, scope: &Scope, base: &Expr, name: &str) -> String {
+        let ty = self.nodes[scope.ty].ty;
+        let structure = "expr/field of a structure".to_string();
+        match base {
+            Expr::Name(it) if it == "_" => match scope.it {
+                It::Other("a structure") => structure,
+                It::Other("bytes") => format!("expr/bytes: {name}"),
+                It::Other("a string") => format!("expr/string: {name}"),
+                _ => format!("expr/method: {name}"),
+            },
+            Expr::Name(base) => {
+                let field = ty.seq.iter().find(|attr| attr.id.as_ref() == Some(base));
+                let instance = ty.instances.iter().find(|instance| instance.id == *base);
+                match (field, instance) {
+                    (Some(attr), _) if attr.repeat.is_some() => format!("expr/array: {name}"),
+                    (Some(attr), _) => match &attr.what {
+                        What::User { .. } | What::Switch(_) => structure,
+                        What::Bytes | What::Magic(_) => format!("expr/bytes: {name}"),
+                        What::Str { .. } => format!("expr/string: {name}"),
+                        _ => format!("expr/method: {name}"),
+                    },
+                    (None, Some(instance)) => match instance.body {
+                        InstanceBody::Read { .. } => "expr/instance read at a position".into(),
+                        InstanceBody::Value { .. } => "expr/member of a computed value".into(),
+                    },
+                    (None, None) if ty.params.iter().any(|param| param.id == *base) => {
+                        "expr/member of a parameter".into()
+                    }
+                    (None, None) => "expr/name not found".into(),
+                }
+            }
+            Expr::Member(of, _) if outer(of) => structure,
+            Expr::Member(of, member) => self.member_of(scope, of, member),
+            Expr::Index(..) => "expr/element of an array".into(),
+            _ => format!("expr/method: {name}"),
+        }
+    }
+
+    /// A value of a structure above. A root is its own `_root`; any other
+    /// type is given the value by whoever calls it.
+    fn outside(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
+        match (anchor(whole), self.nodes[scope.ty].parent) {
+            ("_root", None) => self.num(scope, &strip(whole)),
+            ("_parent", None) => self.bad(scope, "expr/_parent of a root"),
+            _ => self.need(scope, whole.clone()),
+        }
+    }
+
+    /// Where the stream of this rule starts, as a position in the input.
+    fn start(&mut self, scope: &Scope) -> Num {
+        let io = Box::new(Expr::Name("_io".into()));
+        self.need(scope, Expr::Member(io, START.into()))
+    }
+
+    /// The slot of a value the rule is given. Asking for a new one is what
+    /// makes callers pass it, the next time everything is written.
+    fn need(&mut self, scope: &Scope, value: Expr) -> Num {
+        let params = self.nodes[scope.ty].ty.params.len();
+        let needs = self.needs.entry(scope.key).or_default();
+        if let Some(index) = needs.iter().position(|need| *need == value) {
+            return slot(params + index);
+        }
+        needs.push(value);
+        self.changed = true;
+        num(0)
+    }
+}
+
+fn nothing() -> Op {
+    Op::Seq(Vec::new())
+}
+
+/// A whole number of the description as the 64 bits of a plan: signed, or
+/// unsigned and wrapped.
+fn word(value: i128) -> Option<i64> {
+    let wrapped = || u64::try_from(value).ok().map(|wide| wide as i64);
+    i64::try_from(value).ok().or_else(wrapped)
+}
+
+/// Whether what an attribute reads is an integer a slot can keep.
+fn integer(what: &What) -> bool {
+    match what {
+        What::Number(Number::Exact(prim)) => prim.kind() != Kind::Float,
+        What::Number(Number::Default { kind, .. }) => *kind != Kind::Float,
+        What::Switch(choice) => {
+            let cases = &choice.cases;
+            !cases.is_empty() && cases.iter().all(|(_, what)| integer(what))
+        }
+        _ => false,
+    }
+}
+
+/// What an attribute reads when it is not an integer.
+fn kind(what: &What) -> &'static str {
+    match what {
+        What::Magic(_) | What::Bytes => "bytes",
+        What::Str { .. } => "a string",
+        What::Number(_) => "a float",
+        What::Bits { .. } => "a bit field",
+        What::User { .. } | What::Switch(_) => "a structure",
+    }
+}
+
+/// Whether a parameter is an integer: a number, bits, a condition, or
+/// nothing said.
+fn counts(param: &Param) -> bool {
+    match &param.ty {
+        None | Some(ValueType::Bits(_) | ValueType::Bool) => true,
+        Some(ValueType::Number(number)) => integer(&What::Number(*number)),
+        Some(_) => false,
+    }
+}
+
+/// Whether an expression is a structure above: `_parent`, `_root`, and
+/// the same of those.
+fn outer(expr: &Expr) -> bool {
+    let above = |name: &str| name == "_parent" || name == "_root";
+    match expr {
+        Expr::Name(name) => above(name),
+        Expr::Member(base, name) => above(name) && outer(base),
+        _ => false,
+    }
+}
+
+/// The name a chain of members starts from.
+fn anchor(expr: &Expr) -> &str {
+    match expr {
+        Expr::Member(base, _) => anchor(base),
+        Expr::Name(name) => name,
+        _ => "",
+    }
+}
+
+/// A value of the structure above, as that structure writes it: `_parent.x`
+/// is its `x`.
+fn strip(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Member(base, name) if matches!(**base, Expr::Name(_)) => Expr::Name(name.clone()),
+        Expr::Member(base, name) => Expr::Member(Box::new(strip(base)), name.clone()),
+        other => other.clone(),
+    }
+}
+
+/// Whether an expression is this member of the stream being read.
+fn of_stream(expr: &Expr, member: &str) -> bool {
+    matches!(expr, Expr::Member(base, name)
+        if name == member && matches!(&**base, Expr::Name(io) if io == "_io"))
+}
+
+/// Whether a number depends on how much of the view is left.
+fn reads_left(value: &Num) -> bool {
+    match value {
+        Num::Left => true,
+        Num::Bin(_, a, b) => reads_left(a) || reads_left(b),
+        _ => false,
+    }
+}
