@@ -74,15 +74,15 @@ closest.
 
 | Input | trame, compiled | Nearest parser | | |
 |---|---:|---|---:|---|
-| YAML, block style | 2.27 ms | saphyr-parser, events | 18.92 ms | **8.3 times faster** |
-| PNG, its chunks | 30 ns | png, `read_info` | 320 ns | **11 times faster** |
-| WAV, its chunks | 24 ns | img-parts | 133 ns | **5.5 times faster** |
-| JSON | 1.33 ms | serde_json building a `Value` | 7.80 ms | **5.9 times faster** |
-| JSON | 1.33 ms | simd-json, `to_tape` | 1.43 ms | level, within 20 % either way |
-| JSON | 1.33 ms | serde_json, validating only | 0.97 ms | 1.4 times slower |
-| JPEG, with its scan | 56.5 µs | a scan by hand on memchr | 19.7 µs | 2.9 times slower |
-| Lines of ASCII | 273.6 µs | `is_ascii` and memchr | 37.1 µs | 7.4 times slower |
-| Base64 | 323.6 µs | base64-simd, `check` | 20.4 µs | 16 times slower |
+| YAML, block style | 2.50 ms | saphyr-parser, events | 19.08 ms | **7.6 times faster** |
+| PNG, its chunks | 31 ns | png, `read_info` | 353 ns | **11 times faster** |
+| WAV, its chunks | 25 ns | img-parts | 134 ns | **5.4 times faster** |
+| JSON | 1.32 ms | serde_json building a `Value` | 7.00 ms | **5.3 times faster** |
+| JSON | 1.32 ms | simd-json, `to_tape` | 1.40 ms | level, within 15 % either way |
+| JSON | 1.32 ms | serde_json, validating only | 0.98 ms | 1.3 times slower |
+| JPEG, with its scan | 58.5 µs | a scan by hand on memchr | 18.9 µs | 3.1 times slower |
+| Lines of ASCII | 266.1 µs | `is_ascii` and memchr | 38.0 µs | 7.0 times slower |
+| Base64 | 325.0 µs | base64-simd, `check` | 20.5 µs | 16 times slower |
 
 Read it for what it is:
 
@@ -93,13 +93,18 @@ Read it for what it is:
   YAML plan takes the block style only where saphyr-parser takes all of
   YAML.
 - **Syntaxes are in the range of good hand-written parsers.** About
-  740 MiB/s on JSON, from a description of JSON and not from a JSON parser.
+  760 MiB/s on JSON, from a description of JSON and not from a JSON parser.
 - **Long runs of bytes are where it loses** to code vectorised by hand.
   Cranelift generates 128-bit vector code only, and base64 is still read one
   byte at a time. Both are named as next steps.
 - **Compiling pays early.** The compiled program is 5 to 18 times faster
   than the same plan in the reference interpreter, and the JSON plan earns
-  its compilation back after 330 KiB of input.
+  its compilation back after 360 KiB of input.
+- **What is compiled once is not compiled again.** Code is compiled rule
+  by rule, and a rule that comes back, in the same structure or in
+  another, reuses the code there is. A plan whose rules are all known is
+  ready in 1 to 12 µs instead of 0.6 to 10 ms. A search that changes one
+  node of a structure compiles that node only.
 
 Machine, versions, seeds and the one command that gives every figure are in
 [`reports/2026-12-22-jit-compare.md`](reports/2026-12-22-jit-compare.md):

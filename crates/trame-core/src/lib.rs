@@ -8,5 +8,6 @@
 #![forbid(unsafe_code)]
 
 pub mod expr;
+pub mod hash;
 pub mod plan;
 pub mod prim;

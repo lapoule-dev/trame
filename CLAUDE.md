@@ -142,13 +142,16 @@ The other engineering rules are in section 13 of the brief.
 
 ```
 crates/
-  trame-core    structure language; later views, parse, serialize, hashing
+  trame-core    structure language; later views, parse, serialize
     expr        expression language: parser, storage form, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine,
-                plans written by hand for known layouts and syntaxes
-  trame-jit     plans compiled to machine code with Cranelift, checked against
-                the reference engine; the only crate with `unsafe`
+                units (a rule as its code sees it, and its key), plans
+                written by hand for known layouts and syntaxes
+    hash        content hashes
+  trame-jit     plans compiled to machine code with Cranelift, unit by unit,
+                checked against the reference engine; the only crate with
+                `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, construct census
 reports/        dated Markdown reports, with the command behind every number
 ```

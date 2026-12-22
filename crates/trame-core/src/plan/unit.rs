@@ -1,0 +1,431 @@
+//! Units: a rule as a code generator sees it.
+//!
+//! The code of a rule depends on its body and on nothing else of its plan:
+//! not on where the rule stands, not on which rules it calls, not on which
+//! fields it records. So a rule is compiled as a [`Unit`]: its body, with
+//! the rules it calls and the fields it records numbered from zero in the
+//! order they first appear. Two rules with the same unit run the same code,
+//! in one plan or in two, and a rule that is already compiled is not
+//! compiled again.
+//!
+//! The key of a unit is the hash of a fixed writing of it, below. Changing
+//! that writing changes every key: caches then start again from nothing.
+
+use super::{ByteSet, Num, NumOp, Op, Rule};
+use crate::hash::Hash;
+use std::collections::HashMap;
+
+/// What a rule is to a code generator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    /// Two rules with the same key run the same code.
+    pub key: Hash,
+    /// The rule each call number stands for, in this rule's plan.
+    pub calls: Vec<usize>,
+    /// The field each field number stands for, in this rule's plan.
+    pub fields: Vec<u32>,
+}
+
+impl Rule {
+    /// This rule as a unit.
+    ///
+    /// Call it on checked plans only: it recurses as deep as the rule nests.
+    pub fn unit(&self) -> Unit {
+        let mut writing = Writing::default();
+        writing.bytes(b"trame unit 1\n");
+        writing.count(self.params);
+        writing.count(self.slots);
+        writing.op(&self.body);
+        Unit {
+            key: Hash::of(&writing.out),
+            calls: writing.calls.in_order,
+            fields: writing.fields.in_order,
+        }
+    }
+}
+
+/// Numbers handed out in the order things first appear.
+struct Numbered<T> {
+    in_order: Vec<T>,
+    numbers: HashMap<T, usize>,
+}
+
+impl<T> Default for Numbered<T> {
+    fn default() -> Self {
+        Numbered {
+            in_order: Vec::new(),
+            numbers: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Copy + Eq + std::hash::Hash> Numbered<T> {
+    fn number(&mut self, item: T) -> usize {
+        *self.numbers.entry(item).or_insert_with(|| {
+            self.in_order.push(item);
+            self.in_order.len() - 1
+        })
+    }
+}
+
+/// A unit being written: one byte says what comes, numbers take eight
+/// bytes, and whatever has a length is preceded by it. No two units are
+/// written the same way.
+#[derive(Default)]
+struct Writing {
+    out: Vec<u8>,
+    calls: Numbered<usize>,
+    fields: Numbered<u32>,
+}
+
+impl Writing {
+    fn tag(&mut self, tag: u8) {
+        self.out.push(tag);
+    }
+
+    fn word(&mut self, word: u64) {
+        self.out.extend_from_slice(&word.to_le_bytes());
+    }
+
+    fn count(&mut self, count: usize) {
+        self.word(count as u64);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.count(bytes.len());
+        self.out.extend_from_slice(bytes);
+    }
+
+    fn set(&mut self, set: &ByteSet) {
+        set.0.iter().for_each(|word| self.word(*word));
+    }
+
+    fn ops(&mut self, items: &[Op]) {
+        self.count(items.len());
+        items.iter().for_each(|item| self.op(item));
+    }
+
+    fn op(&mut self, op: &Op) {
+        match op {
+            Op::Seq(items) => {
+                self.tag(0);
+                self.ops(items);
+            }
+            Op::Choice(items) => {
+                self.tag(1);
+                self.ops(items);
+            }
+            Op::Many { min, body } => {
+                self.tag(2);
+                self.word(u64::from(*min));
+                self.op(body);
+            }
+            Op::Times { count, body } => {
+                self.tag(3);
+                self.num(count);
+                self.op(body);
+            }
+            Op::Lit(literal) => {
+                self.tag(4);
+                self.bytes(literal);
+            }
+            Op::Byte(set) => {
+                self.tag(5);
+                self.set(set);
+            }
+            Op::Run { set, min } => {
+                self.tag(6);
+                self.set(set);
+                self.word(u64::from(*min));
+            }
+            Op::Prim { prim, into } => {
+                self.tag(7);
+                self.bytes(prim.name().as_bytes());
+                match into {
+                    None => self.tag(0),
+                    Some(slot) => {
+                        self.tag(1);
+                        self.count(*slot);
+                    }
+                }
+            }
+            Op::Skip(len) => {
+                self.tag(8);
+                self.num(len);
+            }
+            Op::Sub { len, body } => {
+                self.tag(9);
+                self.num(len);
+                self.op(body);
+            }
+            Op::Switch { on, cases, default } => {
+                self.tag(10);
+                self.num(on);
+                self.count(cases.len());
+                for case in cases {
+                    self.word(case.lo as u64);
+                    self.word(case.hi as u64);
+                    self.op(&case.body);
+                }
+                match default {
+                    None => self.tag(0),
+                    Some(body) => {
+                        self.tag(1);
+                        self.op(body);
+                    }
+                }
+            }
+            Op::Ahead(body) => {
+                self.tag(11);
+                self.op(body);
+            }
+            Op::Not(body) => {
+                self.tag(12);
+                self.op(body);
+            }
+            Op::Call { rule, args } => {
+                self.tag(13);
+                let number = self.calls.number(*rule);
+                self.count(number);
+                self.count(args.len());
+                args.iter().for_each(|arg| self.num(arg));
+            }
+            Op::Field { field, body } => {
+                self.tag(14);
+                let number = self.fields.number(*field);
+                self.count(number);
+                self.op(body);
+            }
+            Op::Let { slot, value } => {
+                self.tag(15);
+                self.count(*slot);
+                self.num(value);
+            }
+            Op::Check(value) => {
+                self.tag(16);
+                self.num(value);
+            }
+            Op::End => self.tag(17),
+        }
+    }
+
+    fn num(&mut self, value: &Num) {
+        match value {
+            Num::Const(constant) => {
+                self.tag(0);
+                self.word(*constant as u64);
+            }
+            Num::Slot(slot) => {
+                self.tag(1);
+                self.count(*slot);
+            }
+            Num::Pos => self.tag(2),
+            Num::Left => self.tag(3),
+            Num::Peek(ahead) => {
+                self.tag(4);
+                self.word(u64::from(*ahead));
+            }
+            Num::Bin(op, a, b) => {
+                self.tag(5);
+                self.tag(match op {
+                    NumOp::Add => 0,
+                    NumOp::Sub => 1,
+                    NumOp::Mul => 2,
+                    NumOp::And => 3,
+                    NumOp::Or => 4,
+                    NumOp::Xor => 5,
+                    NumOp::Shl => 6,
+                    NumOp::Shr => 7,
+                    NumOp::Eq => 8,
+                    NumOp::Ne => 9,
+                    NumOp::Lt => 10,
+                    NumOp::Le => 11,
+                });
+                self.num(a);
+                self.num(b);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::build::*;
+    use super::super::{ByteSet, Num, NumOp, Op, Rule, known};
+    use crate::hash::Hash;
+    use crate::prim::Prim;
+
+    fn rule(params: usize, slots: usize, body: Op) -> Rule {
+        Rule {
+            name: String::new(),
+            params,
+            slots,
+            body,
+        }
+    }
+
+    #[test]
+    fn a_unit_numbers_what_its_rule_calls_and_records_as_they_first_appear() {
+        let body = |a: usize, b: usize, x: u32, y: u32| {
+            seq([
+                call(a, []),
+                field(x, call(b, [num(1)])),
+                field(y, end()),
+                call(a, []),
+                field(x, end()),
+            ])
+        };
+        let here = rule(0, 1, body(4, 2, 7, 3)).unit();
+        assert_eq!(
+            (&here.calls[..], &here.fields[..]),
+            (&[4, 2][..], &[7, 3][..])
+        );
+        // Elsewhere, under another name, calling and recording other things:
+        // the same unit.
+        let mut there = rule(0, 1, body(0, 9, 0, 1));
+        there.name = "elsewhere".into();
+        let there = there.unit();
+        assert_eq!(there.key, here.key);
+        assert_eq!(
+            (&there.calls[..], &there.fields[..]),
+            (&[0, 9][..], &[0, 1][..])
+        );
+        // One rule called where two were, one field where two were: another.
+        assert_ne!(rule(0, 1, body(4, 4, 7, 3)).unit().key, here.key);
+        assert_ne!(rule(0, 1, body(4, 2, 7, 7)).unit().key, here.key);
+    }
+
+    /// Bodies that all mean something different.
+    fn different_bodies() -> Vec<Op> {
+        let (a, b) = (ByteSet::of(b"ab"), ByteSet::of(b"ab\xff"));
+        let bin = |op, x: i64, y: i64| check(Num::Bin(op, Box::new(num(x)), Box::new(num(y))));
+        let mut bodies = vec![
+            seq([]),
+            choice([]),
+            seq([end()]),
+            choice([end()]),
+            seq([seq([])]),
+            seq([seq([]), seq([])]),
+            seq([seq([seq([])])]),
+            many(end()),
+            many1(end()),
+            many(seq([])),
+            times(num(2), end()),
+            times(num(3), end()),
+            times(num(2), seq([])),
+            lit(b""),
+            lit(b"a"),
+            lit(b"b"),
+            lit(b"ab"),
+            seq([lit(b"a"), lit(b"b")]),
+            byte(a),
+            byte(b),
+            byte(a.inverted()),
+            bytes(a),
+            bytes(b),
+            bytes1(a),
+            prim(Prim::U8),
+            prim(Prim::U16Le),
+            prim(Prim::U16Be),
+            keep(Prim::U8, 0),
+            keep(Prim::U8, 1),
+            skip(num(1)),
+            skip(num(2)),
+            sub(num(1), end()),
+            sub(num(2), end()),
+            sub(num(1), seq([])),
+            switch(num(1), []),
+            switch(num(2), []),
+            switch(num(1), [case(1, end())]),
+            switch(num(1), [case(1, seq([]))]),
+            switch(num(1), [cases(1, 2, end())]),
+            switch(num(1), [cases(0, 1, end())]),
+            switch(num(1), [case(1, end()), case(1, end())]),
+            switch_or(num(1), [], end()),
+            switch_or(num(1), [], seq([])),
+            switch_or(num(1), [case(1, end())], end()),
+            ahead(end()),
+            ahead(seq([])),
+            not(end()),
+            not(seq([])),
+            call(0, []),
+            call(0, [num(1)]),
+            call(0, [num(2)]),
+            call(0, [num(1), num(1)]),
+            seq([call(0, []), call(0, [])]),
+            seq([call(0, []), call(1, [])]),
+            field(0, end()),
+            field(0, seq([])),
+            seq([field(0, end()), field(0, end())]),
+            seq([field(0, end()), field(1, end())]),
+            set(0, num(1)),
+            set(1, num(1)),
+            set(0, num(2)),
+            end(),
+            check(num(0)),
+            check(num(-1)),
+            check(slot(0)),
+            check(slot(1)),
+            check(Num::Pos),
+            check(Num::Left),
+            check(peek(0)),
+            check(peek(1)),
+            check(num(1) + num(2) + num(3)),
+            check(num(1) + (num(2) + num(3))),
+        ];
+        use NumOp::*;
+        for op in [Add, Sub, Mul, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le] {
+            bodies.push(bin(op, 1, 2));
+        }
+        bodies.push(bin(Add, 2, 1));
+        bodies
+    }
+
+    #[test]
+    fn rules_that_differ_have_different_keys() {
+        let mut rules: Vec<Rule> = different_bodies()
+            .into_iter()
+            .map(|body| rule(0, 4, body))
+            .collect();
+        rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
+        for plan in [known::json(), known::jpeg(), known::png()] {
+            rules.extend(plan.rules);
+        }
+        let keys: Vec<Hash> = rules.iter().map(|rule| rule.unit().key).collect();
+        for (i, first) in rules.iter().enumerate() {
+            for (j, second) in rules.iter().enumerate().skip(i + 1) {
+                assert_ne!(keys[i], keys[j], "{first:?}\n{second:?}");
+            }
+        }
+    }
+
+    /// In the YAML plan a mapping and a sequence are the same loop over
+    /// entries of one indentation: they differ by the rule they call for an
+    /// entry and by the field they record, which a unit does not hold.
+    #[test]
+    fn rules_of_one_shape_are_one_unit() {
+        let yaml = known::yaml();
+        let unit = |name: &str| {
+            let found = yaml.rules.iter().find(|rule| rule.name == name);
+            found.unwrap().unit()
+        };
+        let (map, seq) = (unit("map"), unit("seq"));
+        assert_eq!(map.key, seq.key);
+        assert_ne!((map.calls, map.fields), (seq.calls, seq.fields));
+        let mut keys: Vec<Hash> = yaml.rules.iter().map(|rule| rule.unit().key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), yaml.rules.len() - 1);
+    }
+
+    /// A key names code in caches that outlive a process: the writing behind
+    /// it changes only on purpose, with its version.
+    #[test]
+    fn the_writing_of_a_unit_is_frozen() {
+        let everything = rule(1, 4, seq(different_bodies()));
+        assert_eq!(
+            everything.unit().key.to_string(),
+            "07f0cb948803d427091a5074bfe3fd9c4955b629b81306d752900693f0806c7d"
+        );
+    }
+}

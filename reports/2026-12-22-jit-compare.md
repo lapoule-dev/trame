@@ -6,8 +6,9 @@ the seven known plans, compiled by `trame-jit` and in the reference engine,
 next to parsers one would otherwise reach for in Rust.
 
 This is not a milestone report and decides nothing. It says where the
-compiled code stands, where it loses, and what reading long runs of bytes
-with vector instructions changed.
+compiled code stands, where it loses, what reading long runs of bytes with
+vector instructions changed, and what compiling a plan unit by unit costs
+and saves.
 
 ## Reproduce
 
@@ -15,15 +16,17 @@ with vector instructions changed.
 cargo bench -p trame-jit --bench compare > reports/2026-12-22-jit-compare-output.md
 ```
 
-Every figure below comes from two files, each the unedited output of that
-command:
+Every figure below comes from three outputs of that command, unedited:
 
-- [`2026-12-22-jit-compare-output.md`](2026-12-22-jit-compare-output.md), at
-  the commit that last changed this report;
-- [`2026-12-22-jit-compare-before.md`](2026-12-22-jit-compare-before.md),
-  the same bench with `crates/trame-jit/src/emit.rs` as it was before runs
-  were read with vectors. Check that file out from the commit before the
-  one that changes it and run the command to get it again.
+- **now**: [`2026-12-22-jit-compare-output.md`](2026-12-22-jit-compare-output.md),
+  at the commit that last changed this report;
+- **before units**: the same file at commit `d3182ed`, when a plan was
+  compiled as one piece
+  (`git show d3182ed:reports/2026-12-22-jit-compare-output.md`);
+- **before vectors**:
+  [`2026-12-22-jit-compare-before.md`](2026-12-22-jit-compare-before.md),
+  the bench of `d3182ed` with `crates/trame-jit/src/emit.rs` as it was one
+  commit earlier, when a run was read one byte at a time.
 
 What the measure is:
 
@@ -62,14 +65,14 @@ delimiting.
 
 | Input | Compiled | Reference engine | Nearest | Its time | Compiled is |
 |---|---:|---:|---|---:|---|
-| JSON, compact | 1.33 ms | 12.03 ms | serde_json validating | 968.7 µs | 1.4 times slower |
-| JSON, indented | 1.38 ms | 10.07 ms | serde_json validating | 917.8 µs | 1.5 times slower |
-| YAML, block style | 2.27 ms | 23.67 ms | saphyr-parser events | 18.92 ms | 8.3 times faster |
-| Base64, one line | 323.6 µs | 5.87 ms | base64-simd `check` | 20.4 µs | 16 times slower |
-| Lines of ASCII | 273.6 µs | 1.26 ms | `is_ascii` and memchr | 37.1 µs | 7.4 times slower |
-| JPEG, with its scan | 56.5 µs | 651.7 µs | by hand with memchr | 19.7 µs | 2.9 times slower |
-| PNG, 1.6 MiB | 30 ns | 401 ns | png `read_info` | 320 ns | 11 times faster |
-| WAV | 24 ns | 371 ns | img-parts | 133 ns | 5.5 times faster |
+| JSON, compact | 1.32 ms | 11.95 ms | serde_json validating | 984.6 µs | 1.3 times slower |
+| JSON, indented | 1.31 ms | 9.90 ms | serde_json validating | 929.9 µs | 1.4 times slower |
+| YAML, block style | 2.50 ms | 23.61 ms | saphyr-parser events | 19.08 ms | 7.6 times faster |
+| Base64, one line | 325.0 µs | 5.86 ms | base64-simd `check` | 20.5 µs | 15.9 times slower |
+| Lines of ASCII | 266.1 µs | 1.23 ms | `is_ascii` and memchr | 38.0 µs | 7.0 times slower |
+| JPEG, with its scan | 58.5 µs | 601.5 µs | by hand with memchr | 18.9 µs | 3.1 times slower |
+| PNG, 1.6 MiB | 31 ns | 408 ns | png `read_info` | 353 ns | 11.4 times faster |
+| WAV | 25 ns | 394 ns | img-parts | 134 ns | 5.4 times faster |
 
 ### What the figures say
 
@@ -78,22 +81,22 @@ delimiting.
 2. **Layouts driven by lengths cost nothing.** PNG and WAV take about 30 ns
    whatever the size of the file: the program reads a length and jumps. It
    is ahead of the hand-written parsers because it does less: img-parts
-   verifies every checksum of a PNG, which is why it takes 27 µs.
+   verifies every checksum of a PNG, which is why it takes 26.7 µs.
 3. **Syntaxes are in the range of the good parsers.** On JSON the compiled
-   plan runs at about 740 MiB/s: 1.4 to 1.5 times slower than serde_json
-   when it only validates, within 20 % of simd-json building its tape, 4.6
-   to 5.9 times faster than serde_json building a `Value`. On YAML it is 8
-   times faster than saphyr-parser, which accepts all of YAML where the
-   plan takes the block style only.
+   plan runs at about 761 MiB/s: 1.3 to 1.4 times slower than serde_json
+   when it only validates, within 14 % of simd-json building its tape, 4.3
+   to 5.3 times faster than serde_json building a `Value`. On YAML it is
+   7.6 times faster than saphyr-parser, which accepts all of YAML where
+   the plan takes the block style only.
 4. **Long runs of bytes no longer lose by 15 times.** The scan of a JPEG is
-   2.9 times slower than a hand-written scan on memchr, and lines of ASCII
-   7.4 times slower than the vectorised code of the standard library and
+   3.1 times slower than a hand-written scan on memchr, and lines of ASCII
+   7.0 times slower than the vectorised code of the standard library and
    memchr. Both lost by 15 times before; see below.
 5. **Base64 is where it still loses, by 16 times.** Its plan repeats a group
    of four digits. That is a repetition, not a run, and it is still read
    one byte at a time.
 6. **Small files rank the parsers the same way.** A call has no fixed cost
-   worth counting: the whole of `tiny.png` takes 30 ns.
+   worth counting: the whole of `tiny.png` takes 31 ns.
 
 ## Runs of bytes, sixteen at a time
 
@@ -117,7 +120,7 @@ A run now reads its first byte alone, then sixteen bytes at a time while
 the view has as many, then one byte at a time to the limit. A set is
 compared as at most four ranges, or as what is outside at most four ranges.
 
-| Input | Before | After | Times faster |
+| Input | Before vectors | Before units | Times faster |
 |---|---:|---:|---:|
 | JSON, compact | 1.61 ms | 1.33 ms | 1.2 |
 | JSON, indented | 1.62 ms | 1.38 ms | 1.2 |
@@ -139,32 +142,89 @@ changing each in `emit.rs`:
   Given to every set, it makes the code of the JSON plan 66 % larger; kept
   from small sets, whose runs are short, 8 %.
 
+The vector path made compiling slower: 6 % for JSON, 31 % for YAML, 70 %
+for lines of ASCII, whose only operation is a run (the tables of both
+outputs).
+
+## Code compiled unit by unit
+
+A plan was compiled as one piece: its rules called each other by index, and
+a field was a constant in the code. Each rule is now compiled alone, as a
+unit: its code reaches the rules it calls and the numbers of its fields
+through a record it is handed. A unit that is already compiled is not
+compiled again, in the same plan or in another (brief, 5.8).
+
+What it saves is the compilation itself. The last column is the time to
+compile a plan when its units are all there: 612 ns to 12.4 µs, 605 to 916
+times less than compiling it. A structure that differs from another by one
+rule pays for that rule only.
+
+| Plan | Rules | Units | Before units | Now | Units already compiled |
+|---|---:|---:|---:|---:|---:|
+| ASCII lines | 1 | 1 | 551.6 µs | 560.3 µs | 612 ns |
+| PNG | 2 | 2 | 572.6 µs | 625.1 µs | 945 ns |
+| RIFF | 2 | 2 | 627.7 µs | 665.9 µs | 1.1 µs |
+| base64 | 1 | 1 | 703.0 µs | 711.8 µs | 1.1 µs |
+| JPEG | 2 | 2 | 1.17 ms | 1.23 ms | 1.6 µs |
+| JSON | 5 | 5 | 3.43 ms | 3.78 ms | 5.3 µs |
+| YAML | 6 | 5 | 10.81 ms | 10.08 ms | 12.4 µs |
+
+In the YAML plan a mapping and a sequence are one unit: the same loop over
+entries of one indentation, which records another field and calls another
+rule in each. Five units are compiled for six rules, which is why that plan
+alone compiles faster than before. The others take 1 to 10 % longer: each
+unit has its own module of code.
+
+What it costs is a call through the record instead of a direct one.
+
+| Input | Before units | Now | Ratio |
+|---|---:|---:|---:|
+| JSON, compact | 1.33 ms | 1.32 ms | 0.99 |
+| JSON, indented | 1.38 ms | 1.31 ms | 0.95 |
+| YAML, block style | 2.27 ms | 2.50 ms | 1.10 |
+| Lines of ASCII | 273.6 µs | 266.1 µs | 0.97 |
+| JPEG, with its scan | 56.5 µs | 58.5 µs | 1.04 |
+| Base64, one line | 323.6 µs | 325.0 µs | 1.00 |
+| sample.json | 671 ns | 739 ns | 1.10 |
+| compact.json | 395 ns | 423 ns | 1.07 |
+| sample.yaml | 989 ns | 1.0 µs | 1.01 |
+| tiny.jpg | 182 ns | 194 ns | 1.07 |
+| tiny.png | 30 ns | 31 ns | 1.03 |
+| tiny.wav | 23 ns | 25 ns | 1.09 |
+
+- **JSON does not move**, with five rules that call each other for every
+  value. A call through the record is not what costs.
+- **YAML is 10 % slower.** The cause is not established. The likeliest is
+  the unit that a mapping and a sequence now share: one place in the code
+  calls two different rules, which a processor predicts less well.
+- **Small files are up to 10 % slower**: a few nanoseconds more per file.
+
 ## From a plan to code
 
-| Plan | Rules | Before | After | Text of the IR | Text to code |
-|---|---:|---:|---:|---:|---:|
-| ASCII lines | 1 | 324.1 µs | 551.6 µs | 6 820 bytes | 678.9 µs |
-| PNG | 2 | 559.7 µs | 572.6 µs | 7 272 bytes | 711.9 µs |
-| RIFF | 2 | 618.1 µs | 627.7 µs | 7 687 bytes | 771.4 µs |
-| base64 | 1 | 707.2 µs | 703.0 µs | 10 077 bytes | 876.5 µs |
-| JPEG | 2 | 1.04 ms | 1.17 ms | 14 838 bytes | 1.40 ms |
-| JSON | 5 | 3.23 ms | 3.43 ms | 47 147 bytes | 4.15 ms |
-| YAML | 6 | 8.28 ms | 10.81 ms | 159 377 bytes | 12.87 ms |
+| Plan | Rules | Units | Text of the IR | Plan to code | Text to code | Units already compiled |
+|---|---:|---:|---:|---:|---:|---:|
+| ASCII lines | 1 | 1 | 6 853 bytes | 560.3 µs | 691.0 µs | 612 ns |
+| PNG | 2 | 2 | 7 423 bytes | 625.1 µs | 773.3 µs | 945 ns |
+| RIFF | 2 | 2 | 7 834 bytes | 665.9 µs | 815.2 µs | 1.1 µs |
+| base64 | 1 | 1 | 10 120 bytes | 711.8 µs | 883.3 µs | 1.1 µs |
+| JPEG | 2 | 2 | 15 134 bytes | 1.23 ms | 1.48 ms | 1.6 µs |
+| JSON | 5 | 5 | 47 205 bytes | 3.78 ms | 4.51 ms | 5.3 µs |
+| YAML | 6 | 5 | 143 912 bytes | 10.08 ms | 11.95 ms | 12.4 µs |
 
-- **Compiling takes 0.6 to 11 ms**, and follows the size of the code: 68 to
-  82 µs for each thousand bytes of intermediate representation, for all
-  seven plans. The size of a structure predicts what compiling it costs.
-- **The vector path made compiling slower**: 6 % for JSON, 31 % for YAML,
-  70 % for lines of ASCII, whose only operation is a run.
+- **Compiling takes 0.6 to 10 ms**, and follows the size of the code:
+  70 to 85 µs for each thousand bytes of intermediate representation,
+  for all seven plans. The size of a structure predicts what compiling it
+  costs.
 - **When compiling earns its cost back.** Against the reference engine, the
-  JSON plan earns its 3.4 ms back after about 330 KiB of input, and the PNG
-  plan its 0.6 ms after some 1 500 files. A structure tried on a few small
-  files is cheaper in the reference engine; one that runs over a corpus is
-  worth compiling.
+  JSON plan earns its 3.8 ms back after about 360 KiB of input, and the
+  PNG plan its 0.6 ms after some 1 700 files. A structure tried on a few
+  small files is cheaper in the reference engine; one that runs over a
+  corpus is worth compiling; one whose units are already compiled is worth
+  compiling at once.
 - **Text saves nothing on arrival.** Compiling from the text costs 19 to
-  25 % more than compiling from the plan: reading the text back costs more
-  than building the functions. It is compiled code in a shared cache that
-  saves the work.
+  24 % more than compiling from the plan: reading the text back costs
+  more than building the functions. It is compiled code in a shared cache
+  that saves the work.
 
 ## Next
 
@@ -172,3 +232,5 @@ changing each in `emit.rs`:
   pairs of hexadecimal digits, read as a run cut to a multiple.
 - Vectors of 32 bytes where the processor has them: Cranelift generates
   128-bit vector code only, which is why a scan on memchr stays ahead.
+- Whether the YAML plan gets its 10 % back when a mapping and a sequence
+  are compiled apart.

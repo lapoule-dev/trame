@@ -298,10 +298,12 @@ They are not walked node by node with name lookups either.
   identified by its content hash (5.7), and the program of a structure is
   assembled from the units of its parts. A part that is already compiled,
   in this process or in the shared cache, is not compiled again: its
-  intermediate representation or its machine code is reused. A unit names
-  the units it calls by their hash, never by their place in one structure,
-  so the same code serves every structure that holds the part. A child that
-  differs from its parent by a few nodes compiles those nodes only.
+  intermediate representation or its machine code is reused. The code of a
+  unit names nothing outside itself: which units it calls and which fields
+  it records are handed to it when a program is put together. So the same
+  code serves every structure that holds the part, wherever it stands and
+  whatever it is wired to, and a child that differs from its parent by a
+  few nodes compiles those nodes only.
 - **Compiled by default, in tiers.** Compiled code is how a structure
   normally runs, whatever the size of the corpus. Compiling has a cost,
   which follows the size of the structure, and it is earned back over the
@@ -838,9 +840,12 @@ Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
     result.
 19. **What a unit is (5.8).** Reading to confirm: a unit is a named piece,
     that is a type, a layer or a composite; the nodes inside it are
-    compiled in line. A call between units costs a few nanoseconds, so a
-    small unit used in a hot loop may later be copied into its caller, as a
-    further tier.
+    compiled in line. As implemented, it is a rule of a plan, and its key
+    is the hash of its own body: two rules that differ only by what they
+    call and record are one unit. This key is not the content hash of a
+    node (5.3), which also covers what the node holds. A call between
+    units goes through a record; a small unit used in a hot loop may later
+    be copied into its caller, as a further tier.
 20. **Freeing compiled units (5.8).** Search creates units without end, and
     machine code is not freed unit by unit. Units need generations, or a
     limit and an eviction rule.
