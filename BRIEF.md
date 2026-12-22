@@ -321,6 +321,13 @@ They are not walked node by node with name lookups either.
 - **Plan.** A structure is lowered to a plan before it runs: names resolved
   to slots, constant sizes folded, runs of fixed-size fields fused under one
   bounds check.
+- **A run ends.** Whatever the plan and the bytes, a run takes a bounded
+  number of steps and then gives up, with an error of its own: a
+  structure that is wrong, or a file made to cost, takes milliseconds
+  and not hours. Both engines count the same steps and give up on the
+  same plans and bytes. The search runs structures nobody has read on
+  files nobody has checked: it needs every one of them to end. As built:
+  section 14, point 48.
 - **Generated machine code.** The engine compiles a plan to optimised native
   code at run time with Cranelift, a dedicated code-generation crate, rather
   than a generator of our own. Compiled code is cached by node hash.
@@ -957,7 +964,8 @@ Raised by the model and the importer (5.2):
 Raised by lowering structures to plans (5.8):
 
 22. **Where a plan and Kaitai differ.** Numbers are 64 bits wide and wrap;
-    every round of a repetition takes at least one byte; a division is by
+    every round of a repetition takes at least one byte (no longer of
+    one with a count: point 48); a division is by
     a constant power of two; a computed instance is a number whatever its
     `if` says; a field that was not read, under a condition that did not
     hold, is 0 where it is named, where Kaitai stops. To settle for each:
@@ -1196,6 +1204,9 @@ Raised by the decision on what parsing gives (5.9):
     that limit: 21 bytes take 1.7 s in the reference engine. A run needs a
     bound on its work, the same in both engines. A long list read through
     instances, sound and with no loop, also ends at the limit of depth.
+    The bound is there (point 48): those 21 bytes now take milliseconds.
+    The structure that holds itself and the long list still end at the
+    limit of depth.
 37. **Compiled units on disk (5.8, step 6 of 11.1).** As built, to
     confirm. A store is a directory with one file for each unit: its
     machine code and its tables, under a name that is the hash of the key
@@ -1253,6 +1264,7 @@ Raised by the decision on what parsing gives (5.9):
     moves forward stops sound files, an Ogg page with a segment of
     length 0, an `rpm` with empty elements: with a bound on the work of a
     run (point 36), a counted repetition could let a round read nothing.
+    It does (point 48).
     One description needs 18 numbers kept where a rule has 16 slots
     (`MAX_SLOTS`). A computed instance that names the place in the stream
     and is an argument of the elements of an array that is an instance
@@ -1502,7 +1514,7 @@ Raised by the decision on what parsing gives (5.9):
       values the test suite states for it are found. The first measure
       on the test suite is the report of 2026-12-22 on Kaitai's tests:
       337 of 339 imported, 333 read with their imports, 257 lowered; and
-      of its 320 specifications 228 pass (point 46);
+      of its 320 specifications 229 pass (point 46);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1568,8 +1580,8 @@ Raised by the decision on what parsing gives (5.9):
 46. **What Kaitai's test suite says (step 2 of 11.1, point 44).** The
     `suite` command reads each of the 320 specifications with both
     engines and judges its asserts (report of 2026-12-22 on the suite):
-    228 pass, 69 are refused by the lowering, 11 are not fully judged,
-    12 contradict trame, and the engines never disagree. As built, to
+    229 pass, 69 are refused by the lowering, 11 are not fully judged,
+    11 contradict trame, and the engines never disagree. As built, to
     confirm:
     - what is judged is the data trame writes, the JSON, walked beside
       the model. A computed value is not in it: the evaluator of
@@ -1587,10 +1599,10 @@ Raised by the decision on what parsing gives (5.9):
     Faults of trame that the suite shows, to fix: the padding of bytes
     and strings is cut before the terminator is looked for, and Kaitai
     looks for the terminator first (point 31 said the opposite, as a
-    reading); a string in UTF-16 ends at one zero byte, not at two; a
-    repetition whose element takes no byte is refused, and Kaitai reads
-    it (points 22 and 38); an instance of the type's own type is read
-    without end (point 36, decided). A reading to change: `_root`, in a
+    reading); a string in UTF-16 ends at one zero byte, not at two; an
+    instance of the type's own type is read without end (point 36,
+    decided). A fourth, a repetition whose element takes no byte being
+    refused where Kaitai reads it, is fixed (point 48). A reading to change: `_root`, in a
     first type that reads itself, is the outermost structure, where for
     trame each is its own root.
 
@@ -1644,6 +1656,49 @@ Raised by the decision on what parsing gives (5.9):
     does is there. Missing in the model: a line end after the last
     line, which the `base64` command writes, and the name and the date
     of a gzip header.
+48. **The work of a run (5.8, points 36 and 38).** As built, to confirm:
+    - a run counts steps: a rule entered, the first included; a round of
+      a repetition begun, the one that ends a repetition with no count
+      included; and each 16 whole bytes that one run of bytes goes over.
+      What was tried and given up stays counted;
+    - past its bound a run gives up, with an error that is neither a
+      match nor a failure. The bound is that of the caller, or 2^18
+      steps and 16 for each byte of the input. Of the files of the
+      corpus that are read, the one that takes the most for its size
+      takes 1.83 steps a byte;
+    - both engines count the same and give up at the same step: compiled
+      code keeps the count in its context. Units stored before do not
+      count, and are not taken;
+    - a round of a repetition with a count may read nothing. A count
+      larger than the bytes left still fails at once where an element
+      takes a byte at least, which is worked out from the whole plan
+      before the run; a negative count fails. A repetition with no
+      count keeps the rule: each of its rounds moves.
+
+    What it costs, by the bench `compare` of `trame-jit` on a busy
+    machine, where a few percent are not a result: some 10 ns for a run,
+    about a tenth on base64 and on a large JPEG in compiled code,
+    nothing found in the reference engine. To measure again on a quiet
+    machine. The constants of the tiers (5.8) were not fitted again.
+
+    Raised:
+    - a sound file can give up. Reading again the elements before one
+      (point 38) costs the square of their number: 400 elements take
+      161 601 steps for 1 603 bytes, under the 2^18 that every run has,
+      and some 540 would not pass. The way out is a lowering that does
+      not read again, not a larger bound;
+    - a file that states more elements than it can hold, of a kind that
+      reads nothing, gives up where it did not match before: one file of
+      the corpus, a list of 1 696 165 225 elements of a type the
+      description has no case for. `trame check` then answers in
+      under a tenth of a second with compiled code and in half a second
+      with the reference engine;
+    - the bound grows with the input, and so does what a run that
+      explodes holds before it gives up: on 10 MB, 160 million steps,
+      and the fields kept until then were not measured;
+    - what a search asks of a run is less than what a file read once
+      may take: the caller's bound is there for it, and its value is to
+      be chosen with the search.
 
 ## 15. References
 
