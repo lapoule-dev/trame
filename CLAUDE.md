@@ -124,6 +124,10 @@ cargo test
 
   It does not reach rules that are held in data, such as a grammar written
   as a plan: those are broken by hand.
+
+  `trame_core::lower` is tested from `trame-ksy`, where a structure can be
+  written as a description: add `--test-package trame-core --test-package
+  trame-ksy` to break it.
 - A test ends on its own whatever the code does: a search has a limit.
 - Parsers and engines are tested on real bytes, not only synthetic ones.
 - Anything that recurses over untrusted input has a stated bound and a test
@@ -145,6 +149,8 @@ crates/
   trame-core    structure language; later views, parse, serialize
     model       the grammar of Kaitai Struct as typed Rust: types, fields,
                 instances, parameters, enums
+    lower       a structure of the model written as a plan, or every
+                construct a plan cannot say yet, by name
     expr        expression language: parser, storage form, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine,
@@ -155,7 +161,8 @@ crates/
                 and when that pays (tiers), checked against the reference
                 engine; the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
-                model, construct census
+                model, descriptions read with their imports, construct
+                census, coverage reports
 reports/        dated Markdown reports, with the command behind every number
 ```
 

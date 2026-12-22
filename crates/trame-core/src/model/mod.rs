@@ -19,6 +19,28 @@
 use crate::expr::Expr;
 use crate::prim::{Kind, Order, Prim};
 
+/// A description and those it imports, directly or not.
+///
+/// A name that a description does not define is looked up among the
+/// descriptions it imports, by the name of their root type.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Library {
+    /// The first is the description that is read with.
+    pub roots: Vec<Type>,
+    /// For each description, where those it imports are in `roots`.
+    pub imports: Vec<Vec<usize>>,
+}
+
+impl Library {
+    /// A description that imports nothing.
+    pub fn alone(root: Type) -> Library {
+        Library {
+            roots: vec![root],
+            imports: vec![Vec::new()],
+        }
+    }
+}
+
 /// The name of a type or of an enum as it is written where it is used:
 /// `a::b` is `["a", "b"]`. It is looked up from the type that uses it
 /// outwards.
@@ -297,6 +319,17 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_description_alone_is_a_library_that_imports_nothing() {
+        let root = Type {
+            id: "alone".into(),
+            ..Type::default()
+        };
+        let library = Library::alone(root.clone());
+        assert_eq!(library.roots, [root]);
+        assert_eq!(library.imports, [Vec::<usize>::new()]);
+    }
 
     #[test]
     fn a_number_takes_the_order_it_is_given_unless_it_has_its_own() {
