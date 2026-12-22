@@ -647,7 +647,11 @@ benchmark exists.
   files against the reference Kaitai tools run outside this code base. Record the licence of every description and file.
 - **Corpus.** One dataset partitioned by file type, mixing text files, C
   sources, known binary formats, video, borderline cases and invented
-  formats. The files live in a store outside git; git holds the manifest.
+  formats. The files live in a store outside git; git holds the manifest:
+  for each file its type, the repository and the commit it comes from, its
+  path there, the licence its source states, its size and its hash. A
+  command fetches the files into the store and checks them against the
+  manifest; a file is in the store under its type and its hash.
 - **Null inputs.** 1,000 files: uniform random, encrypted, compressed.
 - **Regimes.** Each format is run with 1 sample and with 5 samples.
 - **Split.** A development set and a sealed test set, split **by format
@@ -1054,6 +1058,18 @@ Raised by the decision on what parsing gives (5.9):
     writing is its version: changing the writing changes every hash, and
     what was cached starts again from nothing. This hash is not the key
     of a unit (point 19), which says how a rule is compiled.
+33. **The corpus (9).** As built, to confirm. A type of the corpus is, for
+    a format of the Kaitai gallery, the path of its description there. A
+    file is taken from a public git repository at a commit, and checked
+    by its size and its hash before it enters the store. Its licence is
+    what the source states for the file where it does, else for the
+    repository; that may not cover a file the repository took from
+    elsewhere, and `unstated` says that nothing is stated. One source
+    waives all rights in the words of CC0 without naming it, and is
+    recorded as CC0. The first files are of the formats that were
+    lowered when they were gathered: up to three a format, the small
+    ones first. Formats with no file that may be fetched this way stay
+    out until one is found (point 29).
 
 ## 15. References
 

@@ -160,6 +160,16 @@ cargo test
 Descriptions and sample files written by others are not committed: each has
 its own licence. A report names the source and the revision it used.
 
+The files of the corpus are named by `corpus/manifest.tsv`: for each, its
+type, the repository and the commit it comes from, its path there, the
+licence its source states, its size and its hash. They are fetched into a
+directory outside the repository, and checked there:
+
+```sh
+cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
+cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
+```
+
 The other engineering rules are in section 13 of the brief.
 
 ## Layout
@@ -189,6 +199,10 @@ crates/
                 census, coverage reports
   trame-cli     a parser from a description (`Parser`: description, plan,
                 engine, data) and the `trame` command: `parse`, `check`
+  trame-bench   the benchmark; for now the corpus only: its manifest, and
+                the `corpus` command that fetches the files into a store
+                and checks it
+corpus/         manifest.tsv: the files of the corpus, which stay out of git
 reports/        dated Markdown reports, with the command behind every number
 ```
 
