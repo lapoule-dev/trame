@@ -69,10 +69,25 @@
 //! fails then.
 //!
 //! The span of a bit field is the bytes that hold its bits, so two bit
-//! fields may share a byte, and its number is worked out from those bytes.
-//! A field that is not a bit field starts at the next whole byte, as in
-//! Kaitai. Where a bit field stands depends on no value: one that is
-//! repeated, under a condition or in a choice of types is refused.
+//! fields may share a byte, and its number is worked out from those bytes:
+//! nine of them for 64 bits that do not start a byte. Kaitai keeps with a
+//! stream the bits left of the byte that the last bit field took from: the
+//! next bit field goes on from them, and what is read from whole bytes
+//! drops them, only when it is read. How many bits of a byte the fields
+//! before a bit field took is known here as long as no value decides it.
+//! After a condition, a choice of types or a repetition it may be one of
+//! several counts: a slot then says which, and the bit field is written
+//! once for each. Until a byte is finished the plan stays at its start;
+//! `_io.pos` is then after it and `_io.eof` does not hold, as in Kaitai.
+//!
+//! Every round of a loop of a plan moves forward, and a bit field may not:
+//! bit fields that are repeated are read several to a round, as many as it
+//! takes to come back to the same place in a byte. Those that do not make
+//! a round are written one by one, each after a check that it is there.
+//! A repeated choice of types that has bit fields chooses once for all its
+//! elements, unless each of its types takes whole bytes. An element of
+//! repeated bits that an expression names is found in the bytes of the
+//! array, by its place.
 //!
 //! A size (`header._sizeof`, `sizeof<header>`, `_sizeof` for the type an
 //! expression stands in) is a number known before anything is read, as in
@@ -135,6 +150,23 @@
 //! - Kaitai reads an instance when it is asked for, and a plan reads them
 //!   all: a file in which an instance that nobody asks for cannot be read
 //!   does not match. One under an `if` that does not hold is not read.
+//! - A structure read from the stream of the one that holds it starts and
+//!   ends with a whole byte. Kaitai would go on with the bits left of a
+//!   byte, from one structure into the other: where that always happens the
+//!   description is refused, and where a value decides it there is no
+//!   match. Nothing is lost when the structure starts by reading whole
+//!   bytes, or when what follows it always does: the bits are dropped
+//!   there, as Kaitai drops them.
+//! - Once a byte that bit fields left unfinished is passed, a plan does
+//!   not know that bits were left. Kaitai does until the next read, and
+//!   says until then that its stream is not at its end. A structure, an
+//!   element of a repeated field or a field that always reads whole
+//!   bytes, when it asks for `_io.eof` before it reads anything, is told
+//!   yes where Kaitai says no, if that byte was the last of the stream.
+//! - Kaitai goes to an instance when an expression first names it, and its
+//!   stream then forgets the byte it had not finished. A plan reads the
+//!   instance before the field that names it: where a byte may be
+//!   unfinished there, the description is refused.
 //! - Structures that instances put inside one another without end, as a
 //!   list whose last element points back at its first, go as deep as an
 //!   engine goes, which is an error.

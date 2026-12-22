@@ -3,12 +3,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::model::{Endian, InstanceBody, Type, What};
+use crate::model::{Endian, InstanceBody, Type};
 use crate::plan::build::case;
 use crate::plan::{MAX_SLOTS, Num, Op, Rule};
 use crate::prim::Order;
 
-use super::bits::Bits;
 use super::divisions::{divides, guard};
 use super::refusals::HANDED;
 use super::scope::{It, Scope};
@@ -76,8 +75,12 @@ impl<'a> Lowerer<'a> {
             stream: None,
             own: false,
             bits: None,
+            shared: [None; 4],
+            taken: Num::Const(0),
+            past: false,
             it: It::Nothing,
             index: None,
+            step: 0,
             at: path.clone(),
             depth: 0,
             expanding: Vec::new(),
@@ -172,9 +175,8 @@ impl<'a> Lowerer<'a> {
     fn seq(&mut self, scope: &mut Scope, ty: &'a Type) -> Op {
         let path = self.nodes[scope.ty].path.clone();
         let mut ops = Vec::new();
-        // The byte that the last bit field left unfinished: how many of its
-        // bits are taken, and in which order.
-        let mut unfinished: Option<(usize, Order)> = None;
+        // Where each field stands in a byte.
+        let stands = self.stands(scope.ty);
         for (index, attr) in ty.seq.iter().enumerate() {
             let name = match &attr.id {
                 Some(id) => id.clone(),
@@ -182,25 +184,12 @@ impl<'a> Lowerer<'a> {
             };
             scope.at = format!("{path}/{name}");
             scope.read = index;
-            scope.bits = None;
-            if let What::Bits { width, order } = attr.what {
-                let order = order.unwrap_or_else(|| self.bit_order(scope.ty));
-                let (taken, before) = unfinished.unwrap_or((0, order));
-                let next = ty.seq.get(index + 1).map(|next| &next.what);
-                scope.bits = Some(Bits {
-                    taken,
-                    order,
-                    turned: before != order,
-                    followed: matches!(next, Some(What::Bits { .. })),
-                });
-                let left = (taken + usize::from(width)) % 8;
-                unfinished = (left != 0).then_some((left, order));
-            } else {
-                unfinished = None;
-            }
+            ops.extend(self.stand(scope, attr, stands[index]));
             scope.release();
             ops.extend(self.attr(scope, attr));
         }
+        // How many bits the last field left taken stays said: a caller
+        // may ask.
         scope.bits = None;
         scope.read = ty.seq.len();
         for (index, instance) in ty.instances.iter().enumerate() {

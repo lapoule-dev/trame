@@ -11,6 +11,7 @@ use crate::model::{Attr, Endian, InstanceBody, Repeat, What};
 use crate::plan::build::{ahead, at, num, set, slot, times};
 use crate::plan::{MAX_SLOTS, Num, Op, Rule};
 
+use super::bits::in_bits;
 use super::casts::seen;
 use super::fields::sort;
 use super::names::Found;
@@ -418,8 +419,9 @@ impl<'a> Lowerer<'a> {
         among: &BTreeSet<i64>,
     ) -> Num {
         let attr = self.attr_at(array.owner, array.field);
-        if let What::Bits { .. } = attr.what {
-            return self.bad(scope, "bits/repeated");
+        // Bits are found in the bytes that hold them, by their place.
+        if let (What::Bits { .. }, None) = (&attr.what, &member) {
+            return self.bit_again(scope, &array, [place, count, index]);
         }
         let value = scope.borrow();
         let mut members = Vec::new();
@@ -547,7 +549,17 @@ impl<'a> Lowerer<'a> {
             bits: None,
             at: format!("{}/{name}", self.nodes[again.owner].path),
         };
+        // A choice that has bits is read again as it was read, when each of
+        // its types takes whole bytes.
+        if in_bits(&attr.what) {
+            self.whole_again(scope, attr);
+            frame.bits = self.alone(again.owner, attr);
+        }
         scope.swap(&mut frame);
+        // An element starts at a whole byte, and its rounds are its own.
+        let taken = std::mem::replace(&mut scope.taken, num(0));
+        let (past, step) = (scope.past, scope.step);
+        (scope.past, scope.step) = (false, 0);
         let (of, number) = (again.of.clone(), again.number);
         let outer_index = scope.index.replace(None);
         let outer_ops = std::mem::take(&mut scope.before);
@@ -558,6 +570,7 @@ impl<'a> Lowerer<'a> {
         let again = std::mem::replace(&mut scope.again, outer);
         scope.before = outer_ops;
         let index = std::mem::replace(&mut scope.index, outer_index);
+        (scope.taken, scope.past, scope.step) = (taken, past, step);
         scope.swap(&mut frame);
         let chained = again.is_some_and(|again| again.chained);
         (ops, index.flatten(), chained)

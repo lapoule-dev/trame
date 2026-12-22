@@ -77,11 +77,25 @@ pub(super) struct Scope {
     /// Whether the field being written is read too: its checks come after
     /// it, and may name it.
     pub(super) own: bool,
-    /// The field being written, when it is a bit field.
+    /// Where the field being written stands in a byte, when it is a bit
+    /// field, a choice of types that has some, or what may follow a byte
+    /// that bit fields left unfinished.
     pub(super) bits: Option<Bits>,
+    /// The slots that the bit fields of the rule share, once asked for: one
+    /// for each [`Shared`](super::bits::Shared).
+    pub(super) shared: [Option<usize>; 4],
+    /// How many bits of a byte are taken where the expression being written
+    /// is worked out.
+    pub(super) taken: Num,
+    /// Whether the plan is past the byte they are taken from, and not at
+    /// its start.
+    pub(super) past: bool,
     pub(super) it: It,
     /// Inside a repetition: the slot that counts its rounds, once asked for.
     pub(super) index: Option<Option<usize>>,
+    /// The place of the element being written in its round, when a round
+    /// reads several.
+    pub(super) step: usize,
     /// The type and the field being written, for what is refused.
     pub(super) at: String,
     /// How deep the expression being written is.

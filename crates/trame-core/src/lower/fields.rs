@@ -8,6 +8,7 @@ use crate::plan::build::{
 use crate::plan::{Num, Op};
 use crate::prim::Kind;
 
+use super::bits::Bits;
 use super::bytes::{cut, measured, text, up_to};
 use super::instances::Away;
 use super::numbers::word;
@@ -96,11 +97,21 @@ impl<'a> Lowerer<'a> {
         scope.flush(&mut first);
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
         scope.ahead = away.is_none();
-        let count = match &attr.repeat {
+        let mut count = match &attr.repeat {
             Some(Repeat::Times(count)) => self.num(scope, count),
             _ => num(0),
         };
         scope.flush(&mut ops);
+        // Where the field stands in a byte: its elements may be told
+        // another place.
+        let stands = scope.bits;
+        let in_rounds = self.in_rounds(scope, attr);
+        let mut after = Vec::new();
+        if !in_rounds {
+            let (before, passed) = self.around_rounds(scope, attr, &mut count);
+            ops.extend(before);
+            after = passed;
+        }
         let counted = attr.repeat.is_some() && self.counted.contains(&(scope.ty, scope.place()));
         let counter = match counted {
             true => self.counter(scope, attr, &count),
@@ -129,13 +140,23 @@ impl<'a> Lowerer<'a> {
         let sort = sort(&attr.what);
         let value = (wanted && sort.is_none()).then(|| scope.hold(name));
 
-        // One element, with what is checked of it.
         scope.index = attr.repeat.as_ref().map(|_| counter);
+        if in_rounds {
+            // Bit fields are read several to a round.
+            scope.ahead = false;
+            let read = self.repeated_bits(scope, attr, id, count, value);
+            let counter = scope.index.take().flatten();
+            ops.extend(counter.map(|counter| set(counter, 0)));
+            ops.extend(read);
+            return self.placed_or_not(scope, attr, stands, (away, cond), (placed, first, ops));
+        }
+        // One element, with what is checked of it.
         let mut one = match text(sort) {
             Some(_) => self.recognised(scope, attr),
             None => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value));
+        scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
         match (&attr.valid, value, sort) {
@@ -210,13 +231,34 @@ impl<'a> Lowerer<'a> {
             }
             Some(Repeat::Many { .. }) => ops = vec![self.no(scope, "enrich/text")],
         }
+        ops.append(&mut after);
+        self.placed_or_not(scope, attr, stands, (away, cond), (placed, first, ops))
+    }
+
+    /// What reads an attribute, where it is and when its condition holds:
+    /// `placed` is what its place needs, `first` what its condition does.
+    fn placed_or_not(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        stands: Option<Bits>,
+        (away, cond): (Option<Away>, Option<Num>),
+        (placed, mut first, mut ops): (Vec<Op>, Vec<Op>, Vec<Op>),
+    ) -> Vec<Op> {
         (scope.stream, scope.ahead) = (None, true);
         if let Some(Away { pos, end, good, .. }) = away {
             let found = at(pos, end, Op::Seq(ops));
             ops = placed.into_iter().chain(good).chain([found]).collect();
         }
+        // How many bits are taken once the field is read, or passed over.
+        scope.bits = stands;
+        scope.settle(&attr.what);
         if let Some(cond) = cond {
-            first.push(switch_or(cond, [case(0, nothing())], Op::Seq(ops)));
+            first.push(switch_or(
+                cond,
+                [case(0, scope.passed_over())],
+                Op::Seq(ops),
+            ));
             ops = first;
         }
         // What the field needs is read before it, whether it is read or not.
@@ -227,6 +269,20 @@ impl<'a> Lowerer<'a> {
 
     /// One element of an attribute, as a field, with what must follow it.
     pub(super) fn element(
+        &mut self,
+        scope: &mut Scope,
+        attr: &'a Attr,
+        what: &'a What,
+        value: Option<usize>,
+    ) -> Vec<Op> {
+        // What is read from whole bytes passes the byte that bit fields
+        // left unfinished.
+        let mut ops = self.on_a_byte(scope, attr, what);
+        ops.extend(self.read_as(scope, attr, what, value));
+        ops
+    }
+
+    fn read_as(
         &mut self,
         scope: &mut Scope,
         attr: &'a Attr,
@@ -255,7 +311,7 @@ impl<'a> Lowerer<'a> {
                 let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
                 self.raw(scope, attr, Some((encoding, *zero_ended)))
             }
-            What::Bits { width, .. } => self.bits(scope, attr, usize::from(*width), value),
+            What::Bits { .. } => self.bits(scope, attr, what, value),
             What::User { path, args } => {
                 let id = self.field(scope, attr, Reading::Structure);
                 self.user(scope, attr, id, path, args)
@@ -276,6 +332,7 @@ impl<'a> Lowerer<'a> {
                     }
                 };
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
+                    self.not_nested(scope, what);
                     let mut body = self.element(scope, attr, what, value);
                     let code = self.type_of(scope.ty, what);
                     let code = code.and_then(|ty| self.code(scope.ty, place, ty));
@@ -291,8 +348,8 @@ impl<'a> Lowerer<'a> {
                 // given an extent stay bytes, and nothing is read otherwise.
                 let default = default.unwrap_or_else(|| {
                     let mut body = match &attr.extent {
-                        Some(_) => self.raw(scope, attr, None),
-                        None => Vec::new(),
+                        Some(_) => self.element(scope, attr, &What::Bytes, None),
+                        None => vec![scope.passed_over()],
                     };
                     body.extend(kind.map(|kind| set(kind, 0)));
                     Op::Seq(body)

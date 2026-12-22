@@ -2557,20 +2557,10 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
     );
     assert_eq!(refused(&bits(&["b8", "b4le", "b4le"])), ["lowered"]);
     assert_eq!(refused(&bits(&["b4", "u1", "b4le"])), ["lowered"]);
-    // A field reaches over eight bytes at most.
+    // A field may reach into a ninth byte.
     assert_eq!(refused(&bits(&["b4", "b60"])), ["lowered"]);
-    assert_eq!(
-        refused(&bits(&["b4", "b61"])),
-        ["t/f1: bits/over more than eight bytes"]
-    );
-    assert_eq!(
-        refused(&bits(&["b1", "b64"])),
-        ["t/f1: bits/over more than eight bytes"]
-    );
-    assert_eq!(
-        refused(&bits(&["b7", "b64", "b1"])),
-        ["t/f1: bits/over more than eight bytes"]
-    );
+    assert_eq!(refused(&bits(&["b4", "b61"])), ["lowered"]);
+    assert_eq!(refused(&bits(&["b7", "b64", "b1"])), ["lowered"]);
 
     // A type that ends inside a byte has its stream to itself, or whoever
     // reads next would start from the middle of that byte.
@@ -3350,15 +3340,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     // The description is lowered when the field is one a plan can say.
     assert_eq!(refused(&with_field("    size: 1")), ["lowered"]);
     let cases: &[(&str, &str)] = &[
-        (
-            "    type: b4\n    repeat: expr\n    repeat-expr: 2",
-            "bits/repeated",
-        ),
-        ("    type: b4\n    if: n == 1", "bits/under a condition"),
-        (
-            "    type:\n      switch-on: n\n      cases:\n        1: b4\n        2: u1",
-            "bits/in a choice of types",
-        ),
         ("    type: missing", "type/not found"),
         ("    type: pair::missing", "type/not found"),
         (
