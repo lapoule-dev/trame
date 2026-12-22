@@ -35,9 +35,13 @@
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
 //!   would let its rule go deeper is an error, not a failure.
+//!
+//! Where an input does not match, [`run_explained`] says how far the
+//! reference engine went and what stopped it there.
 
 pub mod build;
 mod check;
+mod explain;
 pub mod known;
 mod run;
 #[cfg(test)]
@@ -45,6 +49,7 @@ mod tests;
 mod unit;
 
 pub use check::PlanError;
+pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained};
 pub use run::{Error, MAX_FIELDS, Parsed, Span, Work, run, run_counted};
 pub use unit::Unit;
 
@@ -63,9 +68,9 @@ pub const MAX_NESTING: usize = 32;
 /// pass this bound, whether or not the input leads there.
 ///
 /// The reference engine recurses once per level. At this depth it was
-/// measured to need a little over 1 MiB of stack in a debug build (1120 KiB
-/// are enough, 1088 KiB are not) and 224 KiB in a release build, so the
-/// 2 MiB of an ordinary thread are enough.
+/// measured to need about 1.25 MiB of stack in a debug build (1280 KiB are
+/// enough, 1216 KiB are not) and 224 KiB in a release build (256 KiB for
+/// [`run_explained`]), so the 2 MiB of an ordinary thread are enough.
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
