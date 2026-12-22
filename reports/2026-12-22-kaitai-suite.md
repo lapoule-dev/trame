@@ -44,17 +44,17 @@ the error expected: the 30 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 231 |
-| refused: the description is not lowered | 67 |
+| passes | 247 |
+| refused: the description is not lowered | 59 |
 | not judged: what could be judged holds, an assert could not be | 11 |
-| fails | 9 |
+| fails | 1 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 161 asserts on bytes that were read, 1 113 hold. Of the 231 that
-pass, 201 pass on values and 30 on an error expected.
+Of the 1 193 asserts on bytes that were read, 1 163 hold. Of the 247 that
+pass, 217 pass on values and 30 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -63,35 +63,38 @@ its work (brief, section 14, point 48). Two more pass since every
 description of the suite is read (point 49): `imports_abs`, which
 imports from the gallery, given to the command with `-I`; and
 `expr_fstring_0`, whose seven strings with values inside are worked out
-by the evaluator alone, no engine having them.
+by the evaluator alone, no engine having them. Sixteen more pass since
+terminators and padding are read as the suite says (point 50): eight
+that failed, and eight that were refused, a structure being read up to
+a terminator or in bytes that a terminator or padding cuts.
 
 ## What fails, by cause
 
-Eleven specifications contradict trame. Three causes are faults of
-trame, one is a reading that Kaitai does not share, one is not a fault.
+Three specifications contradict trame: one fault of trame, one reading
+that Kaitai does not share, and one that is not a fault. At the first
+measure there were eleven; the two causes of the eight others are
+fixed, and kept in the table.
 
 | Cause | Specifications | Whose |
 |---|---|---|
-| The padding is cut before the terminator is looked for. With the same byte as `terminator` and `pad-right`, and `include: true`, Kaitai keeps the terminator: it looks for it first. | `bytes_pad_term_equal`, `str_pad_term_equal`, `str_eos_pad_term_equal` | trame |
-| A string in UTF-16 with a terminator ends at one zero byte. It ends at two, at an even place: the low byte of U+0200 is zero. | `str_pad_term_utf16`, `term_strz_utf16_v1` to `_v4` | trame |
+| The padding was cut before the terminator was looked for. With the same byte as `terminator` and `pad-right`, and `include: true`, Kaitai keeps the terminator: it looks for it first. | `bytes_pad_term_equal`, `str_pad_term_equal`, `str_eos_pad_term_equal` | trame: fixed, all three pass |
+| A string in UTF-16 with a terminator ended at one zero byte. It ends at two, at an even place: the low byte of U+0200 is zero. | `str_pad_term_utf16`, `term_strz_utf16_v1` to `_v4` | trame: fixed, all five pass |
 | An instance of the first type's own type, read whether asked for or not, is read without end. Kaitai reads an instance when asked. | `cast_to_top` | trame (point 36: decided, to do) |
 | `_root`, in a first type that reads itself, is the outermost structure. For trame each is its own root. | `nav_root_recursive` | a reading to change |
 | The data read before an error is expected (`ks-debug`). trame gives no data for a file that does not match. | `debug_array_user_eof_exception` | not a fault |
 
 ## What stands in the way
 
-67 specifications are refused by the lowering. The first lines, with the
+59 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `process: xor` | 16 | 14 |
-| A structure read up to a terminator | 8 | 6 |
+| `process: xor` | 16 | 15 |
 | A structure as a value | 5 | 3 |
 | An array as a value | 4 | 1 |
-| A `process` written outside the description | 4 | 3 |
+| A `process` written outside the description | 4 | 4 |
 | `parent` set on a field | 3 | 1 |
-| A terminator or padding around a structure | 3 | 2 |
 | Bit fields under a condition, repeated, or over more than eight bytes | 6 | 6 |
 
 ## What the suite says of readings taken without proof
@@ -119,7 +122,7 @@ count of those that nothing else stops:
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 24 of the 231 rest in part on the evaluator alone, for a computed value
+- 24 of the 247 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
 - 29 asserts in 11 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the

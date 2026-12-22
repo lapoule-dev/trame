@@ -3,7 +3,7 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1161, of which 1113 hold
+- Asserts judged on bytes that were read: 1193, of which 1163 hold
 - Asserts that the data alone does not settle: 293, of which the engines confirm 121
 
 `passes`: the two engines agree and every assert holds, or an error is
@@ -20,14 +20,14 @@ be lowered.
 | Outcome | Specifications |
 |---|---:|
 | the engines disagree | 0 |
-| fails | 9 |
+| fails | 1 |
 | does not match | 1 |
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 67 |
+| refused | 59 |
 | not judged | 11 |
-| passes | 231 |
+| passes | 247 |
 
 ## What stands in the way
 
@@ -35,13 +35,11 @@ be lowered.
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `process/xor` | 16 | 14 |
-| `attr/structure up to a terminator` | 8 | 6 |
+| `process/xor` | 16 | 15 |
 | `expr/a structure as a value` | 5 | 3 |
 | `expr/an array as a value` | 4 | 1 |
-| `process/custom` | 4 | 3 |
+| `process/custom` | 4 | 4 |
 | `attr/parent` | 3 | 1 |
-| `attr/terminator or padding around a structure` | 3 | 2 |
 | `expr/array` | 3 | 1 |
 | `expr/bytes: length` | 3 | 1 |
 | `process/rol` | 3 | 1 |
@@ -77,25 +75,7 @@ None.
 
 | Specification | Value | Found | Expected | Engines |
 |---|---|---|---|---|
-| `bytes_pad_term_equal` | `s4` | `bytes [0x73, 0x74, 0x72, 0x34, 0x62, 0x61, 0x7a, 0x40]` | `[0x73, 0x74, 0x72, 0x34, 0x62, 0x61, 0x7a, 0x40, 0x2e]` | - |
 | `nav_root_recursive` | `next.root_value` | `the value expected by the evaluator, another by the engines` | `0xff` | another value |
-| `str_eos_pad_term_equal` | `s4.value` | `"str4baz@"` | `"str4baz@."` | - |
-| `str_pad_term_equal` | `s4` | `"str4baz@"` | `"str4baz@."` | - |
-| `str_pad_term_utf16` | `str_term` | `bytes [0x61]` | `"aȀb"` | - |
-| `str_pad_term_utf16` | `str_term_include` | `"c"` | `"cȀd\u0000"` | - |
-| `str_pad_term_utf16` | `str_term_and_pad` | `bytes [0x65]` | `"eȀf"` | - |
-| `term_strz_utf16_v1` | `s1` | `bytes [0x61]` | `"aȀb"` | - |
-| `term_strz_utf16_v1` | `s2` | `""` | `"cȀd"` | - |
-| `term_strz_utf16_v1` | `term` | `512` | `0` | - |
-| `term_strz_utf16_v1` | `s3` | `"b"` | `"eȀf\u0000"` | - |
-| `term_strz_utf16_v2` | `s1` | `bytes [0x61]` | `"aȀb"` | - |
-| `term_strz_utf16_v2` | `s2` | `bytes [0x00]` | `"cȀd\u0000"` | - |
-| `term_strz_utf16_v2` | `s3` | `"戂"` | `"eȀf"` | - |
-| `term_strz_utf16_v3` | `s1` | `bytes [0x61]` | `"aȀb"` | - |
-| `term_strz_utf16_v3` | `s2` | `"戂"` | `"cȀd"` | - |
-| `term_strz_utf16_v4` | `s1.value` | `bytes [0x61]` | `"aȀb"` | - |
-| `term_strz_utf16_v4` | `s2.value` | `bytes [0x63]` | `"cȀd"` | - |
-| `term_strz_utf16_v4` | `s3.value` | `"e"` | `"eȀf"` | - |
 
 ## Values expected, and none read
 
@@ -239,7 +219,7 @@ that the engines do not confirm, for the constructs named after.
 | `bytes_eos_pad_term` | passes | 4 of 4 | 0 |  |
 | `bytes_pad_term` | passes | 4 of 4 | 0 |  |
 | `bytes_pad_term_empty` | passes | 4 of 4 | 0 |  |
-| `bytes_pad_term_equal` | fails | 3 of 4 | 0 |  |
+| `bytes_pad_term_equal` | passes | 4 of 4 | 0 |  |
 | `bytes_pad_term_roundtrip` | passes | 4 of 4 | 0 |  |
 | `bytes_pad_term_zero_size` | passes | 4 of 4 | 0 |  |
 | `cast_nested` | passes | 4 of 4 | 0 |  |
@@ -412,8 +392,8 @@ that the engines do not confirm, for the constructs named after.
 | `process_repeat_usertype_dynarg_rotate` | refused | - | 0 | `process/rol`, `process/ror` |
 | `process_repeat_usertype_dynarg_xor` | refused | - | 0 | `process/xor` |
 | `process_rotate` | refused | - | 0 | `process/rol`, `process/ror` |
-| `process_struct_pad_term` | refused | - | 0 | `attr/terminator or padding around a structure`, `process/xor` |
-| `process_term_struct` | refused | - | 0 | `attr/structure up to a terminator`, `process/custom` |
+| `process_struct_pad_term` | refused | - | 0 | `process/xor` |
+| `process_term_struct` | refused | - | 0 | `process/custom` |
 | `process_to_user` | refused | - | 0 | `process/rol` |
 | `process_xor4_const` | refused | - | 0 | `process/xor` |
 | `process_xor4_value` | refused | - | 0 | `process/xor` |
@@ -427,7 +407,7 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_eos_bytes_pad_term` | passes | 4 of 4 | 0 |  |
 | `repeat_eos_struct` | passes | 5 of 5 | 0 |  |
 | `repeat_eos_term_bytes` | passes | 3 of 3 | 0 |  |
-| `repeat_eos_term_struct` | refused | - | 0 | `attr/structure up to a terminator` |
+| `repeat_eos_term_struct` | passes | 3 of 3 | 0 |  |
 | `repeat_eos_u4` | passes | 5 of 5 | 0 |  |
 | `repeat_n_bytes` | passes | 4 of 4 | 0 |  |
 | `repeat_n_bytes_pad` | passes | 4 of 4 | 0 |  |
@@ -436,7 +416,7 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_n_strz` | passes | 2 of 2 | 0 |  |
 | `repeat_n_strz_double` | passes | 3 of 3 | 0 |  |
 | `repeat_n_term_bytes` | passes | 9 of 9 | 0 |  |
-| `repeat_n_term_struct` | refused | - | 0 | `attr/structure up to a terminator` |
+| `repeat_n_term_struct` | passes | 9 of 9 | 0 |  |
 | `repeat_until_bytes` | refused | - | 0 | `expr/element of bytes` |
 | `repeat_until_bytes_pad` | refused | - | 0 | `expr/bytes: length` |
 | `repeat_until_bytes_pad_term` | passes | 4 of 4 | 0 |  |
@@ -445,7 +425,7 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_until_s4` | passes | 2 of 2 | 0 |  |
 | `repeat_until_sized` | passes | 7 of 7 | 0 |  |
 | `repeat_until_term_bytes` | refused | - | 0 | `expr/bytes compared with no constant`, `expr/bytes: length` |
-| `repeat_until_term_struct` | refused | - | 0 | `attr/structure up to a terminator`, `expr/bytes as a value`, `expr/bytes: length` |
+| `repeat_until_term_struct` | refused | - | 0 | `expr/bytes as a value`, `expr/bytes: length` |
 | `str_encodings` | not judged | 2 of 4 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
 | `str_encodings_default` | not judged | 2 of 4 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
 | `str_encodings_escaping_enc` | passes | - | 0 |  |
@@ -454,17 +434,17 @@ that the engines do not confirm, for the constructs named after.
 | `str_eos` | passes | 1 of 1 | 0 |  |
 | `str_eos_pad_term` | passes | 4 of 4 | 0 |  |
 | `str_eos_pad_term_empty` | passes | 4 of 4 | 0 |  |
-| `str_eos_pad_term_equal` | fails | 3 of 4 | 0 |  |
+| `str_eos_pad_term_equal` | passes | 4 of 4 | 0 |  |
 | `str_literals2` | passes | 4 of 4 | 4 | `expr/a computed value compared with a string` |
 | `str_literals_latin1` | passes | 1 of 1 | 0 |  |
 | `str_pad_term` | passes | 4 of 4 | 0 |  |
 | `str_pad_term_empty` | passes | 4 of 4 | 0 |  |
-| `str_pad_term_equal` | fails | 3 of 4 | 0 |  |
+| `str_pad_term_equal` | passes | 4 of 4 | 0 |  |
 | `str_pad_term_roundtrip` | passes | 4 of 4 | 0 |  |
-| `str_pad_term_utf16` | fails | 0 of 3 | 0 |  |
+| `str_pad_term_utf16` | passes | 3 of 3 | 0 |  |
 | `str_pad_term_zero_size` | passes | 4 of 4 | 0 |  |
-| `struct_pad_term` | refused | - | 0 | `attr/terminator or padding around a structure` |
-| `struct_pad_term_equal` | refused | - | 0 | `attr/terminator or padding around a structure` |
+| `struct_pad_term` | passes | 4 of 4 | 0 |  |
+| `struct_pad_term_equal` | passes | 4 of 4 | 0 |  |
 | `switch_bytearray` | passes | 9 of 9 | 0 |  |
 | `switch_else_only` | refused | - | 0 | `expr/bytes as a value` |
 | `switch_integers` | passes | 9 of 9 | 0 |  |
@@ -486,18 +466,18 @@ that the engines do not confirm, for the constructs named after.
 | `term_bytes2` | passes | 3 of 3 | 0 |  |
 | `term_bytes3` | passes | 3 of 3 | 0 |  |
 | `term_bytes4` | passes | 3 of 3 | 0 |  |
-| `term_struct` | refused | - | 0 | `attr/structure up to a terminator` |
-| `term_struct2` | refused | - | 0 | `attr/structure up to a terminator` |
-| `term_struct3` | refused | - | 0 | `attr/structure up to a terminator` |
-| `term_struct4` | refused | - | 0 | `attr/structure up to a terminator` |
+| `term_struct` | passes | 3 of 3 | 0 |  |
+| `term_struct2` | passes | 3 of 3 | 0 |  |
+| `term_struct3` | passes | 3 of 3 | 0 |  |
+| `term_struct4` | passes | 3 of 3 | 0 |  |
 | `term_strz` | passes | 3 of 3 | 0 |  |
 | `term_strz2` | passes | 3 of 3 | 0 |  |
 | `term_strz3` | passes | 3 of 3 | 0 |  |
 | `term_strz4` | passes | 3 of 3 | 0 |  |
-| `term_strz_utf16_v1` | fails | 0 of 4 | 0 |  |
-| `term_strz_utf16_v2` | fails | 0 of 3 | 0 |  |
-| `term_strz_utf16_v3` | fails | 2 of 4 | 0 |  |
-| `term_strz_utf16_v4` | fails | 0 of 3 | 0 |  |
+| `term_strz_utf16_v1` | passes | 4 of 4 | 0 |  |
+| `term_strz_utf16_v2` | passes | 3 of 3 | 0 |  |
+| `term_strz_utf16_v3` | passes | 4 of 4 | 0 |  |
+| `term_strz_utf16_v4` | passes | 3 of 3 | 0 |  |
 | `term_u1_val` | passes | 2 of 2 | 0 |  |
 | `ts_packet_header` | passes | 7 of 7 | 0 |  |
 | `type_int_unary_op` | passes | 4 of 4 | 0 |  |
