@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use trame_core::hash::Hash;
-use trame_core::plan::{Error, Parsed, Plan, Span, Work, run_counted};
+use trame_core::plan::{Error, Parsed, Plan, Span, Work, most_steps, run_bounded};
 
 // The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
 // tables show what they expect next to what was measured: report of
@@ -217,24 +217,35 @@ impl Tiered {
     pub fn run(&self, input: &[u8]) -> Result<Option<Parsed>, Error> {
         match self.program(input.len()) {
             Some(program) => program.run(input),
-            None => self.reference(input),
+            None => self.reference(input, most_steps(input.len())),
         }
     }
 
     /// As [`Tiered::run`], with the spans in a list the caller keeps.
     pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
+        self.run_bounded(input, spans, most_steps(input.len()))
+    }
+
+    /// As [`Tiered::run_into`], taking `most` steps at most in place of
+    /// what [`most_steps`] says.
+    pub fn run_bounded(
+        &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        most: u64,
+    ) -> Result<Option<usize>, Error> {
         if let Some(program) = self.program(input.len()) {
-            return program.run_into(input, spans);
+            return program.run_bounded(input, spans, most).0;
         }
         spans.clear();
-        Ok(self.reference(input)?.map(|parsed| {
+        Ok(self.reference(input, most)?.map(|parsed| {
             *spans = parsed.spans;
             parsed.end
         }))
     }
 
-    fn reference(&self, input: &[u8]) -> Result<Option<Parsed>, Error> {
-        let (answer, work) = run_counted(&self.plan, input);
+    fn reference(&self, input: &[u8], most: u64) -> Result<Option<Parsed>, Error> {
+        let (answer, work, _) = run_bounded(&self.plan, input, most);
         self.runs.fetch_add(1, Ordering::Relaxed);
         self.ops.fetch_add(work.ops, Ordering::Relaxed);
         self.run_bytes.fetch_add(work.bytes, Ordering::Relaxed);
