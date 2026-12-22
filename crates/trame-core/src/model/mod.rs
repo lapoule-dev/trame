@@ -31,7 +31,8 @@ pub mod store;
 pub mod tree;
 
 pub use enrich::{
-    Algorithm, Alphabet, Codec, Knob, Layer, Level, Quantity, Region, Relation, Setting, Text,
+    Algorithm, Alphabet, Codec, Evidence, Knob, Layer, Level, Quantity, Region, Relation, Setting,
+    Text,
 };
 
 /// A description and those it imports, directly or not.
@@ -59,7 +60,8 @@ impl Library {
 
     /// Keeps a composite: a structure with a name and parameters, for any
     /// structure of the library to use by the hash this gives. One that is
-    /// there already, under whatever name, is not kept twice.
+    /// there already, under whatever name, is not kept twice, and keeps the
+    /// evidence it had.
     ///
     /// It stands alone. The names it uses are its own, and it takes nothing
     /// from the structure around a use but its arguments.
@@ -100,6 +102,7 @@ pub struct Type {
     pub instances: Vec<Instance>,
     pub types: Vec<Type>,
     pub enums: Vec<Enum>,
+    pub evidence: Option<Evidence>,
 }
 
 /// A byte order, fixed or chosen by a value.
@@ -200,6 +203,7 @@ pub struct Attr {
     /// `what` reads what comes out of the last. A `process`, which is what
     /// a Kaitai description says, is undone before them.
     pub layers: Vec<Layer>,
+    pub evidence: Option<Evidence>,
 }
 
 impl Attr {
@@ -217,6 +221,7 @@ impl Attr {
             parent: None,
             relation: None,
             layers: Vec::new(),
+            evidence: None,
         }
     }
 }
@@ -361,6 +366,7 @@ pub enum InstanceBody {
         value: Expr,
         enum_name: Option<Path>,
         cond: Option<Expr>,
+        evidence: Option<Evidence>,
     },
     /// Read like a field, at a position when one is given, in another stream
     /// when one is given.

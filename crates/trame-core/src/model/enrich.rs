@@ -20,6 +20,7 @@ pub struct Relation {
     /// The value of the field, from what is measured: `_[0]` is the first
     /// of `of`, `_[1]` the second. It may name other fields.
     pub value: Expr,
+    pub evidence: Option<Evidence>,
 }
 
 impl Relation {
@@ -28,6 +29,7 @@ impl Relation {
         Relation {
             of: vec![quantity],
             value: measured(0),
+            evidence: None,
         }
     }
 
@@ -153,6 +155,18 @@ pub enum Text {
 pub struct Layer {
     pub codec: Codec,
     pub level: Level,
+    pub evidence: Option<Evidence>,
+}
+
+impl Layer {
+    /// A layer nothing is known of but what it is.
+    pub fn new(codec: Codec, level: Level) -> Layer {
+        Layer {
+            codec,
+            level,
+            evidence: None,
+        }
+    }
 }
 
 /// What a layer decodes.
@@ -226,6 +240,30 @@ pub enum Knob {
     Memory,
     /// The strategy of deflate.
     Strategy,
+}
+
+/// What the data says for a node of a structure: a type, a field, a computed
+/// instance, a relation or a layer. It is no part of the structure: two
+/// structures that differ by it only have one hash.
+///
+/// It is whole numbers, so that sums are exact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Evidence {
+    /// How many examples of the node the data gave.
+    pub support: u64,
+    /// What the node and the data it covers cost, [`Evidence::BIT`] for one
+    /// bit.
+    pub cost: u64,
+    /// How many hypotheses were tested to find it.
+    pub trials: u64,
+    /// The calibrated probability that it is right, from 0 to
+    /// [`Evidence::CERTAIN`]. `None` before it is calibrated.
+    pub confidence: Option<u16>,
+}
+
+impl Evidence {
+    pub const BIT: u64 = 1 << 16;
+    pub const CERTAIN: u16 = 10_000;
 }
 
 /// A class of bytes as 256 bits, byte 0 the lowest of the first.

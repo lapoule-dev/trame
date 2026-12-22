@@ -9,8 +9,9 @@ use trame_core::model::hash::Hashes;
 use trame_core::model::store::{Error, ErrorKind, MAX_TEXT_DEPTH, Nesting, parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Algorithm, Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Knob, Layer, Level, Library,
-    Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text, Type, What,
+    Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
+    Library, Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text,
+    Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
@@ -52,6 +53,14 @@ fn with_relation(relation: Relation) -> Library {
         relation: Some(relation),
         ..number()
     }])
+}
+
+fn following(of: Vec<Quantity>, value: Expr) -> Relation {
+    Relation {
+        of,
+        value,
+        evidence: None,
+    }
 }
 
 /// The stored form, which is read back as it was, with the same hash.
@@ -125,7 +134,7 @@ fn checksum(algorithm: Algorithm, region: Region) -> Relation {
 fn a_relation_is_kept_and_counts_in_the_hash() {
     let is = |quantity| with_relation(Relation::is(quantity));
     let (a, b) = (Expr::Name("a".into()), Expr::Name("b".into()));
-    let of = |of: Vec<Quantity>, value| with_relation(Relation { of, value });
+    let of = |of: Vec<Quantity>, value| with_relation(following(of, value));
     let len = Quantity::Len(Region::field("a"));
     told_apart(&[
         holding(vec![number()]),
@@ -177,7 +186,7 @@ fn the_lowering_refuses_a_checksum_by_name() {
         },
     ];
     let value = expr("_[1] - _[0]");
-    let checksum = with_relation(Relation { of, value });
+    let checksum = with_relation(following(of, value));
     assert_eq!(refused(&checksum), ["t/n: enrich/checksum"]);
 }
 
@@ -387,15 +396,15 @@ fn under(layers: Vec<Layer>) -> Library {
 
 fn frozen(codec: Codec) -> Layer {
     let level = Level::Frozen;
-    Layer { codec, level }
+    Layer::new(codec, level)
 }
 
 fn exact(knob: Knob, value: Option<&str>) -> Library {
     let value = value.map(expr);
-    under(vec![Layer {
-        codec: Codec::Zlib,
-        level: Level::Exact(vec![Setting { knob, value }]),
-    }])
+    under(vec![Layer::new(
+        Codec::Zlib,
+        Level::Exact(vec![Setting { knob, value }]),
+    )])
 }
 
 #[test]
@@ -429,7 +438,7 @@ fn layers_are_kept_and_count_in_the_hash() {
     all.push(exact(Knob::Effort, Some("n")));
     for level in [Level::Tree, Level::Exact(vec![])] {
         let codec = Codec::Json;
-        all.push(under(vec![Layer { codec, level }]));
+        all.push(under(vec![Layer::new(codec, level)]));
     }
     // Which one is outside counts, and so does how many there are.
     let (hex, zlib) = (|| frozen(Codec::Hex), || frozen(Codec::Zlib));
@@ -448,7 +457,7 @@ fn an_unknown_codec_level_or_setting_is_refused() {
     let one = |codec| under(vec![frozen(codec)]);
     let of = |level| {
         let codec = Codec::Json;
-        under(vec![Layer { codec, level }])
+        under(vec![Layer::new(codec, level)])
     };
     let base64 = |alphabet| one(Codec::Base64(alphabet));
     unknown_tag("a codec", &one(Codec::Hex), &one(Codec::Zlib));
@@ -551,6 +560,97 @@ fn the_lowering_refuses_a_composite_by_name() {
     assert_eq!(refused(&one), ["t/_unnamed0: enrich/composite"]);
 }
 
+/// Every node that may have evidence, each with it or not.
+fn supported(on: [bool; 5], evidence: Evidence) -> Library {
+    let on = on.map(|on| on.then_some(evidence));
+    let relation = Relation {
+        evidence: on[0],
+        ..Relation::is(Quantity::Len(Region::field("n")))
+    };
+    let layer = Layer {
+        evidence: on[1],
+        ..frozen(Codec::Hex)
+    };
+    Library::alone(Type {
+        id: "t".into(),
+        seq: vec![Attr {
+            relation: Some(relation),
+            layers: vec![layer],
+            evidence: on[2],
+            ..number()
+        }],
+        instances: vec![Instance {
+            id: "i".into(),
+            body: InstanceBody::Value {
+                value: expr("n + 1"),
+                enum_name: None,
+                cond: None,
+                evidence: on[3],
+            },
+        }],
+        evidence: on[4],
+        ..Type::default()
+    })
+}
+
+const EVIDENCE: Evidence = Evidence {
+    support: 1,
+    cost: 2 * Evidence::BIT,
+    trials: 3,
+    confidence: Some(Evidence::CERTAIN),
+};
+
+#[test]
+fn evidence_is_kept_and_counts_in_no_hash() {
+    let bare = supported([false; 5], EVIDENCE);
+    let mut writings = vec![kept(&bare)];
+    let mut differs = |library: Library| {
+        assert_eq!(library.hash(), bare.hash());
+        let bytes = kept(&library);
+        assert!(!writings.contains(&bytes));
+        writings.push(bytes);
+    };
+    for node in 0..5 {
+        let mut on = [false; 5];
+        on[node] = true;
+        differs(supported(on, EVIDENCE));
+    }
+    let change = |change: fn(&mut Evidence)| {
+        let mut evidence = EVIDENCE;
+        change(&mut evidence);
+        supported([true; 5], evidence)
+    };
+    differs(change(|_| {}));
+    differs(change(|of| of.support = u64::MAX));
+    differs(change(|of| of.cost = 0));
+    differs(change(|of| of.trials = 0));
+    differs(change(|of| of.confidence = None));
+    differs(change(|of| of.confidence = Some(0)));
+}
+
+#[test]
+fn a_confidence_above_certainty_is_refused() {
+    let above = Evidence {
+        confidence: Some(Evidence::CERTAIN + 1),
+        ..EVIDENCE
+    };
+    let library = supported([false, false, true, false, false], above);
+    let error = parse(&to_bytes(&library)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Confidence(10_001));
+    let said = error.to_string();
+    assert!(said.starts_with("a confidence of 10001, above 10000, at byte "));
+}
+
+/// Evidence is about a structure and changes nothing of what it reads.
+#[test]
+fn the_lowering_leaves_evidence_aside() {
+    let mut library = holding(vec![number()]);
+    let bare = lower(&library).unwrap();
+    library.roots[0].evidence = Some(EVIDENCE);
+    library.roots[0].seq[0].evidence = Some(EVIDENCE);
+    assert_eq!(lower(&library).unwrap(), bare);
+}
+
 #[test]
 fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
     let sum = checksum(Algorithm::Adler32, Region::span("a", "b"));
@@ -567,6 +667,7 @@ fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
     cut_and_changed(&holding(vec![text(choice)]));
     cut_and_changed(&exact(Knob::Window, Some("15")));
     cut_and_changed(&holding(vec![composite(Hash::of(b"a"), &["1"])]));
+    cut_and_changed(&supported([true; 5], EVIDENCE));
 }
 
 #[test]

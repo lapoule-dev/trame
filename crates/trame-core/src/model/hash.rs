@@ -4,7 +4,7 @@
 //!
 //! What a hash covers is the parameters, the sequence and the instances of
 //! a type, in order, with every name that an expression or the data can
-//! use. It does not cover the id of the type, the ids of types and enums
+//! use. It does not cover the evidence for any node, the id of the type, the ids of types and enums
 //! (a reference is written as what it refers to), the types and enums that
 //! nothing refers to, the imports, or the file a type stands in. What a
 //! type inherits (byte order, bit order, encoding) is written where it is
@@ -485,6 +485,7 @@ impl<'a> Writer<'_, 'a> {
             parent,
             relation,
             layers,
+            evidence: _,
         } = attr;
         // What Kaitai cannot say comes first, under a tag that starts no
         // field without it: such a field is written as it always was.
@@ -738,7 +739,11 @@ impl<'a> Writer<'_, 'a> {
     }
 
     fn relation(&mut self, relation: &Relation) {
-        let Relation { of, value } = relation;
+        let Relation {
+            of,
+            value,
+            evidence: _,
+        } = relation;
         self.list(of, Self::quantity);
         self.expr(value);
     }
@@ -770,7 +775,11 @@ impl<'a> Writer<'_, 'a> {
     }
 
     fn layer(&mut self, layer: &Layer) {
-        let Layer { codec, level } = layer;
+        let Layer {
+            codec,
+            level,
+            evidence: _,
+        } = layer;
         self.codec(*codec);
         match level {
             Level::Exact(settings) => {
@@ -831,6 +840,7 @@ impl<'a> Writer<'_, 'a> {
                 value,
                 enum_name,
                 cond,
+                evidence: _,
             } => {
                 self.tag(0);
                 self.expr(value);
