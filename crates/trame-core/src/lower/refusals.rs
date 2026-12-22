@@ -1,0 +1,106 @@
+//! Refusals: how a construct is refused, and the names of those that take
+//! some looking to name.
+
+use crate::expr::Expr;
+use crate::plan::build::{fail, num};
+use crate::plan::{Num, Op};
+
+use super::casts::seen;
+use super::fields::sort;
+use super::scope::{It, Scope};
+use super::{Lowerer, unsupported};
+
+pub(super) const UNNAMED: &str = "expr/element that takes what cannot be named from here";
+
+pub(super) const NEVER: &str = "expr/cast to a type that is never read there";
+
+pub(super) const HANDED: &str = "expr/division handed to another structure";
+
+impl Lowerer<'_> {
+    pub(super) fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
+        self.refused.insert(unsupported(&scope.at, construct));
+    }
+
+    /// Refuses a construct where a number was to be written.
+    pub(super) fn bad(&mut self, scope: &Scope, construct: impl Into<String>) -> Num {
+        self.refuse(scope, construct);
+        num(0)
+    }
+
+    /// Refuses a construct where an operation was to be written.
+    pub(super) fn no(&mut self, scope: &Scope, construct: impl Into<String>) -> Op {
+        self.refuse(scope, construct);
+        fail()
+    }
+
+    /// Why something has no element that the plan can read.
+    pub(super) fn no_element(&self, scope: &Scope, base: &Expr) -> String {
+        if let Some(sort) = self.text_of(scope, base) {
+            return format!("expr/element of {sort}");
+        }
+        let mut named = base;
+        while let Expr::Member(of, _) | Expr::Index(of, _) = named {
+            if let Expr::Member(_, name) = named
+                && seen(name).is_some()
+                && self.find(scope, named).is_none()
+            {
+                return self.member_of(scope, of, name);
+            }
+            named = of;
+        }
+        let ty = self.nodes[scope.ty].ty;
+        match named {
+            Expr::Cast(_, written) => {
+                let number = || "expr/element of a number".into();
+                self.not_cast(scope.ty, written).unwrap_or_else(number)
+            }
+            Expr::Array(_) => "expr/element of a list written out".into(),
+            Expr::Name(name) if ty.params.iter().any(|param| param.id == *name) => {
+                "expr/element of a parameter".into()
+            }
+            _ => "expr/element of an array".into(),
+        }
+    }
+
+    /// Why a member of something is not a number the plan can compute.
+    pub(super) fn member_of(&self, scope: &Scope, base: &Expr, name: &str) -> String {
+        let ty = self.nodes[scope.ty].ty;
+        // A structure of one type was asked what it gives: this one is of
+        // a type chosen among several.
+        let of = |sort: Option<&str>| match sort {
+            _ if seen(name).is_some() => NEVER.to_string(),
+            Some("a structure") => "expr/field of a choice of types".to_string(),
+            Some("bytes") => format!("expr/bytes: {name}"),
+            Some("a string") => format!("expr/string: {name}"),
+            _ => format!("expr/method: {name}"),
+        };
+        match base {
+            Expr::Name(it) if it == "_" => match scope.it {
+                It::Other(sort) => of(Some(sort)),
+                _ => of(None),
+            },
+            Expr::Name(base) => {
+                if ty.params.iter().any(|param| param.id == *base) {
+                    return "expr/member of a parameter".into();
+                }
+                let field = ty.seq.iter().find(|attr| attr.id.as_ref() == Some(base));
+                let instance = self.instance_at(scope.ty, base);
+                match field.or(instance.map(|place| self.attr_at(scope.ty, place))) {
+                    Some(attr) if attr.repeat.is_some() && seen(name).is_none() => {
+                        format!("expr/array: {name}")
+                    }
+                    Some(attr) => of(sort(&attr.what)),
+                    None if base.starts_with('_') && seen(name).is_some() => NEVER.into(),
+                    None => "expr/name not found".into(),
+                }
+            }
+            Expr::Member(of, member) => self.member_of(scope, of, member),
+            Expr::Index(..) => "expr/element of an array".into(),
+            Expr::Cast(_, written) => {
+                let construct = self.not_cast(scope.ty, written);
+                construct.unwrap_or_else(|| of(None))
+            }
+            _ => of(None),
+        }
+    }
+}

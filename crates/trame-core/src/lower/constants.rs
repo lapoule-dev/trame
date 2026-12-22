@@ -1,0 +1,312 @@
+//! The constants that bytes and strings are compared with: the number of
+//! each, which one a field is, and what is looked for in the bytes ahead to
+//! know it.
+
+use std::collections::BTreeSet;
+
+use crate::expr::{BinOp, Expr};
+use crate::model::{Attr, Extent, Terminator, Valid, What};
+use crate::plan::build::{ahead, byte, bytes, choice, end, lit, num, seq, set, skip, slot, sub};
+use crate::plan::{ByteSet, Num, Op};
+
+use super::bytes::cut;
+use super::fields::sort;
+use super::paths::WHICH;
+use super::scope::{It, Scope};
+use super::{Cut, Lowerer};
+
+/// Bytes or a string written in a description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Fixed {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+impl Fixed {
+    /// A string, or a list of numbers that are each a byte.
+    pub(super) fn of(expr: &Expr) -> Option<Fixed> {
+        let byte = |item: &Expr| match item {
+            Expr::Int(value) => u8::try_from(*value).ok(),
+            _ => None,
+        };
+        match expr {
+            Expr::Str(text) => Some(Fixed::Text(text.clone())),
+            // Nothing says what an empty list is a list of.
+            Expr::Array(items) if !items.is_empty() => {
+                Some(Fixed::Bytes(items.iter().map(byte).collect::<Option<_>>()?))
+            }
+            _ => None,
+        }
+    }
+
+    /// What it is, as [`sort`] says it of a field.
+    pub(super) fn sort(&self) -> &'static str {
+        match self {
+            Fixed::Bytes(_) => "bytes",
+            Fixed::Text(_) => "a string",
+        }
+    }
+}
+
+impl Lowerer<'_> {
+    /// The number of a constant: the same wherever it is compared.
+    pub(super) fn number_of(&mut self, fixed: Fixed) -> i64 {
+        let known = self.constants.iter().position(|known| *known == fixed);
+        let place = known.unwrap_or_else(|| {
+            self.constants.push(fixed);
+            self.constants.len() - 1
+        });
+        place as i64 + 1
+    }
+
+    /// Which of these constants a value is, or 0. It may also be the number
+    /// of another constant that the value is compared with elsewhere.
+    pub(super) fn which(&mut self, scope: &mut Scope, value: &Expr, among: BTreeSet<i64>) -> Num {
+        scope.among = among;
+        let which = Expr::Member(Box::new(value.clone()), WHICH.into());
+        let which = self.num(scope, &which);
+        scope.among.clear();
+        which
+    }
+
+    /// The constants that a value a type takes or gives back may be.
+    pub(super) fn among_of(&self, ty: usize, value: &Expr) -> BTreeSet<i64> {
+        let among = self.among.get(&(ty, value.to_string()));
+        among.cloned().unwrap_or_default()
+    }
+
+    /// Hands on to a type the constants that a value it takes or gives back
+    /// may be.
+    pub(super) fn hand_on(&mut self, scope: &Scope, ty: usize, value: &Expr) {
+        let known = self.among.entry((ty, value.to_string())).or_default();
+        for number in &scope.among {
+            if known.insert(*number) {
+                self.changed = true;
+            }
+        }
+    }
+
+    /// Which constant a field of this type is, by its name, or the refusal
+    /// of what cannot be compared with a constant. Nothing for a name that
+    /// is not one of a field, of a parameter or of the language.
+    pub(super) fn which_field(&mut self, scope: &mut Scope, name: &str) -> Option<Num> {
+        let ty = self.nodes[scope.ty].ty;
+        let index = match name {
+            "_" if !matches!(scope.it, It::Nothing) => scope.place(),
+            "_index" | "_sizeof" => return Some(self.unlike(scope, "a number")),
+            name if name.starts_with('_') => return Some(self.name(scope, name)),
+            _ => {
+                if ty.params.iter().any(|param| param.id == name) {
+                    return Some(self.unlike(scope, "a parameter"));
+                }
+                let is = |attr: &Attr| attr.id.as_deref() == Some(name);
+                let instance = self.instance_at(scope.ty, name);
+                let index = ty.seq.iter().position(is).or(instance)?;
+                if self.attr_at(scope.ty, index).repeat.is_some() {
+                    return Some(self.unlike(scope, "an array"));
+                }
+                if instance.is_some() {
+                    self.reach(scope, index - ty.seq.len());
+                } else if index >= scope.known() {
+                    return Some(self.bad(scope, "expr/field that is not read yet"));
+                }
+                index
+            }
+        };
+        let sort = sort(&self.attr_at(scope.ty, index).what).unwrap_or("a number");
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
+        if scope.among.iter().any(unlike) {
+            return Some(self.unlike(scope, sort));
+        }
+        let known = self.compared.entry((scope.ty, index)).or_default();
+        for number in &scope.among {
+            if known.insert(*number) {
+                self.changed = true;
+            }
+        }
+        Some(scope.which.get(&index).map_or(num(0), |kept| slot(*kept)))
+    }
+
+    /// Refuses to compare something with constants of another sort.
+    pub(super) fn unlike(&mut self, scope: &Scope, sort: &str) -> Num {
+        let first = scope.among.first().expect("compared with a constant");
+        let with = self.constants[*first as usize - 1].sort();
+        self.bad(scope, format!("expr/{sort} compared with {with}"))
+    }
+
+    /// An operation on two values when one of them is bytes or a string:
+    /// nothing when none is known to be, or for what is left to refuse as
+    /// a number.
+    pub(super) fn on_text(
+        &mut self,
+        scope: &mut Scope,
+        op: BinOp,
+        a: &Expr,
+        b: &Expr,
+    ) -> Option<Num> {
+        if let BinOp::Eq | BinOp::Ne = op {
+            let (value, fixed) = match (Fixed::of(a), Fixed::of(b)) {
+                (Some(_), Some(_)) => return None,
+                (Some(fixed), None) => (b, Some(fixed)),
+                (None, fixed) => (a, fixed),
+            };
+            if let Some(fixed) = fixed {
+                let number = self.number_of(fixed);
+                let which = self.which(scope, value, BTreeSet::from([number]));
+                return Some(match op {
+                    BinOp::Eq => which.is(number),
+                    _ => which.is_not(number),
+                });
+            }
+        }
+        let sort = self.text_of(scope, a).or_else(|| self.text_of(scope, b))?;
+        let construct = match op {
+            BinOp::Eq | BinOp::Ne => format!("expr/{sort} compared with no constant"),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => format!("expr/order of {sort}"),
+            BinOp::Add => format!("expr/{sort} joined to another"),
+            _ => return None,
+        };
+        Some(self.bad(scope, construct))
+    }
+
+    /// What is looked for in the bytes ahead of a field of bytes or a
+    /// string: what it must be, then which constant it is.
+    pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        let compared = self.compared.get(&(scope.ty, scope.place())).cloned();
+        let checked = |valid: &Valid| valid.eq.is_some() || !valid.any_of.is_empty();
+        if compared.is_none() && !attr.valid.as_ref().is_some_and(checked) {
+            return Vec::new();
+        }
+        let sort = sort(&attr.what).unwrap_or_default();
+        let zero_ended = matches!(
+            attr.what,
+            What::Str {
+                zero_ended: true,
+                ..
+            }
+        );
+        let (len, cut) = match (&attr.what, &attr.extent) {
+            (What::Magic(fixed), _) => (num(fixed.len() as i64), Cut::default()),
+            (_, Some(extent @ Extent::Sized { size, .. })) => {
+                (self.size(scope, size), cut(extent, zero_ended))
+            }
+            (_, Some(extent)) => (Num::Left, cut(extent, zero_ended)),
+            // Only a zero can end it: anything else is refused where it is
+            // read.
+            (_, None) => {
+                let ender = Extent::Terminated(Terminator::new(0));
+                (Num::Left, cut(&ender, zero_ended))
+            }
+        };
+        let mut ops = Vec::new();
+        scope.flush(&mut ops);
+        if let Some(valid) = &attr.valid {
+            let any = Some(&valid.any_of[..]).filter(|any| !any.is_empty());
+            for allowed in [valid.eq.as_ref().map(std::slice::from_ref), any] {
+                let mut found = Vec::new();
+                for expr in allowed.unwrap_or_default() {
+                    match Fixed::of(expr).filter(|fixed| fixed.sort() == sort) {
+                        Some(fixed) => found.extend(self.is_fixed(scope, attr, &cut, &fixed)),
+                        None => {
+                            let construct = format!("valid/on {sort} with other than a constant");
+                            self.refuse(scope, construct);
+                        }
+                    }
+                }
+                ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
+            }
+        }
+        if let Some(compared) = compared {
+            let next = scope.which.get(&scope.place()).copied();
+            let kept = next.unwrap_or_else(|| scope.take());
+            scope.which.insert(scope.place(), kept);
+            let mut found = Vec::new();
+            for number in compared {
+                let fixed = self.constants[number as usize - 1].clone();
+                let is = self.is_fixed(scope, attr, &cut, &fixed);
+                found.extend(is.map(|is| seq([is, set(kept, number)])));
+            }
+            found.push(seq([skip(Num::Left), set(kept, 0)]));
+            ops.push(ahead(sub(len, choice(found))));
+        }
+        ops
+    }
+
+    /// Matches a view that holds the bytes of a field when its value is
+    /// this constant. Nothing when it never is, or when the constant is
+    /// refused.
+    fn is_fixed(&mut self, scope: &Scope, attr: &Attr, cut: &Cut, fixed: &Fixed) -> Option<Op> {
+        let fixed = match fixed {
+            Fixed::Bytes(bytes) => bytes.clone(),
+            Fixed::Text(text) => {
+                let own = match &attr.what {
+                    What::Str { encoding, .. } => encoding.clone(),
+                    _ => None,
+                };
+                let encoding = own.or_else(|| self.encoding(scope.ty));
+                match encoded(text, encoding.as_deref(), cut.terminator.is_some()) {
+                    Ok(bytes) => bytes,
+                    Err(construct) => {
+                        self.refuse(scope, construct);
+                        return None;
+                    }
+                }
+            }
+        };
+        // Where the constant holds the terminator, and what may follow the
+        // constant in the bytes of the field.
+        let ender = |(ender, _)| fixed.iter().position(|byte| *byte == ender);
+        let at = cut.terminator.and_then(ender);
+        let mut rest = Vec::new();
+        // The value goes up to the padding, or to the end.
+        let last = fixed.last().copied();
+        if at.is_none() && (cut.pad.is_none() || last != cut.pad) {
+            rest.push(match cut.pad {
+                Some(pad) => seq([bytes(ByteSet::of(&[pad])), end()]),
+                None => end(),
+            });
+        }
+        match (cut.terminator, at) {
+            // The value stops before a terminator.
+            (Some((ender, false)), None) => {
+                rest.push(seq([byte(ByteSet::of(&[ender])), skip(Num::Left)]));
+            }
+            // The value stops after one. A terminator that is also padding
+            // is taken off, unless something else follows it.
+            (Some((ender, true)), Some(at)) if at + 1 == fixed.len() => {
+                let pad = ByteSet::of(&[ender]);
+                rest.push(match cut.pad == Some(ender) {
+                    true => seq([bytes(pad), byte(pad.inverted()), skip(Num::Left)]),
+                    false => skip(Num::Left),
+                });
+            }
+            _ => {}
+        }
+        (!rest.is_empty()).then(|| seq([lit(&fixed), choice(rest)]))
+    }
+}
+
+/// The bytes of a constant string in the encoding of a field, or why it is
+/// not compared: a decoder must give the constant for these bytes and for
+/// no others.
+fn encoded(text: &str, encoding: Option<&str>, ended: bool) -> Result<Vec<u8>, String> {
+    let Some(name) = encoding else {
+        return Err("encoding/none for a string that is compared".into());
+    };
+    let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
+    let bytes = match (name.to_ascii_uppercase().as_str(), ended) {
+        ("ASCII" | "US-ASCII", _) => Some(text).filter(|text| text.is_ascii()).map(Into::into),
+        ("UTF-8" | "UTF8", _) => Some(text.into()),
+        ("UTF-16LE", false) => Some(units(u16::to_le_bytes)),
+        ("UTF-16BE", false) => Some(units(u16::to_be_bytes)),
+        // A zero that ends such a string is two bytes in Kaitai, and one
+        // here.
+        ("UTF-16LE" | "UTF-16BE", true) => {
+            return Err(format!("encoding/{name} up to a terminator"));
+        }
+        _ => return Err(format!("encoding/{name}")),
+    };
+    // Bytes that are not text may be read as the replacement character.
+    let bytes = bytes.filter(|_| !text.contains(char::REPLACEMENT_CHARACTER));
+    bytes.ok_or_else(|| "encoding/cannot write a constant".into())
+}

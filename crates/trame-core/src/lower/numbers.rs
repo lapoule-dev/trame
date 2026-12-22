@@ -1,0 +1,393 @@
+//! Expressions written as numbers of the plan: operations, names, the number
+//! of a field that was read, and members of what an expression names.
+
+use crate::expr::{self, BinOp, Expr, UnOp};
+use crate::model::{Attr, InstanceBody, Param, ValueType, What};
+use crate::plan::Num;
+use crate::plan::build::{num, slot};
+
+use super::Lowerer;
+use super::casts::{Cast, seen};
+use super::divisions::under;
+use super::fields::{integer, sort};
+use super::names::Found;
+use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
+use super::refusals::NEVER;
+use super::scope::{It, Scope};
+
+impl Lowerer<'_> {
+    /// A number that is known without reading anything.
+    pub(super) fn constant(&self, from: usize, expr: &Expr) -> Option<i64> {
+        match expr {
+            Expr::Int(value) => word(*value),
+            Expr::Bool(value) => Some(i64::from(*value)),
+            Expr::EnumLit { path, label } => {
+                let values = &self.find_enum(from, path)?.values;
+                word(values.iter().find(|(_, name)| name == label)?.0)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn num(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        if scope.depth >= expr::MAX_DEPTH {
+            let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
+            return self.bad(scope, construct);
+        }
+        if let Some(plain) = self.uncast(scope.ty, expr) {
+            return self.num(scope, &plain);
+        }
+        // A member of this structure, if it is of the type it is seen as.
+        if let (Some(ty), Expr::Member(..) | Expr::Index(..)) = (seen(anchor(expr)), expr) {
+            if ty != scope.ty {
+                self.casts += 1;
+                scope.demand(num(0), Vec::new());
+                return num(0);
+            }
+            scope.depth += 1;
+            let value = self.num(scope, &strip(expr));
+            scope.depth -= 1;
+            return value;
+        }
+        if scope.home.is_some() {
+            return self.at_home(scope, expr);
+        }
+        scope.depth += 1;
+        let value = self.value(scope, expr);
+        scope.depth -= 1;
+        value
+    }
+
+    fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        match expr {
+            Expr::Int(value) => match word(*value) {
+                Some(value) => num(value),
+                None => self.bad(scope, "expr/integer wider than 64 bits"),
+            },
+            Expr::Bool(value) => num(i64::from(*value)),
+            Expr::Float(_) => self.bad(scope, "expr/float"),
+            Expr::Str(_) => self.bad(scope, "expr/string"),
+            Expr::Array(_) => self.bad(scope, "expr/array"),
+            Expr::Name(name) => self.name(scope, name),
+            Expr::EnumLit { .. } => match self.constant(scope.ty, expr) {
+                Some(value) => num(value),
+                None => self.bad(scope, "enum/value not found"),
+            },
+            Expr::Unary(op, inner) => {
+                let inner = self.num(scope, inner);
+                match op {
+                    UnOp::Neg => num(0) - inner,
+                    UnOp::BitNot => inner ^ num(-1),
+                    UnOp::Not => inner.is(0),
+                }
+            }
+            Expr::Binary(op, a, b) => match self.on_text(scope, *op, a, b) {
+                Some(value) => value,
+                None => self.binary(scope, *op, a, b),
+            },
+            // One or the other without a branch: the condition is 0 or 1.
+            Expr::Ternary(cond, then, other) => {
+                let cond = self.num(scope, cond);
+                let refused = cond.clone().is(0);
+                let mark = scope.mark();
+                let then = self.num(scope, then);
+                scope.only(mark, &cond);
+                let mark = scope.mark();
+                let other = self.num(scope, other);
+                scope.only(mark, &refused);
+                let then = under(then, &cond);
+                let other = under(other, &refused);
+                other.clone() + (then - other) * cond
+            }
+            Expr::Member(base, name) => self.member(scope, expr, base, name),
+            Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
+            Expr::Index(..) => self.element_of(scope, expr),
+            Expr::Cast(base, written) => match self.cast(scope.ty, written) {
+                Cast::Integer { bits, signed } => {
+                    let value = self.num(scope, base);
+                    self.number_as(scope, value, bits, signed)
+                }
+                _ => {
+                    let construct = self.not_cast(scope.ty, written);
+                    self.bad(scope, construct.expect("a cast to a type is a member"))
+                }
+            },
+            Expr::SizeOf { ty, bits: false } => {
+                let bits = self.bits_of_name(scope.ty, ty);
+                self.sized(scope, bits, "sizeof")
+            }
+            Expr::SizeOf { ty, bits: true } => match self.bits_of_name(scope.ty, ty) {
+                Some(bits) => num(bits as i64),
+                None => self.bad(scope, "expr/bitsizeof of what has no fixed size"),
+            },
+        }
+    }
+
+    fn binary(&mut self, scope: &mut Scope, op: BinOp, a: &Expr, b: &Expr) -> Num {
+        // What is left of the stream, said in two parts.
+        let own = scope.stream.is_none();
+        if own && op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
+            return Num::Left;
+        }
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            // Rounded down, as the expression language divides: a shift
+            // and a mask do that for a power of two.
+            let power = self.constant(scope.ty, b).filter(|by| by.count_ones() == 1);
+            let a = self.num(scope, a);
+            return match (op, power) {
+                (BinOp::Div, Some(by @ 1..)) => a >> i64::from(by.trailing_zeros()),
+                (_, Some(by @ 1..)) => a & (by - 1),
+                (BinOp::Div, _) => a / self.num(scope, b),
+                _ => a % self.num(scope, b),
+            };
+        }
+        let a = self.num(scope, a);
+        let mark = scope.mark();
+        let mut b = self.num(scope, b);
+        // The right side is only worked out when the left leaves it open.
+        let open = match op {
+            BinOp::And => Some(a.clone()),
+            BinOp::Or => Some(a.clone().is(0)),
+            _ => None,
+        };
+        if let Some(open) = open {
+            scope.only(mark, &open);
+            b = under(b, &open);
+        }
+        match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Shl => a << b,
+            BinOp::Shr => a >> b,
+            // Conditions are 0 or 1, so these are the logic too.
+            BinOp::BitAnd | BinOp::And => a & b,
+            BinOp::BitOr | BinOp::Or => a | b,
+            BinOp::BitXor => a ^ b,
+            BinOp::Eq => a.is(b),
+            BinOp::Ne => a.is_not(b),
+            BinOp::Lt => a.below(b),
+            BinOp::Le => a.at_most(b),
+            BinOp::Gt => a.above(b),
+            BinOp::Ge => a.at_least(b),
+            BinOp::Div | BinOp::Rem => unreachable!("written above"),
+        }
+    }
+
+    pub(super) fn name(&mut self, scope: &mut Scope, name: &str) -> Num {
+        let ty = self.nodes[scope.ty].ty;
+        match name {
+            "_" => match &scope.it {
+                It::Value(value) => value.clone(),
+                It::Other(kind) => {
+                    let construct = format!("expr/{kind} as a value");
+                    self.bad(scope, construct)
+                }
+                It::Nothing => self.bad(scope, "expr/_ where nothing was just read"),
+            },
+            "_index" => match scope.index {
+                Some(Some(counter)) => slot(counter),
+                Some(None) => {
+                    let counter = scope.borrow_for_long();
+                    scope.index = Some(Some(counter));
+                    slot(counter)
+                }
+                None => self.bad(scope, "expr/_index outside a repetition"),
+            },
+            "_io" => self.bad(scope, "expr/a stream as a value"),
+            "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
+            _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
+            "_sizeof" => {
+                let bits = self.bits_of_type(scope.ty, &mut Vec::new());
+                self.sized(scope, bits, "_sizeof")
+            }
+            _ => {
+                let params = ty.params.iter();
+                let fields = ty.seq.iter();
+                if let Some(index) = params.clone().position(|param| param.id == name) {
+                    return match counts(&ty.params[index]) {
+                        true => slot(index),
+                        false => self.bad(scope, "expr/parameter that is not an integer"),
+                    };
+                }
+                if let Some(index) = fields
+                    .clone()
+                    .position(|attr| attr.id.as_deref() == Some(name))
+                {
+                    return self.read(scope, &ty.seq[index], index, name);
+                }
+                if let Some(place) = self.instance_at(scope.ty, name) {
+                    return self.read(scope, self.attr_at(scope.ty, place), place, name);
+                }
+                match ty.instances.iter().find(|instance| instance.id == name) {
+                    Some(instance) => self.instance(scope, instance),
+                    None => self.bad(scope, "expr/name not found"),
+                }
+            }
+        }
+    }
+
+    /// The number of a field that was read. Asking for it is what makes the
+    /// field keep it, the next time everything is written.
+    fn read(&mut self, scope: &mut Scope, attr: &Attr, index: usize, name: &str) -> Num {
+        if attr.repeat.is_some() {
+            return self.bad(scope, "expr/an array as a value");
+        }
+        if let Some(sort) = sort(&attr.what) {
+            return self.bad(scope, format!("expr/{sort} as a value"));
+        }
+        let after = self.nodes[scope.ty].ty.seq.len();
+        if index >= after {
+            self.reach(scope, index - after);
+        } else if index >= scope.known() {
+            return self.bad(scope, "expr/field that is not read yet");
+        }
+        if self.kept.insert((scope.ty, name.to_string())) {
+            self.changed = true;
+        }
+        scope.held.get(name).map_or(num(0), |&held| slot(held))
+    }
+
+    pub(super) fn member(
+        &mut self,
+        scope: &mut Scope,
+        whole: &Expr,
+        base: &Expr,
+        name: &str,
+    ) -> Num {
+        // A size is known without reading: nothing is asked of any rule.
+        if name == "_sizeof" {
+            let bits = self.bits_of(scope.ty, base);
+            return self.sized(scope, bits, "_sizeof");
+        }
+        if name == WHICH {
+            match base {
+                Expr::Name(name) => {
+                    if let Some(which) = self.which_field(scope, name) {
+                        return which;
+                    }
+                }
+                Expr::Member(..) | Expr::Index(..) => {}
+                Expr::Cast(_, written) => {
+                    return match self.not_cast(scope.ty, written) {
+                        Some(construct) => self.bad(scope, construct),
+                        None => self.unlike(scope, "a number"),
+                    };
+                }
+                Expr::Call(_, name, _) => {
+                    return self.bad(scope, format!("expr/method: {name}"));
+                }
+                _ => return self.unlike(scope, "a computed value"),
+            }
+        }
+        if name == "size" && self.found_again(scope, base) {
+            return self.name(scope, "_index");
+        }
+        if self.pick(scope, whole).is_some() {
+            return self.element_of(scope, whole);
+        }
+        if matches!(anchor(whole), "_parent" | "_root") {
+            return self.outside(scope, whole);
+        }
+        if matches!(base, Expr::Name(io) if io == "_io") {
+            if scope.stream.is_some() {
+                return self.bad(scope, "expr/_io in what is read in another stream");
+            }
+            return match name {
+                START => self.start(scope),
+                "eof" => Num::Left.is(0),
+                "pos" => Num::Pos - self.start(scope),
+                "size" => Num::Pos + Num::Left - self.start(scope),
+                END => Num::Pos + Num::Left,
+                _ if seen(name).is_some() => self.bad(scope, NEVER),
+                _ => self.bad(scope, format!("expr/stream: {name}")),
+            };
+        }
+        // An integer, an enum or a condition as an integer: itself.
+        if name == "to_i" {
+            if let Some(sort) = self.text_of(scope, base) {
+                let sort = sort.trim_start_matches("a ");
+                return self.bad(scope, format!("expr/{sort}: to_i"));
+            }
+            return self.num(scope, base);
+        }
+        if let Some(names) = chain(whole) {
+            let ty = self.nodes[scope.ty].ty;
+            let (first, rest) = (names[0], &names[1..]);
+            let next = rest.first().copied().unwrap_or_default();
+            if let Some(field) = self.structure(scope, first, next) {
+                if first != "_" && field >= ty.seq.len() {
+                    self.reach(scope, field - ty.seq.len());
+                } else if first != "_" && field >= scope.read {
+                    return self.bad(scope, "expr/field that is not read yet");
+                }
+                return self.given(scope, field, rest);
+            }
+            // A computed instance that stands for a structure is written
+            // out, as one that stands for a number is.
+            let named = |id: &str| id == first;
+            let shadowed = ty.params.iter().any(|param| named(&param.id))
+                || ty
+                    .seq
+                    .iter()
+                    .any(|attr| attr.id.as_deref().is_some_and(named));
+            let instance = ty.instances.iter().find(|instance| named(&instance.id));
+            if let (false, Some(instance)) = (shadowed, instance)
+                && let InstanceBody::Value { value, .. } = &instance.body
+            {
+                if scope.expanding.iter().any(|id| named(id)) {
+                    return self.bad(scope, "instance/defined by itself");
+                }
+                let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
+                let written = rest.iter().fold(value.clone(), member);
+                scope.expanding.push(instance.id.clone());
+                let value = self.num(scope, &written);
+                scope.expanding.pop();
+                return value;
+            }
+        }
+        if let "size" | PLACE = name
+            && let Some(Found::Array(array)) = self.find(scope, base)
+            && array.of.is_none()
+        {
+            return self.part(scope, array.field, name);
+        }
+        let construct = self.member_of(scope, base, name);
+        self.bad(scope, construct)
+    }
+}
+
+/// A whole number of the description as the 64 bits of a plan: signed, or
+/// unsigned and wrapped.
+pub(super) fn word(value: i128) -> Option<i64> {
+    let wrapped = || u64::try_from(value).ok().map(|wide| wide as i64);
+    i64::try_from(value).ok().or_else(wrapped)
+}
+
+/// Whether a parameter is an integer: a number, bits, a condition, or
+/// nothing said.
+fn counts(param: &Param) -> bool {
+    match &param.ty {
+        None | Some(ValueType::Bits(_) | ValueType::Bool) => true,
+        Some(ValueType::Number(number)) => integer(&What::Number(*number)),
+        Some(_) => false,
+    }
+}
+
+/// Whether a number depends on where it is worked out.
+pub(super) fn reads_here(value: &Num) -> bool {
+    match value {
+        Num::Pos | Num::Left | Num::Peek(_) => true,
+        Num::Bin(_, a, b) => reads_here(a) || reads_here(b),
+        Num::Const(_) | Num::Slot(_) => false,
+    }
+}
+
+/// Whether a number depends on how much of the view is left.
+pub(super) fn reads_left(value: &Num) -> bool {
+    match value {
+        Num::Left => true,
+        Num::Bin(_, a, b) => reads_left(a) || reads_left(b),
+        _ => false,
+    }
+}
