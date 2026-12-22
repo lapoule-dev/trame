@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod args;
 pub mod coverage;
 pub mod deps;
 pub mod gallery;
