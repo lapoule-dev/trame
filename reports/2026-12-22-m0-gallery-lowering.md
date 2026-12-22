@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **138** | **71.1 %** |
-| of which nothing is left unread | 70 | 36.1 % |
-| Refused | 56 | 28.9 % |
+| **Lowered to a plan** | **152** | **78.4 %** |
+| of which nothing is left unread | 79 | 40.7 % |
+| Refused | 42 | 21.6 % |
 
-Five measures were taken, each with the command above:
+Six measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -43,12 +43,15 @@ Five measures were taken, each with the command above:
 | With the fields of a structure (`header.len`) | 128 (66.0 %) | 66 |
 | With sizes (`header._sizeof`) | 134 (69.1 %) | 68 |
 | With divisions | 138 (71.1 %) | 70 |
+| With bytes and strings compared with constants | 152 (78.4 %) | 79 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
 alone in the way of 46. A size stood in the way of 14, and alone in the way
 of 6. A division or a remainder by other than a power of two stood in the
-way of 6, and alone in the way of 4.
+way of 6, and alone in the way of 4. Bytes and strings as values, checked
+or chosen on, were the third to the fifth lines of what stood in the way
+at the fifth measure; 14 more descriptions are lowered with them.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -60,7 +63,7 @@ named, with its type and field.
 What the plan reads is what Kaitai reads when it is handed a file: the
 sequence of each type, from the root down. Kaitai reads an instance at a
 position only when it is asked for. The plan does not read those at all,
-and says which: 68 of the 138 plans leave some unread. A parser that must
+and says which: 73 of the 152 plans leave some unread. A parser that must
 say which field covers every byte has to read them. The operation that
 does it, read somewhere else and come back, is in the plans and in both
 engines; the lowering does not use it yet.
@@ -71,16 +74,16 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| An element of an array, in an expression (`entries[0]`) | 15 | 5 |
-| An instance read at a position, in an expression | 15 | 8 |
-| A string as a value (compared, or chosen on) | 14 | 1 |
-| A choice of types on something that is not an integer | 11 | 0 |
-| A string written in an expression | 8 | 0 |
+| An element of an array, in an expression (`entries[0]`) | 16 | 5 |
+| An instance read at a position, in an expression | 15 | 10 |
+| A cast (`.as<type>`) | 7 | 1 |
+| The last element of an array | 4 | 1 |
+| A bit field under a condition | 3 | 1 |
 
-Then come casts (7 descriptions), checks on bytes (7), checks on strings
-(4), `zlib` (3). Three descriptions take parameters on their first type:
+Then come the size of an array (3 descriptions), `zlib` (3), checks on a
+structure (3). Three descriptions take parameters on their first type:
 they are written to be used by another description, and nobody calls them
-here.
+here. A string turned into a number (`to_i`) stands in the way of 2.
 
 ## Fields of a structure
 
@@ -114,6 +117,32 @@ refused by name; no description of the gallery does.
 
 A size is worked out through 64 types inside one another at most, and a
 type inside itself has none.
+
+## Bytes and strings
+
+Bytes and strings are lowered since the sixth measure, where they are
+compared with constants: `magic == "RIFF"`, a choice of types or of byte
+order on a string, and what `valid` says bytes or a string must be (`eq`,
+`any-of`, `contents`).
+
+A plan keeps numbers, not bytes. Every constant of a description has a
+number, from 1 on. Where a field that is compared is read, the plan looks
+at its bytes ahead and keeps the number of the constant its value is, or
+0, among those it is compared with anywhere. The comparison is then one
+of numbers, and that number is handed to other structures and given back
+as any other. What `valid` asks is looked for in the bytes ahead too, and
+no number is kept for it.
+
+The value is what Kaitai compares: the bytes without their padding, then
+up to their terminator. A constant string is compared by its bytes in the
+encoding of the field: ASCII, UTF-8, or UTF-16 where no terminator ends
+the field.
+
+Refused by name: two fields compared with each other, an order between
+strings (`<`), strings joined, `to_i`, `min` and `max` on bytes or a
+string, any other encoding, and a string in UTF-16 that a terminator
+ends, since the lowering ends it at the first zero byte where Kaitai
+ends it at two (see the brief, section 14).
 
 ## Divisions
 
@@ -162,7 +191,8 @@ These are stated in `trame_core::lower` and tested:
 - A computed instance is a number whatever its `if` says.
 - A field that was not read, under a condition that did not hold, is 0
   where an expression names it, and so is anything of a structure that was
-  not read. Kaitai stops there.
+  not read. Kaitai stops there. Bytes or a string that were not read are
+  equal to no constant.
 - A type whose sequence ends inside a byte is read only from a stream it
   has to itself (a field with a size). In a stream that goes on, Kaitai
   lets the next bit field start from the middle of that byte: this is
@@ -181,6 +211,9 @@ These are stated in `trame_core::lower` and tested:
   value and every span. The masks that the user guide of Kaitai Struct
   gives as the meaning of bit fields (version 0.11, section 4.15) are a
   test too. They are not compared with what Kaitai's own code reads.
+- Bytes and strings are compared with a model of the value written for
+  the tests: 12 combinations of padding and terminator, 39 constants in
+  both orders, 121 inputs.
 - Divisions are compared with the evaluator of expressions on a table of
   edges (signs, zero, the lowest number), in the plan and in the code the
   compiled engine emits, and tested on bytes under each construct that
