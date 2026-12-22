@@ -7,6 +7,10 @@
 //! read from. A description is lowered and compiled once per type, when the
 //! first file of the type is there to be read.
 //!
+//! For a file that does not match, the report says where the reference
+//! engine stopped and why ([`Parser::explain`]); for one that matches, how
+//! many of its bytes are given to a field ([`given`]).
+//!
 //! The report holds no time, no date and no absolute path: the same corpus
 //! and descriptions give the same bytes.
 
@@ -165,6 +169,26 @@ pub struct Row {
     /// How many instances the parser of the type leaves unread, when there
     /// is a parser.
     pub unread: Option<usize>,
+    /// For a file that does not match, where the reference engine stopped
+    /// and why.
+    pub why: Option<String>,
+    /// For a file that matches and is at most [`DATA_LIMIT`], how many of
+    /// its bytes are given to a field.
+    pub given: Option<u64>,
+}
+
+/// How many bytes are given to a field: those covered by at least one field
+/// that holds no other, each counted once, wherever it was read.
+pub fn given(parsed: &plan::Parsed) -> u64 {
+    let leaves = parsed.spans.iter().filter(|span| span.inside == 0);
+    let mut leaves: Vec<_> = leaves.map(|span| (span.start, span.end)).collect();
+    leaves.sort_unstable();
+    let (mut count, mut reached) = (0, 0);
+    for (start, end) in leaves {
+        count += end.saturating_sub(start.max(reached));
+        reached = reached.max(end);
+    }
+    count
 }
 
 impl Row {
@@ -258,6 +282,20 @@ fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
         }
         _ => Data::NotAsked,
     };
+    let why = match &parsers.reference {
+        Ok(parser) if reference == Outcome::NoMatch => Some(match parser.explain(input) {
+            Ok(why) => why.map_or_else(|| "it matches".into(), |why| why.to_string()),
+            Err(error) => format!("not told: {error}"),
+        }),
+        _ => None,
+    };
+    let given = match &parsers.reference {
+        Ok(parser) if reference.matches() && size <= DATA_LIMIT => {
+            let parsed = parser.fields(input).ok().flatten();
+            parsed.map(|parsed| given(&parsed))
+        }
+        _ => None,
+    };
     let unread = parsers
         .reference
         .as_ref()
@@ -271,6 +309,8 @@ fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
         compiled,
         data,
         unread,
+        why,
+        given,
     }
 }
 
@@ -302,6 +342,8 @@ pub fn read(
                     compiled: Outcome::NotRun(why),
                     data: Data::NotAsked,
                     unread: None,
+                    why: None,
+                    given: None,
                 });
                 continue;
             }
@@ -387,6 +429,13 @@ In the table of types, a file on which the engines disagree counts under
 \"Disagree\" only, and one they did not both read under \"Not read\".
 \"Unread\" is the number of instances the parser of the type leaves out, `-`
 when there is no parser.
+
+\"Given\" is how many bytes of a file are given to a field: those covered
+by at least one field that holds no other, each counted once, wherever it
+was read. It is counted for a file that matches and is at most 1 MiB, `-`
+otherwise. A file is explained whole when every byte is given to a field,
+whatever `check` says of the end reached. \"Bytes given\" is the sum over
+those files, of the sum of their sizes.
 ";
 
 /// The counts of one type.
@@ -396,6 +445,34 @@ struct Type<'a> {
     /// Whole, in part, no match, not read, disagree.
     counts: [usize; 5],
     unread: Option<usize>,
+    given: Given,
+}
+
+/// What the fields cover, over the files it was counted for.
+#[derive(Clone, Copy, Default)]
+struct Given {
+    files: usize,
+    whole: usize,
+    bytes: u64,
+    size: u64,
+}
+
+impl Given {
+    fn add(&mut self, row: &Row) {
+        if let Some(given) = row.given {
+            self.files += 1;
+            self.whole += usize::from(given == row.size);
+            self.bytes += given;
+            self.size += row.size;
+        }
+    }
+
+    fn bytes_of_size(self) -> String {
+        match self.files {
+            0 => "-".into(),
+            _ => format!("{} of {}", self.bytes, self.size),
+        }
+    }
 }
 
 impl Type<'_> {
@@ -409,6 +486,7 @@ impl Type<'_> {
         };
         self.counts[at] += 1;
         self.unread = self.unread.or(row.unread);
+        self.given.add(row);
     }
 }
 
@@ -462,22 +540,39 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
         "- Data: {same} same, {differs} differ, {none} not written, {large} over 1 MiB"
     )
     .unwrap();
+    let mut given = Given::default();
+    rows.iter().for_each(|row| given.add(row));
+    let (whole, files) = (given.whole, given.files);
+    writeln!(
+        w,
+        "- Explained whole: {whole} of {files} files that match and are at most 1 MiB"
+    )
+    .unwrap();
+    let bytes = given.bytes_of_size();
+    writeln!(w, "- Bytes given to a field, in those files: {bytes}").unwrap();
 
     writeln!(w, "\n## Types\n").unwrap();
     writeln!(
         w,
-        "| Type | Files | Whole | In part | No match | Not read | Disagree | Unread |"
+        "| Type | Files | Whole | In part | No match | Not read | Disagree | Unread \
+         | Explained | Bytes given |"
     )
     .unwrap();
-    writeln!(w, "|---|---:|---:|---:|---:|---:|---:|---:|").unwrap();
+    writeln!(w, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|").unwrap();
     for one in &types {
         let name = code(one.name);
         let files: usize = one.counts.iter().sum();
         let [whole, part, no, not, disagree] = one.counts;
         let unread = one.unread.map_or("-".into(), |unread| unread.to_string());
+        let explained = match one.given.files {
+            0 => "-".into(),
+            _ => one.given.whole.to_string(),
+        };
+        let bytes = one.given.bytes_of_size();
         writeln!(
             w,
-            "| {name} | {files} | {whole} | {part} | {no} | {not} | {disagree} | {unread} |"
+            "| {name} | {files} | {whole} | {part} | {no} | {not} | {disagree} | {unread} \
+             | {explained} | {bytes} |"
         )
         .unwrap();
     }
@@ -485,19 +580,20 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
     writeln!(w, "\n## Files\n").unwrap();
     writeln!(
         w,
-        "| Type | File | Size | Reference | Compiled | Agree | Data |"
+        "| Type | File | Size | Reference | Compiled | Agree | Data | Given |"
     )
     .unwrap();
-    writeln!(w, "|---|---|---:|---|---|---|---|").unwrap();
+    writeln!(w, "|---|---|---:|---|---|---|---|---:|").unwrap();
     for row in rows {
         let agree = match row.agree() {
             Some(true) => "yes",
             Some(false) => "no",
             None => "-",
         };
+        let given = row.given.map_or("-".into(), |given| given.to_string());
         writeln!(
             w,
-            "| {} | {} | {} | {} | {} | {agree} | {} |",
+            "| {} | {} | {} | {} | {} | {agree} | {} | {given} |",
             code(&row.kind),
             code(&row.path),
             row.size,
@@ -506,6 +602,22 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
             plain(&row.data.to_string()),
         )
         .unwrap();
+    }
+
+    writeln!(w, "\n## Where files that do not match stopped\n").unwrap();
+    writeln!(
+        w,
+        "The furthest byte the reference engine reached, the field being read \
+         there\nas a path from the first type, an element of a repeated field by \
+         its number,\nand why it could not go on.\n"
+    )
+    .unwrap();
+    writeln!(w, "| Type | File | Where and why |\n|---|---|---|").unwrap();
+    for row in rows {
+        if let Some(why) = &row.why {
+            let (kind, path) = (code(&row.kind), code(&row.path));
+            writeln!(w, "| {kind} | {path} | {} |", plain(why)).unwrap();
+        }
     }
     out
 }
