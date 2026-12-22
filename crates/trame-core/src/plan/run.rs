@@ -167,6 +167,7 @@ impl Machine<'_> {
             }
             Op::Ahead(body) => self.ahead(body, slots, inside),
             Op::Not(body) => self.not(body, slots, inside),
+            Op::Also(body) => self.also(body, slots, inside),
             Op::Call { rule, args } => self.call(*rule, args, slots, at),
             Op::Field { field, body } => self.field(*field, body, slots, inside),
             leaf => self.leaf(leaf, slots, at),
@@ -244,6 +245,12 @@ impl Machine<'_> {
         let mark = self.spans.len();
         self.op(body, slots, at)?;
         self.spans.truncate(mark);
+        Ok(at.pos)
+    }
+
+    #[inline(never)]
+    fn also(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+        self.op(body, slots, at)?;
         Ok(at.pos)
     }
 

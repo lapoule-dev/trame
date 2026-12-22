@@ -695,6 +695,7 @@ fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
             },
             Op::Ahead(body) => Op::Ahead(boxed(body)),
             Op::Not(body) => Op::Not(boxed(body)),
+            Op::Also(body) => Op::Also(boxed(body)),
             Op::Call { rule, args } => Op::Call {
                 rule: place[*rule],
                 args: args.clone(),
@@ -995,7 +996,7 @@ fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
     // Records one span and moves one byte.
     let inner = || field(0, byte(any));
     type Wrap = fn(Op) -> Op;
-    let wrappers: [(&str, Wrap); 11] = [
+    let wrappers: [(&str, Wrap); 12] = [
         ("itself", |op| op),
         ("seq", |op| seq([op])),
         ("choice", |op| choice([fail(), op])),
@@ -1007,6 +1008,7 @@ fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
         ("field", |op| field(1, op)),
         ("call", |_| call(1, [])),
         ("not not", |op| seq([not(not(op.clone())), op])),
+        ("also", |op| seq([also(op.clone()), op])),
     ];
     for (name, wrap) in wrappers {
         let recorded = || wrap(inner());
@@ -1044,7 +1046,7 @@ fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
             // wrapper adds its own, none when the wrapper took every byte.
             let kept = match (catcher, name) {
                 ("many", "many") => 0,
-                ("many", "field") => 2,
+                ("many", "field" | "also") => 2,
                 ("many", _) => 1,
                 _ => 0,
             };
@@ -1057,6 +1059,40 @@ fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
             );
         }
     }
+}
+
+#[test]
+fn reading_again_keeps_its_spans_and_does_not_move() {
+    let found = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        agree(plan, &program, input, &|| format!("{plan:?}"));
+        program.run(input).unwrap().map(|parsed| {
+            let spans = parsed.spans.iter();
+            let spans: Vec<_> = spans
+                .map(|span| (span.field, span.start, span.end))
+                .collect();
+            (parsed.end, spans)
+        })
+    };
+    let plan = one(0, seq([also(field(0, lit(b"ab"))), field(1, lit(b"a"))]));
+    assert_eq!(found(&plan, b"ab"), Some((1, vec![(0, 0, 2), (1, 0, 1)])));
+    assert_eq!(found(&plan, b"ac"), None);
+    // Through a call, where another unit records the spans.
+    let body = seq([also(call(1, [])), field(1, skip(1))]);
+    let plan = rules(vec![(0, 0, body), (0, 0, field(0, skip(2)))]);
+    assert_eq!(found(&plan, b"ab"), Some((1, vec![(0, 0, 2), (1, 0, 1)])));
+    assert_eq!(found(&plan, b"a"), None);
+    // Within a view, with a slot that it sets, and under what catches a failure.
+    let boxed = seq([also(seq([field(0, skip(1)), set(0, 1)])), skip(slot(0))]);
+    let plan = one(1, seq([sub(num(1), boxed), field(1, skip(1))]));
+    assert_eq!(found(&plan, b"ab"), Some((2, vec![(0, 0, 1), (1, 1, 2)])));
+    assert_eq!(found(&one(0, sub(num(1), also(skip(2)))), b"ab"), None);
+    let tried = seq([also(field(0, lit(b"a"))), lit(b"ab")]);
+    let plan = one(0, choice([tried, field(1, lit(b"a"))]));
+    assert_eq!(found(&plan, b"ab"), Some((2, vec![(0, 0, 1)])));
+    assert_eq!(found(&plan, b"ac"), Some((1, vec![(1, 0, 1)])));
+    let plan = one(0, seq([many(also(field(0, skip(1)))), field(1, skip(1))]));
+    assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1)])));
 }
 
 #[test]
@@ -1365,7 +1401,7 @@ impl Draw<'_> {
                 .map(|_| draw.op(inner))
                 .collect::<Vec<_>>()
         };
-        match self.rng.below(11) {
+        match self.rng.below(12) {
             0 | 1 => Op::Seq(several(self)),
             2 => Op::Choice(several(self)),
             3 => Op::Many {
@@ -1407,6 +1443,7 @@ impl Draw<'_> {
             }
             7 => Op::Ahead(Box::new(self.op(inner))),
             8 => Op::Not(Box::new(self.op(inner))),
+            10 => Op::Also(Box::new(self.op(inner))),
             9 => {
                 let rule = self.rng.below(self.params.len());
                 let args = (0..self.params[rule]).map(|_| self.num(1)).collect();
