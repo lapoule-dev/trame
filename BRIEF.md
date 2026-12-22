@@ -1069,7 +1069,16 @@ Raised by the decision on what parsing gives (5.9):
     recorded as CC0. The first files are of the formats that were
     lowered when they were gathered: up to three a format, the small
     ones first. Formats with no file that may be fetched this way stay
-    out until one is found (point 29).
+    out until one is found (point 29). The corpus then grew to 119
+    formats of the gallery, whether their description is lowered or
+    not, and to six types of text that are no format of the gallery and
+    have no description yet: `text/base64`, `text/c`, `text/csv`,
+    `text/json`, `text/plain`, `text/yaml`. Of the gallery, 75
+    descriptions have no file: some are no file format (a number, a
+    date, a body of a protocol), and for the others none was found that
+    states its terms. One file is the log of a test machine, among the
+    test data of a forensic tool: it is named here, as every file, and
+    not copied.
 34. **The stored form of the model (11.1).** As built, to confirm. A
     library is stored whole, in the order of the model, with what the hash
     leaves out: after a version line, one byte says what comes, counts and
