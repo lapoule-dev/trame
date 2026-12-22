@@ -1,0 +1,355 @@
+//! The structure language: the grammar of Kaitai Struct as typed Rust.
+//!
+//! A [`Type`] says what a description says, construct for construct: fields
+//! read in order, instances found on demand, parameters, enums and the
+//! types nested inside. Everything that is computed is an expression of
+//! [`crate::expr`].
+//!
+//! This is a model, written from Kaitai's public documentation. It reads no
+//! file: `trame-ksy` builds these values from a `.ksy` description, and is
+//! the only place that knows that format. It runs nothing either: a
+//! structure is run as a plan ([`crate::plan`]).
+//!
+//! What the model keeps is structure. Documentation, titles, licences and
+//! cross-references of a description are not part of it.
+//!
+//! The enrichments of the brief (section 5.2: stated relations, checksums,
+//! opaque regions, text, layers, composites, evidence) are not here yet.
+
+use crate::expr::Expr;
+use crate::prim::{Kind, Order, Prim};
+
+/// The name of a type or of an enum as it is written where it is used:
+/// `a::b` is `["a", "b"]`. It is looked up from the type that uses it
+/// outwards.
+pub type Path = Vec<String>;
+
+/// A type: the root of a description, or a type nested in another.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Type {
+    pub id: String,
+    /// Byte order of the numbers that do not give theirs, for this type and
+    /// the types inside it. `None`: that of the enclosing type.
+    pub endian: Option<Endian>,
+    /// Bit order of the bit fields that do not give theirs, likewise.
+    pub bit_endian: Option<Order>,
+    /// Encoding of the strings that do not give theirs, likewise.
+    pub encoding: Option<String>,
+    /// Other descriptions whose types this one uses, as written.
+    pub imports: Vec<String>,
+    pub params: Vec<Param>,
+    /// What is read, in order, from where the type starts.
+    pub seq: Vec<Attr>,
+    /// What is found on demand: computed, or read somewhere else.
+    pub instances: Vec<Instance>,
+    pub types: Vec<Type>,
+    pub enums: Vec<Enum>,
+}
+
+/// A byte order, fixed or chosen by a value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Endian {
+    Fixed(Order),
+    Switch(Switch<Order>),
+}
+
+/// One of several, chosen by the value of an expression.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Switch<T> {
+    pub on: Expr,
+    /// The cases as written. The first whose key equals the value is taken;
+    /// the case with no key, written `_`, is taken when no other is.
+    pub cases: Vec<(Option<Expr>, T)>,
+}
+
+impl<T> Switch<T> {
+    /// What is taken when no key equals the value.
+    pub fn default(&self) -> Option<&T> {
+        let keyless = |(key, _): &&(Option<Expr>, T)| key.is_none();
+        self.cases.iter().find(keyless).map(|(_, case)| case)
+    }
+}
+
+/// A value a type is given by whoever uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub id: String,
+    pub ty: Option<ValueType>,
+    pub enum_name: Option<Path>,
+}
+
+/// The type of a value that is passed or computed, not read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ValueType {
+    Number(Number),
+    Bits(u8),
+    Bool,
+    Str,
+    Bytes,
+    /// Any user type.
+    Struct,
+    /// A stream.
+    Io,
+    Any,
+    User(Path),
+    Array(Box<ValueType>),
+}
+
+/// An integer or a float of a fixed width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Number {
+    /// Its byte order is written, or it is one byte wide.
+    Exact(Prim),
+    /// Its byte order is that of the type it stands in.
+    Default { kind: Kind, bytes: usize },
+}
+
+impl Number {
+    /// The primitive this number is under a byte order.
+    pub fn prim(self, order: Order) -> Prim {
+        match self {
+            Number::Exact(prim) => prim,
+            Number::Default { kind, bytes } => *Prim::ALL
+                .iter()
+                .find(|prim| (prim.kind(), prim.size(), prim.order()) == (kind, bytes, Some(order)))
+                .expect("the importer accepts only numbers the table holds"),
+        }
+    }
+}
+
+/// A field: what stands in the bytes, how far it goes, and when and how
+/// many times it is read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attr {
+    /// `None` for a field nothing refers to.
+    pub id: Option<String>,
+    pub what: What,
+    /// The bytes the field takes, when the field itself says so: bytes, a
+    /// string, or a view that bounds a user type.
+    pub extent: Option<Extent>,
+    /// A transformation undone on the bytes before they are read as `what`.
+    pub process: Option<Process>,
+    /// The enum the number read is a value of.
+    pub enum_name: Option<Path>,
+    pub valid: Option<Valid>,
+    pub repeat: Option<Repeat>,
+    /// `if`: the field is there only when this holds.
+    pub cond: Option<Expr>,
+    /// What `_parent` is inside the user type read here, when it is not the
+    /// type that reads it.
+    pub parent: Option<Expr>,
+}
+
+/// What stands in the bytes of a field.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// `contents`: these bytes and no others.
+    Magic(Vec<u8>),
+    /// Bytes of which nothing more is said.
+    Bytes,
+    Str {
+        encoding: Option<String>,
+        /// `strz`: the string ends at a zero byte, unless the field names
+        /// another terminator.
+        zero_ended: bool,
+    },
+    Number(Number),
+    /// A field `width` bits wide.
+    Bits {
+        width: u8,
+        order: Option<Order>,
+    },
+    User {
+        path: Path,
+        args: Vec<Expr>,
+    },
+    /// `switch-on`. A case is never itself a switch.
+    Switch(Switch<What>),
+}
+
+/// How far a field goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Extent {
+    /// A number of bytes, or all that is left. What is kept of them may be
+    /// cut short at a terminator, and then of padding at its end.
+    Sized {
+        size: Size,
+        terminator: Option<Terminator>,
+        pad_right: Option<u8>,
+    },
+    /// Up to a terminator.
+    Terminated(Terminator),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Size {
+    Bytes(Expr),
+    /// `size-eos`: to the end of the stream.
+    ToEnd,
+}
+
+/// A byte that ends a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terminator {
+    pub byte: u8,
+    /// Whether the byte is part of the value.
+    pub include: bool,
+    /// Whether the byte is passed over: if not, the next field starts on it.
+    pub consume: bool,
+    /// Whether a stream that ends before the byte is an error.
+    pub eos_error: bool,
+}
+
+impl Terminator {
+    /// A terminator as Kaitai reads one when nothing more is said.
+    pub fn new(byte: u8) -> Terminator {
+        Terminator {
+            byte,
+            include: false,
+            consume: true,
+            eos_error: true,
+        }
+    }
+}
+
+/// A transformation of bytes, named with its arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Process {
+    Xor(Expr),
+    /// Rotation of each byte to the left by a number of bits.
+    Rol(Expr),
+    Ror(Expr),
+    Zlib,
+    /// A routine the description names and does not define.
+    Custom {
+        name: String,
+        args: Vec<Expr>,
+    },
+}
+
+/// What the value read must satisfy.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Valid {
+    pub eq: Option<Expr>,
+    pub min: Option<Expr>,
+    pub max: Option<Expr>,
+    pub any_of: Vec<Expr>,
+    /// An expression over the value, written `_`.
+    pub expr: Option<Expr>,
+    /// The value is one the enum of the field names.
+    pub in_enum: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Repeat {
+    /// This many times.
+    Times(Expr),
+    /// To the end of the stream.
+    ToEnd,
+    /// Until this holds of the last one read, written `_`.
+    Until(Expr),
+}
+
+/// A value found on demand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub id: String,
+    pub body: InstanceBody,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InstanceBody {
+    /// Computed from other values.
+    Value {
+        value: Expr,
+        enum_name: Option<Path>,
+        cond: Option<Expr>,
+    },
+    /// Read like a field, at a position when one is given, in another stream
+    /// when one is given.
+    Read {
+        pos: Option<Expr>,
+        io: Option<Expr>,
+        attr: Box<Attr>,
+    },
+}
+
+/// Names for the values of an integer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Enum {
+    pub id: String,
+    pub values: Vec<(i128, String)>,
+}
+
+impl Type {
+    /// This type and every type inside it, parents first.
+    pub fn all(&self) -> Vec<&Type> {
+        let mut found = vec![self];
+        let mut next = 0;
+        while let Some(ty) = found.get(next).copied() {
+            found.extend(&ty.types);
+            next += 1;
+        }
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_takes_the_order_it_is_given_unless_it_has_its_own() {
+        let default = |kind, bytes| Number::Default { kind, bytes };
+        assert_eq!(
+            default(Kind::Unsigned, 4).prim(Order::Little).name(),
+            "u4le"
+        );
+        assert_eq!(default(Kind::Unsigned, 4).prim(Order::Big).name(), "u4be");
+        assert_eq!(default(Kind::Signed, 2).prim(Order::Big).name(), "s2be");
+        assert_eq!(default(Kind::Float, 8).prim(Order::Little).name(), "f8le");
+        let exact = Number::Exact(Prim::from_name("s8be").unwrap());
+        assert_eq!(exact.prim(Order::Little).name(), "s8be");
+        let byte = Number::Exact(Prim::from_name("u1").unwrap());
+        assert_eq!(byte.prim(Order::Big).name(), "u1");
+    }
+
+    #[test]
+    fn the_default_of_a_switch_is_its_case_with_no_key() {
+        let key = |value| Some(Expr::Int(value));
+        let mut switch = Switch {
+            on: Expr::Name("tag".into()),
+            cases: vec![(key(1), "one"), (key(2), "two")],
+        };
+        assert_eq!(switch.default(), None);
+        switch.cases.insert(1, (None, "other"));
+        assert_eq!(switch.default(), Some(&"other"));
+    }
+
+    #[test]
+    fn a_terminator_is_passed_over_and_left_out_unless_said_otherwise() {
+        let zero = Terminator::new(0);
+        assert_eq!(
+            (zero.byte, zero.include, zero.consume, zero.eos_error),
+            (0, false, true, true)
+        );
+    }
+
+    #[test]
+    fn the_types_of_a_type_are_listed_parents_first() {
+        let named = |id: &str, types: Vec<Type>| Type {
+            id: id.into(),
+            types,
+            ..Type::default()
+        };
+        let root = named(
+            "root",
+            vec![
+                named("a", vec![named("a1", vec![]), named("a2", vec![])]),
+                named("b", vec![named("b1", vec![])]),
+            ],
+        );
+        let ids: Vec<&str> = root.all().iter().map(|ty| ty.id.as_str()).collect();
+        assert_eq!(ids, ["root", "a", "b", "a1", "a2", "b1"]);
+    }
+}
