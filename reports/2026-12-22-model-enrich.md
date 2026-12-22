@@ -49,16 +49,18 @@ What did not move:
   descriptions of the gallery come back from the store the same, with
   the same 1 593 distinct hashes among 2 155 types; the three hashes
   pinned in `crates/trame-ksy/tests/hash.rs` are unchanged.
-- The stored form changed, and says so: its version line is
+- The stored form changed, and says so: its version line became
   `trame model 2`, and bytes of version 1 are refused by name. The
-  gallery takes 1 425 614 bytes, where it took 1 337 146.
+  gallery takes 1 425 614 bytes, where it took 1 337 146. It is
+  `trame model 3` since composites take types (below), with the same
+  bytes for the gallery, the version line aside.
 - What each type depends on (`model::deps`) reads the new nodes: the
   expressions of a relation, the settings of a layer, what text holds, a
   composite as a reference to the description that has its hash.
 
 ## Structures written with them
 
-`model::known` writes seven structures by hand, each stored, read back and
+`model::known` writes nine structures by hand, each stored, read back and
 hashed (`crates/trame-core/tests/known.rs`), with its hash pinned:
 
 | Structure | What it shows |
@@ -67,6 +69,8 @@ hashed (`crates/trame-core/tests/known.rs`), with its hash pinned:
 | `json`, `yaml`, `lines` | text: what the plans written by hand in `plan::known` say, said in the model |
 | `record in json` | a JSON layer over the file and base64 over one of its members: a binary record read under both |
 | `names` | a composite, a string after its length, used twice with two arguments |
+| `lists` | a composite that takes a type, a list of T after its count: of numbers, and of strings that are a composite themselves |
+| `records` | a tag-length-value of T: of a type of the description, and of a list of bytes |
 | `part known` | a header whose middle is said to be unexplained |
 
 For the three syntaxes a small reader, kept in the tests, reads the
@@ -97,12 +101,36 @@ not said to be wrong.
 | Evidence | A confidence above certainty |
 
 The tests are in `crates/trame-core/tests/check.rs`, 46 of them, one or
-more for each line. The seven structures of `model::known` have no fault
+more for each line. The nine structures of `model::known` have no fault
 (`the_known_structures_have_no_fault`). Neither have the 194
 descriptions of the gallery: that was checked once with a program that
 is not in the repository, and says little, since they hold no
 enrichment and only two rules touch plain Kaitai, the depth and a
 repetition to the end of the stream of what never moves forward.
+
+## Composites that take types
+
+A composite took values as parameters. It now takes types too (brief,
+5.7; decision of the maintainer of 2026-12-22): a list of T after its
+count is one structure, where there was one for each T.
+
+- The composite declares its type parameters by name; a field holds one;
+  a use gives one thing for each: a type by its name, another composite,
+  a number, or a type parameter passed on.
+- The hash of a use covers what is given, a type by its content. A
+  composite says how many types it takes, not how it calls them.
+- The stored form is `trame model 3`. Its new tags are written only
+  where there are types: the 194 descriptions of the gallery take the
+  same 1 425 614 bytes, and their 2 155 types keep their hashes
+  (`ksy-store`, whose output is unchanged).
+- `model::check` has five more kinds of fault: the wrong number of types
+  given, a type parameter that is not declared, one declared twice or
+  with no name, type parameters on a type that is no composite, and
+  something given that does not read by itself (bytes, a string, bits, a
+  switch, text). Types given to composites nest to 32 in one field.
+
+The tests are in `crates/trame-core/tests/composite_types.rs`, 31 of
+them. The readings are in the brief, section 14, point 45.
 
 ## What this does not say
 
