@@ -31,19 +31,19 @@ those files, of the sum of their sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 113 | 113 |
+| Read whole | 115 | 115 |
 | Read in part | 93 | 93 |
-| Does not match | 36 | 36 |
-| Gave up | 1 | 1 |
+| Does not match | 33 | 33 |
+| Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
 | Not run: description refused | 34 | 34 |
 | Not run: not compiled | 0 | 0 |
 
 - Engines agree: 243 of 243 files both ran on
-- Data: 197 same, 0 differ, 0 not written, 9 over 1 MiB
-- Explained whole: 116 of 197 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 3857880 of 6368968
+- Data: 199 same, 0 differ, 0 not written, 9 over 1 MiB
+- Explained whole: 118 of 199 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 3858954 of 6370042
 
 ## Types
 
@@ -72,7 +72,7 @@ those files, of the sum of their sizes.
 | `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
 | `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 7 | 1 | 6858 of 10624 |
-| `executable/java_class.ksy` | 2 | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 122 of 122 |
+| `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
 | `executable/mach_o.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 2 | 1 | 511 of 4260 |
 | `executable/mach_o_fat.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0 | 147775 of 306240 |
 | `executable/microsoft_pe.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 1 | 0 | 274596 of 276155 |
@@ -97,7 +97,7 @@ those files, of the sum of their sizes.
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 852 of 372120 |
 | `game/allegro_dat.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 0 | - | - |
 | `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 154251 of 154251 |
-| `game/minecraft_nbt.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 1544 of 1544 |
+| `game/minecraft_nbt.ksy` | 3 | 1 | 0 | 1 | 1 | 0 | 0 | 1 | 1544 of 1544 |
 | `game/quake2_md2.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 434032 of 434032 |
 | `game/quake_mdl.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 896088 of 1275100 |
 | `geospatial/shapefile_index.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 5948 of 5948 |
@@ -136,7 +136,7 @@ those files, of the sum of their sizes.
 | `media/id3v2_3.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 280 of 8524 |
 | `media/id3v2_4.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `media/magicavoxel_vox.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 29298 of 29298 |
-| `media/ogg.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 4600 of 4600 |
+| `media/ogg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 5396 of 5396 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 32997 of 32997 |
 | `media/standard_midi_file.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 30 of 30 |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
@@ -239,7 +239,7 @@ those files, of the sum of their sizes.
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same | 76 |
 | `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 612 |
 | `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 6170 |
-| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | no match | no match | yes | - | - |
+| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | whole | whole | yes | same | 278 |
 | `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same | 164 |
@@ -294,7 +294,7 @@ those files, of the sum of their sizes.
 | `game/doom_wad.ksy` | `levels/dm07.wad` | 41546 | part: 12 | part: 12 | yes | same | 41546 |
 | `game/minecraft_nbt.ksy` | `sample/bigtest.nbt` | 1544 | whole | whole | yes | same | 1544 |
 | `game/minecraft_nbt.ksy` | `sample/emptyComp.nbt` | 3 | no match | no match | yes | - | - |
-| `game/minecraft_nbt.ksy` | `sample/block_states.lev.nbt` | 981311 | no match | no match | yes | - | - |
+| `game/minecraft_nbt.ksy` | `sample/block_states.lev.nbt` | 981311 | gave up: more than 15963120 steps | gave up: more than 15963120 steps | yes | - | - |
 | `game/quake2_md2.ksy` | `test/models/MD2/faerie.md2` | 320996 | part: 68 | part: 68 | yes | same | 320996 |
 | `game/quake2_md2.ksy` | `test/models-nonbsd/MD2/dolphin.md2` | 95268 | part: 68 | part: 68 | yes | same | 95268 |
 | `game/quake2_md2.ksy` | `test/models-nonbsd/MD2/flag.md2` | 17768 | part: 68 | part: 68 | yes | same | 17768 |
@@ -386,7 +386,7 @@ those files, of the sum of their sizes.
 | `media/magicavoxel_vox.ksy` | `media/magicavoxel_vox/ball.vox` | 29298 | whole | whole | yes | same | 29298 |
 | `media/ogg.ksy` | `format/ogg/testdata/vorbis.ogg` | 3655 | whole | whole | yes | same | 3655 |
 | `media/ogg.ksy` | `format/ogg/testdata/opus.ogg` | 945 | whole | whole | yes | same | 945 |
-| `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | 796 | no match | no match | yes | - | - |
+| `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | 796 | whole | whole | yes | same | 796 |
 | `media/quicktime_mov.ksy` | `Mpeg4.mp4` | 262 | whole | whole | yes | same | 262 |
 | `media/quicktime_mov.ksy` | `format/prores/testdata/prores_frame.mov` | 28415 | whole | whole | yes | same | 28415 |
 | `media/quicktime_mov.ksy` | `format/isobmff/testdata/avc.mp4` | 4320 | whole | whole | yes | same | 4320 |
@@ -497,7 +497,6 @@ and why it could not go on.
 | `archive/rar.ksy` | `rar5.rar` | at byte 8, in blocks: a repetition does not move: an element takes no byte; or at byte 8, in blocks: 57 bytes left where the end should be |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | at byte 1017, in sections/2/body/extra/entries/0/body/access_time: the end comes too soon: 4 bytes wanted, 0 left |
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | at byte 32, in body: the end comes too soon: 480 bytes wanted, 32 left |
-| `executable/java_class.ksy` | `executable/java_class/LongType.class` | at byte 24, in constant_pool, after constant_pool/2: a repetition does not move: an element takes no byte |
 | `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | at byte 49576, in load_commands/17/body/code_signature/body/blobs/0/blob/body, after load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | at byte 115112, in fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | at byte 115112, in fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
@@ -513,7 +512,6 @@ and why it could not go on.
 | `game/allegro_dat.ksy` | `examples/running.dat` | at byte 4, in dat_magic: expected the bytes 41 4c 4c 2e ("ALL."), found ef 41 4c 4c |
 | `game/allegro_dat.ksy` | `demos/skater/level.dat` | at byte 4, in dat_magic: expected the bytes 41 4c 4c 2e ("ALL."), found ef 41 4c 4c |
 | `game/minecraft_nbt.ksy` | `sample/emptyComp.nbt` | at byte 3, in root/payload/tags/0/type: the end comes too soon: 1 byte wanted, 0 left; or at byte 3, in root/payload, after root/payload/tags: a check does not hold |
-| `game/minecraft_nbt.ksy` | `sample/block_states.lev.nbt` | at byte 964073, in root/payload/tags/1/payload/tags/2/payload/tags/2/payload/tags: 1696165225 elements are asked for and 17238 bytes are left |
 | `image/dicom.ksy` | `dicom.dcm` | at byte 154, in elements/1, after elements/1/value_len: the end comes too soon: 152405 bytes wanted, 100 left |
 | `image/icc_4.ksy` | `format/icc/testdata/sRGB2014.icc` | at byte 8, in header/version/major: expected the bytes 04, found 02 |
 | `image/pcx.ksy` | `Tests/images/01r_00.pcx` | at byte 67, in palette_256/magic: expected the bytes 0c, found 00 |
@@ -522,7 +520,6 @@ and why it could not go on.
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | at byte 56, in records/0/body: the end comes too soon: 6619232 bytes wanted, 2031560 left |
 | `media/avi.ksy` | `format/riff/testdata/mp3.avi` | at byte 6109, in data/entries/3/data/data/entries/2/data: the end comes too soon: 53602 bytes wanted, 211 left |
 | `media/blender_blend.ksy` | `test/models/BLEND/BlenderDefault_250_Compressed.blend` | at byte 0, in hdr/magic: expected the bytes 42 4c 45 4e 44 45 52 ("BLENDER"), found 1f 8b 08 00 00 00 00 |
-| `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | at byte 796, in pages/2/segments, after pages/2/segments/3: a repetition does not move: an element takes no byte |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | at byte 1036, in instruments/9/body/magic: expected the bytes 53 43 52 53 ("SCRS"), found 00 00 00 00 |

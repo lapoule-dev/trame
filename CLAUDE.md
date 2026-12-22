@@ -245,9 +245,10 @@ crates/
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine
-                and where one of its runs stopped and why, units (a rule
-                as its code sees it, and its key), plans written by hand
-                for known layouts and syntaxes
+                and where one of its runs stopped and why, the steps a
+                run may take before it gives up, units (a rule as its
+                code sees it, and its key), plans written by hand for
+                known layouts and syntaxes
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
