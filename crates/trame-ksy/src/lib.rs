@@ -12,6 +12,7 @@
 pub mod coverage;
 pub mod gallery;
 pub mod import;
+pub mod load;
 pub mod report;
 pub mod scan;
 pub mod yaml;
