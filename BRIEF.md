@@ -2,8 +2,10 @@
 
 ## 1. Goal
 
-Build a Rust tool that discovers the structure of an unknown binary file format
+Build a Rust tool that discovers the structure of an unknown file format
 from **one or several sample files**, without the program that reads them.
+The format may be binary or text: a YAML or JSON document, C source or a
+Kaitai description itself must be inferable (section 5.5).
 
 Output, for a given input:
 
@@ -64,14 +66,15 @@ lineage.
 - No LLM and no neural network before milestone M10. When they come, they
   propose; they never judge. A learned value may steer a search (section
   12.1); acceptance and ranking stay with the judge.
-- Do not embed or link the Kaitai compiler (GPL). Reading and emitting `.ksy`
-  files with our own code is fine.
+- No Kaitai code, tool, runtime or dependency. Do not embed or link the Kaitai
+  compiler (GPL). Reading and emitting `.ksy` files with our own code is
+  fine, in the crate `trame-ksy` and nowhere else.
 
 ## 4. Vocabulary
 
 | Term | Meaning |
 |---|---|
-| **View** | A byte slice under analysis: a whole file, a record, a decompressed payload. |
+| **View** | A byte slice under analysis: a whole file, a record, the output of a layer. |
 | **Node** | One element of a structure tree (section 5). |
 | **Block** | A subtree plus its statistics. The unit that engines produce and that crossover exchanges. |
 | **Individual** | A whole-file structure: one tree covering every byte of every sample. |
@@ -80,6 +83,8 @@ lineage.
 | **Stats** | Per-node measurements: bytes covered, bits spent, bits saved, support, violations, trials. |
 | **Ledger** | The count of hypotheses tested to obtain each block, summed along a lineage. |
 | **Judge** | The only component allowed to rank individuals (section 6). |
+| **Layer** | A node that turns the bytes it covers into another view, or into a tree of views, and back (section 5.6). |
+| **Composite** | A named structure built from base nodes and from other composites (section 5.7). |
 | **Valid** | Well-formed, parsing every sample to its last byte and writing it back identically (gates 1 and 2 of section 6.1). |
 | **Move** | One change to a structure, verified before it is proposed (section 8.0). What tree search expands and what a mutation applies. |
 
@@ -131,12 +136,17 @@ adopt the `.ksy` file format as its representation.
     `offset_of`, arithmetic);
   - checksums over a declared region;
   - explicit `Opaque` regions;
+  - text: delimited, nested and line-oriented content (section 5.5);
+  - layers (section 5.6) and composite nodes (section 5.7);
   - two-way semantics: every construct must serialize as well as parse;
   - evidence on every node: support, cost, trials, confidence.
 - **`.ksy` is a doorway.** An importer loads gallery descriptions, which give
   ground truth for M0 and the benchmark. An exporter comes later for
   interoperability and is lossy: enrichments are dropped, or carried in
-  `-`-prefixed keys that Kaitai tools ignore.
+  `-`-prefixed keys that Kaitai tools ignore. Both live in the crate
+  `trame-ksy`, the only place where Kaitai is accepted. Everywhere else there
+  is no Kaitai code, tool, runtime, file format or dependency, and
+  `trame-core` does not read `.ksy` files.
 - **Own syntax.** trame stores structures in its own versioned form, chosen
   in M0 (a serialisation of the model is enough to start).
 - **Wide representation, narrow search.** The grammar can represent far more
@@ -151,8 +161,8 @@ and lists exactly which enrichments were needed.
 This is the part of the grammar that search may generate. In Kaitai terms:
 `Seq` is `seq`; `Repeat` is `repeat`; `Switch` is `switch-on`; `Field` is a
 primitive type; `Magic` is `contents`; `At` is an instance with `pos`;
-`Compressed` is `process`. `Chain`, `Derived`, `Opaque` and the evidence are
-enrichments.
+`Layer` generalises `process`. `Chain`, `Derived`, `Opaque`, `Composite` and
+the evidence are enrichments.
 
 A structure is a typed tree. Every node is addressed relative to its parent,
 never by absolute file offset, so a subtree stays meaningful when moved or
@@ -169,7 +179,9 @@ Magic(bytes)                       constant
 Derived(field, expr)               value computed from the structure:
                                    len_of, count_of, offset_of, crc_of, arithmetic
 At(offset_expr, child)             child located through a pointer
-Compressed(codec, child)           zlib, deflate, lz4, zstd; child parses the output
+Layer(codec, child)                base64, hex, zlib, gzip, deflate, lz4, zstd, JSON,
+                                   YAML; child describes the output (section 5.6)
+Composite(name, args)              a named structure from the library (section 5.7)
 Opaque(len_expr)                   explicitly unexplained bytes
 ```
 
@@ -209,6 +221,35 @@ format cannot be found without it. Whether bit-sized fields are needed is decide
 
 By-product: per-byte labels on real files, which are the real half of the
 benchmark and later training data.
+
+### 5.5 Text
+
+Text is in scope. Any file must be inferable, text included: YAML, JSON, C
+source, a Kaitai description itself. The structure language therefore
+describes delimited, nested and line-oriented text as well as binary layouts.
+
+### 5.6 Layers
+
+A layer is a node of the grammar that turns the bytes it covers into
+something else, which is described in turn, and back again.
+
+- Byte codecs (base64, hex, gzip, zlib, ...) give another byte view.
+- Syntaxes (JSON, YAML) give a tree whose leaves are views.
+- A layer can sit above or below any other node, as an overlay or an
+  underlay: base64 in a JSON string, JSON inside gzip, a binary record inside
+  base64.
+- The engine finds layers and explores what they contain on its own, at any
+  node and to any depth.
+
+Like every construct, a layer serializes as well as it parses. What that
+requires is an open point (section 14).
+
+### 5.7 Composite nodes
+
+Above the base grammar, composite nodes can be built: named structures made
+of base nodes and of other composites, such as a length-prefixed string, a
+tag-length-value run or a chunk with its checksum. They are tried on real
+data like any other hypothesis.
 
 ## 6. The judge
 
@@ -288,7 +329,7 @@ probability.
 ### 6.6 Null inputs
 
 On uniformly random, encrypted or already-compressed input, the expected
-answer is a single `Opaque` (or `Compressed` when a standard codec really
+answer is a single `Opaque` (or a `Layer` when a standard codec really
 decodes it). Any other structure is a false positive.
 
 ## 7. Base engines
@@ -299,7 +340,8 @@ with support, an estimate of bits saved, and the number of hypotheses tested.
 **Exact**
 
 - known signatures and four-character codes;
-- trial decompression at candidate offsets;
+- trial decoding of layers at candidate offsets: decompression, base64, hex,
+  JSON, YAML;
 - total-length field: `value + k == size` across samples or records;
 - chain walk: follow a candidate length field and land exactly on the end,
   also from every start offset to resynchronise a truncated stream;
@@ -321,6 +363,7 @@ with support, an estimate of bits saved, and the number of hypotheses tested.
 
 - ASCII, UTF-8 and UTF-16 strings, padded or terminated;
 - length-value and type-length-value runs;
+- composite nodes from the library (section 5.7);
 - alignment and padding.
 
 Every engine ships with two tests: it finds its target in a synthetic sample,
@@ -457,6 +500,9 @@ Budgets are counted in **bytes evaluated**, never in seconds. All randomness
 comes from a seeded generator. The same input, seed and budget give the same
 output on any machine and any thread count.
 
+Every traversal can be parallelised, optimised and distributed: parse,
+serialize, judging and search.
+
 ### 8.5 Comparing searches
 
 Always at equal budget, with at least **10 seeds**, on formats unseen during
@@ -471,7 +517,8 @@ benchmark exists.
 
 - **Synthetic generator.** Random formats from the language of section 5, with
   controllable difficulty: nesting depth, variable-length fields, pointers,
-  checksums, compressed payloads, tag-dependent variants. About 20 families.
+  checksums, layers (compressed or encoded payloads), tag-dependent variants.
+  About 20 families.
   For every sample it emits the bytes, the structure tree, and **per-byte
   labels**: field boundary, field kind, role (magic, length, count, offset,
   checksum, payload, padding) and the list of relations. These labels are the
@@ -480,6 +527,9 @@ benchmark exists.
   (for example PNG, GIF, BMP, WAV, ZIP, pcap, game archives). Prefer less
   famous ones. Ground truth comes from the M0 interpreter, cross-checked on a few
   files against the reference Kaitai tools run outside this code base. Record the licence of every description and file.
+- **Corpus.** One dataset partitioned by file type, mixing text files, C
+  sources, known binary formats, video, borderline cases and invented
+  formats. The files live in a store outside git; git holds the manifest.
 - **Null inputs.** 1,000 files: uniform random, encrypted, compressed.
 - **Regimes.** Each format is run with 1 sample and with 5 samples.
 - **Split.** A development set and a sealed test set, split **by format
@@ -502,7 +552,7 @@ Metrics:
 crates/
   trame-core        views, structure language (Kaitai's grammar, enriched),
                     parse and serialize, hashing
-  trame-ksy         importer, and later exporter, for .ksy files
+  trame-ksy         the only crate that knows .ksy: importer, later exporter
   trame-judge       gates, costs, ledger, held-out records, confidence
   trame-engines     exact, statistical and pattern engines
   trame-relations   exact expression search, checksum search
@@ -586,7 +636,7 @@ a direction, not yet a specification.
 
 ## 13. Engineering rules
 
-- Rust stable, edition 2024, one Cargo workspace.
+- Rust stable, edition 2024, one Cargo workspace. Licence: MIT.
 - `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` green on every PR.
 - Small PRs, one concern each, conventional commit titles.
 - Every parser and engine is tested on real bytes, not only on synthetic ones.
@@ -597,6 +647,7 @@ a direction, not yet a specification.
   parents, each operator returns a valid individual or none (8.0).
 - No `unsafe` outside a memory-mapped file reader.
 - Parallelism with a work-stealing pool, results independent of thread count.
+  Work can also be distributed over machines (section 8.4).
 - Never report a number without the command, seed and budget that reproduce it.
 - Suspiciously good results are audited before being reported: check for
   leaks from hidden records and for structures that game the cost model.
@@ -606,10 +657,40 @@ a direction, not yet a specification.
 
 1. After the M0 report: the final list of enrichments, and trame's own
    syntax for stored structures.
-2. Licence. Suggested: MIT or Apache-2.0, as in the other lapoule-dev crates.
-3. List of real formats for the benchmark, and where their files come from.
-4. Priority of the `.ksy` export against a native Rust parser generator.
-5. Confirmation of the milestone thresholds.
+2. Which store holds the corpus, the list of real formats, and where each
+   file and its licence come from.
+3. Priority of the `.ksy` export against a native Rust parser generator.
+4. Confirmation of the milestone thresholds.
+
+Readings of decisions already taken, to confirm:
+
+5. **Text and layers (5.5, 5.6).** For a JSON or YAML file, inference means
+   recognising the layer and then finding the structure of its tree. trame
+   does not rediscover the syntax of JSON from bytes.
+6. **Composites (5.7).** A composite is written in the structure language
+   itself, with parameters, not in Rust, so adding one needs no change to the
+   interpreter. Composites form a library that engines and search draw from,
+   and the judge charges for a composite once however often it is used
+   (6.2). A layer is either built in, when the grammar cannot express it
+   (gzip), or a composite.
+7. **Distribution (8.4).** A unit of work is a pure function of its explicit
+   inputs (structure, view, seed, budget), with no global state, so it can
+   be cached by content hash and shipped to another thread or machine.
+   Results do not depend on how the work was split.
+
+Points raised while implementing, to settle:
+
+8. **Layer round trip (5.6).** A layer must round-trip byte for byte, but
+   decoding discards things: gzip settings, non-canonical base64, the
+   whitespace, key order and comments of JSON or YAML. A layer has to keep
+   what it discards, or say that it cannot.
+9. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
+   combinations assumes costs add up per zone. Column models fitted over all
+   records of a `Repeat`, and shared sub-structures paid once, break that.
+10. **Anti-passthrough gate (6.1, gate 3).** It depends on a competing
+    individual, so it is not a function of the individual alone.
+11. **Round-trip criterion of M0.** It is trivially met unless derived fields
+    are really recomputed.
 
 ## 15. References
 
