@@ -216,9 +216,15 @@ report.
 the suite expects:
 
 ```sh
-cargo run -p trame-bench --bin suite -- kaitai/tests \
+cargo run -p trame-bench --bin suite -- -I kaitai/formats kaitai/tests \
   https://github.com/kaitai-io/kaitai_struct_tests
 ```
+
+`-I <directory>`, once for each, says where an import that starts with `/`
+is looked for before the directory that is read. The commands of
+`trame-ksy`, `trame parse`, `trame check` and `suite` take it. The
+descriptions of the suite need two: `-I kaitai/tests/formats/ks_path -I
+kaitai/formats`.
 
 The other engineering rules are in section 13 of the brief.
 
@@ -260,7 +266,8 @@ crates/
                 processes (store), checked against the reference engine;
                 the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
-                model, descriptions read with their imports, construct
+                model, descriptions read with their imports from the
+                directories a command is given (`args`), construct
                 census, coverage reports, the round trip through the
                 store, what the types of descriptions depend on, and the
                 specifications of Kaitai's test suite (`kst`)

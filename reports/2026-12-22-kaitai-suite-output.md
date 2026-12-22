@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1150, of which 1102 hold
-- Asserts that the data alone does not settle: 285, of which the engines confirm 120
+- Asserts judged on bytes that were read: 1161, of which 1113 hold
+- Asserts that the data alone does not settle: 293, of which the engines confirm 121
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 69 |
+| refused | 67 |
 | not judged | 11 |
-| passes | 229 |
+| passes | 231 |
 
 ## What stands in the way
 
@@ -56,7 +56,6 @@ be lowered.
 | `process/ror` | 2 | 0 |
 | `process/zlib` | 2 | 2 |
 | `type/not found` | 2 | 1 |
-| `attr/value` | 1 | 1 |
 | `encoding/IBM437` | 1 | 0 |
 | `encoding/SJIS` | 1 | 0 |
 | `expr/a stream as a value` | 1 | 0 |
@@ -65,7 +64,6 @@ be lowered.
 | `expr/cast to an array` | 1 | 0 |
 | `expr/element of bytes` | 1 | 1 |
 | `expr/parameter that is not an integer` | 1 | 0 |
-| `import/not found` | 1 | 1 |
 | `instance/io that is not the stream of a structure` | 1 | 1 |
 | `valid/min or max on a string` | 1 | 1 |
 | `valid/min or max on bytes` | 1 | 1 |
@@ -165,7 +163,7 @@ None.
 
 | Construct | Specifications | Asserts |
 |---|---:|---:|
-| `expr/a computed value compared with a string` | 8 | 27 |
+| `expr/a computed value compared with a string` | 9 | 34 |
 | `expr/float` | 6 | 20 |
 | `expr/method: to_i` | 4 | 7 |
 | `expr/element of an array` | 3 | 7 |
@@ -306,7 +304,7 @@ that the engines do not confirm, for the constructs named after.
 | `expr_bytes_ops` | passes | 16 of 16 | 16 | `expr/bytes: first`, `expr/bytes: last`, `expr/bytes: max`, `expr/bytes: min`, `expr/bytes: size`, `expr/element of an array`, `expr/element of bytes`, `expr/method: first`, `expr/method: last`, `expr/method: max`, `expr/method: min`, `expr/method: size` |
 | `expr_calc_array_ops` | passes | 18 of 18 | 18 | `expr/element of an array`, `expr/float`, `expr/method: first`, `expr/method: last`, `expr/method: max`, `expr/method: min`, `expr/method: size` |
 | `expr_enum` | passes | 3 of 3 | 0 |  |
-| `expr_fstring_0` | refused | - | 0 | `attr/value` |
+| `expr_fstring_0` | passes | 9 of 9 | 7 | `expr/a computed value compared with a string` |
 | `expr_if_int_eq` | passes | 10 of 10 | 0 |  |
 | `expr_if_int_ops` | refused | - | 0 | `process/xor` |
 | `expr_int_div` | passes | 6 of 6 | 0 |  |
@@ -333,7 +331,7 @@ that the engines do not confirm, for the constructs named after.
 | `if_struct` | passes | 10 of 10 | 0 |  |
 | `if_values` | passes | 6 of 6 | 0 |  |
 | `imports0` | passes | 3 of 3 | 0 |  |
-| `imports_abs` | refused | - | 0 | `import/not found` |
+| `imports_abs` | passes | 2 of 2 | 0 |  |
 | `imports_abs_abs` | passes | 3 of 3 | 0 |  |
 | `imports_abs_rel` | passes | 3 of 3 | 0 |  |
 | `imports_cast_to_imported` | refused | - | 0 | `expr/a structure as a value` |
