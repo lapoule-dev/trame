@@ -24,6 +24,9 @@ row here. All of these were taken by Laurent on 2026-12-22.
 | Search and genetics reuse sub-structures, layers and composites | 5.7, 8.3 |
 | The engine compiles every construct to machine code with Cranelift | 5.8, 13 |
 | Compiled programs travel as Cranelift IR for a start; the compilation cache is shared | 5.8 |
+| A parser compiled from a description is a secondary product: a library, then a command | 1, 5.9 |
+| Code is compiled piece by piece: a part already compiled is reused | 5.8 |
+| Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
 
 What is still open is in section 14 of the brief: decisions awaiting Laurent,
 readings of his decisions to confirm, and points raised while implementing.

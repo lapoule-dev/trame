@@ -30,6 +30,11 @@ existing formats: load a description of a known format, parse real files with
 it and write them back byte for byte (section 5, milestone M0). A search
 cannot find what the language cannot express.
 
+**A product on the way.** Representing a format and compiling every construct
+gives, before any inference, an optimised native parser from the description
+of a known format (section 5.9). It is secondary: it comes out of M0 and does
+not change the order of work.
+
 The bet is **not** assumed true. Published evidence supports searching over
 whole structures instead of assembling greedily; nothing shows that evolution
 beats a well-tuned tree search. So the evolutionary layer must beat two
@@ -285,10 +290,27 @@ They are not walked node by node with name lookups either.
   code at run time with Cranelift, a dedicated code-generation crate, rather
   than a generator of our own. Compiled code is cached by node hash.
 - **Every construct compiles.** Whatever the grammar can say, from Kaitai or
-  from our enrichments, becomes one optimised program: base nodes,
-  composites, layers above or below any node. A composite is compiled into
-  the structure that uses it; a codec the grammar cannot express is a call
-  to a kernel. No construct is left to the reference executor alone.
+  from our enrichments, becomes optimised code: base nodes, composites,
+  layers above or below any node. A codec the grammar cannot express is a
+  call to a kernel. No construct is left to the reference executor alone.
+- **Compiled piece by piece.** Code is compiled per piece, not per
+  structure. A sub-structure, a layer or a composite is a unit of its own,
+  identified by its content hash (5.7), and the program of a structure is
+  assembled from the units of its parts. A part that is already compiled,
+  in this process or in the shared cache, is not compiled again: its
+  intermediate representation or its machine code is reused. A unit names
+  the units it calls by their hash, never by their place in one structure,
+  so the same code serves every structure that holds the part. A child that
+  differs from its parent by a few nodes compiles those nodes only.
+- **Compiled by default, in tiers.** Compiled code is how a structure
+  normally runs, whatever the size of the corpus. Compiling has a cost,
+  which follows the size of the structure, and it is earned back over the
+  bytes the structure runs on. So, as a Java virtual machine does, the
+  engine may start a structure in the reference executor and compile it
+  once the time compiling saves exceeds the time it costs, estimated from
+  the size of the structure and from the bytes left to run. A unit found in
+  the cache costs nothing to compile and is used at once. Both tiers give
+  the same result, so the choice changes times and never results (8.4).
 - **Native kernels.** Reading, writing and decoding whole columns of each
   primitive are written once, by macro, and compiled ahead of time, so the
   Rust compiler vectorises them. Generated code calls them for bulk work.
@@ -296,17 +318,41 @@ They are not walked node by node with name lookups either.
   a hand-written vector path is added only on a measured gain.
 - **Reference executor.** The same plan also runs in plain Rust, without
   `unsafe`. It is the oracle: generated code must give the same tree, the
-  same bytes and the same errors, checked by property tests. It also runs
-  where compiling is not worth its cost.
+  same bytes and the same errors, checked by property tests. It is also the
+  first tier, above.
 - **Exchange and shared cache.** In a distributed run, compiled programs
   travel between machines, and one compilation cache is shared by all of
-  them: what one machine compiled, the others do not compile again. What
-  travels is the intermediate representation of the code generator. To begin
-  with this is Cranelift's own, CLIF, which Cranelift prints and reads back.
-  LLVM IR was the first choice and stays the candidate to replace or join
-  it: Cranelift does not emit it, so it needs a second code generator.
+  them: what one machine compiled, the others do not compile again. The
+  cache is keyed by unit, so machines share the parts that structures have
+  in common. What travels is the intermediate representation of the code
+  generator. To begin with this is Cranelift's own, CLIF, which Cranelift
+  prints and reads back. LLVM IR was the first choice and stays the
+  candidate to replace or join it: Cranelift does not emit it, so it needs
+  a second code generator.
 
 Both directions are covered: parse and serialize.
+
+### 5.9 A parser compiled from a description
+
+Sections 5.2 and 5.8 together give something usable before any inference:
+from the description of a known format, an optimised native parser, with no
+source to generate and build. It is a secondary product. It comes out of M0,
+costs little beyond it, and does not change the order of work.
+
+- **A library first.** Description, structure, plan, program: the program
+  is a value in memory that turns bytes into a tree of fields. The plan is
+  what is stored and sent (5.8).
+- **A command on top.** `trame parse format.ksy file...` prints the tree of
+  fields as JSON. It adds no logic of its own.
+- **No generated crate.** Rust source generated for each format would be a
+  second code generator to keep equal to the engine, and it is what Kaitai's
+  own compiler already offers.
+- **Open: an object file.** The same code written as an object file with a
+  C header would serve other languages without trame at run time (section
+  14, point 16).
+- **Measured.** The M0 report says which share of the public descriptions
+  compile, ties each failure to a named construct, and gives run times on a
+  few formats.
 
 ## 6. The judge
 
@@ -618,7 +664,7 @@ crates/
   trame-relations   exact expression search, checksum search
   trame-search      greedy, beam, MCTS, evolution, bandit, islands
   trame-bench       generator, labels, ground truth, metrics, runner
-  trame-cli         analyse, bench, explain, export
+  trame-cli         parse, analyse, bench, explain, export
 reports/            one dated Markdown report per milestone, with numbers
 ```
 
@@ -631,7 +677,7 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 
 | | Deliverable | Accept if | Otherwise |
 |---|---|---|---|
-| **M0** | Representation: Kaitai's grammar modelled in Rust and enriched, `.ksy` importer, interpreter and serializer on existing formats; sufficiency report (5.4) | At least 80 % of the chosen formats parse fully and 60 % round-trip byte for byte once annotated; every failure is tied to a named missing construct | Extend the language or change representation before going on |
+| **M0** | Representation: Kaitai's grammar modelled in Rust and enriched, `.ksy` importer, interpreter and serializer on existing formats; the `parse` command (5.9); sufficiency report (5.4) | At least 80 % of the chosen formats parse fully and 60 % round-trip byte for byte once annotated; every failure is tied to a named missing construct | Extend the language or change representation before going on |
 | **M1** | Benchmark: synthetic generator with per-byte labels, metrics, sealed split; real formats come from M0 | Ground truth round-trips on every benchmark sample | Fix before anything else |
 | **M2** | Judge: gates, costs, ledger, held-out records | **Oracle test:** the true structure ranks first against at least 100 decoys (shifted fields, flipped endianness, blob, over-segmentation) on 90 % of formats; no structure on 99 % of null files | Below 80 %: rework the judge; do not start search |
 | **M3** | Base engines and greedy assembly (R0) | Beats "everything opaque" on 80 % of development formats; still silent on null inputs | Improve engines |
@@ -773,6 +819,29 @@ Points raised while implementing, to settle:
     times). Kernels remain the plan for decoding whole columns. Cranelift
     generates 128-bit vector code only: wider vectors would come from
     kernels or from a second code generator.
+
+Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
+
+16. **Object file (5.9).** For Laurent: whether the parser of a description
+    is also delivered as an object file with a C header.
+17. **Comparison with Kaitai's own parsers (5.9, 3).** Timing a parser
+    generated by Kaitai's compiler needs that compiler and its runtime on
+    the measuring machine. Nothing of them would be committed or linked.
+    To confirm against section 3.
+18. **Tier rule (5.8).** Reading to confirm: a structure is compiled when
+    the bytes it is expected to run on, times the time saved per byte,
+    exceed the cost of compiling, estimated from its size. The first
+    constants come from the report of 2026-12-22 on run times and are to be
+    fitted again on a corpus. The tier is part of no cache key and of no
+    result.
+19. **What a unit is (5.8).** Reading to confirm: a unit is a named piece,
+    that is a type, a layer or a composite; the nodes inside it are
+    compiled in line. A call between units costs a few nanoseconds, so a
+    small unit used in a hot loop may later be copied into its caller, as a
+    further tier.
+20. **Freeing compiled units (5.8).** Search creates units without end, and
+    machine code is not freed unit by unit. Units need generations, or a
+    limit and an eviction rule.
 
 ## 15. References
 
