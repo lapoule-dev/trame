@@ -483,7 +483,8 @@ fn the_lowering_refuses_a_layer_by_name() {
 
 fn composite(hash: Hash, args: &[&str]) -> Attr {
     let args = args.iter().map(|arg| expr(arg)).collect();
-    Attr::new(What::Composite { hash, args })
+    let types = Vec::new();
+    Attr::new(What::Composite { hash, args, types })
 }
 
 /// A structure of one field, `width` bytes wide.

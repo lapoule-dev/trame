@@ -47,6 +47,8 @@ fn the_hashes_of_the_structures_are_frozen() {
         "record in json: 144135b5baf2de1188ab619e1ad902502e792ee4b4b6031e4e5575643d8eb246",
         "names: 43d99f16dcd7627167596e4840c0f834f821158dbd09ac27188c6fa9f36300bf",
         "part known: 066d27d81f36edfebedeec12ec0f71682242df0e0d265ca5debb573148799fdd",
+        "lists: 0d3409bf332c5de7b413d0dc6f25e44e6c05276e49bb940d25aa60cc0a385185",
+        "records: fc406b316e82986c03f0d7e7e94110a56c3a51139da6d06983f6a8334ff27136",
     ];
     assert_eq!(hashes, expected);
 }
@@ -87,6 +89,9 @@ fn each_what(what: &mut What, on: &mut dyn FnMut(Node)) {
             let cases = choice.cases.iter_mut();
             cases.for_each(|(_, what)| each_what(what, on));
         }
+        What::Composite { types, .. } => {
+            types.iter_mut().for_each(|what| each_what(what, on));
+        }
         _ => {}
     }
 }
@@ -97,7 +102,8 @@ fn changes(node: Node) -> Vec<Box<dyn FnOnce() + '_>> {
     let one = || Expr::Int(1);
     let mut all: Vec<Box<dyn FnOnce()>> = Vec::new();
     match node {
-        Node::Type(_) => {}
+        Node::Type(ty) if ty.type_params.is_empty() => {}
+        Node::Type(ty) => all.push(Box::new(|| ty.type_params.push("another".into()))),
         Node::Attr(attr) => {
             if let Some(relation) = &mut attr.relation {
                 let (of, value) = (&mut relation.of, &mut relation.value);
@@ -115,10 +121,12 @@ fn changes(node: Node) -> Vec<Box<dyn FnOnce() + '_>> {
         }
         Node::What(what) => match what {
             What::Opaque => all.push(Box::new(move || *what = What::Bytes)),
-            What::Composite { hash, args } => {
+            What::Composite { hash, args, types } => {
                 all.push(Box::new(move || *hash = Hash::of(b"another")));
                 all.push(Box::new(move || args.push(one())));
+                all.push(Box::new(move || types.push(What::Bytes)));
             }
+            What::TypeParam(name) => all.push(Box::new(move || name.push('2'))),
             What::Text(Text::Run { set, min, max }) => {
                 all.push(Box::new(move || *set = set.inverted()));
                 all.push(Box::new(move || *min += 1));
@@ -258,6 +266,8 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         ("record in json", &["enrich/layer"]),
         ("names", &["enrich/composite"]),
         ("part known", &["enrich/opaque"]),
+        ("lists", &["enrich/composite"]),
+        ("records", &["enrich/composite"]),
     ] {
         let all = known::all();
         let (_, library) = all.iter().find(|(known, _)| *known == name).unwrap();

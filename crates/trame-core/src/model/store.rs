@@ -9,13 +9,18 @@
 //! A text is its length and its UTF-8. An expression is the text of its
 //! storage form ([`crate::expr`]), which keeps a float to the bit.
 //!
+//! What concerns the type parameters of composites is written only where
+//! there are any, under tags of its own: a structure without them takes no
+//! byte for them.
+//!
 //! One library has one writing: [`parse`] accepts only what [`to_bytes`]
 //! writes, so no two byte strings read as the same library.
 //!
 //! The bytes read are not trusted. Nothing is reserved from a length that
 //! they give, and what nests is bounded: types by [`MAX_TYPE_DEPTH`], arrays
 //! of value types by [`MAX_ARRAY_DEPTH`], text in one field by
-//! [`MAX_TEXT_DEPTH`], expressions by [`crate::expr::MAX_DEPTH`], and a case
+//! [`MAX_TEXT_DEPTH`], types given to composites by [`MAX_TYPE_ARG_DEPTH`],
+//! expressions by [`crate::expr::MAX_DEPTH`], and a case
 //! of a switch is never a switch.
 //!
 //! Writing never fails. A model built by hand can hold what cannot be read
@@ -39,7 +44,7 @@ use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
-const VERSION: &[u8] = b"trame model 2\n";
+const VERSION: &[u8] = b"trame model 3\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
@@ -53,6 +58,10 @@ pub const MAX_ARRAY_DEPTH: usize = 32;
 
 /// How many [`Text`] nodes may be inside one another in one field.
 pub const MAX_TEXT_DEPTH: usize = 32;
+
+/// How many composites that are given types may be inside one another in one
+/// field: a list of lists of numbers is two.
+pub const MAX_TYPE_ARG_DEPTH: usize = 32;
 
 /// Why bytes are not a stored library, and where in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +82,8 @@ pub enum ErrorKind {
     Trailing,
     /// A byte that says nothing where one says what comes.
     Tag { what: &'static str, tag: u8 },
+    /// A list with nothing in it, where that is written another way.
+    Empty(&'static str),
     /// A length, or a number of items, beyond what is left of the input.
     Length(u64),
     /// A text that is not UTF-8.
@@ -81,8 +92,8 @@ pub enum ErrorKind {
     Expr(ParseError),
     /// The text of an expression that reads, but is not how it is written.
     ExprWriting,
-    /// Types, arrays or text nested beyond their bound, or a switch in a
-    /// switch.
+    /// Types, arrays, text or types given to composites nested beyond their
+    /// bound, or a switch in a switch.
     Nesting(Nesting),
     /// A name that no number has.
     NumberName,
@@ -97,6 +108,7 @@ pub enum Nesting {
     Types,
     Arrays,
     Texts,
+    TypeArgs,
     Switches,
 }
 
@@ -105,11 +117,12 @@ impl fmt::Display for Error {
         match &self.kind {
             ErrorKind::NotAModel => f.write_str("not a stored model"),
             ErrorKind::Version(found) => {
-                write!(f, "a stored model of version `{found}`, not 2")
+                write!(f, "a stored model of version `{found}`, not 3")
             }
             ErrorKind::Truncated => f.write_str("the input is cut short"),
             ErrorKind::Trailing => f.write_str("bytes after the end"),
             ErrorKind::Tag { what, tag } => write!(f, "unknown tag {tag} for {what}"),
+            ErrorKind::Empty(what) => write!(f, "no {what}, where some are said to be"),
             ErrorKind::Length(length) => {
                 write!(f, "a length of {length}, beyond the input")
             }
@@ -126,6 +139,12 @@ impl fmt::Display for Error {
                 write!(
                     f,
                     "text nested more than {MAX_TEXT_DEPTH} deep in one field"
+                )
+            }
+            ErrorKind::Nesting(Nesting::TypeArgs) => {
+                write!(
+                    f,
+                    "types given to composites nested more than {MAX_TYPE_ARG_DEPTH} deep in one field"
                 )
             }
             ErrorKind::Nesting(Nesting::Switches) => f.write_str("a switch in a case of a switch"),
@@ -149,6 +168,7 @@ pub fn to_bytes(library: &Library) -> Vec<u8> {
     let mut writer = Writer {
         out: VERSION.to_vec(),
         depth: 0,
+        given: 0,
     };
     writer.list(roots, |writer, root| writer.ty(root, 1));
     writer.list(imports, |writer, of| {
@@ -163,6 +183,7 @@ pub fn parse(bytes: &[u8]) -> Result<Library, Error> {
         bytes,
         at: 0,
         depth: 0,
+        given: 0,
     };
     reader.version()?;
     let roots = reader.list(|reader| reader.ty(1))?;
@@ -214,6 +235,8 @@ struct Writer {
     out: Vec<u8>,
     /// How deep what is written is in the texts of its field.
     depth: usize,
+    /// How deep, likewise, in the types given to composites.
+    given: usize,
 }
 
 impl Writer {
@@ -285,6 +308,7 @@ impl Writer {
             encoding,
             imports,
             params,
+            type_params,
             seq,
             instances,
             types,
@@ -304,6 +328,11 @@ impl Writer {
             types.iter().for_each(|inner| self.ty(inner, depth + 1));
         }
         self.list(enums, Self::enumeration);
+        // Before the tag of the evidence, a tag that says none of it.
+        if !type_params.is_empty() {
+            self.tag(2);
+            self.list(type_params, |writer, name| writer.text(name));
+        }
         self.option(evidence.as_ref(), Self::evidence);
     }
 
@@ -473,10 +502,25 @@ impl Writer {
                 });
             }
             What::Opaque => self.tag(7),
-            What::Composite { hash, args } => {
+            What::Composite { hash, args, types } if types.is_empty() => {
                 self.tag(9);
                 self.out.extend_from_slice(hash.bytes());
                 self.list(args, Self::expr);
+            }
+            What::Composite { hash, args, types } => {
+                self.tag(10);
+                // Beyond the bound, it is left at its tag, which is refused.
+                if self.given < MAX_TYPE_ARG_DEPTH {
+                    self.given += 1;
+                    self.out.extend_from_slice(hash.bytes());
+                    self.list(args, Self::expr);
+                    self.list(types, Self::what);
+                    self.given -= 1;
+                }
+            }
+            What::TypeParam(name) => {
+                self.tag(11);
+                self.text(name);
             }
             What::Text(text) => {
                 self.tag(8);
@@ -745,6 +789,8 @@ struct Reader<'a> {
     at: usize,
     /// How deep what is read is in the texts of its field.
     depth: usize,
+    /// How deep, likewise, in the types given to composites.
+    given: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -907,8 +953,33 @@ impl<'a> Reader<'a> {
             instances: self.list(Self::instance)?,
             types: self.types(depth)?,
             enums: self.list(Self::enumeration)?,
+            type_params: self.type_params()?,
             evidence: self.option(Self::evidence)?,
         })
+    }
+
+    /// The names of the type parameters, when their tag is there. If it is
+    /// not, what is there is left for what comes next.
+    fn type_params(&mut self) -> Result<Vec<String>, Error> {
+        if self.bytes.get(self.at) != Some(&2) {
+            return Ok(Vec::new());
+        }
+        self.at += 1;
+        self.some("type parameters", Self::text)
+    }
+
+    /// A list written only when it holds something.
+    fn some<T>(
+        &mut self,
+        what: &'static str,
+        read: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let at = self.at;
+        let items = self.list(read)?;
+        let kind = ErrorKind::Empty(what);
+        (!items.is_empty())
+            .then_some(items)
+            .ok_or(Error { at, kind })
     }
 
     fn evidence(&mut self) -> Result<Evidence, Error> {
@@ -1098,7 +1169,21 @@ impl<'a> Reader<'a> {
             9 => What::Composite {
                 hash: Hash::from_bytes(self.array()?),
                 args: self.list(Self::expr)?,
+                types: Vec::new(),
             },
+            10 if self.given == MAX_TYPE_ARG_DEPTH => {
+                self.at -= 1;
+                return self.fail(ErrorKind::Nesting(Nesting::TypeArgs));
+            }
+            10 => {
+                self.given += 1;
+                let hash = Hash::from_bytes(self.array()?);
+                let args = self.list(Self::expr)?;
+                let types = self.some("type arguments", |reader| reader.what(false))?;
+                self.given -= 1;
+                What::Composite { hash, args, types }
+            }
+            11 => What::TypeParam(self.text()?),
             tag => return self.unknown("what a field holds", tag),
         })
     }

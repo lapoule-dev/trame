@@ -71,6 +71,7 @@ impl Lowerer<'_> {
             }
             (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
             (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
+            (None, What::TypeParam(_)) => return None,
         };
         count.checked_mul(one)
     }
