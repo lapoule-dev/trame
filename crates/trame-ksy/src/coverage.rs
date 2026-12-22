@@ -131,7 +131,7 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
     out.push_str("|---|---:|---:|---:|---|\n");
     for (name, outcome) in outcomes {
         match outcome {
-            Ok(Ok(Lowered { plan, unread })) => {
+            Ok(Ok(Lowered { plan, unread, .. })) => {
                 let (rules, fields) = (plan.rules.len(), plan.fields.len());
                 writeln!(
                     out,
