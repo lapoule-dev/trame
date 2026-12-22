@@ -663,7 +663,11 @@ fn a_span_says_how_many_fields_it_holds() {
 fn a_run_records_a_bounded_number_of_fields() {
     let digits = one(seq([many(field(A, byte(digit()))), end()]));
     let within = |plan: &Plan, input: &[u8], room: usize| {
-        let answer = run::run_within(plan, input, room).0;
+        let bounds = run::Bounds {
+            fields: room,
+            ..run::Bounds::usual(input)
+        };
+        let answer = run::run_watched(plan, input, bounds, run::Plain).answer;
         answer.map(|parsed| parsed.map(|parsed| parsed.spans.len()))
     };
     // Room is asked for when a field starts, whatever becomes of it: the
@@ -686,6 +690,131 @@ fn a_run_records_a_bounded_number_of_fields() {
         Error::TooManyFields.to_string(),
         "more than 4294967295 fields"
     );
+}
+
+/// How many steps a run takes, whatever its answer.
+fn steps(plan: &Plan, input: &[u8]) -> u64 {
+    run_bounded(plan, input, most_steps(input.len())).2
+}
+
+#[test]
+fn a_run_takes_a_step_for_each_rule_each_round_and_each_sixteen_bytes_of_a_run() {
+    // The first rule is entered, and nothing else counts.
+    assert_eq!(steps(&one(seq([])), b""), 1);
+    assert_eq!(steps(&one(seq([lit(b"a"), skip(1), end()])), b"ab"), 1);
+    let inner = choice([field(A, lit(b"b")), sub(1, not(ahead(end())))]);
+    assert_eq!(steps(&one(also(inner)), b"a"), 1);
+    // A call enters a rule, whether it matches or not.
+    let calls = |body| rules(vec![(0, 0, body), (0, 0, lit(b"a"))]);
+    let two = || seq([call(1, []), call(1, [])]);
+    assert_eq!(steps(&calls(two()), b"aa"), 3);
+    assert_eq!(steps(&calls(two()), b"xa"), 2);
+    // What was tried and given up stays counted.
+    assert_eq!(steps(&calls(choice([two(), call(1, [])])), b"ab"), 4);
+    // The round that ends a repetition was begun; a counted one has none.
+    assert_eq!(steps(&one(many(lit(b"a"))), b"aaab"), 5);
+    assert_eq!(steps(&one(many(seq([]))), b"aaab"), 2);
+    assert_eq!(steps(&one(times(3, lit(b"a"))), b"aaab"), 4);
+    assert_eq!(steps(&one(times(4, lit(b"a"))), b"aaab"), 5);
+    assert_eq!(steps(&one(times(0, lit(b"a"))), b"aaab"), 1);
+    // A count that does not fit begins no round.
+    assert_eq!(steps(&one(times(5, lit(b"a"))), b"aaab"), 1);
+    // Each run by itself, for each sixteen whole bytes, matched or not.
+    let run_of = |min, length| {
+        let plan = one(Op::Run { set: digit(), min });
+        steps(&plan, &vec![b'7'; length]) - 1
+    };
+    assert_eq!(
+        [0, 15, 16, 31, 32].map(|len| run_of(0, len)),
+        [0, 0, 1, 1, 2]
+    );
+    assert_eq!(run_of(100, 48), 3);
+    let halves = one(times(2, sub(15, bytes(digit()))));
+    assert_eq!(steps(&halves, &[b'7'; 30]), 3);
+    // A plan that is refused takes none.
+    assert_eq!(steps(&one(call(3, [])), b""), 0);
+}
+
+#[test]
+fn a_run_gives_up_when_it_is_to_take_more_steps_than_its_bound() {
+    let within = |plan: &Plan, input: &[u8], most| {
+        let (answer, _, steps) = run_bounded(plan, input, most);
+        (answer.map(|parsed| parsed.map(|parsed| parsed.end)), steps)
+    };
+    // One that gives up took every step it had.
+    let gave_up = |most| (Err(Error::TooManySteps { most }), most);
+    // Three rounds, the one that ends them, and the rule.
+    let digits = one(many(byte(digit())));
+    assert_eq!(within(&digits, b"123", 5), (Ok(Some(3)), 5));
+    assert_eq!(within(&digits, b"123", 4), gave_up(4));
+    assert_eq!(within(&digits, b"123", 0), gave_up(0));
+    // An input that does not match is said not to, with steps enough.
+    let plan = one(seq([many(byte(digit())), lit(b"x")]));
+    assert_eq!(within(&plan, b"123", 5), (Ok(None), 5));
+    assert_eq!(within(&plan, b"123", 4), gave_up(4));
+    // Those of a run of bytes too, though it asks for them at once.
+    let long = one(bytes(digit()));
+    assert_eq!(within(&long, &[b'7'; 48], 4), (Ok(Some(48)), 4));
+    assert_eq!(within(&long, &[b'7'; 48], 3), gave_up(3));
+    // A call too deep is refused before it is counted.
+    let forever = one(call(0, []));
+    let deepest = MAX_DEPTH as u64;
+    assert_eq!(
+        within(&forever, b"", deepest),
+        (Err(Error::TooDeep), deepest)
+    );
+    assert_eq!(within(&forever, b"", deepest - 1), gave_up(deepest - 1));
+    // Giving up is not a failure that something catches.
+    let catchers = [
+        choice([call(1, []), seq([])]),
+        many(call(1, [])),
+        not(call(1, [])),
+        ahead(call(1, [])),
+        also(call(1, [])),
+        at(0, 3, call(1, [])),
+    ];
+    for catcher in catchers {
+        let plan = rules(vec![(0, 0, catcher), (0, 0, many(skip(1)))]);
+        assert_eq!(within(&plan, b"abc", 4), gave_up(4), "{plan:?}");
+    }
+    let error = Error::TooManySteps { most: 7 };
+    assert_eq!(error.to_string(), "more than 7 steps");
+}
+
+/// `levels` rules that call the next one twice each, and one that reads
+/// nothing.
+fn doubling(levels: usize) -> Plan {
+    let twice = |next| (0, 0, seq([call(next, []), call(next, [])]));
+    let mut list: Vec<_> = (1..=levels).map(twice).collect();
+    list.push((0, 0, seq([])));
+    rules(list)
+}
+
+#[test]
+fn work_that_doubles_at_each_level_ends_at_the_bound() {
+    // Ten levels are run through: 2047 rules entered.
+    let ten = doubling(10);
+    assert_eq!(steps(&ten, b""), 2047);
+    assert!(run(&ten, b"").unwrap().is_some());
+    // Forty would enter two million million.
+    let forty = doubling(40);
+    for input in [&b""[..], b"21 bytes, as it was ."] {
+        let most = 262_144 + 16 * input.len() as u64;
+        assert_eq!(most_steps(input.len()), most);
+        let gave_up = Err(Error::TooManySteps { most });
+        assert_eq!(run(&forty, input), gave_up);
+        assert_eq!(run_explained(&forty, input), (gave_up.clone(), None));
+        let (answer, work, steps) = run_bounded(&forty, input, most);
+        assert_eq!((answer, steps), (gave_up, most));
+        assert!(work.ops <= 3 * most, "{work:?}");
+    }
+    // A caller that has less to spend stops sooner.
+    let (answer, _, steps) = run_bounded(&forty, b"", 100);
+    assert_eq!(
+        (answer, steps),
+        (Err(Error::TooManySteps { most: 100 }), 100)
+    );
+    assert_eq!(most_steps(usize::MAX), u64::MAX);
 }
 
 #[test]
@@ -1099,6 +1228,23 @@ fn the_deepest_plan_runs_in_the_stack_of_an_ordinary_thread() {
     assert_eq!(result.unwrap().map(|parsed| parsed.end), Some(0));
 }
 
+/// A call and nothing around it takes the most stack for one level.
+#[test]
+fn calls_alone_are_refused_for_their_depth_in_the_stack_of_an_ordinary_thread() {
+    let stack = std::env::var("TRAME_TEST_STACK")
+        .ok()
+        .and_then(|size| size.parse().ok())
+        .unwrap_or(2 << 20);
+    let forever = one(call(0, []));
+    let thread = std::thread::Builder::new().stack_size(stack);
+    let answers = thread
+        .spawn(move || (run(&forever, b""), run_explained(&forever, b"").0))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(answers, (Err(Error::TooDeep), Err(Error::TooDeep)));
+}
+
 // Where a run stopped.
 
 /// Where a run that does not match stopped.
@@ -1423,10 +1569,30 @@ fn the_deepest_plan_is_explained_in_the_stack_of_an_ordinary_thread() {
     assert_eq!(answer.unwrap().map(|parsed| parsed.end), Some(0));
 }
 
+/// How many operations there are in one, itself included.
+fn size(op: &Op) -> usize {
+    let all = |items: &[Op]| items.iter().map(size).sum::<usize>();
+    1 + match op {
+        Op::Seq(items) | Op::Choice(items) => all(items),
+        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => size(body),
+        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => size(body),
+        Op::Field { body, .. } | Op::At { body, .. } => size(body),
+        Op::Switch { cases, default, .. } => {
+            let cases = cases.iter().map(|case| size(&case.body)).sum::<usize>();
+            cases + default.as_deref().map_or(0, size)
+        }
+        _ => 0,
+    }
+}
+
 /// The explaining run answers as the plain one, and tells a place exactly
 /// when the input does not match.
 fn agrees(plan: &Plan, input: &[u8]) -> Option<usize> {
-    let plain = run(plan, input);
+    let (plain, work, steps) = run_bounded(plan, input, most_steps(input.len()));
+    // The steps bound the rest of the work.
+    let largest = plan.rules.iter().map(|rule| size(&rule.body)).max();
+    assert!(work.ops <= steps * largest.unwrap() as u64, "{plan:?}");
+    assert!(work.bytes < RUN_STEP * (steps + work.ops), "{plan:?}");
     let (answer, stopped) = run_explained(plan, input);
     assert_eq!(answer, plain, "{plan:?} on {input:?}");
     assert_eq!(

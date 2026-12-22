@@ -27,7 +27,7 @@
 //!   in it is forgotten. When it fails, what failed in it is kept before
 //!   anything met elsewhere, however far that was.
 
-use super::run::{Error, MAX_FIELDS, Parsed, Watch, run_watched};
+use super::run::{Bounds, Error, Parsed, Watch, run_watched};
 use super::{ByteSet, Plan};
 
 /// The most failures told for one place.
@@ -104,9 +104,9 @@ pub fn run_explained(
     plan: &Plan,
     input: &[u8],
 ) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
-    let (answer, _, told) = run_watched(plan, input, MAX_FIELDS, Told::new());
-    let stopped = matches!(answer, Ok(None)).then_some(told.best.stopped);
-    (answer, stopped)
+    let ran = run_watched(plan, input, Bounds::usual(input), Told::new());
+    let stopped = matches!(ran.answer, Ok(None)).then_some(ran.watch.best.stopped);
+    (ran.answer, stopped)
 }
 
 /// The furthest failures met so far.

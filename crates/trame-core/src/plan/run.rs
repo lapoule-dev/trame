@@ -4,13 +4,43 @@
 //! not to be fast. Generated code is checked against it.
 
 use super::explain::{Reason, Step as Named};
-use super::{MAX_DEPTH, MAX_SLOTS, Num, Op, Plan, PlanError};
+use super::{Case, MAX_DEPTH, MAX_SLOTS, Num, Op, Plan, PlanError};
 use std::fmt;
 
 /// The most fields a run holds at once, those of what fails later
 /// included: room is asked for when a field starts. A run that needs more
 /// is an error, [`Error::TooManyFields`].
 pub const MAX_FIELDS: usize = u32::MAX as usize;
+
+/// How many bytes of a run of bytes are one step: a run counts one for each
+/// time it goes over that many. What is left of it, a whole run when it is
+/// short, counts nothing.
+///
+/// Going over a byte takes the reference engine about a tenth of what an
+/// operation does, and compiled code reads sixteen at once.
+pub const RUN_STEP: u64 = 16;
+
+/// The most steps a run may take over an input of `len` bytes when its
+/// caller gives no bound of its own. The one place that holds the rule:
+/// both engines ask it.
+pub fn most_steps(len: usize) -> u64 {
+    FREE_STEPS.saturating_add(BYTE_STEPS.saturating_mul(len as u64))
+}
+
+/// The steps a run may take however short its input. What is sound may cost
+/// more than its length: 400 elements each found by reading again those
+/// before it take 160 000 steps for 1 600 bytes. A run that gives up after
+/// this many has taken milliseconds.
+const FREE_STEPS: u64 = 1 << 18;
+
+/// The steps a run may take for each byte of its input.
+///
+/// Of the 201 files of the corpus that are read, the one that takes the most
+/// for its size, a program for the 6502 where nearly every byte is an
+/// instruction, takes 1.83 for each byte. This is about nine times that. It
+/// is kept low because it is also what a run that explodes costs before it
+/// gives up, in time and in the fields it holds.
+const BYTE_STEPS: u64 = 16;
 
 /// The bytes of one field. Offsets count from the start of the input.
 #[repr(C)]
@@ -82,6 +112,8 @@ pub enum Error {
     TooDeep,
     /// More than [`MAX_FIELDS`] fields to record.
     TooManyFields,
+    /// The run was to take more than its bound, `most`, in steps.
+    TooManySteps { most: u64 },
 }
 
 impl fmt::Display for Error {
@@ -90,6 +122,7 @@ impl fmt::Display for Error {
             Error::Plan(error) => write!(f, "{error}"),
             Error::TooDeep => write!(f, "operations nested more than {MAX_DEPTH} deep"),
             Error::TooManyFields => write!(f, "more than {MAX_FIELDS} fields"),
+            Error::TooManySteps { most } => write!(f, "more than {most} steps"),
         }
     }
 }
@@ -99,6 +132,10 @@ impl std::error::Error for Error {}
 /// What a run asked of the reference engine, whatever its answer. It is
 /// counted, not timed: the same plan over the same input always asks the
 /// same.
+///
+/// These are the operations of this engine, which tell how long it takes.
+/// What bounds a run is counted apart, in steps that both engines take: see
+/// the module above.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// Operations evaluated.
@@ -114,42 +151,76 @@ pub fn run(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
 
 /// As [`run`], and says what the run asked of the engine.
 pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>, Work) {
-    run_within(plan, input, MAX_FIELDS)
+    let (answer, work, _) = run_bounded(plan, input, most_steps(input.len()));
+    (answer, work)
 }
 
-/// As [`run_counted`], recording `room` fields at most.
-pub(super) fn run_within(
+/// As [`run_counted`], taking `most` steps at most in place of what
+/// [`most_steps`] says. The last number is how many steps the run took: all
+/// it had, when it gives up for want of one more.
+pub fn run_bounded(
     plan: &Plan,
     input: &[u8],
-    room: usize,
-) -> (Result<Option<Parsed>, Error>, Work) {
-    let (answer, work, Plain) = run_watched(plan, input, room, Plain);
-    (answer, work)
+    most: u64,
+) -> (Result<Option<Parsed>, Error>, Work, u64) {
+    let bounds = Bounds {
+        fields: MAX_FIELDS,
+        steps: most,
+    };
+    let ran = run_watched(plan, input, bounds, Plain);
+    (ran.answer, ran.work, ran.steps)
+}
+
+/// What a run may not pass.
+#[derive(Clone, Copy)]
+pub(super) struct Bounds {
+    /// Fields recorded at once.
+    pub fields: usize,
+    pub steps: u64,
+}
+
+impl Bounds {
+    /// Those of a run whose caller gives none.
+    pub fn usual(input: &[u8]) -> Bounds {
+        Bounds {
+            fields: MAX_FIELDS,
+            steps: most_steps(input.len()),
+        }
+    }
+}
+
+/// How a run ended.
+pub(super) struct Ran<W> {
+    pub answer: Result<Option<Parsed>, Error>,
+    pub work: Work,
+    pub steps: u64,
+    pub watch: W,
 }
 
 /// The one run of a plan, watched or not: a run that is watched does what
 /// the plain one does and no other thing, so both give the same answer.
-pub(super) fn run_watched<W: Watch>(
-    plan: &Plan,
-    input: &[u8],
-    room: usize,
-    watch: W,
-) -> (Result<Option<Parsed>, Error>, Work, W) {
+pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, watch: W) -> Ran<W> {
     if let Err(error) = plan.check() {
-        return (Err(Error::Plan(error)), Work::default(), watch);
+        return Ran {
+            answer: Err(Error::Plan(error)),
+            work: Work::default(),
+            steps: 0,
+            watch,
+        };
     }
     let nesting = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
     let mut machine = Machine {
         plan,
         input,
         spans: Vec::new(),
-        room,
+        room: bounds.fields,
+        left: bounds.steps,
         nesting,
         given: [0; MAX_SLOTS],
         work: Work::default(),
         watch,
     };
-    let answer = match machine.rule(0, &[], 0, input.len(), 0) {
+    let answer = match machine.rule(0, &mut [0; MAX_SLOTS], 0, input.len(), 0) {
         Ok(end) => Ok(Some(Parsed {
             end,
             spans: machine.spans,
@@ -157,8 +228,14 @@ pub(super) fn run_watched<W: Watch>(
         Err(Stop::Fail) => Ok(None),
         Err(Stop::TooDeep) => Err(Error::TooDeep),
         Err(Stop::TooMany) => Err(Error::TooManyFields),
+        Err(Stop::TooLong) => Err(Error::TooManySteps { most: bounds.steps }),
     };
-    (answer, machine.work, machine.watch)
+    Ran {
+        answer,
+        work: machine.work,
+        steps: bounds.steps - machine.left,
+        watch: machine.watch,
+    }
 }
 
 /// What a run tells as it goes, to whoever wants to say why it did not
@@ -215,6 +292,8 @@ enum Stop {
     TooDeep,
     /// The whole run is abandoned: no room for one more field.
     TooMany,
+    /// The whole run is abandoned: it has no step left.
+    TooLong,
 }
 
 type Step = Result<usize, Stop>;
@@ -259,6 +338,8 @@ struct Machine<'a, W> {
     spans: Vec<Span>,
     /// How many spans the run may record.
     room: usize,
+    /// How many steps the run may still take.
+    left: u64,
     /// How deep the operations of each rule nest.
     nesting: Vec<usize>,
     /// What the rule that last matched gives back.
@@ -271,22 +352,42 @@ struct Machine<'a, W> {
 // line: a frame of the recursion then holds what one operation needs and no
 // more, which is what lets MAX_DEPTH be large.
 impl<W: Watch> Machine<'_, W> {
-    /// Runs a rule whose call stands at depth `depth`.
-    fn rule(&mut self, index: usize, args: &[i64], pos: usize, limit: usize, depth: usize) -> Step {
+    /// Runs a rule whose call stands at depth `depth`. Its slots hold the
+    /// arguments of the call, then zeros: they are made by the call, so that
+    /// the stack holds them once for each rule being run.
+    fn rule(
+        &mut self,
+        index: usize,
+        slots: &mut Slots,
+        pos: usize,
+        limit: usize,
+        depth: usize,
+    ) -> Step {
         if depth + self.nesting[index] > MAX_DEPTH {
             return Err(Stop::TooDeep);
         }
-        let mut slots = [0; MAX_SLOTS];
-        slots[..args.len()].copy_from_slice(args);
+        self.step(1)?;
         let rule = &self.plan.rules[index];
         let at = Place {
             pos,
             limit,
             depth: depth + 1,
         };
-        let end = self.op(&rule.body, &mut slots, at)?;
-        self.give(&rule.gives, &slots, at.moved(end));
+        let end = self.op(&rule.body, slots, at)?;
+        self.give(&rule.gives, slots, at.moved(end));
         Ok(end)
+    }
+
+    /// Takes `count` steps, or what is left when there are fewer, and then
+    /// gives up.
+    #[inline(always)]
+    fn step(&mut self, count: u64) -> Result<(), Stop> {
+        let enough = count <= self.left;
+        self.left -= count.min(self.left);
+        match enough {
+            true => Ok(()),
+            false => Err(Stop::TooLong),
+        }
     }
 
     /// Works out what a rule gives back, where it ended. Out of line, as
@@ -322,14 +423,7 @@ impl<W: Watch> Machine<'_, W> {
             Op::Times { count, body } => self.times(count, body, slots, inside),
             Op::Sub { len, body } => self.sub(len, body, slots, inside),
             Op::Switch { on, cases, default } => {
-                let value = self.num(on, slots, at);
-                let case = cases
-                    .iter()
-                    .find(|case| case.lo <= value && value <= case.hi);
-                match case.map(|case| &case.body).or(default.as_deref()) {
-                    Some(body) => self.op(body, slots, inside),
-                    None => self.fail(at.pos, || Reason::NoCase(value)),
-                }
+                self.switch(on, cases, default.as_deref(), slots, inside)
             }
             Op::Ahead(body) => self.ahead(body, slots, inside),
             Op::Not(body) => self.not(body, slots, inside),
@@ -376,9 +470,29 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
+    fn switch(
+        &mut self,
+        on: &Num,
+        cases: &[Case],
+        default: Option<&Op>,
+        slots: &mut Slots,
+        at: Place,
+    ) -> Step {
+        let value = self.num(on, slots, at);
+        let case = cases
+            .iter()
+            .find(|case| case.lo <= value && value <= case.hi);
+        match case.map(|case| &case.body).or(default) {
+            Some(body) => self.op(body, slots, at),
+            None => self.fail(at.pos, || Reason::NoCase(value)),
+        }
+    }
+
+    #[inline(never)]
     fn many(&mut self, min: u32, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let (mut pos, mut rounds) = (at.pos, 0u32);
         loop {
+            self.step(1)?;
             let (mark, seen) = (self.spans.len(), self.watch.mark());
             match self.op(body, slots, at.moved(pos)) {
                 Ok(next) if next > pos => pos = next,
@@ -407,6 +521,7 @@ impl<W: Watch> Machine<'_, W> {
         let rounds = self.length(count, slots, at, rounds_left)?;
         let mut pos = at.pos;
         for _ in 0..rounds {
+            self.step(1)?;
             let next = self.op(body, slots, at.moved(pos))?;
             if next == pos {
                 return self.fail(pos, || Reason::Stuck);
@@ -499,7 +614,7 @@ impl<W: Watch> Machine<'_, W> {
         for (value, arg) in values.iter_mut().zip(args) {
             *value = self.num(arg, slots, at);
         }
-        let end = self.rule(rule, &values[..args.len()], at.pos, at.limit, at.depth)?;
+        let end = self.rule(rule, &mut values, at.pos, at.limit, at.depth)?;
         self.keep(into, slots);
         Ok(end)
     }
@@ -563,6 +678,7 @@ impl<W: Watch> Machine<'_, W> {
                     .take_while(|&&b| set.has(b))
                     .count();
                 self.work.bytes += run as u64;
+                self.step(run as u64 / RUN_STEP)?;
                 if run >= *min as usize {
                     return Ok(pos + run);
                 }
