@@ -50,6 +50,9 @@ pub(crate) struct Context {
     pub span_cap: u64,
     /// What the rule that last matched gives back to the one that called it.
     pub given: [i64; MAX_SLOTS],
+    /// How many bytes `input` points to. Last, so that what was compiled
+    /// before it was here finds the rest where it was.
+    pub input_len: u64,
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -87,6 +90,7 @@ const SPANS: i32 = offset_of!(Context, spans) as i32;
 const SPAN_LEN: i32 = offset_of!(Context, span_len) as i32;
 const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
 const GIVEN: i32 = offset_of!(Context, given) as i32;
+const INPUT_LEN: i32 = offset_of!(Context, input_len) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -243,6 +247,7 @@ fn records(op: &Op) -> bool {
         Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => records(body),
+        Op::At { body, .. } => records(body),
         Op::Switch { cases, default, .. } => {
             cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
         }
@@ -583,6 +588,21 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let pos = self.pos();
                 self.op(body, limit, fail, inside);
                 self.b.def_var(self.pos, pos);
+            }
+            Op::At { pos, end, body } => {
+                let here = self.pos();
+                let (from, end) = (self.num(pos, limit), self.num(end, limit));
+                // 0 <= from <= end <= the length of the input: a negative
+                // number is a large one when it is read as unsigned. The
+                // body then reads below `end`, which is in the input.
+                let ordered = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, from, end);
+                self.guard(ordered, fail);
+                let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
+                let within = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, len);
+                self.guard(within, fail);
+                self.b.def_var(self.pos, from);
+                self.op(body, end, fail, inside);
+                self.b.def_var(self.pos, here);
             }
             Op::Call { rule, args, into } => {
                 // Which rule is called, and what it is handed, is in the record.

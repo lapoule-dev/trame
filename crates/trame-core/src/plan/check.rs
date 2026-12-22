@@ -77,6 +77,11 @@ impl Plan {
                 num(value)?;
                 self.op(rule, body, depth + 1)
             }
+            Op::At { pos, end, body } => {
+                num(pos)?;
+                num(end)?;
+                self.op(rule, body, depth + 1)
+            }
             Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => Ok(()),
             Op::Prim { into, .. } => into.map_or(Ok(()), slot),
             Op::Skip(value) | Op::Check(value) => num(value),

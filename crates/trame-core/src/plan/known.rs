@@ -1,8 +1,8 @@
 //! Plans written by hand for layouts and syntaxes that are known.
 //!
 //! They exercise the engines on real bytes: a binary layout driven by
-//! lengths, a binary layout driven by markers, an encoding, two syntaxes
-//! and plain text. They are also the seed of the library that search will
+//! lengths, a binary layout driven by markers, one driven by positions, an
+//! encoding, two syntaxes and plain text. They are also the seed of the library that search will
 //! draw from: recognising that a region is base64 or JSON is a plan like
 //! any other.
 //!
@@ -10,7 +10,7 @@
 //! field and refuse what does not follow the layout.
 
 use super::build::*;
-use super::{ByteSet, Op, Plan, Rule};
+use super::{ByteSet, Num, Op, Plan, Rule};
 use crate::prim::Prim;
 
 fn plan(fields: &[&str], rules: Vec<Rule>) -> Plan {
@@ -441,6 +441,97 @@ pub fn yaml() -> Plan {
     )
 }
 
+/// ZIP, read as it is meant to be: from its end. The last record says where
+/// the directory is, and each entry of the directory says where its member
+/// starts. Members are delimited, not unpacked.
+///
+/// A file with a comment after its last record, or one in the 64-bit
+/// layout, is not matched.
+pub fn zip() -> Plan {
+    const LAST: u32 = 0;
+    const COUNT: u32 = 1;
+    const DIRECTORY: u32 = 2;
+    const ENTRY: u32 = 3;
+    const NAME: u32 = 4;
+    const MEMBER: u32 = 5;
+    const DATA: u32 = 6;
+    // Slots of the file: its length, the number of entries, the size of
+    // the directory and where it starts.
+    let last = seq([
+        lit(b"PK\x05\x06"),
+        // Which disk this is, which one holds the directory, and how many
+        // entries are on this one.
+        skip(6),
+        field(COUNT, keep(Prim::U16Le, 1)),
+        keep(Prim::U32Le, 2),
+        keep(Prim::U32Le, 3),
+        // No comment.
+        lit(b"\0\0"),
+        end(),
+    ]);
+    let entries = seq([times(slot(1), call(1, [slot(0)])), end()]);
+    let file = seq([
+        set(0, Num::Pos + Num::Left),
+        at(slot(0) - 22, slot(0), field(LAST, last)),
+        at(slot(3), slot(3) + slot(2), field(DIRECTORY, entries)),
+        skip(Num::Left),
+    ]);
+    // Slots of an entry: the length of the file, the packed size of the
+    // member, the lengths of its name, of its extra field and of its
+    // comment, and where the member starts.
+    let entry = field(
+        ENTRY,
+        seq([
+            lit(b"PK\x01\x02"),
+            // Versions, flags, method, time, date and checksum.
+            skip(16),
+            keep(Prim::U32Le, 1),
+            // The size once unpacked.
+            skip(4),
+            keep(Prim::U16Le, 2),
+            keep(Prim::U16Le, 3),
+            keep(Prim::U16Le, 4),
+            // Disk and attributes.
+            skip(8),
+            keep(Prim::U32Le, 5),
+            field(NAME, skip(slot(2))),
+            skip(slot(3) + slot(4)),
+            at(slot(5), slot(0), call(2, [slot(1)])),
+        ]),
+    );
+    // Slots of a member: its packed size, as its entry says it, then the
+    // lengths of its name and of its extra field.
+    let member = field(
+        MEMBER,
+        seq([
+            lit(b"PK\x03\x04"),
+            // Version, flags, method, time, date, checksum and both sizes.
+            skip(22),
+            keep(Prim::U16Le, 1),
+            keep(Prim::U16Le, 2),
+            field(NAME, skip(slot(1))),
+            skip(slot(2)),
+            field(DATA, skip(slot(0))),
+        ]),
+    );
+    plan(
+        &[
+            "last",
+            "count",
+            "directory",
+            "entry",
+            "name",
+            "member",
+            "data",
+        ],
+        vec![
+            rule("zip", 0, 4, file),
+            rule("entry", 1, 6, entry),
+            rule("member", 1, 3, member),
+        ],
+    )
+}
+
 /// Lines of printable ASCII, ended by a line feed with or without a
 /// carriage return. The last line may lack its end.
 pub fn ascii_lines() -> Plan {
@@ -467,6 +558,7 @@ mod tests {
     const COMPACT_JSON: &[u8] = include_bytes!("../../tests/data/compact.json");
     const YAML: &[u8] = include_bytes!("../../tests/data/sample.yaml");
     const LICENCE: &[u8] = include_bytes!("../../../../LICENSE");
+    const ZIP: &[u8] = include_bytes!("../../tests/data/tiny.zip");
 
     fn parse(plan: &Plan, input: &[u8]) -> Option<Parsed> {
         run_plan(plan, input).unwrap()
@@ -515,6 +607,7 @@ mod tests {
             json(),
             yaml(),
             ascii_lines(),
+            zip(),
         ] {
             assert_eq!(plan.check(), Ok(()), "{}", plan.rules[0].name);
         }
@@ -530,8 +623,19 @@ mod tests {
             json(),
             yaml(),
             ascii_lines(),
+            zip(),
         ];
-        let samples = [PNG, WAV, JPEG, BASE64, JSON, COMPACT_JSON, YAML, LICENCE];
+        let samples = [
+            PNG,
+            WAV,
+            JPEG,
+            BASE64,
+            JSON,
+            COMPACT_JSON,
+            YAML,
+            LICENCE,
+            ZIP,
+        ];
         let mut matched = 0;
         for plan in &plans {
             let name = &plan.rules[0].name;
@@ -563,6 +667,7 @@ mod tests {
             (json(), JSON),
             (yaml(), YAML),
             (ascii_lines(), LICENCE),
+            (zip(), ZIP),
         ];
         for (plan, sample) in samples {
             let name = &plan.rules[0].name;
@@ -603,6 +708,76 @@ mod tests {
         assert!(!matches(&plan, &wrong));
         wrong = [PNG, b"\0"].concat();
         assert!(!matches(&plan, &wrong));
+    }
+
+    #[test]
+    fn a_real_zip_is_read_from_its_end() {
+        let plan = zip();
+        // The name in each entry of the directory, then in its member.
+        let names = ["hello.txt", "hello.txt", "dir/rows.bin", "dir/rows.bin"];
+        assert_eq!(texts(&plan, ZIP, "name"), names);
+        let data = field_bytes(&plan, ZIP, "data");
+        assert_eq!(data[0], b"hello, trame\n");
+        // The second member is packed: 160 bytes in 25. An extra field
+        // stands between its name and them.
+        assert_eq!(data[1], &ZIP[100..125]);
+        assert_eq!(field_bytes(&plan, ZIP, "count"), [[2, 0]]);
+        // The fields in the order they are found, each with how many it
+        // holds: a member is inside its entry and nowhere near it.
+        let parsed = parse(&plan, ZIP).unwrap();
+        let name = |span: &crate::plan::Span| plan.fields[span.field as usize].as_str();
+        let found: Vec<_> = parsed
+            .spans
+            .iter()
+            .map(|span| (name(span), span.start, span.end, span.inside))
+            .collect();
+        let expected = [
+            ("last", 248, 270, 1),
+            ("count", 258, 260, 0),
+            ("directory", 125, 248, 10),
+            ("entry", 125, 180, 4),
+            ("name", 171, 180, 0),
+            ("member", 0, 52, 2),
+            ("name", 30, 39, 0),
+            ("data", 39, 52, 0),
+            // This entry has an extra field of 6 bytes and a comment of 4
+            // after its name, and its member the same extra field.
+            ("entry", 180, 248, 4),
+            ("name", 226, 238, 0),
+            ("member", 52, 125, 2),
+            ("name", 82, 94, 0),
+            ("data", 100, 125, 0),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(parsed.end, ZIP.len());
+        // Nothing shorter has its last record where the file ends.
+        assert_eq!(matching_prefixes(&plan, ZIP), [ZIP.len()]);
+
+        // A position that is not in the file is a file that does not match.
+        let with = |at: usize, bytes: &[u8]| {
+            let mut wrong = ZIP.to_vec();
+            wrong[at..at + bytes.len()].copy_from_slice(bytes);
+            wrong
+        };
+        // Where the directory starts: past the end, then at the end, where
+        // its size no longer fits.
+        assert!(!matches(&plan, &with(264, &[0xff; 4])));
+        assert!(!matches(&plan, &with(264, &[14, 1, 0, 0])));
+        // The size of the directory: one byte short of its entries, and
+        // one byte more than they take.
+        assert!(!matches(&plan, &with(260, &[122, 0, 0, 0])));
+        assert!(!matches(&plan, &with(260, &[124, 0, 0, 0])));
+        // Where a member starts: past the end, and somewhere that is not
+        // the start of a member.
+        assert!(!matches(&plan, &with(167, &[0xff; 4])));
+        assert!(!matches(&plan, &with(167, &[1, 0, 0, 0])));
+        // The packed size of the second member, which would run past the
+        // end of the file.
+        assert!(!matches(&plan, &with(200, &[200, 0, 0, 0])));
+        // One entry more than the directory holds.
+        assert!(!matches(&plan, &with(258, &[3, 0])));
+        // With one entry fewer the directory is not used up.
+        assert!(!matches(&plan, &with(258, &[1, 0])));
     }
 
     #[test]

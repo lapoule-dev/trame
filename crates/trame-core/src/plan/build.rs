@@ -123,6 +123,15 @@ pub fn also(body: Op) -> Op {
     Op::Also(Box::new(body))
 }
 
+/// The body from `pos`, in a view that ends at `end`.
+pub fn at(pos: impl Into<Num>, end: impl Into<Num>, body: Op) -> Op {
+    Op::At {
+        pos: pos.into(),
+        end: end.into(),
+        body: Box::new(body),
+    }
+}
+
 pub fn call(rule: usize, args: impl Into<Vec<Num>>) -> Op {
     call_into(rule, args, [])
 }
