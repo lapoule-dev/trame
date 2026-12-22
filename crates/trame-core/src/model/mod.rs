@@ -11,7 +11,8 @@
 //! structure is run as a plan ([`crate::plan`]).
 //!
 //! The types of a library are listed, and their names resolved, by
-//! [`tree`]. Each has a content hash ([`hash`]).
+//! [`tree`]. Each has a content hash ([`hash`]). A library is kept as bytes
+//! in its stored form ([`store`]).
 //!
 //! What the model keeps is structure. Documentation, titles, licences and
 //! cross-references of a description are not part of it.
@@ -23,6 +24,7 @@ use crate::expr::Expr;
 use crate::prim::{Kind, Order, Prim};
 
 pub mod hash;
+pub mod store;
 pub mod tree;
 
 /// A description and those it imports, directly or not.
