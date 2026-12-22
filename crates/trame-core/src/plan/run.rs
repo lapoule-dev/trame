@@ -6,6 +6,11 @@
 use super::{MAX_DEPTH, MAX_SLOTS, Num, Op, Plan, PlanError};
 use std::fmt;
 
+/// The most fields a run holds at once, those of what fails later
+/// included: room is asked for when a field starts. A run that needs more
+/// is an error, [`Error::TooManyFields`].
+pub const MAX_FIELDS: usize = u32::MAX as usize;
+
 /// The bytes of one field. Offsets count from the start of the input.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +19,11 @@ pub struct Span {
     pub end: u64,
     /// Index into [`Plan::fields`].
     pub field: u32,
+    /// How many of the spans that follow are inside this one: the fields
+    /// that were found while this one was read, however deep. Where a
+    /// field starts and ends does not say it: an empty field at the end of
+    /// another may be inside it or after it.
+    pub inside: u32,
 }
 
 /// What a plan found in an input that it matches.
@@ -32,6 +42,8 @@ pub enum Error {
     Plan(PlanError),
     /// Operations nested more than [`MAX_DEPTH`] deep at run time.
     TooDeep,
+    /// More than [`MAX_FIELDS`] fields to record.
+    TooManyFields,
 }
 
 impl fmt::Display for Error {
@@ -39,6 +51,7 @@ impl fmt::Display for Error {
         match self {
             Error::Plan(error) => write!(f, "{error}"),
             Error::TooDeep => write!(f, "operations nested more than {MAX_DEPTH} deep"),
+            Error::TooManyFields => write!(f, "more than {MAX_FIELDS} fields"),
         }
     }
 }
@@ -63,6 +76,15 @@ pub fn run(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
 
 /// As [`run`], and says what the run asked of the engine.
 pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>, Work) {
+    run_within(plan, input, MAX_FIELDS)
+}
+
+/// As [`run_counted`], recording `room` fields at most.
+pub(super) fn run_within(
+    plan: &Plan,
+    input: &[u8],
+    room: usize,
+) -> (Result<Option<Parsed>, Error>, Work) {
     if let Err(error) = plan.check() {
         return (Err(Error::Plan(error)), Work::default());
     }
@@ -71,6 +93,7 @@ pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>,
         plan,
         input,
         spans: Vec::new(),
+        room,
         nesting,
         given: [0; MAX_SLOTS],
         work: Work::default(),
@@ -82,6 +105,7 @@ pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>,
         })),
         Err(Stop::Fail) => Ok(None),
         Err(Stop::TooDeep) => Err(Error::TooDeep),
+        Err(Stop::TooMany) => Err(Error::TooManyFields),
     };
     (answer, machine.work)
 }
@@ -92,6 +116,8 @@ enum Stop {
     Fail,
     /// The whole run is abandoned.
     TooDeep,
+    /// The whole run is abandoned: no room for one more field.
+    TooMany,
 }
 
 type Step = Result<usize, Stop>;
@@ -116,6 +142,8 @@ struct Machine<'a> {
     plan: &'a Plan,
     input: &'a [u8],
     spans: Vec<Span>,
+    /// How many spans the run may record.
+    room: usize,
     /// How deep the operations of each rule nest.
     nesting: Vec<usize>,
     /// What the rule that last matched gives back.
@@ -310,13 +338,21 @@ impl Machine<'_> {
     #[inline(never)]
     fn field(&mut self, field: u32, body: &Op, slots: &mut Slots, at: At) -> Step {
         let index = self.spans.len();
+        if index >= self.room {
+            return Err(Stop::TooMany);
+        }
         self.spans.push(Span {
             start: at.pos as u64,
             end: at.pos as u64,
             field,
+            inside: 0,
         });
         let end = self.op(body, slots, at)?;
+        // Every span recorded since is one of a field found in the body:
+        // those of what failed in it were dropped.
+        let inside = self.spans.len() - index - 1;
         self.spans[index].end = end as u64;
+        self.spans[index].inside = inside as u32;
         Ok(end)
     }
 
