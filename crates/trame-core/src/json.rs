@@ -185,18 +185,20 @@ fn value(
         } => {
             let (taken, width) = (usize::from(*taken), usize::from(*width));
             let reach = taken + width;
-            if width == 0 || reach > 64 || bytes.len() != reach.div_ceil(8) {
+            if width == 0 || width > 64 || taken > 7 || bytes.len() != reach.div_ceil(8) {
                 return Err("not the bytes of its bits");
             }
             // The bytes as one number, the first one highest or lowest,
-            // then the bits of the field brought down to the bottom.
-            let mut whole = [0; 8];
+            // then the bits of the field brought down to the bottom. A
+            // field of 64 bits that does not start a byte reaches into a
+            // ninth.
+            let mut whole = [0; 16];
             whole[..bytes.len()].copy_from_slice(bytes);
             let (word, down) = match order {
-                Order::Big => (u64::from_be_bytes(whole), 64 - reach),
-                Order::Little => (u64::from_le_bytes(whole), taken),
+                Order::Big => (u128::from_be_bytes(whole), 128 - reach),
+                Order::Little => (u128::from_le_bytes(whole), taken),
             };
-            let bits = (word >> down) & (u64::MAX >> (64 - width));
+            let bits = (word >> down) as u64 & (u64::MAX >> (64 - width));
             match (width, field.names) {
                 (1, None) => out.push_str(if bits == 1 { "true" } else { "false" }),
                 _ => named(out, lowered, field, bits as i64, true),
@@ -569,6 +571,12 @@ mod tests {
         // All 64 bits.
         assert_eq!(bits(0, 64, Order::Big, &[255; 8]), "18446744073709551615");
         assert_eq!(bits(0, 64, Order::Little, &[1, 0, 0, 0, 0, 0, 0, 0]), "1");
+        // Sixty-four bits after one, and sixty-one after seven: nine bytes.
+        let nine = [0x80, 0, 0, 0, 0, 0, 0, 0x01, 0x80];
+        assert_eq!(bits(1, 64, Order::Big, &nine), "3");
+        assert_eq!(bits(1, 64, Order::Little, &nine), "36028797018964032");
+        assert_eq!(bits(7, 61, Order::Big, &nine), "24");
+        assert_eq!(bits(7, 61, Order::Little, &nine), "562949953421313");
         // Bits that are not those of the bytes they were given.
         let lowered = |taken, width| {
             let reading = Reading::Bits {
@@ -583,7 +591,8 @@ mod tests {
         assert_eq!(written(&lowered(0, 3), &[(0, 0, 2, 0)], &[0, 0]), refused);
         assert_eq!(written(&lowered(4, 12), &[(0, 0, 1, 0)], &[0]), refused);
         assert_eq!(written(&lowered(0, 0), &[(0, 0, 0, 0)], &[]), refused);
-        assert_eq!(written(&lowered(1, 64), &[(0, 0, 9, 0)], &[0; 9]), refused);
+        assert_eq!(written(&lowered(0, 65), &[(0, 0, 9, 0)], &[0; 9]), refused);
+        assert_eq!(written(&lowered(8, 8), &[(0, 0, 2, 0)], &[0; 2]), refused);
         assert!(written(&lowered(0, 8), &[(0, 0, 1, 0)], &[0]).is_ok());
     }
 
