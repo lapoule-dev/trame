@@ -855,6 +855,11 @@ Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
     come from the report of 2026-12-22 on tiers, seven small files on one
     machine, and are to be fitted again on a corpus. The tier is part of no
     cache key and of no result.
+
+    Raised while measuring the checking command: a plan that has not run
+    yet has no pace to go on, so its first input is read by the reference
+    executor however large it is. To refine: a first pace worked out from
+    the size of the plan.
 19. **What a unit is (5.8).** Reading to confirm: a unit is a named piece,
     that is a type, a layer or a composite; the nodes inside it are
     compiled in line. As implemented, it is a rule of a plan, and its key
@@ -947,7 +952,9 @@ Raised by the decision on what parsing gives (5.9):
     not or could not be read, 2 when nothing was run. A description that
     stops before the end of a file still reads it: the line says how far,
     and it is not an error, as in Kaitai. The judge is stricter (6.1).
-    For now the command records the fields and drops them.
+    It runs the plan without its fields (`Plan::bare`), so it records
+    nothing however many fields a file has. A field is one level of
+    nesting: at the bound on depth a file may be checked and not parsed.
 
 ## 15. References
 
