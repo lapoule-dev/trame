@@ -88,8 +88,12 @@
 //! passed on and given back as any other. The value is what Kaitai
 //! compares: the bytes up to their terminator, or without their padding
 //! when no terminator is found. A constant string is compared by its bytes
-//! in the encoding of the field: ASCII, UTF-8, or UTF-16 where no
-//! terminator ends it.
+//! in the encoding of the field: ASCII, UTF-8 or UTF-16.
+//!
+//! A terminator is one byte, wherever it stands. The zero that ends a
+//! string in UTF-16 or in UTF-32 is a whole code unit, two bytes or four,
+//! as in Kaitai: it is looked for from the start of the string at every
+//! multiple of that width, so the zero byte of a character is not one.
 //!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
@@ -226,9 +230,22 @@ pub struct Cut {
     /// Bytes of this value at the end are padding, when no terminator ends
     /// the value.
     pub pad: Option<u8>,
-    /// The value ends at the first byte of this value, which is part of it
-    /// or not.
-    pub terminator: Option<(u8, bool)>,
+    /// The value ends at the first terminator.
+    pub terminator: Option<Ender>,
+}
+
+/// A terminator inside the bytes of a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ender {
+    /// The byte it is made of.
+    pub byte: u8,
+    /// How many of them make it: one, or as many as a code unit has for
+    /// the zero that ends a string in UTF-16 or in UTF-32. It is looked
+    /// for at every multiple of that many bytes from the start of the
+    /// field.
+    pub width: u8,
+    /// Whether it is part of the value.
+    pub included: bool,
 }
 
 /// A construct that cannot be written as a plan yet.

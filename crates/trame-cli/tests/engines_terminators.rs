@@ -101,3 +101,67 @@ seq:
     }
     assert_eq!(matched, 243);
 }
+
+#[test]
+fn the_engines_end_a_wide_string_at_a_zero_of_its_width() {
+    // Strings in UTF-16 and in UTF-32, each ended in another way, two of
+    // them compared with a constant.
+    let source = described(
+        r#"
+seq:
+  - id: plain
+    type: strz
+    encoding: UTF-16LE
+  - id: plain_is
+    size: 0
+    if: plain == "a"
+  - id: left
+    type: strz
+    encoding: UTF-16BE
+    consume: false
+  - id: mark
+    type: u2
+  - id: kept
+    type: strz
+    encoding: UTF-16LE
+    include: true
+  - id: sized
+    type: strz
+    encoding: UTF-16LE
+    size: 5
+    pad-right: 0x61
+  - id: sized_is
+    size: 0
+    if: sized == "a"
+  - id: open
+    type: strz
+    encoding: UTF-32LE
+    eos-error: false
+"#,
+    );
+    let parsers = parsers(&source);
+    let input = [
+        &[0x61, 0, 0, 0][..],
+        &[0, 0x61, 2, 0, 0, 0],
+        &[0x61, 0, 0, 2, 0, 0],
+        &[0x61, 0, 0x61, 0x61, 0x61],
+        &[0x61, 0, 0, 0, 0, 0, 0],
+    ]
+    .concat();
+    let found = agreed(&parsers, &input);
+    let expected = concat!(
+        r#"{"plain":"a","plain_is":"","left":"aȀ","mark":0,"kept":"aȀ\u0000","#,
+        r#""sized":"a","sized_is":"","#,
+        r#""open":{"encoding":"UTF-32LE","bytes":"61000000000000"}}"#
+    );
+    assert_eq!(found.as_deref(), Some(expected));
+    // Every stream of up to twelve bytes over two letters: some match,
+    // some do not, and the engines say the same of each.
+    let inputs = words(&[0x61, 0], 12);
+    assert_eq!(inputs.len(), 8191);
+    let matched = inputs
+        .iter()
+        .filter(|input| agreed(&parsers, input).is_some());
+    let matched = matched.count();
+    assert!(0 < matched && matched < inputs.len(), "{matched}");
+}

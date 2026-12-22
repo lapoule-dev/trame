@@ -4,7 +4,7 @@
 //! bytes.
 
 use trame_core::json::json;
-use trame_core::lower::{Cut, Lowered, Reading, lower};
+use trame_core::lower::{Cut, Ender, Lowered, Reading, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -24,6 +24,19 @@ fn data_of(lowered: &Lowered, input: &[u8]) -> String {
         Some(parsed) => json(lowered, &parsed, input).unwrap(),
         None => "no match".into(),
     }
+}
+
+/// The fields a plan finds in these bytes, in the order they are read, as
+/// `field start..end, ...`; `no match` when it does not match.
+fn spans(lowered: &Lowered, input: &[u8]) -> String {
+    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
+        return "no match".into();
+    };
+    let spans = parsed.spans.iter().map(|span| {
+        let name = &lowered.plan.fields[span.field as usize];
+        format!("{name} {}..{}", span.start, span.end)
+    });
+    spans.collect::<Vec<_>>().join(", ")
 }
 
 /// The data a description finds in these bytes.
@@ -185,7 +198,11 @@ fn what_follows_the_bytes_counted_does_not_depend_on_the_terminator() {
     let plain = cut("");
     let expected = Reading::Bytes(Cut {
         pad: Some(0x20),
-        terminator: Some((0x2e, false)),
+        terminator: Some(Ender {
+            byte: 0x2e,
+            width: 1,
+            included: false,
+        }),
     });
     assert_eq!(plain.0, expected);
     let values = ["61", "6162", "61626364", ""];
@@ -264,4 +281,364 @@ fn the_data_and_the_plan_give_one_value_whatever_the_bytes() {
             }
         }
     }
+}
+
+/// Text in UTF-16, the low byte of each code unit first.
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// A string `s` with these keys, then what is left of the stream.
+fn ended(keys: &str) -> String {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    described(&format!(
+        "seq:\n  - id: s\n{keys}  - id: rest\n    size-eos: true\n"
+    ))
+}
+
+#[test]
+fn a_string_in_utf_16_ends_at_a_zero_of_two_bytes_at_an_even_place() {
+    // "a", U+0200, "b": the high byte of "a" and the low byte of U+0200
+    // are two zero bytes side by side, at an odd place.
+    let text = utf16("a\u{200}b");
+    assert_eq!(text, [0x61, 0, 0, 2, 0x62, 0]);
+    let input = [&text[..], &[0, 0, 0x63, 0]].concat();
+    let strz = "type: strz\nencoding: UTF-16LE";
+    let source = ended(strz);
+    let found = lowered(&source);
+    // The field is the value: the terminator comes after it, and is
+    // passed over whole.
+    assert_eq!(spans(&found, &input), "t/s 0..6, t/rest 8..10");
+    assert_eq!(data_of(&found, &input), r#"{"s":"aȀb","rest":"6300"}"#);
+    // The terminator written out is the same one.
+    let written = ended("type: str\nterminator: 0\nencoding: utf-16le");
+    assert_eq!(data(&written, &input), r#"{"s":"aȀb","rest":"6300"}"#);
+    // Left for the next field, or part of the value.
+    let left = ended(&format!("{strz}\nconsume: false"));
+    assert_eq!(spans(&lowered(&left), &input), "t/s 0..6, t/rest 6..10");
+    assert_eq!(data(&left, &input), r#"{"s":"aȀb","rest":"00006300"}"#);
+    let kept = ended(&format!("{strz}\ninclude: true"));
+    assert_eq!(spans(&lowered(&kept), &input), "t/s 0..8, t/rest 8..10");
+    assert_eq!(data(&kept, &input), r#"{"s":"aȀb\u0000","rest":"6300"}"#);
+    // An empty string is its terminator alone.
+    assert_eq!(data(&source, &[0, 0, 7]), r#"{"s":"","rest":"07"}"#);
+
+    // No zero of two bytes at an even place: the stream ends first, which
+    // is an error unless the description says otherwise.
+    let unended: [&[u8]; 4] = [&text, &text[..5], &[0x61, 0, 0], &[]];
+    for input in unended {
+        assert_eq!(data(&source, input), "no match", "{input:?}");
+        assert_eq!(data(&left, input), "no match", "{input:?}");
+        assert_eq!(data(&kept, input), "no match", "{input:?}");
+    }
+    let open = ended(&format!("{strz}\neos-error: false"));
+    assert_eq!(data(&open, &input), r#"{"s":"aȀb","rest":"6300"}"#);
+    assert_eq!(data(&open, &text), r#"{"s":"aȀb","rest":""}"#);
+    assert_eq!(data(&open, &[]), r#"{"s":"","rest":""}"#);
+    // A stream that ends inside a code unit: the value is all of it, which
+    // is not text.
+    let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}"#;
+    assert_eq!(data(&open, &text[..5]), odd);
+    assert_eq!(spans(&lowered(&open), &text[..5]), "t/s 0..5, t/rest 5..5");
+    let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"610000"},"rest":""}"#;
+    assert_eq!(data(&open, &[0x61, 0, 0]), odd);
+    for keys in ["consume: false", "include: true"] {
+        let open = ended(&format!("{strz}\neos-error: false\n{keys}"));
+        assert_eq!(data(&open, &text), r#"{"s":"aȀb","rest":""}"#, "{keys}");
+        let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}"#;
+        assert_eq!(data(&open, &text[..5]), odd, "{keys}");
+    }
+    let open = ended(&format!("{strz}\neos-error: false\nconsume: false"));
+    assert_eq!(data(&open, &input), r#"{"s":"aȀb","rest":"00006300"}"#);
+    let open = ended(&format!("{strz}\neos-error: false\ninclude: true"));
+    assert_eq!(data(&open, &input), r#"{"s":"aȀb\u0000","rest":"6300"}"#);
+
+    // The high byte first: the zero bytes of U+0200 and of "b" are side by
+    // side at an odd place.
+    let big = [0, 0x61, 2, 0, 0, 0x62, 0, 0, 0, 0x63];
+    let source = ended("type: strz\nencoding: UTF-16BE");
+    assert_eq!(data(&source, &big), r#"{"s":"aȀb","rest":"0063"}"#);
+}
+
+#[test]
+fn only_the_zero_of_a_wide_string_is_wide() {
+    // Four bytes in UTF-32: "a", then U+10000, whose two low bytes are
+    // zero. The text is not decoded, its bytes are given.
+    let input = [0x61, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7];
+    let source = ended("type: strz\nencoding: UTF-32LE");
+    let expected = r#"{"s":{"encoding":"UTF-32LE","bytes":"6100000000000100"},"rest":"07"}"#;
+    assert_eq!(data(&source, &input), expected);
+    assert_eq!(data(&source, &input[..11]), "no match");
+    let source = ended("type: strz\nencoding: UTF-32BE\ninclude: true");
+    let input = [0, 0, 0, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 7];
+    let expected =
+        r#"{"s":{"encoding":"UTF-32BE","bytes":"000000610001000000000000"},"rest":"07"}"#;
+    assert_eq!(data(&source, &input), expected);
+
+    // A terminator that is not zero is one byte, wherever it stands.
+    let line = ended("type: str\nterminator: 0x0a\nencoding: UTF-16LE");
+    let input = [0x61, 0, 0x0a, 0, 0x62, 0];
+    assert_eq!(data(&line, &input), r#"{"s":"a","rest":"006200"}"#);
+    let input = [0x61, 0x0a, 0x0a, 0];
+    let expected = r#"{"s":{"encoding":"UTF-16LE","bytes":"61"},"rest":"0a00"}"#;
+    assert_eq!(data(&line, &input), expected);
+    // A zero ends bytes, and a string in an encoding of single bytes,
+    // wherever it stands.
+    let input = [0x61, 0, 0, 2];
+    assert_eq!(
+        data(&ended("terminator: 0"), &input),
+        r#"{"s":"61","rest":"0002"}"#
+    );
+    for encoding in ["ASCII", "UTF-8", "ISO-8859-1", "UTF-16"] {
+        let source = ended(&format!("type: strz\nencoding: {encoding}"));
+        let found = data(&source, &input);
+        assert!(found.ends_with(r#","rest":"0002"}"#), "{encoding}: {found}");
+    }
+    // The encoding of the type is that of a string that names none.
+    let source = "meta:\n  id: t\n  encoding: UTF-16LE\nseq:\n  - id: s\n    type: strz\n  \
+        - id: rest\n    size-eos: true\n";
+    let input = [0x61, 0, 0, 2, 0, 0, 7];
+    assert_eq!(data(source, &input), r#"{"s":"aȀ","rest":"07"}"#);
+    // What a field of a wide string is, for the data.
+    let wide = |keys: &str| {
+        let source = ended(&format!("type: strz\nsize: 4\n{keys}"));
+        match &lowered(&source).fields[0].reading {
+            Reading::Text { cut, .. } => *cut,
+            other => panic!("{other:?}"),
+        }
+    };
+    let ender = |width, included| {
+        Some(Ender {
+            byte: 0,
+            width,
+            included,
+        })
+    };
+    let cut = |pad, terminator| Cut { pad, terminator };
+    assert_eq!(wide("encoding: ASCII"), cut(None, ender(1, false)));
+    assert_eq!(wide("encoding: utf-16be"), cut(None, ender(2, false)));
+    assert_eq!(
+        wide("encoding: UTF-32LE\ninclude: true\npad-right: 0x2b"),
+        cut(Some(0x2b), ender(4, true))
+    );
+    let other = Some(Ender {
+        byte: 0x0a,
+        width: 1,
+        included: false,
+    });
+    let source = ended("type: str\nsize: 4\nterminator: 0x0a\nencoding: UTF-16LE");
+    let expected = Reading::Text {
+        encoding: Some("UTF-16LE".into()),
+        cut: cut(None, other),
+    };
+    assert_eq!(lowered(&source).fields[0].reading, expected);
+}
+
+#[test]
+fn a_wide_string_in_counted_bytes_is_cut_at_its_zero_then_at_its_padding() {
+    let sized =
+        |size: usize, keys: &str| format!("type: strz\nencoding: UTF-16LE\nsize: {size}\n{keys}");
+    // Each line: the keys, the bytes, the value as the data gives it, a
+    // constant, and whether the value is that constant.
+    let raw = |hex: &str| format!("{{\"encoding\":\"UTF-16LE\",\"bytes\":\"{hex}\"}}");
+    let text = |text: &str| format!("\"{text}\"");
+    let cases: [(String, &[u8], String, &str, bool); 12] = [
+        // The zero at an odd place is none: the one at 6 ends the value.
+        (
+            sized(10, ""),
+            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
+            text("cȀd"),
+            "cȀd",
+            true,
+        ),
+        (
+            sized(10, "include: true"),
+            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
+            text("cȀd\\u0000"),
+            "cȀd\\u0000",
+            true,
+        ),
+        (
+            sized(10, "include: true"),
+            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
+            text("cȀd\\u0000"),
+            "cȀd",
+            false,
+        ),
+        // No zero in nine bytes: the padding is taken off.
+        (
+            sized(9, "pad-right: 0x2b"),
+            &[0x65, 0, 0, 2, 0x66, 0, 0x2b, 0x2b, 0x2b],
+            text("eȀf"),
+            "eȀf",
+            true,
+        ),
+        // A zero before the padding: the padding is not looked at.
+        (
+            sized(8, "pad-right: 0x2b"),
+            &[0x65, 0, 0x2b, 0, 0, 0, 0x2b, 0x2b],
+            text("e+"),
+            "e+",
+            true,
+        ),
+        (
+            sized(8, "pad-right: 0x2b"),
+            &[0x65, 0, 0x2b, 0x2b, 0, 0, 0x2b, 0x2b],
+            text("e\u{2b2b}"),
+            "e",
+            false,
+        ),
+        // Padding of zeros: two of them at an even place are a terminator.
+        (
+            sized(4, "pad-right: 0"),
+            &[0x61, 0, 0, 0],
+            text("a"),
+            "a",
+            true,
+        ),
+        (
+            sized(6, "pad-right: 0"),
+            &[0x61, 0, 0, 0, 0, 0],
+            text("a"),
+            "a",
+            true,
+        ),
+        (
+            sized(6, "pad-right: 0\ninclude: true"),
+            &[0x61, 0, 0, 0, 0, 0],
+            text("a\\u0000"),
+            "a\\u0000",
+            true,
+        ),
+        // One of them is padding, and so is the zero byte of the last
+        // character before it: what is left is not text.
+        (
+            sized(3, "pad-right: 0"),
+            &[0x61, 0, 0],
+            raw("61"),
+            "a",
+            false,
+        ),
+        (sized(2, "pad-right: 0"), &[0x61, 0], raw("61"), "a", false),
+        (
+            sized(3, "pad-right: 0"),
+            &[0x61, 0x61, 0],
+            text("\u{6161}"),
+            "\u{6161}",
+            true,
+        ),
+    ];
+    for (keys, input, expected, constant, same) in cases {
+        let found = value(&keys, input, &format!("\"{constant}\""));
+        assert_eq!(found, (expected, same), "{keys} {input:?}");
+    }
+}
+
+/// The value of a string whose terminator is a zero of `width` bytes, as
+/// Kaitai's test suite shows it.
+fn wide_value_of(bytes: &[u8], pad: Option<u8>, included: bool, width: usize) -> Vec<u8> {
+    let mut at = 0;
+    while at + width <= bytes.len() {
+        if bytes[at..at + width].iter().all(|byte| *byte == 0) {
+            return bytes[..at + usize::from(included) * width].to_vec();
+        }
+        at += width;
+    }
+    let padding = bytes.iter().rev().take_while(|byte| Some(**byte) == pad);
+    bytes[..bytes.len() - padding.count()].to_vec()
+}
+
+#[test]
+fn the_data_and_the_plan_give_one_value_of_a_wide_string_whatever_the_bytes() {
+    let letters = [0x61, 0, 0x2b];
+    // Every string of one or two code units over these bytes.
+    let units = words(&letters, 2)[4..].to_vec();
+    let mut constants = units.clone();
+    for first in &units {
+        constants.extend(units.iter().map(|next| [&first[..], &next[..]].concat()));
+    }
+    let inputs = words(&letters, 6);
+    assert_eq!((constants.len(), inputs.len()), (90, 1093));
+    let escaped = |bytes: &[u8]| -> String {
+        let (units, _) = bytes.as_chunks::<2>();
+        let unit = |unit: &[u8; 2]| format!("\\u{:04x}", u16::from_le_bytes(*unit));
+        units.iter().map(unit).collect()
+    };
+    for pad in [None, Some(0x2b), Some(0)] {
+        for included in [false, true] {
+            let mut source = described(
+                "seq:\n  - id: len\n    type: u1\n  - id: x\n    type: strz\n    encoding: UTF-16LE\n    size: len\n",
+            );
+            if let Some(pad) = pad {
+                source.push_str(&format!("    pad-right: {pad}\n"));
+            }
+            source.push_str(&format!("    include: {included}\n"));
+            source.push_str("  - id: is\n    type:\n      switch-on: x\n      cases:\n");
+            for (at, constant) in constants.iter().enumerate() {
+                source.push_str(&format!("        '\"{}\"': c{at}\n", escaped(constant)));
+            }
+            source.push_str("types:\n");
+            for at in 0..constants.len() {
+                source.push_str(&format!(
+                    "  c{at}:\n    seq:\n      - id: c{at}\n        size: 0\n"
+                ));
+            }
+            let lowered = lowered(&source);
+            for input in &inputs {
+                let value = wide_value_of(input, pad, included, 2);
+                // Whole code units over these bytes are always text.
+                let x = match value.len() % 2 {
+                    0 => {
+                        let (units, _) = value.as_chunks::<2>();
+                        let text: String =
+                            char::decode_utf16(units.iter().map(|unit| u16::from_le_bytes(*unit)))
+                                .map(|c| match c.unwrap() {
+                                    '\0' => "\\u0000".to_string(),
+                                    c => c.to_string(),
+                                })
+                                .collect();
+                        format!("\"{text}\"")
+                    }
+                    _ => format!("{{\"encoding\":\"UTF-16LE\",\"bytes\":{}}}", hex(&value)),
+                };
+                let mut expected = format!("{{\"len\":{},\"x\":{x}", input.len());
+                if let Some(at) = constants.iter().position(|constant| *constant == value) {
+                    expected.push_str(&format!(",\"is\":{{\"c{at}\":\"\"}}"));
+                }
+                expected.push('}');
+                let bytes = [&[input.len() as u8], &input[..], b"rest"].concat();
+                let found = data_of(&lowered, &bytes);
+                assert_eq!(found, expected, "{input:?} {pad:?} {included}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wide_string_up_to_its_zero_is_compared_with_a_constant() {
+    let is = |keys: &str, constant: &str, input: &[u8]| {
+        let keys = format!("type: strz\n{keys}");
+        value(&keys, input, &format!("\"{constant}\"")).1
+    };
+    let little = [0x61, 0, 0, 2, 0, 0, 0x62, 0];
+    assert!(is("encoding: UTF-16LE", "aȀ", &little));
+    assert!(!is("encoding: UTF-16LE", "a", &little));
+    assert!(!is("encoding: UTF-16LE", "aȀb", &little));
+    assert!(!is("encoding: UTF-16LE", "aȀ\\u0000", &little));
+    assert!(is(
+        "encoding: UTF-16LE\ninclude: true",
+        "aȀ\\u0000",
+        &little
+    ));
+    assert!(!is("encoding: UTF-16LE\ninclude: true", "aȀ", &little));
+    assert!(is("encoding: UTF-16LE\nconsume: false", "aȀ", &little));
+    let big = [0, 0x61, 2, 0, 0, 0, 0, 0x62];
+    assert!(is("encoding: UTF-16BE", "aȀ", &big));
+    assert!(!is("encoding: UTF-16BE", "aȀ", &little));
+    // To the end of a stream that has no zero.
+    let open = "encoding: UTF-16LE\neos-error: false";
+    assert!(is(open, "aȀ", &little[..4]));
+    assert!(!is(open, "aȀ", &little[..5]));
+    assert!(is(open, "aȀ", &little));
+    assert!(is(open, "", &[]));
 }
