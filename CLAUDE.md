@@ -106,6 +106,18 @@ cargo test
 
 - A behaviour comes with its test. Break the behaviour once and watch the
   test fail; say in the PR which behaviours were checked this way.
+- For code, `cargo-mutants` does the breaking. In the files a PR touches,
+  every break it makes is caught by a test or stopped as a hang, or the PR
+  says why not.
+
+  ```sh
+  cargo install cargo-mutants --locked   # once
+  cargo mutants -p trame-core -f 'crates/trame-core/src/plan/*.rs' -j 3
+  ```
+
+  It does not reach rules that are held in data, such as a grammar written
+  as a plan: those are broken by hand.
+- A test ends on its own whatever the code does: a search has a limit.
 - Parsers and engines are tested on real bytes, not only synthetic ones.
 - Anything that recurses over untrusted input has a stated bound and a test
   that the bound is an error, not a crash.

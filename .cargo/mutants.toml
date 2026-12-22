@@ -1,0 +1,9 @@
+# cargo-mutants breaks the code in one place at a time and runs the tests
+# again. CLAUDE.md says when and how it is run.
+
+# A break that makes a test loop for ever is stopped, and counts as
+# detected: after three times what the tests take unbroken, and no sooner
+# than this many seconds. The limit is kept short because such a loop can
+# also allocate without end.
+minimum_test_timeout = 5
+timeout_multiplier = 3
