@@ -534,6 +534,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             repeat: None,
             cond: None,
             parent: None,
+            relation: None,
         },
         pos: None,
         io: None,
@@ -912,6 +913,7 @@ enums:
             repeat: None,
             cond: None,
             parent: None,
+            relation: None,
         }
     }
 

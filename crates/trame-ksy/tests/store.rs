@@ -191,7 +191,7 @@ fn the_stored_form_is_frozen() {
     let word = |n: u64| n.to_le_bytes().to_vec();
     let text = |s: &str| [word(s.len() as u64), s.as_bytes().to_vec()].concat();
     let expected = [
-        b"trame model 1\n".to_vec(),
+        b"trame model 2\n".to_vec(),
         // One description: its id, its byte order, no bit order, no
         // encoding, no imports, no parameters.
         word(1),
@@ -201,7 +201,7 @@ fn the_stored_form_is_frozen() {
         word(0),
         // One field: its id, a number of the order of the type, unsigned, 2
         // bytes; no extent, process, enum or checks; a repetition, a number
-        // of times; no condition and no parent.
+        // of times; no condition, no parent and no relation.
         word(1),
         vec![1],
         text("a"),
@@ -209,7 +209,7 @@ fn the_stored_form_is_frozen() {
         word(2),
         vec![0, 0, 0, 0, 1, 0],
         text("(1 + 2)"),
-        vec![0, 0],
+        vec![0, 0, 0],
         // No instances, no types, one enum.
         word(0),
         word(0),
@@ -227,17 +227,7 @@ fn the_stored_form_is_frozen() {
 }
 
 fn attr(what: What) -> Attr {
-    Attr {
-        id: None,
-        what,
-        extent: None,
-        process: None,
-        enum_name: None,
-        valid: None,
-        repeat: None,
-        cond: None,
-        parent: None,
-    }
+    Attr::new(what)
 }
 
 fn holding(attr: Attr) -> Library {
@@ -435,8 +425,9 @@ fn parting(one: &[u8], other: &[u8]) -> usize {
 fn another_version_and_what_is_no_stored_model_are_told_apart() {
     let bytes = to_bytes(&Library::default());
     let mut next = bytes.clone();
-    next[12] = b'2';
-    refused(&next, 0, ErrorKind::Version("2".into()));
+    // The version before this one, which had no enrichment.
+    next[12] = b'1';
+    refused(&next, 0, ErrorKind::Version("1".into()));
     let endless = [&b"trame model "[..], &[b'9'; 100]].concat();
     refused(&endless, 0, ErrorKind::Version("9".repeat(16)));
     let mut other = bytes;
@@ -444,7 +435,7 @@ fn another_version_and_what_is_no_stored_model_are_told_apart() {
     refused(&other, 0, ErrorKind::NotAModel);
     refused(b"meta:\n", 0, ErrorKind::NotAModel);
     let said = parse(&next).unwrap_err().to_string();
-    assert_eq!(said, "a stored model of version `2`, not 1, at byte 0");
+    assert_eq!(said, "a stored model of version `1`, not 2, at byte 0");
 }
 
 #[test]

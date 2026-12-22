@@ -1478,6 +1478,13 @@ impl<'a> Lowerer<'a> {
         if attr.parent.is_some() {
             self.refuse(scope, "attr/parent");
         }
+        if let Some(relation) = &attr.relation {
+            let sum = relation.is_checksum();
+            self.refuse(
+                scope,
+                ["enrich/relation", "enrich/checksum"][usize::from(sum)],
+            );
+        }
         if let Some(process) = &attr.process {
             let name = match process {
                 Process::Xor(_) => "xor",

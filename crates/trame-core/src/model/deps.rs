@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use super::hash::{cast_target, components, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Path, Process, Repeat, Size, Switch,
-    Type, ValueType, What,
+    Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Path, Process, Quantity, Relation,
+    Repeat, Size, Switch, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -356,6 +356,7 @@ impl<'a> Reader<'_, 'a> {
             repeat,
             cond,
             parent,
+            relation,
         } = attr;
         self.what(what, via);
         match extent {
@@ -388,6 +389,24 @@ impl<'a> Reader<'_, 'a> {
         }
         self.option(cond);
         self.option(parent);
+        if let Some(relation) = relation {
+            self.relation(relation);
+        }
+    }
+
+    /// A relation names fields, and types and enums where its expressions
+    /// do.
+    fn relation(&mut self, relation: &Relation) {
+        for quantity in &relation.of {
+            match quantity {
+                Quantity::Len(region) | Quantity::Checksum { region, .. } => {
+                    self.expr(&region.first);
+                    self.expr(&region.last);
+                }
+                Quantity::Count(field) | Quantity::Offset(field) => self.expr(field),
+            }
+        }
+        self.expr(&relation.value);
     }
 
     fn what(&mut self, what: &What, via: Via) {
