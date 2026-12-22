@@ -1180,6 +1180,37 @@ Raised by the decision on what parsing gives (5.9):
     Still to do in step 6: the cache over the network, removing entries
     (point 20), the rule of tiers on a first input (point 18), the object
     file if kept (point 16).
+38. **Arrays as values, as lowered (5.2).** Readings to confirm. A plan
+    keeps where an array starts and how many elements it has, and reads
+    again from its bytes an element that an expression names; the last
+    one read and the one before the element being read are not read
+    again. An array that is not read, its `if` not holding, has no
+    element and its number is 0, where Kaitai stops with an error. In
+    `repeat-until` and in a check, the element just read already counts
+    in the number and is the last one; in its own size and arguments it
+    does not: this was taken from what is remembered of Kaitai's
+    generated code, and is to be checked against its documentation. An
+    element of an array of the structure above, with an index that is
+    not a constant, needs that structure to be of one type. A first, a
+    last or a constant element of the array of another structure is
+    worked out by that structure each time it is read, used or not. An
+    element that is not there fails only where Kaitai looks for it: a
+    value handed from one structure to another carries whether it is
+    there. An array that is an instance and is named only in a branch
+    that is not taken is read all the same, as any instance (point 36).
+
+    Raised. Reading again costs: each element of an array whose elements
+    have no one size, named in turn, costs the square of the length, and
+    arrays whose elements name each other multiply that; only the case
+    with no end is refused. The rule that every round of a repetition
+    moves forward stops sound files, an Ogg page with a segment of
+    length 0, an `rpm` with empty elements: with a bound on the work of a
+    run (point 36), a counted repetition could let a round read nothing.
+    One description needs 18 numbers kept where a rule has 16 slots
+    (`MAX_SLOTS`). A computed instance that names the place in the stream
+    and is an argument of the elements of an array that is an instance
+    is worked out again for each element, where Kaitai would keep its
+    first value: seen in the code, with no case that fails.
 
 ## 15. References
 

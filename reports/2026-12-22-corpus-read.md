@@ -30,27 +30,27 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 227 of the 303,
-the same answer for each, and the same data, as JSON, for the 188 files
+**The two engines agree on every file they both read**: 236 of the 303,
+the same answer for each, and the same data, as JSON, for the 193 files
 that match their description and are at most 1 MiB. The 9 larger ones
 are checked and not written out.
 
-The other 76 files are not read yet. 50 are of 19 formats whose
+The other 67 files are not read yet. 41 are of 16 formats whose
 description is not lowered. 26 are text, of six types that have no
 description: `text/base64`, `text/c`, `text/csv`, `text/json`,
 `text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-Three measures were taken, each with the commands above:
+Four measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files |
-|---|---:|---:|---:|
-| Files | 179 | 179 | 303 |
-| Read whole | 71 | 71 | 105 |
-| Read in part | 98 | 83 | 92 |
-| Does not match its description | 10 | 24 | 29 |
-| An engine gave up | 0 | 1 | 1 |
-| Not run: description refused | 0 | 0 | 50 |
-| Not run: no description | 0 | 0 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values |
+|---|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 |
+| Read in part | 98 | 83 | 92 | 93 |
+| Does not match its description | 10 | 24 | 29 | 33 |
+| An engine gave up | 0 | 1 | 1 | 1 |
+| Not run: description refused | 0 | 0 | 50 | 41 |
+| Not run: no description | 0 | 0 | 26 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -108,6 +108,18 @@ Found by hand on the bytes, as above.
 | `emptyComp.nbt` | Three bytes: a compound with no end. |
 | `block_states.lev.nbt` | Little-endian, where the description reads big-endian. |
 
+## The nine files that arrays bring
+
+Three formats are lowered since the fourth measure and have files.
+
+| File | Answer | Why |
+|---|---|---|
+| `dbf`, 2 files | whole | |
+| `testrat.tif.vat.dbf` | 889 bytes of 890 | The last byte is the mark of the end of the file, `1a`, which the description does not read. |
+| `vorbis.ogg`, `opus.ogg` | whole | |
+| `flac.ogg` | no match | Its third page has a segment of length 0, and a repetition of a plan must move forward at each round. The file is sound: this is a limit of the plans. |
+| `allegro_dat`, 3 files | no match | All three are packed: they start with `slh!`, and what follows is compressed. |
+
 ## The files read in part, at the first measure
 
 Sorted by hand from the instances each parser leaves unread and from the
@@ -142,6 +154,10 @@ measure, and both are read whole.
   which reads one when asked: 15 files that a lazy parser opens no longer
   match. Whether an instance that cannot be read fails the file or is
   left out and told is an open reading (brief, section 14, point 36).
+- A repetition whose element reads nothing stops a sound file
+  (`flac.ogg`). The rule that every round moves forward is what keeps a
+  run from never ending; with a bound on the work of a run, a counted
+  repetition could do without it (brief, section 14, point 38).
 - A structure that holds itself has no end when everything is read, and a
   file where each structure points twice at the next costs twice as much
   at each step: a run needs a bound on its work (point 36).
