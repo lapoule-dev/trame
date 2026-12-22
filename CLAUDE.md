@@ -38,6 +38,10 @@ Taken by Laurent on 2026-12-22.
    as a length-prefixed string, a tag-length-value run or a chunk with its
    checksum. They are tried on real data like any other hypothesis.
 
+Later decisions are written straight into the brief:
+
+- 2026-12-22: only the possible is proposed (brief 8.0).
+
 Working readings, to confirm:
 
 - Decisions 3 and 4 together: for a JSON or YAML file, inference means
