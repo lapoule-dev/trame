@@ -1,0 +1,317 @@
+//! The reference engine: a plan run in plain Rust.
+//!
+//! It is written to be read against the rules stated in the module above,
+//! not to be fast. Generated code is checked against it.
+
+use super::{MAX_DEPTH, MAX_SLOTS, Num, Op, Plan, PlanError};
+use std::fmt;
+
+/// The bytes of one field. Offsets count from the start of the input.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    /// Index into [`Plan::fields`].
+    pub field: u32,
+}
+
+/// What a plan found in an input that it matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parsed {
+    /// Where the first rule stopped.
+    pub end: usize,
+    /// The fields, in the order of a walk from the root.
+    pub spans: Vec<Span>,
+}
+
+/// Why a plan could not be run to an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The plan itself is wrong.
+    Plan(PlanError),
+    /// Operations nested more than [`MAX_DEPTH`] deep at run time.
+    TooDeep,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Plan(error) => write!(f, "{error}"),
+            Error::TooDeep => write!(f, "operations nested more than {MAX_DEPTH} deep"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Runs a plan over an input. `Ok(None)` means the input does not match.
+pub fn run(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
+    plan.check().map_err(Error::Plan)?;
+    let nesting = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
+    let mut machine = Machine {
+        plan,
+        input,
+        spans: Vec::new(),
+        nesting,
+    };
+    match machine.rule(0, &[], 0, input.len(), 0) {
+        Ok(end) => Ok(Some(Parsed {
+            end,
+            spans: machine.spans,
+        })),
+        Err(Stop::Fail) => Ok(None),
+        Err(Stop::TooDeep) => Err(Error::TooDeep),
+    }
+}
+
+/// Why an operation did not match.
+enum Stop {
+    /// It does not match here: a choice may try something else.
+    Fail,
+    /// The whole run is abandoned.
+    TooDeep,
+}
+
+type Step = Result<usize, Stop>;
+type Slots = [i64; MAX_SLOTS];
+
+/// Where an operation stands: its position, the end of its view, and how
+/// many operations enclose it at run time, calls included.
+#[derive(Clone, Copy)]
+struct At {
+    pos: usize,
+    limit: usize,
+    depth: usize,
+}
+
+impl At {
+    fn moved(self, pos: usize) -> At {
+        At { pos, ..self }
+    }
+}
+
+struct Machine<'a> {
+    plan: &'a Plan,
+    input: &'a [u8],
+    spans: Vec<Span>,
+    /// How deep the operations of each rule nest.
+    nesting: Vec<usize>,
+}
+
+// Each operation that contains others has its own function, kept out of
+// line: a frame of the recursion then holds what one operation needs and no
+// more, which is what lets MAX_DEPTH be large.
+impl Machine<'_> {
+    /// Runs a rule whose call stands at depth `depth`.
+    fn rule(&mut self, index: usize, args: &[i64], pos: usize, limit: usize, depth: usize) -> Step {
+        if depth + self.nesting[index] > MAX_DEPTH {
+            return Err(Stop::TooDeep);
+        }
+        let mut slots = [0; MAX_SLOTS];
+        slots[..args.len()].copy_from_slice(args);
+        let plan = self.plan;
+        self.op(
+            &plan.rules[index].body,
+            &mut slots,
+            At {
+                pos,
+                limit,
+                depth: depth + 1,
+            },
+        )
+    }
+
+    fn op(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
+        let inside = At {
+            depth: at.depth + 1,
+            ..at
+        };
+        match op {
+            Op::Seq(items) => self.seq(items, slots, inside),
+            Op::Choice(alternatives) => self.choice(alternatives, slots, inside),
+            Op::Many { min, body } => self.many(*min, body, slots, inside),
+            Op::Times { count, body } => self.times(count, body, slots, inside),
+            Op::Sub { len, body } => self.sub(len, body, slots, inside),
+            Op::Switch { on, cases, default } => {
+                let value = self.num(on, slots, at);
+                let case = cases
+                    .iter()
+                    .find(|case| case.lo <= value && value <= case.hi);
+                match case.map(|case| &case.body).or(default.as_deref()) {
+                    Some(body) => self.op(body, slots, inside),
+                    None => Err(Stop::Fail),
+                }
+            }
+            Op::Ahead(body) => self.ahead(body, slots, inside),
+            Op::Not(body) => self.not(body, slots, inside),
+            Op::Call { rule, args } => self.call(*rule, args, slots, at),
+            Op::Field { field, body } => self.field(*field, body, slots, inside),
+            leaf => self.leaf(leaf, slots, at),
+        }
+    }
+
+    #[inline(never)]
+    fn seq(&mut self, items: &[Op], slots: &mut Slots, at: At) -> Step {
+        let mut pos = at.pos;
+        for item in items {
+            pos = self.op(item, slots, at.moved(pos))?;
+        }
+        Ok(pos)
+    }
+
+    #[inline(never)]
+    fn choice(&mut self, alternatives: &[Op], slots: &mut Slots, at: At) -> Step {
+        let mark = self.spans.len();
+        for alternative in alternatives {
+            match self.op(alternative, slots, at) {
+                Err(Stop::Fail) => self.spans.truncate(mark),
+                step => return step,
+            }
+        }
+        Err(Stop::Fail)
+    }
+
+    #[inline(never)]
+    fn many(&mut self, min: u32, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let (mut pos, mut rounds) = (at.pos, 0u32);
+        loop {
+            let mark = self.spans.len();
+            match self.op(body, slots, at.moved(pos)) {
+                Ok(next) if next > pos => pos = next,
+                Ok(_) | Err(Stop::Fail) => {
+                    self.spans.truncate(mark);
+                    break;
+                }
+                Err(stop) => return Err(stop),
+            }
+            rounds = rounds.saturating_add(1);
+        }
+        if rounds >= min {
+            Ok(pos)
+        } else {
+            Err(Stop::Fail)
+        }
+    }
+
+    #[inline(never)]
+    fn times(&mut self, count: &Num, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let rounds = self.length(count, slots, at)?;
+        let mut pos = at.pos;
+        for _ in 0..rounds {
+            let next = self.op(body, slots, at.moved(pos))?;
+            if next == pos {
+                return Err(Stop::Fail);
+            }
+            pos = next;
+        }
+        Ok(pos)
+    }
+
+    #[inline(never)]
+    fn sub(&mut self, len: &Num, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let end = at.pos + self.length(len, slots, at)?;
+        match self.op(body, slots, At { limit: end, ..at })? == end {
+            true => Ok(end),
+            false => Err(Stop::Fail),
+        }
+    }
+
+    #[inline(never)]
+    fn ahead(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let mark = self.spans.len();
+        self.op(body, slots, at)?;
+        self.spans.truncate(mark);
+        Ok(at.pos)
+    }
+
+    #[inline(never)]
+    fn not(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let mark = self.spans.len();
+        match self.op(body, slots, at) {
+            Ok(_) => Err(Stop::Fail),
+            Err(Stop::Fail) => {
+                self.spans.truncate(mark);
+                Ok(at.pos)
+            }
+            Err(stop) => Err(stop),
+        }
+    }
+
+    #[inline(never)]
+    fn call(&mut self, rule: usize, args: &[Num], slots: &Slots, at: At) -> Step {
+        let mut values = [0; MAX_SLOTS];
+        for (value, arg) in values.iter_mut().zip(args) {
+            *value = self.num(arg, slots, at);
+        }
+        self.rule(rule, &values[..args.len()], at.pos, at.limit, at.depth)
+    }
+
+    #[inline(never)]
+    fn field(&mut self, field: u32, body: &Op, slots: &mut Slots, at: At) -> Step {
+        let index = self.spans.len();
+        self.spans.push(Span {
+            start: at.pos as u64,
+            end: at.pos as u64,
+            field,
+        });
+        let end = self.op(body, slots, at)?;
+        self.spans[index].end = end as u64;
+        Ok(end)
+    }
+
+    /// The operations that contain no other.
+    #[inline(never)]
+    fn leaf(&self, op: &Op, slots: &mut Slots, at: At) -> Step {
+        let At { pos, limit, .. } = at;
+        let matched = |matches: bool, end: usize| if matches { Ok(end) } else { Err(Stop::Fail) };
+        match op {
+            Op::Lit(bytes) => matched(self.input[pos..limit].starts_with(bytes), pos + bytes.len()),
+            Op::Byte(set) => matched(pos < limit && set.has(self.input[pos]), pos + 1),
+            Op::Run { set, min } => {
+                let run = self.input[pos..limit]
+                    .iter()
+                    .take_while(|&&b| set.has(b))
+                    .count();
+                matched(run >= *min as usize, pos + run)
+            }
+            Op::Prim { prim, into } => {
+                let word = prim.read(&self.input[pos..limit]).ok_or(Stop::Fail)?;
+                if let Some(slot) = into {
+                    slots[*slot] = word as i64;
+                }
+                Ok(pos + prim.size())
+            }
+            Op::Skip(len) => Ok(pos + self.length(len, slots, at)?),
+            Op::Let { slot, value } => {
+                slots[*slot] = self.num(value, slots, at);
+                Ok(pos)
+            }
+            Op::Check(value) => matched(self.num(value, slots, at) != 0, pos),
+            Op::End => matched(pos == limit, pos),
+            _ => unreachable!("an operation that contains others is not a leaf"),
+        }
+    }
+
+    /// A length is good when it is neither negative nor past the view.
+    fn length(&self, value: &Num, slots: &Slots, at: At) -> Result<usize, Stop> {
+        match usize::try_from(self.num(value, slots, at)) {
+            Ok(len) if len <= at.limit - at.pos => Ok(len),
+            _ => Err(Stop::Fail),
+        }
+    }
+
+    fn num(&self, value: &Num, slots: &Slots, at: At) -> i64 {
+        match value {
+            Num::Const(value) => *value,
+            Num::Slot(slot) => slots[*slot],
+            Num::Pos => at.pos as i64,
+            Num::Left => (at.limit - at.pos) as i64,
+            Num::Peek(ahead) => match self.input[at.pos..at.limit].get(*ahead as usize) {
+                Some(byte) => i64::from(*byte),
+                None => -1,
+            },
+            Num::Bin(op, a, b) => op.apply(self.num(a, slots, at), self.num(b, slots, at)),
+        }
+    }
+}

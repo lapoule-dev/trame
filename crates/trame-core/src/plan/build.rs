@@ -1,0 +1,224 @@
+//! Short names to write plans by hand.
+
+use super::{ByteSet, Case, Num, NumOp, Op};
+use crate::prim::Prim;
+use std::ops;
+
+pub fn seq(items: impl Into<Vec<Op>>) -> Op {
+    Op::Seq(items.into())
+}
+
+pub fn choice(alternatives: impl Into<Vec<Op>>) -> Op {
+    Op::Choice(alternatives.into())
+}
+
+/// The body any number of times.
+pub fn many(body: Op) -> Op {
+    Op::Many {
+        min: 0,
+        body: Box::new(body),
+    }
+}
+
+/// The body at least once.
+pub fn many1(body: Op) -> Op {
+    Op::Many {
+        min: 1,
+        body: Box::new(body),
+    }
+}
+
+/// The body, or nothing.
+pub fn opt(body: Op) -> Op {
+    Op::Choice(vec![body, Op::Seq(Vec::new())])
+}
+
+pub fn times(count: impl Into<Num>, body: Op) -> Op {
+    Op::Times {
+        count: count.into(),
+        body: Box::new(body),
+    }
+}
+
+pub fn lit(bytes: &[u8]) -> Op {
+    Op::Lit(bytes.to_vec())
+}
+
+pub fn byte(set: ByteSet) -> Op {
+    Op::Byte(set)
+}
+
+/// The longest run of bytes of the set, possibly empty.
+pub fn bytes(set: ByteSet) -> Op {
+    Op::Run { set, min: 0 }
+}
+
+/// The longest run of bytes of the set, at least one.
+pub fn bytes1(set: ByteSet) -> Op {
+    Op::Run { set, min: 1 }
+}
+
+pub fn prim(prim: Prim) -> Op {
+    Op::Prim { prim, into: None }
+}
+
+/// A primitive whose word is kept in a slot.
+pub fn keep(prim: Prim, slot: usize) -> Op {
+    Op::Prim {
+        prim,
+        into: Some(slot),
+    }
+}
+
+pub fn skip(len: impl Into<Num>) -> Op {
+    Op::Skip(len.into())
+}
+
+pub fn sub(len: impl Into<Num>, body: Op) -> Op {
+    Op::Sub {
+        len: len.into(),
+        body: Box::new(body),
+    }
+}
+
+pub fn switch(on: impl Into<Num>, cases: impl Into<Vec<Case>>) -> Op {
+    Op::Switch {
+        on: on.into(),
+        cases: cases.into(),
+        default: None,
+    }
+}
+
+pub fn switch_or(on: impl Into<Num>, cases: impl Into<Vec<Case>>, default: Op) -> Op {
+    Op::Switch {
+        on: on.into(),
+        cases: cases.into(),
+        default: Some(Box::new(default)),
+    }
+}
+
+/// A case for one value.
+pub fn case(value: i64, body: Op) -> Case {
+    Case {
+        lo: value,
+        hi: value,
+        body,
+    }
+}
+
+/// A case for a range of values, both ends included.
+pub fn cases(lo: i64, hi: i64, body: Op) -> Case {
+    Case { lo, hi, body }
+}
+
+pub fn ahead(body: Op) -> Op {
+    Op::Ahead(Box::new(body))
+}
+
+pub fn not(body: Op) -> Op {
+    Op::Not(Box::new(body))
+}
+
+pub fn call(rule: usize, args: impl Into<Vec<Num>>) -> Op {
+    Op::Call {
+        rule,
+        args: args.into(),
+    }
+}
+
+pub fn field(field: u32, body: Op) -> Op {
+    Op::Field {
+        field,
+        body: Box::new(body),
+    }
+}
+
+pub fn set(slot: usize, value: impl Into<Num>) -> Op {
+    Op::Let {
+        slot,
+        value: value.into(),
+    }
+}
+
+pub fn check(value: impl Into<Num>) -> Op {
+    Op::Check(value.into())
+}
+
+/// Never matches.
+pub fn fail() -> Op {
+    Op::Check(Num::Const(0))
+}
+
+pub fn end() -> Op {
+    Op::End
+}
+
+pub fn slot(index: usize) -> Num {
+    Num::Slot(index)
+}
+
+pub fn num(value: i64) -> Num {
+    Num::Const(value)
+}
+
+pub fn peek(ahead: u32) -> Num {
+    Num::Peek(ahead)
+}
+
+impl From<i64> for Num {
+    fn from(value: i64) -> Num {
+        Num::Const(value)
+    }
+}
+
+impl Num {
+    fn bin(self, op: NumOp, other: impl Into<Num>) -> Num {
+        Num::Bin(op, Box::new(self), Box::new(other.into()))
+    }
+
+    /// 1 when both are equal.
+    pub fn is(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::Eq, other)
+    }
+
+    pub fn is_not(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::Ne, other)
+    }
+
+    pub fn below(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::Lt, other)
+    }
+
+    pub fn at_most(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::Le, other)
+    }
+
+    pub fn above(self, other: impl Into<Num>) -> Num {
+        other.into().bin(NumOp::Lt, self)
+    }
+
+    pub fn at_least(self, other: impl Into<Num>) -> Num {
+        other.into().bin(NumOp::Le, self)
+    }
+}
+
+macro_rules! operators {
+    ($($trait:ident, $method:ident, $op:ident;)*) => {$(
+        impl<T: Into<Num>> ops::$trait<T> for Num {
+            type Output = Num;
+            fn $method(self, other: T) -> Num {
+                self.bin(NumOp::$op, other)
+            }
+        }
+    )*};
+}
+operators! {
+    Add, add, Add;
+    Sub, sub, Sub;
+    Mul, mul, Mul;
+    BitAnd, bitand, And;
+    BitOr, bitor, Or;
+    BitXor, bitxor, Xor;
+    Shl, shl, Shl;
+    Shr, shr, Shr;
+}
