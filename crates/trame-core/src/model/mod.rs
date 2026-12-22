@@ -23,6 +23,7 @@
 use crate::expr::Expr;
 use crate::prim::{Kind, Order, Prim};
 
+pub mod deps;
 pub mod hash;
 pub mod store;
 pub mod tree;
