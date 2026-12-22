@@ -65,6 +65,7 @@ fn value(id: &str, text: &str) -> Instance {
             value: e(text),
             enum_name: None,
             cond: None,
+            evidence: None,
         },
     }
 }
@@ -135,6 +136,7 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
                 value: e("p.as<near>.as<part[]>"),
                 enum_name: Some(path("far")),
                 cond: Some(e("bitsizeof<a::near> > 0")),
+                evidence: None,
             },
         },
     ];
@@ -218,6 +220,7 @@ fn every_expression_of_a_type_is_read() {
             value: nested,
             enum_name: None,
             cond: None,
+            evidence: None,
         },
     }];
     root.types = names.iter().map(|name| ty(name)).collect();
@@ -266,6 +269,7 @@ fn every_expression_of_a_relation_is_read() {
             },
         ],
         value: s(6),
+        evidence: None,
     });
     let mut root = ty("root");
     root.seq = vec![field];
@@ -282,7 +286,7 @@ fn the_settings_of_every_layer_are_read() {
         knob: Knob::Window,
         value: None,
     };
-    let layer = |codec, level| Layer { codec, level };
+    let layer = Layer::new;
     let exact = |settings| layer(Codec::Zlib, Level::Exact(settings));
     let mut field = attr(What::Bytes);
     field.layers = vec![

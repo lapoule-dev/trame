@@ -201,8 +201,8 @@ fn the_stored_form_is_frozen() {
         word(0),
         // One field: its id, a number of the order of the type, unsigned, 2
         // bytes; no extent, process, enum or checks; a repetition, a number
-        // of times; no condition, no parent, no relation and no
-        // layers.
+        // of times; no condition, no parent, no relation, no
+        // layers and no evidence.
         word(1),
         vec![1],
         text("a"),
@@ -212,7 +212,8 @@ fn the_stored_form_is_frozen() {
         text("(1 + 2)"),
         vec![0, 0, 0],
         word(0),
-        // No instances, no types, one enum.
+        vec![0],
+        // No instances, no types, one enum, no evidence.
         word(0),
         word(0),
         word(1),
@@ -220,6 +221,7 @@ fn the_stored_form_is_frozen() {
         word(1),
         (-1i128).to_le_bytes().to_vec(),
         text("m"),
+        vec![0],
         // One table of imports, empty.
         word(1),
         word(0),
@@ -315,6 +317,7 @@ fn tags() -> Vec<(&'static str, Library, Library)> {
         value: Expr::Int(0),
         enum_name: None,
         cond: None,
+        evidence: None,
     };
     let read = InstanceBody::Read {
         pos: None,

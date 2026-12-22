@@ -295,6 +295,7 @@ impl<'a> Reader<'_, 'a> {
                     value,
                     enum_name,
                     cond,
+                    evidence: _,
                 } => {
                     self.expr(value);
                     self.enum_of(enum_name);
@@ -395,6 +396,7 @@ impl<'a> Reader<'_, 'a> {
             parent,
             relation,
             layers,
+            evidence: _,
         } = attr;
         match extent {
             Some(Extent::Sized {

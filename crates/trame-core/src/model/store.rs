@@ -5,9 +5,9 @@
 //! of who imports whom. All is written, in the order of the model: what the
 //! content hash ([`super::hash`]) leaves out too. One byte says what comes,
 //! whatever has a length is preceded by it, and numbers have one width (8
-//! bytes, 16 for the values of an enum), little endian. A text is its length
-//! and its UTF-8. An expression is the text of its storage form
-//! ([`crate::expr`]), which keeps a float to the bit.
+//! bytes, 16 for the values of an enum, 2 for a confidence), little endian.
+//! A text is its length and its UTF-8. An expression is the text of its
+//! storage form ([`crate::expr`]), which keeps a float to the bit.
 //!
 //! One library has one writing: [`parse`] accepts only what [`to_bytes`]
 //! writes, so no two byte strings read as the same library.
@@ -31,9 +31,9 @@ use std::fmt;
 
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
-    Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat, Setting,
-    Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Evidence, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat,
+    Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::hash::Hash;
@@ -88,6 +88,8 @@ pub enum ErrorKind {
     NumberName,
     /// A number of a kind and width that no primitive has in both orders.
     Number { kind: Kind, bytes: u64 },
+    /// A confidence above [`Evidence::CERTAIN`].
+    Confidence(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +132,9 @@ impl fmt::Display for Error {
             ErrorKind::NumberName => f.write_str("a name no number has"),
             ErrorKind::Number { kind, bytes } => {
                 write!(f, "no number of kind {kind:?} and {bytes} bytes")
+            }
+            ErrorKind::Confidence(of) => {
+                write!(f, "a confidence of {of}, above {}", Evidence::CERTAIN)
             }
         }?;
         write!(f, ", at byte {}", self.at)
@@ -284,6 +289,7 @@ impl Writer {
             instances,
             types,
             enums,
+            evidence,
         } = ty;
         self.text(id);
         self.option(endian.as_ref(), Self::endian);
@@ -298,6 +304,22 @@ impl Writer {
             types.iter().for_each(|inner| self.ty(inner, depth + 1));
         }
         self.list(enums, Self::enumeration);
+        self.option(evidence.as_ref(), Self::evidence);
+    }
+
+    fn evidence(&mut self, evidence: &Evidence) {
+        let Evidence {
+            support,
+            cost,
+            trials,
+            confidence,
+        } = *evidence;
+        self.word(support);
+        self.word(cost);
+        self.word(trials);
+        self.option(confidence.as_ref(), |writer, confidence| {
+            writer.out.extend_from_slice(&confidence.to_le_bytes());
+        });
     }
 
     fn endian(&mut self, endian: &Endian) {
@@ -397,6 +419,7 @@ impl Writer {
             parent,
             relation,
             layers,
+            evidence,
         } = attr;
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -409,6 +432,7 @@ impl Writer {
         self.option(parent.as_ref(), Self::expr);
         self.option(relation.as_ref(), Self::relation);
         self.list(layers, Self::layer);
+        self.option(evidence.as_ref(), Self::evidence);
     }
 
     fn what(&mut self, what: &What) {
@@ -586,9 +610,14 @@ impl Writer {
     }
 
     fn relation(&mut self, relation: &Relation) {
-        let Relation { of, value } = relation;
+        let Relation {
+            of,
+            value,
+            evidence,
+        } = relation;
         self.list(of, Self::quantity);
         self.expr(value);
+        self.option(evidence.as_ref(), Self::evidence);
     }
 
     fn quantity(&mut self, quantity: &Quantity) {
@@ -618,7 +647,11 @@ impl Writer {
     }
 
     fn layer(&mut self, layer: &Layer) {
-        let Layer { codec, level } = layer;
+        let Layer {
+            codec,
+            level,
+            evidence,
+        } = layer;
         self.codec(*codec);
         match level {
             Level::Exact(settings) => {
@@ -628,6 +661,7 @@ impl Writer {
             Level::Tree => self.tag(1),
             Level::Frozen => self.tag(2),
         }
+        self.option(evidence.as_ref(), Self::evidence);
     }
 
     fn codec(&mut self, codec: Codec) {
@@ -679,11 +713,13 @@ impl Writer {
                 value,
                 enum_name,
                 cond,
+                evidence,
             } => {
                 self.tag(0);
                 self.expr(value);
                 self.option(enum_name.as_ref(), Self::path);
                 self.option(cond.as_ref(), Self::expr);
+                self.option(evidence.as_ref(), Self::evidence);
             }
             InstanceBody::Read { pos, io, attr } => {
                 self.tag(1);
@@ -871,6 +907,22 @@ impl<'a> Reader<'a> {
             instances: self.list(Self::instance)?,
             types: self.types(depth)?,
             enums: self.list(Self::enumeration)?,
+            evidence: self.option(Self::evidence)?,
+        })
+    }
+
+    fn evidence(&mut self) -> Result<Evidence, Error> {
+        Ok(Evidence {
+            support: self.word()?,
+            cost: self.word()?,
+            trials: self.word()?,
+            confidence: self.option(|reader| {
+                let at = reader.at;
+                let of = u16::from_le_bytes(reader.array()?);
+                let kind = ErrorKind::Confidence(of);
+                let possible = of <= Evidence::CERTAIN;
+                possible.then_some(of).ok_or(Error { at, kind })
+            })?,
         })
     }
 
@@ -1005,6 +1057,7 @@ impl<'a> Reader<'a> {
             parent: self.option(Self::expr)?,
             relation: self.option(Self::relation)?,
             layers: self.list(Self::layer)?,
+            evidence: self.option(Self::evidence)?,
         })
     }
 
@@ -1128,6 +1181,7 @@ impl<'a> Reader<'a> {
         Ok(Relation {
             of: self.list(Self::quantity)?,
             value: self.expr()?,
+            evidence: self.option(Self::evidence)?,
         })
     }
 
@@ -1173,6 +1227,7 @@ impl<'a> Reader<'a> {
                 2 => Level::Frozen,
                 tag => return self.unknown("a level of round trip", tag),
             },
+            evidence: self.option(Self::evidence)?,
         })
     }
 
@@ -1208,6 +1263,7 @@ impl<'a> Reader<'a> {
                     value: self.expr()?,
                     enum_name: self.option(Self::path)?,
                     cond: self.option(Self::expr)?,
+                    evidence: self.option(Self::evidence)?,
                 },
                 1 => InstanceBody::Read {
                     pos: self.option(Self::expr)?,
