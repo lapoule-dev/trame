@@ -352,6 +352,9 @@ costs little beyond it, and does not change the order of work.
   string and run of bytes, not only where it is. The JSON is the same
   whichever engine ran, the reference executor or compiled code. The
   command adds no logic of its own.
+- **Standard output only.** The command writes what it has to say to
+  standard output and the reasons of what failed to standard error. It
+  has no option that names a file to write: the shell does that.
 - **Checking is a command of its own.** Saying only whether a file is what
   the description says builds no data and prints none: it is not an option
   of `parse` (section 14, points 26 and 27).
