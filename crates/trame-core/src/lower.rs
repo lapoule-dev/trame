@@ -22,6 +22,12 @@
 //! body and the bodies it calls are written, so everything is written again
 //! until nothing more is asked for.
 //!
+//! The span of a bit field is the bytes that hold its bits, so two bit
+//! fields may share a byte, and its number is worked out from those bytes.
+//! A field that is not a bit field starts at the next whole byte, as in
+//! Kaitai. Where a bit field stands depends on no value: one that is
+//! repeated, under a condition or in a choice of types is refused.
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -40,8 +46,8 @@ use crate::model::{
     Size, Terminator, Type, Valid, ValueType, What,
 };
 use crate::plan::build::{
-    ahead, byte, bytes, call, case, check, choice, end, fail, field, lit, many, num, set, skip,
-    slot, sub, switch, switch_or, times,
+    ahead, also, byte, bytes, call, case, check, choice, end, fail, field, lit, many, num, peek,
+    set, skip, slot, sub, switch, switch_or, times,
 };
 use crate::plan::{ByteSet, MAX_SLOTS, Num, Op, Plan, Rule};
 use crate::prim::{Kind, Order};
@@ -149,6 +155,20 @@ enum It {
     Other(&'static str),
 }
 
+/// Where a bit field stands among the fields around it.
+#[derive(Clone, Copy)]
+struct Bits {
+    /// Bits of its first byte that the fields before it took.
+    taken: usize,
+    order: Order,
+    /// Whether the field before it left a byte unfinished in the other
+    /// order.
+    turned: bool,
+    /// Whether a bit field follows: it starts where this one ends. Anything
+    /// else starts at the next byte.
+    followed: bool,
+}
+
 /// Where a rule is in the writing of its body.
 struct Scope {
     key: Key,
@@ -163,6 +183,8 @@ struct Scope {
     /// Whether the field being written is read too: its checks come after
     /// it, and may name it.
     own: bool,
+    /// The field being written, when it is a bit field.
+    bits: Option<Bits>,
     it: It,
     /// Inside a repetition: the slot that counts its rounds, once asked for.
     index: Option<Option<usize>>,
@@ -392,6 +414,20 @@ impl<'a> Lowerer<'a> {
         None
     }
 
+    /// The order bits are taken in: what a type says, or the nearest type
+    /// around it, and from the highest bit of a byte when none does.
+    fn bit_order(&self, ty: usize) -> Order {
+        let mut at = Some(ty);
+        while let Some(index) = at {
+            let node = &self.nodes[index];
+            if let Some(order) = node.ty.bit_endian {
+                return order;
+            }
+            at = node.parent;
+        }
+        Order::Big
+    }
+
     /// The rule of a type for a caller that reads in this order. The order
     /// of the caller only counts for a type whose order is computed by a
     /// type around it.
@@ -428,6 +464,7 @@ impl<'a> Lowerer<'a> {
             held: HashMap::new(),
             read: 0,
             own: false,
+            bits: None,
             it: It::Nothing,
             index: None,
             at: path.clone(),
@@ -478,6 +515,9 @@ impl<'a> Lowerer<'a> {
     fn seq(&mut self, scope: &mut Scope, ty: &'a Type) -> Op {
         let path = self.nodes[scope.ty].path.clone();
         let mut ops = Vec::new();
+        // The byte that the last bit field left unfinished: how many of its
+        // bits are taken, and in which order.
+        let mut unfinished: Option<(usize, Order)> = None;
         for (index, attr) in ty.seq.iter().enumerate() {
             let name = match &attr.id {
                 Some(id) => id.clone(),
@@ -485,8 +525,25 @@ impl<'a> Lowerer<'a> {
             };
             scope.at = format!("{path}/{name}");
             scope.read = index;
+            scope.bits = None;
+            if let What::Bits { width, order } = attr.what {
+                let order = order.unwrap_or_else(|| self.bit_order(scope.ty));
+                let (taken, before) = unfinished.unwrap_or((0, order));
+                let next = ty.seq.get(index + 1).map(|next| &next.what);
+                scope.bits = Some(Bits {
+                    taken,
+                    order,
+                    turned: before != order,
+                    followed: matches!(next, Some(What::Bits { .. })),
+                });
+                let left = (taken + usize::from(width)) % 8;
+                unfinished = (left != 0).then_some((left, order));
+            } else {
+                unfinished = None;
+            }
             ops.extend(self.attr(scope, attr, index));
         }
+        scope.bits = None;
         scope.read = ty.seq.len();
         scope.at = path;
         Op::Seq(ops)
@@ -535,25 +592,27 @@ impl<'a> Lowerer<'a> {
         let kept = attr.id.as_ref().is_some_and(named);
         let until = matches!(attr.repeat, Some(Repeat::Until(_)));
         let wanted = kept || until || attr.valid.is_some();
-        let value = (wanted && integer(&attr.what)).then(|| scope.hold(attr));
+        let sort = sort(&attr.what);
+        let value = (wanted && sort.is_none()).then(|| scope.hold(attr));
 
         // One element, with what is checked of it.
         scope.index = attr.repeat.as_ref().map(|_| None);
         let mut one = self.element(scope, attr, &attr.what, id, value);
-        match (&attr.valid, value) {
-            (Some(valid), Some(value)) => {
+        match (&attr.valid, value, sort) {
+            (Some(valid), Some(value), _) => {
                 scope.own = true;
                 one.extend(self.valid(scope, attr, valid, value));
                 scope.own = false;
             }
-            (Some(_), None) => self.refuse(scope, format!("valid/on {}", kind(&attr.what))),
-            (None, _) => {}
+            (Some(_), _, Some(sort)) => self.refuse(scope, format!("valid/on {sort}")),
+            _ => {}
         }
         let ended = match &attr.repeat {
             Some(Repeat::Until(ended)) => {
-                scope.it = match value {
-                    Some(value) => It::Value(slot(value)),
-                    None => It::Other(kind(&attr.what)),
+                scope.it = match (sort, value) {
+                    (Some(sort), _) => It::Other(sort),
+                    (None, Some(value)) => It::Value(slot(value)),
+                    (None, None) => It::Nothing,
                 };
                 let ended = self.num(scope, ended);
                 scope.it = It::Nothing;
@@ -618,7 +677,7 @@ impl<'a> Lowerer<'a> {
             }
             What::Bytes => self.raw(scope, attr, id, false),
             What::Str { zero_ended, .. } => self.raw(scope, attr, id, *zero_ended),
-            What::Bits { .. } => vec![self.no(scope, "type/bit field")],
+            What::Bits { width, .. } => self.bits(scope, attr, id, usize::from(*width), value),
             What::User { path, args } => self.user(scope, attr, id, path, args),
             What::Switch(choice) => {
                 let on = self.num(scope, &choice.on);
@@ -641,6 +700,49 @@ impl<'a> Lowerer<'a> {
                 vec![switch_or(on, cases, default)]
             }
         }
+    }
+
+    /// A bit field. Its span is the bytes that hold its bits, and the
+    /// field after it may start in the last of them: those bytes are then
+    /// read again. Its number is worked out from the bytes ahead, before
+    /// they are passed.
+    fn bits(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        width: usize,
+        value: Option<usize>,
+    ) -> Vec<Op> {
+        let Some(bits) = scope.bits else {
+            return vec![self.no(scope, "bits/in a choice of types")];
+        };
+        let reach = bits.taken + width;
+        let refused = [
+            (attr.repeat.is_some(), "bits/repeated"),
+            (attr.cond.is_some(), "bits/under a condition"),
+            (attr.extent.is_some(), "bits/with a size"),
+            (bits.turned, "bits/two orders in one byte"),
+            (reach > 64, "bits/over more than eight bytes"),
+        ];
+        for (found, construct) in refused {
+            if found {
+                self.refuse(scope, construct);
+            }
+        }
+        let (whole, left) = (reach / 8, reach % 8);
+        let span = field(id, skip(reach.div_ceil(8) as i64));
+        let mut ops = Vec::new();
+        if let Some(value) = value {
+            ops.push(set(value, bit_field(bits.order, bits.taken, width)));
+        }
+        if left != 0 && bits.followed {
+            ops.push(also(span));
+            ops.extend((whole > 0).then(|| skip(whole as i64)));
+        } else {
+            ops.push(span);
+        }
+        ops
     }
 
     /// What is read, as a field, within the extent its attribute gives.
@@ -731,6 +833,11 @@ impl<'a> Lowerer<'a> {
         let rule = self.rule(key);
         // The call runs in the view of the field when the field has one.
         let narrowed = attr.extent.is_some();
+        // Whoever reads next from the same stream would start from the
+        // middle of a byte.
+        if !narrowed && ends_inside_a_byte(&self.nodes[callee].ty.seq) {
+            self.refuse(scope, "bits/that end inside a byte of a shared stream");
+        }
         let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for arg in args {
@@ -934,9 +1041,8 @@ impl<'a> Lowerer<'a> {
         if attr.repeat.is_some() {
             return self.bad(scope, "expr/an array as a value");
         }
-        if !integer(&attr.what) {
-            let construct = format!("expr/{} as a value", kind(&attr.what));
-            return self.bad(scope, construct);
+        if let Some(sort) = sort(&attr.what) {
+            return self.bad(scope, format!("expr/{sort} as a value"));
         }
         if index >= scope.read + usize::from(scope.own) {
             return self.bad(scope, "expr/field that is not read yet");
@@ -1064,25 +1170,69 @@ fn word(value: i128) -> Option<i64> {
 
 /// Whether what an attribute reads is an integer a slot can keep.
 fn integer(what: &What) -> bool {
+    sort(what).is_none()
+}
+
+/// What an attribute reads when that is not an integer.
+fn sort(what: &What) -> Option<&'static str> {
+    let float = |kind: Kind| (kind == Kind::Float).then_some("a float");
     match what {
-        What::Number(Number::Exact(prim)) => prim.kind() != Kind::Float,
-        What::Number(Number::Default { kind, .. }) => *kind != Kind::Float,
+        What::Magic(_) | What::Bytes => Some("bytes"),
+        What::Str { .. } => Some("a string"),
+        What::Number(Number::Exact(prim)) => float(prim.kind()),
+        What::Number(Number::Default { kind, .. }) => float(*kind),
+        What::Bits { .. } => None,
+        What::User { .. } => Some("a structure"),
         What::Switch(choice) => {
             let cases = &choice.cases;
-            !cases.is_empty() && cases.iter().all(|(_, what)| integer(what))
+            let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));
+            (!integers).then_some("a structure")
         }
-        _ => false,
     }
 }
 
-/// What an attribute reads when it is not an integer.
-fn kind(what: &What) -> &'static str {
-    match what {
-        What::Magic(_) | What::Bytes => "bytes",
-        What::Str { .. } => "a string",
-        What::Number(_) => "a float",
-        What::Bits { .. } => "a bit field",
-        What::User { .. } | What::Switch(_) => "a structure",
+/// Whether a sequence ends inside a byte: its last fields are bit fields
+/// that do not fill their last byte.
+fn ends_inside_a_byte(seq: &[Attr]) -> bool {
+    let left = seq.iter().fold(0, |left, attr| match attr.what {
+        What::Bits { width, .. } => (left + usize::from(width)) % 8,
+        _ => 0,
+    });
+    left != 0
+}
+
+/// The number of a bit field `width` bits wide, from the bytes ahead:
+/// `taken` bits of the first of them belong to the fields before it.
+///
+/// Taken from the highest bit down, the bytes are one number with the first
+/// byte highest, and the field is its bits below those taken. Taken from
+/// the lowest bit up, the first byte is lowest, and the field is its bits
+/// above those taken.
+fn bit_field(order: Order, taken: usize, width: usize) -> Num {
+    let bytes = (taken + width).div_ceil(8);
+    let (place, down): (&dyn Fn(usize) -> usize, usize) = match order {
+        Order::Big => (&|index| 8 * (bytes - 1 - index), 8 * bytes - taken - width),
+        Order::Little => (&|index| 8 * index, taken),
+    };
+    let word = ahead_as_one(0, bytes, place);
+    let word = match down {
+        0 => word,
+        down => word >> down as i64,
+    };
+    word & (u64::MAX >> (64 - width)) as i64
+}
+
+/// `count` bytes ahead, from the one `first` places ahead, each shifted to
+/// its place in one number.
+fn ahead_as_one(first: usize, count: usize, place: &dyn Fn(usize) -> usize) -> Num {
+    if count > 1 {
+        let half = count / 2;
+        let rest = ahead_as_one(first + half, count - half, place);
+        return ahead_as_one(first, half, place) | rest;
+    }
+    match place(first) {
+        0 => peek(first as u32),
+        up => peek(first as u32) << up as i64,
     }
 }
 

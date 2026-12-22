@@ -5,8 +5,8 @@
 //! a structure can be written as a description.
 
 use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
-use trame_core::plan::build::{call, field, keep, lit, skip, slot, sub};
+use trame_core::model::{Extent, Library, Size};
+use trame_core::plan::build::{also, call, field, keep, lit, peek, set, skip, slot, sub};
 use trame_core::plan::{self, Num, Op, Plan, known};
 use trame_core::prim::Prim;
 use trame_ksy::import::import;
@@ -1023,6 +1023,432 @@ enums:
 }
 
 /// What stands in the way of the plan of a description, as `at: construct`.
+#[test]
+fn a_bit_field_is_the_bytes_that_hold_it_and_may_share_one() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: version
+    type: b4
+  - id: words
+    type: b4
+  - id: flags
+    type: b3
+  - id: offset
+    type: b13
+  - id: body
+    size: words
+  - id: tail
+    size: offset
+";
+    let Lowered { plan, .. } = lowered(source);
+    // A field that ends inside a byte is read again by the next one. A
+    // number is kept when something names it, worked out from the bytes
+    // ahead: the first byte is the highest, and bits are taken from the top.
+    let expected = Op::Seq(vec![
+        also(field(0, skip(1))),
+        set(0, peek(0) & 15),
+        field(1, skip(1)),
+        also(field(2, skip(1))),
+        set(1, ((peek(0) << 8) | peek(1)) & 0x1fff),
+        field(3, skip(2)),
+        field(4, skip(slot(0))),
+        field(5, skip(slot(1))),
+    ]);
+    assert_eq!(plan.rules[0].body, expected);
+    assert_eq!(plan.rules[0].slots, 2);
+    assert_eq!(
+        read(&plan, b"\x45\x40\x02bodyXtt"),
+        "10: t/version 0..1, t/words 0..1, t/flags 1..2, t/offset 1..3, t/body 3..8, t/tail 8..10"
+    );
+    assert_eq!(read(&plan, b"\x45\x40\x02bodyXt"), "no match");
+    assert_eq!(read(&plan, b"\x45\x40"), "no match");
+
+    // From the lowest bit up, the first byte is the lowest. A field that
+    // passes whole bytes and ends inside another leaves that one to the next.
+    let source = "
+meta:
+  id: t
+  bit-endian: le
+seq:
+  - id: low
+    type: b12
+  - id: high
+    type: b4
+  - id: body
+    size: low + high
+";
+    let plan = lowered(source).plan;
+    let expected = Op::Seq(vec![
+        set(0, (peek(0) | (peek(1) << 8)) & 0xfff),
+        also(field(0, skip(2))),
+        skip(1),
+        set(1, (peek(0) >> 4) & 15),
+        field(1, skip(1)),
+        field(2, skip(slot(0) + slot(1))),
+    ]);
+    assert_eq!(plan.rules[0].body, expected);
+    // low is 0x003, high is 0x2.
+    assert_eq!(
+        read(&plan, b"\x03\x20bytes"),
+        "7: t/low 0..2, t/high 1..2, t/body 2..7"
+    );
+}
+
+/// One field of a sequence written for the tests: bits, in the order its
+/// type says when it says one, or a whole byte.
+#[derive(Clone, Copy)]
+enum Item {
+    Bits(usize, Option<bool>),
+    Byte,
+}
+
+/// What Kaitai reads, bit by bit: the value of each field and the bytes
+/// that hold it. Bits are taken from the highest of each byte down, or from
+/// the lowest up, and the first taken is the highest of the value, or the
+/// lowest. A byte starts at the next whole byte.
+fn bit_by_bit(items: &[Item], lowest_first: bool, input: &[u8]) -> Vec<(u64, usize, usize)> {
+    let mut at = 0usize;
+    let mut found = Vec::new();
+    for item in items {
+        match *item {
+            Item::Byte => {
+                at = at.div_ceil(8) * 8;
+                found.push((u64::from(input[at / 8]), at / 8, at / 8 + 1));
+                at += 8;
+            }
+            Item::Bits(width, order) => {
+                let mut value = 0;
+                for index in 0..width {
+                    let (byte, bit) = (input[(at + index) / 8], (at + index) % 8);
+                    if order.unwrap_or(lowest_first) {
+                        value |= u64::from(byte >> bit & 1) << index;
+                    } else {
+                        value = value << 1 | u64::from(byte >> (7 - bit) & 1);
+                    }
+                }
+                found.push((value, at / 8, (at + width).div_ceil(8)));
+                at += width;
+            }
+        }
+    }
+    found
+}
+
+/// The description of these fields, each with the value it must have.
+fn described(items: &[Item], lowest_first: bool, values: &[u64]) -> String {
+    let order = |lowest_first: bool| ["be", "le"][usize::from(lowest_first)];
+    let mut source = format!(
+        "meta:\n  id: t\n  bit-endian: {}\nseq:\n",
+        order(lowest_first)
+    );
+    for (index, (item, value)) in items.iter().zip(values).enumerate() {
+        let ty = match *item {
+            Item::Byte => "u1".to_string(),
+            Item::Bits(width, None) => format!("b{width}"),
+            Item::Bits(width, Some(said)) => format!("b{width}{}", order(said)),
+        };
+        // A value of 64 bits is compared as the signed number it is in a slot.
+        let value = *value as i64;
+        source += &format!("  - id: f{index}\n    type: {ty}\n    valid: {value}\n");
+    }
+    source
+}
+
+#[test]
+fn bit_fields_have_the_values_kaitai_reads_bit_by_bit() {
+    use Item::{Bits, Byte};
+    let plain = |widths: &[usize]| -> Vec<Item> {
+        let items = widths.iter().map(|&width| match width {
+            0 => Byte,
+            width => Bits(width, None),
+        });
+        items.collect()
+    };
+    let mut layouts: Vec<Vec<Item>> = [
+        &[1, 1, 1, 1, 1, 1, 1, 1][..],
+        &[4, 4],
+        &[3, 13],
+        &[12, 4],
+        &[7, 9, 16],
+        &[5, 59],
+        &[64],
+        &[1, 63, 8],
+        &[2, 3, 4, 5, 6, 7, 5],
+        &[24, 40],
+        &[3, 40, 5],
+        &[9, 23, 17, 15],
+        &[33, 31],
+        &[10, 54],
+        // Bits that end inside a byte, then a byte: it starts at the next one.
+        &[3, 0, 4, 0, 13, 0],
+        &[4, 4, 0, 1],
+        &[17],
+    ]
+    .iter()
+    .map(|widths| plain(widths))
+    .collect();
+    // The order changes where a byte ends, or after a byte.
+    layouts.push(vec![
+        Bits(8, Some(true)),
+        Bits(4, Some(false)),
+        Bits(4, Some(false)),
+    ]);
+    layouts.push(vec![
+        Bits(3, Some(false)),
+        Byte,
+        Bits(11, Some(true)),
+        Bits(5, Some(true)),
+    ]);
+    layouts.push(vec![
+        Bits(16, Some(false)),
+        Bits(16, Some(true)),
+        Bits(7, None),
+    ]);
+
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut drawn = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u8
+    };
+    let mut inputs = vec![vec![0x00; 24], vec![0xff; 24]];
+    inputs.push((0..24).map(|index| 1 << (index % 8)).collect());
+    inputs.extend((0..5).map(|_| (0..24).map(|_| drawn()).collect::<Vec<u8>>()));
+
+    for items in &layouts {
+        for lowest_first in [false, true] {
+            for input in &inputs {
+                let found = bit_by_bit(items, lowest_first, input);
+                let values: Vec<u64> = found.iter().map(|found| found.0).collect();
+                let spans = found.iter().enumerate();
+                let spans =
+                    spans.map(|(index, (_, start, end))| format!("t/f{index} {start}..{end}"));
+                let end = found.last().unwrap().2;
+                let expected = format!("{end}: {}", spans.collect::<Vec<_>>().join(", "));
+                let source = described(items, lowest_first, &values);
+                assert_eq!(reads(&source, input), expected, "{source}{input:02x?}");
+                // It does not read past the last byte it needs.
+                assert_eq!(reads(&source, &input[..end]), expected, "{source}");
+                assert_eq!(reads(&source, &input[..end - 1]), "no match", "{source}");
+                // Each value is the one checked: any other is refused.
+                for index in 0..items.len() {
+                    let mut other = values.clone();
+                    other[index] ^= 1;
+                    let source = described(items, lowest_first, &other);
+                    assert_eq!(reads(&source, input), "no match", "{source}{input:02x?}");
+                }
+            }
+        }
+    }
+}
+
+/// The user guide of Kaitai Struct (0.11, section 4.15) gives bit fields as
+/// masks over a number of two bytes: read highest byte first when bits are
+/// taken from the top, lowest byte first when they are taken from the
+/// bottom.
+#[test]
+fn bit_fields_are_the_masks_the_guide_of_kaitai_gives() {
+    use Item::Bits;
+    for packed in [
+        0x0000u16, 0xffff, 0xf800, 0x07fc, 0x0003, 0xa5c3, 0x1234, 0x8001,
+    ] {
+        let (a, b, c) = (packed >> 11, (packed & 0x07fc) >> 2, packed & 3);
+        let top = [Bits(5, None), Bits(9, None), Bits(2, None)];
+        let values = [a, b, c].map(u64::from);
+        let expected = "2: t/f0 0..1, t/f1 0..2, t/f2 1..2";
+        let source = described(&top, false, &values);
+        assert_eq!(
+            reads(&source, &packed.to_be_bytes()),
+            expected,
+            "{packed:#x}"
+        );
+        let bottom = [Bits(2, None), Bits(9, None), Bits(5, None)];
+        let values = [c, b, a].map(u64::from);
+        let source = described(&bottom, true, &values);
+        assert_eq!(
+            reads(&source, &packed.to_le_bytes()),
+            expected,
+            "{packed:#x}"
+        );
+    }
+    // A byte after six bits starts at the next byte: two bits are not read.
+    let source = "meta:\n  id: t\nseq:\n  - id: foo\n    type: b6\n    valid: 0x2a\n  - id: bar\n    type: u1\n";
+    assert_eq!(reads(source, b"\xabZ"), "2: t/foo 0..1, t/bar 1..2");
+    assert_eq!(reads(source, b"\xa7Z"), "no match");
+}
+
+#[test]
+fn bit_fields_are_numbers_like_any_other() {
+    // The order of bits comes from the type, or from the nearest type
+    // around it. A bit is a condition, a bit field chooses a type, counts,
+    // is one of an enum, and is given to the type that needs it.
+    let source = "
+meta:
+  id: t
+  bit-endian: le
+seq:
+  - id: one
+    type: b1be
+  - id: rest
+    type: b7be
+    enum: kinds
+    valid:
+      in-enum: true
+  - id: head
+    type: head
+  - id: body
+    type: body(rest)
+types:
+  head:
+    seq:
+      - id: present
+        type: b1
+      - id: kind
+        type: b3
+      - id: count
+        type: b4
+      - id: extra
+        type: u1
+        if: present
+      - id: what
+        type:
+          switch-on: kind
+          cases:
+            1: u1
+            2: u2be
+      - id: items
+        type: u1
+        repeat: expr
+        repeat-expr: count
+        valid:
+          max: _parent.one.to_i + 1
+  body:
+    params:
+      - id: n
+        type: b7
+    seq:
+      - id: all
+        size: n
+enums:
+  kinds:
+    3: three
+    5: five
+";
+    let plan = lowered(source).plan;
+    // one is 1 and rest is 3. head is 0x25: present, kind 2, count 2.
+    assert_eq!(
+        read(&plan, b"\x83\x25EWW\x01\x02abc"),
+        "10: t/one 0..1, t/rest 0..1, t/head 1..7, t::head/present 1..2, t::head/kind 1..2, \
+         t::head/count 1..2, t::head/extra 2..3, t::head/what 3..5, t::head/items 5..7, \
+         t::head/items 5..6, t::head/items 6..7, t/body 7..10, t::body/all 7..10"
+    );
+    // rest is 5. head is 0x12: not present, kind 1, count 1.
+    assert_eq!(
+        read(&plan, b"\x85\x12W\x02abcde"),
+        "9: t/one 0..1, t/rest 0..1, t/head 1..4, t::head/present 1..2, t::head/kind 1..2, \
+         t::head/count 1..2, t::head/what 2..3, t::head/items 3..4, t::head/items 3..4, \
+         t/body 4..9, t::body/all 4..9"
+    );
+    // An item above what the first bit allows, with the bit up and down,
+    // and a value outside the enum.
+    assert_eq!(read(&plan, b"\x85\x12W\x03abcde"), "no match");
+    assert_eq!(read(&plan, b"\x05\x12W\x02abcde"), "no match");
+    assert!(read(&plan, b"\x05\x12W\x01abcde").starts_with("9: "));
+    assert_eq!(read(&plan, b"\x84\x12W\x02abcd"), "no match");
+    // The same head read from the top: not present, kind 2, count 5.
+    let other = source.replace("  bit-endian: le\n", "");
+    let found = reads(&other, b"\x83\x25WW\x01\x02\x01\x02\x01abc");
+    assert!(
+        found.starts_with("12: t/one 0..1, t/rest 0..1, t/head 1..9, "),
+        "{found}"
+    );
+}
+
+#[test]
+fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
+    let of = |seq: &str| format!("meta:\n  id: t\nseq:\n{seq}");
+    let bits = |types: &[&str]| {
+        let fields = types.iter().enumerate();
+        let fields = fields.map(|(index, ty)| format!("  - id: f{index}\n    type: {ty}\n"));
+        of(&fields.collect::<String>())
+    };
+    // Two orders in one byte: what Kaitai reads then is not defined.
+    assert_eq!(
+        refused(&bits(&["b4", "b4le"])),
+        ["t/f1: bits/two orders in one byte"]
+    );
+    assert_eq!(
+        refused(&bits(&["b3le", "b5be", "u1"])),
+        ["t/f1: bits/two orders in one byte"]
+    );
+    assert_eq!(refused(&bits(&["b8", "b4le", "b4le"])), ["lowered"]);
+    assert_eq!(refused(&bits(&["b4", "u1", "b4le"])), ["lowered"]);
+    // A field reaches over eight bytes at most.
+    assert_eq!(refused(&bits(&["b4", "b60"])), ["lowered"]);
+    assert_eq!(
+        refused(&bits(&["b4", "b61"])),
+        ["t/f1: bits/over more than eight bytes"]
+    );
+    assert_eq!(
+        refused(&bits(&["b1", "b64"])),
+        ["t/f1: bits/over more than eight bytes"]
+    );
+    assert_eq!(
+        refused(&bits(&["b7", "b64", "b1"])),
+        ["t/f1: bits/over more than eight bytes"]
+    );
+
+    // A type that ends inside a byte has its stream to itself, or whoever
+    // reads next would start from the middle of that byte.
+    let inside = |field: &str, half: &str| {
+        let seq =
+            format!("  - id: a\n{field}  - id: b\n    type: b4\ntypes:\n  half:\n    seq:\n{half}");
+        of(&seq)
+    };
+    let (nibble, twelve) = (
+        "      - id: h\n        type: b4\n",
+        "      - id: h\n        type: b12\n",
+    );
+    let whole = "      - id: h\n        type: b4\n      - id: l\n        type: b4\n";
+    let then_byte = "      - id: h\n        type: b4\n      - id: l\n        type: u1\n";
+    let shared = ["t/a: bits/that end inside a byte of a shared stream"];
+    assert_eq!(refused(&inside("    type: half\n", nibble)), shared);
+    assert_eq!(refused(&inside("    type: half\n", twelve)), shared);
+    assert_eq!(refused(&inside("    type: half\n", whole)), ["lowered"]);
+    assert_eq!(refused(&inside("    type: half\n", then_byte)), ["lowered"]);
+    assert_eq!(
+        refused(&inside("    type: half\n    size: 1\n", nibble)),
+        ["lowered"]
+    );
+    let chosen = "    type:\n      switch-on: 1\n      cases:\n        1: half\n";
+    assert_eq!(refused(&inside(chosen, nibble)), shared);
+    // A size on a bit field: no description says it, but a model can.
+    let mut sized = library(&[&bits(&["b4", "u1"])], &[&[]]);
+    sized.roots[0].seq[0].extent = Some(Extent::Sized {
+        size: Size::ToEnd,
+        terminator: None,
+        pad_right: None,
+    });
+    let refused: Vec<String> = lower(&sized)
+        .unwrap_err()
+        .iter()
+        .map(Unsupported::to_string)
+        .collect();
+    assert_eq!(refused, ["t/f0: bits/with a size"]);
+    // The description itself may end inside a byte: nothing reads next.
+    assert_eq!(
+        reads(&bits(&["b4", "b3"]), b"\xff"),
+        "1: t/f0 0..1, t/f1 0..1"
+    );
+    assert_eq!(
+        reads(&bits(&["u1", "b9"]), b"abc"),
+        "3: t/f0 0..1, t/f1 1..3"
+    );
+}
+
 fn refused(source: &str) -> Vec<String> {
     match lower(&library(&[source], &[&[]])) {
         Ok(_) => vec!["lowered".into()],
@@ -1086,7 +1512,15 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     // The description is lowered when the field is one a plan can say.
     assert_eq!(refused(&with_field("    size: 1")), ["lowered"]);
     let cases: &[(&str, &str)] = &[
-        ("    type: b4", "type/bit field"),
+        (
+            "    type: b4\n    repeat: expr\n    repeat-expr: 2",
+            "bits/repeated",
+        ),
+        ("    type: b4\n    if: n == 1", "bits/under a condition"),
+        (
+            "    type:\n      switch-on: n\n      cases:\n        1: b4\n        2: u1",
+            "bits/in a choice of types",
+        ),
         ("    type: missing", "type/not found"),
         ("    type: pair::missing", "type/not found"),
         (
