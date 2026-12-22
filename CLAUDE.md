@@ -205,8 +205,9 @@ crates/
                 (`deps`), and the stored form of a library, versioned
                 (`store`); what Kaitai's grammar cannot say: relations,
                 checksums, opaque regions, text, layers, composites,
-                evidence (`enrich`), and structures written by hand
-                with them (`known`)
+                evidence (`enrich`), what of it cannot mean anything
+                (`check`), and structures written by hand with them
+                (`known`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name
     expr        expression language: parser, storage form and its
