@@ -258,12 +258,14 @@ impl Lowerer<'_> {
         let ender = |(ender, _)| fixed.iter().position(|byte| *byte == ender);
         let at = cut.terminator.and_then(ender);
         let mut rest = Vec::new();
-        // The value goes up to the padding, or to the end.
+        // No terminator in the field: the value goes up to the padding, or
+        // to the end. Padding that is the terminator would end the value.
         let last = fixed.last().copied();
         if at.is_none() && (cut.pad.is_none() || last != cut.pad) {
+            let ender = cut.terminator.map(|(ender, _)| ender);
             rest.push(match cut.pad {
-                Some(pad) => seq([bytes(ByteSet::of(&[pad])), end()]),
-                None => end(),
+                Some(pad) if Some(pad) != ender => seq([bytes(ByteSet::of(&[pad])), end()]),
+                _ => end(),
             });
         }
         match (cut.terminator, at) {
@@ -271,15 +273,9 @@ impl Lowerer<'_> {
             (Some((ender, false)), None) => {
                 rest.push(seq([byte(ByteSet::of(&[ender])), skip(Num::Left)]));
             }
-            // The value stops after one. A terminator that is also padding
-            // is taken off, unless something else follows it.
-            (Some((ender, true)), Some(at)) if at + 1 == fixed.len() => {
-                let pad = ByteSet::of(&[ender]);
-                rest.push(match cut.pad == Some(ender) {
-                    true => seq([bytes(pad), byte(pad.inverted()), skip(Num::Left)]),
-                    false => skip(Num::Left),
-                });
-            }
+            // The value stops after one, whatever follows it: padding is
+            // not looked for once a terminator is found.
+            (Some((_, true)), Some(at)) if at + 1 == fixed.len() => rest.push(skip(Num::Left)),
             _ => {}
         }
         (!rest.is_empty()).then(|| seq([lit(&fixed), choice(rest)]))
