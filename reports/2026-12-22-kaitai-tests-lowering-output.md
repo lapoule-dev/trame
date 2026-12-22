@@ -3,10 +3,10 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 257 (75.8 %)
-- Lowered with nothing left unread: 255 (75.2 %)
+- Lowered: 263 (77.6 %)
+- Lowered with nothing left unread: 261 (77.0 %)
 - Refused: 76
-- Not read: 6
+- Not read: 0
 
 ## What stands in the way
 
@@ -144,7 +144,7 @@
 | `expr_bytes_ops.ksy` | 1 | 1 | 0 | |
 | `expr_calc_array_ops.ksy` | 1 | 0 | 0 | |
 | `expr_enum.ksy` | 1 | 1 | 0 | |
-| `expr_fstring_0.ksy` | | | | not read: attr/value: `f""`: unexpected token at offset 1 |
+| `expr_fstring_0.ksy` | 1 | 2 | 0 | |
 | `expr_if_int_eq.ksy` | 1 | 3 | 0 | |
 | `expr_if_int_ops.ksy` | | | | `process/xor` |
 | `expr_int_div.ksy` | 1 | 2 | 0 | |
@@ -173,9 +173,9 @@
 | `if_struct.ksy` | 4 | 10 | 0 | |
 | `if_values.ksy` | 2 | 3 | 0 | |
 | `imports0.ksy` | 2 | 3 | 0 | |
-| `imports_abs.ksy` | | | | not read: import/not found: /common/vlq_base128_le |
-| `imports_abs_abs.ksy` | | | | not read: import/not found: /for_abs_imports/imported_and_abs |
-| `imports_abs_rel.ksy` | | | | not read: import/not found: /for_abs_imports/imported_and_rel |
+| `imports_abs.ksy` | 3 | 6 | 0 | |
+| `imports_abs_abs.ksy` | 3 | 5 | 0 | |
+| `imports_abs_rel.ksy` | 3 | 5 | 0 | |
 | `imports_cast_to_imported.ksy` | | | | `expr/a structure as a value` |
 | `imports_cast_to_imported2.ksy` | | | | `expr/a structure as a value` |
 | `imports_circular_a.ksy` | 2 | 4 | 0 | |
@@ -201,7 +201,7 @@
 | `integers_min_max.ksy` | 3 | 18 | 0 | |
 | `io_local_var.ksy` | | | | `expr/stream of a structure, other than its size` |
 | `js_signed_right_shift.ksy` | 1 | 0 | 0 | |
-| `ks_path/for_abs_imports/imported_and_abs.ksy` | | | | not read: import/not found: /imported_root |
+| `ks_path/for_abs_imports/imported_and_abs.ksy` | 2 | 3 | 0 | |
 | `ks_path/for_abs_imports/imported_and_rel.ksy` | 2 | 3 | 0 | |
 | `ks_path/imported_root.ksy` | 1 | 1 | 0 | |
 | `meta_tags.ksy` | 1 | 0 | 0 | |
@@ -308,7 +308,7 @@
 | `str_eos_pad_term.ksy` | 5 | 8 | 0 | |
 | `str_eos_pad_term_empty.ksy` | 5 | 8 | 0 | |
 | `str_eos_pad_term_equal.ksy` | 5 | 8 | 0 | |
-| `str_literals.ksy` | | | | not read: attr/value: `"\0\1\2\a\b\n\r\t\v\f\e\75\7\u000a\u0024\u263b"`: unknown escape at offset 3 |
+| `str_literals.ksy` | 1 | 0 | 0 | |
 | `str_literals2.ksy` | 1 | 0 | 0 | |
 | `str_literals_latin1.ksy` | 1 | 2 | 0 | |
 | `str_pad_term.ksy` | 1 | 4 | 0 | |

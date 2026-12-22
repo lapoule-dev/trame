@@ -1513,8 +1513,9 @@ Raised by the decision on what parsing gives (5.9):
       the model; it is lowered to a plan that both engines run; and the
       values the test suite states for it are found. The first measure
       on the test suite is the report of 2026-12-22 on Kaitai's tests:
-      337 of 339 imported, 333 read with their imports, 257 lowered; and
-      of its 320 specifications 229 pass (point 46);
+      337 of 339 imported, 333 read with their imports, 257 lowered. The
+      second: all 339 imported and read with their imports, 263 lowered
+      (point 49); and of its 320 specifications 231 pass (point 46);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1528,10 +1529,14 @@ Raised by the decision on what parsing gives (5.9):
     description defines (`ks-opaque-types`). To settle: such a `process`
     could be a codec the caller gives by name (5.6), and such a type a
     description found by its name; or they are listed and not counted.
-    The suite holds 156 descriptions that a parser must refuse: whether
-    trame refuses each, and where, is not measured yet. An import that
-    starts with `/` is looked for in one directory, where the suite needs
-    several.
+    The suite holds 156 descriptions that a parser must refuse. A first
+    look: the importer refuses 43 and accepts 113, of which 100 state an
+    error, most of a kind trame does not look for: the type of an
+    expression (38), a name that names nothing (24), an identifier
+    misspelt or given twice (18). To settle: whether refusing them is
+    asked of trame, which reads descriptions and does not write them. An
+    import that starts with `/` was looked for in one directory, where
+    the suite needs several: done (point 49).
 45. **Composites that take types (5.7).** Decided (2026-12-22): types as
     parameters, in the model before the engines read composites. As
     built, to confirm. A composite, the first type of its description,
@@ -1580,7 +1585,7 @@ Raised by the decision on what parsing gives (5.9):
 46. **What Kaitai's test suite says (step 2 of 11.1, point 44).** The
     `suite` command reads each of the 320 specifications with both
     engines and judges its asserts (report of 2026-12-22 on the suite):
-    229 pass, 69 are refused by the lowering, 11 are not fully judged,
+    231 pass, 67 are refused by the lowering, 11 are not fully judged,
     11 contradict trame, and the engines never disagree. As built, to
     confirm:
     - what is judged is the data trame writes, the JSON, walked beside
@@ -1699,6 +1704,36 @@ Raised by the decision on what parsing gives (5.9):
     - what a search asks of a run is less than what a file read once
       may take: the caller's bound is there for it, and its value is to
       be chosen with the search.
+49. **Every description of the suite, imported (5.2, point 44).** As
+    built, to confirm. Kaitai's user guide gives what is followed; where
+    it is silent the stricter reading is taken, or the suite decides:
+    - **Escapes** of a string in double quotes are those of the guide
+      (section 6.1): eight letters, the two quotes, the backslash, a
+      number in octal of one to three digits, `\u` with four hexadecimal
+      digits exactly. Silent, and refused: an octal number above
+      `\177`, a `\u` that is half of a surrogate pair, any other
+      escape;
+    - **A string with values inside it**, `f"abc={x}"`. The guide says
+      nothing of it; the suite expects seven values, which the
+      evaluator gives. It is a node of the expression tree, its parts in
+      order. Chosen: only `f` against a double quote starts one; a value
+      written as a literal string is text, so that a string has one
+      tree; a brace of the text is written as an escape; an integer is
+      put in as decimal and a string as it is, anything else is an error
+      of type. The lowering refuses it by name: no engine works one out
+      yet;
+    - **Directories of imports.** An import that starts with `/` is
+      looked for in several directories: those given with `-I`, the
+      option the guide names for Kaitai's compiler, once for each, in
+      the order given, then the one that is read. The commands of
+      `trame-ksy`, `trame parse`, `trame check` and `suite` take it. The
+      variable `KSPATH` of the guide is not read: what a command prints
+      follows from its arguments alone. `corpus read` does not take the
+      option yet;
+    - **The stored form** keeps the text of an expression, and so gains
+      the writing `f"..."`. Nothing stored before changes and the
+      version line stays `trame model 3`; a reader from before refuses
+      such a text as an expression it cannot read.
 
 ## 15. References
 
