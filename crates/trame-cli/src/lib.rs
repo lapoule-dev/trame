@@ -18,7 +18,7 @@ use std::sync::Arc;
 use trame_core::json::{Malformed, json};
 use trame_core::lower::{Lowered, Unsupported, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, Parsed};
+use trame_core::plan::{self, Parsed, Plan};
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
 use trame_ksy::load::{LoadError, load};
@@ -99,16 +99,40 @@ impl fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
+/// What runs one plan.
 enum Runner {
     Tiered(Tiered),
     Compiled(Program),
-    Reference,
+    Reference(Plan),
+}
+
+impl Runner {
+    /// Code compiled for one plan serves the other where they are the same.
+    fn new(plan: Plan, engine: Engine, units: &Arc<Units>) -> Result<Runner, CompileError> {
+        Ok(match engine {
+            Engine::Reference => Runner::Reference(plan),
+            Engine::Compiled => Runner::Compiled(units.compile(&plan)?),
+            Engine::Tiered => Runner::Tiered(Tiered::new(plan, Arc::clone(units))?),
+        })
+    }
+
+    fn run(&self, input: &[u8]) -> Result<Option<Parsed>, plan::Error> {
+        match self {
+            Runner::Tiered(tiered) => tiered.run(input),
+            Runner::Compiled(program) => program.run(input),
+            Runner::Reference(plan) => plan::run(plan, input),
+        }
+    }
 }
 
 /// The parser of one description.
 pub struct Parser {
     lowered: Lowered,
-    runner: Runner,
+    /// Runs the plan of the description.
+    fields: Runner,
+    /// Runs the same plan without its fields: checking records nothing,
+    /// however many fields a file has.
+    bare: Runner,
 }
 
 impl Parser {
@@ -122,16 +146,15 @@ impl Parser {
     /// The parser of the first description of a library.
     pub fn new(library: &Library, engine: Engine) -> Result<Parser, Error> {
         let lowered = lower(library).map_err(Error::Refused)?;
-        let plan = &lowered.plan;
-        let runner = match engine {
-            Engine::Reference => Runner::Reference,
-            Engine::Compiled => Runner::Compiled(Program::compile(plan).map_err(Error::Compile)?),
-            Engine::Tiered => {
-                let tiered = Tiered::new(plan.clone(), Arc::new(Units::new()));
-                Runner::Tiered(tiered.map_err(Error::Compile)?)
-            }
-        };
-        Ok(Parser { lowered, runner })
+        let units = Arc::new(Units::new());
+        let runner = |plan| Runner::new(plan, engine, &units).map_err(Error::Compile);
+        let fields = runner(lowered.plan.clone())?;
+        let bare = runner(lowered.plan.bare())?;
+        Ok(Parser {
+            lowered,
+            fields,
+            bare,
+        })
     }
 
     /// Instances read at a position, as `type/instance`: the parser does
@@ -143,34 +166,35 @@ impl Parser {
     /// Says how many bytes the parser will read in all, for the engine that
     /// decides when compiling pays.
     pub fn expect(&self, bytes: u64) {
-        if let Runner::Tiered(tiered) = &self.runner {
-            tiered.expect(bytes);
+        for runner in [&self.fields, &self.bare] {
+            if let Runner::Tiered(tiered) = runner {
+                tiered.expect(bytes);
+            }
         }
     }
 
-    /// Whether files are now read by machine code.
+    /// Whether the fields of files are now found by machine code.
     pub fn compiled(&self) -> bool {
-        match &self.runner {
+        match &self.fields {
             Runner::Tiered(tiered) => tiered.compiled(),
             Runner::Compiled(_) => true,
-            Runner::Reference => false,
+            Runner::Reference(_) => false,
         }
     }
 
     /// The fields of a file, or nothing when the file is not what the
     /// description says.
     pub fn fields(&self, input: &[u8]) -> Result<Option<Parsed>, plan::Error> {
-        match &self.runner {
-            Runner::Tiered(tiered) => tiered.run(input),
-            Runner::Compiled(program) => program.run(input),
-            Runner::Reference => plan::run(&self.lowered.plan, input),
-        }
+        self.fields.run(input)
     }
 
     /// Whether a file is what the description says: how many of its bytes
-    /// the description reads, or nothing.
+    /// the description reads, or nothing. No field is recorded, so this
+    /// takes no more memory for a file with many fields. It runs a plan
+    /// that is less deep than the one that records fields: at the bound
+    /// on depth, a file may be checked and not parsed.
     pub fn check(&self, input: &[u8]) -> Result<Option<usize>, plan::Error> {
-        Ok(self.fields(input)?.map(|parsed| parsed.end))
+        Ok(self.bare.run(input)?.map(|parsed| parsed.end))
     }
 
     /// What a file holds: how many of its bytes the description reads and
@@ -290,6 +314,19 @@ mod tests {
         assert_eq!(never.parse(&input).unwrap(), expected);
         assert!(always.compiled());
         assert!(!never.compiled());
+
+        // Checking runs another plan, with no field: however much of it
+        // there is, the code that finds fields is not compiled for it.
+        let checker = parser(MIXED, Engine::Tiered);
+        checker.expect(1 << 40);
+        for _ in 0..3 {
+            assert_eq!(checker.check(&input), Ok(Some(input.len())));
+        }
+        assert!(!checker.compiled());
+        // The first file tells what reading costs, the second is compiled.
+        assert_eq!(checker.parse(&input).unwrap(), expected);
+        assert_eq!(checker.parse(&input).unwrap(), expected);
+        assert!(checker.compiled());
     }
 
     #[test]
