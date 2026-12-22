@@ -424,6 +424,13 @@ fn refused(bytes: &[u8], at: usize, kind: ErrorKind) {
     assert_eq!(parse(bytes), Err(Error { at, kind }));
 }
 
+/// Where two writings part.
+#[track_caller]
+fn parting(one: &[u8], other: &[u8]) -> usize {
+    let differ = |(one, other): (&u8, &u8)| one != other;
+    one.iter().zip(other).position(differ).expect("they differ")
+}
+
 #[test]
 fn another_version_and_what_is_no_stored_model_are_told_apart() {
     let bytes = to_bytes(&Library::default());
@@ -540,6 +547,11 @@ fn types_are_nested_no_deeper_than_their_bound() {
         let error = parse(&to_bytes(&nested(depth))).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Nesting(Nesting::Types), "{depth}");
     }
+    // What is nested deeper than the bound is counted and not written: the
+    // count is enough for the bytes to be refused.
+    let over = to_bytes(&nested(MAX_TYPE_DEPTH + 1));
+    assert!(over == to_bytes(&nested(MAX_TYPE_DEPTH + 2)));
+    assert!(over != to_bytes(&nested(MAX_TYPE_DEPTH)));
 }
 
 fn arrays(depth: usize) -> Library {
@@ -557,6 +569,11 @@ fn arrays_are_nested_no_deeper_than_their_bound() {
         let error = parse(&to_bytes(&arrays(depth))).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Nesting(Nesting::Arrays), "{depth}");
     }
+    // The error is at the array too many.
+    let most = to_bytes(&arrays(MAX_ARRAY_DEPTH));
+    let over = to_bytes(&arrays(MAX_ARRAY_DEPTH + 1));
+    let at = parting(&most, &over);
+    refused(&over, at, ErrorKind::Nesting(Nesting::Arrays));
 }
 
 #[test]
@@ -575,6 +592,11 @@ fn a_case_of_a_switch_is_not_a_switch() {
             assert_eq!(error.kind, ErrorKind::Nesting(Nesting::Switches), "{depth}");
         }
     }
+    // The error is at the switch that is a case.
+    let one = to_bytes(&holding(attr(switch(What::Bytes))));
+    let two = to_bytes(&holding(attr(switch(switch(What::Bytes)))));
+    let at = parting(&one, &two);
+    refused(&two, at, ErrorKind::Nesting(Nesting::Switches));
 }
 
 /// A tree `depth` deep.
