@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use trame_bench::manifest::HEADER;
-use trame_bench::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, render};
+use trame_bench::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, given, render};
 use trame_cli::Failed;
 use trame_core::hash::Hash;
 use trame_core::plan;
@@ -208,22 +208,34 @@ Each file is checked by both engines.";
 
 - Engines agree: 4 of 4 files both ran on
 - Data: 3 same, 0 differ, 0 not written, 0 over 1 MiB
+- Explained whole: 1 of 3 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 5 of 8
 
 ## Types
 
-| Type | Files | Whole | In part | No match | Not read | Disagree | Unread |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `t/pair.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 0 |
-| `t/far.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 |
+| Type | Files | Whole | In part | No match | Not read | Disagree | Unread | Explained | Bytes given |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `t/pair.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 0 | 1 | 4 of 6 |
+| `t/far.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 1 of 2 |
 
 ## Files
 
-| Type | File | Size | Reference | Compiled | Agree | Data |
-|---|---|---:|---|---|---|---|
-| `t/pair.ksy` | `a/whole` | 2 | whole | whole | yes | same |
-| `t/far.ksy` | `a\\|far` | 2 | part: 1 | part: 1 | yes | same |
-| `t/pair.ksy` | `a/part` | 4 | part: 2 | part: 2 | yes | same |
-| `t/pair.ksy` | `a/none` | 2 | no match | no match | yes | - |
+| Type | File | Size | Reference | Compiled | Agree | Data | Given |
+|---|---|---:|---|---|---|---|---:|
+| `t/pair.ksy` | `a/whole` | 2 | whole | whole | yes | same | 2 |
+| `t/far.ksy` | `a\\|far` | 2 | part: 1 | part: 1 | yes | same | 1 |
+| `t/pair.ksy` | `a/part` | 4 | part: 2 | part: 2 | yes | same | 2 |
+| `t/pair.ksy` | `a/none` | 2 | no match | no match | yes | - | - |
+
+## Where files that do not match stopped
+
+The furthest byte the reference engine reached, the field being read there
+as a path from the first type, an element of a repeated field by its number,
+and why it could not go on.
+
+| Type | File | Where and why |
+|---|---|---|
+| `t/pair.ksy` | `a/none` | at byte 0, in magic: expected the bytes 41 (\"A\"), found 42 (\"B\") |
 ";
     assert!(ran.out.ends_with(end), "{}", ran.out);
 }
@@ -272,11 +284,11 @@ fn a_file_the_store_does_not_hold_right_is_not_read() {
         "| Read whole | 1 | 1 |",
         "| Not run: file missing or differing | 2 | 2 |",
         "- Engines agree: 1 of 1 files both ran on",
-        "| `t/pair.ksy` | 3 | 1 | 0 | 0 | 2 | 0 | 0 |",
+        "| `t/pair.ksy` | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 2 of 2 |",
         "| `t/pair.ksy` | `gone` | 2 | not run: file missing from the store | \
-         not run: file missing from the store | - | - |",
+         not run: file missing from the store | - | - | - |",
         "| `t/pair.ksy` | `changed` | 2 | not run: file differs from the manifest | \
-         not run: file differs from the manifest | - | - |",
+         not run: file differs from the manifest | - | - | - |",
     ] {
         has_line(&ran.out, line);
     }
@@ -309,12 +321,12 @@ fn a_type_with_no_parser_says_why_once() {
         "| Not run: description missing or unreadable | 2 | 2 |".to_string(),
         "| Not run: description refused | 2 | 2 |".to_string(),
         "- Engines agree: 0 of 0 files both ran on".to_string(),
-        "| `t/refused.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - |".to_string(),
-        format!("| `t/refused.ksy` | `r1` | 2 | {refused} | {refused} | - | - |"),
+        "| `t/refused.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |".to_string(),
+        format!("| `t/refused.ksy` | `r1` | 2 | {refused} | {refused} | - | - | - |"),
         "| `t/none.ksy` | `n` | 1 | not run: description missing | \
-         not run: description missing | - | - |"
+         not run: description missing | - | - | - |"
             .to_string(),
-        format!("| `t/broken.ksy` | `b` | 1 | {broken} | {broken} | - | - |"),
+        format!("| `t/broken.ksy` | `b` | 1 | {broken} | {broken} | - | - | - |"),
     ] {
         has_line(&ran.out, &line);
     }
@@ -337,10 +349,13 @@ fn an_engine_that_gives_up_has_not_read_the_file() {
     assert_eq!(ran.code, Some(1), "{}", ran.out);
     let why = format!("gave up: {}", plan::Error::TooDeep);
     has_line(&ran.out, "| Gave up | 1 | 1 |");
-    has_line(&ran.out, "| `t/deep.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 |");
     has_line(
         &ran.out,
-        &format!("| `t/deep.ksy` | `long` | 5000 | {why} | {why} | yes | - |"),
+        "| `t/deep.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | - | - |",
+    );
+    has_line(
+        &ran.out,
+        &format!("| `t/deep.ksy` | `long` | 5000 | {why} | {why} | yes | - | - |"),
     );
     assert!(ran.err.contains(&format!("reference {why}")), "{}", ran.err);
 }
@@ -360,11 +375,11 @@ fn data_is_compared_up_to_one_mebibyte() {
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     has_line(
         &ran.out,
-        "| `t/all.ksy` | `most` | 1048576 | whole | whole | yes | same |",
+        "| `t/all.ksy` | `most` | 1048576 | whole | whole | yes | same | 1048576 |",
     );
     has_line(
         &ran.out,
-        "| `t/all.ksy` | `more` | 1048577 | whole | whole | yes | over 1 MiB |",
+        "| `t/all.ksy` | `more` | 1048577 | whole | whole | yes | over 1 MiB | - |",
     );
     has_line(
         &ran.out,
@@ -403,6 +418,8 @@ fn row(reference: Outcome, compiled: Outcome, data: Data) -> Row {
         compiled,
         data,
         unread: Some(0),
+        why: None,
+        given: None,
     }
 }
 
@@ -455,11 +472,126 @@ fn engines_that_differ_are_counted_and_fail() {
         "- Engines agree: 2 of 4 files both ran on",
         "- Data: 1 same, 2 differ, 1 not written, 0 over 1 MiB",
         "| Not run: not compiled | 1 | 1 |",
-        "| `t` | 6 | 1 | 0 | 0 | 2 | 3 | 0 |",
-        "| `t` | `f` | 4 | whole | part: 3 | no | differs |",
-        "| `t` | `f` | 4 | whole | not run: not compiled: why | - | - |",
-        "| `t` | `f` | 4 | whole | whole | yes | none: why |",
+        "| `t` | 6 | 1 | 0 | 0 | 2 | 3 | 0 | - | - |",
+        "| `t` | `f` | 4 | whole | part: 3 | no | differs | - |",
+        "| `t` | `f` | 4 | whole | not run: not compiled: why | - | - | - |",
+        "| `t` | `f` | 4 | whole | whole | yes | none: why | - |",
     ] {
         has_line(&report, line);
     }
+}
+
+#[test]
+fn what_the_fields_cover_and_why_a_file_stopped_are_told() {
+    let covered = |given, size| Row {
+        size,
+        given,
+        ..row(Outcome::Whole, Outcome::Whole, Data::Same)
+    };
+    let stopped = Row {
+        why: Some("at byte 2, in a|b: a check does not hold".into()),
+        ..row(Outcome::NoMatch, Outcome::NoMatch, Data::NotAsked)
+    };
+    let rows = [
+        covered(Some(4), 4),
+        covered(Some(3), 4),
+        covered(None, 100),
+        stopped,
+        Row {
+            kind: "u".into(),
+            ..covered(Some(7), 7)
+        },
+    ];
+    let report = render(&rows, &[]);
+    for line in [
+        "- Explained whole: 2 of 3 files that match and are at most 1 MiB",
+        "- Bytes given to a field, in those files: 14 of 15",
+        "| `t` | 4 | 3 | 0 | 1 | 0 | 0 | 0 | 1 | 7 of 8 |",
+        "| `u` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 7 of 7 |",
+        "| `t` | `f` | 4 | whole | whole | yes | same | 3 |",
+        "| `t` | `f` | 100 | whole | whole | yes | same | - |",
+        "| `t` | `f` | at byte 2, in a\\|b: a check does not hold |",
+    ] {
+        has_line(&report, line);
+    }
+}
+
+/// Bytes read twice, bytes read elsewhere and bytes no field has.
+const OVERLAPPING: &str = "\
+meta:
+  id: overlapping
+seq:
+  - id: inner
+    type: pair
+  - id: skipped
+    size: 0
+instances:
+  again:
+    pos: 1
+    size: 2
+  last:
+    pos: _io.size - 1
+    type: u1
+types:
+  pair:
+    seq:
+      - id: a
+        type: u1
+      - id: b
+        type: u1
+";
+
+/// The bytes a reference run of a description gives to a field.
+fn counted(description: &str, input: &[u8]) -> u64 {
+    let library = trame_core::model::Library {
+        roots: vec![trame_ksy::import::import(description).unwrap()],
+        imports: vec![Vec::new()],
+    };
+    let parser = trame_cli::Parser::new(&library, trame_cli::Engine::Reference).unwrap();
+    given(&parser.fields(input).unwrap().unwrap())
+}
+
+#[test]
+fn a_byte_that_only_a_structure_covers_is_given_to_no_field() {
+    let padded = "\
+meta:
+  id: padded
+seq:
+  - id: inner
+    type: one
+    size: 3
+types:
+  one:
+    seq:
+      - id: a
+        type: u1
+";
+    assert_eq!(counted(padded, b"abc"), 1);
+}
+
+#[test]
+fn a_byte_given_to_two_fields_counts_once() {
+    let count = |input: &[u8]| counted(OVERLAPPING, input);
+    // Bytes 0 and 1 in the structure, 1 and 2 again, and the last.
+    assert_eq!(count(b"abcdef"), 4);
+    assert_eq!(count(b"abc"), 3);
+}
+
+#[test]
+fn a_file_read_elsewhere_to_the_last_byte_is_explained_whole() {
+    let fixture = fixture(
+        "read-given",
+        &[("t/overlapping.ksy", "o", b"abcd", Held::Right)],
+    );
+    fs::write(fixture.descriptions.join("t/overlapping.ksy"), OVERLAPPING).unwrap();
+    let ran = fixture.read();
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    has_line(
+        &ran.out,
+        "| `t/overlapping.ksy` | `o` | 4 | part: 2 | part: 2 | yes | same | 4 |",
+    );
+    has_line(
+        &ran.out,
+        "- Explained whole: 1 of 1 files that match and are at most 1 MiB",
+    );
 }
