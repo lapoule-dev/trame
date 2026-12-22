@@ -7,8 +7,11 @@
 //! types nested in it are theirs, and those of a byte order chosen by value
 //! are those of the type that declares the choice.
 //!
-//! Nothing recurses over the graph of the types, over their nesting or over
-//! text held in text. An expression is recursed over as deep as it nests,
+//! What a use of a composite gives for its type parameters is something the
+//! type that writes the use depends on.
+//!
+//! Nothing recurses over the graph of the types, over their nesting, over
+//! text held in text or over types given to composites. An expression is recursed over as deep as it nests,
 //! which the parser of [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
 
 use std::cell::OnceCell;
@@ -51,9 +54,14 @@ pub enum Via {
     EnumOf,
     /// `enum::label` in an expression.
     Label,
-    /// A composite, which a field, an instance, a case or a text uses by
-    /// the hash of its description.
+    /// A composite, by the hash of its description, wherever it is used or
+    /// given.
     Composite,
+    /// The type given for a type parameter of a composite.
+    TypeArg,
+    /// A type parameter, which a field uses by its name. It is no type
+    /// until the composite is used, so this only comes with [`Missing`].
+    TypeParam,
 }
 
 impl Via {
@@ -79,8 +87,8 @@ pub struct Ref<'a> {
     pub target: Target<'a>,
 }
 
-/// A name of a type or of an enum that names nothing, or the hash of a
-/// composite that the library does not hold.
+/// A name of a type, of a type parameter or of an enum that names nothing,
+/// or the hash of a composite that the library does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// The type that writes it.
@@ -102,6 +110,9 @@ pub struct Outside {
     pub root: bool,
     /// The type has parameters.
     pub params: bool,
+    /// The type has type parameters, or a field of it holds one that the
+    /// first type of its description has.
+    pub type_params: bool,
     /// The type around that gives the byte order of a number read here.
     pub endian: Option<usize>,
     /// The type around that gives the bit order of bits read here.
@@ -231,8 +242,8 @@ fn split(name: &str) -> Path {
 
 /// What is left to read of a field.
 enum Left<'w> {
-    /// What a field, a case or a text holds, and what makes it a reference
-    /// when it is a type.
+    /// What a field, a case or a text holds, or what a composite is given,
+    /// and what makes it a reference when it is a type.
     What(&'w What, Via),
     /// The key of a case.
     Key(&'w Option<Expr>),
@@ -263,6 +274,7 @@ impl<'a> Reader<'_, 'a> {
             }
         }
         self.outside.params = !ty.params.is_empty();
+        self.outside.type_params = !ty.type_params.is_empty();
         for (index, param) in ty.params.iter().enumerate() {
             self.place = Place::Param(index);
             if let Some(ty) = &param.ty {
@@ -355,8 +367,9 @@ impl<'a> Reader<'_, 'a> {
     }
 
     /// A field: what it holds, then what else it says. Text holds fields
-    /// that hold text, as deep as it is written, so what is left to read is
-    /// kept in a list, last first, and nothing recurses.
+    /// that hold text, and composites are given composites, as deep as it is
+    /// written, so what is left to read is kept in a list, last first, and
+    /// nothing recurses.
     fn attr(&mut self, attr: &Attr, via: Via) {
         let mut left = vec![Left::Around(attr), Left::What(&attr.what, via)];
         while let Some(next) = left.pop() {
@@ -474,14 +487,20 @@ impl<'a> Reader<'_, 'a> {
                     left.push(Left::Key(key));
                 }
             }
-            What::Composite { hash, args } => {
+            What::Composite { hash, args, types } => {
                 let hashes = self.hashes.get_or_init(|| Hashes::of(self.tree));
                 match hashes.root(self.tree, *hash) {
                     Some(root) => self.found(Via::Composite, Target::Type(root)),
                     None => self.lost(Via::Composite, vec![hash.to_string()]),
                 }
                 self.exprs(args);
+                let given = types.iter().rev();
+                left.extend(given.map(|one| Left::What(one, Via::TypeArg)));
             }
+            What::TypeParam(name) => match self.tree.type_param(self.ty, name) {
+                Some(_) => self.outside.type_params = true,
+                None => self.lost(Via::TypeParam, vec![name.clone()]),
+            },
             What::Text(Text::Run { .. }) => {}
             What::Text(Text::Choice(alternatives)) => {
                 for alternative in alternatives.iter().rev() {

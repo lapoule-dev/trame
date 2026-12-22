@@ -12,6 +12,14 @@
 //! also written for the type that declares it, which reads nothing when no
 //! case holds.
 //!
+//! Of the type parameters of a composite, their number is covered, and not
+//! their names: where one is used, its place among them is written. What a
+//! use gives for them is written as a field would hold it, so that a type
+//! is its content there too, under whatever name. A type given may lead back
+//! to the composite that writes the use, by its name: they are then of one
+//! component, as any types that refer to each other. By hash it cannot: the
+//! hash would have to be known before what it is the hash of.
+//!
 //! Types that refer to each other, in cycles, form a component, and
 //! components are hashed callees first. The hash of a type is that of the
 //! version line, then of the writings of the types of its component that it
@@ -25,8 +33,9 @@
 //! [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`], and of one switch,
 //! whose cases are never switches. A structure built by hand that nests
 //! either deeper is recursed over as deep. Text that nests in one field
-//! ([`super::Text`]) is recursed over to [`MAX_TEXT_DEPTH`]; what is deeper
-//! is put aside and written after the type, in the order it was met.
+//! ([`super::Text`]) is recursed over to [`MAX_TEXT_DEPTH`], and types given
+//! to composites inside one another to [`MAX_TYPE_ARG_DEPTH`]; what is
+//! deeper is put aside and written after the type, in the order it was met.
 //!
 //! The writing is fixed: one byte says what comes, and whatever has a
 //! length is preceded by it, so no two structures are written the same way.
@@ -36,7 +45,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::enrich::to_bitmap;
-use super::store::MAX_TEXT_DEPTH;
+use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
     Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
@@ -66,6 +75,7 @@ impl Hashes {
                     enums: &mut enums,
                     writing: Writing::default(),
                     depth: 0,
+                    given: 0,
                     deeper: VecDeque::new(),
                 };
                 writer.ty();
@@ -114,6 +124,7 @@ pub(super) fn cast_target(tree: &Tree, ty: usize, written: &str) -> Option<usize
         enums: &mut HashMap::new(),
         writing: Writing::default(),
         depth: 0,
+        given: 0,
         deeper: VecDeque::new(),
     };
     writer.cast(written);
@@ -128,6 +139,7 @@ pub(super) fn sizeof_target(tree: &Tree, ty: usize, name: &str) -> Option<usize>
         enums: &mut HashMap::new(),
         writing: Writing::default(),
         depth: 0,
+        given: 0,
         deeper: VecDeque::new(),
     };
     writer.named(name)
@@ -284,13 +296,28 @@ struct Writer<'w, 'a> {
     writing: Writing,
     /// How deep the text being written is in the texts of its field.
     depth: usize,
-    /// Texts at [`MAX_TEXT_DEPTH`], still to be written.
-    deeper: VecDeque<&'a Text>,
+    /// How deep, likewise, in the types given to composites.
+    given: usize,
+    /// What is at a bound, still to be written.
+    deeper: VecDeque<Deeper<'a>>,
+}
+
+/// What nests too deep to be written where it stands.
+enum Deeper<'a> {
+    Text(&'a Text),
+    /// The types given to a composite.
+    Types(&'a [What]),
 }
 
 impl<'a> Writer<'_, 'a> {
     fn ty(&mut self) {
         let ty = self.tree.nodes()[self.ty].ty;
+        // Under a tag that starts no type without them: such a type is
+        // written as it always was.
+        if !ty.type_params.is_empty() {
+            self.tag(2);
+            self.count(ty.type_params.len());
+        }
         // A type that declares how the order is chosen chooses it, whatever
         // it reads.
         match &ty.endian {
@@ -303,8 +330,11 @@ impl<'a> Writer<'_, 'a> {
         self.list(&ty.params, Self::param);
         self.list(&ty.seq, Self::attr);
         self.list(&ty.instances, Self::instance);
-        while let Some(text) = self.deeper.pop_front() {
-            self.content(text);
+        while let Some(deeper) = self.deeper.pop_front() {
+            match deeper {
+                Deeper::Text(text) => self.content(text),
+                Deeper::Types(types) => self.types(types),
+            }
         }
     }
 
@@ -411,6 +441,7 @@ impl<'a> Writer<'_, 'a> {
             enums: &mut *self.enums,
             writing: Writing::default(),
             depth: 0,
+            given: 0,
             deeper: VecDeque::new(),
         };
         writer.bytes(b"trame enum 1\n");
@@ -556,10 +587,35 @@ impl<'a> Writer<'_, 'a> {
                 self.list(args, Self::expr);
             }
             // As a use of a type that is written here is, its hash filled.
-            What::Composite { hash, args } => {
+            What::Composite { hash, args, types } if types.is_empty() => {
                 self.writing.out.extend_from_slice(&[5, 0, 0]);
                 self.writing.out.extend_from_slice(hash.bytes());
                 self.list(args, Self::expr);
+            }
+            What::Composite { hash, args, types } => {
+                self.tag(9);
+                self.writing.out.extend_from_slice(hash.bytes());
+                self.list(args, Self::expr);
+                if self.given < MAX_TYPE_ARG_DEPTH {
+                    self.tag(0);
+                    self.types(types);
+                } else {
+                    self.tag(1);
+                    self.deeper.push_back(Deeper::Types(types));
+                }
+            }
+            What::TypeParam(name) => {
+                self.tag(10);
+                match self.tree.type_param(self.ty, name) {
+                    Some(at) => {
+                        self.tag(0);
+                        self.count(at);
+                    }
+                    None => {
+                        self.tag(1);
+                        self.text(name);
+                    }
+                }
             }
             What::Switch(choice) => {
                 self.tag(6);
@@ -572,10 +628,17 @@ impl<'a> Writer<'_, 'a> {
                     self.content(text);
                 } else {
                     self.tag(4);
-                    self.deeper.push_back(text);
+                    self.deeper.push_back(Deeper::Text(text));
                 }
             }
         }
+    }
+
+    /// What a use gives for the type parameters of a composite.
+    fn types(&mut self, types: &'a [What]) {
+        self.given += 1;
+        self.list(types, Self::what);
+        self.given -= 1;
     }
 
     fn content(&mut self, text: &'a Text) {

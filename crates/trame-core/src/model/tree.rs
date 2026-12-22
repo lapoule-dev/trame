@@ -130,6 +130,15 @@ impl<'a> Tree<'a> {
         None
     }
 
+    /// Which type parameter a name is, from a type: one of those the first
+    /// type of its description declares. The types of the description are
+    /// not looked at.
+    pub fn type_param(&self, from: usize, name: &str) -> Option<usize> {
+        let root = *self.roots.get(self.nodes[from].file)?;
+        let mut declared = self.nodes[root].ty.type_params.iter();
+        declared.position(|one| one == name)
+    }
+
     /// The byte order a type says, or the nearest type around it, and which
     /// of them says it.
     pub fn endian(&self, ty: usize) -> Option<(usize, &'a Endian)> {

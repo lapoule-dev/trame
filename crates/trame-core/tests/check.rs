@@ -1224,7 +1224,8 @@ fn using(composite: Type, args: usize) -> Library {
     });
     let hash = library.define(composite);
     let args = vec![e("1"); args];
-    library.roots[0].seq = vec![attr(What::Composite { hash, args })];
+    let types = Vec::new();
+    library.roots[0].seq = vec![attr(What::Composite { hash, args, types })];
     library
 }
 
@@ -1247,6 +1248,7 @@ fn a_composite_is_in_the_library() {
     let of = |hash| What::Composite {
         hash,
         args: Vec::new(),
+        types: Vec::new(),
     };
     let (none, other) = (Hash::of(b"none"), Hash::of(b"other"));
     wrong(vec![attr(of(none))], &[], Wrong::UnknownComposite(none));
@@ -1672,7 +1674,11 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
             path,
             args: args.clone(),
         }),
-        attr(What::Composite { hash, args }),
+        attr(What::Composite {
+            hash,
+            args,
+            types: vec![],
+        }),
         attr(What::Switch(Switch {
             on: past(),
             cases: vec![],

@@ -311,7 +311,11 @@ fn a_composite_is_found_by_its_hash_wherever_it_is_used() {
     pair.seq = vec![attr(What::Bytes), attr(What::Bytes)];
     let hash = library.define(pair);
     let unknown = Library::alone(ty("nowhere")).hash();
-    let composite = |hash, args| What::Composite { hash, args };
+    let composite = |hash, args| What::Composite {
+        hash,
+        args,
+        types: Vec::new(),
+    };
     let mut inner = ty("inner");
     inner.seq = vec![attr(What::Text(Text::Choice(vec![attr(composite(
         hash,
