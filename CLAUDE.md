@@ -20,27 +20,47 @@ Taken by Laurent on 2026-12-22.
    JSON, C source, a Kaitai description itself. The structure language must
    describe delimited, nested and line-oriented text as well as binary
    layouts.
-4. **Layers.** Encodings and compressions that wrap other content (base64,
-   hex, gzip, zlib, ...) are first-class. The engine finds them and explores
-   what they contain on its own, at any node and to any depth. This
-   generalises `Compressed(codec, child)` from the brief.
+4. **Layers.** A layer is a node of the grammar that turns the bytes it
+   covers into something else, which is described in turn, and back again.
+   Byte codecs (base64, hex, gzip, zlib, ...) give another byte view.
+   Syntaxes (JSON, YAML) give a tree whose leaves are views. A layer can sit
+   above or below any other node, as an overlay or an underlay: base64 in a
+   JSON string, JSON inside gzip, a binary record inside base64. The engine
+   finds layers and explores what they contain on its own, at any node and
+   to any depth. This generalises `Compressed(codec, child)` from the brief.
 5. **Every traversal can be parallelised, optimised and distributed.** Parse,
    serialize, judging and search included.
 6. **Corpus.** One dataset partitioned by file type, mixing text files, C
    sources, known binary formats, video, borderline cases and invented
    formats. The files live in a store outside git; git holds the manifest.
+7. **Composite nodes.** Above the base grammar, composite nodes can be
+   built: named structures made of base nodes and of other composites, such
+   as a length-prefixed string, a tag-length-value run or a chunk with its
+   checksum. They are tried on real data like any other hypothesis.
 
-Working reading of decision 5, to confirm: a unit of work is a pure function
-of its explicit inputs (structure, view, seed, budget), with no global state,
-so it can be cached by content hash and shipped to another thread or machine;
-results do not depend on how the work was split (brief 8.4).
+Working readings, to confirm:
+
+- Decisions 3 and 4 together: for a JSON or YAML file, inference means
+  recognising the layer and then finding the structure of its tree. trame
+  does not rediscover the syntax of JSON from bytes.
+- Decision 7: a composite is written in the structure language itself, with
+  parameters, not in Rust, so adding one needs no change to the interpreter.
+  Composites form a library that engines and search draw from, and the judge
+  charges for a composite once however often it is used (brief 6.2). A layer
+  is either built in, when the grammar cannot express it (gzip), or a
+  composite.
+- Decision 5: a unit of work is a pure function of its explicit inputs
+  (structure, view, seed, budget), with no global state, so it can be cached
+  by content hash and shipped to another thread or machine; results do not
+  depend on how the work was split (brief 8.4).
 
 ## Open questions
 
 - Which store holds the corpus, and where each file and its licence come
   from.
-- A layer must round-trip byte for byte, but re-encoding gzip or non-canonical
-  base64 does not give the original bytes back in general.
+- A layer must round-trip byte for byte, but decoding discards things:
+  gzip settings, non-canonical base64, the whitespace, key order and comments
+  of JSON or YAML. A layer has to keep what it discards, or say it cannot.
 - Meiosis assumes costs add up per zone (brief 8.3); column models fitted over
   all records of a `Repeat` and shared sub-structures paid once break that.
 - The anti-passthrough gate (brief 6.1.3) depends on a competing individual,
