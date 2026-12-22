@@ -31,18 +31,26 @@ descriptions are copied into this repository: each has its own licence.
 ## Result
 
 **The two engines agree on the 179 files**: the same answer for each, and
-the same data, as JSON, for the 159 files that match their description
-and are at most 1 MiB. The 10 larger ones are checked and not written
+the same data, as JSON, for the 146 files that match their description
+and are at most 1 MiB. The 8 larger ones are checked and not written
 out.
 
-| | Files |
-|---|---:|
-| Read whole | 71 |
-| Read in part | 98 |
-| Does not match its description | 10 |
-| An engine gave up, or did not run | 0 |
+Two measures were taken, each with the commands above:
 
-## The ten files that do not match
+| | First | With instances read at a position |
+|---|---:|---:|
+| Read whole | 71 | 71 |
+| Read in part | 98 | 83 |
+| Does not match its description | 10 | 24 |
+| An engine gave up | 0 | 1 |
+
+"Read whole" counts the bytes of the file from its start to where the
+sequence of the first type ends: an instance read elsewhere does not move
+that end. How many bytes are given to a field is not measured yet.
+
+The second measure ends with 1: one file makes both engines give up.
+
+## The ten files that did not match at first
 
 Each cause was found by hand, on the bytes and on the lines of the
 description; where a change is named, it was tried on a copy outside the
@@ -60,7 +68,26 @@ repository. None is a fault of the engines.
 | `SysEvent.Evt` | A log that wrapped around: what follows the header is the end of a record, not the start of one. |
 | `mp3.avi` | A chunk of odd size is followed by a padding byte, which the description does not read. |
 
-## The files read in part
+## The fifteen files that instances stop
+
+Kaitai reads an instance when it is asked for; a plan reads them all, so
+a file in which one instance cannot be read no longer matches. The
+instance at fault was looked for by hand in each:
+
+| File | Why |
+|---|---|
+| `mach_o`, 1 file; `mach_o_fat`, 2 | An identifier is at an offset the file gives, less 8; the offset is 0 when there is none, and the position is -8. |
+| `portableexecutable.exe` | A file of 268 bytes whose optional header is 2 bytes long. |
+| `cramfs.bin` | An instance reads every entry as a directory, with no `if`: ordinary files are read as one. |
+| `gpt_in_mbr.raw` | No partition table header at the second sector nor at the last one, where the description looks. |
+| `iso9660.raw` | A directory holds itself, as `.`: the engines stop at their limit of depth and give up. |
+| `lvm.raw` | The metadata area cannot be read as described. |
+| `pcf_font`, 3 files | Tables in big-endian order, which the description reads as little-endian. |
+| `01r_00.pcx` | No palette where the description requires its mark. |
+| `targa.tga` | The footer gives 0 as the place of an area the file is too short for. |
+| `s3m`, 2 files | Empty instrument slots without the mark, or the zeros, the description requires. |
+
+## The files read in part, at the first measure
 
 Sorted by hand from the instances each parser leaves unread and from the
 descriptions; not proven byte by byte.
@@ -88,8 +115,14 @@ They are to be replaced.
   for every byte given to a field and for the file written back; a
   comparison with another parser (brief, section 14, point 17) would have
   caught this one.
-- Most of what is left unread waits for one construct: instances read at a
-  position.
+- Most of what was left unread at first waited for one construct,
+  instances read at a position. Reading them all is stricter than Kaitai,
+  which reads one when asked: 15 files that a lazy parser opens no longer
+  match. Whether an instance that cannot be read fails the file or is
+  left out and told is an open reading (brief, section 14, point 36).
+- A structure that holds itself has no end when everything is read, and a
+  file where each structure points twice at the next costs twice as much
+  at each step: a run needs a bound on its work (point 36).
 - Finding why a file does not match took a change to a description each
   time: the answer has no place, no field and no reason. That is asked of
   the engines in point 35 of section 14.
