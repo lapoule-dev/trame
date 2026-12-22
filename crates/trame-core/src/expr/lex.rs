@@ -128,40 +128,73 @@ fn lex_number(src: &str, start: usize) -> Result<(Tok, usize), ParseError> {
 fn lex_escaped(src: &str, mut i: usize) -> Result<(String, usize), ParseError> {
     let open = i - 1;
     let mut s = String::new();
-    let mut chars = src[i..].chars();
-    while let Some(c) = chars.next() {
+    while let Some(c) = src[i..].chars().next() {
         i += c.len_utf8();
         match c {
             '"' => return Ok((s, i)),
             '\\' => {
-                let e = chars
-                    .next()
-                    .ok_or_else(|| err(open, "unterminated string"))?;
-                i += e.len_utf8();
-                s.push(match e {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '0' => '\0',
-                    'a' => '\x07',
-                    'b' => '\x08',
-                    'e' => '\x1b',
-                    'f' => '\x0c',
-                    'v' => '\x0b',
-                    '\\' | '"' | '\'' => e,
-                    'u' => {
-                        let hex = src.get(i..i + 4).ok_or_else(|| err(i, "bad \\u escape"))?;
-                        let code =
-                            u32::from_str_radix(hex, 16).map_err(|_| err(i, "bad \\u escape"))?;
-                        chars.nth(3);
-                        i += 4;
-                        char::from_u32(code).ok_or_else(|| err(i, "bad \\u escape"))?
-                    }
-                    _ => return Err(err(i - e.len_utf8() - 1, "unknown escape")),
-                });
+                let (escaped, next) = escape(src, i, open)?;
+                s.push(escaped);
+                i = next;
             }
             c => s.push(c),
         }
     }
     Err(err(open, "unterminated string"))
+}
+
+/// The highest octal escape: the last character of ASCII.
+const MAX_OCTAL: u32 = 0o177;
+
+/// Reads an escape whose backslash is just before `i`, in a string opened
+/// at `open`: the character it stands for, and where it ends.
+///
+/// The escapes are those the user guide of Kaitai Struct gives: `\a` `\b`
+/// `\t` `\n` `\v` `\f` `\r` `\e`, a quote of either kind, a backslash, an
+/// octal number of one to three digits, and `\u` with exactly four
+/// hexadecimal digits. An octal number takes as many digits as it can, up
+/// to three: `\02` is one character, and `\0` is the character zero only
+/// when no octal digit follows.
+///
+/// The guide gives the octal escape for a character of ASCII: a number
+/// above `\177` is refused. A `\u` that names half of a surrogate pair
+/// names no character, and is refused too.
+fn escape(src: &str, i: usize, open: usize) -> Result<(char, usize), ParseError> {
+    let backslash = i - 1;
+    let Some(e) = src[i..].chars().next() else {
+        return Err(err(open, "unterminated string"));
+    };
+    let escaped = match e {
+        'a' => '\x07',
+        'b' => '\x08',
+        't' => '\t',
+        'n' => '\n',
+        'v' => '\x0b',
+        'f' => '\x0c',
+        'r' => '\r',
+        'e' => '\x1b',
+        '\\' | '"' | '\'' => e,
+        '0'..='7' => {
+            let octal = |d: &&u8| (b'0'..=b'7').contains(*d);
+            let digits = src.as_bytes()[i..].iter().take(3).take_while(octal).count();
+            let code = u32::from_str_radix(&src[i..i + digits], 8).expect("octal digits");
+            if code > MAX_OCTAL {
+                return Err(err(backslash, "octal escape above \\177"));
+            }
+            let escaped = char::from_u32(code).expect("a character of ASCII");
+            return Ok((escaped, i + digits));
+        }
+        'u' => {
+            let bad = || err(backslash, "bad \\u escape");
+            let hex = src.get(i + 1..i + 5).ok_or_else(bad)?;
+            // A sign is no digit, though a number may be written with one.
+            if !hex.bytes().all(|d| d.is_ascii_hexdigit()) {
+                return Err(bad());
+            }
+            let code = u32::from_str_radix(hex, 16).expect("hexadecimal digits");
+            return Ok((char::from_u32(code).ok_or_else(bad)?, i + 5));
+        }
+        _ => return Err(err(backslash, "unknown escape")),
+    };
+    Ok((escaped, i + e.len_utf8()))
 }
