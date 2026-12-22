@@ -4,12 +4,13 @@
 //!
 //! What a hash covers is the parameters, the sequence and the instances of
 //! a type, in order, with every name that an expression or the data can
-//! use. It does not cover the evidence for any node, the id of the type, the ids of types and enums
-//! (a reference is written as what it refers to), the types and enums that
-//! nothing refers to, the imports, or the file a type stands in. What a
-//! type inherits (byte order, bit order, encoding) is written where it is
-//! used. A byte order chosen by a value is also written for the type that
-//! declares it, which reads nothing when no case holds.
+//! use. It does not cover the evidence for any node, the id of the type,
+//! the ids of types and enums (a reference is written as what it refers
+//! to), the types and enums that nothing refers to, the imports, or the
+//! file a type stands in. What a type inherits (byte order, bit order,
+//! encoding) is written where it is used. A byte order chosen by a value is
+//! also written for the type that declares it, which reads nothing when no
+//! case holds.
 //!
 //! Types that refer to each other, in cycles, form a component, and
 //! components are hashed callees first. The hash of a type is that of the

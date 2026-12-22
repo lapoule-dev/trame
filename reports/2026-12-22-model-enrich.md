@@ -1,0 +1,95 @@
+# Phase 1, step 3: the enrichments in the model
+
+Date: 2026-12-22. Brief, section 11.1, step 3: what Kaitai's grammar cannot
+say (section 5.2) enters the model. The gate of the step: each enrichment
+of 5.2 is a node, stored and hashed.
+
+## Reproduce
+
+```sh
+cargo test -p trame-core --test enrich --test known --test deps
+git clone https://github.com/kaitai-io/kaitai_struct_formats gallery
+git -C gallery checkout 8654656f8d7e1248714618d9c174d7a2d7f4d1c9
+cargo run --release -p trame-ksy --bin ksy-store -- gallery \
+  https://github.com/kaitai-io/kaitai_struct_formats
+```
+
+Nothing here is measured on files: the gate is a property of the model,
+and tests state it. They take no seed and no budget. The second command
+shows what did not move: its output is
+[`2026-12-22-model-stored-output.md`](2026-12-22-model-stored-output.md).
+
+## Result
+
+**Each of the seven enrichments is a node of the model, stored and hashed.**
+
+| Enrichment | In the model (`model::enrich`) | Kept by the store and told apart by the hash |
+|---|---|---|
+| Stated relations | `Attr::relation`: what is measured (`Quantity::Len`, `Count`, `Offset`) and the value as an expression over it | `a_relation_is_kept_and_counts_in_the_hash` |
+| Checksums | `Quantity::Checksum`: CRC-32, Adler-32 or a sum, over a region | the same test |
+| Opaque regions | `What::Opaque` | `an_opaque_region_is_not_bytes` |
+| Text | `What::Text`: a run of a class of bytes, a choice, reading ahead, reading nothing where something fails; `Repeat::Many` | `text_is_kept_and_counts_in_the_hash` |
+| Layers | `Attr::layers`: a codec and its level of round trip, exact with its settings, lossless tree or frozen | `layers_are_kept_and_count_in_the_hash` |
+| Composites | `What::Composite`: a description of the library, by its content hash | `a_composite_is_kept_once_and_found_by_its_hash`, `composites_and_their_arguments_count_in_the_hash` |
+| Evidence | `Evidence` on a type, a field, a computed instance, a relation, a layer | `evidence_is_kept_and_counts_in_no_hash` |
+
+The tests are in `crates/trame-core/tests/enrich.rs`. "Kept" is: stored,
+read back equal, written again to the same bytes. "Told apart" is: two
+structures that differ by the enrichment have two hashes. Evidence is the
+exception the brief asks for: it is stored, and two structures that differ
+by it only have one hash.
+
+For each enrichment the same file checks what the stored form refuses (an
+unknown kind, text nested more than 32 deep in one field, a confidence
+above certainty), and that stored bytes cut anywhere or with any one bit
+changed are refused or read as what they then say.
+
+What did not move:
+
+- A structure that uses no enrichment has the hash it had. The 194
+  descriptions of the gallery come back from the store the same, with
+  the same 1 593 distinct hashes among 2 155 types; the three hashes
+  pinned in `crates/trame-ksy/tests/hash.rs` are unchanged.
+- The stored form changed, and says so: its version line is
+  `trame model 2`, and bytes of version 1 are refused by name. The
+  gallery takes 1 425 614 bytes, where it took 1 337 146.
+- What each type depends on (`model::deps`) reads the new nodes: the
+  expressions of a relation, the settings of a layer, what text holds, a
+  composite as a reference to the description that has its hash.
+
+## Structures written with them
+
+`model::known` writes seven structures by hand, each stored, read back and
+hashed (`crates/trame-core/tests/known.rs`), with its hash pinned:
+
+| Structure | What it shows |
+|---|---|
+| `png` | a length that is the length of the data, a CRC-32 over the type and the data, a zlib layer whose settings are recorded with each file |
+| `json`, `yaml`, `lines` | text: what the plans written by hand in `plan::known` say, said in the model |
+| `record in json` | a JSON layer over the file and base64 over one of its members: a binary record read under both |
+| `names` | a composite, a string after its length, used twice with two arguments |
+| `part known` | a header whose middle is said to be unexplained |
+
+For the three syntaxes a small reader, kept in the tests, reads the
+structure of the model, and is compared with the reference engine running
+the plan written by hand: the same fields at the same places, or no match
+for both. The comparison is made on each sample, on each of its prefixes,
+and with each byte replaced by a few others: more than 1 000 inputs that
+match and more than 1 000 that do not for JSON, 500 and 500 for YAML, 100
+and 100 for lines, which the tests assert.
+
+## What this does not say
+
+- No engine reads an enrichment. The lowering refuses each by name
+  (`enrich/relation`, `enrich/checksum`, `enrich/opaque`, `enrich/text`,
+  `enrich/layer`, `enrich/composite`); evidence it leaves aside, since the
+  plan is the same with or without it. Reading them is step 4.
+- The reader of the tests is no engine: it is there to show that the four
+  nodes of text are enough to say JSON, YAML and lines.
+- The PNG, the record in JSON, the composite and the file known in part
+  are written, stored and hashed. They have not been run on bytes.
+- Nothing checks that a relation, a region or a setting makes sense: that
+  the fields it names exist and come in order, that a setting suits its
+  codec.
+- The readings taken on the way, and what steps 4 and 5 still need, are in
+  the brief, section 14, point 40.
