@@ -201,7 +201,8 @@ fn the_stored_form_is_frozen() {
         word(0),
         // One field: its id, a number of the order of the type, unsigned, 2
         // bytes; no extent, process, enum or checks; a repetition, a number
-        // of times; no condition, no parent and no relation.
+        // of times; no condition, no parent, no relation and no
+        // layers.
         word(1),
         vec![1],
         text("a"),
@@ -210,6 +211,7 @@ fn the_stored_form_is_frozen() {
         vec![0, 0, 0, 0, 1, 0],
         text("(1 + 2)"),
         vec![0, 0, 0],
+        word(0),
         // No instances, no types, one enum.
         word(0),
         word(0),

@@ -38,9 +38,9 @@ use super::enrich::to_bitmap;
 use super::store::MAX_TEXT_DEPTH;
 use super::tree::Tree;
 use super::{
-    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
-    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Text, Valid, ValueType,
-    What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
+    Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat, Setting,
+    Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -477,12 +477,14 @@ impl<'a> Writer<'_, 'a> {
             cond,
             parent,
             relation,
+            layers,
         } = attr;
         // What Kaitai cannot say comes first, under a tag that starts no
         // field without it: such a field is written as it always was.
-        if relation.is_some() {
+        if relation.is_some() || !layers.is_empty() {
             self.tag(2);
             self.option(relation.as_ref(), Self::relation);
+            self.list(layers, Self::layer);
         }
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -752,6 +754,54 @@ impl<'a> Writer<'_, 'a> {
                 self.region(region);
             }
         }
+    }
+
+    fn layer(&mut self, layer: &Layer) {
+        let Layer { codec, level } = layer;
+        self.codec(*codec);
+        match level {
+            Level::Exact(settings) => {
+                self.tag(0);
+                self.list(settings, Self::setting);
+            }
+            Level::Tree => self.tag(1),
+            Level::Frozen => self.tag(2),
+        }
+    }
+
+    fn codec(&mut self, codec: Codec) {
+        self.tag(match codec {
+            Codec::Base64(_) => 0,
+            Codec::Hex => 1,
+            Codec::Zlib => 2,
+            Codec::Gzip => 3,
+            Codec::Deflate => 4,
+            Codec::Lz4 => 5,
+            Codec::Zstd => 6,
+            Codec::Json => 7,
+            Codec::Yaml => 8,
+        });
+        if let Codec::Base64(alphabet) = codec {
+            self.tag(match alphabet {
+                Alphabet::Standard => 0,
+                Alphabet::Url => 1,
+            });
+        }
+    }
+
+    fn setting(&mut self, setting: &Setting) {
+        let Setting { knob, value } = setting;
+        self.tag(match knob {
+            Knob::Padding => 0,
+            Knob::LineWidth => 1,
+            Knob::LineEnd => 2,
+            Knob::Upper => 3,
+            Knob::Effort => 4,
+            Knob::Window => 5,
+            Knob::Memory => 6,
+            Knob::Strategy => 7,
+        });
+        self.option(value.as_ref(), Self::expr);
     }
 
     fn region(&mut self, region: &Region) {

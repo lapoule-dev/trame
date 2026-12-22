@@ -29,7 +29,9 @@ pub mod hash;
 pub mod store;
 pub mod tree;
 
-pub use enrich::{Algorithm, Quantity, Region, Relation, Text};
+pub use enrich::{
+    Algorithm, Alphabet, Codec, Knob, Layer, Level, Quantity, Region, Relation, Setting, Text,
+};
 
 /// A description and those it imports, directly or not.
 ///
@@ -174,6 +176,10 @@ pub struct Attr {
     pub parent: Option<Expr>,
     /// What the number read is, when it follows from the structure.
     pub relation: Option<Relation>,
+    /// The layers over the bytes the extent gives, the outer one first.
+    /// `what` reads what comes out of the last. A `process`, which is what
+    /// a Kaitai description says, is undone before them.
+    pub layers: Vec<Layer>,
 }
 
 impl Attr {
@@ -190,6 +196,7 @@ impl Attr {
             cond: None,
             parent: None,
             relation: None,
+            layers: Vec::new(),
         }
     }
 }
