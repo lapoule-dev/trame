@@ -127,7 +127,9 @@ cargo test
 
   `trame_core::lower` is tested from `trame-ksy`, where a structure can be
   written as a description: add `--test-package trame-core --test-package
-  trame-ksy` to break it.
+  trame-ksy` to break it. Run `cargo test` first: before it starts, the run
+  only checks the tests of the package it breaks, and a test of the other
+  package that already fails counts every break as caught.
 - A test ends on its own whatever the code does: a search has a limit.
 - Parsers and engines are tested on real bytes, not only synthetic ones.
 - Anything that recurses over untrusted input has a stated bound and a test
