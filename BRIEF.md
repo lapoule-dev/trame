@@ -20,7 +20,8 @@ prove or refute it:
 > carries the statistics of its blocks, inherits them through crossover, and
 > only re-analyses what changed. Crossover is deterministic and picks, zone by
 > zone, the better block of the two parents. Mutations are driven by detectors
-> aimed at the worst-explained bytes.
+> aimed at the worst-explained bytes. No operator proposes an impossible
+> structure: a child is verified before it exists.
 
 **Order of work.** Before any inference, trame must be able to *represent*
 existing formats: load a description of a known format, parse real files with
@@ -78,6 +79,8 @@ lineage.
 | **Stats** | Per-node measurements: bytes covered, bits spent, bits saved, support, violations, trials. |
 | **Ledger** | The count of hypotheses tested to obtain each block, summed along a lineage. |
 | **Judge** | The only component allowed to rank individuals (section 6). |
+| **Valid** | Well-formed, parsing every sample to its last byte and writing it back identically (gates 1 and 2 of section 6.1). |
+| **Move** | One change to a structure, verified before it is proposed (section 8.0). What tree search expands and what a mutation applies. |
 
 ## 5. Representation first
 
@@ -229,6 +232,11 @@ Reject an individual if any of these fails:
    be consistent and every `Derived` field must have followed. A structure
    that hard-codes a length or a checksum fails here.
 
+Gates 1 and 2 say what is **possible**. Search never proposes an individual
+that fails them (section 8.0); the judge checks them all the same, and a
+failure there is a bug in an operator. Gates 3 and 4 catch what is possible
+but dishonest: they belong to the judge alone.
+
 ### 6.2 Cost in bits
 
 `cost = L(structure) + L(data | structure) + L(trials)`
@@ -321,6 +329,37 @@ and it returns **nothing** on random bytes.
 
 All searches share the engines, the judge and the budget accounting.
 
+### 8.0 Only the possible is proposed
+
+The extraordinary must stay reachable. The impossible must not be proposable.
+
+- **Impossible** means not valid: an expression naming a field that is out of
+  scope, a dependency cycle, a length or a pointer that leaves its view, a
+  sample that does not parse to its last byte or is not written back
+  identically.
+- **Extraordinary** means valid but unexpected or expensive. That is for the
+  judge to price. No operator discards a candidate for being unlikely.
+
+Rules, for every search:
+
+1. Search moves through valid structures only. Engines, tree-search
+   expansions, meiosis and mutations produce **moves**: changes verified
+   before they are proposed. A partial structure in tree search is valid when
+   it parses, on every sample, the bytes it covers.
+2. Verification is part of the operator. Static checks come first (scopes,
+   types, dependencies), then a parse and a write of what the change
+   invalidates, on every sample. A candidate that fails is repaired or dropped
+   inside the operator. It never becomes an individual: it enters no
+   population, no archive, and is not sent to the judge.
+3. Operators are closed: valid parents give a valid child, or no child.
+4. Verification is not free. Its bytes count in the budget, and every
+   candidate tried, kept or not, is a trial in the ledger.
+5. The judge still runs gates 1 and 2. An individual that fails them there
+   reveals a bug in an operator. The count is reported and must be zero.
+
+Reported for each operator: the share of candidates that verification
+refused.
+
 ### 8.1 R0 — greedy assembly
 
 Run all engines, keep the consistent set of blocks with the lowest cost,
@@ -331,7 +370,8 @@ recurse into the views they create, stop when nothing improves.
 A beam search over partial structures read left to right, then an MCTS
 variant with the judge's cost on a completed rollout as reward. Once a
 partial structure has decoded a length, what follows is determined: exploit
-that. This is the reference that evolution must beat.
+that. Expansions are moves (8.0): only legal continuations are generated.
+This is the reference that evolution must beat.
 
 ### 8.3 Evolution
 
@@ -339,9 +379,10 @@ that. This is the reference that evolution must beat.
 population = individuals from R0 and R1 under different seeds and priors
 loop until budget is spent:
     parents  = epsilon-lexicase selection over windows
-    child    = meiosis(parent_a, parent_b)
+    child    = meiosis(parent_a, parent_b)   # valid, or the better parent
     operator = bandit.choose()
-    child    = operator.mutate(child)        # aimed at the costliest windows
+    child    = operator.mutate(child)        # a verified move aimed at the
+                                             # costliest windows, or no change
     reanalyse only invalidated nodes
     judge(child)
     insert into island and archive if it qualifies
@@ -363,12 +404,19 @@ it is one of the ablations.
 2. cut at byte boundaries on which both parents agree: this gives zones;
 3. merge zones linked by a dependency (pointer, length, CRC, shared type);
 4. for each remaining component, take the parent subtree with the lower cost;
-5. the child is the best of the `2^q` combinations, obtained in linear time.
+5. the child is the best of the `2^q` combinations, obtained in linear time;
+6. the child is verified (8.0) before it is returned.
+
+Zones cut on shared boundaries and merged along dependencies should make
+every combination valid. One that is not reveals a missed dependency: count
+it, and keep the best valid combination. That count is a reported metric and
+is expected to be zero.
 
 If the parents share no boundary, return the better parent unchanged and
 count the event. That rate is a reported metric.
 
-**Mutations.** Each one is triggered by an observed signal:
+**Mutations.** Each one is triggered by an observed signal and returns a
+verified move (8.0), or nothing:
 
 | Signal | Mutation |
 |---|---|
@@ -381,7 +429,8 @@ count the event. That rate is a reported metric.
 | `Opaque` with periodic content | try `Repeat` or `Chain` |
 
 Keep two blind mutations (random subtree replacement, random parameter
-change) solely as an ablation control.
+change) solely as an ablation control. They draw at random among valid
+changes, so the ablation measures guidance and not validity.
 
 **Exact relation search.** Targets are structural quantities (sizes, counts,
 offsets, the file size); inputs are integer fields in scope. Order: direct
@@ -472,7 +521,7 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 | **M2** | Judge: gates, costs, ledger, held-out records | **Oracle test:** the true structure ranks first against at least 100 decoys (shifted fields, flipped endianness, blob, over-segmentation) on 90 % of formats; no structure on 99 % of null files | Below 80 %: rework the judge; do not start search |
 | **M3** | Base engines and greedy assembly (R0) | Beats "everything opaque" on 80 % of development formats; still silent on null inputs | Improve engines |
 | **M4** | Tree search (R1): beam, then MCTS | At least +10 F1 points over R0 at equal budget | Keep the better of R0 and R1 as the product baseline |
-| **M5** | Evolution with cache and dependencies | Cached and reference costs identical; at least +5 F1 points or 5 % fewer bits than R1, 10 seeds, unseen formats. If R1 is already above 0.95 F1, measure on the hard subset only | Keep R1, stop the evolutionary track |
+| **M5** | Evolution with cache and dependencies | Cached and reference costs identical; no invalid individual reaches the judge; at least +5 F1 points or 5 % fewer bits than R1, 10 seeds, unseen formats. If R1 is already above 0.95 F1, measure on the hard subset only | Keep R1, stop the evolutionary track |
 | **M6** | Ablations | Report: optimal vs random vs no crossover; guided vs blind mutation; lexicase vs tournament; inherited vs recomputed stats | Remove every part without a significant effect |
 | **M7** | Exact relations and checksums; then bandit, islands, archive | False relations below 1 % on random fields; each addition improves a stated metric at equal compute | Tighten 6.3; drop the addition |
 | **M8** | CLI, JSON report, HTML byte map, `.ksy` export, next-evidence suggestion | Usable end to end on an unseen file | — |
@@ -513,8 +562,9 @@ rules, with every surprising gain audited for evaluator exploitation.
 - Every parser and engine is tested on real bytes, not only on synthetic ones.
 - A test is written with the behaviour it covers; revert the behaviour once to
   watch the test fail.
-- Property tests for the round trip, for cache equivalence and for
-  "window costs sum to the total".
+- Property tests for the round trip, for cache equivalence, for
+  "window costs sum to the total" and for closed operators: from random valid
+  parents, each operator returns a valid individual or none (8.0).
 - No `unsafe` outside a memory-mapped file reader.
 - Parallelism with a work-stealing pool, results independent of thread count.
 - Never report a number without the command, seed and budget that reproduce it.
