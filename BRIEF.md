@@ -298,6 +298,13 @@ They are not walked node by node with name lookups either.
   `unsafe`. It is the oracle: generated code must give the same tree, the
   same bytes and the same errors, checked by property tests. It also runs
   where compiling is not worth its cost.
+- **Exchange and shared cache.** In a distributed run, compiled programs
+  travel between machines, and one compilation cache is shared by all of
+  them: what one machine compiled, the others do not compile again. What
+  travels is the intermediate representation of the code generator. To begin
+  with this is Cranelift's own, CLIF, which Cranelift prints and reads back.
+  LLVM IR was the first choice and stays the candidate to replace or join
+  it: Cranelift does not emit it, so it needs a second code generator.
 
 Both directions are covered: parse and serialize.
 
@@ -736,16 +743,29 @@ Readings of decisions already taken, to confirm:
 
 8. **Execution engine (5.8).** The reference executor is written first,
    since generated code is checked against it.
+9. **Exchange (5.8).** The plan is the unit that is portable and checked: it
+   is what a machine verifies on arrival, and its content hash is the key of
+   the shared cache. CLIF and machine code are values of that cache, valid
+   for one version of Cranelift and, for machine code, one kind of
+   processor; both are part of the key.
 
 Points raised while implementing, to settle:
 
-9. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
-   combinations assumes costs add up per zone. Column models fitted over all
-   records of a `Repeat`, and shared sub-structures paid once, break that.
-10. **Anti-passthrough gate (6.1, gate 3).** It depends on a competing
+10. **Additive costs in meiosis (8.3).** Taking the best of `2^q`
+    combinations assumes costs add up per zone. Column models fitted over
+    all records of a `Repeat`, and shared sub-structures paid once, break
+    that.
+11. **Anti-passthrough gate (6.1, gate 3).** It depends on a competing
     individual, so it is not a function of the individual alone.
-11. **Round-trip criterion of M0.** It is trivially met unless derived fields
+12. **Round-trip criterion of M0.** It is trivially met unless derived fields
     are really recomputed.
+13. **Who may write to the shared cache (5.8).** A plan is checked before it
+    runs; code generated elsewhere is not, and it runs with the rights of
+    the process. Either only trusted machines write to the cache, or a
+    machine compiles again what it receives and compares.
+14. **CLIF between versions (5.8).** Cranelift states no compatibility of
+    its text format from one version to the next. Machines of one run must
+    use the same version, or fall back to the plan.
 
 ## 15. References
 
