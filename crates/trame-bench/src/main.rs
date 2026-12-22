@@ -1,0 +1,126 @@
+//! `corpus`: the files the manifest names, in a store outside git.
+//!
+//! ```sh
+//! corpus fetch MANIFEST STORE
+//! corpus check MANIFEST STORE
+//! corpus list MANIFEST
+//! ```
+//!
+//! `fetch` puts in the store the files it does not hold, or holds wrong,
+//! from their source repositories, with the `git` command. `check` says
+//! which files are missing or differ. `list` gives the types and how many
+//! files each has.
+//!
+//! They write to standard output, and what failed to standard error. They
+//! end with 0 when all went well (for `check`, every file is there and
+//! right), with 1 when a file did not, and with 2 when nothing was run:
+//! arguments that make no command, or a manifest that cannot be read.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use trame_bench::manifest::{self, Entry};
+use trame_bench::store::{self, State};
+
+const USAGE: &str = "\
+usage: corpus fetch MANIFEST STORE
+       corpus check MANIFEST STORE
+       corpus list MANIFEST
+
+fetch   puts in STORE the files MANIFEST names that it does not hold
+check   says which files are missing from STORE or differ
+list    the types of MANIFEST with their number of files
+";
+
+enum Command {
+    Fetch(PathBuf),
+    Check(PathBuf),
+    List,
+}
+
+fn args(given: &[OsString]) -> Option<(Command, &Path)> {
+    let (command, rest) = given.split_first()?;
+    let (command, manifest) = match (command.to_str()?, rest) {
+        ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
+        ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
+        ("list", [manifest]) => (Command::List, manifest),
+        _ => return None,
+    };
+    Some((command, Path::new(manifest)))
+}
+
+/// The line of one file, or nothing, and whether the file went well.
+fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
+    let name = format!("{}/{}", entry.kind, entry.hash);
+    let from = format!("{} of {}", entry.path, entry.source);
+    let failed = |why: &dyn std::fmt::Display| {
+        eprintln!("corpus: {name} ({from}): {why}");
+        (None, false)
+    };
+    match command {
+        Command::Fetch(store) => match store::fetch(store, entry) {
+            Ok(true) => (Some(format!("fetched {name}")), true),
+            Ok(false) => (None, true),
+            Err(error) => failed(&error),
+        },
+        Command::Check(store) => match store::state(store, entry) {
+            Ok(State::Right) => (None, true),
+            Ok(State::Missing) => (Some(format!("missing {name} ({from})")), false),
+            Ok(State::Differs) => (Some(format!("differs {name} ({from})")), false),
+            Err(error) => failed(&error),
+        },
+        Command::List => (None, true),
+    }
+}
+
+/// Writes all the lines of a command; says whether every file went well.
+fn run(command: &Command, entries: &[Entry], out: &mut impl Write) -> io::Result<bool> {
+    if let Command::List = command {
+        let mut types: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in entries {
+            *types.entry(&entry.kind).or_default() += 1;
+        }
+        for (kind, files) in types {
+            writeln!(out, "{kind}\t{files}")?;
+        }
+        return Ok(true);
+    }
+    let mut right = 0;
+    for entry in entries {
+        let (line, went) = one(command, entry);
+        right += usize::from(went);
+        if let Some(line) = line {
+            writeln!(out, "{line}")?;
+        }
+    }
+    writeln!(out, "{right} of {} files right", entries.len())?;
+    Ok(right == entries.len())
+}
+
+fn main() -> ExitCode {
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let Some((command, manifest)) = args(&given) else {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let entries = fs::read(manifest)
+        .map_err(|error| error.to_string())
+        .and_then(|text| manifest::parse(&text).map_err(|error| error.to_string()));
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("corpus: {}: {error}", manifest.display());
+            return ExitCode::from(2);
+        }
+    };
+    match run(&command, &entries, &mut io::stdout().lock()) {
+        Ok(true) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
