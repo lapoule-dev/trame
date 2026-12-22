@@ -90,6 +90,20 @@
 //! A constant string is compared by its bytes in the encoding of the
 //! field: ASCII, UTF-8, or UTF-16 where no terminator ends it.
 //!
+//! A number seen as another number (`x.as<u4>`) keeps its value, and is no
+//! match when the type cannot hold it, only where Kaitai looks for it. Eight
+//! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` change
+//! nothing, and a negative number seen as `u8` is the number of the same 64
+//! bits.
+//!
+//! A structure seen as one of the types a field chooses from
+//! (`body.as<header>.len`) is asked what a structure of that type is asked.
+//! Beside the values it keeps of a choice, a rule keeps which type was read:
+//! when that is another one, or nothing was read, there is no match, only
+//! where Kaitai looks for the member. `_parent` may be seen as one of the
+//! types that read this one: a caller of another type says that what is
+//! asked of it is not there.
+//!
 //! What `valid` says bytes or a string must be is looked for in the bytes
 //! ahead too, and no number is kept for it.
 //!
@@ -157,6 +171,11 @@ const END: &str = "end of the stream";
 /// The member of a value that says whether every element it needs is in its
 /// array: 1, or 0. No description can write it.
 const THERE: &str = "whether it is there";
+
+/// The member of a structure that is the structure itself, seen as a type:
+/// this, then the type. No description can write it. Once a cast is written
+/// so, it no longer matters from which type its own type was named.
+const SEEN: &str = "seen as type ";
 
 /// Through how many computed instances an array or a structure is looked
 /// for.
@@ -334,6 +353,23 @@ impl Fixed {
 /// A type and the byte order it is read in when a caller decides it.
 type Key = (usize, Option<Order>);
 
+/// A value asked of a structure: the type of the structure, and the value as
+/// that type writes it.
+type Asked = (usize, Expr);
+
+/// What a cast is to.
+enum Cast {
+    /// An integer of this many bits, signed or not.
+    Integer {
+        bits: u32,
+        signed: bool,
+    },
+    Type(usize),
+    NotFound,
+    /// Something else, by its name.
+    Other(String),
+}
+
 /// A type in the tree of the types of a library.
 struct Node<'a> {
     ty: &'a Type,
@@ -361,6 +397,9 @@ struct Array {
 enum Found {
     /// A structure: its type, and how it is named, as in [`Array::of`].
     Structure(usize, Option<Expr>),
+    /// A structure of a type chosen among several: the type that has the
+    /// field, the place of the field in it, and how the structure is named.
+    Choice(usize, usize, Expr),
     Array(Array),
 }
 
@@ -404,7 +443,7 @@ struct Lowerer<'a> {
     /// What each field is asked for of the structure it reads, as a type
     /// and the place of the field in it: in its sequence, or after it for
     /// an instance.
-    asked: HashMap<(usize, usize), Vec<Expr>>,
+    asked: HashMap<(usize, usize), Vec<Asked>>,
     /// The constants that bytes and strings are compared with. The number
     /// of each is its place, from 1 on.
     constants: Vec<Fixed>,
@@ -424,6 +463,9 @@ struct Lowerer<'a> {
     /// What a type takes from outside or gives back that needs an element
     /// that may not be there, as the type and the value it writes.
     doubtful: BTreeSet<(usize, String)>,
+    /// Choices of types that are seen as one of them, as a type and the
+    /// place of the field in it: which type was read is kept.
+    told_apart: BTreeSet<(usize, usize)>,
     changed: bool,
 
     // What one pass writes.
@@ -445,6 +487,8 @@ struct Lowerer<'a> {
     /// The rules that read an element again: the rule, the rule of the
     /// element, and where that is written.
     again: BTreeSet<(usize, usize, String)>,
+    /// How many casts were written that may be no match.
+    casts: usize,
 }
 
 /// What `_` stands for.
@@ -500,7 +544,9 @@ struct Again {
     of: Option<Expr>,
     /// The slot of its number, or of each value its structure gives back.
     number: Option<usize>,
-    members: Vec<(Expr, usize)>,
+    members: Vec<(Asked, usize)>,
+    /// The slot that says which type was read, for a choice of types.
+    kind: Option<usize>,
     /// Whether it depends on the element before it.
     chained: bool,
 }
@@ -515,8 +561,10 @@ struct Scope {
     /// The slot of each field whose number is kept.
     held: HashMap<String, usize>,
     /// The slot of each value that the structure of a field gave back: the
-    /// place of the field, the value as that structure writes it, the slot.
-    members: Vec<(usize, Expr, usize)>,
+    /// place of the field, the value, the slot.
+    members: Vec<(usize, Asked, usize)>,
+    /// The slot that says which type a field was read as, by its place.
+    kinds: HashMap<usize, usize>,
     /// The slot that says which constant each field is, by its place.
     which: HashMap<usize, usize>,
     /// The constants that the value being written may be: none unless it
@@ -585,8 +633,8 @@ struct Scope {
 
 impl Again {
     /// The slot of a value that the structure of the element gives back.
-    fn member(&self, value: &Expr) -> Option<usize> {
-        let known = |(of, _): &&(Expr, usize)| of == value;
+    fn member(&self, value: &Asked) -> Option<usize> {
+        let known = |(of, _): &&(Asked, usize)| of == value;
         self.members.iter().find(known).map(|(_, kept)| *kept)
     }
 }
@@ -621,13 +669,23 @@ impl Scope {
     }
 
     /// The slot that keeps a value the structure of a field gives back.
-    fn member(&mut self, field: usize, value: &Expr) -> usize {
-        let known = |(at, of, _): &&(usize, Expr, usize)| *at == field && of == value;
+    fn member(&mut self, field: usize, value: &Asked) -> usize {
+        let known = |(at, of, _): &&(usize, Asked, usize)| *at == field && of == value;
         if let Some((.., kept)) = self.members.iter().find(known) {
             return *kept;
         }
         let kept = self.take();
         self.members.push((field, value.clone(), kept));
+        kept
+    }
+
+    /// The slot that says which type a field was read as.
+    fn kind(&mut self, field: usize) -> usize {
+        if let Some(&kept) = self.kinds.get(&field) {
+            return kept;
+        }
+        let kept = self.take();
+        self.kinds.insert(field, kept);
         kept
     }
 
@@ -767,6 +825,7 @@ impl<'a> Lowerer<'a> {
             placed: BTreeSet::new(),
             counted: BTreeSet::new(),
             doubtful: BTreeSet::new(),
+            told_apart: BTreeSet::new(),
             changed: false,
             rules: Vec::new(),
             index: HashMap::new(),
@@ -779,6 +838,7 @@ impl<'a> Lowerer<'a> {
             refused: BTreeSet::new(),
             aside: Instances::new(),
             again: BTreeSet::new(),
+            casts: 0,
         };
         lowerer.above = lowerer.parents();
         lowerer
@@ -995,7 +1055,8 @@ impl<'a> Lowerer<'a> {
     /// the type the expression stands in or from the first type, or one of
     /// these types itself.
     fn bits_of(&self, from: usize, named: &Expr) -> Option<u64> {
-        let mut names = chain(named)?;
+        let plain = self.uncast(from, named);
+        let mut names = chain(plain.as_ref().unwrap_or(named))?;
         let mut ty = from;
         if names[0] == "_root" {
             while let Some(parent) = self.nodes[ty].parent {
@@ -1018,11 +1079,19 @@ impl<'a> Lowerer<'a> {
             let mut fields = self.nodes[ty].ty.seq.iter();
             fields.find(|attr| attr.id.as_deref() == Some(name))
         };
-        for name in through {
-            let What::User { path, .. } = &field(ty, name)?.what else {
-                return None;
+        let mut through = through.iter();
+        while let Some(name) = through.next() {
+            let mut fields = self.nodes[ty].ty.seq.iter();
+            let place = fields.position(|attr| attr.id.as_deref() == Some(name))?;
+            let next = through.as_slice().first().and_then(|name| seen(name));
+            ty = match (next, &self.attr_at(ty, place).what) {
+                (Some(cast), _) => {
+                    through.next();
+                    Some(cast).filter(|cast| self.reads(ty, place, *cast))?
+                }
+                (None, What::User { path, .. }) => self.find_type(ty, path)?,
+                _ => return None,
             };
-            ty = self.find_type(ty, path)?;
         }
         Some((ty, field(ty, last)?))
     }
@@ -1120,6 +1189,7 @@ impl<'a> Lowerer<'a> {
             slots: params,
             held: HashMap::new(),
             members: Vec::new(),
+            kinds: HashMap::new(),
             which: HashMap::new(),
             among: BTreeSet::new(),
             read: 0,
@@ -1309,6 +1379,7 @@ impl<'a> Lowerer<'a> {
             slots: scope.slots,
             held: std::mem::take(&mut scope.held),
             members: std::mem::take(&mut scope.members),
+            kinds: std::mem::take(&mut scope.kinds),
             which: std::mem::take(&mut scope.which),
             among: BTreeSet::new(),
             read: scope.read,
@@ -1351,6 +1422,7 @@ impl<'a> Lowerer<'a> {
         scope.slots = inner.slots;
         scope.held = inner.held;
         scope.members = inner.members;
+        scope.kinds = inner.kinds;
         scope.which = inner.which;
         scope.done = inner.done;
         scope.early = inner.early;
@@ -1372,7 +1444,8 @@ impl<'a> Lowerer<'a> {
             Num::Const(0..) => None,
             _ => Some(check(pos.clone().at_least(0))),
         };
-        let Some(io) = self.other_stream(scope.ty, io) else {
+        let plain = io.and_then(|io| self.uncast(scope.ty, io));
+        let Some(io) = self.other_stream(scope.ty, plain.as_ref().or(io)) else {
             return Some(Away {
                 pos: self.start(scope) + pos,
                 end: Num::Pos + Num::Left,
@@ -1703,8 +1776,22 @@ impl<'a> Lowerer<'a> {
                 let mut ops = Vec::new();
                 scope.flush(&mut ops);
                 let (mut cases, mut default) = (Vec::new(), None);
+                // Which type was read is said once it is: until then it is
+                // said of the element before.
+                let place = scope.place();
+                let kind = match &scope.again {
+                    Some(again) if scope.home.is_some() => again.kind,
+                    _ => {
+                        let told = self.told_apart.contains(&(scope.ty, place));
+                        told.then(|| scope.kind(place))
+                    }
+                };
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
-                    let body = Op::Seq(self.element(scope, attr, what, value));
+                    let mut body = self.element(scope, attr, what, value);
+                    let code = self.type_of(scope.ty, what);
+                    let code = code.and_then(|ty| self.code(scope.ty, place, ty));
+                    body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
+                    let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
                         Some(Some(key)) => cases.push(case(key, body)),
@@ -1713,11 +1800,14 @@ impl<'a> Lowerer<'a> {
                 }
                 // No case for the number and no default: bytes that were
                 // given an extent stay bytes, and nothing is read otherwise.
-                let default = match (default, &attr.extent) {
-                    (Some(default), _) => default,
-                    (None, Some(_)) => Op::Seq(self.raw(scope, attr, None)),
-                    (None, None) => nothing(),
-                };
+                let default = default.unwrap_or_else(|| {
+                    let mut body = match &attr.extent {
+                        Some(_) => self.raw(scope, attr, None),
+                        None => Vec::new(),
+                    };
+                    body.extend(kind.map(|kind| set(kind, 0)));
+                    Op::Seq(body)
+                });
                 ops.push(switch_or(on, cases, default));
                 ops
             }
@@ -1925,13 +2015,14 @@ impl<'a> Lowerer<'a> {
         scope.handed = handed;
         // What the rule gives back, and what this field is asked for of it.
         let asked = self.asked.get(&(scope.ty, scope.place()));
-        let wanted = |give: &Expr| asked.is_some_and(|asked| asked.contains(give));
+        let wanted = |give: &Asked| asked.is_some_and(|asked| asked.contains(give));
         let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
         let into: Vec<Option<usize>> = gives
             .iter()
+            .map(|give| (callee, give.clone()))
             .map(|give| match &scope.again {
-                Some(again) if scope.home.is_some() => again.member(give),
-                _ => wanted(give).then(|| scope.member(scope.place(), give)),
+                Some(again) if scope.home.is_some() => again.member(&give),
+                _ => wanted(&give).then(|| scope.member(scope.place(), &give)),
             })
             .collect();
         self.fitted(scope, attr, id, before, call_into(rule, given, into))
@@ -2053,8 +2144,9 @@ impl<'a> Lowerer<'a> {
                 }
                 "_parent" => one(self.above[scope.ty]?, Some(expr.clone())),
                 "_" => {
-                    let field = self.structure(scope, name)?;
-                    one(self.read_by(scope.ty, field)?, Some(expr.clone()))
+                    let read = matches!(scope.it, It::Other("a structure"));
+                    let field = read.then_some(scope.place())?;
+                    self.held(scope.ty, field, expr.clone())
                 }
                 _ => self.find_in(scope, scope.ty, None, name, left),
             },
@@ -2062,17 +2154,25 @@ impl<'a> Lowerer<'a> {
                 Found::Array(array) => {
                     let base = Box::new(self.array_as(&array));
                     let of = Expr::Index(base, index.clone());
-                    one(self.read_by(array.owner, array.field)?, Some(of))
+                    self.held(array.owner, array.field, of)
                 }
-                Found::Structure(..) => None,
+                Found::Structure(..) | Found::Choice(..) => None,
             },
+            Expr::Cast(base, written) => match self.cast(scope.ty, written) {
+                Cast::Type(ty) => self.find_seen(scope, base, ty, left),
+                _ => None,
+            },
+            Expr::Member(base, name) if seen(name).is_some() => {
+                self.find_seen(scope, base, seen(name)?, left)
+            }
             Expr::Member(base, name) => match self.find_through(scope, base, left)? {
                 Found::Array(array) => {
                     let of = named_in(Some(self.array_as(&array)), name);
                     let ends = matches!(name.as_str(), "first" | "last");
-                    let ty = self.read_by(array.owner, array.field)?;
-                    ends.then_some(Found::Structure(ty, Some(of)))
+                    let found = self.held(array.owner, array.field, of);
+                    found.filter(|_| ends)
                 }
+                Found::Choice(..) => None,
                 Found::Structure(ty, of) => match name.as_str() {
                     "_root" if self.top(ty) == self.top(scope.ty) => {
                         self.find_through(scope, &Expr::Name(name.clone()), left)
@@ -2082,6 +2182,39 @@ impl<'a> Lowerer<'a> {
                     _ => self.find_in(scope, ty, of, name, left),
                 },
             },
+            _ => None,
+        }
+    }
+
+    /// The structure that an expression names, seen as a type.
+    fn find_seen(&self, scope: &Scope, base: &Expr, cast: usize, left: usize) -> Option<Found> {
+        let as_seen = |of| Found::Structure(cast, Some(named_in(Some(of), &seen_as(cast))));
+        match self.find_through(scope, base, left) {
+            Some(Found::Structure(ty, of)) => (ty == cast).then_some(Found::Structure(ty, of)),
+            Some(Found::Choice(owner, field, of)) => {
+                self.code(owner, field, cast).map(|_| as_seen(of))
+            }
+            Some(Found::Array(_)) => None,
+            // Several types read this one: each knows whether it is that.
+            None => {
+                let above = |names: Vec<&str>| {
+                    names
+                        .iter()
+                        .all(|name| matches!(*name, "_parent" | "_root"))
+                };
+                let above = chain(base).is_some_and(above);
+                above.then(|| as_seen(base.clone()))
+            }
+        }
+    }
+
+    /// The structure that a field, or an element of it, holds: `of` is how
+    /// it is named.
+    fn held(&self, owner: usize, field: usize, of: Expr) -> Option<Found> {
+        let what = &self.attr_at(owner, field).what;
+        match (sort(what), what) {
+            (_, What::User { .. }) => Some(Found::Structure(self.read_by(owner, field)?, Some(of))),
+            (Some("a structure"), _) => Some(Found::Choice(owner, field, of)),
             _ => None,
         }
     }
@@ -2106,8 +2239,7 @@ impl<'a> Lowerer<'a> {
             if self.attr_at(owner, field).repeat.is_some() {
                 return Some(Found::Array(Array { owner, field, of }));
             }
-            let read = self.read_by(owner, field)?;
-            return Some(Found::Structure(read, Some(named_in(of, name))));
+            return self.held(owner, field, named_in(of, name));
         }
         // A computed instance is what its value names.
         let instance = ty.instances.iter().find(|instance| instance.id == name)?;
@@ -2132,10 +2264,136 @@ impl<'a> Lowerer<'a> {
 
     /// The type of the structures that a field reads, when it is one type.
     fn read_by(&self, ty: usize, field: usize) -> Option<usize> {
-        match &self.attr_at(ty, field).what {
+        self.type_of(ty, &self.attr_at(ty, field).what)
+    }
+
+    /// The type of the structure that is read, named from this type.
+    fn type_of(&self, ty: usize, what: &What) -> Option<usize> {
+        match what {
             What::User { path, .. } => self.find_type(ty, path),
             _ => None,
         }
+    }
+
+    // Casts.
+
+    /// What a cast is to, by the name it gives from a type. The names of
+    /// the language are what they say, whatever types there are.
+    fn cast(&self, from: usize, written: &str) -> Cast {
+        if written.ends_with("[]") {
+            return Cast::Other("an array".into());
+        }
+        let number = |order: &str| Prim::from_name(&format!("{written}{order}"));
+        if let Some(prim) = number("").or_else(|| number("le")) {
+            let bits = 8 * prim.size() as u32;
+            return match prim.kind() {
+                Kind::Float => Cast::Other("a float".into()),
+                kind => Cast::Integer {
+                    bits,
+                    signed: kind == Kind::Signed,
+                },
+            };
+        }
+        let digits = written.strip_prefix('b').map(|rest| {
+            let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
+            order.unwrap_or(rest)
+        });
+        if digits.is_some_and(|digits| digits.parse::<u64>().is_ok()) {
+            return Cast::Other("bits".into());
+        }
+        match written {
+            "str" => return Cast::Other("a string".into()),
+            "bool" | "bytes" | "struct" | "io" | "any" => return Cast::Other(written.into()),
+            _ => {}
+        }
+        let path: Vec<String> = written.split("::").map(str::to_string).collect();
+        match self.find_type(from, &path) {
+            Some(ty) => Cast::Type(ty),
+            None => Cast::NotFound,
+        }
+    }
+
+    /// Why a cast is not lowered. Nothing for one that is.
+    fn not_cast(&self, from: usize, written: &str) -> Option<String> {
+        match self.cast(from, written) {
+            Cast::Integer { .. } | Cast::Type(_) => None,
+            Cast::NotFound => Some("expr/cast to a type that is not found".into()),
+            Cast::Other(name) => Some(format!("expr/cast to {name}")),
+        }
+    }
+
+    /// An expression whose casts to types are written as members, along
+    /// what it is a member or an element of. Nothing when there are none.
+    fn uncast(&self, from: usize, expr: &Expr) -> Option<Expr> {
+        let (mut steps, mut at) = (Vec::new(), expr);
+        let mut found = false;
+        while let Expr::Member(base, _) | Expr::Index(base, _) | Expr::Cast(base, _) = at {
+            let cast = match at {
+                Expr::Cast(_, written) => match self.cast(from, written) {
+                    Cast::Type(ty) => Some(ty),
+                    _ => None,
+                },
+                _ => None,
+            };
+            found |= cast.is_some();
+            steps.push((at, cast));
+            at = base;
+        }
+        let step = |base: Expr, (step, cast): (&Expr, Option<usize>)| {
+            let base = Box::new(base);
+            match (step, cast) {
+                (_, Some(ty)) => Expr::Member(base, seen_as(ty)),
+                (Expr::Member(_, name), _) => Expr::Member(base, name.clone()),
+                (Expr::Index(_, index), _) => Expr::Index(base, index.clone()),
+                (Expr::Cast(_, written), _) => Expr::Cast(base, written.clone()),
+                _ => unreachable!("a step has a base"),
+            }
+        };
+        found.then(|| steps.into_iter().rev().fold(at.clone(), step))
+    }
+
+    /// What says that a field with a choice of types was read as this one:
+    /// the place of its first case with that type, from 1 on. Nothing when
+    /// no case has it.
+    fn code(&self, owner: usize, field: usize, ty: usize) -> Option<i64> {
+        let What::Switch(choice) = &self.attr_at(owner, field).what else {
+            return None;
+        };
+        let is = |(_, what): &(_, What)| self.type_of(owner, what) == Some(ty);
+        let case = choice.cases.iter().position(is)?;
+        Some(case as i64 + 1)
+    }
+
+    /// Whether a field may be read as a structure of this type.
+    fn reads(&self, owner: usize, field: usize, ty: usize) -> bool {
+        self.read_by(owner, field) == Some(ty) || self.code(owner, field, ty).is_some()
+    }
+
+    /// What a value asked of the structure of a field is asked of: the type
+    /// of the structure, and the value as that type writes it. Nothing for a
+    /// type that the field never reads.
+    fn asked_of(&self, owner: usize, field: usize, value: &Expr) -> Option<Asked> {
+        let Some(cast) = seen(anchor(value)) else {
+            return Some((self.read_by(owner, field)?, value.clone()));
+        };
+        let reads = self.reads(owner, field, cast);
+        reads.then(|| (cast, strip(value)))
+    }
+
+    /// A number seen as an integer of another type.
+    fn number_as(&mut self, scope: &mut Scope, value: Num, bits: u32, signed: bool) -> Num {
+        if bits >= 64 {
+            return value;
+        }
+        // What the type holds starts at 0, or below it by half as much.
+        let from_zero = match signed {
+            true => value.clone() + (1 << (bits - 1)),
+            false => value.clone(),
+        };
+        let fits = (from_zero >> i64::from(bits)).is(0);
+        self.casts += 1;
+        scope.demand(fits, Vec::new());
+        value
     }
 
     /// An array as the expression names it.
@@ -2178,7 +2436,12 @@ impl<'a> Lowerer<'a> {
             Expr::Binary(op, a, b) => Expr::Binary(*op, boxed(a)?, boxed(b)?),
             Expr::Ternary(cond, a, b) => Expr::Ternary(boxed(cond)?, boxed(a)?, boxed(b)?),
             Expr::Array(items) => Expr::Array(items.iter().map(again).collect::<Option<_>>()?),
-            Expr::Call(..) | Expr::Cast(..) => return None,
+            Expr::Cast(base, written) => match self.cast(owner, written) {
+                Cast::Type(ty) => Expr::Member(boxed(base)?, seen_as(ty)),
+                Cast::NotFound => return None,
+                _ => Expr::Cast(boxed(base)?, written.clone()),
+            },
+            Expr::Call(..) => return None,
         })
     }
 
@@ -2243,12 +2506,21 @@ impl<'a> Lowerer<'a> {
             return format!("expr/element of {sort}");
         }
         let mut named = base;
-        while let Expr::Member(base, _) | Expr::Index(base, _) = named {
-            named = base;
+        while let Expr::Member(of, _) | Expr::Index(of, _) = named {
+            if let Expr::Member(_, name) = named
+                && seen(name).is_some()
+                && self.find(scope, named).is_none()
+            {
+                return self.member_of(scope, of, name);
+            }
+            named = of;
         }
         let ty = self.nodes[scope.ty].ty;
         match named {
-            Expr::Cast(..) => "expr/cast".into(),
+            Expr::Cast(_, written) => {
+                let number = || "expr/element of a number".into();
+                self.not_cast(scope.ty, written).unwrap_or_else(number)
+            }
             Expr::Array(_) => "expr/element of a list written out".into(),
             Expr::Name(name) if ty.params.iter().any(|param| param.id == *name) => {
                 "expr/element of a parameter".into()
@@ -2344,19 +2616,25 @@ impl<'a> Lowerer<'a> {
             }
         };
         let attr = self.attr_at(array.owner, array.field);
-        // What the element is asked for.
-        match (sort(&attr.what), &attr.what, &rest[..]) {
+        // What the element is asked for, and as what it is seen.
+        let cast = rest.first().and_then(|name| seen(name));
+        if cast.is_some_and(|cast| !self.reads(array.owner, array.field, cast)) {
+            return self.bad(scope, NEVER);
+        }
+        let asked = &rest[usize::from(cast.is_some())..];
+        let one = cast.is_some() || matches!(attr.what, What::User { .. });
+        match (sort(&attr.what), one, asked) {
             (None, _, [] | ["to_i"]) => {}
             (None, _, [WHICH]) => return self.unlike(scope, "a number"),
             (None, _, [name, ..]) => return self.bad(scope, format!("expr/method: {name}")),
-            (Some(sort), What::User { .. }, []) => {
+            (Some(sort), true, []) => {
                 return self.bad(scope, format!("expr/{sort} as a value"));
             }
-            (_, What::User { .. }, [WHICH]) => return self.unlike(scope, "a structure"),
-            (_, What::User { .. }, names) if past_its_stream(names) => {
+            (_, true, [WHICH]) => return self.unlike(scope, "a structure"),
+            (_, true, names) if past_its_stream(names) => {
                 return self.bad(scope, "expr/stream of a structure, other than its size");
             }
-            (_, What::User { .. }, _) => {}
+            (_, true, _) => {}
             (Some("a structure"), ..) => {
                 return self.bad(scope, "expr/field of a choice of types");
             }
@@ -2396,14 +2674,15 @@ impl<'a> Lowerer<'a> {
             if let "_parent" | "_root" = first.as_str() {
                 return self.outside(scope, &written);
             }
-            if let Some(field) = self.structure(scope, &first) {
+            let inside = strip(&written);
+            if let Some(field) = self.structure(scope, &first, anchor(&inside)) {
                 let after = self.nodes[scope.ty].ty.seq.len();
                 if first != "_" && field >= after {
                     self.reach(scope, field - after);
                 } else if first != "_" && field >= scope.read {
                     return self.bad(scope, "expr/field that is not read yet");
                 }
-                return self.given_as(scope, field, strip(&written));
+                return self.given_as(scope, field, inside);
             }
         }
         let index = match pick {
@@ -2457,7 +2736,9 @@ impl<'a> Lowerer<'a> {
             None => scope.again.as_ref().and_then(|again| again.number),
             Some(member) => {
                 self.want(scope, array, &member);
-                Some(self.member_again(scope, &member))
+                self.is_seen(scope, array, &member);
+                let asked = self.asked_of(array.owner, array.field, &member);
+                asked.map(|asked| self.member_again(scope, &asked))
             }
         };
         if let Some(again) = &mut scope.again {
@@ -2467,7 +2748,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The slot that takes a value of the structure being read again.
-    fn member_again(&mut self, scope: &mut Scope, member: &Expr) -> usize {
+    fn member_again(&mut self, scope: &mut Scope, member: &Asked) -> usize {
         let known = scope.again.as_ref().and_then(|again| again.member(member));
         known.unwrap_or_else(|| {
             let kept = scope.borrow_for_long();
@@ -2477,15 +2758,27 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// Fails unless the element read again is of the type that a value of it
+    /// sees it as.
+    fn is_seen(&mut self, scope: &mut Scope, array: &Array, member: &Expr) {
+        let kind = scope.again.as_ref().and_then(|again| again.kind);
+        let code = seen(anchor(member)).and_then(|ty| self.code(array.owner, array.field, ty));
+        if let (Some(kind), Some(code)) = (kind, code) {
+            self.casts += 1;
+            scope.demand(slot(kind).is(code), Vec::new());
+        }
+    }
+
     /// Makes the structures of an array give a value back, the next time
     /// everything is written.
     fn want(&mut self, scope: &Scope, array: &Array, member: &Expr) {
-        let Some(callee) = self.read_by(array.owner, array.field) else {
+        let asked = self.asked_of(array.owner, array.field, member);
+        let Some((callee, member)) = asked else {
             return;
         };
         let mut wanted = vec![member.clone()];
-        if self.may_miss(array, member) {
-            wanted.push(there(member.clone()));
+        if self.may_miss(&(callee, member.clone())) {
+            wanted.push(there(member));
         }
         for value in wanted {
             self.hand_on(scope, callee, &value);
@@ -2497,11 +2790,10 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Whether a value of the structures of an array may need an element
-    /// that is not there.
-    fn may_miss(&self, array: &Array, member: &Expr) -> bool {
-        self.read_by(array.owner, array.field)
-            .is_some_and(|callee| self.doubtful.contains(&(callee, member.to_string())))
+    /// Whether a value of a structure may need an element that is not
+    /// there.
+    fn may_miss(&self, (callee, member): &Asked) -> bool {
+        self.doubtful.contains(&(*callee, member.to_string()))
     }
 
     /// Reads an element again from its bytes: the array starts at `place`
@@ -2521,16 +2813,22 @@ impl<'a> Lowerer<'a> {
         let value = scope.borrow();
         let mut members = Vec::new();
         let mut sure = None;
+        let mut kind = None;
         if let Some(member) = &member {
             scope.among = among.clone();
             self.want(scope, &array, member);
             scope.among.clear();
-            members.push((member.clone(), value));
-            if self.may_miss(&array, member) {
+            let asked = self.asked_of(array.owner, array.field, member);
+            let (callee, inside) = asked.expect("a type that was looked for");
+            if self.may_miss(&(callee, inside.clone())) {
                 let kept = scope.borrow();
-                members.push((there(member.clone()), kept));
+                members.push(((callee, there(inside.clone())), kept));
                 sure = Some(kept);
             }
+            members.push(((callee, inside), value));
+            let code = seen(anchor(member));
+            let code = code.and_then(|ty| self.code(array.owner, array.field, ty));
+            kind = code.map(|code| (scope.borrow(), code));
         }
         let number = member.is_none().then_some(value);
         let again = Again {
@@ -2539,6 +2837,7 @@ impl<'a> Lowerer<'a> {
             of: array.of.clone(),
             number,
             members,
+            kind: kind.map(|(kind, _)| kind),
             chained: false,
         };
         // The stream an instance is read in, as it is named here.
@@ -2591,8 +2890,15 @@ impl<'a> Lowerer<'a> {
         if scope.doubt.is_some() {
             scope.before.push(set(value, 0));
         }
+        // Nothing was read yet, for the first element that asks what the one
+        // before it was read as.
+        scope.before.extend(kind.map(|(kind, _)| set(kind, 0)));
         // Its fields were recorded when the array was read.
         scope.demand(there, vec![ahead(read)]);
+        if let Some((kind, code)) = kind {
+            self.casts += 1;
+            scope.demand(slot(kind).is(code), Vec::new());
+        }
         if let Some(sure) = sure {
             scope.demand(slot(sure), Vec::new());
         }
@@ -2876,6 +3182,8 @@ impl<'a> Lowerer<'a> {
         if let Some(fixed) = Fixed::of(expr) {
             return Some(fixed.sort());
         }
+        let plain = self.uncast(scope.ty, expr);
+        let expr = plain.as_ref().unwrap_or(expr);
         let names = chain(expr)?;
         if let (["_"], It::Other(sort)) = (&names[..], &scope.it) {
             return text(Some(sort));
@@ -3007,6 +3315,21 @@ impl<'a> Lowerer<'a> {
             let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
             return self.bad(scope, construct);
         }
+        if let Some(plain) = self.uncast(scope.ty, expr) {
+            return self.num(scope, &plain);
+        }
+        // A member of this structure, if it is of the type it is seen as.
+        if let (Some(ty), Expr::Member(..) | Expr::Index(..)) = (seen(anchor(expr)), expr) {
+            if ty != scope.ty {
+                self.casts += 1;
+                scope.demand(num(0), Vec::new());
+                return num(0);
+            }
+            scope.depth += 1;
+            let value = self.num(scope, &strip(expr));
+            scope.depth -= 1;
+            return value;
+        }
         if scope.home.is_some() {
             return self.at_home(scope, expr);
         }
@@ -3060,7 +3383,16 @@ impl<'a> Lowerer<'a> {
             Expr::Member(base, name) => self.member(scope, expr, base, name),
             Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
             Expr::Index(..) => self.element_of(scope, expr),
-            Expr::Cast(..) => self.bad(scope, "expr/cast"),
+            Expr::Cast(base, written) => match self.cast(scope.ty, written) {
+                Cast::Integer { bits, signed } => {
+                    let value = self.num(scope, base);
+                    self.number_as(scope, value, bits, signed)
+                }
+                _ => {
+                    let construct = self.not_cast(scope.ty, written);
+                    self.bad(scope, construct.expect("a cast to a type is a member"))
+                }
+            },
             Expr::SizeOf { ty, bits: false } => {
                 let bits = self.bits_of_name(scope.ty, ty);
                 self.sized(scope, bits, "sizeof")
@@ -3145,6 +3477,7 @@ impl<'a> Lowerer<'a> {
             },
             "_io" => self.bad(scope, "expr/a stream as a value"),
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
+            _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
             "_sizeof" => {
                 let bits = self.bits_of_type(scope.ty, &mut Vec::new());
                 self.sized(scope, bits, "_sizeof")
@@ -3214,7 +3547,7 @@ impl<'a> Lowerer<'a> {
             return self.bad(scope, "instance/defined by itself");
         }
         scope.expanding.push(instance.id.clone());
-        let mark = scope.mark();
+        let (mark, casts) = (scope.mark(), self.casts);
         let mut value = self.num(scope, value);
         // Kaitai does not divide, nor look for an element, when the `if` of
         // the instance says no.
@@ -3232,7 +3565,12 @@ impl<'a> Lowerer<'a> {
         if scope.ahead && (moves(&value) || moved()) {
             // It is kept before the field, whether it is used there or not.
             if scope.before.len() > mark.0 {
-                let construct = "expr/element in an instance that depends on where the stream is";
+                let what = match self.casts > casts {
+                    true => "cast",
+                    false => "element",
+                };
+                let construct =
+                    format!("expr/{what} in an instance that depends on where the stream is");
                 return self.bad(scope, construct);
             }
             let kept = scope.hold(Some(&instance.id));
@@ -3256,7 +3594,13 @@ impl<'a> Lowerer<'a> {
                         return which;
                     }
                 }
-                Expr::Member(..) | Expr::Index(..) | Expr::Cast(..) => {}
+                Expr::Member(..) | Expr::Index(..) => {}
+                Expr::Cast(_, written) => {
+                    return match self.not_cast(scope.ty, written) {
+                        Some(construct) => self.bad(scope, construct),
+                        None => self.unlike(scope, "a number"),
+                    };
+                }
                 Expr::Call(_, name, _) => {
                     return self.bad(scope, format!("expr/method: {name}"));
                 }
@@ -3282,6 +3626,7 @@ impl<'a> Lowerer<'a> {
                 "pos" => Num::Pos - self.start(scope),
                 "size" => Num::Pos + Num::Left - self.start(scope),
                 END => Num::Pos + Num::Left,
+                _ if seen(name).is_some() => self.bad(scope, NEVER),
                 _ => self.bad(scope, format!("expr/stream: {name}")),
             };
         }
@@ -3296,7 +3641,8 @@ impl<'a> Lowerer<'a> {
         if let Some(names) = chain(whole) {
             let ty = self.nodes[scope.ty].ty;
             let (first, rest) = (names[0], &names[1..]);
-            if let Some(field) = self.structure(scope, first) {
+            let next = rest.first().copied().unwrap_or_default();
+            if let Some(field) = self.structure(scope, first, next) {
                 if first != "_" && field >= ty.seq.len() {
                     self.reach(scope, field - ty.seq.len());
                 } else if first != "_" && field >= scope.read {
@@ -3339,11 +3685,16 @@ impl<'a> Lowerer<'a> {
 
     /// The field that holds one structure of a known type, by the name an
     /// expression gives it: a field of the sequence, an instance read at a
-    /// position, or `_` for the element a repetition just read.
-    fn structure(&self, scope: &Scope, name: &str) -> Option<usize> {
+    /// position, or `_` for the element a repetition just read. A choice of
+    /// types is of a known type when `next`, what is asked of it, says
+    /// which.
+    fn structure(&self, scope: &Scope, name: &str, next: &str) -> Option<usize> {
         let ty = self.nodes[scope.ty].ty;
         let attr = |place: usize| self.attr_at(scope.ty, place);
-        let one = |place: usize| matches!(attr(place).what, What::User { .. });
+        let one = |place: usize| match &attr(place).what {
+            What::User { .. } => true,
+            what => sort(what) == Some("a structure") && seen(next).is_some(),
+        };
         if name == "_" {
             let read = matches!(scope.it, It::Other("a structure"));
             return (read && one(scope.place())).then_some(scope.place());
@@ -3373,34 +3724,55 @@ impl<'a> Lowerer<'a> {
 
     /// As [`Lowerer::given`], for a value as the structure writes it.
     fn given_as(&mut self, scope: &mut Scope, field: usize, value: Expr) -> Num {
-        let What::User { path, .. } = &self.attr_at(scope.ty, field).what else {
-            unreachable!("a field that holds one structure");
+        let cast = seen(anchor(&value));
+        let Some(asked) = self.asked_of(scope.ty, field, &value) else {
+            let construct = match cast {
+                Some(_) => NEVER,
+                None => "type/not found",
+            };
+            return self.bad(scope, construct);
         };
-        let Some(callee) = self.find_type(scope.ty, path) else {
-            return self.bad(scope, "type/not found");
-        };
-        for asked in [
-            self.gives.entry(callee).or_default(),
-            self.asked.entry((scope.ty, field)).or_default(),
-        ] {
-            if !asked.contains(&value) {
-                asked.push(value.clone());
-                self.changed = true;
-            }
+        if let Expr::Name(name) = &value
+            && seen(name).is_some()
+        {
+            return self.bad(scope, "expr/a structure as a value");
         }
-        self.hand_on(scope, callee, &value);
-        let kept = |(at, of, _): &&(usize, Expr, usize)| *at == field && *of == value;
+        if let Some(code) = cast.and_then(|ty| self.code(scope.ty, field, ty)) {
+            self.changed |= self.told_apart.insert((scope.ty, field));
+            self.casts += 1;
+            let kind = scope.kind(field);
+            scope.demand(slot(kind).is(code), Vec::new());
+        }
+        self.kept_of(scope, field, asked)
+    }
+
+    /// The slot of a value that the structure of a field gives back.
+    fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
+        let (callee, value) = &asked;
+        let gives = self.gives.entry(*callee).or_default();
+        if !gives.contains(value) {
+            gives.push(value.clone());
+            self.changed = true;
+        }
+        let of_field = self.asked.entry((scope.ty, field)).or_default();
+        if !of_field.contains(&asked) {
+            of_field.push(asked.clone());
+            self.changed = true;
+        }
+        self.hand_on(scope, *callee, value);
+        let kept = |(at, of, _): &&(usize, Asked, usize)| *at == field && *of == asked;
         let found = match scope.members.iter().find(kept) {
             Some((.., kept)) => slot(*kept),
             // Of the element before the one being read: the call that keeps
             // it comes next.
             None if field == scope.place() && scope.index.is_some() && !scope.added => {
-                slot(scope.member(field, &value))
+                slot(scope.member(field, &asked))
             }
             None => num(0),
         };
-        if self.doubtful.contains(&(callee, value.to_string())) {
-            let there = self.given_as(scope, field, there(value));
+        if self.may_miss(&asked) {
+            let (callee, value) = asked;
+            let there = self.kept_of(scope, field, (callee, there(value)));
             scope.demand(there, Vec::new());
         }
         found
@@ -3412,6 +3784,7 @@ impl<'a> Lowerer<'a> {
         // A structure of one type was asked what it gives: this one is of
         // a type chosen among several.
         let of = |sort: Option<&str>| match sort {
+            _ if seen(name).is_some() => NEVER.to_string(),
             Some("a structure") => "expr/field of a choice of types".to_string(),
             Some("bytes") => format!("expr/bytes: {name}"),
             Some("a string") => format!("expr/string: {name}"),
@@ -3429,14 +3802,20 @@ impl<'a> Lowerer<'a> {
                 let field = ty.seq.iter().find(|attr| attr.id.as_ref() == Some(base));
                 let instance = self.instance_at(scope.ty, base);
                 match field.or(instance.map(|place| self.attr_at(scope.ty, place))) {
-                    Some(attr) if attr.repeat.is_some() => format!("expr/array: {name}"),
+                    Some(attr) if attr.repeat.is_some() && seen(name).is_none() => {
+                        format!("expr/array: {name}")
+                    }
                     Some(attr) => of(sort(&attr.what)),
+                    None if base.starts_with('_') && seen(name).is_some() => NEVER.into(),
                     None => "expr/name not found".into(),
                 }
             }
             Expr::Member(of, member) => self.member_of(scope, of, member),
             Expr::Index(..) => "expr/element of an array".into(),
-            Expr::Cast(..) => "expr/cast".into(),
+            Expr::Cast(_, written) => {
+                let construct = self.not_cast(scope.ty, written);
+                construct.unwrap_or_else(|| of(None))
+            }
             _ => of(None),
         }
     }
@@ -3484,6 +3863,18 @@ fn nothing() -> Op {
 }
 
 const UNNAMED: &str = "expr/element that takes what cannot be named from here";
+
+const NEVER: &str = "expr/cast to a type that is never read there";
+
+/// The member of a structure that is itself, seen as a type.
+fn seen_as(ty: usize) -> String {
+    format!("{SEEN}{ty}")
+}
+
+/// The type that such a member sees a structure as.
+fn seen(name: &str) -> Option<usize> {
+    name.strip_prefix(SEEN)?.parse().ok()
+}
 
 const HANDED: &str = "expr/division handed to another structure";
 
