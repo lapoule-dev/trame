@@ -1,0 +1,521 @@
+//! Structures lowered to plans.
+//!
+//! [`lower`] writes the plan that reads what a description says: a rule for
+//! each type, a field for each attribute, a slot for each number that an
+//! expression names. A plan names nothing, so this is where names are
+//! resolved: types and enums from the type that uses them outwards, then
+//! among the descriptions it imports.
+//!
+//! What the plan reads is what Kaitai reads when it is handed a file: the
+//! sequence of each type, then its instances read at a position, in the
+//! order they are declared. A computed instance is written out where it is
+//! used.
+//!
+//! An instance read at a position is read once each time its type is read.
+//! One that an expression names is read before the field where it is first
+//! named. Its position counts from the start of the stream its type is read
+//! in, or of the one that `io` names: the stream of a structure above
+//! (`_root._io`, `_parent._io`), or that of a structure read before it
+//! (`header._io`). It is a field like another, that holds what is found
+//! there ([`Field::instance`]). Two fields may cover the same bytes: nothing
+//! is checked of that.
+//!
+//! An instance that cannot be written as a plan is left out when no
+//! expression needs it, and [`Lowered::unread`] lists it. Which ones can is
+//! found by trying: the plan is written with none but those that are
+//! needed, then again with more of them as long as it can be written.
+//!
+//! A plan says where each field is, not what it is. [`Lowered::fields`] says
+//! that for each field of the plan: a structure, an array, or bytes read
+//! as a number, as bits, as text or as they are. A field of the
+//! description is several fields of the plan when it is read in several
+//! ways: an array and each of its elements, a type chosen by a value, a
+//! number under a byte order that a value chooses. They have one name.
+//!
+//! What a plan cannot say yet is refused, by name: [`lower`] gives every
+//! construct that stands in the way, with the type and the field it was
+//! found in. Nothing is left out in silence.
+//!
+//! Values that a type takes from outside (`_parent.x`, `_root.x`, where its
+//! stream starts) reach its rule as arguments, after its parameters: each
+//! caller passes its own. Which values a rule needs is only known once its
+//! body and the bodies it calls are written, so everything is written again
+//! until nothing more is asked for.
+//!
+//! A value of a structure that a field holds (`header.len`) is worked out
+//! by the rule of that structure where it ends, and given back to the call
+//! that reads the field: the call keeps it in a slot. A rule gives back
+//! what any of its callers asks for, and each call keeps what the type it
+//! stands in asks of that field. `_.len` is the same of the element that a
+//! repetition just read.
+//!
+//! A plan has no memory for the elements of an array: it keeps where the
+//! array starts and how many elements it has, and an element that an
+//! expression names is read again from its bytes, without its fields. When
+//! every element has one size known before anything is read, its place is
+//! computed. Otherwise the elements before it are read again first. Two
+//! elements need no reading: the last one that was read, and the one before
+//! the element being read (`entries[_index - 1]`), whose numbers are still
+//! in the slots that a repetition fills. An array of another structure
+//! hands where it starts and how many elements it has as any other value,
+//! and what its elements take from the structure that holds it is named
+//! from there. An array that is an instance read at a position is an array
+//! like another, read where the instance is.
+//!
+//! An element outside its array is no match, only where Kaitai looks for
+//! it, as for a division by zero. A value that a structure gives back or is
+//! handed is worked out whether it is used or not: when it needs an element
+//! that is not there, a second number says so, and whoever uses the value
+//! fails then.
+//!
+//! The span of a bit field is the bytes that hold its bits, so two bit
+//! fields may share a byte, and its number is worked out from those bytes.
+//! A field that is not a bit field starts at the next whole byte, as in
+//! Kaitai. Where a bit field stands depends on no value: one that is
+//! repeated, under a condition or in a choice of types is refused.
+//!
+//! A size (`header._sizeof`, `sizeof<header>`, `_sizeof` for the type an
+//! expression stands in) is a number known before anything is read, as in
+//! Kaitai: that of a type every field of which is always there and has a
+//! size of its own. Anything else has no such size and is refused.
+//!
+//! Bytes and strings are only ever compared with constants
+//! (`magic == "RIFF"`, a choice of types on a string). Every constant of
+//! the library has a number, from 1 on. Where a field that is compared is
+//! read, the plan looks at its bytes ahead and keeps the number of the
+//! constant that the value of the field is, or 0, among those it is
+//! compared with; the comparison is then one of numbers. That number is
+//! passed on and given back as any other. The value is what Kaitai
+//! compares: the bytes without their padding, then up to their terminator.
+//! A constant string is compared by its bytes in the encoding of the
+//! field: ASCII, UTF-8, or UTF-16 where no terminator ends it.
+//!
+//! A number seen as another number (`x.as<u4>`) keeps its value, and is no
+//! match when the type cannot hold it, only where Kaitai looks for it. Eight
+//! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` change
+//! nothing, and a negative number seen as `u8` is the number of the same 64
+//! bits.
+//!
+//! A structure seen as one of the types a field chooses from
+//! (`body.as<header>.len`) is asked what a structure of that type is asked.
+//! Beside the values it keeps of a choice, a rule keeps which type was read:
+//! when that is another one, or nothing was read, there is no match, only
+//! where Kaitai looks for the member. `_parent` may be seen as one of the
+//! types that read this one: a caller of another type says that what is
+//! asked of it is not there.
+//!
+//! What `valid` says bytes or a string must be is looked for in the bytes
+//! ahead too, and no number is kept for it.
+//!
+//! Where the plan and Kaitai differ:
+//!
+//! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
+//!   above `2^63` compares as negative.
+//! - Every round of a repetition takes at least one byte: a repeated
+//!   element that is empty fails.
+//! - A division or a remainder by zero is no match, as Kaitai stops there
+//!   with an error: only where Kaitai works it out, so not in the side of a
+//!   `?:`, an `and` or an `or` that it leaves alone. One that may be by zero
+//!   is refused in a value that a structure gives back or is handed from
+//!   above, which Kaitai works out only if it is used.
+//! - A computed instance is a number whatever its `if` says.
+//! - A field that was not read, under a condition that did not hold, is 0
+//!   where it is named, and so is anything of a structure that was not read.
+//!   Bytes or a string that were not read are equal to no constant. An
+//!   array that was not read has no elements.
+//! - Kaitai reads an instance when it is asked for, and a plan reads them
+//!   all: a file in which an instance that nobody asks for cannot be read
+//!   does not match. One under an `if` that does not hold is not read.
+//! - Structures that instances put inside one another without end, as a
+//!   list whose last element points back at its first, go as deep as an
+//!   engine goes, which is an error.
+
+mod arrays;
+mod bits;
+mod bytes;
+mod casts;
+mod choices;
+mod constants;
+mod divisions;
+mod fields;
+mod instances;
+mod names;
+mod numbers;
+mod paths;
+mod refusals;
+mod rules;
+mod scope;
+mod sizes;
+mod structures;
+mod valid;
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+
+use crate::expr::Expr;
+use crate::model::{Library, Type};
+use crate::plan::build::call;
+use crate::plan::{Num, Plan, Rule};
+use crate::prim::Order;
+
+use constants::Fixed;
+
+/// How many times everything is written again before giving up. Each time
+/// brings at least one more value to keep or to pass on.
+const PASSES: usize = 64;
+
+/// A plan, what its fields are, and what it leaves aside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lowered {
+    pub plan: Plan,
+    /// What each field of the plan is, in the order of [`Plan::fields`].
+    pub fields: Vec<Field>,
+    /// The names that integers may have: each list is the values of one
+    /// enum, with the name of each.
+    pub enums: Vec<Vec<(i64, String)>>,
+    /// Instances read at a position that the plan does not read,
+    /// `type/instance`, sorted: they cannot be written as a plan yet.
+    pub unread: Vec<String>,
+}
+
+/// What a field of a plan is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Its name in the structure that holds it.
+    pub name: String,
+    pub reading: Reading,
+    /// The names of its values, as an index into [`Lowered::enums`].
+    pub names: Option<usize>,
+    /// For an instance read at a position, its place among the instances of
+    /// its type. Its bytes may be anywhere in the input: they need not be
+    /// among those of the structure that holds it.
+    pub instance: Option<usize>,
+}
+
+/// How the bytes of a field are read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    /// A structure: it holds the fields found inside it.
+    Structure,
+    /// A repeated field: its elements are the fields found inside it.
+    Array,
+    Number(crate::prim::Prim),
+    /// Bits of the bytes of the field: `width` of them, after the `taken`
+    /// first bits of the first byte, counted from the highest bit down
+    /// when the order is big and from the lowest up when it is little.
+    Bits {
+        taken: u8,
+        width: u8,
+        order: Order,
+    },
+    Bytes(Cut),
+    /// Text in an encoding, named as the description names it. `None`: the
+    /// description names none.
+    Text {
+        encoding: Option<String>,
+        cut: Cut,
+    },
+}
+
+/// What is taken off the end of the bytes of a field to get its value:
+/// first the padding, then what follows a terminator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// Bytes of this value at the end are padding.
+    pub pad: Option<u8>,
+    /// The value ends at the first byte of this value, which is part of it
+    /// or not.
+    pub terminator: Option<(u8, bool)>,
+}
+
+/// A construct that cannot be written as a plan yet.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unsupported {
+    /// The type, and the field when there is one: `png::chunk/len`.
+    pub at: String,
+    /// What it is, as `group/label`.
+    pub construct: String,
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.at, self.construct)
+    }
+}
+
+/// The plan that reads the first description of the library, or every
+/// construct that cannot be written as a plan yet, sorted.
+pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
+    let mut read = Instances::new();
+    let mut out = Instances::new();
+    let (mut lowered, mut aside) = settle(library, &read)?;
+    // Each instance is kept or left out once. One that is kept may bring
+    // types whose own instances are then to be tried. They are tried
+    // together, and by halves where that fails.
+    loop {
+        let left: Vec<_> = aside.difference(&out).copied().collect();
+        if left.is_empty() {
+            return Ok(lowered);
+        }
+        let mut groups = vec![&left[..]];
+        while let Some(group) = groups.pop() {
+            let mut more = read.clone();
+            more.extend(group);
+            match settle(library, &more) {
+                Ok(found) => ((lowered, aside), read) = (found, more),
+                Err(_) if group.len() == 1 => out.extend(group),
+                Err(_) => {
+                    let (first, second) = group.split_at(group.len() / 2);
+                    groups.extend([second, first]);
+                }
+            }
+        }
+    }
+}
+
+/// Instances, each as a type and its place among the instances of the type.
+type Instances = BTreeSet<(usize, usize)>;
+
+/// The plan that reads these instances and those that expressions need, with
+/// the instances it leaves aside.
+fn settle(library: &Library, read: &Instances) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+    let mut lowerer = Lowerer::new(library);
+    lowerer.wanted.clone_from(read);
+    let Some(&root) = lowerer.roots.first() else {
+        return Err(vec![unsupported("", "library/no description")]);
+    };
+    for _ in 0..PASSES {
+        if lowerer.pass(root) {
+            return lowerer.finish();
+        }
+    }
+    let at = &lowerer.nodes[root].path;
+    Err(vec![unsupported(at, "type/values that do not settle")])
+}
+
+fn unsupported(at: &str, construct: impl Into<String>) -> Unsupported {
+    Unsupported {
+        at: at.to_string(),
+        construct: construct.into(),
+    }
+}
+
+/// A type and the byte order it is read in when a caller decides it.
+type Key = (usize, Option<Order>);
+
+/// A value asked of a structure: the type of the structure, and the value as
+/// that type writes it.
+type Asked = (usize, Expr);
+
+/// A type in the tree of the types of a library.
+struct Node<'a> {
+    ty: &'a Type,
+    /// The type it is nested in.
+    parent: Option<usize>,
+    /// The description it comes from, as an index in the library.
+    file: usize,
+    /// `root::nested::type`
+    path: String,
+    /// The types nested in it.
+    children: Vec<usize>,
+}
+
+struct Lowerer<'a> {
+    library: &'a Library,
+    nodes: Vec<Node<'a>>,
+    /// The root type of each description.
+    roots: Vec<usize>,
+    /// The type that `_parent` is in each type, when only one reads it.
+    above: Vec<Option<usize>>,
+
+    // What is learnt from one pass to the next.
+    /// Fields whose number is kept in a slot, as a type and a name.
+    kept: BTreeSet<(usize, String)>,
+    /// Values each rule is given from outside, in the order of its extra
+    /// arguments, each as the rule itself writes it.
+    needs: HashMap<Key, Vec<Expr>>,
+    /// What the rules of each type give back, each as the type itself
+    /// writes it.
+    gives: HashMap<usize, Vec<Expr>>,
+    /// What each field is asked for of the structure it reads, as a type
+    /// and the place of the field in it: in its sequence, or after it for
+    /// an instance.
+    asked: HashMap<(usize, usize), Vec<Asked>>,
+    /// The constants that bytes and strings are compared with. The number
+    /// of each is its place, from 1 on.
+    constants: Vec<Fixed>,
+    /// The constants each field is compared with, by their numbers, as a
+    /// type and the place of the field in its sequence.
+    compared: HashMap<(usize, usize), BTreeSet<i64>>,
+    /// Likewise for what a type takes from outside or gives back, as the
+    /// type and the value it writes.
+    among: HashMap<(usize, String), BTreeSet<i64>>,
+    /// Instances that are read: those asked for from the start, and those
+    /// that an expression needs.
+    wanted: Instances,
+    /// Arrays whose first place is kept, as a type and the place of the
+    /// field in it, and those whose elements are counted.
+    placed: BTreeSet<(usize, usize)>,
+    counted: BTreeSet<(usize, usize)>,
+    /// What a type takes from outside or gives back that needs an element
+    /// that may not be there, as the type and the value it writes.
+    doubtful: BTreeSet<(usize, String)>,
+    /// Choices of types that are seen as one of them, as a type and the
+    /// place of the field in it: which type was read is kept.
+    told_apart: BTreeSet<(usize, usize)>,
+    changed: bool,
+
+    // What one pass writes.
+    rules: Vec<Option<Rule>>,
+    index: HashMap<Key, usize>,
+    queue: Vec<(Key, usize)>,
+    fields: Vec<String>,
+    /// What each field is, beside its name.
+    shapes: Vec<Field>,
+    /// The fields of the plan that a field of a type is, one for each way
+    /// it is read.
+    field_ids: HashMap<(usize, usize), Vec<u32>>,
+    enums: Vec<Vec<(i64, String)>>,
+    /// Where each enum is in that list, by its address in the library.
+    enum_ids: HashMap<usize, usize>,
+    refused: BTreeSet<Unsupported>,
+    /// Instances that are not read.
+    aside: Instances,
+    /// The rules that read an element again: the rule, the rule of the
+    /// element, and where that is written.
+    again: BTreeSet<(usize, usize, String)>,
+    /// How many casts were written that may be no match.
+    casts: usize,
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(library: &'a Library) -> Lowerer<'a> {
+        let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
+        for (file, root) in library.roots.iter().enumerate() {
+            // Types nest as deep as a description says: no recursion here.
+            let mut todo = vec![(root, None::<usize>)];
+            while let Some((ty, parent)) = todo.pop() {
+                let index = nodes.len();
+                let path = match parent {
+                    Some(parent) => format!("{}::{}", nodes[parent].path, ty.id),
+                    None => ty.id.clone(),
+                };
+                match parent {
+                    Some(parent) => nodes[parent].children.push(index),
+                    None => roots.push(index),
+                }
+                let children = Vec::new();
+                nodes.push(Node {
+                    ty,
+                    parent,
+                    file,
+                    path,
+                    children,
+                });
+                todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
+            }
+        }
+        let mut lowerer = Lowerer {
+            library,
+            nodes,
+            roots,
+            above: Vec::new(),
+            kept: BTreeSet::new(),
+            needs: HashMap::new(),
+            gives: HashMap::new(),
+            asked: HashMap::new(),
+            constants: Vec::new(),
+            compared: HashMap::new(),
+            among: HashMap::new(),
+            wanted: Instances::new(),
+            placed: BTreeSet::new(),
+            counted: BTreeSet::new(),
+            doubtful: BTreeSet::new(),
+            told_apart: BTreeSet::new(),
+            changed: false,
+            rules: Vec::new(),
+            index: HashMap::new(),
+            queue: Vec::new(),
+            fields: Vec::new(),
+            shapes: Vec::new(),
+            field_ids: HashMap::new(),
+            enums: Vec::new(),
+            enum_ids: HashMap::new(),
+            refused: BTreeSet::new(),
+            aside: Instances::new(),
+            again: BTreeSet::new(),
+            casts: 0,
+        };
+        lowerer.above = lowerer.parents();
+        lowerer
+    }
+
+    /// Writes every rule again. Says whether nothing more was asked for.
+    fn pass(&mut self, root: usize) -> bool {
+        self.changed = false;
+        self.rules.clear();
+        self.index.clear();
+        self.fields.clear();
+        self.shapes.clear();
+        self.field_ids.clear();
+        self.enums.clear();
+        self.enum_ids.clear();
+        self.refused.clear();
+        self.aside.clear();
+        self.again.clear();
+        // Nobody calls the first type: nothing can be handed to it.
+        if !self.nodes[root].ty.params.is_empty() {
+            let at = self.nodes[root].path.clone();
+            let construct = "type/parameters on the first type";
+            self.refused.insert(unsupported(&at, construct));
+        }
+        let key = self.key(root, None);
+        // A root that is given something is given where its stream starts:
+        // a rule before it says so.
+        let given = self.needs.get(&key).map_or(0, Vec::len);
+        if given > 0 {
+            self.rules.push(None);
+        }
+        let first = self.rule(key);
+        while let Some((key, index)) = self.queue.pop() {
+            self.rules[index] = Some(self.body(key));
+        }
+        if given > 0 {
+            self.rules[0] = Some(Rule {
+                name: self.nodes[root].path.clone(),
+                params: 0,
+                slots: 0,
+                body: call(first, vec![Num::Pos; given]),
+                gives: Vec::new(),
+            });
+        }
+        !self.changed
+    }
+
+    fn finish(mut self) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+        self.refuse_endless();
+        if !self.refused.is_empty() {
+            return Err(self.refused.into_iter().collect());
+        }
+        let rules = self.rules.into_iter().flatten().collect();
+        let fields = self.fields;
+        let plan = Plan { rules, fields };
+        if let Err(error) = plan.check() {
+            let at = &plan.rules[error.rule].name;
+            return Err(vec![unsupported(at, format!("plan/{}", error.what))]);
+        }
+        let named = |&(ty, index): &(usize, usize)| {
+            let node: &Node = &self.nodes[ty];
+            format!("{}/{}", node.path, node.ty.instances[index].id)
+        };
+        let mut unread: Vec<String> = self.aside.iter().map(named).collect();
+        unread.sort();
+        let lowered = Lowered {
+            plan,
+            fields: self.shapes,
+            enums: self.enums,
+            unread,
+        };
+        Ok((lowered, self.aside))
+    }
+}

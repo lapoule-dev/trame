@@ -1,0 +1,372 @@
+//! Fields: what the plan says of each, an attribute with its condition and
+//! its repetition, and one element of it.
+
+use crate::model::{Attr, Extent, Number, Process, Repeat, Size, What};
+use crate::plan::build::{
+    at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
+};
+use crate::plan::{Num, Op};
+use crate::prim::Kind;
+
+use super::bytes::text;
+use super::instances::Away;
+use super::numbers::word;
+use super::scope::{It, Scope};
+use super::{Cut, Field, Lowerer, Reading};
+
+impl<'a> Lowerer<'a> {
+    /// The field of the plan that the attribute being written is when it
+    /// is read this way.
+    pub(super) fn field(&mut self, scope: &Scope, attr: &Attr, reading: Reading) -> u32 {
+        let integer = matches!(reading, Reading::Number(_) | Reading::Bits { .. });
+        let names = match &attr.enum_name {
+            Some(path) if integer => self.find_enum(scope.ty, path),
+            _ => None,
+        };
+        let names = names.map(|names| {
+            let next = self.enums.len();
+            let known = self.enum_ids.entry(std::ptr::from_ref(names) as usize);
+            let index = *known.or_insert(next);
+            if index == next {
+                let named = |(value, name): &(i128, String)| Some((word(*value)?, name.clone()));
+                self.enums
+                    .push(names.values.iter().filter_map(named).collect());
+            }
+            index
+        });
+        let name = scope.at.rsplit('/').next().unwrap_or_default().to_string();
+        let after = self.nodes[scope.ty].ty.seq.len();
+        let shape = Field {
+            name,
+            reading,
+            names,
+            instance: scope.reading.map(|place| place - after),
+        };
+        let ids = self.field_ids.entry((scope.ty, scope.place())).or_default();
+        if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {
+            return id;
+        }
+        let id = self.fields.len() as u32;
+        ids.push(id);
+        self.fields.push(scope.at.clone());
+        self.shapes.push(shape);
+        id
+    }
+
+    pub(super) fn attr(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {
+        let away = scope.away.take();
+        // A repeated field is one field around those of its elements.
+        let id = match attr.repeat {
+            Some(_) => self.field(scope, attr, Reading::Array),
+            None => 0,
+        };
+        if attr.parent.is_some() {
+            self.refuse(scope, "attr/parent");
+        }
+        if let Some(relation) = &attr.relation {
+            let sum = relation.is_checksum();
+            self.refuse(
+                scope,
+                ["enrich/relation", "enrich/checksum"][usize::from(sum)],
+            );
+        }
+        if !attr.layers.is_empty() {
+            self.refuse(scope, "enrich/layer");
+        }
+        if let Some(process) = &attr.process {
+            let name = match process {
+                Process::Xor(_) => "xor",
+                Process::Rol(_) => "rol",
+                Process::Ror(_) => "ror",
+                Process::Zlib => "zlib",
+                Process::Custom { .. } => "custom",
+            };
+            self.refuse(scope, format!("process/{name}"));
+        }
+        if let Some(path) = &attr.enum_name
+            && self.find_enum(scope.ty, path).is_none()
+        {
+            self.refuse(scope, "enum/not found");
+        }
+        // What the place of an instance needs.
+        let (mut placed, mut first, mut ops) = (Vec::new(), Vec::new(), Vec::new());
+        scope.flush(&mut placed);
+        // What is said once, before the first element.
+        let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
+        scope.flush(&mut first);
+        scope.stream = away.as_ref().and_then(|away| away.stream.clone());
+        scope.ahead = away.is_none();
+        let count = match &attr.repeat {
+            Some(Repeat::Times(count)) => self.num(scope, count),
+            _ => num(0),
+        };
+        scope.flush(&mut ops);
+        let counted = attr.repeat.is_some() && self.counted.contains(&(scope.ty, scope.place()));
+        let counter = match counted {
+            true => self.counter(scope, attr, &count),
+            false => None,
+        };
+        if attr.repeat.is_some() && self.placed.contains(&(scope.ty, scope.place())) {
+            let known = scope.places.get(&scope.place()).copied();
+            let start = known.unwrap_or_else(|| scope.take());
+            scope.places.insert(scope.place(), start);
+            ops.push(set(start, Num::Pos));
+        }
+
+        // An instance that has the name of a field cannot be named.
+        let name = match scope.reading {
+            Some(place) => {
+                let ty = self.nodes[scope.ty].ty;
+                let id = &ty.instances[place - ty.seq.len()].id;
+                Some(id).filter(|id| self.instance_at(scope.ty, id) == Some(place))
+            }
+            None => attr.id.as_ref(),
+        };
+        let named = |id: &String| self.kept.contains(&(scope.ty, id.clone()));
+        let kept = name.is_some_and(named);
+        let until = matches!(attr.repeat, Some(Repeat::Until(_)));
+        let wanted = kept || until || attr.valid.is_some();
+        let sort = sort(&attr.what);
+        let value = (wanted && sort.is_none()).then(|| scope.hold(name));
+
+        // One element, with what is checked of it.
+        scope.index = attr.repeat.as_ref().map(|_| counter);
+        let mut one = match text(sort) {
+            Some(_) => self.recognised(scope, attr),
+            None => Vec::new(),
+        };
+        one.extend(self.element(scope, attr, &attr.what, value));
+        scope.ahead = false;
+        scope.added = true;
+        match (&attr.valid, value, sort) {
+            (Some(valid), Some(value), _) => {
+                scope.own = true;
+                one.extend(self.valid(scope, attr, valid, value));
+                scope.own = false;
+            }
+            (Some(valid), _, Some(sort)) if text(Some(sort)).is_some() => {
+                if valid.min.is_some() || valid.max.is_some() {
+                    self.refuse(scope, format!("valid/min or max on {sort}"));
+                }
+                if valid.in_enum {
+                    self.refuse(scope, format!("valid/in-enum on {sort}"));
+                }
+                if let Some(holds) = &valid.expr {
+                    (scope.own, scope.it) = (true, It::Other(sort));
+                    let holds = self.num(scope, holds);
+                    scope.flush(&mut one);
+                    one.push(check(holds));
+                    (scope.own, scope.it) = (false, It::Nothing);
+                }
+            }
+            (Some(_), _, Some(sort)) => self.refuse(scope, format!("valid/on {sort}")),
+            _ => {}
+        }
+        let ended = match &attr.repeat {
+            Some(Repeat::Until(ended)) => {
+                scope.it = match (sort, value) {
+                    (Some(sort), _) => It::Other(sort),
+                    (None, Some(value)) => It::Value(slot(value)),
+                    (None, None) => It::Nothing,
+                };
+                let ended = self.num(scope, ended);
+                scope.flush(&mut one);
+                scope.it = It::Nothing;
+                ended
+            }
+            _ => num(0),
+        };
+        scope.added = false;
+        let counter = scope.index.take().flatten();
+        let next = counter.map(|counter| set(counter, slot(counter) + 1));
+
+        ops.extend(counter.map(|counter| set(counter, 0)));
+        match &attr.repeat {
+            None => ops.extend(one),
+            Some(Repeat::Times(_)) => {
+                one.extend(next);
+                ops.push(field(id, times(count, Op::Seq(one))));
+            }
+            Some(Repeat::ToEnd) => {
+                one.extend(next);
+                // The round that fails at the end must not touch what is
+                // known of the last element, nor count.
+                if counted {
+                    one.insert(0, check(Num::Left.is_not(0)));
+                }
+                ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
+            }
+            // A flag says that the last element was read. A round that
+            // starts with the flag up fails, and that ends the rounds.
+            Some(Repeat::Until(_)) => {
+                let flag = scope.take();
+                let mut round = vec![check(slot(flag).is(0))];
+                round.extend(one);
+                round.push(set(flag, ended));
+                round.extend(next);
+                ops.push(set(flag, 0));
+                ops.push(field(id, many(Op::Seq(round))));
+                ops.push(check(slot(flag).is_not(0)));
+            }
+            Some(Repeat::Many { .. }) => ops = vec![self.no(scope, "enrich/text")],
+        }
+        (scope.stream, scope.ahead) = (None, true);
+        if let Some(Away { pos, end, good, .. }) = away {
+            let found = at(pos, end, Op::Seq(ops));
+            ops = placed.into_iter().chain(good).chain([found]).collect();
+        }
+        if let Some(cond) = cond {
+            first.push(switch_or(cond, [case(0, nothing())], Op::Seq(ops)));
+            ops = first;
+        }
+        // What the field needs is read before it, whether it is read or not.
+        let mut before = std::mem::take(&mut scope.early);
+        before.append(&mut ops);
+        before
+    }
+
+    /// One element of an attribute, as a field, with what must follow it.
+    pub(super) fn element(
+        &mut self,
+        scope: &mut Scope,
+        attr: &'a Attr,
+        what: &'a What,
+        value: Option<usize>,
+    ) -> Vec<Op> {
+        match what {
+            What::Magic(fixed) => {
+                let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+                vec![field(id, lit(fixed))]
+            }
+            What::Number(number) => {
+                let prim = match (*number, scope.order) {
+                    (Number::Exact(prim), _) => prim,
+                    (number, Some(order)) => number.prim(order),
+                    (_, None) => return vec![self.no(scope, "type/number with no byte order")],
+                };
+                let id = self.field(scope, attr, Reading::Number(prim));
+                self.fitted(scope, attr, id, Vec::new(), Op::Prim { prim, into: value })
+            }
+            What::Bytes => self.raw(scope, attr, None),
+            What::Str {
+                zero_ended,
+                encoding,
+            } => {
+                let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
+                self.raw(scope, attr, Some((encoding, *zero_ended)))
+            }
+            What::Bits { width, .. } => self.bits(scope, attr, usize::from(*width), value),
+            What::User { path, args } => {
+                let id = self.field(scope, attr, Reading::Structure);
+                self.user(scope, attr, id, path, args)
+            }
+            What::Switch(choice) => {
+                let (on, keys) = self.chosen(scope, choice);
+                let mut ops = Vec::new();
+                scope.flush(&mut ops);
+                let (mut cases, mut default) = (Vec::new(), None);
+                // Which type was read is said once it is: until then it is
+                // said of the element before.
+                let place = scope.place();
+                let kind = match &scope.again {
+                    Some(again) if scope.home.is_some() => again.kind,
+                    _ => {
+                        let told = self.told_apart.contains(&(scope.ty, place));
+                        told.then(|| scope.kind(place))
+                    }
+                };
+                for ((_, what), key) in choice.cases.iter().zip(keys) {
+                    let mut body = self.element(scope, attr, what, value);
+                    let code = self.type_of(scope.ty, what);
+                    let code = code.and_then(|ty| self.code(scope.ty, place, ty));
+                    body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
+                    let body = Op::Seq(body);
+                    match key {
+                        None => default = Some(body),
+                        Some(Some(key)) => cases.push(case(key, body)),
+                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
+                    }
+                }
+                // No case for the number and no default: bytes that were
+                // given an extent stay bytes, and nothing is read otherwise.
+                let default = default.unwrap_or_else(|| {
+                    let mut body = match &attr.extent {
+                        Some(_) => self.raw(scope, attr, None),
+                        None => Vec::new(),
+                    };
+                    body.extend(kind.map(|kind| set(kind, 0)));
+                    Op::Seq(body)
+                });
+                ops.push(switch_or(on, cases, default));
+                ops
+            }
+            What::Opaque => vec![self.no(scope, "enrich/opaque")],
+            What::Text(_) => vec![self.no(scope, "enrich/text")],
+            What::Composite { .. } => vec![self.no(scope, "enrich/composite")],
+        }
+    }
+
+    /// What is read, as a field, within the extent its attribute gives.
+    pub(super) fn fitted(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        mut before: Vec<Op>,
+        read: Op,
+    ) -> Vec<Op> {
+        let inside = match &attr.extent {
+            None => read,
+            // A structure need not fill the bytes it is given.
+            Some(Extent::Sized {
+                size,
+                terminator: None,
+                pad_right: None,
+            }) => {
+                let len = self.size(scope, size);
+                scope.flush(&mut before);
+                sub(len, Op::Seq(vec![read, skip(Num::Left)]))
+            }
+            Some(Extent::Sized { .. }) => {
+                self.no(scope, "attr/terminator or padding around a structure")
+            }
+            Some(Extent::Terminated(_)) => self.no(scope, "attr/structure up to a terminator"),
+        };
+        before.push(field(id, inside));
+        before
+    }
+
+    pub(super) fn size(&mut self, scope: &mut Scope, size: &Size) -> Num {
+        match size {
+            Size::Bytes(len) => self.num(scope, len),
+            Size::ToEnd => Num::Left,
+        }
+    }
+}
+
+pub(super) fn nothing() -> Op {
+    Op::Seq(Vec::new())
+}
+
+/// Whether what an attribute reads is an integer a slot can keep.
+pub(super) fn integer(what: &What) -> bool {
+    sort(what).is_none()
+}
+
+/// What an attribute reads when that is not an integer.
+pub(super) fn sort(what: &What) -> Option<&'static str> {
+    let float = |kind: Kind| (kind == Kind::Float).then_some("a float");
+    match what {
+        What::Magic(_) | What::Bytes | What::Opaque | What::Text(_) => Some("bytes"),
+        What::Str { .. } => Some("a string"),
+        What::Number(Number::Exact(prim)) => float(prim.kind()),
+        What::Number(Number::Default { kind, .. }) => float(*kind),
+        What::Bits { .. } => None,
+        What::User { .. } | What::Composite { .. } => Some("a structure"),
+        What::Switch(choice) => {
+            let cases = &choice.cases;
+            let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));
+            (!integers).then_some("a structure")
+        }
+    }
+}

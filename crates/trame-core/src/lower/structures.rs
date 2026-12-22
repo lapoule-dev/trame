@@ -1,0 +1,283 @@
+//! Structures: the rule that a field calls, the values it is handed from
+//! above, and those it gives back.
+
+use crate::expr::Expr;
+use crate::model::{Attr, What};
+use crate::plan::build::{call_into, num, set, slot};
+use crate::plan::{Num, Op};
+
+use super::bits::ends_inside_a_byte;
+use super::casts::seen;
+use super::divisions::{divides, guard};
+use super::fields::sort;
+use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
+use super::refusals::{HANDED, NEVER};
+use super::scope::{It, Scope};
+use super::{Asked, Lowerer};
+
+impl Lowerer<'_> {
+    /// A type of the description: a call to its rule, with its arguments
+    /// and then the values it needs from outside.
+    pub(super) fn user(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        path: &[String],
+        args: &[Expr],
+    ) -> Vec<Op> {
+        let Some(callee) = self.find_type(scope.ty, path) else {
+            return vec![self.no(scope, "type/not found")];
+        };
+        if args.len() != self.nodes[callee].ty.params.len() {
+            let construct = "type/arguments that do not match its parameters";
+            return vec![self.no(scope, construct)];
+        }
+        let key = self.key(callee, scope.order);
+        let rule = self.rule(key);
+        // The call runs in the view of the field when the field has one.
+        let narrowed = attr.extent.is_some();
+        // Whoever reads next from the same stream would start from the
+        // middle of a byte.
+        if !narrowed && ends_inside_a_byte(&self.nodes[callee].ty.seq) {
+            self.refuse(scope, "bits/that end inside a byte of a shared stream");
+        }
+        let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
+        if let Some((_, home)) = &scope.home {
+            let reader = self.index[&scope.key];
+            self.again.insert((reader, rule, home.at.clone()));
+        }
+        // Another type of a choice may be handed the same values: each
+        // works them out.
+        let handed = std::mem::take(&mut scope.handed);
+        let (mut before, mut given) = (Vec::new(), Vec::new());
+        for arg in args {
+            let value = self.num(scope, arg);
+            scope.flush(&mut before);
+            given.push(scope.hoisted(value, narrowed, &mut before));
+        }
+        for need in self.needs.get(&key).cloned().unwrap_or_default() {
+            scope.among = self.among_of(callee, &need);
+            let value = match anchor(&need) {
+                // Where the stream of the callee starts: here, or where
+                // this one does.
+                "_io" if narrowed => Num::Pos,
+                "_io" => match &scope.stream {
+                    Some(start) => start.clone(),
+                    None => self.start(scope),
+                },
+                "_parent" => self.handed(scope, callee, &need, &strip(&need)),
+                _ if abroad => self.bad(scope, "expr/_root of another description"),
+                _ => self.handed(scope, callee, &need, &need),
+            };
+            scope.flush(&mut before);
+            scope.among.clear();
+            if divides(&value) {
+                self.refuse(scope, HANDED);
+            }
+            given.push(scope.hoisted(value, narrowed, &mut before));
+        }
+        scope.handed = handed;
+        // What the rule gives back, and what this field is asked for of it.
+        let asked = self.asked.get(&(scope.ty, scope.place()));
+        let wanted = |give: &Asked| asked.is_some_and(|asked| asked.contains(give));
+        let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
+        let into: Vec<Option<usize>> = gives
+            .iter()
+            .map(|give| (callee, give.clone()))
+            .map(|give| match &scope.again {
+                Some(again) if scope.home.is_some() => again.member(&give),
+                _ => wanted(&give).then(|| scope.member(scope.place(), &give)),
+            })
+            .collect();
+        self.fitted(scope, attr, id, before, call_into(rule, given, into))
+    }
+
+    /// What a value asked of the structure of a field is asked of: the type
+    /// of the structure, and the value as that type writes it. Nothing for a
+    /// type that the field never reads.
+    pub(super) fn asked_of(&self, owner: usize, field: usize, value: &Expr) -> Option<Asked> {
+        let Some(cast) = seen(anchor(value)) else {
+            return Some((self.read_by(owner, field)?, value.clone()));
+        };
+        let reads = self.reads(owner, field, cast);
+        reads.then(|| (cast, strip(value)))
+    }
+
+    /// Whether a value of a structure may need an element that is not
+    /// there.
+    pub(super) fn may_miss(&self, (callee, member): &Asked) -> bool {
+        self.doubtful.contains(&(*callee, member.to_string()))
+    }
+
+    /// A value that a type gives back or is handed, which `key` is for that
+    /// type: it is worked out whether it is used or not, so an element that
+    /// is not there is said by a second number.
+    pub(super) fn handed(&mut self, scope: &mut Scope, ty: usize, key: &Expr, expr: &Expr) -> Num {
+        let (asks, key, expr) = match (key, expr) {
+            (Expr::Member(key, name), Expr::Member(expr, _)) if name == THERE => {
+                (true, &**key, &**expr)
+            }
+            _ => (false, key, expr),
+        };
+        let known = scope.handed.iter().find(|(known, ..)| known == expr);
+        let known = known.map(|(_, value, sure)| (value.clone(), sure.clone()));
+        let (value, sure) = known.unwrap_or_else(|| {
+            let outer_ops = std::mem::take(&mut scope.before);
+            let outer = scope.doubt.replace(None);
+            let value = self.num(scope, expr);
+            let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
+            let ops = std::mem::replace(&mut scope.before, outer_ops);
+            let sure = sure.map_or(num(1), |kept| {
+                self.changed |= self.doubtful.insert((ty, key.to_string()));
+                scope.before.push(set(kept, 1));
+                slot(kept)
+            });
+            let mut guarded = Op::Seq(ops.clone());
+            guard(&mut guarded);
+            if guarded != Op::Seq(ops.clone()) {
+                self.refuse(scope, HANDED);
+            }
+            scope.before.extend(ops);
+            let known = (expr.clone(), value.clone(), sure.clone());
+            scope.handed.push(known);
+            (value, sure)
+        });
+        match asks {
+            true => sure,
+            false => value,
+        }
+    }
+
+    /// The field that holds one structure of a known type, by the name an
+    /// expression gives it: a field of the sequence, an instance read at a
+    /// position, or `_` for the element a repetition just read. A choice of
+    /// types is of a known type when `next`, what is asked of it, says
+    /// which.
+    pub(super) fn structure(&self, scope: &Scope, name: &str, next: &str) -> Option<usize> {
+        let ty = self.nodes[scope.ty].ty;
+        let attr = |place: usize| self.attr_at(scope.ty, place);
+        let one = |place: usize| match &attr(place).what {
+            What::User { .. } => true,
+            what => sort(what) == Some("a structure") && seen(next).is_some(),
+        };
+        if name == "_" {
+            let read = matches!(scope.it, It::Other("a structure"));
+            return (read && one(scope.place())).then_some(scope.place());
+        }
+        if ty.params.iter().any(|param| param.id == name) {
+            return None;
+        }
+        let index = ty
+            .seq
+            .iter()
+            .position(|attr| attr.id.as_deref() == Some(name))
+            .or_else(|| self.instance_at(scope.ty, name))?;
+        (one(index) && attr(index).repeat.is_none()).then_some(index)
+    }
+
+    /// A value of the structure a field holds, named from that structure
+    /// on. Asking for it is what makes the rule of the structure give it
+    /// back and the field keep it, the next time everything is written.
+    pub(super) fn given(&mut self, scope: &mut Scope, field: usize, names: &[&str]) -> Num {
+        // The stream of a structure is the one it was read from: where that
+        // stream is by now is not something the structure knew when it ended.
+        if past_its_stream(names) {
+            return self.bad(scope, "expr/stream of a structure, other than its size");
+        }
+        self.given_as(scope, field, members(names))
+    }
+
+    /// As [`Lowerer::given`], for a value as the structure writes it.
+    pub(super) fn given_as(&mut self, scope: &mut Scope, field: usize, value: Expr) -> Num {
+        let cast = seen(anchor(&value));
+        let Some(asked) = self.asked_of(scope.ty, field, &value) else {
+            let construct = match cast {
+                Some(_) => NEVER,
+                None => "type/not found",
+            };
+            return self.bad(scope, construct);
+        };
+        if let Expr::Name(name) = &value
+            && seen(name).is_some()
+        {
+            return self.bad(scope, "expr/a structure as a value");
+        }
+        if let Some(code) = cast.and_then(|ty| self.code(scope.ty, field, ty)) {
+            self.changed |= self.told_apart.insert((scope.ty, field));
+            self.casts += 1;
+            let kind = scope.kind(field);
+            scope.demand(slot(kind).is(code), Vec::new());
+        }
+        self.kept_of(scope, field, asked)
+    }
+
+    /// The slot of a value that the structure of a field gives back.
+    fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
+        let (callee, value) = &asked;
+        let gives = self.gives.entry(*callee).or_default();
+        if !gives.contains(value) {
+            gives.push(value.clone());
+            self.changed = true;
+        }
+        let of_field = self.asked.entry((scope.ty, field)).or_default();
+        if !of_field.contains(&asked) {
+            of_field.push(asked.clone());
+            self.changed = true;
+        }
+        self.hand_on(scope, *callee, value);
+        let kept = |(at, of, _): &&(usize, Asked, usize)| *at == field && *of == asked;
+        let found = match scope.members.iter().find(kept) {
+            Some((.., kept)) => slot(*kept),
+            // Of the element before the one being read: the call that keeps
+            // it comes next.
+            None if field == scope.place() && scope.index.is_some() && !scope.added => {
+                slot(scope.member(field, &asked))
+            }
+            None => num(0),
+        };
+        if self.may_miss(&asked) {
+            let (callee, value) = asked;
+            let there = self.kept_of(scope, field, (callee, there(value)));
+            scope.demand(there, Vec::new());
+        }
+        found
+    }
+
+    /// A value of a structure above. A root is its own `_root`; any other
+    /// type is given the value by whoever calls it.
+    pub(super) fn outside(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
+        match (anchor(whole), self.nodes[scope.ty].parent) {
+            ("_root", None) => self.num(scope, &strip(whole)),
+            ("_parent", None) => self.bad(scope, "expr/_parent of a root"),
+            _ => self.need(scope, whole.clone()),
+        }
+    }
+
+    /// Where the stream of this rule starts, as a position in the input.
+    pub(super) fn start(&mut self, scope: &mut Scope) -> Num {
+        let start = of_io(None, START);
+        match scope.home {
+            Some(_) => self.num(scope, &start),
+            None => self.need(scope, start),
+        }
+    }
+
+    /// The slot of a value the rule is given. Asking for a new one is what
+    /// makes callers pass it, the next time everything is written.
+    fn need(&mut self, scope: &mut Scope, value: Expr) -> Num {
+        self.hand_on(scope, scope.ty, &value);
+        if self.doubtful.contains(&(scope.ty, value.to_string())) {
+            let there = self.need(scope, there(value.clone()));
+            scope.demand(there, Vec::new());
+        }
+        let params = self.nodes[scope.ty].ty.params.len();
+        let needs = self.needs.entry(scope.key).or_default();
+        if let Some(index) = needs.iter().position(|need| *need == value) {
+            return slot(params + index);
+        }
+        needs.push(value);
+        self.changed = true;
+        num(0)
+    }
+}

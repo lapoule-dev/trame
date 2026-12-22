@@ -1,0 +1,107 @@
+//! Divisions that may be by zero: a number of a plan never fails by itself,
+//! so a check goes before the operation that works one out.
+
+use crate::plan::build::check;
+use crate::plan::{Num, NumOp, Op};
+
+use super::fields::nothing;
+
+/// Whether a divisor may be zero: all but a constant other than zero, and
+/// 1 shifted left, which keeps its bit however far it goes.
+fn may_be_zero(divisor: &Num) -> bool {
+    match divisor {
+        Num::Const(by) => *by == 0,
+        Num::Bin(NumOp::Shl, one, _) => **one != Num::Const(1),
+        _ => true,
+    }
+}
+
+/// Adds the divisors of a number that may be zero, each once.
+fn divisors(value: &Num, found: &mut Vec<Num>) {
+    let Num::Bin(op, a, b) = value else {
+        return;
+    };
+    divisors(a, found);
+    divisors(b, found);
+    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(b) && !found.contains(b) {
+        found.push(Num::clone(b));
+    }
+}
+
+/// Whether working a number out may divide by zero.
+pub(super) fn divides(value: &Num) -> bool {
+    let mut found = Vec::new();
+    divisors(value, &mut found);
+    !found.is_empty()
+}
+
+/// A number that Kaitai works out only when `holds`, which is 0 or 1, is 1.
+/// A plan works it out all the same and then drops it: where `holds` is 0,
+/// each divisor that may be zero is made odd, so that nothing fails there.
+pub(super) fn under(value: Num, holds: &Num) -> Num {
+    let Num::Bin(op, a, b) = value else {
+        return value;
+    };
+    let (a, mut b) = (under(*a, holds), under(*b, holds));
+    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(&b) {
+        b = b | holds.clone().is(0);
+    }
+    Num::Bin(op, Box::new(a), Box::new(b))
+}
+
+/// Puts before each operation a check that none of the numbers it works out
+/// divides by zero: a number of a plan never fails by itself.
+pub(super) fn guard(op: &mut Op) {
+    let mut found = Vec::new();
+    match op {
+        Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(guard),
+        Op::Many { body, .. }
+        | Op::Ahead(body)
+        | Op::Not(body)
+        | Op::Also(body)
+        | Op::Field { body, .. } => guard(body),
+        Op::Times { count: value, body } | Op::Sub { len: value, body } => {
+            divisors(value, &mut found);
+            guard(body);
+        }
+        Op::At { pos, end, body } => {
+            divisors(pos, &mut found);
+            divisors(end, &mut found);
+            guard(body);
+        }
+        Op::Switch { on, cases, default } => {
+            divisors(on, &mut found);
+            cases.iter_mut().for_each(|case| guard(&mut case.body));
+            default.iter_mut().for_each(|body| guard(body));
+        }
+        Op::Call { args, .. } => args.iter().for_each(|arg| divisors(arg, &mut found)),
+        Op::Skip(value) | Op::Check(value) | Op::Let { value, .. } => divisors(value, &mut found),
+        Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => {}
+    }
+    if !found.is_empty() {
+        let checks = found.into_iter().map(|divisor| check(divisor.is_not(0)));
+        let guarded = std::mem::replace(op, nothing());
+        *op = Op::Seq(checks.chain([guarded]).collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::build::{at, num, skip, slot};
+
+    /// Both numbers of a place are guarded before it is gone to, and what is
+    /// read there is guarded there.
+    #[test]
+    fn a_division_is_guarded_where_a_plan_reads_somewhere_else() {
+        let mut op = at(slot(0) / slot(1), slot(2) % slot(3), skip(num(8) / slot(4)));
+        guard(&mut op);
+        let inside = Op::Seq(vec![check(slot(4).is_not(0)), skip(num(8) / slot(4))]);
+        let expected = Op::Seq(vec![
+            check(slot(1).is_not(0)),
+            check(slot(3).is_not(0)),
+            at(slot(0) / slot(1), slot(2) % slot(3), inside),
+        ]);
+        assert_eq!(op, expected);
+    }
+}
