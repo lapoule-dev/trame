@@ -23,6 +23,7 @@ row here. All of these were taken by Laurent on 2026-12-22.
 | Layer round trip at three levels: exact, lossless tree, frozen | 5.6 |
 | Search and genetics reuse sub-structures, layers and composites | 5.7, 8.3 |
 | The engine compiles every construct to machine code with Cranelift | 5.8, 13 |
+| Compiled programs travel as Cranelift IR for a start; the compilation cache is shared | 5.8 |
 
 What is still open is in section 14 of the brief: decisions awaiting Laurent,
 readings of his decisions to confirm, and points raised while implementing.
