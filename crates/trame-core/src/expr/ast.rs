@@ -87,8 +87,9 @@ pub enum Expr {
 }
 
 /// Storage form: every nested operation is parenthesised. For any tree that
-/// [`super::parse`] produced, parsing the printed text gives the same tree
-/// back. This is not a pretty-printer.
+/// [`super::parse`] produced, [`super::parse_stored`] reads the same tree
+/// back from the printed text. [`super::parse`] does too, unless the
+/// parentheses nest deeper than it goes. This is not a pretty-printer.
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -125,17 +126,41 @@ impl fmt::Display for Expr {
             },
             Expr::Binary(op, a, b) => write!(f, "({a} {} {b})", op.symbol()),
             Expr::Ternary(c, a, b) => write!(f, "({c} ? {a} : {b})"),
-            Expr::Member(e, name) => write!(f, "{e}.{name}"),
+            Expr::Member(e, name) => {
+                write_base(f, e)?;
+                write!(f, ".{name}")
+            }
             Expr::Call(e, name, args) => {
-                write!(f, "{e}.{name}(")?;
+                write_base(f, e)?;
+                write!(f, ".{name}(")?;
                 write_list(f, args)?;
                 f.write_str(")")
             }
-            Expr::Index(e, i) => write!(f, "{e}[{i}]"),
-            Expr::Cast(e, ty) => write!(f, "{e}.as<{ty}>"),
+            Expr::Index(e, i) => {
+                write_base(f, e)?;
+                write!(f, "[{i}]")
+            }
+            Expr::Cast(e, ty) => {
+                write_base(f, e)?;
+                write!(f, ".as<{ty}>")
+            }
             Expr::SizeOf { ty, bits: false } => write!(f, "sizeof<{ty}>"),
             Expr::SizeOf { ty, bits: true } => write!(f, "bitsizeof<{ty}>"),
         }
+    }
+}
+
+/// What something is done to. A negative number is put in parentheses:
+/// `-1.to_s` is the negation of `1.to_s`.
+fn write_base(f: &mut fmt::Formatter<'_>, base: &Expr) -> fmt::Result {
+    let negative = match base {
+        Expr::Int(v) => *v < 0,
+        Expr::Float(v) => v.is_sign_negative(),
+        _ => false,
+    };
+    match negative {
+        true => write!(f, "({base})"),
+        false => write!(f, "{base}"),
     }
 }
 
