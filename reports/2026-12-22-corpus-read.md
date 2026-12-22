@@ -29,27 +29,27 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 243 of the 303,
-the same answer for each, and the same data, as JSON, for the 199 files
+**The two engines agree on every file they both read**: 247 of the 303,
+the same answer for each, and the same data, as JSON, for the 203 files
 that match their description and are at most 1 MiB. The 9 larger ones
 are checked and not written out.
 
-The other 60 files are not read yet. 34 are of 13 formats whose
+The other 56 files are not read yet. 30 are of 11 formats whose
 description is not lowered. 26 are text, of six types that have no
 description: `text/base64`, `text/c`, `text/csv`, `text/json`,
 `text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-Six measures were taken, each with the commands above:
+Seven measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work |
-|---|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -185,6 +185,22 @@ trame check --engine reference kaitai/formats/game/minecraft_nbt.ksy <the file i
 0.08 to 0.09 s with compiled code, 0.44 to 0.51 s with the reference
 engine. Both print "more than 15963120 steps" and end with 1.
 
+## The four files that bit fields bring
+
+Two formats are lowered since the seventh measure and have files: a bit
+field is read wherever it stands in a byte, a value deciding it (brief,
+section 14, point 51). No other row of the output changes.
+
+| File | Answer |
+|---|---|
+| `rpm.org-rsa-2048-test.pgp` (`openpgp_message`) | whole, 1 183 bytes, every byte given to a field |
+| `colorful_BW_rle.pif`, `colorful_RGB16C.pif`, `colorful_RGB332_rle.pif` (`pif`) | in part: the sequence ends at byte 28, and the instances read the rest; every byte given to a field, 264 of 264 |
+
+Both engines give the same data for the four. The key exercises bit
+fields under a condition on real bytes. The three images do not exercise
+bit fields in a choice of types: none of them has a table of colours,
+where that choice is.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -211,15 +227,15 @@ after the two ways the events of the first track end there.
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 199 files that match and are at most 1 MiB.
+counted for the 203 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 118 of 199 |
-| Bytes given to a field, in those 199 files | 3 858 954 of 6 370 042 |
+| Files of which every byte is given to a field | 122 of 203 |
+| Bytes given to a field, in those 203 files | 3 860 401 of 6 371 489 |
 
 That is 60.6 % of the bytes. The table of types gives both for each
-type. A file read whole is not always one of the 118: bytes of a sized
+type. A file read whole is not always one of the 122: bytes of a sized
 field that nothing inside reads belong to no field that holds no other.
 And a file read in part can be one: `check` counts to the end of the
 sequence of the first type, and what instances read is beyond it.
@@ -251,5 +267,5 @@ sequence of the first type, and what instances read is beyond it.
   time, when the answer had no place, no field and no reason. The
   reference engine now gives them, and `trame check` prints them (brief,
   section 14, point 41).
-- The gate of the corpus asks for every byte given to a field: 118 files
-  of the 199 measured are there, and 60.6 % of their bytes.
+- The gate of the corpus asks for every byte given to a field: 122 files
+  of the 203 measured are there, and 60.6 % of their bytes.

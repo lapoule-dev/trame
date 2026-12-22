@@ -31,19 +31,19 @@ those files, of the sum of their sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 115 | 115 |
-| Read in part | 93 | 93 |
+| Read whole | 116 | 116 |
+| Read in part | 96 | 96 |
 | Does not match | 33 | 33 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
-| Not run: description refused | 34 | 34 |
+| Not run: description refused | 30 | 30 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 243 of 243 files both ran on
-- Data: 199 same, 0 differ, 0 not written, 9 over 1 MiB
-- Explained whole: 118 of 199 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 3858954 of 6370042
+- Engines agree: 247 of 247 files both ran on
+- Data: 203 same, 0 differ, 0 not written, 9 over 1 MiB
+- Explained whole: 122 of 203 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 3860401 of 6371489
 
 ## Types
 
@@ -115,7 +115,7 @@ those files, of the sum of their sizes.
 | `image/nitf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
 | `image/pcx.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | 0 | 917 of 14449 |
 | `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 86 of 55024 |
-| `image/pif.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `image/pif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 264 of 264 |
 | `image/png.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `image/psx_tim.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1072 of 19232 |
 | `image/tga.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | 0 | 1086 of 15964 |
@@ -156,7 +156,7 @@ those files, of the sum of their sizes.
 | `network/udp_datagram.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 144 of 144 |
 | `network/pcap.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 2 | 5183 of 5614 |
 | `security/efivar_signature_list.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 12710 of 12710 |
-| `security/openpgp_message.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | - | - | - |
+| `security/openpgp_message.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 1183 of 1183 |
 | `serialization/asn1/asn1_der.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 2430 of 2430 |
 | `serialization/bson.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 294 of 321 |
 | `serialization/chrome_pak.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 109 of 177 |
@@ -340,9 +340,9 @@ those files, of the sum of their sizes.
 | `image/pcx.ksy` | `Tests/images/p_4_planes.pcx` | 136 | part: 128 | part: 128 | yes | same | 74 |
 | `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | no match | no match | yes | - | - |
 | `image/pcx_dcx.ksy` | `Tests/images/hopper.dcx` | 55024 | part: 12 | part: 12 | yes | same | 86 |
-| `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - | - |
-| `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - | - |
-| `image/pif.ksy` | `test_images/colorful/colorful_RGB332_rle.pif` | 60 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - | - |
+| `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | part: 28 | part: 28 | yes | same | 48 |
+| `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | part: 28 | part: 28 | yes | same | 156 |
+| `image/pif.ksy` | `test_images/colorful/colorful_RGB332_rle.pif` | 60 | part: 28 | part: 28 | yes | same | 60 |
 | `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
 | `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
 | `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
@@ -428,7 +428,7 @@ those files, of the sum of their sizes.
 | `security/efivar_signature_list.ksy` | `tests/machine0/data/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f` | 4801 | whole | whole | yes | same | 4801 |
 | `security/efivar_signature_list.ksy` | `tests/machine1/data/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f` | 4153 | whole | whole | yes | same | 4153 |
 | `security/efivar_signature_list.ksy` | `tests/machine0/data/dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f` | 3756 | whole | whole | yes | same | 3756 |
-| `security/openpgp_message.ksy` | `tests/data/keys/rpm.org-rsa-2048-test.pgp` | 1183 | not run: description refused: bits/under a condition | not run: description refused: bits/under a condition | - | - | - |
+| `security/openpgp_message.ksy` | `tests/data/keys/rpm.org-rsa-2048-test.pgp` | 1183 | whole | whole | yes | same | 1183 |
 | `serialization/asn1/asn1_der.ksy` | `src/crypto/x509/testdata/nist-pkits/certs/GoodCACert.crt` | 896 | whole | whole | yes | same | 896 |
 | `serialization/asn1/asn1_der.ksy` | `src/crypto/x509/testdata/nist-pkits/certs/ValidGeneralizedTimenotAfterDateTest8EE.crt` | 925 | whole | whole | yes | same | 925 |
 | `serialization/asn1/asn1_der.ksy` | `format/asn1/testdata/openssl.rsa.key.der` | 609 | whole | whole | yes | same | 609 |
