@@ -35,7 +35,7 @@ mod tests;
 mod unit;
 
 pub use check::PlanError;
-pub use run::{Error, Parsed, Span, run};
+pub use run::{Error, Parsed, Span, Work, run, run_counted};
 pub use unit::Unit;
 
 use crate::prim::Prim;

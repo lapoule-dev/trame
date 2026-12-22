@@ -45,24 +45,44 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What a run asked of the reference engine, whatever its answer. It is
+/// counted, not timed: the same plan over the same input always asks the
+/// same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Operations evaluated.
+    pub ops: u64,
+    /// Bytes that runs went over.
+    pub bytes: u64,
+}
+
 /// Runs a plan over an input. `Ok(None)` means the input does not match.
 pub fn run(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
-    plan.check().map_err(Error::Plan)?;
+    run_counted(plan, input).0
+}
+
+/// As [`run`], and says what the run asked of the engine.
+pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>, Work) {
+    if let Err(error) = plan.check() {
+        return (Err(Error::Plan(error)), Work::default());
+    }
     let nesting = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
     let mut machine = Machine {
         plan,
         input,
         spans: Vec::new(),
         nesting,
+        work: Work::default(),
     };
-    match machine.rule(0, &[], 0, input.len(), 0) {
+    let answer = match machine.rule(0, &[], 0, input.len(), 0) {
         Ok(end) => Ok(Some(Parsed {
             end,
             spans: machine.spans,
         })),
         Err(Stop::Fail) => Ok(None),
         Err(Stop::TooDeep) => Err(Error::TooDeep),
-    }
+    };
+    (answer, machine.work)
 }
 
 /// Why an operation did not match.
@@ -97,6 +117,7 @@ struct Machine<'a> {
     spans: Vec<Span>,
     /// How deep the operations of each rule nest.
     nesting: Vec<usize>,
+    work: Work,
 }
 
 // Each operation that contains others has its own function, kept out of
@@ -123,6 +144,7 @@ impl Machine<'_> {
     }
 
     fn op(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
+        self.work.ops += 1;
         let inside = At {
             depth: at.depth + 1,
             ..at
@@ -262,7 +284,7 @@ impl Machine<'_> {
 
     /// The operations that contain no other.
     #[inline(never)]
-    fn leaf(&self, op: &Op, slots: &mut Slots, at: At) -> Step {
+    fn leaf(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
         let At { pos, limit, .. } = at;
         let matched = |matches: bool, end: usize| if matches { Ok(end) } else { Err(Stop::Fail) };
         match op {
@@ -273,6 +295,7 @@ impl Machine<'_> {
                     .iter()
                     .take_while(|&&b| set.has(b))
                     .count();
+                self.work.bytes += run as u64;
                 matched(run >= *min as usize, pos + run)
             }
             Op::Prim { prim, into } => {
