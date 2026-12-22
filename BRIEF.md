@@ -109,23 +109,46 @@ Expected gaps for our purpose, to confirm or refute in M0:
 - **Licence.** The reference compiler is GPL. Write our own reader; each
   gallery description carries its own licence, to be recorded.
 
-### 5.2 Working hypothesis
+### 5.2 Decision: Kaitai's grammar, enriched
 
-Use `.ksy` as the interchange format and as ground truth. Internally, use:
+trame adopts the **grammar** of Kaitai Struct, meaning its constructs and
+their semantics, as the base of its own structure language. It does **not**
+adopt the `.ksy` file format as its representation.
 
-- a **search subset** of `.ksy`: the node kinds of 5.3;
-- **relation annotations** in `-trame-*` keys (derived lengths, counts,
-  offsets, checksums, plus evidence), so that every structure trame emits
-  remains a valid `.ksy` that standard tools can open.
+- **A native model.** The language is a typed Rust model of Kaitai's
+  constructs: types with `seq` and `instances`, parameters, enums, primitive
+  and bit-sized types, sizes and terminators, the three kinds of repetition,
+  `switch-on`, substreams, `process`, `contents` and `valid`, and the
+  expression language with `_root`, `_parent` and `_io`. Model it from the
+  public documentation; do not port compiler source.
+- **Enriched.** First-class constructs that Kaitai lacks are added to the
+  grammar itself, not bolted on as comments:
+  - derived fields with an explicit relation (`len_of`, `count_of`,
+    `offset_of`, arithmetic);
+  - checksums over a declared region;
+  - explicit `Opaque` regions;
+  - two-way semantics: every construct must serialize as well as parse;
+  - evidence on every node: support, cost, trials, confidence.
+- **`.ksy` is a doorway.** An importer loads gallery descriptions, which give
+  ground truth for M0 and the benchmark. An exporter comes later for
+  interoperability and is lossy: enrichments are dropped, or carried in
+  `-`-prefixed keys that Kaitai tools ignore.
+- **Own syntax.** trame stores structures in its own versioned form, chosen
+  in M0 (a serialisation of the model is enough to start).
+- **Wide representation, narrow search.** The grammar can represent far more
+  than search is allowed to generate. Search works in the fragment of 5.3,
+  which grows only when the benchmark requires it.
 
-M0 either confirms this or replaces it.
+M0 checks that the grammar, as modelled, represents the chosen real formats,
+and lists exactly which enrichments were needed.
 
-### 5.3 Internal language
+### 5.3 Search fragment
 
-Rough correspondence: `Seq` ~ `seq`; `Repeat` ~ `repeat`; `Switch` ~
-`switch-on`; `Field` ~ primitive types; `Magic` ~ `contents`; `At` ~
-`instances` with `pos`; `Compressed` ~ `process`; `Derived` and the evidence
-have no `.ksy` equivalent and go into annotations.
+This is the part of the grammar that search may generate. In Kaitai terms:
+`Seq` is `seq`; `Repeat` is `repeat`; `Switch` is `switch-on`; `Field` is a
+primitive type; `Magic` is `contents`; `At` is an instance with `pos`;
+`Compressed` is `process`. `Chain`, `Derived`, `Opaque` and the evidence are
+enrichments.
 
 A structure is a typed tree. Every node is addressed relative to its parent,
 never by absolute file offset, so a subtree stays meaningful when moved or
@@ -157,26 +180,28 @@ Requirements:
 - Each node declares its **dependencies**: the nodes whose value decides where
   it starts, how long it is, or how often it repeats.
 
-Keep the language small. Add a node kind only when a benchmark format cannot
-be expressed without it. Whether bit-sized fields are needed is decided by M0.
+Keep the search fragment small. Add a construct to it only when a benchmark
+format cannot be found without it. Whether bit-sized fields are needed is decided by M0.
 
 ### 5.4 Sufficiency study (milestone M0)
 
-1. Write a `.ksy` **interpreter** in Rust: it loads a description at run
-   time, parses a file into our tree and tells, for every byte, which field
-   covers it. No code generation.
+1. Model the grammar in Rust, then write a `.ksy` importer and an
+   **interpreter**: it takes a description at run time, parses a file into
+   our tree and tells, for every byte, which field covers it. No code
+   generation.
 2. Pick about 40 gallery formats for variety, with real files: chunked
    (PNG, RIFF), pointer-based (ZIP, ELF, TIFF), tag-length-value, fixed
    records (pcap, DBF), bit fields (GIF), compressed parts, nested containers.
 3. For each format record: does our interpreter parse it fully; which
-   constructs it uses; can it be lowered to the internal language without
-   loss; does it round-trip byte for byte; which relations had to be
-   annotated by hand, and can the `expr` language state them.
+   constructs it uses; does it round-trip byte for byte; which enrichments
+   were needed (relations, checksums, anything else), and can the
+   expression language state them.
 4. Count construct usage over the **whole** gallery (static scan of all
-   descriptions) to know what the subset leaves out.
+   descriptions) to know what the model must cover first.
 5. Write the report: coverage table, missing constructs by frequency, and a
-   recommendation among (a) subset plus annotations is enough, (b) named
-   extensions are required, (c) another representation is needed.
+   recommendation among (a) the grammar plus the listed enrichments is
+   enough, (b) some Kaitai constructs do not fit two-way semantics and must
+   be redesigned, (c) another base grammar is needed.
 
 By-product: per-byte labels on real files, which are the real half of the
 benchmark and later training data.
@@ -421,8 +446,9 @@ Metrics:
 
 ```
 crates/
-  trame-core        views, node language, parse and serialize, hashing
-  trame-ksy         reader and writer for the supported .ksy subset and annotations
+  trame-core        views, structure language (Kaitai's grammar, enriched),
+                    parse and serialize, hashing
+  trame-ksy         importer, and later exporter, for .ksy files
   trame-judge       gates, costs, ledger, held-out records, confidence
   trame-engines     exact, statistical and pattern engines
   trame-relations   exact expression search, checksum search
@@ -441,7 +467,7 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 
 | | Deliverable | Accept if | Otherwise |
 |---|---|---|---|
-| **M0** | Representation: `.ksy` interpreter, internal language, parser and serializer on existing formats; sufficiency report (5.4) | At least 80 % of the chosen formats parse fully and 60 % round-trip byte for byte once annotated; every failure is tied to a named missing construct | Extend the language or change representation before going on |
+| **M0** | Representation: Kaitai's grammar modelled in Rust and enriched, `.ksy` importer, interpreter and serializer on existing formats; sufficiency report (5.4) | At least 80 % of the chosen formats parse fully and 60 % round-trip byte for byte once annotated; every failure is tied to a named missing construct | Extend the language or change representation before going on |
 | **M1** | Benchmark: synthetic generator with per-byte labels, metrics, sealed split; real formats come from M0 | Ground truth round-trips on every benchmark sample | Fix before anything else |
 | **M2** | Judge: gates, costs, ledger, held-out records | **Oracle test:** the true structure ranks first against at least 100 decoys (shifted fields, flipped endianness, blob, over-segmentation) on 90 % of formats; no structure on 99 % of null files | Below 80 %: rework the judge; do not start search |
 | **M3** | Base engines and greedy assembly (R0) | Beats "everything opaque" on 80 % of development formats; still silent on null inputs | Improve engines |
@@ -498,8 +524,8 @@ rules, with every surprising gain audited for evaluator exploitation.
 
 ## 14. Open decisions for Laurent
 
-1. After the M0 report: keep the `.ksy` subset plus annotations, extend it, or
-   change representation.
+1. After the M0 report: the final list of enrichments, and trame's own
+   syntax for stored structures.
 2. Licence. Suggested: MIT or Apache-2.0, as in the other lapoule-dev crates.
 3. List of real formats for the benchmark, and where their files come from.
 4. Priority of the `.ksy` export against a native Rust parser generator.
