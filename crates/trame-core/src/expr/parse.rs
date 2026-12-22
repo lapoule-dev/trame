@@ -296,8 +296,8 @@ impl Parser {
         Ok(ty)
     }
 
-    /// Comma-separated expressions up to `close`, which is consumed. Also
-    /// returns the depth of the deepest item.
+    /// Comma-separated expressions up to `close`, which is consumed. A comma
+    /// may follow the last item. Also returns the depth of the deepest item.
     fn list(&mut self, close: &str) -> Result<(Vec<Expr>, usize), ParseError> {
         let mut items = Vec::new();
         let mut below = 0;
@@ -312,6 +312,9 @@ impl Parser {
                 return Ok((items, below));
             }
             self.expect_op(",")?;
+            if self.eat_op(close) {
+                return Ok((items, below));
+            }
         }
     }
 
@@ -410,6 +413,11 @@ mod tests {
         assert_eq!(show(r#""a\"b\n" + 'c\d'"#), r#"("a\"b\n" + "c\\d")"#);
         assert_eq!(show("[1, [2, 3], true]"), "[1, [2, 3], true]");
         assert_eq!(show("[]"), "[]");
+        assert_eq!(show("[1, [2, 3,], ]"), "[1, [2, 3]]");
+        assert_eq!(show("s.substring(1, 2,)"), "s.substring(1, 2)");
+        assert_eq!(show("1500. + x / 2.5e3"), "(1500.0 + (x / 2500.0))");
+        // A dot followed by a name is always a member access.
+        assert_eq!(show("2.e3"), "2.e3");
         let max = i128::MAX.to_string();
         assert_eq!(parse(&max), Ok(Expr::Int(i128::MAX)));
         assert!(parse("170141183460469231731687303715884105728").is_err());
@@ -482,6 +490,9 @@ mod tests {
             ("a and or", 6),
             ("x.as<", 5),
             ("[1,", 3),
+            ("[,]", 1),
+            ("[1,,]", 3),
+            ("1..2", 3),
             ("1 + )", 4),
         ] {
             let e = parse(src).expect_err(src);

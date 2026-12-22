@@ -83,8 +83,9 @@ fn lex_number(src: &str, start: usize) -> Result<(Tok, usize), ParseError> {
     }
     if radix == 10 {
         let mut float = false;
-        // `1.5` is a float; `1.to_s` is a method call on an integer.
-        if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        // `1.5` and `1.` are floats; `1.to_s` is a method call on an integer.
+        let names_a_member = |c: &u8| c.is_ascii_alphabetic() || *c == b'_';
+        if b.get(i) == Some(&b'.') && !b.get(i + 1).is_some_and(names_a_member) {
             float = true;
             i += 1;
             while i < b.len() && b[i].is_ascii_digit() {
