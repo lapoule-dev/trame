@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 173 | 257 | 271 |
-| of which nothing is left unread | 145 | 255 | 269 |
+| Lowered to a plan | 178 | 257 | 277 |
+| of which nothing is left unread | 149 | 255 | 275 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,7 +70,7 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 68 of the 339.** The first lines of the output:
+**Of the lowering, 62 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
@@ -82,11 +82,13 @@ nothing left unread.
 | A type that no description defines | 4 | 3 |
 | `parent` set on a field | 3 | 1 |
 
-Then `rol` (3 descriptions) and `ror` (2), bit fields under a condition,
-repeated, or over more than eight bytes (2 each), `zlib` (2), and
-constructs that stop one description each.
+Then `rol` (3 descriptions) and `ror` (2), `zlib` (2), and constructs
+that stop one description each.
 
-A structure read up to a terminator stood in the way of 8 descriptions,
+Bit fields under a condition, repeated, or over more than eight bytes
+stood in the way of 2 descriptions each: all six are lowered, and no bit
+field is refused any more (brief, section 14, point 51). A structure
+read up to a terminator stood in the way of 8 descriptions,
 and one read in bytes that a terminator or padding cuts of 3: they are
 lowered (brief, section 14, point 50). Eight more descriptions are
 lowered for it; the three others wait for a `process` or for bytes as a
@@ -103,7 +105,7 @@ an open point (brief, section 14, point 44).
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
   the values a parser must find in given bytes: they are compared in
-  [another report](2026-12-22-kaitai-suite.md), where 247 pass.
+  [another report](2026-12-22-kaitai-suite.md), where 253 pass.
 - The suite also holds 156 descriptions that a parser must refuse
   (`formats_err`). A first look: `ksy-import`, given
   `kaitai/tests/formats_err`, refuses 43 and accepts 113. By the

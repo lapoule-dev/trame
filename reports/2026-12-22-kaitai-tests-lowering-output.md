@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 271 (79.9 %)
-- Lowered with nothing left unread: 269 (79.4 %)
-- Refused: 68
+- Lowered: 277 (81.7 %)
+- Lowered with nothing left unread: 275 (81.1 %)
+- Refused: 62
 - Not read: 0
 
 ## What stands in the way
@@ -24,9 +24,6 @@
 | `expr/array` | 3 | 3 | 1 |
 | `expr/bytes: length` | 3 | 3 | 1 |
 | `process/rol` | 3 | 4 | 1 |
-| `bits/over more than eight bytes` | 2 | 2 | 2 |
-| `bits/repeated` | 2 | 2 | 2 |
-| `bits/under a condition` | 2 | 6 | 2 |
 | `expr/bytes as a value` | 2 | 2 | 1 |
 | `expr/element of a parameter` | 2 | 3 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
@@ -68,8 +65,8 @@
 | `bits_simple_le.ksy` | 1 | 13 | 0 | |
 | `bits_unaligned_b32_be.ksy` | 1 | 3 | 0 | |
 | `bits_unaligned_b32_le.ksy` | 1 | 3 | 0 | |
-| `bits_unaligned_b64_be.ksy` | | | | `bits/over more than eight bytes` |
-| `bits_unaligned_b64_le.ksy` | | | | `bits/over more than eight bytes` |
+| `bits_unaligned_b64_be.ksy` | 1 | 3 | 0 | |
+| `bits_unaligned_b64_le.ksy` | 1 | 3 | 0 | |
 | `buffered_struct.ksy` | 2 | 7 | 0 | |
 | `bytes_eos_pad_term.ksy` | 5 | 8 | 0 | |
 | `bytes_pad_term.ksy` | 1 | 4 | 0 | |
@@ -147,9 +144,9 @@
 | `expr_if_int_ops.ksy` | | | | `process/xor` |
 | `expr_int_div.ksy` | 1 | 2 | 0 | |
 | `expr_io_eof.ksy` | 2 | 4 | 0 | |
-| `expr_io_eof_bits.ksy` | | | | `bits/under a condition` |
+| `expr_io_eof_bits.ksy` | 1 | 6 | 0 | |
 | `expr_io_pos.ksy` | 2 | 5 | 0 | |
-| `expr_io_pos_bits.ksy` | | | | `bits/under a condition` |
+| `expr_io_pos_bits.ksy` | 2 | 8 | 0 | |
 | `expr_io_ternary.ksy` | 3 | 5 | 0 | |
 | `expr_mod.ksy` | 1 | 2 | 0 | |
 | `expr_ops_parens.ksy` | 1 | 0 | 0 | |
@@ -271,8 +268,8 @@
 | `process_xor_const.ksy` | | | | `process/xor` |
 | `process_xor_value.ksy` | | | | `process/xor` |
 | `recursive_one.ksy` | 2 | 3 | 0 | |
-| `repeat_eos_bits_b1.ksy` | | | | `bits/repeated` |
-| `repeat_eos_bits_b4.ksy` | | | | `bits/repeated` |
+| `repeat_eos_bits_b1.ksy` | 1 | 9 | 0 | |
+| `repeat_eos_bits_b4.ksy` | 1 | 3 | 0 | |
 | `repeat_eos_bytes.ksy` | 1 | 2 | 0 | |
 | `repeat_eos_bytes_pad.ksy` | 1 | 2 | 0 | |
 | `repeat_eos_bytes_pad_term.ksy` | 1 | 2 | 0 | |

@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **173** | **89.2 %** |
-| of which nothing is left unread | 145 | 74.7 % |
-| Refused | 21 | 10.8 % |
+| **Lowered to a plan** | **178** | **91.8 %** |
+| of which nothing is left unread | 149 | 76.8 % |
+| Refused | 16 | 8.2 % |
 
-Nine measures were taken, each with the command above:
+Ten measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -47,6 +47,7 @@ Nine measures were taken, each with the command above:
 | With instances read at a position | 162 (83.5 %) | 133 |
 | With elements of arrays and their number | 168 (86.6 %) | 141 |
 | With casts (`.as<type>`) | 173 (89.2 %) | 145 |
+| With bit fields wherever they stand | 178 (91.8 %) | 149 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -60,7 +61,11 @@ instance read at a position, named in an expression, stood in the way of
 now read them all. An element of an array stood in the way of 16, its
 last element of 4 and its number of 3; 6 more descriptions are lowered
 with them. A cast stood in the way of 7, and alone in the way of 5, which
-are lowered with it.
+are lowered with it. A bit field whose place in a byte depends on a
+value, under a condition, repeated or in a choice of types, stood in
+the way of 7, and alone in the way of 5, which are lowered with it:
+`some_ip`, `some_ip_container`, `openpgp_message`, `pif` and
+`mifare_classic`.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -74,7 +79,7 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 28 of the 173 plans leave
+expression needs it, and the plan says which: 29 of the 178 plans leave
 some unread. At the seventh measure, when they were 29 of 162, what kept
 them out was, most often first: an element of an array, an instance with
 no position, a value of a structure that is still being read, a division
@@ -87,17 +92,16 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| A bit field under a condition | 3 | 3 |
 | `zlib` | 3 | 2 |
 | More than 16 numbers kept by a rule | 3 | 1 |
-| Parameters on the first type | 3 | 1 |
+| Parameters on the first type | 3 | 2 |
 | A check on a structure | 3 | 0 |
 
 The three descriptions that take parameters on their first type are
 written to be used by another description, and nobody calls them here.
-Then come, with 2 descriptions each: bit fields in a choice of types or
-repeated, an element of bytes, a member of a parameter, a part of a
-string, a string turned into a number. A rule has 16 slots for the
+Then come, with 2 descriptions each: an element of bytes, a member of a
+parameter, a part of a string, a string turned into a number. No bit
+field is refused any more. A rule has 16 slots for the
 numbers it keeps: `rpm` needs 18, and two descriptions that a cast no
 longer stops, `zchunk` and `gguf`, now stop there among other things.
 
@@ -282,10 +286,16 @@ bytes. Two bit fields of one byte have the same span, and which bits are
 whose is not in the plan. The number of a bit field is exact: it is worked
 out from those bytes.
 
-Seven descriptions have bit fields a plan does not say, two of them with
-nothing else in the way. In all of them, where the bits are depends on a
-value: a bit field under a condition (3 descriptions), repeated (2), or one
-of the types a value chooses among (2).
+Seven descriptions had bit fields a plan did not say. In all of them,
+where the bits are depends on a value: a bit field under a condition (3
+descriptions), repeated (2), or one of the types a value chooses among
+(2). Since the tenth measure they are lowered: the lowering follows, for
+each field, how many bits of a byte may be taken where it starts, and a
+slot of the rule says which when several can be. Five of the seven are
+lowered with it; `bcd` and `dcmp_2` wait for parameters on the first
+type. What is still refused of bit fields, by name, is met by no
+description of the gallery or of Kaitai's test suite (brief, section 14,
+point 51).
 
 ## Where a plan and Kaitai differ
 

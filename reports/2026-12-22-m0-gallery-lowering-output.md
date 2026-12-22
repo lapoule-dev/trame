@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 173 (89.2 %)
-- Lowered with nothing left unread: 145 (74.7 %)
-- Refused: 21
+- Lowered: 178 (91.8 %)
+- Lowered with nothing left unread: 149 (76.8 %)
+- Refused: 16
 - Not read: 0
 
 ## What stands in the way
@@ -14,13 +14,10 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `bits/under a condition` | 3 | 7 | 3 |
 | `process/zlib` | 3 | 7 | 2 |
 | `type/more than 16 values kept` | 3 | 5 | 1 |
-| `type/parameters on the first type` | 3 | 3 | 1 |
+| `type/parameters on the first type` | 3 | 3 | 2 |
 | `valid/on a structure` | 3 | 27 | 0 |
-| `bits/in a choice of types` | 2 | 2 | 1 |
-| `bits/repeated` | 2 | 3 | 1 |
 | `expr/element of bytes` | 2 | 2 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/method: substring` | 2 | 3 | 0 |
@@ -62,7 +59,7 @@
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 2 | 8 | 1 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
-| `common/bcd.ksy` | | | | `bits/in a choice of types`, `type/parameters on the first type` |
+| `common/bcd.ksy` | | | | `type/parameters on the first type` |
 | `common/bytes_with_io.ksy` | 1 | 1 | 0 | |
 | `common/dos_datetime.ksy` | 3 | 8 | 0 | |
 | `common/riff.ksy` | 8 | 22 | 1 | |
@@ -105,7 +102,7 @@
 | `filesystem/vmware_vmdk.ksy` | 3 | 26 | 0 | |
 | `filesystem/zx_spectrum_tap.ksy` | 6 | 19 | 0 | |
 | `firmware/andes_firmware.ksy` | 2 | 9 | 0 | |
-| `firmware/broadcom_trx.ksy` | 6 | 14 | 1 | |
+| `firmware/broadcom_trx.ksy` | 9 | 32 | 1 | |
 | `firmware/dfu.ksy` | 6 | 34 | 0 | |
 | `firmware/ines.ksy` | 8 | 35 | 0 | |
 | `firmware/uf2.ksy` | | | | `expr/bytes: first`, `expr/bytes: last` |
@@ -134,7 +131,7 @@
 | `geospatial/shapefile_main.ksy` | 21 | 132 | 0 | |
 | `hardware/dtb.ksy` | 9 | 30 | 0 | |
 | `hardware/edid.ksy` | 4 | 55 | 0 | |
-| `hardware/mifare/mifare_classic.ksy` | | | | `bits/repeated` |
+| `hardware/mifare/mifare_classic.ksy` | 11 | 32 | 4 | |
 | `image/bmp.ksy` | 16 | 66 | 0 | |
 | `image/dicom.ksy` | 5 | 33 | 0 | |
 | `image/exif.ksy` | 7 | 22 | 2 | |
@@ -146,7 +143,7 @@
 | `image/nitf.ksy` | | | | `expr/method: substring`, `expr/string: to_i` |
 | `image/pcx.ksy` | 5 | 25 | 0 | |
 | `image/pcx_dcx.ksy` | 7 | 30 | 0 | |
-| `image/pif.ksy` | | | | `bits/in a choice of types` |
+| `image/pif.ksy` | 5 | 18 | 0 | |
 | `image/png.ksy` | | | | `expr/element of bytes`, `expr/method: substring`, `expr/method: to_s`, `expr/string: length`, `process/zlib` |
 | `image/psx_tim.ksy` | 2 | 10 | 0 | |
 | `image/tga.ksy` | 4 | 36 | 0 | |
@@ -166,7 +163,7 @@
 | `macos/mac_os_resource_snd.ksy` | 9 | 45 | 0 | |
 | `macos/resource_compression/dcmp_0.ksy` | 12 | 27 | 0 | |
 | `macos/resource_compression/dcmp_1.ksy` | 9 | 14 | 0 | |
-| `macos/resource_compression/dcmp_2.ksy` | | | | `bits/repeated`, `expr/member of a parameter`, `type/parameters on the first type` |
+| `macos/resource_compression/dcmp_2.ksy` | | | | `expr/member of a parameter`, `type/parameters on the first type` |
 | `macos/resource_compression/dcmp_variable_length_integer.ksy` | 1 | 3 | 0 | |
 | `macos/resource_fork.ksy` | 13 | 54 | 1 | |
 | `media/android_opengl_shaders_cache.ksy` | 5 | 19 | 0 | |
@@ -204,8 +201,8 @@
 | `network/rtcp_payload.ksy` | 13 | 54 | 2 | |
 | `network/rtp_packet.ksy` | 3 | 15 | 0 | |
 | `network/rtpdump.ksy` | 5 | 31 | 0 | |
-| `network/some_ip/some_ip.ksy` | | | | `bits/under a condition` |
-| `network/some_ip/some_ip_container.ksy` | | | | `bits/under a condition` |
+| `network/some_ip/some_ip.ksy` | 25 | 95 | 0 | |
+| `network/some_ip/some_ip_container.ksy` | 26 | 97 | 0 | |
 | `network/some_ip/some_ip_sd.ksy` | 21 | 76 | 0 | |
 | `network/some_ip/some_ip_sd_entries.ksy` | 5 | 19 | 0 | |
 | `network/some_ip/some_ip_sd_options.ksy` | 14 | 47 | 0 | |
@@ -218,7 +215,7 @@
 | `scientific/spectroscopy/avantes_roh60.ksy` | | | | `expr/a float as a value` |
 | `scientific/spectroscopy/specpr.ksy` | 10 | 55 | 0 | |
 | `security/efivar_signature_list.ksy` | 4 | 21 | 0 | |
-| `security/openpgp_message.ksy` | | | | `bits/under a condition` |
+| `security/openpgp_message.ksy` | 32 | 85 | 0 | |
 | `security/ssh_public_key.ksy` | 8 | 18 | 0 | |
 | `serialization/asn1/asn1_der.ksy` | 6 | 13 | 0 | |
 | `serialization/bson.ksy` | 14 | 42 | 0 | |
