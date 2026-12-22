@@ -12,6 +12,9 @@
 //! in another, is not compiled again. A program is the code of its rules
 //! and one record per rule that ties them together.
 //!
+//! A plan need not be compiled before it runs: a [`Tiered`] plan starts in
+//! the reference engine and is compiled when that pays.
+//!
 //! A unit can also travel. [`ir`] prints the intermediate representation
 //! of the units of a plan as text, and [`Units::learn`] compiles that text
 //! on a machine of the same kind without building it again.
@@ -22,6 +25,9 @@
 mod emit;
 #[cfg(test)]
 mod tests;
+pub mod tier;
+
+pub use tier::Tiered;
 
 use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::OwnedTargetIsa;
@@ -31,7 +37,9 @@ use cranelift_module::{Linkage, Module, default_libcall_names};
 use emit::{Context, record};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 use trame_core::hash::Hash;
 use trame_core::plan::{Error, Parsed, Plan, PlanError, Rule, Span, Unit};
 
@@ -182,6 +190,9 @@ impl Drop for Code {
 #[derive(Default)]
 pub struct Units {
     known: Mutex<HashMap<Hash, Arc<Code>>>,
+    /// How many times what is kept has changed: a plan that waits to be
+    /// compiled works its cost out again when this moves.
+    changes: AtomicU64,
 }
 
 impl Units {
@@ -207,12 +218,14 @@ impl Units {
     /// Forgets every unit. Programs keep theirs.
     pub fn clear(&self) {
         self.known().clear();
+        self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Keeps `code` for the unit `key`, unless another thread was first:
     /// the code that is kept is the one every program gets.
     fn keep(&self, key: Hash, code: Code) -> Arc<Code> {
         let mut known = self.known();
+        self.changes.fetch_add(1, Ordering::Relaxed);
         known.entry(key).or_insert_with(|| Arc::new(code)).clone()
     }
 
@@ -233,6 +246,34 @@ impl Units {
             });
         }
         Ok(Program::link(&units, codes))
+    }
+
+    /// How long compiling this plan is expected to take: nothing for the
+    /// units that are kept, and for each of the others a time that follows
+    /// its size ([`tier::compiling`]). It is computed, not measured: the
+    /// same plan with the same units kept always costs the same.
+    pub fn cost(&self, plan: &Plan) -> Result<Duration, CompileError> {
+        let parts: Vec<(Hash, usize)> = units(plan)?
+            .iter()
+            .map(|unit| (unit.key, unit.size))
+            .collect();
+        Ok(self.expected(&parts))
+    }
+
+    /// The same, for units given by key and size.
+    pub(crate) fn expected(&self, parts: &[(Hash, usize)]) -> Duration {
+        let known = self.known();
+        let missing: HashMap<Hash, usize> = parts
+            .iter()
+            .filter(|(key, _)| !known.contains_key(key))
+            .copied()
+            .collect();
+        missing.values().map(|size| tier::compiling(*size)).sum()
+    }
+
+    /// How many times what is kept has changed.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
     }
 
     /// Compiles the units of this plan that are not kept yet from the text

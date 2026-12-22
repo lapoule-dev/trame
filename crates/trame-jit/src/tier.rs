@@ -1,0 +1,233 @@
+//! Tiers: a plan runs in the reference engine until compiling it pays.
+//!
+//! Compiled code is how a plan normally runs, whatever it runs over. But
+//! compiling takes time, which follows the size of the plan, and that time
+//! is earned back only over enough input. So, as a Java virtual machine
+//! does, a [`Tiered`] plan may start in the reference engine.
+//!
+//! The rule: the plan is compiled as soon as the time it has spent in the
+//! reference engine, plus the time it would spend there on the input that
+//! is announced, reaches the time compiling is expected to take. A plan
+//! that never gets that far is never compiled, and loses nothing. One that
+//! does has spent in the reference engine what compiling costs, at most:
+//! about twice the better of the two choices, without knowing what is to
+//! come.
+//!
+//! No clock is read, here as in a Java virtual machine, which counts calls
+//! and loops. The reference engine counts what a run asks of it
+//! ([`Work`]), compiling is expected to take a time that follows the size
+//! of the units that are not compiled yet ([`Units::cost`]), and the
+//! constants below turn both into nanoseconds. So the same plan over the
+//! same inputs is compiled at the same input, on any machine (brief, 8.4).
+//!
+//! A plan whose units are all compiled already costs nothing, and is
+//! compiled at once. The cost of a plan that waits falls when another plan
+//! has a unit of it compiled.
+//!
+//! The tier changes when an answer comes, never the answer: both engines
+//! agree on every plan and every input.
+
+use crate::{CompileError, Program, Units};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use trame_core::hash::Hash;
+use trame_core::plan::{Error, Parsed, Plan, Span, Work, run_counted};
+
+// The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
+// tables show what they expect next to what was measured: report of
+// 2026-12-22 on tiers. What matters is how the first three compare with the
+// last two, which a faster machine changes little.
+
+/// Nanoseconds the reference engine is expected to take for a run, before
+/// its first operation.
+const RUN: u64 = 150;
+/// The same for an operation.
+const OP: u64 = 6;
+/// The same for a byte of a run of bytes, in hundredths of a nanosecond.
+const RUN_BYTE: u64 = 65;
+/// Nanoseconds compiling a unit is expected to take whatever its size.
+const UNIT: u64 = 100_000;
+/// The same for each byte of the writing of a unit.
+const UNIT_BYTE: u64 = 1_500;
+
+/// What the reference engine is expected to take for this work, done in
+/// this many runs.
+pub fn reference(work: Work, runs: u64) -> Duration {
+    let ops = work.ops.saturating_mul(OP);
+    let bytes = work.bytes.saturating_mul(RUN_BYTE) / 100;
+    let runs = runs.saturating_mul(RUN);
+    Duration::from_nanos(ops.saturating_add(bytes).saturating_add(runs))
+}
+
+/// What compiling a unit of this size is expected to take.
+pub fn compiling(size: usize) -> Duration {
+    Duration::from_nanos(UNIT + UNIT_BYTE * size as u64)
+}
+
+/// Whether a plan is due to be compiled: it has spent `spent` nanoseconds
+/// in the reference engine over `bytes` bytes, `coming` more bytes are
+/// expected, and compiling is expected to take `cost` nanoseconds.
+pub(crate) fn due(spent: u64, bytes: u64, coming: u64, cost: u64) -> bool {
+    // What is to come is expected to go at the pace of what came.
+    let ahead = match bytes {
+        0 => 0,
+        _ => u128::from(spent) * u128::from(coming) / u128::from(bytes),
+    };
+    let ahead = u64::try_from(ahead).unwrap_or(u64::MAX);
+    spent.saturating_add(ahead) >= cost
+}
+
+/// A plan that runs in the reference engine until compiling it pays.
+pub struct Tiered {
+    plan: Plan,
+    units: Arc<Units>,
+    /// The key and the size of each unit of the plan.
+    parts: Vec<(Hash, usize)>,
+    program: OnceLock<Program>,
+    /// Raised by the thread that compiles. The others go on in the
+    /// reference engine meanwhile.
+    compiling: AtomicBool,
+    /// What compiling is expected to take, in nanoseconds, and how many
+    /// changes `units` had seen when that was worked out.
+    cost: AtomicU64,
+    seen: AtomicU64,
+    /// The runs made in the reference engine: how many, what they asked of
+    /// it, and the bytes they were given.
+    runs: AtomicU64,
+    ops: AtomicU64,
+    run_bytes: AtomicU64,
+    bytes: AtomicU64,
+    /// Bytes this plan is expected to run over in all, when that is known.
+    corpus: AtomicU64,
+}
+
+impl Tiered {
+    /// Takes a plan, whose code will be shared through `units`. The plan is
+    /// compiled at once when nothing of it is left to compile.
+    pub fn new(plan: Plan, units: Arc<Units>) -> Result<Tiered, CompileError> {
+        let parts = crate::units(&plan)?
+            .iter()
+            .map(|unit| (unit.key, unit.size))
+            .collect();
+        let tiered = Tiered {
+            plan,
+            units,
+            parts,
+            program: OnceLock::new(),
+            compiling: AtomicBool::new(false),
+            cost: AtomicU64::new(0),
+            // No store has seen this many changes: the cost is worked out
+            // at the first question.
+            seen: AtomicU64::new(u64::MAX),
+            runs: AtomicU64::new(0),
+            ops: AtomicU64::new(0),
+            run_bytes: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            corpus: AtomicU64::new(0),
+        };
+        if tiered.cost().is_zero() {
+            tiered.compile();
+        }
+        Ok(tiered)
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// Where the code of the plan is kept.
+    pub fn units(&self) -> &Arc<Units> {
+        &self.units
+    }
+
+    /// Says how many bytes the plan will run over in all, runs already made
+    /// included. Without it, only what was spent counts.
+    pub fn expect(&self, corpus: u64) {
+        self.corpus.store(corpus, Ordering::Relaxed);
+    }
+
+    /// Whether the plan now runs as machine code.
+    pub fn compiled(&self) -> bool {
+        self.program.get().is_some()
+    }
+
+    /// What compiling the plan is expected to take, now: nothing for the
+    /// units that are compiled already, whoever had them compiled.
+    pub fn cost(&self) -> Duration {
+        let changes = self.units.changes();
+        if self.seen.load(Ordering::Relaxed) != changes {
+            let cost = self.units.expected(&self.parts).as_nanos() as u64;
+            self.cost.store(cost, Ordering::Relaxed);
+            self.seen.store(changes, Ordering::Relaxed);
+        }
+        Duration::from_nanos(self.cost.load(Ordering::Relaxed))
+    }
+
+    /// What the runs made in the reference engine are expected to have
+    /// taken.
+    pub fn spent(&self) -> Duration {
+        let work = Work {
+            ops: self.ops.load(Ordering::Relaxed),
+            bytes: self.run_bytes.load(Ordering::Relaxed),
+        };
+        reference(work, self.runs.load(Ordering::Relaxed))
+    }
+
+    fn compile(&self) {
+        if self.compiling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // A plan that cannot be compiled here goes on in the reference
+        // engine: the flag stays up and nothing tries again.
+        if let Ok(program) = self.units.compile(&self.plan) {
+            let _ = self.program.set(program);
+        }
+    }
+
+    /// The program, once there is one; compiles first when it is time,
+    /// given that `next` more bytes are about to be run.
+    fn program(&self, next: usize) -> Option<&Program> {
+        if let Some(program) = self.program.get() {
+            return Some(program);
+        }
+        let spent = self.spent().as_nanos() as u64;
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        let left = self.corpus.load(Ordering::Relaxed).saturating_sub(bytes);
+        let cost = self.cost().as_nanos() as u64;
+        if due(spent, bytes, left.max(next as u64), cost) {
+            self.compile();
+        }
+        self.program.get()
+    }
+
+    /// Runs the plan over an input, in the reference engine or as machine
+    /// code. The answer is the same.
+    pub fn run(&self, input: &[u8]) -> Result<Option<Parsed>, Error> {
+        match self.program(input.len()) {
+            Some(program) => program.run(input),
+            None => self.reference(input),
+        }
+    }
+
+    /// As [`Tiered::run`], with the spans in a list the caller keeps.
+    pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
+        if let Some(program) = self.program(input.len()) {
+            return program.run_into(input, spans);
+        }
+        spans.clear();
+        Ok(self.reference(input)?.map(|parsed| {
+            *spans = parsed.spans;
+            parsed.end
+        }))
+    }
+
+    fn reference(&self, input: &[u8]) -> Result<Option<Parsed>, Error> {
+        let (answer, work) = run_counted(&self.plan, input);
+        self.runs.fetch_add(1, Ordering::Relaxed);
+        self.ops.fetch_add(work.ops, Ordering::Relaxed);
+        self.run_bytes.fetch_add(work.bytes, Ordering::Relaxed);
+        self.bytes.fetch_add(input.len() as u64, Ordering::Relaxed);
+        answer
+    }
+}

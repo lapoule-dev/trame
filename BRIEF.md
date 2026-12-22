@@ -311,8 +311,11 @@ They are not walked node by node with name lookups either.
   engine may start a structure in the reference executor and compile it
   once the time compiling saves exceeds the time it costs, estimated from
   the size of the structure and from the bytes left to run. A unit found in
-  the cache costs nothing to compile and is used at once. Both tiers give
-  the same result, so the choice changes times and never results (8.4).
+  the cache costs nothing to compile and is used at once. No clock is read:
+  the reference executor counts what a run asks of it, and constants turn
+  those counts and the size of the structure into times, so a structure is
+  compiled at the same input on every machine. Both tiers give the same
+  result, so the choice changes times and never results (8.4).
 - **Native kernels.** Reading, writing and decoding whole columns of each
   primitive are written once, by macro, and compiled ahead of time, so the
   Rust compiler vectorises them. Generated code calls them for bulk work.
@@ -834,10 +837,15 @@ Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
     To confirm against section 3.
 18. **Tier rule (5.8).** Reading to confirm: a structure is compiled when
     the bytes it is expected to run on, times the time saved per byte,
-    exceed the cost of compiling, estimated from its size. The first
-    constants come from the report of 2026-12-22 on run times and are to be
-    fitted again on a corpus. The tier is part of no cache key and of no
-    result.
+    exceed the cost of compiling, estimated from its size. As implemented,
+    it is compiled once the time its runs in the reference executor are
+    expected to have taken, plus the time the bytes that are announced
+    would take there, reaches the time compiling its units that are not
+    compiled yet is expected to take; unannounced, that is within twice
+    the better choice. The times are computed from counts. The constants
+    come from the report of 2026-12-22 on tiers, seven small files on one
+    machine, and are to be fitted again on a corpus. The tier is part of no
+    cache key and of no result.
 19. **What a unit is (5.8).** Reading to confirm: a unit is a named piece,
     that is a type, a layer or a composite; the nodes inside it are
     compiled in line. As implemented, it is a rule of a plan, and its key

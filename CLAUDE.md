@@ -149,9 +149,9 @@ crates/
                 units (a rule as its code sees it, and its key), plans
                 written by hand for known layouts and syntaxes
     hash        content hashes
-  trame-jit     plans compiled to machine code with Cranelift, unit by unit,
-                checked against the reference engine; the only crate with
-                `unsafe`
+  trame-jit     plans compiled to machine code with Cranelift, unit by unit
+                and when that pays (tiers), checked against the reference
+                engine; the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, construct census
 reports/        dated Markdown reports, with the command behind every number
 ```

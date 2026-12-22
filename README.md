@@ -105,6 +105,13 @@ Read it for what it is:
   another, reuses the code there is. A plan whose rules are all known is
   ready in 1 to 12 µs instead of 0.6 to 10 ms. A search that changes one
   node of a structure compiles that node only.
+- **Compiled when it pays, as in a Java virtual machine.** A new plan
+  starts in the interpreter and is compiled once that has cost what
+  compiling would: a structure tried on one file costs microseconds, not a
+  compilation, and one that runs over a corpus gets machine code. The rule
+  counts work and reads no clock, so a run is the same on every machine.
+  [`reports/2026-12-22-jit-tiers.md`](reports/2026-12-22-jit-tiers.md) has
+  the measure.
 
 Machine, versions, seeds and the one command that gives every figure are in
 [`reports/2026-12-22-jit-compare.md`](reports/2026-12-22-jit-compare.md):
