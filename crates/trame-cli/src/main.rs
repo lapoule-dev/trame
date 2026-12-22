@@ -11,7 +11,10 @@
 //!
 //! `check` builds no data. It prints one line for each file: how many of
 //! its bytes the description reads, or that it is not what the description
-//! says.
+//! says. For a file read in part, the line says the last field read and
+//! where it ends. For a file that is not what the description says,
+//! standard error says where it stopped, in which field and why, one line
+//! for each thing that could not go on at that place.
 //!
 //! Both write to standard output and to no file: the shell sends that
 //! where it is wanted. What failed, and why, goes to standard error.
@@ -86,21 +89,53 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     })
 }
 
-/// The line of a file, or why it has none.
-fn line(parser: &Parser, check: bool, file: &Path) -> Result<String, String> {
-    const NOT: &str = "not what the description says";
-    let input = fs::read(file).map_err(|error| error.to_string())?;
-    if check {
-        let read = parser.check(&input).map_err(|error| error.to_string())?;
-        let read = read.ok_or(NOT)?;
-        return Ok(format!(
-            "{}: ok, {read} of {} bytes",
-            file.display(),
-            input.len()
-        ));
+const NOT: &str = "not what the description says";
+
+/// The line of a file, or why it has none: one reason or more.
+fn line(parser: &Parser, check: bool, file: &Path) -> Result<String, Vec<String>> {
+    let one = |why: String| vec![why];
+    let input = fs::read(file).map_err(|error| one(error.to_string()))?;
+    if !check {
+        let parsed = parser
+            .parse(&input)
+            .map_err(|error| one(error.to_string()))?;
+        return Ok(parsed.ok_or_else(|| one(NOT.into()))?.1);
     }
-    let parsed = parser.parse(&input).map_err(|error| error.to_string())?;
-    Ok(parsed.ok_or(NOT)?.1)
+    let read = parser
+        .check(&input)
+        .map_err(|error| one(error.to_string()))?;
+    let Some(read) = read else {
+        return Err(not(parser, &input));
+    };
+    let mut line = format!("{}: ok, {read} of {} bytes", file.display(), input.len());
+    if read < input.len() {
+        line.push_str(&last(parser, &input));
+    }
+    Ok(line)
+}
+
+/// That a file is not what the description says, then where and why.
+fn not(parser: &Parser, input: &[u8]) -> Vec<String> {
+    let mut lines = vec![NOT.to_string()];
+    match parser.explain(input) {
+        Ok(why) => lines.extend(why.iter().flat_map(|why| why.lines())),
+        Err(error) => lines.push(format!("where is not told: {error}")),
+    }
+    lines
+}
+
+/// What a line says of a file read in part: the last field read.
+fn last(parser: &Parser, input: &[u8]) -> String {
+    match parser.fields(input) {
+        Ok(parsed) => match parsed.and_then(|parsed| parser.last_read(&parsed)) {
+            Some((field, end)) => {
+                format!(", the last field read is {field}, which ends at byte {end}")
+            }
+            None => ", no field is read".into(),
+        },
+        // Recording fields can be too much where checking is not.
+        Err(error) => format!(", the last field read is not told: {error}"),
+    }
 }
 
 fn main() -> ExitCode {
@@ -135,9 +170,11 @@ fn main() -> ExitCode {
     for file in &args.files {
         let printed = match line(&parser, args.check, file) {
             Ok(line) => writeln!(out, "{line}"),
-            Err(why) => {
+            Err(reasons) => {
                 all = false;
-                eprintln!("trame: {}: {why}", file.display());
+                for why in reasons {
+                    eprintln!("trame: {}: {why}", file.display());
+                }
                 match args.check {
                     true => writeln!(out, "{}: no", file.display()),
                     false => writeln!(out, "null"),

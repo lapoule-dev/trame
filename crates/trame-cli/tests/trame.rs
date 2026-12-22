@@ -145,13 +145,18 @@ fn check_says_how_much_of_each_file_is_read_and_prints_no_data() {
     let expected = format!("{wav}: ok, 60 of 60 bytes\n{png}: no\n{missing}: no\n");
     assert_eq!(out, expected);
     let lines: Vec<&str> = err.lines().collect();
-    assert_eq!(lines.len(), 2, "{err}");
+    assert_eq!(lines.len(), 3, "{err}");
     assert_eq!(
         lines[0],
         format!("trame: {png}: not what the description says")
     );
+    let why = "expected the bytes 52 49 46 46 (\"RIFF\"), found 89 50 4e 47";
+    assert_eq!(
+        lines[1],
+        format!("trame: {png}: at byte 0, in magic: {why}")
+    );
     assert!(
-        lines[1].starts_with("trame: /nowhere/at/all.png: "),
+        lines[2].starts_with("trame: /nowhere/at/all.png: "),
         "{err}"
     );
 
@@ -161,7 +166,105 @@ fn check_says_how_much_of_each_file_is_read_and_prints_no_data() {
     let start = dir.join("start.ksy");
     let (code, out, err) = run(&["check", start.to_str().unwrap(), &png]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    assert_eq!(out, format!("{png}: ok, 8 of 85 bytes\n"));
+    let last = "the last field read is signature, which ends at byte 8";
+    assert_eq!(out, format!("{png}: ok, 8 of 85 bytes, {last}\n"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A magic, then chunks to the end: a kind that must be 1, a length, a body.
+const CHUNKS: &str = "\
+meta:
+  id: chunks
+seq:
+  - id: magic
+    contents: TRAM
+  - id: chunks
+    type: chunk
+    repeat: eos
+types:
+  chunk:
+    seq:
+      - id: kind
+        type: u1
+        valid: 1
+      - id: len
+        type: u1
+      - id: body
+        size: len
+";
+
+#[test]
+fn check_says_where_a_file_stopped_and_why() {
+    let start = "meta:\n  id: start\nseq:\n  - id: magic\n    contents: TRAM\n  \
+                 - id: n\n    type: u1\n";
+    let empty = "meta:\n  id: empty\nseq:\n  - id: n\n    type: u1\n    if: false\n";
+    let files: [(&str, &[u8]); 8] = [
+        ("chunks.ksy", CHUNKS.as_bytes()),
+        ("start.ksy", start.as_bytes()),
+        ("empty.ksy", empty.as_bytes()),
+        ("magic", b"MART\x01\x00"),
+        ("short", b"TRAM\x01\x00\x01\x09z"),
+        ("kind", b"TRAM\x02\x00"),
+        ("whole", b"TRAM\x01\x01z"),
+        ("longer", b"TRAM\x07xx"),
+    ];
+    let dir = directory("why", &files);
+    let not = |file: &str| format!("trame: {file}: not what the description says\n");
+    let why = |file: &str, lines: &[&str]| {
+        let lines = lines.iter().map(|line| format!("trame: {file}: {line}\n"));
+        not(file) + &lines.collect::<String>()
+    };
+    let expected = [
+        why(
+            "magic",
+            &[
+                "at byte 0, in magic: expected the bytes 54 52 41 4d (\"TRAM\"), \
+               found 4d 41 52 54 (\"MART\")",
+            ],
+        ),
+        why(
+            "short",
+            &["at byte 8, in chunks/1/body: \
+               the end comes too soon: 9 bytes wanted, 1 left"],
+        ),
+        why(
+            "kind",
+            &["at byte 5, in chunks/0, after chunks/0/kind: a check does not hold"],
+        ),
+    ];
+    for engine in ["tiered", "compiled", "reference"] {
+        let args = [
+            "check",
+            "--engine",
+            engine,
+            "chunks.ksy",
+            "magic",
+            "short",
+            "kind",
+            "whole",
+        ];
+        let (code, out, err) = run_in(&dir, &args);
+        assert_eq!(code, Some(1), "{engine}");
+        let lines = "magic: no\nshort: no\nkind: no\nwhole: ok, 7 of 7 bytes\n";
+        assert_eq!(out, lines, "{engine}");
+        assert_eq!(err, expected.concat(), "{engine}");
+
+        // A file read in part: the last field read.
+        let args = ["check", "--engine", engine, "start.ksy", "longer"];
+        let (code, out, err) = run_in(&dir, &args);
+        let line = "longer: ok, 5 of 7 bytes, the last field read is n, which ends at byte 5\n";
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), line, ""));
+        let args = ["check", "--engine", engine, "empty.ksy", "longer"];
+        let (code, out, _) = run_in(&dir, &args);
+        let line = "longer: ok, 0 of 7 bytes, no field is read\n";
+        assert_eq!((code, out.as_str()), (Some(0), line));
+
+        // Parsing says what it said.
+        let args = ["parse", "--engine", engine, "chunks.ksy", "magic"];
+        let (code, out, err) = run_in(&dir, &args);
+        assert_eq!((code, out.as_str()), (Some(1), "null\n"));
+        assert_eq!(err, not("magic"));
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -430,7 +533,7 @@ instances:
     assert_eq!(err, expected);
     // Checking prints no data: nothing is missing from it.
     let (code, out, err) = run_in(&dir, &["check", "t.ksy", "file.bin"]);
-    let expected = "file.bin: ok, 1 of 2 bytes\n";
+    let expected = "file.bin: ok, 1 of 2 bytes, the last field read is a, which ends at byte 1\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
     fs::remove_dir_all(dir).unwrap();
 }
