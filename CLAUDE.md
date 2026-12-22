@@ -34,6 +34,8 @@ row here. All of these were taken on 2026-12-22.
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
 | A composite takes types as parameters, in the model before the engines read composites | 5.7 |
+| Kaitai's gallery and test suite are git submodules, pinned: nothing of them is copied | 5.2 |
+| Every definition of those two repositories is read and lowered: the gate of step 2 | 5.2, 11.1 |
 
 What is still open is in section 14 of the brief: decisions awaiting the
 maintainer, readings of decisions to confirm, and points raised while
@@ -182,6 +184,20 @@ cargo test
 Descriptions and sample files written by others are not committed: each has
 its own licence. A report names the source and the revision it used.
 
+Kaitai's two public repositories are git submodules, each pinned at the
+revision the reports used: `kaitai/formats`, the gallery, and
+`kaitai/tests`, its test suite. A clone, and each worktree, fetches them
+once:
+
+```sh
+git submodule update --init
+```
+
+Of `kaitai/tests` the commands use `formats/`, `src/` and `spec/ks/`: the
+descriptions, the files of bytes and the values expected. Moving a
+submodule to another revision is a PR of its own, with every report that
+names the revision made again.
+
 The files of the corpus are named by `corpus/manifest.tsv`: for each, its
 type, the repository and the commit it comes from, its path there, the
 licence its source states, its size and its hash. They are fetched into a
@@ -242,6 +258,8 @@ crates/
                 those that do not match stop, how many bytes are given
                 to a field
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
+kaitai/         Kaitai's public repositories, as submodules: `formats`, the
+                gallery of descriptions; `tests`, its test suite
 reports/        dated Markdown reports, with the command behind every number
 ```
 

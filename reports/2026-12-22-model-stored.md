@@ -8,9 +8,8 @@ and read back, give the same hashes.
 ## Reproduce
 
 ```sh
-git clone https://github.com/kaitai-io/kaitai_struct_formats gallery
-git -C gallery checkout 8654656f8d7e1248714618d9c174d7a2d7f4d1c9
-cargo run --release -p trame-ksy --bin ksy-store -- gallery \
+git submodule update --init kaitai/formats
+cargo run --release -p trame-ksy --bin ksy-store -- kaitai/formats \
   https://github.com/kaitai-io/kaitai_struct_formats \
   > reports/2026-12-22-model-stored-output.md
 ```
