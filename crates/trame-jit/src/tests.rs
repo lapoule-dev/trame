@@ -573,6 +573,7 @@ fn a_tiered_plan_is_compiled_when_the_reference_engine_has_cost_as_much() {
         start: 9,
         end: 9,
         field: 9,
+        inside: 0,
     }];
     assert_eq!(tiered.run(b"abc"), Err(Error::TooDeep));
     assert_eq!(tiered.run_into(b"abc", &mut spans), Err(Error::TooDeep));
@@ -1180,6 +1181,71 @@ fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
     let first = seq([call_into(1, [], into), check(sum.is(expected))]);
     let plan = gives(rules(vec![(0, MAX_SLOTS, first), (0, 0, seq([]))]), 1, all);
     assert_eq!(stop(&plan, b""), Some(0));
+}
+
+#[test]
+fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
+    let digit = || ByteSet::span(b'0', b'9');
+    let held = |plan: &Plan, input: &[u8]| -> Vec<(u32, u32)> {
+        let program = Program::compile(plan).unwrap();
+        agree(plan, &program, input, &|| format!("{plan:?}"));
+        let parsed = program.run(input).unwrap().expect("no match");
+        let held = |span: &Span| (span.field, span.inside);
+        parsed.spans.iter().map(held).collect()
+    };
+    // Two empty fields at the same place, one inside the first field and
+    // one after it.
+    let inner = seq([field(0, lit(b"a")), field(1, seq([]))]);
+    let plan = one(0, seq([field(0, field(1, inner)), field(1, seq([]))]));
+    assert_eq!(held(&plan, b"a"), [(0, 3), (1, 2), (0, 0), (1, 0), (1, 0)]);
+    // What failed is not counted.
+    let first = seq([field(1, lit(b"a")), field(1, lit(b"b")), lit(b"x")]);
+    let plan = one(0, field(0, choice([first, field(1, lit(b"ab"))])));
+    assert_eq!(held(&plan, b"ab"), [(0, 1), (1, 0)]);
+    let round = seq([field(1, byte(digit())), lit(b",")]);
+    let plan = one(0, field(0, many(round)));
+    assert_eq!(held(&plan, b"1,2,3"), [(0, 2), (1, 0), (1, 0)]);
+    let twice = [
+        ahead(field(1, lit(b"a"))),
+        also(field(1, field(0, lit(b"a")))),
+        lit(b"a"),
+    ];
+    let plan = one(0, field(0, seq(twice)));
+    assert_eq!(held(&plan, b"a"), [(0, 2), (1, 1), (0, 0)]);
+    // The fields of a rule that is called are inside the field that calls.
+    let called = seq([field(1, lit(b"a")), field(1, lit(b"b"))]);
+    let plan = rules(vec![
+        (0, 0, seq([field(0, call(1, [])), field(0, lit(b"c"))])),
+        (0, 0, called),
+    ]);
+    assert_eq!(held(&plan, b"abc"), [(0, 2), (1, 0), (1, 0), (0, 0)]);
+
+    // As many fields as there is room for, and no more: an error, not a
+    // failure that a choice or a repetition catches.
+    let within = |plan: &Plan, input: &[u8], most: usize| {
+        let program = Program::compile(plan).unwrap();
+        let mut spans = Vec::new();
+        let answer = program.run_within(input, &mut spans, most);
+        answer.map(|end| end.map(|_| spans.len()))
+    };
+    let digits = one(0, seq([many(field(0, byte(digit()))), end()]));
+    // Room is asked for when a field starts, whatever becomes of it: the
+    // round that finds no fourth digit starts a field too.
+    assert_eq!(within(&digits, b"123", 4), Ok(Some(3)));
+    assert_eq!(within(&digits, b"123", 3), Err(Error::TooManyFields));
+    assert_eq!(within(&digits, b"123", 0), Err(Error::TooManyFields));
+    assert_eq!(within(&digits, b"12x", 3), Ok(None));
+    assert_eq!(within(&one(0, lit(b"a")), b"a", 0), Ok(Some(0)));
+    // More fields than the room a run starts with, and one too many.
+    let long = vec![b'7'; 5000];
+    assert_eq!(within(&digits, &long, 5001), Ok(Some(5000)));
+    assert_eq!(within(&digits, &long, 5000), Err(Error::TooManyFields));
+    let first = seq([field(0, lit(b"a")), field(0, lit(b"b")), fail()]);
+    let plan = one(0, choice([first, field(1, lit(b"ab"))]));
+    assert_eq!(within(&plan, b"ab", 2), Ok(Some(1)));
+    assert_eq!(within(&plan, b"ab", 1), Err(Error::TooManyFields));
+    let plan = one(0, choice([field(0, lit(b"a")), seq([])]));
+    assert_eq!(within(&plan, b"a", 0), Err(Error::TooManyFields));
 }
 
 #[test]

@@ -21,7 +21,8 @@
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
-//!   order of a walk from the root, parents first.
+//!   order of a walk from the root, parents first. Each says how many of
+//!   the spans after it are inside it: the list is a tree.
 //! - Spans may share bytes: [`Op::Also`] reads bytes that what follows it
 //!   reads again, and keeps the fields found both times.
 //! - A rule that matches gives numbers back to the rule that called it:
@@ -40,7 +41,7 @@ mod tests;
 mod unit;
 
 pub use check::PlanError;
-pub use run::{Error, Parsed, Span, Work, run, run_counted};
+pub use run::{Error, MAX_FIELDS, Parsed, Span, Work, run, run_counted};
 pub use unit::Unit;
 
 use crate::prim::Prim;

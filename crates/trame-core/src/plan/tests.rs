@@ -483,6 +483,78 @@ fn what_a_rule_gives_back_is_its_own_whatever_it_called() {
 }
 
 #[test]
+fn a_span_says_how_many_fields_it_holds() {
+    let held = |plan: &Plan, input: &[u8]| -> Vec<(u32, u32)> {
+        let parsed = run(plan, input).unwrap().expect("no match");
+        let held = |span: &Span| (span.field, span.inside);
+        parsed.spans.iter().map(held).collect()
+    };
+    let plan = one(field(
+        A,
+        seq([lit(b"("), field(B, bytes(digit())), field(B, lit(b")"))]),
+    ));
+    assert_eq!(held(&plan, b"(12)"), [(A, 2), (B, 0), (B, 0)]);
+    // Fields at every depth count. Two empty fields stand at the same
+    // place here, one inside the first field and one after it: only the
+    // count tells them apart.
+    let inner = seq([field(A, lit(b"a")), field(B, seq([]))]);
+    let plan = one(seq([field(A, field(B, inner)), field(B, seq([]))]));
+    assert_eq!(spans(&plan, b"a")[3..], [(B, 1, 1), (B, 1, 1)]);
+    assert_eq!(held(&plan, b"a"), [(A, 3), (B, 2), (A, 0), (B, 0), (B, 0)]);
+    // What was recorded by something that failed is not counted: the
+    // first way of a choice, the last round of a repetition, a look ahead.
+    let first = seq([field(B, lit(b"a")), field(B, lit(b"b")), lit(b"x")]);
+    let plan = one(field(A, choice([first, field(B, lit(b"ab"))])));
+    assert_eq!(held(&plan, b"ab"), [(A, 1), (B, 0)]);
+    let round = seq([field(B, byte(digit())), lit(b",")]);
+    let plan = one(field(A, many(round)));
+    assert_eq!(held(&plan, b"1,2,3"), [(A, 2), (B, 0), (B, 0)]);
+    let twice = [
+        ahead(field(B, lit(b"a"))),
+        also(field(B, field(A, lit(b"a")))),
+        lit(b"a"),
+    ];
+    let plan = one(field(A, seq(twice)));
+    assert_eq!(held(&plan, b"a"), [(A, 2), (B, 1), (A, 0)]);
+    // The fields of a rule that is called are inside the field that calls.
+    let called = seq([field(B, lit(b"a")), field(B, lit(b"b"))]);
+    let plan = rules(vec![
+        (0, 0, seq([field(A, call(1, [])), field(A, lit(b"c"))])),
+        (0, 0, called),
+    ]);
+    assert_eq!(held(&plan, b"abc"), [(A, 2), (B, 0), (B, 0), (A, 0)]);
+}
+
+#[test]
+fn a_run_records_a_bounded_number_of_fields() {
+    let digits = one(seq([many(field(A, byte(digit()))), end()]));
+    let within = |plan: &Plan, input: &[u8], room: usize| {
+        let answer = run::run_within(plan, input, room).0;
+        answer.map(|parsed| parsed.map(|parsed| parsed.spans.len()))
+    };
+    // Room is asked for when a field starts, whatever becomes of it: the
+    // round that finds no fourth digit starts a field too.
+    assert_eq!(within(&digits, b"123", 4), Ok(Some(3)));
+    assert_eq!(within(&digits, b"123", 3), Err(Error::TooManyFields));
+    assert_eq!(within(&digits, b"123", 0), Err(Error::TooManyFields));
+    assert_eq!(within(&digits, b"12x", 3), Ok(None));
+    assert_eq!(within(&one(lit(b"a")), b"a", 0), Ok(Some(0)));
+    // A field that was dropped leaves its room to the next.
+    let first = seq([field(A, lit(b"a")), field(A, lit(b"b")), fail()]);
+    let plan = one(choice([first, field(B, lit(b"ab"))]));
+    assert_eq!(within(&plan, b"ab", 2), Ok(Some(1)));
+    // No room is not a failure that a choice or a repetition catches.
+    assert_eq!(within(&plan, b"ab", 1), Err(Error::TooManyFields));
+    let plan = one(choice([field(A, lit(b"a")), seq([])]));
+    assert_eq!(within(&plan, b"a", 0), Err(Error::TooManyFields));
+    assert_eq!(MAX_FIELDS, u32::MAX as usize);
+    assert_eq!(
+        Error::TooManyFields.to_string(),
+        "more than 4294967295 fields"
+    );
+}
+
+#[test]
 fn spans_come_parents_first() {
     let plan = one(field(
         A,

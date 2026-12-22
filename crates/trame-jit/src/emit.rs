@@ -91,6 +91,7 @@ const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
 const SPAN_FIELD: i32 = offset_of!(Span, field) as i32;
+const SPAN_INSIDE: i32 = offset_of!(Span, inside) as i32;
 
 const I64: types::Type = types::I64;
 
@@ -642,6 +643,12 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.op(body, limit, fail, inside);
                 let pos = self.pos();
                 self.b.ins().store(field(), pos, span, SPAN_END);
+                // Every span recorded since is inside this one. There are
+                // never more than `span_cap` of them, which fits 32 bits.
+                let now = self.span_len();
+                let held = self.b.ins().isub(now, more);
+                let held = self.b.ins().ireduce(types::I32, held);
+                self.b.ins().store(field(), held, span, SPAN_INSIDE);
             }
             Op::Let { slot, value } => {
                 let value = self.num(value, limit);
