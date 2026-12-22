@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, Parser};
 use trame_core::expr::{self, EvalError, Expr};
@@ -39,7 +39,7 @@ use trame_core::model::deps::Deps;
 use trame_core::model::tree::Tree;
 use trame_core::model::{Attr, Extent, Library, Size, What};
 use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
-use trame_ksy::load::{LoadError, load};
+use trame_ksy::load::{LoadError, load_from};
 use trame_ksy::yaml;
 
 pub mod data;
@@ -159,9 +159,18 @@ impl Row {
     }
 }
 
-/// Reads every specification of a clone of the suite, in the order of their
-/// names.
+/// Reads every specification of the suite, in the order of their names.
 pub fn read(suite: &Path) -> io::Result<Vec<Row>> {
+    read_from(suite, &[])
+}
+
+/// As [`read`], with directories where an import that starts with `/` is
+/// looked for before those of the suite, in the order given: the gallery,
+/// for the description of the suite that imports from it.
+pub fn read_from(suite: &Path, dirs: &[PathBuf]) -> io::Result<Vec<Row>> {
+    for dir in dirs {
+        fs::read_dir(dir)?;
+    }
     let mut specs = Vec::new();
     for entry in fs::read_dir(suite.join("spec/ks"))? {
         let path = entry?.path();
@@ -172,14 +181,14 @@ pub fn read(suite: &Path) -> io::Result<Vec<Row>> {
     specs.sort();
     // An expression is walked by recursion, on more stack than a thread has.
     std::thread::scope(|scope| {
-        let rows = || specs.iter().map(|file| row(suite, file)).collect();
+        let rows = || specs.iter().map(|file| row(suite, dirs, file)).collect();
         let thread = std::thread::Builder::new().stack_size(data::STACK);
         let rows = thread.spawn_scoped(scope, rows)?.join();
         Ok(rows.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
-fn row(suite: &Path, file: &Path) -> Row {
+fn row(suite: &Path, dirs: &[PathBuf], file: &Path) -> Row {
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let mut row = Row {
         name: name.into_owned(),
@@ -189,7 +198,7 @@ fn row(suite: &Path, file: &Path) -> Row {
         unread: Vec::new(),
     };
     row.outcome = match kst::load(file) {
-        Ok(spec) => outcome(suite, &spec, &mut row),
+        Ok(spec) => outcome(suite, dirs, &spec, &mut row),
         // Without the place of the suite.
         Err(error) => Outcome::Unreadable(match error.key.is_empty() {
             true => format!("line {}: {}", error.line, error.msg),
@@ -200,7 +209,7 @@ fn row(suite: &Path, file: &Path) -> Row {
 }
 
 /// Reads the bytes of a specification and judges what they give.
-fn outcome(suite: &Path, spec: &Spec, row: &mut Row) -> Outcome {
+fn outcome(suite: &Path, dirs: &[PathBuf], spec: &Spec, row: &mut Row) -> Outcome {
     if let Expects::Error(error) = &spec.expects {
         row.error = Some(error.to_string());
     }
@@ -208,7 +217,7 @@ fn outcome(suite: &Path, spec: &Spec, row: &mut Row) -> Outcome {
         Ok(input) => input,
         Err(error) => return Outcome::Unreadable(format!("{}: {error}", spec.data)),
     };
-    let library = match description(&suite.join("formats"), &spec.id) {
+    let library = match description(&suite.join("formats"), dirs, &spec.id) {
         Ok(library) => library,
         Err(refused) => return refused,
     };
@@ -255,18 +264,21 @@ fn outcome(suite: &Path, spec: &Spec, row: &mut Row) -> Outcome {
 }
 
 /// A description of the suite with what it imports. An import that starts
-/// with `/` is read from the directory of the descriptions, or from the
-/// `ks_path` inside it, where the suite keeps those that are looked up so.
-fn description(formats: &Path, id: &str) -> Result<Library, Outcome> {
+/// with `/` is looked for in the directories given, then in the directory
+/// of the descriptions, then in the `ks_path` inside it, where the suite
+/// keeps those that are looked up so.
+fn description(formats: &Path, dirs: &[PathBuf], id: &str) -> Result<Library, Outcome> {
     let file = formats.join(format!("{id}.ksy"));
-    let error = match load(&file, formats) {
+    let mut from = dirs.to_vec();
+    from.push(formats.to_path_buf());
+    let kept = formats.join("ks_path");
+    if kept.is_dir() {
+        from.push(kept);
+    }
+    let LoadError { file, error } = match load_from(&file, &from) {
         Ok(library) => return Ok(library),
         Err(error) => error,
     };
-    if let Ok(library) = load(&file, &formats.join("ks_path")) {
-        return Ok(library);
-    }
-    let LoadError { file, error } = error;
     if error.construct == "file/not readable" {
         let name = file.file_name().unwrap_or_default();
         return Err(Outcome::Unreadable(format!(
