@@ -1,7 +1,7 @@
 [package]
 name = "trame-bench"
 version = "0.0.0"
-description = "The benchmark: for now the corpus, its manifest and its store"
+description = "The benchmark: for now the corpus and the test suite of Kaitai Struct"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,6 +12,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "corpus"
 path = "src/main.rs"
+
+[[bin]]
+name = "suite"
+path = "src/bin/suite.rs"
 
 [dependencies]
 trame-cli = { path = "../trame-cli" }

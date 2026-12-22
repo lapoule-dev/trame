@@ -1,9 +1,11 @@
-//! The benchmark. For now it holds the corpus only: the [`manifest`] git
-//! keeps, the [`store`] outside git that holds the files it names, and what
-//! [`read`]ing them with the description of their type gives.
+//! The benchmark. For now it holds two things. The corpus: the [`manifest`]
+//! git keeps, the [`store`] outside git that holds the files it names, and
+//! what [`read`]ing them with the description of their type gives. And the
+//! test [`suite`] of Kaitai Struct, read by trame and judged.
 
 #![forbid(unsafe_code)]
 
 pub mod manifest;
 pub mod read;
 pub mod store;
+pub mod suite;
