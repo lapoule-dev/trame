@@ -1,0 +1,436 @@
+//! Primitive types: the fixed-width integers and floats that every structure
+//! is made of.
+//!
+//! One table lists them. A macro turns it into the [`Prim`] enum and into a
+//! reader, a writer and a column kernel for each entry, so every primitive
+//! gets its own straight-line native code and none is written twice.
+//!
+//! A value travels as a **word**: 64 bits holding an unsigned integer
+//! zero-extended, a signed integer sign-extended, or the bit pattern of a
+//! float. Floats are never converted on the way, so a NaN is written back
+//! exactly as it was read.
+
+use crate::expr::Value;
+use std::fmt;
+
+/// What the bits of a primitive mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Unsigned,
+    Signed,
+    Float,
+}
+
+/// Byte order of a primitive wider than one byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    Little,
+    Big,
+}
+
+/// A word that does not fit the primitive it was to be written as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutOfRange {
+    pub prim: Prim,
+    pub word: u64,
+}
+
+impl fmt::Display for OutOfRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:#x} does not fit in {}", self.word, self.prim.name())
+    }
+}
+
+impl std::error::Error for OutOfRange {}
+
+/// The integer type whose bytes are stored, and how it becomes a word.
+trait Carrier: Copy {
+    fn to_word(self) -> u64;
+    fn from_word(word: u64) -> Option<Self>;
+}
+
+macro_rules! carriers {
+    (unsigned: $($u:ty),*; signed: $($s:ty),*) => {
+        $(impl Carrier for $u {
+            #[inline]
+            fn to_word(self) -> u64 {
+                u64::from(self)
+            }
+            #[inline]
+            fn from_word(word: u64) -> Option<Self> {
+                <$u>::try_from(word).ok()
+            }
+        })*
+        $(impl Carrier for $s {
+            #[inline]
+            fn to_word(self) -> u64 {
+                i64::from(self) as u64
+            }
+            #[inline]
+            fn from_word(word: u64) -> Option<Self> {
+                <$s>::try_from(word as i64).ok()
+            }
+        })*
+    };
+}
+carriers!(unsigned: u8, u16, u32, u64; signed: i8, i16, i32, i64);
+
+/// The bytes of one field, `offset` bytes into a record.
+#[inline]
+fn field<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {
+    let mut raw = [0; N];
+    raw.copy_from_slice(&record[offset..offset + N]);
+    raw
+}
+
+macro_rules! primitives {
+    ($($variant:ident, $name:literal, $carrier:ty, $kind:ident, $order:expr, $decode:ident, $encode:ident;)*) => {
+        /// A fixed-width integer or float. Names are those of Kaitai Struct.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Prim {
+            $(#[doc = concat!("`", $name, "`")] $variant,)*
+        }
+
+        impl Prim {
+            /// Every primitive, in the order of the table.
+            pub const ALL: &'static [Prim] = &[$(Prim::$variant,)*];
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Prim::$variant => $name,)*
+                }
+            }
+
+            pub fn from_name(name: &str) -> Option<Prim> {
+                match name {
+                    $($name => Some(Prim::$variant),)*
+                    _ => None,
+                }
+            }
+
+            /// Width in bytes.
+            pub const fn size(self) -> usize {
+                match self {
+                    $(Prim::$variant => size_of::<$carrier>(),)*
+                }
+            }
+
+            pub const fn kind(self) -> Kind {
+                match self {
+                    $(Prim::$variant => Kind::$kind,)*
+                }
+            }
+
+            /// `None` for a single byte, which has no order.
+            pub const fn order(self) -> Option<Order> {
+                match self {
+                    $(Prim::$variant => $order,)*
+                }
+            }
+
+            /// Whether `word` can be written as this primitive.
+            pub fn fits(self, word: u64) -> bool {
+                match self {
+                    $(Prim::$variant => <$carrier as Carrier>::from_word(word).is_some(),)*
+                }
+            }
+
+            /// Reads the word at the start of `bytes`, or `None` when they
+            /// are too short.
+            #[inline]
+            pub fn read(self, bytes: &[u8]) -> Option<u64> {
+                match self {
+                    $(Prim::$variant => Some(<$carrier>::$decode(*bytes.first_chunk()?).to_word()),)*
+                }
+            }
+
+            /// Appends the bytes of `word`.
+            #[inline]
+            pub fn write(self, word: u64, out: &mut Vec<u8>) -> Result<(), OutOfRange> {
+                match self {
+                    $(Prim::$variant => {
+                        let carried = <$carrier as Carrier>::from_word(word);
+                        let value = carried.ok_or(OutOfRange { prim: self, word })?;
+                        out.extend_from_slice(&value.$encode());
+                    })*
+                }
+                Ok(())
+            }
+
+            /// Reads one word per record.
+            ///
+            /// `input` is cut into records of `stride` bytes and the value
+            /// sits `offset` bytes into each. One word is appended per whole
+            /// record and their number is returned; bytes after the last
+            /// whole record are left alone. `None` when the value does not
+            /// fit inside a record.
+            pub fn read_column(
+                self,
+                input: &[u8],
+                stride: usize,
+                offset: usize,
+                out: &mut Vec<u64>,
+            ) -> Option<usize> {
+                if offset.checked_add(self.size())? > stride {
+                    return None;
+                }
+                let records = input.chunks_exact(stride);
+                let count = records.len();
+                match self {
+                    $(Prim::$variant => {
+                        out.extend(records.map(|record| <$carrier>::$decode(field(record, offset)).to_word()));
+                    })*
+                }
+                Some(count)
+            }
+        }
+    };
+}
+
+primitives! {
+    U8,    "u1",   u8,  Unsigned, None,                from_le_bytes, to_le_bytes;
+    U16Le, "u2le", u16, Unsigned, Some(Order::Little), from_le_bytes, to_le_bytes;
+    U16Be, "u2be", u16, Unsigned, Some(Order::Big),    from_be_bytes, to_be_bytes;
+    U32Le, "u4le", u32, Unsigned, Some(Order::Little), from_le_bytes, to_le_bytes;
+    U32Be, "u4be", u32, Unsigned, Some(Order::Big),    from_be_bytes, to_be_bytes;
+    U64Le, "u8le", u64, Unsigned, Some(Order::Little), from_le_bytes, to_le_bytes;
+    U64Be, "u8be", u64, Unsigned, Some(Order::Big),    from_be_bytes, to_be_bytes;
+    S8,    "s1",   i8,  Signed,   None,                from_le_bytes, to_le_bytes;
+    S16Le, "s2le", i16, Signed,   Some(Order::Little), from_le_bytes, to_le_bytes;
+    S16Be, "s2be", i16, Signed,   Some(Order::Big),    from_be_bytes, to_be_bytes;
+    S32Le, "s4le", i32, Signed,   Some(Order::Little), from_le_bytes, to_le_bytes;
+    S32Be, "s4be", i32, Signed,   Some(Order::Big),    from_be_bytes, to_be_bytes;
+    S64Le, "s8le", i64, Signed,   Some(Order::Little), from_le_bytes, to_le_bytes;
+    S64Be, "s8be", i64, Signed,   Some(Order::Big),    from_be_bytes, to_be_bytes;
+    F32Le, "f4le", u32, Float,    Some(Order::Little), from_le_bytes, to_le_bytes;
+    F32Be, "f4be", u32, Float,    Some(Order::Big),    from_be_bytes, to_be_bytes;
+    F64Le, "f8le", u64, Float,    Some(Order::Little), from_le_bytes, to_le_bytes;
+    F64Be, "f8be", u64, Float,    Some(Order::Big),    from_be_bytes, to_be_bytes;
+}
+
+impl Prim {
+    /// The word as a value of the expression language.
+    pub fn value(self, word: u64) -> Value {
+        match (self.kind(), self.size()) {
+            (Kind::Unsigned, _) => Value::Int(i128::from(word)),
+            (Kind::Signed, _) => Value::Int(i128::from(word as i64)),
+            (Kind::Float, 4) => Value::Float(f64::from(f32::from_bits(word as u32))),
+            (Kind::Float, _) => Value::Float(f64::from_bits(word)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The start of a PNG written by `zlib` and `struct` in Python 3:
+    /// signature, then the length, type and first fields of `IHDR`.
+    const PNG: [u8; 33] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0x12,
+        0x16, 0xf1, 0x4d,
+    ];
+
+    /// A whole WAV file written by the `wave` module of Python 3: two
+    /// channels, 16 bits, 44100 Hz, four frames.
+    const WAV: [u8; 60] = [
+        0x52, 0x49, 0x46, 0x46, 0x34, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74,
+        0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x44, 0xac, 0x00, 0x00, 0x10, 0xb1,
+        0x02, 0x00, 0x04, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61, 0x10, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xff, 0xff, 0xe8, 0x03, 0x18, 0xfc, 0xff, 0x7f, 0x00, 0x80, 0x0c, 0x00, 0xf4, 0xff,
+    ];
+
+    fn int(prim: Prim, bytes: &[u8]) -> i128 {
+        match prim.value(prim.read(bytes).unwrap()) {
+            Value::Int(v) => v,
+            other => panic!("{} gave {other:?}", prim.name()),
+        }
+    }
+
+    fn written(prim: Prim, word: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        prim.write(word, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn names_identify_primitives() {
+        for &prim in Prim::ALL {
+            assert_eq!(Prim::from_name(prim.name()), Some(prim));
+        }
+        assert_eq!(Prim::ALL.len(), 18);
+        assert_eq!(Prim::from_name("u3le"), None);
+        assert_eq!(Prim::from_name("U4LE"), None);
+    }
+
+    #[test]
+    fn the_table_gives_width_kind_and_order() {
+        assert_eq!(Prim::U8.size(), 1);
+        assert_eq!(Prim::S16Be.size(), 2);
+        assert_eq!(Prim::F32Le.size(), 4);
+        assert_eq!(Prim::U64Be.size(), 8);
+        assert_eq!(Prim::S32Le.kind(), Kind::Signed);
+        assert_eq!(Prim::F64Be.kind(), Kind::Float);
+        assert_eq!(Prim::U8.order(), None);
+        assert_eq!(Prim::U16Le.order(), Some(Order::Little));
+        assert_eq!(Prim::U16Be.order(), Some(Order::Big));
+    }
+
+    #[test]
+    fn byte_order_and_sign_are_respected() {
+        assert_eq!(int(Prim::U16Be, &[0x12, 0x34]), 0x1234);
+        assert_eq!(int(Prim::U16Le, &[0x12, 0x34]), 0x3412);
+        assert_eq!(int(Prim::U8, &[0xff]), 255);
+        assert_eq!(int(Prim::S8, &[0xff]), -1);
+        assert_eq!(int(Prim::S16Be, &[0x80, 0x00]), -32768);
+        assert_eq!(int(Prim::U64Le, &[0xff; 8]), i128::from(u64::MAX));
+        assert_eq!(int(Prim::S64Le, &[0xff; 8]), -1);
+    }
+
+    #[test]
+    fn reading_takes_the_first_bytes_only_and_needs_all_of_them() {
+        assert_eq!(Prim::U16Be.read(&[0x12, 0x34, 0x56]), Some(0x1234));
+        assert_eq!(Prim::U16Be.read(&[0x12]), None);
+        for &prim in Prim::ALL {
+            let bytes = [0x5a; 8];
+            assert!(prim.read(&bytes[..prim.size()]).is_some());
+            assert_eq!(
+                prim.read(&bytes[..prim.size() - 1]),
+                None,
+                "{}",
+                prim.name()
+            );
+        }
+    }
+
+    #[test]
+    fn fields_of_a_real_png_header() {
+        assert_eq!(int(Prim::U32Be, &PNG[8..]), 13);
+        assert_eq!(int(Prim::U32Be, &PNG[16..]), 3);
+        assert_eq!(int(Prim::U32Be, &PNG[20..]), 2);
+        assert_eq!(int(Prim::U8, &PNG[24..]), 8);
+        assert_eq!(int(Prim::U32Be, &PNG[29..]), 0x1216_f14d);
+    }
+
+    #[test]
+    fn fields_of_a_real_wav_file() {
+        assert_eq!(int(Prim::U32Le, &WAV[4..]), WAV.len() as i128 - 8);
+        assert_eq!(int(Prim::U16Le, &WAV[22..]), 2);
+        assert_eq!(int(Prim::U32Le, &WAV[24..]), 44100);
+        assert_eq!(int(Prim::U32Le, &WAV[28..]), 44100 * 4);
+        assert_eq!(int(Prim::S16Le, &WAV[46..]), -1);
+        assert_eq!(int(Prim::S16Le, &WAV[50..]), -1000);
+        assert_eq!(int(Prim::S16Le, &WAV[54..]), -32768);
+    }
+
+    #[test]
+    fn every_primitive_writes_back_what_it_read() {
+        let patterns: [[u8; 8]; 6] = [
+            [0x00; 8],
+            [0xff; 8],
+            [0x80, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0x80],
+            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
+            [0x7f, 0xa0, 0x00, 0x01, 0x7f, 0xf4, 0x00, 0x01],
+        ];
+        for &prim in Prim::ALL {
+            for pattern in patterns {
+                let bytes = &pattern[..prim.size()];
+                let word = prim.read(bytes).unwrap();
+                assert!(prim.fits(word));
+                assert_eq!(written(prim, word), bytes, "{}", prim.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_out_of_range_is_refused() {
+        let mut out = vec![0xaa];
+        for (prim, word) in [
+            (Prim::U8, 256),
+            (Prim::U16Le, 0x1_0000),
+            (Prim::U32Be, 0x1_0000_0000),
+            (Prim::S8, 128),
+            (Prim::S8, (-129i64) as u64),
+            (Prim::S32Le, 0x8000_0000),
+            (Prim::F32Be, 0x1_0000_0000),
+        ] {
+            assert!(!prim.fits(word));
+            assert_eq!(prim.write(word, &mut out), Err(OutOfRange { prim, word }));
+        }
+        assert_eq!(out, [0xaa], "a refused word writes nothing");
+        assert_eq!(written(Prim::S8, (-128i64) as u64), [0x80]);
+        assert_eq!(written(Prim::S8, 127), [0x7f]);
+        assert_eq!(written(Prim::U8, 255), [0xff]);
+        assert!(
+            Prim::U64Le.fits(u64::MAX) && Prim::S64Be.fits(u64::MAX) && Prim::F64Le.fits(u64::MAX)
+        );
+        let error = Prim::U8.write(256, &mut out).unwrap_err();
+        assert_eq!(error.to_string(), "0x100 does not fit in u1");
+    }
+
+    #[test]
+    fn floats_keep_their_bits() {
+        // pi as written by `struct.pack` in Python 3.
+        let double = [0x40, 0x09, 0x21, 0xfb, 0x54, 0x44, 0x2d, 0x18];
+        let single = [0xdb, 0x0f, 0x49, 0x40];
+        let word = Prim::F64Be.read(&double).unwrap();
+        assert_eq!(Prim::F64Be.value(word), Value::Float(std::f64::consts::PI));
+        let word = Prim::F32Le.read(&single).unwrap();
+        assert_eq!(Prim::F32Le.value(word), Value::Float(3.1415927410125732));
+        // A signalling NaN with a payload: converting it would change it.
+        let nan = [0x7f, 0xa0, 0x00, 0x01];
+        let word = Prim::F32Be.read(&nan).unwrap();
+        assert_eq!(word, 0x7fa0_0001);
+        assert_eq!(written(Prim::F32Be, word), nan);
+        assert!(matches!(Prim::F32Be.value(word), Value::Float(v) if v.is_nan()));
+    }
+
+    #[test]
+    fn a_column_is_the_same_field_of_every_record() {
+        // The samples of the WAV file: records of 4 bytes, two fields each.
+        let samples = &WAV[44..];
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        assert_eq!(Prim::S16Le.read_column(samples, 4, 0, &mut left), Some(4));
+        assert_eq!(Prim::S16Le.read_column(samples, 4, 2, &mut right), Some(4));
+        let signed = |words: &[u64]| words.iter().map(|&w| w as i64).collect::<Vec<_>>();
+        assert_eq!(signed(&left), [0, 1000, 32767, 12]);
+        assert_eq!(signed(&right), [-1, -1000, -32768, -12]);
+    }
+
+    #[test]
+    fn a_column_agrees_with_single_reads_for_every_primitive() {
+        let input: Vec<u8> = (0..=255u8)
+            .cycle()
+            .take(11 * 13 + 5)
+            .map(|b| b.wrapping_mul(167))
+            .collect();
+        for &prim in Prim::ALL {
+            for offset in 0..=(13 - prim.size()) {
+                let mut column = vec![7];
+                assert_eq!(prim.read_column(&input, 13, offset, &mut column), Some(11));
+                let single: Vec<u64> = (0..11)
+                    .map(|i| prim.read(&input[i * 13 + offset..]).unwrap())
+                    .collect();
+                assert_eq!(column[0], 7, "words are appended");
+                assert_eq!(column[1..], single, "{} at {offset}", prim.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_that_does_not_fit_in_its_record_is_refused() {
+        let mut out = Vec::new();
+        assert_eq!(Prim::U32Le.read_column(&[0; 16], 4, 1, &mut out), None);
+        assert_eq!(Prim::U32Le.read_column(&[0; 16], 3, 0, &mut out), None);
+        assert_eq!(Prim::U8.read_column(&[0; 16], 0, 0, &mut out), None);
+        assert_eq!(
+            Prim::U8.read_column(&[0; 16], 4, usize::MAX, &mut out),
+            None
+        );
+        assert!(out.is_empty());
+        assert_eq!(Prim::U32Le.read_column(&[0; 16], 4, 0, &mut out), Some(4));
+        assert_eq!(Prim::U32Le.read_column(&[0; 3], 4, 0, &mut out), Some(0));
+    }
+}
