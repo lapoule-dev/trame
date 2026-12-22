@@ -3,7 +3,9 @@
 //! Nothing here is read or written yet: the lowering refuses each of these
 //! by name.
 
+use super::{Attr, What};
 use crate::expr::{BinOp, Expr};
+use crate::plan::ByteSet;
 
 /// The value of a field, stated as following from the structure, so that a
 /// writer works it out again and a reader can check it.
@@ -111,6 +113,51 @@ pub enum Algorithm {
     Sum,
 }
 
+/// Content that is delimited, nested or made of lines, as a syntax writes
+/// it. What comes one after the other is a type, as anywhere else, and a
+/// type refers to itself for what nests; these are what a type lacks to
+/// follow text. [`super::Repeat::Many`] goes with them.
+///
+/// Each **reads**, or **fails** and leaves the position where it was. What
+/// a field of any kind requires (fixed bytes, a `valid`) fails the same way
+/// inside [`Text::Choice`], [`Text::Not`] and [`super::Repeat::Many`], which
+/// catch it. An optional piece is a choice whose last alternative is no
+/// bytes; the end of the content is where no byte can be read.
+///
+/// These hold one another, [`super::store::MAX_TEXT_DEPTH`] deep at most in
+/// one field. What nests in the text itself goes through a type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Text {
+    /// The longest run of bytes of a class, no more than `max`. It fails
+    /// under `min`.
+    Run {
+        set: ByteSet,
+        min: u64,
+        max: Option<u64>,
+    },
+    /// The first alternative that reads. The id of an alternative says in
+    /// the data which one it was. One whose `if` does not hold is passed
+    /// over.
+    Choice(Vec<Attr>),
+    /// Reads what is ahead and does not move. The value can be used, and is
+    /// no part of the data: its bytes are read again by what follows.
+    Ahead(Box<What>),
+    /// Reads nothing, where this fails.
+    Not(Box<What>),
+}
+
+/// A class of bytes as 256 bits, byte 0 the lowest of the first.
+pub(super) fn to_bitmap(set: ByteSet) -> [u8; 32] {
+    let bit = |byte: usize, at: usize| u8::from(set.has((8 * byte + at) as u8)) << at;
+    std::array::from_fn(|byte| (0..8).fold(0, |bits, at| bits | bit(byte, at)))
+}
+
+pub(super) fn from_bitmap(map: [u8; 32]) -> ByteSet {
+    let has = |byte: &u8| map[usize::from(byte / 8)] >> (byte % 8) & 1 == 1;
+    let bytes: Vec<u8> = (0..=255).filter(has).collect();
+    ByteSet::of(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +178,22 @@ mod tests {
         assert_eq!(relation.value.to_string(), "_[0]");
         assert_eq!(eval(&relation.value, &Of(7)), Ok(Value::Int(7)));
         assert_eq!(eval(&measured(1), &Of(7)), Ok(Value::Int(-1)));
+    }
+
+    #[test]
+    fn a_class_of_bytes_is_kept_bit_by_bit() {
+        let set = ByteSet::of(&[0, 9, 255]);
+        let map = to_bitmap(set);
+        assert_eq!((map[0], map[1], map[31]), (1, 2, 0x80));
+        assert_eq!(map.iter().map(|byte| byte.count_ones()).sum::<u32>(), 3);
+        for set in [
+            set,
+            set.inverted(),
+            ByteSet::EMPTY,
+            ByteSet::span(b'a', b'z'),
+        ] {
+            assert_eq!(from_bitmap(to_bitmap(set)), set);
+        }
     }
 
     #[test]

@@ -7,8 +7,9 @@ use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process,
-    Quantity, Region, Relation, Repeat, Size, Switch, Type, Valid, ValueType, What,
+    Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, Valid, ValueType, What,
 };
+use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
 
 fn ty(id: &str) -> Type {
@@ -268,6 +269,65 @@ fn every_expression_of_a_relation_is_read() {
     let mut root = ty("root");
     root.seq = vec![field];
     assert_eq!(targets(root, 7), (1..=7).collect::<Vec<usize>>());
+}
+
+fn named(at: usize) -> What {
+    What::User {
+        path: path(&format!("t{at}")),
+        args: Vec::new(),
+    }
+}
+
+#[test]
+fn what_text_holds_is_read_in_the_order_it_is_written() {
+    let s = |at: usize| Some(e(&format!("sizeof<t{at}>")));
+    let text = |text: Text| attr(What::Text(text));
+    let mut first = attr(named(0));
+    first.cond = s(1);
+    let mut second = text(Text::Ahead(Box::new(named(2))));
+    second.cond = s(3);
+    let third = text(Text::Not(Box::new(named(4))));
+    let mut field = text(Text::Choice(vec![first, second, third]));
+    field.repeat = Some(Repeat::Many { min: 1 });
+    field.cond = s(5);
+    let run = text(Text::Run {
+        set: ByteSet::EMPTY,
+        min: 0,
+        max: None,
+    });
+    let mut last = attr(named(6));
+    last.cond = s(7);
+    let mut root = ty("root");
+    root.seq = vec![field, run, last];
+    assert_eq!(targets(root, 8), (1..=8).collect::<Vec<usize>>());
+}
+
+#[test]
+fn text_held_in_text_is_walked_without_recursion() {
+    const DEEP: usize = 2_000;
+    // Each way text holds text, alone and then one in the other.
+    for kinds in [[0, 0, 0], [1, 1, 1], [2, 2, 2], [0, 1, 2]] {
+        let mut what = named(0);
+        for at in 0..DEEP {
+            what = What::Text(match kinds[at % 3] {
+                0 => Text::Ahead(Box::new(what)),
+                1 => Text::Not(Box::new(what)),
+                _ => Text::Choice(vec![attr(what)]),
+            });
+        }
+        let mut root = ty("root");
+        root.seq = vec![attr(what)];
+        root.types = vec![ty("t0")];
+        let library = Library::alone(root);
+        let tree = Tree::new(&library);
+        // Far less stack than a call for each text would take.
+        let found = thread::scope(|scope| {
+            let thread = thread::Builder::new().stack_size(128 * 1024);
+            let walk = || Deps::of(&tree).refs(0).len();
+            thread.spawn_scoped(scope, walk).unwrap().join().unwrap()
+        });
+        assert_eq!(found, 1, "{kinds:?}");
+    }
 }
 
 #[test]
