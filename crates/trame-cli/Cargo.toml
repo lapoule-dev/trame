@@ -1,0 +1,16 @@
+[package]
+name = "trame-cli"
+version = "0.0.0"
+description = "A parser from the description of a format, and the trame command"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "trame"
+path = "src/main.rs"
+
+[dependencies]
+trame-core = { path = "../trame-core" }
+trame-jit = { path = "../trame-jit" }
+trame-ksy = { path = "../trame-ksy" }

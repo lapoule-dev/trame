@@ -1,0 +1,394 @@
+//! A parser from the description of a format.
+//!
+//! [`Parser`] is what the other crates give once put together: a
+//! description read with what it imports (`trame-ksy`), lowered to a plan
+//! (`trame_core::lower`), run by an engine, and what the engine found
+//! written as data (`trame_core::json`). It adds nothing of its own, and
+//! the `trame` command adds nothing to it but arguments and exit codes.
+//!
+//! The data of a file is the same whichever engine ran: an engine finds
+//! the fields, and the data is written from the fields.
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use trame_core::json::{Malformed, json};
+use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::model::Library;
+use trame_core::plan::{self, Parsed};
+use trame_jit::tier::Tiered;
+use trame_jit::{CompileError, Program, Units};
+use trame_ksy::load::{LoadError, load};
+
+/// What runs the plan of a description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The reference engine first, and compiled code once that is the
+    /// shorter way: the default.
+    Tiered,
+    /// Compiled code from the first file.
+    Compiled,
+    /// The reference engine only.
+    Reference,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 3] = [Engine::Tiered, Engine::Compiled, Engine::Reference];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Tiered => "tiered",
+            Engine::Compiled => "compiled",
+            Engine::Reference => "reference",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|engine| engine.name() == name)
+    }
+}
+
+/// Why a description gives no parser.
+#[derive(Debug)]
+pub enum Error {
+    /// It could not be read.
+    Load(LoadError),
+    /// It says things a plan cannot say yet: each of them.
+    Refused(Vec<Unsupported>),
+    /// Its plan could not be compiled.
+    Compile(CompileError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Load(error) => write!(f, "{error}"),
+            Error::Compile(error) => write!(f, "{error}"),
+            Error::Refused(constructs) => {
+                write!(f, "not said by a plan yet:")?;
+                constructs
+                    .iter()
+                    .try_for_each(|construct| write!(f, "\n  {construct}"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Why a file was not read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// The engine gave up.
+    Run(plan::Error),
+    /// The fields the engine found are not those of a run of the plan.
+    Fields(Malformed),
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failed::Run(error) => write!(f, "{error}"),
+            Failed::Fields(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for Failed {}
+
+enum Runner {
+    Tiered(Tiered),
+    Compiled(Program),
+    Reference,
+}
+
+/// The parser of one description.
+pub struct Parser {
+    lowered: Lowered,
+    runner: Runner,
+}
+
+impl Parser {
+    /// The parser of the description in this file. What it imports with a
+    /// path that starts with `/` is read from `root`.
+    pub fn load(description: &Path, root: &Path, engine: Engine) -> Result<Parser, Error> {
+        let library = load(description, root).map_err(Error::Load)?;
+        Parser::new(&library, engine)
+    }
+
+    /// The parser of the first description of a library.
+    pub fn new(library: &Library, engine: Engine) -> Result<Parser, Error> {
+        let lowered = lower(library).map_err(Error::Refused)?;
+        let plan = &lowered.plan;
+        let runner = match engine {
+            Engine::Reference => Runner::Reference,
+            Engine::Compiled => Runner::Compiled(Program::compile(plan).map_err(Error::Compile)?),
+            Engine::Tiered => {
+                let tiered = Tiered::new(plan.clone(), Arc::new(Units::new()));
+                Runner::Tiered(tiered.map_err(Error::Compile)?)
+            }
+        };
+        Ok(Parser { lowered, runner })
+    }
+
+    /// Instances read at a position, as `type/instance`: the parser does
+    /// not read them.
+    pub fn unread(&self) -> &[String] {
+        &self.lowered.unread
+    }
+
+    /// Says how many bytes the parser will read in all, for the engine that
+    /// decides when compiling pays.
+    pub fn expect(&self, bytes: u64) {
+        if let Runner::Tiered(tiered) = &self.runner {
+            tiered.expect(bytes);
+        }
+    }
+
+    /// Whether files are now read by machine code.
+    pub fn compiled(&self) -> bool {
+        match &self.runner {
+            Runner::Tiered(tiered) => tiered.compiled(),
+            Runner::Compiled(_) => true,
+            Runner::Reference => false,
+        }
+    }
+
+    /// The fields of a file, or nothing when the file is not what the
+    /// description says.
+    pub fn fields(&self, input: &[u8]) -> Result<Option<Parsed>, plan::Error> {
+        match &self.runner {
+            Runner::Tiered(tiered) => tiered.run(input),
+            Runner::Compiled(program) => program.run(input),
+            Runner::Reference => plan::run(&self.lowered.plan, input),
+        }
+    }
+
+    /// Whether a file is what the description says: how many of its bytes
+    /// the description reads, or nothing.
+    pub fn check(&self, input: &[u8]) -> Result<Option<usize>, plan::Error> {
+        Ok(self.fields(input)?.map(|parsed| parsed.end))
+    }
+
+    /// What a file holds: how many of its bytes the description reads and
+    /// its data as JSON, or nothing when the file is not what the
+    /// description says.
+    pub fn parse(&self, input: &[u8]) -> Result<Option<(usize, String)>, Failed> {
+        let Some(parsed) = self.fields(input).map_err(Failed::Run)? else {
+            return Ok(None);
+        };
+        let data = json(&self.lowered, &parsed, input).map_err(Failed::Fields)?;
+        Ok(Some((parsed.end, data)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trame_ksy::import::import;
+
+    fn parser(source: &str, engine: Engine) -> Parser {
+        let library = Library {
+            roots: vec![import(source).unwrap()],
+            imports: vec![Vec::new()],
+        };
+        Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn sample(name: &str) -> Vec<u8> {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
+        std::fs::read(format!("{data}/{name}")).unwrap()
+    }
+
+    const PNG: &str = include_str!("../tests/data/png.ksy");
+    const RIFF: &str = include_str!("../tests/data/riff.ksy");
+    const MIXED: &str = include_str!("../tests/data/mixed.ksy");
+
+    /// A file of the format of `mixed.ksy`: every way a field is read.
+    fn mixed() -> Vec<u8> {
+        let mut input = b"MIX\x02".to_vec();
+        // One bit set, then 101, then 0110.
+        input.push(0b1101_0110);
+        input.extend(b"\x05ab   ");
+        input.extend("\u{e9}t\u{e9}\0".as_bytes());
+        input.extend(1.5f32.to_le_bytes());
+        input.extend([3, 1, 7, 2, 0xfe, 0xff, 3, 9, 10]);
+        input.extend([0x00, 0xff]);
+        input
+    }
+
+    const MIXED_DATA: &str = concat!(
+        r#"{"magic":"4d4958","version":2,"#,
+        r#""flags":{"compressed":true,"level":{"name":"high","value":5},"spare":6},"#,
+        r#""head":{"name_size":5},"name":"ab","title":"été","ratio":1.5,"count":3,"#,
+        r#""records":[{"kind":{"name":"small","value":1},"value":7},"#,
+        r#"{"kind":{"name":"wide","value":2},"value":-2},"#,
+        r#"{"kind":{"name":"pair","value":3},"value":{"left":9,"right":10}}],"#,
+        r#""rest":"00ff"}"#
+    );
+
+    #[test]
+    fn the_data_of_a_file_is_the_same_whichever_engine_ran() {
+        let files = [
+            (MIXED, mixed()),
+            (PNG, sample("tiny.png")),
+            (RIFF, sample("tiny.wav")),
+        ];
+        for (description, input) in &files {
+            let data = |engine| parser(description, engine).parse(input).unwrap();
+            let reference = data(Engine::Reference).expect("no match");
+            assert_eq!(reference.0, input.len());
+            assert!(reference.1.len() > 100, "{}", reference.1);
+            for engine in Engine::ALL {
+                assert_eq!(data(engine), Some(reference.clone()), "{engine:?}");
+            }
+        }
+        let data = parser(MIXED, Engine::Compiled).parse(&mixed()).unwrap();
+        assert_eq!(data, Some((mixed().len(), MIXED_DATA.to_string())));
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_the_description_says_gives_nothing() {
+        for engine in Engine::ALL {
+            let parser = parser(PNG, engine);
+            assert_eq!(parser.parse(&sample("tiny.wav")), Ok(None), "{engine:?}");
+            assert_eq!(parser.check(&sample("tiny.wav")), Ok(None), "{engine:?}");
+            assert_eq!(
+                parser.check(&sample("tiny.png")),
+                Ok(Some(85)),
+                "{engine:?}"
+            );
+            assert_eq!(parser.fields(&sample("tiny.png")).unwrap().unwrap().end, 85);
+            assert!(parser.unread().is_empty());
+        }
+    }
+
+    #[test]
+    fn compiled_code_takes_over_when_that_pays_and_the_data_stays() {
+        let input = mixed();
+        let always = parser(MIXED, Engine::Compiled);
+        let never = parser(MIXED, Engine::Reference);
+        let tiered = parser(MIXED, Engine::Tiered);
+        assert!(always.compiled());
+        assert!(!never.compiled());
+        // One small file is read sooner by the reference engine.
+        assert!(!tiered.compiled());
+        let expected = Some((input.len(), MIXED_DATA.to_string()));
+        assert_eq!(tiered.parse(&input).unwrap(), expected);
+        assert!(!tiered.compiled());
+        // Many more bytes to come: compiling pays. Saying so to the others
+        // changes nothing.
+        for parser in [&always, &never, &tiered] {
+            parser.expect(1 << 40);
+        }
+        assert_eq!(tiered.parse(&input).unwrap(), expected);
+        assert!(tiered.compiled());
+        assert_eq!(tiered.parse(&input).unwrap(), expected);
+        assert_eq!(never.parse(&input).unwrap(), expected);
+        assert!(always.compiled());
+        assert!(!never.compiled());
+    }
+
+    #[test]
+    fn engines_have_names() {
+        let names = Engine::ALL.map(Engine::name);
+        assert_eq!(names, ["tiered", "compiled", "reference"]);
+        for engine in Engine::ALL {
+            assert_eq!(Engine::from_name(engine.name()), Some(engine));
+        }
+        assert_eq!(Engine::from_name("Tiered"), None);
+        assert_eq!(Engine::from_name(""), None);
+    }
+
+    #[test]
+    fn an_engine_that_gives_up_is_an_error_and_says_why() {
+        // A structure inside itself, deeper than a run goes.
+        let source = "
+meta:
+  id: deep
+seq:
+  - id: more
+    type: u1
+  - id: inner
+    type: deep
+    if: more == 1
+";
+        let input = vec![1; 5000];
+        for engine in Engine::ALL {
+            let parser = parser(source, engine);
+            let error = parser.parse(&input).unwrap_err();
+            assert_eq!(error, Failed::Run(plan::Error::TooDeep), "{engine:?}");
+            assert_eq!(parser.check(&input), Err(plan::Error::TooDeep));
+            assert_eq!(error.to_string(), plan::Error::TooDeep.to_string());
+            let data = parser.parse(&[1, 1, 0]).unwrap().unwrap();
+            let expected = r#"{"more":1,"inner":{"more":1,"inner":{"more":0}}}"#;
+            assert_eq!(data, (3, expected.to_string()));
+        }
+        let fields = Failed::Fields(Malformed {
+            span: 2,
+            what: "not bytes of the input",
+        });
+        assert_eq!(fields.to_string(), "field 2: not bytes of the input");
+    }
+
+    #[test]
+    fn a_description_that_gives_no_parser_says_why() {
+        let source = "
+meta:
+  id: t
+seq:
+  - id: kind
+    type: str
+    size: 1
+    encoding: ASCII
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        '\"a\"': u1
+instances:
+  far:
+    pos: 0
+    type: u1
+";
+        let library = Library {
+            roots: vec![import(source).unwrap()],
+            imports: vec![Vec::new()],
+        };
+        for engine in Engine::ALL {
+            let Err(error) = Parser::new(&library, engine) else {
+                panic!("a parser");
+            };
+            let expected = "\
+not said by a plan yet:
+  t/body: expr/a string as a value
+  t/body: switch/case that is not an integer";
+            assert_eq!(error.to_string(), expected);
+            assert!(matches!(error, Error::Refused(constructs) if constructs.len() == 2));
+        }
+        // An instance read at a position is left unread, and said to be.
+        let source = source
+            .replace("'\"a\"': u1", "1: u1")
+            .replace("type: str", "type: u1");
+        let source = source.replace("    size: 1\n    encoding: ASCII\n", "");
+        let parser = parser(&source, Engine::Reference);
+        assert_eq!(parser.unread(), ["t/far"]);
+        assert_eq!(
+            parser.parse(&[1, 2]).unwrap().unwrap().1,
+            r#"{"kind":1,"body":2}"#
+        );
+
+        let missing = Path::new("/nowhere/at/all.ksy");
+        let Err(error) = Parser::load(missing, Path::new("/"), Engine::Reference) else {
+            panic!("a parser");
+        };
+        assert!(matches!(error, Error::Load(_)));
+        assert!(
+            error.to_string().starts_with("/nowhere/at/all.ksy: "),
+            "{error}"
+        );
+    }
+}

@@ -168,6 +168,8 @@ crates/
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
                 census, coverage reports
+  trame-cli     a parser from a description (`Parser`: description, plan,
+                engine, data) and the `trame` command: `parse`, `check`
 reports/        dated Markdown reports, with the command behind every number
 ```
 

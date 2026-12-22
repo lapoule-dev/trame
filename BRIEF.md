@@ -922,10 +922,29 @@ Raised by the decision on what parsing gives (5.9):
     fields and where they are, with a table the lowering writes beside the
     plan (how the bytes of each field are read, point 25 included), and a
     test compares the JSON of the engines.
+
+    As built, to confirm: one line of JSON for each file, `null` for a
+    file that is not what the description says. An integer is written in
+    full whatever its size: a reader that keeps numbers as doubles loses
+    the last digits beyond `2^53`, and a string in their place would make
+    the type of a field depend on its value. Bytes are written whole. No
+    value comes with its place. A field of one bit is `true` or `false`.
+    A float that is not finite is a string. Text in an encoding other
+    than ASCII, UTF-8, UTF-16 and ISO-8859-1, or not valid in its own, is
+    given as its bytes with the name of the encoding. A field that was
+    not read is absent. Instances are not written yet.
 27. **The checking command.** Reading to confirm: `trame check format.ksy
     file...` says for each file whether it is what the description says,
     and ends in error if one is not. It may run faster than `parse`: it
     need not record where fields are.
+
+    As built, to confirm: one line for each file, `file: ok, N of M bytes`
+    or `file: no`, with the reason on standard error. Both commands end
+    with 0 when every file is what the description says, 1 when one is
+    not or could not be read, 2 when nothing was run. A description that
+    stops before the end of a file still reads it: the line says how far,
+    and it is not an error, as in Kaitai. The judge is stricter (6.1).
+    For now the command records the fields and drops them.
 
 ## 15. References
 
