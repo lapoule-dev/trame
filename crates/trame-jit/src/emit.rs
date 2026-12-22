@@ -41,6 +41,18 @@ pub(crate) const TOO_DEEP: i64 = -2;
 /// No room left for a span: the caller runs again with more.
 pub(crate) const SPANS_FULL: i64 = -3;
 
+/// The version of what generated code reads and writes besides its
+/// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
+/// with one version and is not run by a program that has another. Raise it
+/// with any change there.
+pub(crate) const LAYOUT: u32 = 1;
+
+/// The version of the code this module generates. Raise it with any change
+/// to the code of a unit: code kept on disk under the version before is then
+/// left aside. Without that, a unit compiled before the change goes on
+/// running as it was.
+pub(crate) const CODE: u32 = 1;
+
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
 pub(crate) struct Context {
