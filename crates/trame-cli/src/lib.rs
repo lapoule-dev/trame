@@ -8,8 +8,16 @@
 //!
 //! The data of a file is the same whichever engine ran: an engine finds
 //! the fields, and the data is written from the fields.
+//!
+//! A file that is not what the description says is explained by
+//! [`Parser::explain`]: where the reference engine stopped, in which field
+//! and why.
 
 #![forbid(unsafe_code)]
+
+mod why;
+
+pub use why::{Tried, Why};
 
 use std::fmt;
 use std::path::Path;
@@ -197,6 +205,26 @@ impl Parser {
         Ok(self.bare.run(input)?.map(|parsed| parsed.end))
     }
 
+    /// Why a file is not what the description says: how far it was read
+    /// and what stopped there. Nothing when it is. The reference engine
+    /// tells it, whichever engine the parser runs: they agree. It records
+    /// the fields, as parsing does, so it may give up where checking does
+    /// not.
+    pub fn explain(&self, input: &[u8]) -> Result<Option<Why>, plan::Error> {
+        let (answer, stopped) = plan::run_explained(&self.lowered.plan, input);
+        answer?;
+        Ok(stopped.map(|stopped| Why::new(&self.lowered, &stopped, input)))
+    }
+
+    /// The last field read by a run that gave these fields
+    /// ([`Parser::fields`]), as a path, and where it ends; see
+    /// [`Parsed::last`]. Nothing when no field was read.
+    pub fn last_read(&self, parsed: &Parsed) -> Option<(String, u64)> {
+        let last = parsed.last()?;
+        let path = why::path(&self.lowered, &parsed.path(last));
+        Some((path, parsed.spans[last].end))
+    }
+
     /// What a file holds: how many of its bytes the description reads and
     /// its data as JSON, or nothing when the file is not what the
     /// description says.
@@ -290,6 +318,128 @@ mod tests {
         }
     }
 
+    /// Why a file is not what a description says, one line for each thing
+    /// that could not go on.
+    fn explained(source: &str, input: &[u8]) -> Vec<String> {
+        let parser = parser(source, Engine::Reference);
+        assert_eq!(parser.check(input), Ok(None), "{source}");
+        parser.explain(input).unwrap().expect("a reason").lines()
+    }
+
+    /// A description with these fields and types.
+    fn described(rest: &str) -> String {
+        format!("meta:\n  id: t\n  endian: le\n{rest}")
+    }
+
+    #[test]
+    fn each_reason_is_told_from_a_description() {
+        let cases: [(&str, &[u8], &[&str]); 9] = [
+            (
+                "seq:\n  - id: magic\n    contents: AB\n",
+                b"AC",
+                &["at byte 0, in magic: expected the bytes 41 42 (\"AB\"), found 41 43 (\"AC\")"],
+            ),
+            (
+                "seq:\n  - id: a\n    type: u1\n  - id: n\n    type: u4\n",
+                b"123",
+                &["at byte 1, in n: the end comes too soon: 4 bytes wanted, 2 left"],
+            ),
+            (
+                "seq:\n  - id: a\n    type: u1\n    valid: 7\n",
+                b"\x08",
+                &["at byte 1, after a: a check does not hold"],
+            ),
+            (
+                "seq:\n  - id: a\n    type: u1\n    enum: e\n    valid:\n      in-enum: true\n\
+                 enums:\n  e:\n    1: one\n",
+                b"\x09",
+                &["at byte 1, after a: 9 is not one of the values allowed"],
+            ),
+            (
+                "seq:\n  - id: all\n    type: nothing\n    repeat: eos\n\
+                 types:\n  nothing:\n    seq: []\n",
+                b"x",
+                &[
+                    "at byte 0, in all: a repetition does not move: an element takes no byte",
+                    "or at byte 0, in all: 1 byte left where the end should be",
+                ],
+            ),
+            (
+                "seq:\n  - id: a\n    type: u1\n\
+                 instances:\n  far:\n    pos: a\n    size: 1\n",
+                b"\x09",
+                &["at byte 1, after a: far is read at byte 9, past the end of the file at byte 1"],
+            ),
+            (
+                "seq:\n  - id: n\n    type: s1\n  - id: all\n    size: n\n",
+                b"\xff",
+                &["at byte 1, in all: a length or a count of -1"],
+            ),
+            (
+                "seq:\n  - id: n\n    type: u1\n  - id: all\n    type: u1\n\
+                 \x20   repeat: expr\n    repeat-expr: n\n",
+                b"\x05ab",
+                &["at byte 1, in all: 5 elements are asked for and 2 bytes are left"],
+            ),
+            // Where an instance is read, and in what.
+            (
+                "seq:\n  - id: a\n    type: u1\n\
+                 instances:\n  far:\n    pos: 1\n    type: pair\n\
+                 types:\n  pair:\n    seq:\n      - id: m\n        contents: z\n",
+                b"abc",
+                &["at byte 1, in far/m: expected the bytes 7a (\"z\"), found 62 (\"b\")"],
+            ),
+        ];
+        for (rest, input, lines) in cases {
+            assert_eq!(explained(&described(rest), input), lines, "{rest}");
+        }
+    }
+
+    #[test]
+    fn a_field_is_named_by_its_path() {
+        let source = described(
+            "\
+seq:
+  - id: boxes
+    type: box
+    repeat: eos
+types:
+  box:
+    seq:
+      - id: items
+        type: item
+        repeat: expr
+        repeat-expr: 2
+  item:
+    seq:
+      - id: mark
+        contents: m
+      - id: value
+        type: u1
+",
+        );
+        // The second item of the third box.
+        let input = b"m1m2m3m4m5x6";
+        assert_eq!(
+            explained(&source, input),
+            ["at byte 10, in boxes/2/items/1/mark: \
+              expected the bytes 6d (\"m\"), found 78 (\"x\")"]
+        );
+        let parser = parser(&source, Engine::Reference);
+        let why = parser.explain(input).unwrap().unwrap();
+        assert_eq!(why.at, 10);
+        assert_eq!(why.tries[0].field, "boxes/2/items/1/mark");
+        assert_eq!(why.tries[0].after, None);
+        assert_eq!(why.to_string(), why.lines().join("; "));
+        // A file that matches has nothing to explain, and says its last
+        // field.
+        let input = b"m1m2m3m4";
+        assert_eq!(parser.explain(input), Ok(None));
+        let parsed = parser.fields(input).unwrap().unwrap();
+        let last = Some(("boxes/1/items/1/value".to_string(), 8));
+        assert_eq!(parser.last_read(&parsed), last);
+    }
+
     #[test]
     fn compiled_code_takes_over_when_that_pays_and_the_data_stays() {
         let input = mixed();
@@ -359,6 +509,7 @@ seq:
             let error = parser.parse(&input).unwrap_err();
             assert_eq!(error, Failed::Run(plan::Error::TooDeep), "{engine:?}");
             assert_eq!(parser.check(&input), Err(plan::Error::TooDeep));
+            assert_eq!(parser.explain(&input), Err(plan::Error::TooDeep));
             assert_eq!(error.to_string(), plan::Error::TooDeep.to_string());
             let data = parser.parse(&[1, 1, 0]).unwrap().unwrap();
             let expected = r#"{"more":1,"inner":{"more":1,"inner":{"more":0}}}"#;
