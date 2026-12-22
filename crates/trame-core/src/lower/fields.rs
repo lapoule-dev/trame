@@ -3,12 +3,12 @@
 
 use crate::model::{Attr, Extent, Number, Process, Repeat, Size, What};
 use crate::plan::build::{
-    at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
+    ahead, at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
 };
 use crate::plan::{Num, Op};
 use crate::prim::Kind;
 
-use super::bytes::text;
+use super::bytes::{cut, measured, text, up_to};
 use super::instances::Away;
 use super::numbers::word;
 use super::scope::{It, Scope};
@@ -315,24 +315,40 @@ impl<'a> Lowerer<'a> {
         mut before: Vec<Op>,
         read: Op,
     ) -> Vec<Op> {
+        // A structure need not fill the bytes it is given.
+        let within = |len: Num, read: Op| sub(len, Op::Seq(vec![read, skip(Num::Left)]));
+        let mut after = None;
         let inside = match &attr.extent {
             None => read,
-            // A structure need not fill the bytes it is given.
-            Some(Extent::Sized {
-                size,
-                terminator: None,
-                pad_right: None,
-            }) => {
+            Some(extent @ Extent::Sized { size, .. }) => {
                 let len = self.size(scope, size);
                 scope.flush(&mut before);
-                sub(len, Op::Seq(vec![read, skip(Num::Left)]))
+                let cut = cut(extent, false, 1);
+                if cut == Cut::default() {
+                    within(len, read)
+                } else {
+                    // The bytes counted are the field: what is read is
+                    // read in those of their value, found first.
+                    let end = scope.borrow();
+                    before.push(ahead(sub(len.clone(), measured(&cut, end))));
+                    let value = within(slot(end) - Num::Pos, read);
+                    sub(len, Op::Seq(vec![value, skip(Num::Left)]))
+                }
             }
-            Some(Extent::Sized { .. }) => {
-                self.no(scope, "attr/terminator or padding around a structure")
-            }
-            Some(Extent::Terminated(_)) => self.no(scope, "attr/structure up to a terminator"),
+            // The field is the value, as for bytes: where it ends is found
+            // first, and a terminator that is not part of it comes after.
+            Some(Extent::Terminated(ender)) => match up_to(*ender, 1) {
+                Some((value, found)) => {
+                    let end = scope.borrow();
+                    before.push(ahead(Op::Seq(vec![value, set(end, Num::Pos)])));
+                    after = found;
+                    within(slot(end) - Num::Pos, read)
+                }
+                None => self.no(scope, "attr/terminator kept and not consumed"),
+            },
         };
         before.push(field(id, inside));
+        before.extend(after);
         before
     }
 

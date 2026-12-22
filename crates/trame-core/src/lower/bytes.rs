@@ -3,7 +3,7 @@
 
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Terminator};
-use crate::plan::build::{ahead, byte, bytes, choice, end, field, lit, many, not, seq, skip};
+use crate::plan::build::{ahead, byte, bytes, choice, end, field, lit, many, not, seq, set, skip};
 use crate::plan::{ByteSet, Num, Op};
 
 use super::constants::Fixed;
@@ -115,17 +115,8 @@ fn width(byte: u8, unit: u8) -> u8 {
 /// the terminator is not part of it. Nothing for a terminator that is part
 /// of the value and left for the next field.
 pub(super) fn up_to(ender: Terminator, width: u8) -> Option<(Op, Option<Op>)> {
-    let set = ByteSet::of(&[ender.byte]);
     let wide = width > 1;
-    let (mut run, one) = match wide {
-        false => (bytes(set.inverted()), byte(set)),
-        // One code unit at a time, from the start of the value.
-        true => {
-            let one = lit(&vec![ender.byte; usize::from(width)]);
-            let other = seq([not(one.clone()), skip(i64::from(width))]);
-            (many(other), one)
-        }
-    };
+    let (mut run, one) = before_one(ender.byte, width);
     // A stream that ends inside a code unit ends the value there: what is
     // left of it is part of the value.
     if wide && !ender.eos_error {
@@ -143,6 +134,45 @@ pub(super) fn up_to(ender: Terminator, width: u8) -> Option<(Op, Option<Op>)> {
         (true, true) => Some((Op::Seq(vec![run, found]), None)),
         (true, false) => None,
     }
+}
+
+/// What passes over the bytes before a terminator, and the terminator.
+fn before_one(ender: u8, width: u8) -> (Op, Op) {
+    let set = ByteSet::of(&[ender]);
+    match width > 1 {
+        false => (bytes(set.inverted()), byte(set)),
+        // One code unit at a time, from the start of the value.
+        true => {
+            let one = lit(&vec![ender; usize::from(width)]);
+            let other = seq([not(one.clone()), skip(i64::from(width))]);
+            (many(other), one)
+        }
+    }
+}
+
+/// Matches a view that holds the bytes of a field, whatever they are, and
+/// keeps in a slot where their value ends: at the first terminator, or
+/// where the padding starts when there is no terminator.
+pub(super) fn measured(cut: &Cut, end: usize) -> Op {
+    let here = || set(end, Num::Pos);
+    let mut ways = Vec::new();
+    if let Some(ender) = cut.terminator {
+        let (run, one) = before_one(ender.byte, ender.width);
+        ways.push(match ender.included {
+            true => seq([run, one, here()]),
+            false => seq([run, here(), one]),
+        });
+    }
+    ways.push(match cut.pad {
+        // What ends with a byte that is not padding.
+        Some(pad) => {
+            let pad = ByteSet::of(&[pad]);
+            let kept = seq([bytes(pad), byte(pad.inverted())]);
+            seq([many(kept), here()])
+        }
+        None => seq([skip(Num::Left), here()]),
+    });
+    seq([choice(ways), skip(Num::Left)])
 }
 
 /// What is taken off the end of bytes that have this extent, or of a string

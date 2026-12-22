@@ -165,3 +165,110 @@ seq:
     let matched = matched.count();
     assert!(0 < matched && matched < inputs.len(), "{matched}");
 }
+
+#[test]
+fn the_engines_read_a_structure_in_the_bytes_a_terminator_or_padding_leaves() {
+    // Structures up to a terminator, each ended in another way, then
+    // structures in counted bytes that a terminator and padding cut.
+    let source = described(
+        r#"
+seq:
+  - id: plain
+    type: run
+    terminator: 0x2e
+  - id: left
+    type: run
+    terminator: 0x3b
+    consume: false
+  - id: mark
+    type: u1
+  - id: kept
+    type: pair
+    terminator: 0x2e
+    include: true
+  - id: padded
+    type: run
+    size: 4
+    pad-right: 0x2e
+  - id: both
+    type: run
+    size: 4
+    terminator: 0x2e
+    include: true
+    pad-right: 0x2e
+  - id: open
+    type: run
+    terminator: 0x3b
+    eos-error: false
+    repeat: eos
+instances:
+  far:
+    io: padded._io
+    pos: 0
+    size: padded._io.size
+types:
+  run:
+    seq:
+      - id: all
+        size-eos: true
+  pair:
+    seq:
+      - id: a
+        type: u1
+      - id: b
+        type: u1
+"#,
+    );
+    let all = parsers(&source);
+    let found = agreed(&all, b"ab.c;d.a.a.a..;a;.");
+    let expected = concat!(
+        r#"{"plain":{"all":"6162"},"left":{"all":"63"},"mark":59,"#,
+        r#""kept":{"a":100,"b":46},"padded":{"all":"612e61"},"#,
+        r#""both":{"all":"612e"},"open":[{"all":"61"},{"all":"2e"}],"#,
+        r#""far":"612e61"}"#
+    );
+    assert_eq!(found.as_deref(), Some(expected));
+    // The same stream cut and joined again: the engines say the same of
+    // each, match or not.
+    let whole = b"ab.c;d.a.a.a..;a;.";
+    for cut in 0..=whole.len() {
+        agreed(&all, &whole[..cut]);
+        agreed(&all, &[&whole[cut..], &whole[..cut]].concat());
+    }
+    // Every stream of up to eight bytes over three letters, for fewer
+    // fields: some match, some do not.
+    let source = described(
+        r#"
+seq:
+  - id: first
+    type: run
+    terminator: 0x2e
+  - id: sized
+    type: run
+    size: 3
+    terminator: 0x2e
+    include: true
+    pad-right: 0x3b
+  - id: open
+    type: run
+    terminator: 0x3b
+    eos-error: false
+    repeat: eos
+types:
+  run:
+    seq:
+      - id: all
+        size-eos: true
+"#,
+    );
+    let few = parsers(&source);
+    let found = agreed(&few, b"a.a;;;a");
+    let expected =
+        r#"{"first":{"all":"61"},"sized":{"all":"61"},"open":[{"all":""},{"all":"61"}]}"#;
+    assert_eq!(found.as_deref(), Some(expected));
+    let inputs = words(b"a.;", 8);
+    assert_eq!(inputs.len(), 9841);
+    let matched = inputs.iter().filter(|input| agreed(&few, input).is_some());
+    let matched = matched.count();
+    assert!(0 < matched && matched < inputs.len(), "{matched}");
+}
