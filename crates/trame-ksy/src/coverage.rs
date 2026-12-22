@@ -1,13 +1,16 @@
-//! What a collection of descriptions gives once imported, as a Markdown
-//! report: how many were imported, what they hold, and each one that was
-//! refused with the construct at fault.
+//! What a collection of descriptions gives, as Markdown reports: once
+//! imported ([`render`]) and once lowered to plans ([`lowering`]). Each
+//! says how many made it, what they hold, and what stood in the way of the
+//! others, by construct.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use trame_core::lower::{Lowered, Unsupported};
 use trame_core::model::Type;
 
 use crate::import::ImportError;
+use crate::load::LoadError;
 
 /// The report for these descriptions, each with its name and what importing
 /// it gave. `source` lines say where the descriptions came from.
@@ -66,6 +69,90 @@ pub fn render(outcomes: &[(String, Result<Type, ImportError>)], source: &[String
             line, construct, ..
         } = error;
         writeln!(out, "| `{name}` | {line} | `{construct}` | {why} |").unwrap();
+    }
+    out
+}
+
+/// What lowering a description gave: a plan, the constructs in the way, or
+/// a description that could not be read at all.
+pub type Outcome = Result<Result<Lowered, Vec<Unsupported>>, LoadError>;
+
+/// The report for these descriptions, each with its name and what lowering
+/// it gave. `source` lines say where the descriptions came from.
+pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
+    let count = |of: fn(&Outcome) -> bool| outcomes.iter().filter(|(_, one)| of(one)).count();
+    let lowered = count(|one| matches!(one, Ok(Ok(_))));
+    let whole = count(|one| matches!(one, Ok(Ok(plan)) if plan.unread.is_empty()));
+    let share = |part: usize| 100.0 * part as f64 / outcomes.len().max(1) as f64;
+    let mut out = String::from("# Descriptions lowered to plans\n\n");
+    for line in source {
+        writeln!(out, "- {line}").unwrap();
+    }
+    writeln!(out, "- Descriptions read: {}", outcomes.len()).unwrap();
+    writeln!(out, "- Lowered: {lowered} ({:.1} %)", share(lowered)).unwrap();
+    writeln!(
+        out,
+        "- Lowered with nothing left unread: {whole} ({:.1} %)",
+        share(whole)
+    )
+    .unwrap();
+    writeln!(out, "- Refused: {}", count(|one| matches!(one, Ok(Err(_))))).unwrap();
+    writeln!(out, "- Not read: {}", count(|one| one.is_err())).unwrap();
+
+    // For each construct: the descriptions it is in the way of, the places
+    // it is found at, and the descriptions nothing else stops.
+    let mut by_construct: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for (_, outcome) in outcomes {
+        let Ok(Err(refused)) = outcome else { continue };
+        let constructs: BTreeSet<&str> = refused.iter().map(|one| one.construct.as_str()).collect();
+        for construct in &constructs {
+            let entry = by_construct.entry(construct).or_default();
+            entry.0 += 1;
+            entry.1 += refused
+                .iter()
+                .filter(|one| one.construct == *construct)
+                .count();
+            entry.2 += usize::from(constructs.len() == 1);
+        }
+    }
+    if !by_construct.is_empty() {
+        out.push_str("\n## What stands in the way\n\n");
+        out.push_str("\"Alone\" counts the descriptions that nothing else stops.\n\n");
+        out.push_str("| Construct | Descriptions | Places | Alone |\n|---|---:|---:|---:|\n");
+        let mut rows: Vec<_> = by_construct.into_iter().collect();
+        rows.sort_by_key(|&(construct, (files, ..))| (std::cmp::Reverse(files), construct));
+        for (construct, (files, places, alone)) in rows {
+            writeln!(out, "| `{construct}` | {files} | {places} | {alone} |").unwrap();
+        }
+    }
+
+    out.push_str("\n## Descriptions\n\n");
+    out.push_str("| Description | Rules | Fields | Instances unread | In the way |\n");
+    out.push_str("|---|---:|---:|---:|---|\n");
+    for (name, outcome) in outcomes {
+        match outcome {
+            Ok(Ok(Lowered { plan, unread })) => {
+                let (rules, fields) = (plan.rules.len(), plan.fields.len());
+                writeln!(
+                    out,
+                    "| `{name}` | {rules} | {fields} | {} | |",
+                    unread.len()
+                )
+                .unwrap();
+            }
+            Ok(Err(refused)) => {
+                let constructs: BTreeSet<&str> =
+                    refused.iter().map(|one| one.construct.as_str()).collect();
+                let constructs: Vec<String> =
+                    constructs.iter().map(|one| format!("`{one}`")).collect();
+                writeln!(out, "| `{name}` | | | | {} |", constructs.join(", ")).unwrap();
+            }
+            Err(error) => {
+                let why = format!("{}: {}", error.error.construct, error.error.msg);
+                let why = why.replace('|', "\\|").replace(['\n', '\r'], " ");
+                writeln!(out, "| `{name}` | | | | not read: {why} |").unwrap();
+            }
+        }
     }
     out
 }
@@ -136,5 +223,91 @@ mod tests {
         assert!(report.contains("- Imported: 1 (100.0 %)\n- Refused: 0\n"));
         assert!(report.ends_with("| Values of enums | 2 |\n"));
         assert!(render(&[], &[]).contains("- Imported: 0 (0.0 %)\n"));
+    }
+    #[test]
+    fn the_lowering_report_counts_plans_and_ranks_what_is_in_the_way() {
+        use crate::load::load;
+        use std::fs;
+        use trame_core::lower::lower;
+
+        let dir = std::env::temp_dir().join(format!("trame-coverage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let field = |keys: &str| format!("  - id: a\n{keys}");
+        let files = [
+            ("whole", field("    type: u1\n")),
+            (
+                "partly",
+                field("    type: u1\ninstances:\n  far:\n    pos: 0\n    type: u1\n"),
+            ),
+            ("bits", field("    type: b4\n  - id: b\n    type: b4\n")),
+            (
+                "both",
+                field("    type: b4\n  - id: b\n    size: 1\n    process: zlib\n"),
+            ),
+            ("zipped", field("    size: 1\n    process: zlib\n")),
+            ("flags", field("    type: b8\n")),
+            ("broken", "  - id: a\n    sise: 1 | 2\n".to_string()),
+        ];
+        let mut outcomes = Vec::new();
+        for (name, seq) in &files {
+            let path = dir.join(format!("{name}.ksy"));
+            fs::write(&path, format!("meta:\n  id: {name}\nseq:\n{seq}")).unwrap();
+            let outcome = load(&path, &dir).map(|library| lower(&library));
+            outcomes.push((format!("{name}.ksy"), outcome));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = "\
+# Descriptions lowered to plans
+
+- Source: somewhere
+- Descriptions read: 7
+- Lowered: 2 (28.6 %)
+- Lowered with nothing left unread: 1 (14.3 %)
+- Refused: 4
+- Not read: 1
+
+## What stands in the way
+
+\"Alone\" counts the descriptions that nothing else stops.
+
+| Construct | Descriptions | Places | Alone |
+|---|---:|---:|---:|
+| `type/bit field` | 3 | 4 | 2 |
+| `process/zlib` | 2 | 2 | 1 |
+
+## Descriptions
+
+| Description | Rules | Fields | Instances unread | In the way |
+|---|---:|---:|---:|---|
+| `whole.ksy` | 1 | 1 | 0 | |
+| `partly.ksy` | 1 | 1 | 1 | |
+| `bits.ksy` | | | | `type/bit field` |
+| `both.ksy` | | | | `process/zlib`, `type/bit field` |
+| `zipped.ksy` | | | | `process/zlib` |
+| `flags.ksy` | | | | `type/bit field` |
+| `broken.ksy` | | | | not read: unknown key/attribute: sise: not known |
+";
+        let source = ["Source: somewhere".to_string()];
+        assert_eq!(lowering(&outcomes, &source), expected);
+
+        // Nothing in the way: no table of it. Nothing read: no share.
+        let report = lowering(&outcomes[..2], &[]);
+        assert!(report.contains("- Lowered: 2 (100.0 %)\n"), "{report}");
+        assert!(
+            report.contains("- Refused: 0\n- Not read: 0\n\n## Descriptions\n"),
+            "{report}"
+        );
+        assert!(lowering(&[], &[]).contains("- Lowered: 0 (0.0 %)\n"));
+        // A reason that would break the table is written so that it does not.
+        let mut broken = outcomes.pop().unwrap();
+        if let Err(error) = &mut broken.1 {
+            error.error.msg = "a|b\nc".into();
+        }
+        let report = lowering(&[broken], &[]);
+        assert!(
+            report.ends_with("| not read: unknown key/attribute: sise: a\\|b c |\n"),
+            "{report}"
+        );
     }
 }

@@ -111,3 +111,44 @@ fn ksy_scan_counts_the_constructs_of_a_directory() {
     assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn ksy_lower_reports_on_every_description_of_a_directory() {
+    let command = env!("CARGO_BIN_EXE_ksy-lower");
+    let user = "meta:\n  id: user\n  imports:\n    - /b/good\nseq:\n  - id: a\n    type: good\n";
+    let files = [
+        ("b/good.ksy", GOOD),
+        ("a/bad.ksy", BAD),
+        ("a/user.ksy", user),
+    ];
+    let dir = directory("lower", &files);
+    let (code, out, err) = run(command, &[dir.to_str().unwrap(), "somewhere"]);
+    let expected = "\
+# Descriptions lowered to plans
+
+- Source: somewhere
+- Descriptions read: 3
+- Lowered: 2 (66.7 %)
+- Lowered with nothing left unread: 2 (66.7 %)
+- Refused: 0
+- Not read: 1
+
+## Descriptions
+
+| Description | Rules | Fields | Instances unread | In the way |
+|---|---:|---:|---:|---|
+| `a/bad.ksy` | | | | not read: unknown key/attribute: sise: not known |
+| `a/user.ksy` | 2 | 2 | 0 | |
+| `b/good.ksy` | 1 | 1 | 0 | |
+";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
+
+    let (code, out, err) = run(command, &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.starts_with("usage: ksy-lower "), "{err}");
+    let missing = dir.join("missing");
+    let (code, out, err) = run(command, &[missing.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}

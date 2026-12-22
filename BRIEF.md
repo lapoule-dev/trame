@@ -867,6 +867,23 @@ Raised by the model and the importer (5.2):
     when a structure is turned into a plan. The 194 descriptions of the
     gallery are imported (report of 2026-12-22 on the import).
 
+Raised by lowering structures to plans (5.8):
+
+22. **Where a plan and Kaitai differ.** Numbers are 64 bits wide and wrap;
+    every round of a repetition takes at least one byte; a division is by
+    a constant power of two; a computed instance is a number whatever its
+    `if` says. To settle for each: the engine changes, or a description
+    that depends on it is refused.
+23. **Instances read at a position.** Kaitai reads them when asked. The
+    plan does not read them and says which. A parser that says which field
+    covers every byte must read them all: that needs an operation that
+    reads elsewhere and comes back, an order to read them in, and a rule
+    for bytes that two of them cover.
+24. **A number out of a rule.** An expression that names a field of a
+    structure (`header.len`) is what stops most descriptions of the
+    gallery: 77 of 194 (report of 2026-12-22 on the lowering). Either the
+    type is written inside the rule that asks, or rules give numbers back.
+
 ## 15. References
 
 The research behind this brief is summarised in
