@@ -169,7 +169,7 @@ cargo test
 
   `trame_core::lower` is tested from `trame-ksy`, where a structure can be
   written as a description: add `--test-package trame-core --test-package
-  trame-ksy` to break it. Run `cargo test` first: before it starts, the run
+  trame-ksy` to break it, with `-f 'crates/trame-core/src/lower/*.rs'`. Run `cargo test` first: before it starts, the run
   only checks the tests of the package it breaks, and a test of the other
   package that already fails counts every break as caught.
 - A test ends on its own whatever the code does: a search has a limit.
@@ -230,7 +230,9 @@ crates/
                 (`check`), and structures written by hand with them
                 (`known`)
     lower       a structure of the model written as a plan, or every
-                construct a plan cannot say yet, by name
+                construct a plan cannot say yet, by name; a module for
+                each concern (numbers, arrays, instances, bit fields,
+                casts, ...), so that two workers seldom meet in one file
     expr        expression language: parser, storage form and its
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
