@@ -188,6 +188,21 @@ fn check_sees_a_missing_file_and_a_changed_one() {
 }
 
 #[test]
+fn check_tells_a_store_it_cannot_look_into_from_a_missing_file() {
+    let fixture = fixture("check-store");
+    // A file stands where the files of the type would be: nothing can be
+    // looked for under it.
+    fs::create_dir_all(fixture.store.join("text")).unwrap();
+    fs::write(fixture.store.join("text/test"), b"not a directory").unwrap();
+    let ran = fixture.corpus("check");
+    assert_eq!(ran.code, Some(1));
+    assert_eq!(ran.out, "0 of 2 files right\n");
+    let line = format!("corpus: text/test/{} (files/one of ", Hash::of(ONE));
+    assert!(ran.err.starts_with(&line), "{}", ran.err);
+    assert_eq!(ran.err.lines().count(), 2, "{}", ran.err);
+}
+
+#[test]
 fn list_counts_the_files_of_each_type() {
     let fixture = fixture("list");
     let listed = fixture.corpus("list");
