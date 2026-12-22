@@ -383,9 +383,9 @@ seq:
     encoding: ASCII
   - id: body
     type:
-      switch-on: kind
+      switch-on: kind.to_i
       cases:
-        '\"a\"': u1
+        kind: u1
 instances:
   far:
     pos: 0
@@ -401,14 +401,14 @@ instances:
             };
             let expected = "\
 not said by a plan yet:
-  t/body: expr/a string as a value
-  t/body: switch/case that is not an integer";
+  t/body: expr/string: to_i
+  t/body: switch/case that is not a constant";
             assert_eq!(error.to_string(), expected);
             assert!(matches!(error, Error::Refused(constructs) if constructs.len() == 2));
         }
         // An instance read at a position is left unread, and said to be.
         let source = source
-            .replace("'\"a\"': u1", "1: u1")
+            .replace("kind: u1", "1: u1")
             .replace("type: str", "type: u1");
         let source = source.replace("    size: 1\n    encoding: ASCII\n", "");
         let parser = parser(&source, Engine::Reference);

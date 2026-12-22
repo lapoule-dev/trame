@@ -47,11 +47,19 @@
 //! Kaitai: that of a type every field of which is always there and has a
 //! size of its own. Anything else has no such size and is refused.
 //!
+//! Bytes and strings are only ever compared with constants
+//! (`magic == "RIFF"`, a choice of types on a string). Every constant of
+//! the library has a number, from 1 on. Where a field that is compared is
+//! read, the plan looks at its bytes ahead and keeps the number of the
+//! constant that the value of the field is, or 0, among those it is
+//! compared with; the comparison is then one of numbers. That number is
+//! passed on and given back as any other. The value is what Kaitai
+//! compares: the bytes without their padding, then up to their terminator.
+//! A constant string is compared by its bytes in the encoding of the
+//! field: ASCII, UTF-8, or UTF-16 where no terminator ends it.
+//!
 //! What `valid` says bytes or a string must be is looked for in the bytes
-//! ahead, before the field is read. The value is what Kaitai checks: the
-//! bytes without their padding, then up to their terminator. A constant
-//! string is compared by its bytes in the encoding of the field: ASCII,
-//! UTF-8, or UTF-16 where no terminator ends it.
+//! ahead too, and no number is kept for it.
 //!
 //! Where the plan and Kaitai differ:
 //!
@@ -67,6 +75,7 @@
 //! - A computed instance is a number whatever its `if` says.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
+//!   Bytes or a string that were not read are equal to no constant.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -74,7 +83,7 @@ use std::fmt;
 use crate::expr::{self, BinOp, Expr, UnOp};
 use crate::model::{
     Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat,
-    Size, Terminator, Type, Valid, ValueType, What,
+    Size, Switch, Terminator, Type, Valid, ValueType, What,
 };
 use crate::plan::build::{
     ahead, also, byte, bytes, call, call_into, case, check, choice, end, fail, field, lit, many,
@@ -93,6 +102,10 @@ const SIZED: usize = 64;
 /// The member of `_io` that stands for where a stream starts. No
 /// description can write it.
 const START: &str = "start of the stream";
+
+/// The member of bytes or of a string that says which constant they are.
+/// No description can write it.
+const WHICH: &str = "which constant it is";
 
 /// A plan, what its fields are, and what it leaves aside.
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +272,15 @@ struct Lowerer<'a> {
     /// What each field is asked for of the structure it reads, as a type
     /// and the place of the field in its sequence.
     asked: HashMap<(usize, usize), Vec<Expr>>,
+    /// The constants that bytes and strings are compared with. The number
+    /// of each is its place, from 1 on.
+    constants: Vec<Fixed>,
+    /// The constants each field is compared with, by their numbers, as a
+    /// type and the place of the field in its sequence.
+    compared: HashMap<(usize, usize), BTreeSet<i64>>,
+    /// Likewise for what a type takes from outside or gives back, as the
+    /// type and the value it writes.
+    among: HashMap<(usize, String), BTreeSet<i64>>,
     changed: bool,
 
     // What one pass writes.
@@ -312,6 +334,11 @@ struct Scope {
     /// The slot of each value that the structure of a field gave back: the
     /// place of the field, the value as that structure writes it, the slot.
     members: Vec<(usize, Expr, usize)>,
+    /// The slot that says which constant each field is, by its place.
+    which: HashMap<usize, usize>,
+    /// The constants that the value being written may be: none unless it
+    /// is [`WHICH`] of something.
+    among: BTreeSet<i64>,
     /// How many fields of the sequence are read.
     read: usize,
     /// Whether the field being written is read too: its checks come after
@@ -407,6 +434,9 @@ impl<'a> Lowerer<'a> {
             needs: HashMap::new(),
             gives: HashMap::new(),
             asked: HashMap::new(),
+            constants: Vec::new(),
+            compared: HashMap::new(),
+            among: HashMap::new(),
             changed: false,
             rules: Vec::new(),
             index: HashMap::new(),
@@ -629,9 +659,17 @@ impl<'a> Lowerer<'a> {
             }
             names.remove(0);
         }
-        let Some((last, through)) = names.split_last() else {
+        if names.is_empty() {
             return self.bits_of_type(ty, &mut Vec::new());
-        };
+        }
+        let (ty, attr) = self.field_named(ty, &names)?;
+        self.bits_of_field(ty, attr, &mut Vec::new())
+    }
+
+    /// The field that names lead to from a type, each a field of the
+    /// structure before it, and the type it stands in.
+    fn field_named(&self, mut ty: usize, names: &[&str]) -> Option<(usize, &'a Attr)> {
+        let (last, through) = names.split_last()?;
         let field = |ty: usize, name: &str| {
             let mut fields = self.nodes[ty].ty.seq.iter();
             fields.find(|attr| attr.id.as_deref() == Some(name))
@@ -642,7 +680,7 @@ impl<'a> Lowerer<'a> {
             };
             ty = self.find_type(ty, path)?;
         }
-        self.bits_of_field(ty, field(ty, last)?, &mut Vec::new())
+        Some((ty, field(ty, last)?))
     }
 
     /// How many bits a type takes, by the name `sizeof` gives it: a
@@ -738,6 +776,8 @@ impl<'a> Lowerer<'a> {
             slots: params,
             held: HashMap::new(),
             members: Vec::new(),
+            which: HashMap::new(),
+            among: BTreeSet::new(),
             read: 0,
             own: false,
             bits: None,
@@ -756,12 +796,12 @@ impl<'a> Lowerer<'a> {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
             Some(Endian::Switch(choice)) => {
-                let on = self.num(&mut scope, &choice.on);
+                let (on, keys) = self.chosen(&mut scope, choice);
                 let (mut cases, mut default) = (Vec::new(), None);
-                for (when, order) in &choice.cases {
+                for ((_, order), key) in choice.cases.iter().zip(keys) {
                     scope.order = Some(*order);
                     let body = self.seq(&mut scope, ty);
-                    match when.as_ref().map(|when| self.constant(index, when)) {
+                    match key {
                         None => default = Some(Box::new(body)),
                         Some(Some(value)) => cases.push(case(value, body)),
                         Some(None) => self.refuse(&scope, "switch/case that is not a constant"),
@@ -775,7 +815,10 @@ impl<'a> Lowerer<'a> {
         let gives = self.gives.get(&index).cloned().unwrap_or_default();
         let gives: Vec<Num> = gives
             .iter()
-            .map(|give| self.num(&mut scope, give))
+            .map(|give| {
+                scope.among = self.among_of(index, give);
+                self.num(&mut scope, give)
+            })
             .collect();
         // It is worked out whether a caller comes to use it or not, so
         // nothing there can stand for the error of a division by zero.
@@ -1043,14 +1086,14 @@ impl<'a> Lowerer<'a> {
                 self.user(scope, attr, id, path, args)
             }
             What::Switch(choice) => {
-                let on = self.num(scope, &choice.on);
+                let (on, keys) = self.chosen(scope, choice);
                 let (mut cases, mut default) = (Vec::new(), None);
-                for (when, what) in &choice.cases {
+                for ((_, what), key) in choice.cases.iter().zip(keys) {
                     let body = Op::Seq(self.element(scope, attr, what, value));
-                    match when.as_ref().map(|when| self.constant(scope.ty, when)) {
+                    match key {
                         None => default = Some(body),
                         Some(Some(key)) => cases.push(case(key, body)),
-                        Some(None) => self.refuse(scope, "switch/case that is not an integer"),
+                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
                     }
                 }
                 // No case for the number and no default: bytes that were
@@ -1228,6 +1271,7 @@ impl<'a> Lowerer<'a> {
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
         for need in self.needs.get(&key).cloned().unwrap_or_default() {
+            scope.among = self.among_of(callee, &need);
             let value = match anchor(&need) {
                 // Where the stream of the callee starts: here, or where
                 // this one does.
@@ -1237,6 +1281,7 @@ impl<'a> Lowerer<'a> {
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.num(scope, &need),
             };
+            scope.among.clear();
             if divides(&value) {
                 self.refuse(scope, HANDED);
             }
@@ -1300,8 +1345,154 @@ impl<'a> Lowerer<'a> {
 
     // Bytes and strings.
 
+    /// What a choice is made on, as a number, and the number of each case:
+    /// `None` for the default, `Some(None)` for a case that is not a
+    /// constant. A choice on bytes or on a string is made on which of the
+    /// cases they are.
+    fn chosen<T>(
+        &mut self,
+        scope: &mut Scope,
+        choice: &Switch<T>,
+    ) -> (Num, Vec<Option<Option<i64>>>) {
+        let whens = || choice.cases.iter().map(|(when, _)| when.as_ref());
+        if !whens().flatten().any(|when| Fixed::of(when).is_some()) {
+            let on = self.num(scope, &choice.on);
+            let key = |when: Option<&Expr>| when.map(|when| self.constant(scope.ty, when));
+            return (on, whens().map(key).collect());
+        }
+        let mut key = |when| Fixed::of(when).map(|fixed| self.number_of(fixed));
+        let keys: Vec<_> = whens().map(|when| when.map(&mut key)).collect();
+        let among = keys.iter().copied().flatten().flatten().collect();
+        (self.which(scope, &choice.on, among), keys)
+    }
+
+    /// The number of a constant: the same wherever it is compared.
+    fn number_of(&mut self, fixed: Fixed) -> i64 {
+        let known = self.constants.iter().position(|known| *known == fixed);
+        let place = known.unwrap_or_else(|| {
+            self.constants.push(fixed);
+            self.constants.len() - 1
+        });
+        place as i64 + 1
+    }
+
+    /// Which of these constants a value is, or 0. It may also be the number
+    /// of another constant that the value is compared with elsewhere.
+    fn which(&mut self, scope: &mut Scope, value: &Expr, among: BTreeSet<i64>) -> Num {
+        scope.among = among;
+        let which = Expr::Member(Box::new(value.clone()), WHICH.into());
+        let which = self.num(scope, &which);
+        scope.among.clear();
+        which
+    }
+
+    /// The constants that a value a type takes or gives back may be.
+    fn among_of(&self, ty: usize, value: &Expr) -> BTreeSet<i64> {
+        let among = self.among.get(&(ty, value.to_string()));
+        among.cloned().unwrap_or_default()
+    }
+
+    /// Hands on to a type the constants that a value it takes or gives back
+    /// may be.
+    fn hand_on(&mut self, scope: &Scope, ty: usize, value: &Expr) {
+        let known = self.among.entry((ty, value.to_string())).or_default();
+        for number in &scope.among {
+            if known.insert(*number) {
+                self.changed = true;
+            }
+        }
+    }
+
+    /// Which constant a field of this type is, by its name, or the refusal
+    /// of what cannot be compared with a constant. Nothing for a name that
+    /// is not one of a field, of a parameter or of the language.
+    fn which_field(&mut self, scope: &mut Scope, name: &str) -> Option<Num> {
+        let ty = self.nodes[scope.ty].ty;
+        let index = match name {
+            "_" if !matches!(scope.it, It::Nothing) => scope.read,
+            "_index" | "_sizeof" => return Some(self.unlike(scope, "a number")),
+            name if name.starts_with('_') => return Some(self.name(scope, name)),
+            _ => {
+                if ty.params.iter().any(|param| param.id == name) {
+                    return Some(self.unlike(scope, "a parameter"));
+                }
+                let is = |attr: &Attr| attr.id.as_deref() == Some(name);
+                let index = ty.seq.iter().position(is)?;
+                if ty.seq[index].repeat.is_some() {
+                    return Some(self.unlike(scope, "an array"));
+                }
+                if index >= scope.read + usize::from(scope.own) {
+                    return Some(self.bad(scope, "expr/field that is not read yet"));
+                }
+                index
+            }
+        };
+        let sort = sort(&ty.seq[index].what).unwrap_or("a number");
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
+        if scope.among.iter().any(unlike) {
+            return Some(self.unlike(scope, sort));
+        }
+        let known = self.compared.entry((scope.ty, index)).or_default();
+        for number in &scope.among {
+            if known.insert(*number) {
+                self.changed = true;
+            }
+        }
+        Some(scope.which.get(&index).map_or(num(0), |kept| slot(*kept)))
+    }
+
+    /// Refuses to compare something with constants of another sort.
+    fn unlike(&mut self, scope: &Scope, sort: &str) -> Num {
+        let first = scope.among.first().expect("compared with a constant");
+        let with = self.constants[*first as usize - 1].sort();
+        self.bad(scope, format!("expr/{sort} compared with {with}"))
+    }
+
+    /// An operation on two values when one of them is bytes or a string:
+    /// nothing when none is known to be, or for what is left to refuse as
+    /// a number.
+    fn on_text(&mut self, scope: &mut Scope, op: BinOp, a: &Expr, b: &Expr) -> Option<Num> {
+        if let BinOp::Eq | BinOp::Ne = op {
+            let (value, fixed) = match (Fixed::of(a), Fixed::of(b)) {
+                (Some(_), Some(_)) => return None,
+                (Some(fixed), None) => (b, Some(fixed)),
+                (None, fixed) => (a, fixed),
+            };
+            if let Some(fixed) = fixed {
+                let number = self.number_of(fixed);
+                let which = self.which(scope, value, BTreeSet::from([number]));
+                return Some(match op {
+                    BinOp::Eq => which.is(number),
+                    _ => which.is_not(number),
+                });
+            }
+        }
+        let sort = self.text_of(scope, a).or_else(|| self.text_of(scope, b))?;
+        let construct = match op {
+            BinOp::Eq | BinOp::Ne => format!("expr/{sort} compared with no constant"),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => format!("expr/order of {sort}"),
+            BinOp::Add => format!("expr/{sort} joined to another"),
+            _ => return None,
+        };
+        Some(self.bad(scope, construct))
+    }
+
+    /// `bytes` or `a string` when an expression is known to be that: a
+    /// constant, or a field named from the type it stands in.
+    fn text_of(&self, scope: &Scope, expr: &Expr) -> Option<&'static str> {
+        if let Some(fixed) = Fixed::of(expr) {
+            return Some(fixed.sort());
+        }
+        let names = chain(expr)?;
+        if let (["_"], It::Other(sort)) = (&names[..], &scope.it) {
+            return text(Some(sort));
+        }
+        let (_, attr) = self.field_named(scope.ty, &names)?;
+        text(sort(&attr.what)).filter(|_| attr.repeat.is_none())
+    }
+
     /// What is looked for in the bytes ahead of a field of bytes or a
-    /// string: what it must be.
+    /// string: what it must be, then which constant it is.
     fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
         let sort = sort(&attr.what).unwrap_or_default();
         let zero_ended = matches!(
@@ -1340,6 +1531,20 @@ impl<'a> Lowerer<'a> {
                 }
                 ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
             }
+        }
+        let compared = self.compared.get(&(scope.ty, scope.read));
+        if let Some(compared) = compared.cloned() {
+            let next = scope.which.get(&scope.read).copied();
+            let kept = next.unwrap_or_else(|| scope.take());
+            scope.which.insert(scope.read, kept);
+            let mut found = Vec::new();
+            for number in compared {
+                let fixed = self.constants[number as usize - 1].clone();
+                let is = self.is_fixed(scope, attr, &cut, &fixed);
+                found.extend(is.map(|is| seq([is, set(kept, number)])));
+            }
+            found.push(seq([skip(Num::Left), set(kept, 0)]));
+            ops.push(ahead(sub(len, choice(found))));
         }
         ops
     }
@@ -1433,7 +1638,10 @@ impl<'a> Lowerer<'a> {
                     UnOp::Not => inner.is(0),
                 }
             }
-            Expr::Binary(op, a, b) => self.binary(scope, *op, a, b),
+            Expr::Binary(op, a, b) => match self.on_text(scope, *op, a, b) {
+                Some(value) => value,
+                None => self.binary(scope, *op, a, b),
+            },
             // One or the other without a branch: the condition is 0 or 1.
             Expr::Ternary(cond, then, other) => {
                 let cond = self.num(scope, cond);
@@ -1596,6 +1804,20 @@ impl<'a> Lowerer<'a> {
             let bits = self.bits_of(scope.ty, base);
             return self.sized(scope, bits, "_sizeof");
         }
+        if name == WHICH {
+            match base {
+                Expr::Name(name) => {
+                    if let Some(which) = self.which_field(scope, name) {
+                        return which;
+                    }
+                }
+                Expr::Member(..) | Expr::Index(..) | Expr::Cast(..) => {}
+                Expr::Call(_, name, _) => {
+                    return self.bad(scope, format!("expr/method: {name}"));
+                }
+                _ => return self.unlike(scope, "a computed value"),
+            }
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
@@ -1609,6 +1831,10 @@ impl<'a> Lowerer<'a> {
         }
         // An integer, an enum or a condition as an integer: itself.
         if name == "to_i" {
+            if let Some(sort) = self.text_of(scope, base) {
+                let sort = sort.trim_start_matches("a ");
+                return self.bad(scope, format!("expr/{sort}: to_i"));
+            }
             return self.num(scope, base);
         }
         if let Some(names) = chain(whole) {
@@ -1697,6 +1923,7 @@ impl<'a> Lowerer<'a> {
                 self.changed = true;
             }
         }
+        self.hand_on(scope, callee, &value);
         let kept = |(at, of, _): &&(usize, Expr, usize)| *at == field && *of == value;
         scope
             .members
@@ -1760,6 +1987,7 @@ impl<'a> Lowerer<'a> {
     /// The slot of a value the rule is given. Asking for a new one is what
     /// makes callers pass it, the next time everything is written.
     fn need(&mut self, scope: &Scope, value: Expr) -> Num {
+        self.hand_on(scope, scope.ty, &value);
         let params = self.nodes[scope.ty].ty.params.len();
         let needs = self.needs.entry(scope.key).or_default();
         if let Some(index) = needs.iter().position(|need| *need == value) {

@@ -262,9 +262,9 @@ seq:
     encoding: ASCII
   - id: body
     type:
-      switch-on: kind
+      switch-on: kind.to_i
       cases:
-        '\"a\"': u1
+        kind: u1
 ";
     let dir = directory("refused", &[("t.ksy", refused.as_bytes())]);
     let description = dir.join("t.ksy");
@@ -273,8 +273,8 @@ seq:
         assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
         let expected = "\
 trame: not said by a plan yet:
-  t/body: expr/a string as a value
-  t/body: switch/case that is not an integer
+  t/body: expr/string: to_i
+  t/body: switch/case that is not a constant
 ";
         assert_eq!(err, expected, "{command}");
         let (code, out, err) = run(&[command, "/nowhere/at/all.ksy", &png]);
