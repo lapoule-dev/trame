@@ -1,0 +1,35 @@
+# written by PyYAML
+---
+name: trame
+version: 3
+ratio: 0.25
+enabled: true
+nothing: null
+title: 'a: b'
+quote: it's
+empty: ''
+tags:
+- alpha
+- beta
+limits:
+  depth: 64
+  calls: 192
+  inner:
+    a: 1
+    b: two words
+records:
+- id: 1
+  kind: u4le
+- id: 2
+  kind: str
+  sizes:
+  - 1
+  - 2
+  - 3
+  more:
+    x: 1
+matrix:
+- - 1
+  - 2
+- - 3
+  - 4
