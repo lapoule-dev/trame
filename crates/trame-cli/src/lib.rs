@@ -372,6 +372,101 @@ seq:
     }
 
     #[test]
+    fn what_is_read_at_a_position_is_the_same_whichever_engine_ran() {
+        let source = "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: count
+    type: u1
+  - id: entries
+    type: entry
+    repeat: expr
+    repeat-expr: count
+  - id: names
+    type: names
+    size: 4
+instances:
+  size:
+    pos: _io.size - 2
+    type: u2
+types:
+  names:
+    seq:
+      - id: first
+        type: u1
+  entry:
+    seq:
+      - id: at
+        type: u1
+      - id: len
+        type: u1
+    instances:
+      body:
+        pos: at
+        size: len
+        if: len != 0
+      flag:
+        io: _root._io
+        pos: 0
+        type: b1
+";
+        let input = [2, 5, 3, 9, 0, b'a', b'b', b'c', b'd', 1, 2];
+        let expected = concat!(
+            r#"{"count":2,"entries":[{"at":5,"len":3,"body":"616263","flag":false},"#,
+            r#"{"at":9,"len":0,"flag":false}],"names":{"first":97},"size":513}"#
+        );
+        for engine in Engine::ALL {
+            let parser = parser(source, engine);
+            assert!(parser.unread().is_empty());
+            let data = parser.parse(&input).unwrap();
+            assert_eq!(data, Some((9, expected.to_string())), "{engine:?}");
+            assert_eq!(parser.check(&input), Ok(Some(9)), "{engine:?}");
+            // A body past the end of the file.
+            let mut past = input;
+            past[1] = 9;
+            assert_eq!(parser.parse(&past), Ok(None), "{engine:?}");
+            assert_eq!(parser.check(&past), Ok(None), "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_points_back_at_itself_is_an_error_and_not_a_hang() {
+        // Each node says where the next one is, and 0 ends the list.
+        let source = "
+meta:
+  id: list
+seq:
+  - id: node
+    type: node
+types:
+  node:
+    seq:
+      - id: next
+        type: u1
+    instances:
+      then:
+        pos: next
+        type: node
+        if: next != 0
+";
+        for engine in Engine::ALL {
+            let parser = parser(source, engine);
+            assert!(parser.unread().is_empty());
+            // A node that is its own next, and two that are each other's.
+            for input in [&[1, 1][..], &[1, 2, 1]] {
+                let gave_up = Err(Failed::Run(plan::Error::TooDeep));
+                assert_eq!(parser.parse(input), gave_up, "{engine:?}");
+                assert_eq!(parser.check(input), Err(plan::Error::TooDeep));
+            }
+            let expected = r#"{"node":{"next":2,"then":{"next":1,"then":{"next":0}}}}"#;
+            let data = parser.parse(&[2, 0, 1]).unwrap();
+            assert_eq!(data, Some((1, expected.to_string())), "{engine:?}");
+        }
+    }
+
+    #[test]
     fn a_description_that_gives_no_parser_says_why() {
         let source = "
 meta:
@@ -389,7 +484,8 @@ seq:
 instances:
   far:
     pos: 0
-    type: u1
+    size: 1
+    process: zlib
 ";
         let library = Library {
             roots: vec![import(source).unwrap()],
@@ -406,7 +502,8 @@ not said by a plan yet:
             assert_eq!(error.to_string(), expected);
             assert!(matches!(error, Error::Refused(constructs) if constructs.len() == 2));
         }
-        // An instance read at a position is left unread, and said to be.
+        // An instance that a plan cannot read is left unread, and said to
+        // be.
         let source = source
             .replace("kind: u1", "1: u1")
             .replace("type: str", "type: u1");

@@ -412,15 +412,20 @@ seq:
 instances:
   far:
     pos: 0
-    type: u1
+    size: 1
+    process: zlib
   further:
+    pos: 1
+    size: 1
+    process: zlib
+  near:
     pos: 1
     type: u1
 ";
     let files: [(&str, &[u8]); 2] = [("t.ksy", source.as_bytes()), ("file.bin", &[7, 8])];
     let dir = directory("unread", &files);
     let (code, out, err) = run_in(&dir, &["parse", "t.ksy", "file.bin"]);
-    assert_eq!((code, out.as_str()), (Some(0), "{\"a\":7}\n"));
+    assert_eq!((code, out.as_str()), (Some(0), "{\"a\":7,\"near\":8}\n"));
     let expected = "trame: instances read at a position are not printed: t/far, t/further\n";
     assert_eq!(err, expected);
     // Checking prints no data: nothing is missing from it.
