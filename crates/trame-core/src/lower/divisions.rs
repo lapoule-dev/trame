@@ -104,4 +104,35 @@ mod tests {
         ]);
         assert_eq!(op, expected);
     }
+
+    /// Under a condition only a divisor that may be zero is changed: a sum,
+    /// or a division by a constant, is the number it was.
+    #[test]
+    fn only_a_divisor_that_may_be_zero_is_made_odd_under_a_condition() {
+        let holds = slot(9);
+        let odd = |divisor: Num| divisor | holds.clone().is(0);
+        let same = [
+            slot(0) + slot(1),
+            slot(0) * slot(1),
+            slot(0) / num(4),
+            slot(0) % num(4),
+            slot(0) / (num(1) << slot(1)),
+            slot(0),
+        ];
+        for value in same {
+            assert_eq!(under(value.clone(), &holds), value);
+        }
+        assert_eq!(under(slot(0) / slot(1), &holds), slot(0) / odd(slot(1)));
+        assert_eq!(under(slot(0) % slot(1), &holds), slot(0) % odd(slot(1)));
+        assert_eq!(under(num(8) / num(0), &holds), num(8) / odd(num(0)));
+        // At any depth, on either side, and in a divisor too.
+        assert_eq!(
+            under(slot(0) / slot(1) + (slot(2) + slot(3)) % slot(4), &holds),
+            slot(0) / odd(slot(1)) + (slot(2) + slot(3)) % odd(slot(4))
+        );
+        assert_eq!(
+            under(slot(0) / (slot(1) / slot(2)), &holds),
+            slot(0) / odd(slot(1) / odd(slot(2)))
+        );
+    }
 }
