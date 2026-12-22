@@ -14,4 +14,6 @@ name = "corpus"
 path = "src/main.rs"
 
 [dependencies]
+trame-cli = { path = "../trame-cli" }
 trame-core = { path = "../trame-core" }
+trame-ksy = { path = "../trame-ksy" }

@@ -4,6 +4,7 @@
 //! corpus fetch MANIFEST STORE
 //! corpus check MANIFEST STORE
 //! corpus list MANIFEST
+//! corpus read MANIFEST STORE DESCRIPTIONS
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -11,10 +12,17 @@
 //! which files are missing or differ. `list` gives the types and how many
 //! files each has.
 //!
+//! `read` reads every file the manifest names with the description of its
+//! type, the file of that name under DESCRIPTIONS, with the reference engine
+//! and with compiled code, and writes a report in Markdown (see
+//! [`trame_bench::read`]).
+//!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
-//! right), with 1 when a file did not, and with 2 when nothing was run:
-//! arguments that make no command, or a manifest that cannot be read.
+//! right; for `read`, both engines read every file and agree, whether or not
+//! it matches its description), with 1 when a file did not, and with 2 when
+//! nothing was run: arguments that make no command, a manifest that cannot
+//! be read, or for `read` a DESCRIPTIONS that is not a directory.
 
 #![forbid(unsafe_code)]
 
@@ -26,22 +34,31 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use trame_bench::manifest::{self, Entry};
+use trame_bench::read;
 use trame_bench::store::{self, State};
+use trame_ksy::gallery;
 
 const USAGE: &str = "\
 usage: corpus fetch MANIFEST STORE
        corpus check MANIFEST STORE
        corpus list MANIFEST
+       corpus read MANIFEST STORE DESCRIPTIONS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
 list    the types of MANIFEST with their number of files
+read    reads each file of STORE with the description of its type, found
+        under DESCRIPTIONS, with both engines, and reports in Markdown
 ";
 
 enum Command {
     Fetch(PathBuf),
     Check(PathBuf),
     List,
+    Read {
+        store: PathBuf,
+        descriptions: PathBuf,
+    },
 }
 
 fn args(given: &[OsString]) -> Option<(Command, &Path)> {
@@ -50,6 +67,14 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
         ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
         ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
         ("list", [manifest]) => (Command::List, manifest),
+        ("read", [manifest, store, descriptions]) => {
+            let (store, descriptions) = (store.into(), descriptions.into());
+            let command = Command::Read {
+                store,
+                descriptions,
+            };
+            (command, manifest)
+        }
         _ => return None,
     };
     Some((command, Path::new(manifest)))
@@ -75,8 +100,28 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
             Ok(State::Differs) => (Some(format!("differs {name} ({from})")), false),
             Err(error) => failed(&error),
         },
-        Command::List => (None, true),
+        // Not of one file at a time: see `report`.
+        Command::List | Command::Read { .. } => (None, true),
     }
+}
+
+/// Writes the report of `read`; says whether every file passed.
+fn report(
+    manifest: &Path,
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    let mut failed = |why: &str| eprintln!("corpus: {why}");
+    let rows = read::read(entries, store, descriptions, &mut failed);
+    // The name only: the report holds no path of this machine.
+    let name = manifest.file_name().unwrap_or_default();
+    let mut source = vec![format!("Manifest: `{}`", name.display())];
+    source.extend(gallery::source(descriptions, None));
+    out.write_all(read::render(&rows, &source).as_bytes())?;
+    out.flush()?;
+    Ok(rows.iter().all(read::Row::passed))
 }
 
 /// Writes all the lines of a command; says whether every file went well.
@@ -119,7 +164,21 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(&command, &entries, &mut io::stdout().lock()) {
+    let out = &mut io::stdout().lock();
+    let ran = match &command {
+        Command::Read {
+            store,
+            descriptions,
+        } => {
+            if !descriptions.is_dir() {
+                eprintln!("corpus: {}: not a directory", descriptions.display());
+                return ExitCode::from(2);
+            }
+            report(manifest, &entries, store, descriptions, out)
+        }
+        _ => run(&command, &entries, out),
+    };
+    match ran {
         Ok(true) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
