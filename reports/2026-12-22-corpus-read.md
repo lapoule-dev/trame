@@ -20,9 +20,9 @@ cargo run -p trame-bench --bin corpus -- read corpus/manifest.tsv <store> galler
   > reports/2026-12-22-corpus-read-output.md
 ```
 
-The manifest is the one of the commit that holds this report: 179 files
-of 80 types. Reading is deterministic and takes no seed or budget. Every
-count below comes from
+The manifest is the one of the commit that holds this report: 303 files
+of 125 types. Reading is deterministic and takes no seed or budget. Every
+count of the last measure comes from
 [`2026-12-22-corpus-read-output.md`](2026-12-22-corpus-read-output.md),
 the unedited output of the second command, which ends with 0 only when
 both engines read every file and agree on it. Neither the files nor the
@@ -30,25 +30,34 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on the 179 files**: the same answer for each, and
-the same data, as JSON, for the 146 files that match their description
-and are at most 1 MiB. The 8 larger ones are checked and not written
-out.
+**The two engines agree on every file they both read**: 227 of the 303,
+the same answer for each, and the same data, as JSON, for the 188 files
+that match their description and are at most 1 MiB. The 9 larger ones
+are checked and not written out.
 
-Two measures were taken, each with the commands above:
+The other 76 files are not read yet. 50 are of 19 formats whose
+description is not lowered. 26 are text, of six types that have no
+description: `text/base64`, `text/c`, `text/csv`, `text/json`,
+`text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-| | First | With instances read at a position |
-|---|---:|---:|
-| Read whole | 71 | 71 |
-| Read in part | 98 | 83 |
-| Does not match its description | 10 | 24 |
-| An engine gave up | 0 | 1 |
+Three measures were taken, each with the commands above:
+
+| | First | With instances read at a position | With more files |
+|---|---:|---:|---:|
+| Files | 179 | 179 | 303 |
+| Read whole | 71 | 71 | 105 |
+| Read in part | 98 | 83 | 92 |
+| Does not match its description | 10 | 24 | 29 |
+| An engine gave up | 0 | 1 | 1 |
+| Not run: description refused | 0 | 0 | 50 |
+| Not run: no description | 0 | 0 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
 that end. How many bytes are given to a field is not measured yet.
 
-The second measure ends with 1: one file makes both engines give up.
+Since the second measure the command ends with 1: one file makes both
+engines give up, and at the third some files are not read.
 
 ## The ten files that did not match at first
 
@@ -87,6 +96,18 @@ instance at fault was looked for by hand in each:
 | `targa.tga` | The footer gives 0 as the place of an area the file is too short for. |
 | `s3m`, 2 files | Empty instrument slots without the mark, or the zeros, the description requires. |
 
+## The five files added that do not match
+
+Found by hand on the bytes, as above.
+
+| File | Why |
+|---|---|
+| `dosexecutable.exe` | A header that announces one page and two paragraphs of header gives a body of 480 bytes; the file has 64. |
+| `dicom.dcm` | After the first group the file writes each element with its kind, without the element that announces it; the description reads the kind as a length. |
+| `BlenderDefault_250_Compressed.blend` | The file is compressed: it starts with the mark of gzip. |
+| `emptyComp.nbt` | Three bytes: a compound with no end. |
+| `block_states.lev.nbt` | Little-endian, where the description reads big-endian. |
+
 ## The files read in part, at the first measure
 
 Sorted by hand from the instances each parser leaves unread and from the
@@ -101,10 +122,11 @@ descriptions; not proven byte by byte.
 The seven files read to 0 bytes are of the first kind: all that they
 hold is reached by position (`apm`, `ext2`, `gpt`, `iso9660`, `id3v1`).
 
-Among the last seven, two are an error of the manifest: `letsencrypt-x3.cer`
-and `ed25519.cer` are text around a PEM block, not DER. Their first
-bytes read as a tag and a length, which is why they "match" in part.
-They are to be replaced.
+Among the last seven, two were an error of the manifest:
+`letsencrypt-x3.cer` and `ed25519.cer` are text around a PEM block, not
+DER. Their first bytes read as a tag and a length, which is why they
+"matched" in part. Two certificates in DER replace them since the third
+measure, and both are read whole.
 
 ## What this shows
 
