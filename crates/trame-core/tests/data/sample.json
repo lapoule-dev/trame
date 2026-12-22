@@ -1,0 +1,38 @@
+{
+  "name": "trame",
+  "version": 3,
+  "ratio": -0.0125,
+  "big": 6.02e+23,
+  "ok": true,
+  "nothing": null,
+  "text": "a \"quoted\" word, a \\ and a tab\there",
+  "control": "\u0001 and é",
+  "tags": [
+    "alpha",
+    "beta",
+    ""
+  ],
+  "empty": {
+    "list": [],
+    "map": {}
+  },
+  "records": [
+    {
+      "id": 1,
+      "size": 0
+    },
+    {
+      "id": 2,
+      "size": 65535,
+      "nested": [
+        [
+          1,
+          2
+        ],
+        [
+          3
+        ]
+      ]
+    }
+  ]
+}

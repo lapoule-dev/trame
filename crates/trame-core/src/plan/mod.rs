@@ -28,6 +28,7 @@
 
 pub mod build;
 mod check;
+pub mod known;
 mod run;
 #[cfg(test)]
 mod tests;
