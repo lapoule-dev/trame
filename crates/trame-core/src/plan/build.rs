@@ -240,6 +240,8 @@ operators! {
     Add, add, Add;
     Sub, sub, Sub;
     Mul, mul, Mul;
+    Div, div, Div;
+    Rem, rem, Rem;
     BitAnd, bitand, And;
     BitOr, bitor, Or;
     BitXor, bitxor, Xor;

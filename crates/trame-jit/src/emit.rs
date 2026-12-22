@@ -731,7 +731,8 @@ impl<'a, 'b> Emit<'a, 'b> {
                     emit.b.ins().uextend(I64, flag)
                 };
                 // The same results as `NumOp::apply`: wrapping, shifts by the
-                // low six bits, comparisons signed and worth 0 or 1.
+                // low six bits, comparisons signed and worth 0 or 1,
+                // divisions rounded down and total.
                 match op {
                     NumOp::Add => self.b.ins().iadd(a, b),
                     NumOp::Sub => self.b.ins().isub(a, b),
@@ -745,9 +746,40 @@ impl<'a, 'b> Emit<'a, 'b> {
                     NumOp::Ne => compare(self, IntCC::NotEqual),
                     NumOp::Lt => compare(self, IntCC::SignedLessThan),
                     NumOp::Le => compare(self, IntCC::SignedLessThanOrEqual),
+                    NumOp::Div | NumOp::Rem => self.divide(*op, a, b),
                 }
             }
         }
+    }
+
+    /// `NumOp::Div` or `NumOp::Rem`. `sdiv` and `srem` trap on a zero
+    /// divisor and on the lowest number by -1: both divide by 1 instead,
+    /// which already gives what the second is to give.
+    fn divide(&mut self, op: NumOp, a: Value, b: Value) -> Value {
+        let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+        let lowest = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+        let minus = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
+        let wraps = self.b.ins().band(lowest, minus);
+        let trapping = self.b.ins().bor(zero, wraps);
+        let one = self.b.ins().iconst(I64, 1);
+        let by = self.b.ins().select(trapping, one, b);
+        // Both instructions cut toward zero: a remainder that is left and
+        // has not the sign of the divisor moves the result down. By 1
+        // nothing is left.
+        let left = self.b.ins().srem(a, by);
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, left, 0);
+        let signs = self.b.ins().bxor(left, b);
+        let opposed = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+        let down = self.b.ins().band(some, opposed);
+        if op == NumOp::Rem {
+            let moved = self.b.ins().iadd(left, b);
+            return self.b.ins().select(down, moved, left);
+        }
+        let quotient = self.b.ins().sdiv(a, by);
+        let down = self.b.ins().uextend(I64, down);
+        let floored = self.b.ins().isub(quotient, down);
+        let none = self.b.ins().iconst(I64, 0);
+        self.b.ins().select(zero, none, floored)
     }
 
     /// The word of a primitive at the position, which is known to hold it.

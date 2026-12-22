@@ -986,6 +986,58 @@ fn literals_of_every_length_match_exactly() {
 }
 
 #[test]
+fn compiled_code_divides_every_pair_of_edge_values_without_a_trap() {
+    let edges = [
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        3,
+        -3,
+        7,
+        -7,
+        1 << 32,
+        i64::MIN,
+        i64::MIN + 1,
+        i64::MAX,
+        i64::MAX - 1,
+    ];
+    for op in [NumOp::Div, NumOp::Rem] {
+        let bin = |a, b| Num::Bin(op, Box::new(a), Box::new(b));
+        // Operands read from the input, which the compiler cannot know.
+        let word = |into| keep(Prim::U64Le, into);
+        let read = one(
+            3,
+            seq([
+                word(0),
+                word(1),
+                word(2),
+                check(bin(slot(0), slot(1)).is(slot(2))),
+            ]),
+        );
+        let program = Program::compile(&read).unwrap();
+        // And written in the plan, which it may work out itself.
+        let mut written = Vec::new();
+        for a in edges {
+            for b in edges {
+                let wanted = op.apply(a, b);
+                written.push(check(bin(num(a), num(b)).is(wanted)));
+                for (answer, matches) in [(wanted, true), (wanted.wrapping_add(1), false)] {
+                    let input = [a, b, answer].map(i64::to_le_bytes).concat();
+                    let found = program.run(&input).unwrap();
+                    assert_eq!(found.is_some(), matches, "{a} {op:?} {b} = {answer}");
+                    agree(&read, &program, &input, &|| format!("{a} {op:?} {b}"));
+                }
+            }
+        }
+        let written = one(0, seq(written));
+        let program = Program::compile(&written).unwrap();
+        assert!(program.run(b"").unwrap().is_some(), "{op:?}");
+    }
+}
+
+#[test]
 fn arguments_reach_their_slots_and_the_other_slots_start_at_zero() {
     let callee = |wanted: [i64; 5]| {
         let checks = wanted
@@ -1637,7 +1689,7 @@ impl Draw<'_> {
     fn num(&mut self, budget: usize) -> Num {
         let leaves = if self.slots > 0 { 6 } else { 5 };
         if budget > 0 && self.rng.one_in(3) {
-            const OPS: [NumOp; 12] = [
+            const OPS: [NumOp; 14] = [
                 NumOp::Add,
                 NumOp::Sub,
                 NumOp::Mul,
@@ -1650,6 +1702,8 @@ impl Draw<'_> {
                 NumOp::Ne,
                 NumOp::Lt,
                 NumOp::Le,
+                NumOp::Div,
+                NumOp::Rem,
             ];
             let op = self.rng.pick(&OPS);
             return Num::Bin(
