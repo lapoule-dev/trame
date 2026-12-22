@@ -504,6 +504,7 @@ impl Writer<'_, '_> {
                 self.tag(6);
                 self.switch(choice, Self::what);
             }
+            What::Opaque => self.tag(7),
         }
     }
 

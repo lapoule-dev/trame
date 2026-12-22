@@ -422,6 +422,7 @@ impl Writer {
                     case => writer.what(case),
                 });
             }
+            What::Opaque => self.tag(7),
         }
     }
 
@@ -912,6 +913,7 @@ impl<'a> Reader<'a> {
                 return self.fail(ErrorKind::Nesting(Nesting::Switches));
             }
             6 => What::Switch(self.switch(|reader| reader.what(true))?),
+            7 => What::Opaque,
             tag => return self.unknown("what a field holds", tag),
         })
     }

@@ -7,8 +7,8 @@ use trame_core::lower::lower;
 use trame_core::model::enrich::{align, measured};
 use trame_core::model::store::{Error, ErrorKind, parse, to_bytes};
 use trame_core::model::{
-    Algorithm, Attr, Instance, InstanceBody, Library, Number, Quantity, Region, Relation, Type,
-    What,
+    Algorithm, Attr, Extent, Instance, InstanceBody, Library, Number, Quantity, Region, Relation,
+    Size, Type, What,
 };
 use trame_core::prim::Prim;
 
@@ -29,6 +29,18 @@ fn number() -> Attr {
     Attr {
         id: Some("n".into()),
         ..Attr::new(What::Number(Number::Exact(prim)))
+    }
+}
+
+fn sized(what: What) -> Attr {
+    let size = Size::Bytes(expr("4"));
+    Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(what)
     }
 }
 
@@ -234,4 +246,19 @@ fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
         ..number()
     }];
     cut_and_changed(&holding(fields));
+}
+
+#[test]
+fn an_opaque_region_is_not_bytes() {
+    told_apart(&[
+        holding(vec![sized(What::Bytes)]),
+        holding(vec![sized(What::Opaque)]),
+        holding(vec![Attr::new(What::Opaque)]),
+    ]);
+}
+
+#[test]
+fn the_lowering_refuses_an_opaque_region_by_name() {
+    let opaque = holding(vec![number(), sized(What::Opaque)]);
+    assert_eq!(refused(&opaque), ["t/_unnamed1: enrich/opaque"]);
 }

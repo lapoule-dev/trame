@@ -411,7 +411,7 @@ impl<'a> Reader<'_, 'a> {
 
     fn what(&mut self, what: &What, via: Via) {
         match what {
-            What::Magic(_) | What::Bytes => {}
+            What::Magic(_) | What::Bytes | What::Opaque => {}
             What::Str { encoding: None, .. } => {
                 let from = self.said_around(|ty| ty.encoding.is_some());
                 self.outside.encoding = self.outside.encoding.or(from);
