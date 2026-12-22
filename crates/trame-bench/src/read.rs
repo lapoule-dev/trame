@@ -621,3 +621,49 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trame_core::hash::Hash;
+
+    /// The parser of a description written here.
+    fn parser(name: &str, text: &str, engine: Engine) -> Result<Parser, NotRun> {
+        let dir = format!("trame-bench-row-{}-{name}", std::process::id());
+        let dir = std::env::temp_dir().join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("it.ksy");
+        fs::write(&file, text).unwrap();
+        let parser = Parser::load(&file, &dir, engine).map_err(|error| refusal(&dir, error));
+        fs::remove_dir_all(&dir).unwrap();
+        parser
+    }
+
+    #[test]
+    fn the_data_is_asked_for_when_either_engine_says_the_file_matches() {
+        // No description makes the engines differ: here each has its own.
+        let starts =
+            |with: &str| format!("meta:\n  id: it\nseq:\n  - id: a\n    contents: {with}\n");
+        let entry = Entry {
+            kind: "it.ksy".into(),
+            source: String::new(),
+            commit: String::new(),
+            path: "file".into(),
+            licence: String::new(),
+            size: 2,
+            hash: Hash::of(b"ab"),
+        };
+        let data = |reference: &str, compiled: &str| {
+            let name = format!("{reference}-{compiled}");
+            let parsers = Parsers {
+                reference: parser(&name, &starts(reference), Engine::Reference),
+                compiled: parser(&name, &starts(compiled), Engine::Compiled),
+            };
+            row(&parsers, &entry, b"ab").data
+        };
+        assert_eq!(data("ab", "ab"), Data::Same);
+        assert_eq!(data("ab", "cd"), Data::Differs);
+        assert_eq!(data("cd", "ab"), Data::Differs);
+        assert_eq!(data("cd", "cd"), Data::NotAsked);
+    }
+}
