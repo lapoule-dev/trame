@@ -1,0 +1,692 @@
+//! What a file holds, as JSON.
+//!
+//! A plan gives the fields found in a file and where they are, and the
+//! lowering says what each field is ([`Lowered::fields`]). Together they
+//! give the data, which [`json`] writes. Nothing is run here: the fields
+//! are those an engine found, so two engines that find the same fields
+//! print the same data.
+//!
+//! - A structure is an object, with a member for each field read. A field
+//!   that was not read, under a condition that did not hold, is not there.
+//! - A repeated field is an array.
+//! - An integer is a number, written in full whatever its size. A float is
+//!   a number too; one that is not finite is the string `NaN`, `Infinity`
+//!   or `-Infinity`.
+//! - A field of one bit is `true` or `false`, as in Kaitai.
+//! - An integer whose value has a name in an enum is an object with that
+//!   `name` and its `value`. A value with no name stays a number.
+//! - Bytes are a string of hexadecimal digits, two for each byte.
+//! - Text is a string, decoded as its encoding says: ASCII, UTF-8, UTF-16
+//!   in either order, ISO-8859-1. Text in another encoding, in none, or
+//!   that is not valid in its own is an object with its `encoding` and its
+//!   `bytes` in hexadecimal: nothing is guessed and nothing is lost.
+//!
+//! Instances are not there yet: a plan does not read them.
+
+use std::fmt::{self, Write};
+
+use crate::lower::{Cut, Field, Lowered, Reading};
+use crate::plan::{MAX_DEPTH, Parsed};
+use crate::prim::{Kind, Order, Prim};
+
+/// Fields that are not those of a run of this plan over this input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Malformed {
+    /// The place of the field in the list.
+    pub span: usize,
+    pub what: &'static str,
+}
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "field {}: {}", self.span, self.what)
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// A structure or an array being written.
+struct Open {
+    /// The place after its last field.
+    end: usize,
+    array: bool,
+    empty: bool,
+}
+
+/// The data of `input` as JSON, on one line: an object with the fields of
+/// the first type. `parsed` is what an engine found in `input` with the
+/// plan of `lowered`.
+pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, Malformed> {
+    let spans = &parsed.spans;
+    let mut out = String::from("{");
+    // The first structure holds every field and is closed last.
+    let mut open = vec![Open {
+        end: usize::MAX,
+        array: false,
+        empty: true,
+    }];
+    for (index, span) in spans.iter().enumerate() {
+        let malformed = |what| Malformed { span: index, what };
+        close(&mut out, &mut open, index);
+        let depth = open.len();
+        let holder = open.last_mut().expect("the first structure is open");
+        let Some(field) = lowered.fields.get(span.field as usize) else {
+            return Err(malformed("not a field of the plan"));
+        };
+        let end = (index + 1).saturating_add(span.inside as usize);
+        if end > holder.end.min(spans.len()) {
+            return Err(malformed("holds more than what holds it"));
+        }
+        let bytes = usize::try_from(span.start)
+            .ok()
+            .zip(usize::try_from(span.end).ok())
+            .and_then(|(start, end)| input.get(start..end));
+        let Some(bytes) = bytes else {
+            return Err(malformed("not bytes of the input"));
+        };
+        if !holder.empty {
+            out.push(',');
+        }
+        holder.empty = false;
+        if !holder.array {
+            string(&mut out, &field.name);
+            out.push(':');
+        }
+        let array = match field.reading {
+            Reading::Structure => false,
+            Reading::Array => true,
+            _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
+            _ => {
+                value(&mut out, lowered, field, bytes).map_err(malformed)?;
+                continue;
+            }
+        };
+        if depth > MAX_DEPTH {
+            return Err(malformed("deeper than a run goes"));
+        }
+        out.push(if array { '[' } else { '{' });
+        open.push(Open {
+            end,
+            array,
+            empty: true,
+        });
+    }
+    close(&mut out, &mut open, usize::MAX);
+    Ok(out)
+}
+
+/// Closes what ends before the field at this place.
+fn close(out: &mut String, open: &mut Vec<Open>, index: usize) {
+    while let Some(last) = open.last()
+        && last.end <= index
+    {
+        out.push(if last.array { ']' } else { '}' });
+        open.pop();
+    }
+}
+
+/// A field that holds no other, from its bytes.
+fn value(
+    out: &mut String,
+    lowered: &Lowered,
+    field: &Field,
+    bytes: &[u8],
+) -> Result<(), &'static str> {
+    match &field.reading {
+        Reading::Number(prim) => {
+            let word = prim.read(bytes).ok_or("shorter than its number")?;
+            match prim.kind() {
+                Kind::Float => float(out, *prim, word),
+                Kind::Signed => named(out, lowered, field, word as i64, false),
+                Kind::Unsigned => named(out, lowered, field, word as i64, true),
+            }
+        }
+        Reading::Bits {
+            taken,
+            width,
+            order,
+        } => {
+            let (taken, width) = (usize::from(*taken), usize::from(*width));
+            let reach = taken + width;
+            if width == 0 || reach > 64 || bytes.len() != reach.div_ceil(8) {
+                return Err("not the bytes of its bits");
+            }
+            // The bytes as one number, the first one highest or lowest,
+            // then the bits of the field brought down to the bottom.
+            let mut whole = [0; 8];
+            whole[..bytes.len()].copy_from_slice(bytes);
+            let (word, down) = match order {
+                Order::Big => (u64::from_be_bytes(whole), 64 - reach),
+                Order::Little => (u64::from_le_bytes(whole), taken),
+            };
+            let bits = (word >> down) & (u64::MAX >> (64 - width));
+            match (width, field.names) {
+                (1, None) => out.push_str(if bits == 1 { "true" } else { "false" }),
+                _ => named(out, lowered, field, bits as i64, true),
+            }
+        }
+        Reading::Bytes(cut) => hex(out, kept(bytes, cut)),
+        Reading::Text { encoding, cut } => {
+            let bytes = kept(bytes, cut);
+            match encoding.as_deref().and_then(|name| decoded(name, bytes)) {
+                Some(text) => string(out, &text),
+                None => {
+                    out.push_str("{\"encoding\":");
+                    match encoding {
+                        Some(name) => string(out, name),
+                        None => out.push_str("null"),
+                    }
+                    out.push_str(",\"bytes\":");
+                    hex(out, bytes);
+                    out.push('}');
+                }
+            }
+        }
+        Reading::Structure | Reading::Array => return Err("holds fields"),
+    }
+    Ok(())
+}
+
+/// An integer, with its name when the field gives names to its values and
+/// this one has a name. The 64 bits are a number above `2^63` when the
+/// field has no sign.
+fn named(out: &mut String, lowered: &Lowered, field: &Field, value: i64, unsigned: bool) {
+    let number = |out: &mut String| {
+        let _ = match unsigned {
+            true => write!(out, "{}", value as u64),
+            false => write!(out, "{value}"),
+        };
+    };
+    let names = field.names.and_then(|names| lowered.enums.get(names));
+    let name = names.and_then(|names| names.iter().find(|(named, _)| *named == value));
+    match name {
+        Some((_, name)) => {
+            out.push_str("{\"name\":");
+            string(out, name);
+            out.push_str(",\"value\":");
+            number(out);
+            out.push('}');
+        }
+        None => number(out),
+    }
+}
+
+/// A float, written with the digits that give it back and no more.
+fn float(out: &mut String, prim: Prim, word: u64) {
+    // Four bytes are written as four bytes read, and looked at as eight:
+    // that changes neither what is finite nor a sign.
+    let (value, text) = match prim.size() {
+        4 => {
+            let value = f32::from_bits(word as u32);
+            (f64::from(value), value.to_string())
+        }
+        _ => {
+            let value = f64::from_bits(word);
+            (value, value.to_string())
+        }
+    };
+    if value.is_finite() {
+        out.push_str(&text);
+    } else if value.is_nan() {
+        out.push_str("\"NaN\"");
+    } else if value == f64::INFINITY {
+        out.push_str("\"Infinity\"");
+    } else {
+        out.push_str("\"-Infinity\"");
+    }
+}
+
+/// The bytes of a value among those of its field: without the padding at
+/// their end, then up to the terminator.
+fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
+    let mut kept = bytes;
+    if let Some(pad) = cut.pad {
+        let padding = kept.iter().rev().take_while(|byte| **byte == pad).count();
+        kept = &kept[..kept.len() - padding];
+    }
+    if let Some((ender, included)) = cut.terminator
+        && let Some(at) = kept.iter().position(|byte| *byte == ender)
+    {
+        kept = &kept[..at + usize::from(included)];
+    }
+    kept
+}
+
+/// Text in a known encoding, or nothing when the encoding is not known or
+/// the bytes are not text in it.
+fn decoded(encoding: &str, bytes: &[u8]) -> Option<String> {
+    let units = |order: fn([u8; 2]) -> u16| {
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        let units = pairs.iter().map(|pair| order(*pair));
+        let text = char::decode_utf16(units).collect::<Result<String, _>>();
+        text.ok().filter(|_| rest.is_empty())
+    };
+    match encoding.to_ascii_uppercase().as_str() {
+        "ASCII" | "US-ASCII" => bytes
+            .is_ascii()
+            .then(|| bytes.iter().map(|byte| char::from(*byte)).collect()),
+        "UTF-8" | "UTF8" => std::str::from_utf8(bytes).ok().map(str::to_string),
+        "UTF-16LE" => units(u16::from_le_bytes),
+        "UTF-16BE" => units(u16::from_be_bytes),
+        "ISO-8859-1" | "ISO8859-1" | "LATIN1" => {
+            Some(bytes.iter().map(|byte| char::from(*byte)).collect())
+        }
+        _ => None,
+    }
+}
+
+fn hex(out: &mut String, bytes: &[u8]) {
+    out.push('"');
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('"');
+}
+
+/// A string of JSON: quotes, backslashes and control characters escaped.
+fn string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{Plan, Span};
+
+    type Described<'a> = (&'a str, Reading, Option<usize>);
+
+    fn lowered(fields: &[Described], enums: &[&[(i64, &str)]]) -> Lowered {
+        let named = |names: &&[(i64, &str)]| {
+            let named = |(value, name): &(i64, &str)| (*value, name.to_string());
+            names.iter().map(named).collect()
+        };
+        Lowered {
+            plan: Plan {
+                rules: Vec::new(),
+                fields: fields.iter().map(|(name, ..)| name.to_string()).collect(),
+            },
+            fields: fields
+                .iter()
+                .map(|(name, reading, names)| Field {
+                    name: name.to_string(),
+                    reading: reading.clone(),
+                    names: *names,
+                })
+                .collect(),
+            enums: enums.iter().map(named).collect(),
+            unread: Vec::new(),
+        }
+    }
+
+    /// The JSON of spans given as `(field, start, end, inside)`.
+    fn written(
+        lowered: &Lowered,
+        spans: &[(u32, u64, u64, u32)],
+        input: &[u8],
+    ) -> Result<String, Malformed> {
+        let span = |&(field, start, end, inside): &(u32, u64, u64, u32)| Span {
+            start,
+            end,
+            field,
+            inside,
+        };
+        let parsed = Parsed {
+            end: input.len(),
+            spans: spans.iter().map(span).collect(),
+        };
+        json(lowered, &parsed, input)
+    }
+
+    /// The JSON of one field over all of these bytes.
+    fn one(reading: Reading, input: &[u8]) -> String {
+        let lowered = lowered(&[("x", reading, None)], &[]);
+        let json = written(&lowered, &[(0, 0, input.len() as u64, 0)], input).unwrap();
+        let value = json
+            .strip_prefix("{\"x\":")
+            .and_then(|rest| rest.strip_suffix('}'));
+        value.unwrap_or_else(|| panic!("{json}")).to_string()
+    }
+
+    const WHOLE: Cut = Cut {
+        pad: None,
+        terminator: None,
+    };
+
+    #[test]
+    fn structures_are_objects_and_repeated_fields_arrays() {
+        let byte = || Reading::Number(Prim::U8);
+        let lowered = lowered(
+            &[
+                ("head", Reading::Structure, None),
+                ("n", byte(), None),
+                ("items", Reading::Array, None),
+                ("items", byte(), None),
+                ("items", Reading::Structure, None),
+            ],
+            &[],
+        );
+        assert_eq!(written(&lowered, &[], b""), Ok("{}".into()));
+        let spans = [
+            (0, 0, 1, 1),
+            (1, 0, 1, 0),
+            (2, 1, 4, 4),
+            (3, 1, 2, 0),
+            (4, 2, 3, 1),
+            (1, 2, 3, 0),
+            (3, 3, 4, 0),
+            (1, 4, 5, 0),
+        ];
+        // The elements of an array have no name; what follows the array
+        // is in the structure the array is in.
+        let expected = r#"{"head":{"n":1},"items":[2,{"n":3},4],"n":5}"#;
+        assert_eq!(
+            written(&lowered, &spans, &[1, 2, 3, 4, 5]).unwrap(),
+            expected
+        );
+        // Empty fields at one place: where each is does not say what holds
+        // it, the count does.
+        let spans = [
+            (0, 0, 0, 2),
+            (2, 0, 0, 0),
+            (0, 0, 0, 0),
+            (2, 0, 0, 1),
+            (0, 0, 0, 0),
+        ];
+        let expected = r#"{"head":{"items":[],"head":{}},"items":[{}]}"#;
+        assert_eq!(written(&lowered, &spans, b"").unwrap(), expected);
+        let spans = [
+            (0, 0, 0, 1),
+            (2, 0, 0, 0),
+            (0, 0, 0, 0),
+            (2, 0, 0, 0),
+            (0, 0, 0, 0),
+        ];
+        let expected = r#"{"head":{"items":[]},"head":{},"items":[],"head":{}}"#;
+        assert_eq!(written(&lowered, &spans, b"").unwrap(), expected);
+    }
+
+    #[test]
+    fn numbers_are_written_in_full() {
+        let number = |prim: Prim, input: &[u8]| one(Reading::Number(prim), input);
+        assert_eq!(number(Prim::U8, &[255]), "255");
+        assert_eq!(number(Prim::S8, &[255]), "-1");
+        assert_eq!(number(Prim::U16Le, &[1, 2]), "513");
+        assert_eq!(number(Prim::U16Be, &[1, 2]), "258");
+        assert_eq!(number(Prim::U64Le, &[255; 8]), "18446744073709551615");
+        assert_eq!(
+            number(Prim::S64Le, &[0, 0, 0, 0, 0, 0, 0, 0x80]),
+            "-9223372036854775808"
+        );
+        // A number that was given more bytes than it takes is at their start.
+        assert_eq!(number(Prim::U8, &[7, 9, 9]), "7");
+        // Floats, with the digits that give them back.
+        assert_eq!(number(Prim::F32Le, &0.1f32.to_le_bytes()), "0.1");
+        assert_eq!(number(Prim::F32Be, &(-2.5f32).to_be_bytes()), "-2.5");
+        assert_eq!(number(Prim::F64Le, &0.1f64.to_le_bytes()), "0.1");
+        assert_eq!(
+            number(Prim::F64Be, &1e300f64.to_be_bytes()),
+            format!("1{}", "0".repeat(300))
+        );
+        assert_eq!(number(Prim::F64Le, &f64::NAN.to_le_bytes()), "\"NaN\"");
+        assert_eq!(number(Prim::F32Le, &f32::NAN.to_le_bytes()), "\"NaN\"");
+        assert_eq!(
+            number(Prim::F64Le, &f64::INFINITY.to_le_bytes()),
+            "\"Infinity\""
+        );
+        assert_eq!(
+            number(Prim::F32Le, &f32::INFINITY.to_le_bytes()),
+            "\"Infinity\""
+        );
+        assert_eq!(
+            number(Prim::F64Le, &f64::NEG_INFINITY.to_le_bytes()),
+            "\"-Infinity\""
+        );
+        assert_eq!(
+            number(Prim::F32Le, &f32::NEG_INFINITY.to_le_bytes()),
+            "\"-Infinity\""
+        );
+        assert_eq!(number(Prim::F32Le, &(-0.0f32).to_le_bytes()), "-0");
+    }
+
+    #[test]
+    fn bits_are_taken_from_the_highest_or_from_the_lowest() {
+        let bits = |taken, width, order, input: &[u8]| {
+            let reading = Reading::Bits {
+                taken,
+                width,
+                order,
+            };
+            one(reading, input)
+        };
+        // 0b1011_0110: three bits, then five.
+        assert_eq!(bits(0, 3, Order::Big, &[0xb6]), "5");
+        assert_eq!(bits(3, 5, Order::Big, &[0xb6]), "22");
+        assert_eq!(bits(0, 3, Order::Little, &[0xb6]), "6");
+        assert_eq!(bits(3, 5, Order::Little, &[0xb6]), "22");
+        // Over two bytes: twelve bits after four.
+        assert_eq!(bits(4, 12, Order::Big, &[0xab, 0xcd]), "3021");
+        assert_eq!(bits(4, 12, Order::Little, &[0xab, 0xcd]), "3290");
+        // One bit is a truth.
+        assert_eq!(bits(0, 1, Order::Big, &[0x80]), "true");
+        assert_eq!(bits(1, 1, Order::Big, &[0x80]), "false");
+        assert_eq!(bits(0, 1, Order::Little, &[0x80]), "false");
+        assert_eq!(bits(7, 1, Order::Little, &[0x80]), "true");
+        // All 64 bits.
+        assert_eq!(bits(0, 64, Order::Big, &[255; 8]), "18446744073709551615");
+        assert_eq!(bits(0, 64, Order::Little, &[1, 0, 0, 0, 0, 0, 0, 0]), "1");
+        // Bits that are not those of the bytes they were given.
+        let lowered = |taken, width| {
+            let reading = Reading::Bits {
+                taken,
+                width,
+                order: Order::Big,
+            };
+            lowered(&[("x", reading, None)], &[])
+        };
+        let what = "not the bytes of its bits";
+        let refused = Err(Malformed { span: 0, what });
+        assert_eq!(written(&lowered(0, 3), &[(0, 0, 2, 0)], &[0, 0]), refused);
+        assert_eq!(written(&lowered(4, 12), &[(0, 0, 1, 0)], &[0]), refused);
+        assert_eq!(written(&lowered(0, 0), &[(0, 0, 0, 0)], &[]), refused);
+        assert_eq!(written(&lowered(1, 64), &[(0, 0, 9, 0)], &[0; 9]), refused);
+        assert!(written(&lowered(0, 8), &[(0, 0, 1, 0)], &[0]).is_ok());
+    }
+
+    #[test]
+    fn a_value_with_a_name_is_written_with_it() {
+        let kinds: &[(i64, &str)] = &[(1, "one"), (-1, "last"), (3, "th\"ree")];
+        let fields = [
+            ("u", Reading::Number(Prim::U8), Some(0)),
+            ("s", Reading::Number(Prim::S8), Some(0)),
+            (
+                "b",
+                Reading::Bits {
+                    taken: 0,
+                    width: 1,
+                    order: Order::Big,
+                },
+                Some(0),
+            ),
+            ("lost", Reading::Number(Prim::U8), Some(7)),
+            ("wide", Reading::Number(Prim::U64Le), Some(0)),
+        ];
+        let lowered = lowered(&fields, &[kinds]);
+        let spans = [
+            (0, 0, 1, 0),
+            (0, 1, 2, 0),
+            (1, 2, 3, 0),
+            (2, 3, 4, 0),
+            (3, 0, 1, 0),
+            (0, 4, 5, 0),
+        ];
+        // 2 has no name. 255 is -1 only where the field has a sign. One bit
+        // that has a name is a number. An enum that is not there names
+        // nothing.
+        let expected = concat!(
+            r#"{"u":{"name":"one","value":1},"u":2,"#,
+            r#""s":{"name":"last","value":-1},"b":{"name":"one","value":1},"#,
+            r#""lost":1,"u":{"name":"th\"ree","value":3}}"#
+        );
+        assert_eq!(
+            written(&lowered, &spans, &[1, 2, 255, 0x80, 3]).unwrap(),
+            expected
+        );
+        // Sixty-four bits without a sign, all set, are the number named -1.
+        let json = written(&lowered, &[(4, 0, 8, 0)], &[255; 8]).unwrap();
+        assert_eq!(
+            json,
+            r#"{"wide":{"name":"last","value":18446744073709551615}}"#
+        );
+        assert_eq!(
+            written(&lowered, &[(0, 0, 1, 0)], &[255]).unwrap(),
+            r#"{"u":255}"#
+        );
+    }
+
+    #[test]
+    fn bytes_are_hexadecimal_and_cut_as_their_field_says() {
+        let bytes =
+            |pad, terminator, input: &[u8]| one(Reading::Bytes(Cut { pad, terminator }), input);
+        assert_eq!(bytes(None, None, &[0, 0x0a, 0xff]), "\"000aff\"");
+        assert_eq!(bytes(None, None, &[]), "\"\"");
+        // Padding is taken off the end only.
+        assert_eq!(bytes(Some(0x20), None, b" a  "), "\"2061\"");
+        assert_eq!(bytes(Some(0x20), None, b"   "), "\"\"");
+        // A terminator ends the value at its first place.
+        assert_eq!(bytes(None, Some((0, false)), b"ab\0c\0"), "\"6162\"");
+        assert_eq!(bytes(None, Some((0, true)), b"ab\0c\0"), "\"616200\"");
+        assert_eq!(bytes(None, Some((0, true)), b"abc"), "\"616263\"");
+        // Padding first: the terminator is then looked for in what is left.
+        assert_eq!(bytes(Some(b'.'), Some((b'.', true)), b"ab.."), "\"6162\"");
+        assert_eq!(bytes(Some(b' '), Some((b'.', false)), b"a.b. "), "\"61\"");
+    }
+
+    #[test]
+    fn text_is_decoded_or_given_as_it_is() {
+        let text = |encoding: Option<&str>, input: &[u8]| {
+            let reading = Reading::Text {
+                encoding: encoding.map(str::to_string),
+                cut: WHOLE,
+            };
+            one(reading, input)
+        };
+        assert_eq!(text(Some("ASCII"), b"abc"), "\"abc\"");
+        assert_eq!(text(Some("ascii"), b""), "\"\"");
+        assert_eq!(text(Some("US-ASCII"), b"a"), "\"a\"");
+        assert_eq!(text(Some("UTF-8"), "é€".as_bytes()), "\"é€\"");
+        assert_eq!(text(Some("utf8"), b"a"), "\"a\"");
+        assert_eq!(text(Some("UTF-16LE"), &[0x61, 0, 0xac, 0x20]), "\"a€\"");
+        assert_eq!(text(Some("UTF-16BE"), &[0, 0x61, 0x20, 0xac]), "\"a€\"");
+        // Two units of UTF-16 for one character.
+        assert_eq!(text(Some("UTF-16LE"), &[0x3d, 0xd8, 0x00, 0xde]), "\"😀\"");
+        assert_eq!(text(Some("ISO-8859-1"), &[0x61, 0xe9]), "\"aé\"");
+        assert_eq!(text(Some("iso8859-1"), &[0xe9]), "\"é\"");
+        assert_eq!(text(Some("latin1"), &[0xe9]), "\"é\"");
+        // What a string of JSON cannot hold as it is.
+        assert_eq!(
+            text(Some("ASCII"), b"a\"b\\c\nd\re\tf\x01\x1f g"),
+            r#""a\"b\\c\nd\re\tf\u0001\u001f g""#
+        );
+        // Not text in its encoding, in an encoding that is not known, or
+        // in none: the bytes, and what was said of them.
+        let raw =
+            |encoding: &str, hex: &str| format!("{{\"encoding\":{encoding},\"bytes\":\"{hex}\"}}");
+        assert_eq!(text(Some("ASCII"), &[0x61, 0x80]), raw("\"ASCII\"", "6180"));
+        assert_eq!(text(Some("UTF-8"), &[0xff]), raw("\"UTF-8\"", "ff"));
+        assert_eq!(text(Some("UTF-16LE"), &[0x61]), raw("\"UTF-16LE\"", "61"));
+        assert_eq!(
+            text(Some("UTF-16LE"), &[0x61, 0, 0x62]),
+            raw("\"UTF-16LE\"", "610062")
+        );
+        assert_eq!(
+            text(Some("UTF-16BE"), &[0xd8, 0x3d]),
+            raw("\"UTF-16BE\"", "d83d")
+        );
+        assert_eq!(text(Some("SJIS"), b"ab"), raw("\"SJIS\"", "6162"));
+        assert_eq!(text(None, b"ab"), raw("null", "6162"));
+        // The value is cut before it is decoded.
+        let cut = Cut {
+            pad: Some(b' '),
+            terminator: Some((0, false)),
+        };
+        let reading = Reading::Text {
+            encoding: Some("ASCII".into()),
+            cut,
+        };
+        assert_eq!(one(reading, b"ab\0\xff  "), "\"ab\"");
+    }
+
+    #[test]
+    fn fields_that_no_run_gives_are_refused_and_do_not_crash() {
+        let fields = [
+            ("s", Reading::Structure, None),
+            ("n", Reading::Number(Prim::U16Le), None),
+            ("a", Reading::Array, None),
+        ];
+        let lowered = lowered(&fields, &[]);
+        let refused = |spans: &[(u32, u64, u64, u32)], span: usize, what: &'static str| {
+            assert_eq!(
+                written(&lowered, spans, &[0; 4]),
+                Err(Malformed { span, what }),
+                "{spans:?}"
+            );
+        };
+        refused(&[(3, 0, 0, 0)], 0, "not a field of the plan");
+        refused(&[(0, 0, 0, 0), (9, 0, 0, 0)], 1, "not a field of the plan");
+        // More fields inside than there are after it, or than what holds
+        // it has.
+        refused(&[(0, 0, 0, 1)], 0, "holds more than what holds it");
+        refused(
+            &[(0, 0, 0, 1), (0, 0, 0, 1), (0, 0, 0, 0)],
+            1,
+            "holds more than what holds it",
+        );
+        assert!(written(&lowered, &[(0, 0, 0, 1), (0, 0, 0, 0)], &[]).is_ok());
+        refused(&[(1, 3, 5, 0)], 0, "not bytes of the input");
+        refused(&[(1, 2, 1, 0)], 0, "not bytes of the input");
+        refused(&[(0, 5, 5, 0)], 0, "not bytes of the input");
+        refused(&[(1, u64::MAX, u64::MAX, 0)], 0, "not bytes of the input");
+        assert!(written(&lowered, &[(0, 4, 4, 0)], &[0; 4]).is_ok());
+        refused(
+            &[(1, 0, 2, 1), (1, 0, 2, 0)],
+            0,
+            "holds fields and is not a structure",
+        );
+        refused(&[(1, 0, 1, 0)], 0, "shorter than its number");
+        let error = Malformed {
+            span: 3,
+            what: "shorter than its number",
+        };
+        assert_eq!(error.to_string(), "field 3: shorter than its number");
+
+        // As deep as a run goes and no deeper, whether in structures or
+        // in arrays.
+        for field in [0, 2] {
+            let nested = |depth: usize| -> Vec<(u32, u64, u64, u32)> {
+                (0..depth)
+                    .map(|at| (field, 0, 0, (depth - 1 - at) as u32))
+                    .collect()
+            };
+            let deepest = written(&lowered, &nested(MAX_DEPTH), &[]).unwrap();
+            let open = if field == 0 { "{\"s\":" } else { "[" };
+            assert!(deepest.contains(&open.repeat(8)), "{}", &deepest[..40]);
+            let spans = nested(MAX_DEPTH + 1);
+            refused(&spans, MAX_DEPTH, "deeper than a run goes");
+            assert!(written(&lowered, &nested(100_000), &[]).is_err());
+        }
+    }
+}

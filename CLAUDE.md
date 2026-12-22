@@ -160,6 +160,8 @@ crates/
                 units (a rule as its code sees it, and its key), plans
                 written by hand for known layouts and syntaxes
     hash        content hashes
+    json        the data of a file as JSON, from the fields any engine
+                found and what the lowering says each field is
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
                 and when that pays (tiers), checked against the reference
                 engine; the only crate with `unsafe`
