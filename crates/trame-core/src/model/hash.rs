@@ -90,6 +90,30 @@ impl Library {
     }
 }
 
+/// The type that `.as<...>` names from a type, when it names one: for
+/// [`super::deps`], which resolves names as the hashes do.
+pub(super) fn cast_target(tree: &Tree, ty: usize, written: &str) -> Option<usize> {
+    let mut writer = Writer {
+        tree,
+        ty,
+        enums: &mut HashMap::new(),
+        writing: Writing::default(),
+    };
+    writer.cast(written);
+    writer.writing.holes.first().map(|&(_, target)| target)
+}
+
+/// The type that `sizeof<...>` names, likewise.
+pub(super) fn sizeof_target(tree: &Tree, ty: usize, name: &str) -> Option<usize> {
+    let writer = Writer {
+        tree,
+        ty,
+        enums: &mut HashMap::new(),
+        writing: Writing::default(),
+    };
+    writer.named(name)
+}
+
 /// The writing of one type, but for its references to types: each is a
 /// hole, filled according to the component it is written for.
 #[derive(Default)]
@@ -150,7 +174,7 @@ fn hashed(writings: &[Writing], components: &[Vec<usize>]) -> Vec<Hash> {
 /// The strongly connected components of a graph given by the targets of
 /// each node, each component after those it leads to. Tarjan's algorithm,
 /// with its stack written out.
-fn components(refs: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn components(refs: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut found = Vec::new();
     // When each node was reached, and the earliest node still open that it
     // leads back to.
