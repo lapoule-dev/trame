@@ -1,0 +1,11 @@
+[package]
+name = "trame-ksy"
+version = "0.0.0"
+description = "Importer for Kaitai Struct .ksy descriptions, written from the public documentation"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+saphyr-parser = "0.4"
+trame-core = { path = "../trame-core" }
