@@ -113,11 +113,28 @@ keeps the stack in order.
 - A worker gets a written brief: the goal, the files it may touch, the
   decisions already taken, the tests expected. It does not push, open a PR,
   or edit `BRIEF.md`, `CLAUDE.md`, `README.md` and `reports/`.
-- The integrator reads every diff, runs `cargo-mutants` alone (on a busy
-  machine a mutant that only ran out of time counts as caught), rebases the
-  branch on the top of the stack, writes the documents and opens the PR.
+- The brief of a worker says again what the brief of the project says of
+  Kaitai (section 5.2): its behaviour is taken from its public
+  documentation, not from the source of its compiler or of its runtimes.
+  Where the documentation is silent, the worker chooses, tests and reports.
+- The integrator reads every diff, runs `cargo-mutants`, one run at a
+  time, rebases the branch on the top of the stack, writes the documents
+  and opens the PR. The PR is a draft until its mutation run is in.
 - What a worker had to decide is reported, and goes to section 14 of the
   brief as a reading to confirm.
+- Each worker has a worktree of its own, and each worktree a build
+  directory of its own: a program built for one is not the program of
+  another, whatever cargo says of its freshness.
+- Workers who add tests to one crate each write a test file of their own.
+- `cargo-mutants` copies the tree it is run from, with the worktrees inside
+  it and all they built: run it from a worktree outside the repository.
+- A mutant that ran out of time while the machine was busy is run again
+  alone, with a long limit: it is a hang only if it still does not end.
+
+  ```sh
+  cargo mutants -p trame-jit -f crates/trame-jit/src/emit.rs \
+    --re 'emit.rs:(635:43|811:22):' --timeout 900 -j 2
+  ```
 
 ### Checks before every commit
 
