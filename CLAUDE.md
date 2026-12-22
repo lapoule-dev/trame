@@ -168,7 +168,9 @@ The other engineering rules are in section 13 of the brief.
 crates/
   trame-core    structure language; later views, parse, serialize
     model       the grammar of Kaitai Struct as typed Rust: types, fields,
-                instances, parameters, enums
+                instances, parameters, enums; the types of a library in
+                one list with what each name means there (`tree`), and
+                the content hash of each (`hash`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name
     expr        expression language: parser, storage form, evaluator
