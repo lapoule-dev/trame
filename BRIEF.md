@@ -1,0 +1,548 @@
+# trame — brief for Claude Code
+
+## 1. Goal
+
+Build a Rust tool that discovers the structure of an unknown binary file format
+from **one or several sample files**, without the program that reads them.
+
+Output, for a given input:
+
+1. the best few candidate structures, as typed trees;
+2. a per-byte confidence map (sure, disputed, unknown);
+3. a parser **and** a serializer for the best structure, verified byte for byte;
+4. the most useful next piece of evidence to ask the user for.
+
+The research bet of this project is specific, and the code must be able to
+prove or refute it:
+
+> Base engines (exact, statistical, pattern-based) produce typed blocks.
+> A population of whole-file structures recombines them. Each individual
+> carries the statistics of its blocks, inherits them through crossover, and
+> only re-analyses what changed. Crossover is deterministic and picks, zone by
+> zone, the better block of the two parents. Mutations are driven by detectors
+> aimed at the worst-explained bytes.
+
+**Order of work.** Before any inference, trame must be able to *represent*
+existing formats: load a description of a known format, parse real files with
+it and write them back byte for byte (section 5, milestone M0). A search
+cannot find what the language cannot express.
+
+The bet is **not** assumed true. Published evidence supports searching over
+whole structures instead of assembling greedily; nothing shows that evolution
+beats a well-tuned tree search. So the evolutionary layer must beat two
+references at equal compute: a greedy assembly and a tree search (beam or
+MCTS). If it does not, it is removed and the project keeps the engines, the
+judge, the tree search and the benchmark. Make that comparison one command.
+
+## 2. Prior art to know
+
+- **BinaryInferno** (NDSS 2023): ensemble of detectors, conflicts settled by
+  an integration step. Needs aligned messages. Reported GPL-3.0: do not copy
+  code, re-implement from the paper.
+- **BitInfer** (COMPSAC 2025): NSGA-II choosing among detector hypotheses,
+  bit level. Closest prior art to the evolutionary layer.
+- **PVParser** (CCS 2026): MCTS over whole-payload segmentations, with an
+  ablation where greedy inference is far worse. It uses outside reference
+  values, which we do not have.
+- **DP-Reverser** (USENIX Security 2022): genetic programming for field
+  formulas. **Labell et al.** (PLAS 2020): checksum synthesis.
+- **codecforge**, **Cweex**, **autostruct** (2026): heuristic tools with
+  Kaitai export. codecforge has a byte-exact round trip and an anti-cheat
+  oracle worth copying in spirit.
+
+Not found in prior work, and therefore what the ablations must justify:
+zone-wise deterministic crossover on format trees, inherited per-block
+statistics, lexicase over file zones, a judge that charges trials to the
+lineage.
+
+## 3. Non-goals
+
+- No dynamic analysis of a reader program (taint tracking, fuzzing).
+- No decryption, no custom decompression beyond trying standard codecs.
+- No GUI. A CLI, a JSON report and a static HTML map are enough.
+- No LLM and no neural network before milestone M10. When they come, they
+  propose; they never judge.
+- Do not embed or link the Kaitai compiler (GPL). Reading and emitting `.ksy`
+  files with our own code is fine.
+
+## 4. Vocabulary
+
+| Term | Meaning |
+|---|---|
+| **View** | A byte slice under analysis: a whole file, a record, a decompressed payload. |
+| **Node** | One element of a structure tree (section 5). |
+| **Block** | A subtree plus its statistics. The unit that engines produce and that crossover exchanges. |
+| **Individual** | A whole-file structure: one tree covering every byte of every sample. |
+| **Record** | One item of a `Repeat` or `Chain`. Records exist only relative to an individual. |
+| **Window** | A fixed byte range of a sample, set once per run and identical for all individuals. The unit of comparison between individuals. |
+| **Stats** | Per-node measurements: bytes covered, bits spent, bits saved, support, violations, trials. |
+| **Ledger** | The count of hypotheses tested to obtain each block, summed along a lineage. |
+| **Judge** | The only component allowed to rank individuals (section 6). |
+
+## 5. Representation first
+
+Nothing about inference is written before existing formats can be
+represented, parsed and rewritten. This also decides what the search space is.
+
+### 5.1 Candidate: Kaitai Struct
+
+`.ksy` is the obvious candidate: a declarative YAML language with a public
+gallery of descriptions of real formats. Per its user guide it offers
+sequences, nested and parameterised types, enums, bit-sized integers,
+`size` / `size-eos` / `terminator`, repetition (`eos`, `expr`, `until`),
+`switch-on`, `instances` at computed positions and in other streams,
+`contents` and `valid` checks, `process` routines, and an expression language
+with arithmetic, bitwise, comparison and ternary operators. Its compiler
+ignores keys that start with `-`, so extra metadata can live in a valid file.
+
+Expected gaps for our purpose, to confirm or refute in M0:
+
+- **Relations are implicit.** `size: len` tells a reader how to use a length;
+  it does not state that `len` is *derived* from the payload. Writing and the
+  semantic-mutation gate need the relation stated.
+- **No checksum declaration** or verification was found in the language.
+- **Writing.** Upstream serialization is reported for some targets only. We
+  need our own, in Rust, at run time.
+- **Too large for search.** The expression language is far wider than what a
+  search should explore.
+- **No place for evidence**: support, cost, trials, confidence.
+- **Licence.** The reference compiler is GPL. Write our own reader; each
+  gallery description carries its own licence, to be recorded.
+
+### 5.2 Working hypothesis
+
+Use `.ksy` as the interchange format and as ground truth. Internally, use:
+
+- a **search subset** of `.ksy`: the node kinds of 5.3;
+- **relation annotations** in `-trame-*` keys (derived lengths, counts,
+  offsets, checksums, plus evidence), so that every structure trame emits
+  remains a valid `.ksy` that standard tools can open.
+
+M0 either confirms this or replaces it.
+
+### 5.3 Internal language
+
+Rough correspondence: `Seq` ~ `seq`; `Repeat` ~ `repeat`; `Switch` ~
+`switch-on`; `Field` ~ primitive types; `Magic` ~ `contents`; `At` ~
+`instances` with `pos`; `Compressed` ~ `process`; `Derived` and the evidence
+have no `.ksy` equivalent and go into annotations.
+
+A structure is a typed tree. Every node is addressed relative to its parent,
+never by absolute file offset, so a subtree stays meaningful when moved or
+swapped.
+
+```
+Seq(children)                      fixed order
+Repeat(child, count)               count = Fixed(n) | UntilEnd | FromField(expr)
+Chain(header, len_expr)            blocks that each give the distance to the next
+Switch(tag_field, variants)        variant chosen by a tag value
+Field(kind)                        u8..u64 / i8..i64 (LE or BE), f32, f64,
+                                   bytes(n), cstring, utf16, timestamp(kind)
+Magic(bytes)                       constant
+Derived(field, expr)               value computed from the structure:
+                                   len_of, count_of, offset_of, crc_of, arithmetic
+At(offset_expr, child)             child located through a pointer
+Compressed(codec, child)           zlib, deflate, lz4, zstd; child parses the output
+Opaque(len_expr)                   explicitly unexplained bytes
+```
+
+`expr` is a small exact integer language over fields and structural
+quantities: `+ - * / % << >> &`, `align(x, n)`, constants.
+
+Requirements:
+
+- A structure both **parses** and **serializes**.
+- On serialization, `Derived` fields are recomputed from the structure.
+- Every node has a stable content hash (structure only, no data).
+- Each node declares its **dependencies**: the nodes whose value decides where
+  it starts, how long it is, or how often it repeats.
+
+Keep the language small. Add a node kind only when a benchmark format cannot
+be expressed without it. Whether bit-sized fields are needed is decided by M0.
+
+### 5.4 Sufficiency study (milestone M0)
+
+1. Write a `.ksy` **interpreter** in Rust: it loads a description at run
+   time, parses a file into our tree and tells, for every byte, which field
+   covers it. No code generation.
+2. Pick about 40 gallery formats for variety, with real files: chunked
+   (PNG, RIFF), pointer-based (ZIP, ELF, TIFF), tag-length-value, fixed
+   records (pcap, DBF), bit fields (GIF), compressed parts, nested containers.
+3. For each format record: does our interpreter parse it fully; which
+   constructs it uses; can it be lowered to the internal language without
+   loss; does it round-trip byte for byte; which relations had to be
+   annotated by hand, and can the `expr` language state them.
+4. Count construct usage over the **whole** gallery (static scan of all
+   descriptions) to know what the subset leaves out.
+5. Write the report: coverage table, missing constructs by frequency, and a
+   recommendation among (a) subset plus annotations is enough, (b) named
+   extensions are required, (c) another representation is needed.
+
+By-product: per-byte labels on real files, which are the real half of the
+benchmark and later training data.
+
+## 6. The judge
+
+One implementation, used by every search. Search code never computes its own
+score. The judge is **frozen before any search work starts** (end of M2) and
+changes afterwards only through a recorded decision and a re-run of the oracle
+test.
+
+### 6.1 Hard gates
+
+Reject an individual if any of these fails:
+
+1. **Full parse.** Every sample parses to its last byte; no pointer or length
+   leaves its view.
+2. **Byte-exact round trip.** `serialize(parse(x)) == x` for every sample.
+3. **Anti-passthrough.** On input that is not high-entropy, a structure may
+   not leave most bytes in `Opaque` or untyped `bytes`. Start with: reject if
+   more than 50 % of bytes below 7.0 bits/byte of local entropy are opaque
+   while a competing individual explains them. Tune on the development set.
+4. **Semantic mutation.** Change non-derived values (grow a string, add an
+   array item, increment a scalar), serialize, parse again: the result must
+   be consistent and every `Derived` field must have followed. A structure
+   that hard-codes a length or a checksum fails here.
+
+### 6.2 Cost in bits
+
+`cost = L(structure) + L(data | structure) + L(trials)`
+
+- **Structure.** Each node pays for its kind and parameters (integers in
+  Elias-gamma). A sub-structure used several times is paid once.
+- **Data.** Per field column, the cheapest of: constant, small enumeration,
+  counter with coded deltas, adaptive order-0 bytes. Choosing among these
+  models costs `log2(#models)` bits. `Derived` and `Magic` cost 0 bits per
+  occurrence. `Opaque` costs the adaptive order-0 code length of its bytes.
+- **Trials.** A block found among `N` tested hypotheses pays `log2(N)` bits.
+  The ledger is inherited: a child pays for the trials of its whole lineage
+  that led to the blocks it still contains.
+
+**Cost is attributed per byte.** Each field's bits are spread over the bytes
+it covers; structure and trial costs are spread over the bytes of the block
+they belong to. Summing per window gives the per-window cost used by
+selection and crossover. Totals must equal the sum of windows exactly.
+
+### 6.3 Accepting an exact relation
+
+A `Derived` relation found by search is accepted only if it has enough
+examples. With `H` candidate expressions tested and a target whose
+**empirical** entropy is `h` bits per example, require
+
+`N >= (log2(H) + margin) / h`, with `margin = 4` bits to start.
+
+Use measured entropy, never nominal width: a `u32` that is almost always 0
+or 1 supports nothing. Relations on a one-off header rarely pass; they are
+kept as low-confidence annotations, not as `Derived` nodes.
+
+### 6.4 Held-out records
+
+Once a `Repeat` or `Chain` yields at least 16 records, a deterministic share
+(1 in 5, chosen by hash) is hidden from search. Column models are fitted on
+visible records only. The judge reports the cost on hidden records
+separately, and the final ranking uses it.
+
+A one-off header has no hidden records. Its confidence is capped and reported
+as such.
+
+### 6.5 Confidence
+
+Computed per byte from the weighted agreement of the best individuals, then
+calibrated on the benchmark. Never output a raw bit difference as a
+probability.
+
+### 6.6 Null inputs
+
+On uniformly random, encrypted or already-compressed input, the expected
+answer is a single `Opaque` (or `Compressed` when a standard codec really
+decodes it). Any other structure is a false positive.
+
+## 7. Base engines
+
+Each engine implements one trait: given a view and a budget, return blocks
+with support, an estimate of bits saved, and the number of hypotheses tested.
+
+**Exact**
+
+- known signatures and four-character codes;
+- trial decompression at candidate offsets;
+- total-length field: `value + k == size` across samples or records;
+- chain walk: follow a candidate length field and land exactly on the end,
+  also from every start offset to resynchronise a truncated stream;
+- offset tables: increasing integers that point at record starts;
+- CRC32, Adler-32, sum and XOR checks over candidate regions.
+
+**Statistical**
+
+- sliding entropy and change points;
+- distances between repeated k-grams, to vote for record sizes;
+- reshape test: fold a view at width `P`, measure column entropy; handle
+  multiples of the true period explicitly;
+- column typing on aligned records: constant, enumeration, counter (also
+  modulo `2^n`), float (clustered exponent bits, plausible range), timestamp
+  in a plausible range;
+- endianness by byte-entropy gradient, and by running both assumptions.
+
+**Pattern**
+
+- ASCII, UTF-8 and UTF-16 strings, padded or terminated;
+- length-value and type-length-value runs;
+- alignment and padding.
+
+Every engine ships with two tests: it finds its target in a synthetic sample,
+and it returns **nothing** on random bytes.
+
+## 8. Search
+
+All searches share the engines, the judge and the budget accounting.
+
+### 8.1 R0 — greedy assembly
+
+Run all engines, keep the consistent set of blocks with the lowest cost,
+recurse into the views they create, stop when nothing improves.
+
+### 8.2 R1 — tree search
+
+A beam search over partial structures read left to right, then an MCTS
+variant with the judge's cost on a completed rollout as reward. Once a
+partial structure has decoded a length, what follows is determined: exploit
+that. This is the reference that evolution must beat.
+
+### 8.3 Evolution
+
+```
+population = individuals from R0 and R1 under different seeds and priors
+loop until budget is spent:
+    parents  = epsilon-lexicase selection over windows
+    child    = meiosis(parent_a, parent_b)
+    operator = bandit.choose()
+    child    = operator.mutate(child)        # aimed at the costliest windows
+    reanalyse only invalidated nodes
+    judge(child)
+    insert into island and archive if it qualifies
+```
+
+**Individual.** Tree + per-node stats + ledger. Stats live in a
+content-addressed cache keyed by `(node hash, view id, start offset)`. A node
+is invalidated when its hash, its input bytes or one of its dependencies
+changes. Build a slow reference path that recomputes everything first; the
+cached path must give bit-identical costs, checked by property tests.
+
+**Selection.** Epsilon-lexicase over **windows** (fixed byte ranges, the same
+for every individual), with down-sampling of windows. Expect a modest gain;
+it is one of the ablations.
+
+**Meiosis.** Deterministic, inspired by partition crossover:
+
+1. project both parents onto the byte range of each sample;
+2. cut at byte boundaries on which both parents agree: this gives zones;
+3. merge zones linked by a dependency (pointer, length, CRC, shared type);
+4. for each remaining component, take the parent subtree with the lower cost;
+5. the child is the best of the `2^q` combinations, obtained in linear time.
+
+If the parents share no boundary, return the better parent unchanged and
+count the event. That rate is a reported metric.
+
+**Mutations.** Each one is triggered by an observed signal:
+
+| Signal | Mutation |
+|---|---|
+| expensive window | run an engine there, splice the best block |
+| near-constant column | split field, introduce `Magic` or enumeration |
+| integer close to a size, count or offset | exact relation search, introduce `Derived` |
+| short high-entropy field at the end of records | checksum search |
+| parse derails from one point | change width, signedness or endianness upstream |
+| same subtree in several places | factor it into a shared type |
+| `Opaque` with periodic content | try `Repeat` or `Chain` |
+
+Keep two blind mutations (random subtree replacement, random parameter
+change) solely as an ablation control.
+
+**Exact relation search.** Targets are structural quantities (sizes, counts,
+offsets, the file size); inputs are integer fields in scope. Order: direct
+tests of `y = x + b`, `y = a*x`, `y = a*x + b`; enumeration of expressions by
+increasing size; genetic programming only above the enumeration limit. Exact
+fits only, every tested expression charged to the ledger, acceptance by 6.3.
+
+**Bandit.** Arms are engines and mutation operators. Reward is bits saved per
+unit of work. Non-stationary policy (sliding-window UCB or dynamic Thompson
+sampling) with an exploration floor. Second-order: add after the ablations.
+
+**Diversity.** Several islands with different priors (byte order,
+record-first or chain-first), rare migration. A quality-diversity archive
+indexed by share of opaque bytes, tree depth and dominant construct.
+
+### 8.4 Budgets and determinism
+
+Budgets are counted in **bytes evaluated**, never in seconds. All randomness
+comes from a seeded generator. The same input, seed and budget give the same
+output on any machine and any thread count.
+
+### 8.5 Comparing searches
+
+Always at equal budget, with at least **10 seeds**, on formats unseen during
+development, and with a random-restart baseline. Rankings of search
+strategies are known to flip with budget and seed count: report several
+budgets, never a single run.
+
+## 9. Benchmark first
+
+Nothing in sections 7 and 8 is written before M0 is accepted and the
+benchmark exists.
+
+- **Synthetic generator.** Random formats from the language of section 5, with
+  controllable difficulty: nesting depth, variable-length fields, pointers,
+  checksums, compressed payloads, tag-dependent variants. About 20 families.
+  For every sample it emits the bytes, the structure tree, and **per-byte
+  labels**: field boundary, field kind, role (magic, length, count, offset,
+  checksum, payload, padding) and the list of relations. These labels are the
+  future training set of the learned proposer; produce them from day one.
+- **Real formats.** About 30 formats with public descriptions and real files
+  (for example PNG, GIF, BMP, WAV, ZIP, pcap, game archives). Prefer less
+  famous ones. Ground truth comes from the M0 interpreter, cross-checked on a few
+  files against the reference Kaitai tools run outside this code base. Record the licence of every description and file.
+- **Null inputs.** 1,000 files: uniform random, encrypted, compressed.
+- **Regimes.** Each format is run with 1 sample and with 5 samples.
+- **Split.** A development set and a sealed test set, split **by format
+  family**, not by file. Tuning on the sealed set is forbidden; opening it is
+  logged.
+
+Metrics:
+
+- field-boundary precision, recall and F1;
+- share of fields recovered exactly;
+- relations recovered (lengths, counts, pointers, checksums), and the rate of
+  false relations on random fields;
+- false structure on null inputs;
+- calibration of confidence;
+- bytes evaluated to reach the result.
+
+## 10. Workspace
+
+```
+crates/
+  trame-core        views, node language, parse and serialize, hashing
+  trame-ksy         reader and writer for the supported .ksy subset and annotations
+  trame-judge       gates, costs, ledger, held-out records, confidence
+  trame-engines     exact, statistical and pattern engines
+  trame-relations   exact expression search, checksum search
+  trame-search      greedy, beam, MCTS, evolution, bandit, islands
+  trame-bench       generator, labels, ground truth, metrics, runner
+  trame-cli         analyse, bench, explain, export
+reports/            one dated Markdown report per milestone, with numbers
+```
+
+`trame-core` and `trame-judge` have no dependency on search code.
+
+## 11. Milestones
+
+Each milestone ends with a report in `reports/` and a go or stop decision.
+Thresholds are proposals: confirm or change them before M1 ends, then freeze.
+
+| | Deliverable | Accept if | Otherwise |
+|---|---|---|---|
+| **M0** | Representation: `.ksy` interpreter, internal language, parser and serializer on existing formats; sufficiency report (5.4) | At least 80 % of the chosen formats parse fully and 60 % round-trip byte for byte once annotated; every failure is tied to a named missing construct | Extend the language or change representation before going on |
+| **M1** | Benchmark: synthetic generator with per-byte labels, metrics, sealed split; real formats come from M0 | Ground truth round-trips on every benchmark sample | Fix before anything else |
+| **M2** | Judge: gates, costs, ledger, held-out records | **Oracle test:** the true structure ranks first against at least 100 decoys (shifted fields, flipped endianness, blob, over-segmentation) on 90 % of formats; no structure on 99 % of null files | Below 80 %: rework the judge; do not start search |
+| **M3** | Base engines and greedy assembly (R0) | Beats "everything opaque" on 80 % of development formats; still silent on null inputs | Improve engines |
+| **M4** | Tree search (R1): beam, then MCTS | At least +10 F1 points over R0 at equal budget | Keep the better of R0 and R1 as the product baseline |
+| **M5** | Evolution with cache and dependencies | Cached and reference costs identical; at least +5 F1 points or 5 % fewer bits than R1, 10 seeds, unseen formats. If R1 is already above 0.95 F1, measure on the hard subset only | Keep R1, stop the evolutionary track |
+| **M6** | Ablations | Report: optimal vs random vs no crossover; guided vs blind mutation; lexicase vs tournament; inherited vs recomputed stats | Remove every part without a significant effect |
+| **M7** | Exact relations and checksums; then bandit, islands, archive | False relations below 1 % on random fields; each addition improves a stated metric at equal compute | Tighten 6.3; drop the addition |
+| **M8** | CLI, JSON report, HTML byte map, `.ksy` export, next-evidence suggestion | Usable end to end on an unseen file | — |
+| **M9** | Comparison with Cweex, codecforge, autostruct and BinaryInferno on the sealed set | Clear advantage on at least one regime | Consider contributing the useful parts upstream |
+| **M10** | Learned proposer (section 12) | Gain at equal compute on unseen format families, larger than seed-to-seed variance | Leave it out |
+
+## 12. Learned proposer (M10, not before)
+
+Only if M5 and M6 are conclusive, and the benchmark holds at least 200
+labelled instances outside the sealed set.
+
+- **Model.** A byte-level tagger: for each byte, boundary / kind / role, plus
+  candidate links between a field and the region it describes. Small enough
+  to train on one rented GPU. Works on windows; files are longer than any
+  context.
+- **Training data.** The generator's labelled samples (unlimited), real files
+  labelled through public descriptions, and later the structures the search
+  itself validated on unlabelled files (self-training: search improves the
+  model, the model speeds up search).
+- **Use.** It seeds the initial population and proposes mutations, as one more
+  engine. Loose coupling: the model proposes, the search then runs on its
+  own. Exact relations stay with the exact engines.
+- **Never.** It does not rank individuals and does not enter the judge. A
+  next-byte model may later replace the order-0 code for `Opaque`, behind a
+  flag, only if the oracle test improves with it.
+- **Evaluation.** On format families absent from training, never on new files
+  of known formats. Report the result with and without the model at equal
+  compute.
+
+An LLM as an additional proposer of blocks comes after this, under the same
+rules, with every surprising gain audited for evaluator exploitation.
+
+## 13. Engineering rules
+
+- Rust stable, edition 2024, one Cargo workspace.
+- `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` green on every PR.
+- Small PRs, one concern each, conventional commit titles.
+- Every parser and engine is tested on real bytes, not only on synthetic ones.
+- A test is written with the behaviour it covers; revert the behaviour once to
+  watch the test fail.
+- Property tests for the round trip, for cache equivalence and for
+  "window costs sum to the total".
+- No `unsafe` outside a memory-mapped file reader.
+- Parallelism with a work-stealing pool, results independent of thread count.
+- Never report a number without the command, seed and budget that reproduce it.
+- Suspiciously good results are audited before being reported: check for
+  leaks from hidden records and for structures that game the cost model.
+  Keep a small suite of deliberate cheats that the judge must reject.
+
+## 14. Open decisions for Laurent
+
+1. After the M0 report: keep the `.ksy` subset plus annotations, extend it, or
+   change representation.
+2. Licence. Suggested: MIT or Apache-2.0, as in the other lapoule-dev crates.
+3. List of real formats for the benchmark, and where their files come from.
+4. Priority of the `.ksy` export against a native Rust parser generator.
+5. Confirmation of the milestone thresholds.
+
+## 15. References
+
+The research behind this brief is summarised in
+[`docs/research/final-research-report-2026-12-22.pdf`](docs/research/final-research-report-2026-12-22.pdf).
+
+- BinaryInferno, NDSS 2023:
+  https://www.ndss-symposium.org/wp-content/uploads/2023-131-paper.pdf
+- BitInfer, IEEE COMPSAC 2025:
+  https://ieeexplore.ieee.org/document/11126590/
+- PVParser, ACM CCS 2026: https://arxiv.org/abs/2608.16403
+- NEMESYS, WOOT 2018:
+  https://www.usenix.org/system/files/conference/woot18/woot18-paper-kleber.pdf
+- LearnPADS, POPL 2008:
+  https://www.cs.princeton.edu/~dpw/papers/learningpopl08-final.pdf
+- Checksum synthesis, PLAS 2020:
+  https://www.eecs.tufts.edu/~chandler/checksums2020.pdf
+- DP-Reverser, USENIX Security 2022:
+  https://www.usenix.org/system/files/sec22-yu-le.pdf
+- Partition crossover, FOGA 2015: https://dl.acm.org/doi/10.1145/2725494.2725497
+- Partition crossover, GECCO 2018:
+  https://exhauro.uma.es/sites/default/files/inline-files/pap427s3-file1-3.pdf
+- Down-sampled lexicase selection, 2021: https://arxiv.org/abs/2106.06085
+- Informed down-sampled lexicase selection, 2024: https://arxiv.org/abs/2301.01488
+- Semantic backpropagation, IEEE TEVC 2015:
+  https://gpbib.cs.ucl.ac.uk/gp-html/Pawlak_2014_ieeeEC.html
+- Adaptive operator selection with dynamic bandits, GECCO 2008:
+  https://www.cs.ubc.ca/~hutter/EARG.shtml/earg/papers08/pap333s1-dacosta.pdf
+- Neural-guided genetic programming seeding, NeurIPS 2021:
+  https://arxiv.org/abs/2111.00053
+- bGPT, byte-level pretrained model, 2024: https://arxiv.org/abs/2402.19155
+- "Evolution or Illusion?", evaluation of evolutionary search, 2026:
+  https://arxiv.org/abs/2609.19799
+- Survey of techniques (in Japanese), NyxFoundation:
+  https://github.com/NyxFoundation/unknown-file-analyzer
+- Existing tools to compare against:
+  https://github.com/LinkSyne/Cweex ·
+  https://github.com/lunizura/codecforge ·
+  https://github.com/masonzeng702550/autostruct
+- Kaitai Struct user guide: https://doc.kaitai.io/user_guide.html
+- Kaitai Struct format gallery (ground truth, per-file licences):
+  https://github.com/kaitai-io/kaitai_struct_formats
