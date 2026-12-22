@@ -1033,6 +1033,27 @@ Raised by the decision on what parsing gives (5.9):
     ended by a terminator is ended at the first zero byte, where Kaitai
     (0.11) ends it at a zero of two bytes. Such a field is read wrongly;
     comparing one is refused.
+32. **The content hash of a type (5.3).** As built, to confirm. The hash
+    covers what a type reads and every name the data or an expression can
+    use: its parameters, its sequence and its instances, in order, with
+    the names of fields, instances, parameters and enum labels. It does
+    not cover the name of the type, the names of types and enums (a
+    reference is written as what it refers to), the types and enums that
+    nothing refers to, the imports, or the file a type stands in. So two
+    types that differ only by their names, or by where they are declared,
+    are one node. What a type inherits (byte order, bit order, encoding)
+    is written where it is used; a byte order chosen by a value is
+    written with how many types outwards it is chosen, and also for the
+    type that declares it, whatever that type reads. Types that refer to
+    each other are hashed by the shape of their cycle: each one is
+    written with the others numbered in the order it reaches them. An
+    enum is its values sorted, unless a label names two of them, and
+    then its order is kept. In `sizeof<>` and `.as<>` a name of a number,
+    of bits or of a built-in kind is that, whatever types there are. A
+    name that names nothing is written as it is. The first line of the
+    writing is its version: changing the writing changes every hash, and
+    what was cached starts again from nothing. This hash is not the key
+    of a unit (point 19), which says how a rule is compiled.
 
 ## 15. References
 
