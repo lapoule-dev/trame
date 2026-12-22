@@ -432,6 +432,11 @@ impl Walk<'_> {
             }
             Expr::SizeOf { bits: false, .. } => self.hit("expr/sizeof<...>"),
             Expr::SizeOf { bits: true, .. } => self.hit("expr/bitsizeof<...>"),
+            Expr::Interp(parts) => {
+                self.hit("expr/literal: string with values inside");
+                let values = parts.iter().filter(|part| !matches!(part, Expr::Str(_)));
+                values.for_each(|value| self.walk(value));
+            }
         }
     }
 }

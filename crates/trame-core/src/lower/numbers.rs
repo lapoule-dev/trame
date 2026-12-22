@@ -67,6 +67,7 @@ impl Lowerer<'_> {
             Expr::Bool(value) => num(i64::from(*value)),
             Expr::Float(_) => self.bad(scope, "expr/float"),
             Expr::Str(_) => self.bad(scope, "expr/string"),
+            Expr::Interp(_) => self.bad(scope, "expr/string with values inside"),
             Expr::Array(_) => self.bad(scope, "expr/array"),
             Expr::Name(name) => self.name(scope, name),
             Expr::EnumLit { .. } => match self.constant(scope.ty, expr) {

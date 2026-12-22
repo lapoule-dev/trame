@@ -84,6 +84,22 @@ pub enum Expr {
         ty: String,
         bits: bool,
     },
+    /// `f"text{value}text"`: a string with values inside it. Its parts are
+    /// in the order they are written: a part that is an [`Expr::Str`] is
+    /// text as it stands, any other is a value, whose text is put there.
+    /// A value written as a literal string is text like any other, so
+    /// [`super::parse`] gives no empty text and no two texts in a row.
+    Interp(Vec<Expr>),
+}
+
+/// Adds text to the parts of a string with values inside it: to the text
+/// they end with, when they end with one.
+pub(super) fn add_text(parts: &mut Vec<Expr>, text: &str) {
+    match parts.last_mut() {
+        _ if text.is_empty() => {}
+        Some(Expr::Str(last)) => last.push_str(text),
+        _ => parts.push(Expr::Str(text.to_string())),
+    }
 }
 
 /// Storage form: every nested operation is parenthesised. For any tree that
@@ -98,17 +114,7 @@ impl fmt::Display for Expr {
             Expr::Float(v) => write!(f, "{v:?}"),
             Expr::Str(s) => {
                 f.write_str("\"")?;
-                for c in s.chars() {
-                    match c {
-                        '"' => f.write_str("\\\"")?,
-                        '\\' => f.write_str("\\\\")?,
-                        '\n' => f.write_str("\\n")?,
-                        '\r' => f.write_str("\\r")?,
-                        '\t' => f.write_str("\\t")?,
-                        c if (c as u32) < 0x20 => write!(f, "\\u{:04x}", c as u32)?,
-                        c => write!(f, "{c}")?,
-                    }
-                }
+                write_text(f, s, false)?;
                 f.write_str("\"")
             }
             Expr::Bool(v) => write!(f, "{v}"),
@@ -146,8 +152,37 @@ impl fmt::Display for Expr {
             }
             Expr::SizeOf { ty, bits: false } => write!(f, "sizeof<{ty}>"),
             Expr::SizeOf { ty, bits: true } => write!(f, "bitsizeof<{ty}>"),
+            Expr::Interp(parts) => {
+                f.write_str("f\"")?;
+                for part in parts {
+                    match part {
+                        Expr::Str(text) => write_text(f, text, true)?,
+                        value => write!(f, "{{{value}}}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
         }
     }
+}
+
+/// The characters of a string as they are written between its quotes. In
+/// a string with values inside it a brace is written as an escape: there
+/// `{` starts a value.
+fn write_text(f: &mut fmt::Formatter<'_>, text: &str, braces: bool) -> fmt::Result {
+    for c in text.chars() {
+        match c {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            '\t' => f.write_str("\\t")?,
+            '{' | '}' if braces => write!(f, "\\u{:04x}", c as u32)?,
+            c if (c as u32) < 0x20 => write!(f, "\\u{:04x}", c as u32)?,
+            c => write!(f, "{c}")?,
+        }
+    }
+    Ok(())
 }
 
 /// What something is done to. A negative number is put in parentheses:

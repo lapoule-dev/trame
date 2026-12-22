@@ -7,6 +7,14 @@ pub(super) enum Tok {
     Str(String),
     Ident(String),
     Op(&'static str),
+    /// `f"`: a string with values inside it starts. What follows is its
+    /// text, where it has some, then its end or `{`, the tokens of a value
+    /// and `}`, after which it goes on in the same way.
+    Start,
+    /// Text of such a string, never empty.
+    Text(String),
+    /// The quote that ends such a string.
+    End,
 }
 
 /// Longest operators first.
@@ -23,9 +31,17 @@ fn err(pos: usize, msg: impl Into<String>) -> ParseError {
 }
 
 /// Returns the tokens with the byte offset where each one starts.
+///
+/// A string with values inside it is not one token: its values are
+/// expressions, and their tokens stand between those of its text. Nothing
+/// recurses here, however deep such strings are in one another: the parser
+/// bounds that.
 pub(super) fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
     let b = src.as_bytes();
     let mut out = Vec::new();
+    // Where each string started whose value is being read, the innermost
+    // last.
+    let mut open: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -51,7 +67,18 @@ pub(super) fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
-            out.push((start, Tok::Ident(src[start..i].to_string())));
+            if &src[start..i] == "f" && b.get(i) == Some(&b'"') {
+                out.push((start, Tok::Start));
+                i = lex_text(src, i + 1, start, &mut out, &mut open)?;
+            } else {
+                out.push((start, Tok::Ident(src[start..i].to_string())));
+            }
+        } else if let (b'}', Some(&string)) = (c, open.last()) {
+            // No expression has a brace: this one ends the value, and the
+            // text of its string goes on.
+            open.pop();
+            out.push((start, Tok::Op("}")));
+            i = lex_text(src, i + 1, string, &mut out, &mut open)?;
         } else {
             let op = OPS
                 .iter()
@@ -61,7 +88,54 @@ pub(super) fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             i += op.len();
         }
     }
-    Ok(out)
+    match open.last() {
+        Some(&string) => Err(err(string, "unterminated string")),
+        None => Ok(out),
+    }
+}
+
+/// Reads the text of a string with values inside it from `i`, as far as
+/// its end or its next value: the tokens of that value are read next.
+/// `string` is where the string started.
+///
+/// The text is that of a string in double quotes, with the same escapes.
+/// A `{` starts a value and a `}` ends one: in the text, a brace is
+/// written as an escape, `\u007b` or `\u007d`.
+fn lex_text(
+    src: &str,
+    mut i: usize,
+    string: usize,
+    out: &mut Vec<(usize, Tok)>,
+    open: &mut Vec<usize>,
+) -> Result<usize, ParseError> {
+    let from = i;
+    let mut text = String::new();
+    while let Some(c) = src[i..].chars().next() {
+        let at = i;
+        i += c.len_utf8();
+        match c {
+            '"' | '{' => {
+                if !text.is_empty() {
+                    out.push((from, Tok::Text(text)));
+                }
+                if c == '{' {
+                    open.push(string);
+                    out.push((at, Tok::Op("{")));
+                } else {
+                    out.push((at, Tok::End));
+                }
+                return Ok(i);
+            }
+            '}' => return Err(err(at, "`}` that ends no value")),
+            '\\' => {
+                let (escaped, next) = escape(src, i, string)?;
+                text.push(escaped);
+                i = next;
+            }
+            c => text.push(c),
+        }
+    }
+    Err(err(string, "unterminated string"))
 }
 
 fn lex_number(src: &str, start: usize) -> Result<(Tok, usize), ParseError> {

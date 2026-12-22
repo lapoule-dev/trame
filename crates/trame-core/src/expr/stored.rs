@@ -7,7 +7,7 @@
 //! is a list, and the tree it builds is at most [`MAX_DEPTH`] deep.
 
 use super::MAX_DEPTH;
-use super::ast::{BinOp, Expr, UnOp};
+use super::ast::{BinOp, Expr, UnOp, add_text};
 use super::lex::{Tok, lex};
 use super::parse::ParseError;
 
@@ -49,6 +49,9 @@ enum Open {
     Array(Vec<Expr>, usize),
     Call(Node, String, Vec<Expr>, usize),
     Index(Node),
+    /// A string with values inside it, whose value is being read: its
+    /// parts so far and the depth of the deepest.
+    Interp(Vec<Expr>, usize),
 }
 
 /// Reads the storage form of an expression: every tree at most [`MAX_DEPTH`]
@@ -161,6 +164,18 @@ pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
                     let below = base.depth.max(node.depth);
                     let expr = Expr::Index(Box::new(base.expr), Box::new(node.expr));
                     node = reader.node(below, expr)?;
+                }
+                Open::Interp(mut parts, below) => {
+                    reader.expect("}")?;
+                    let below = below.max(node.depth);
+                    match node.expr {
+                        Expr::Str(text) => add_text(&mut parts, &text),
+                        value => parts.push(value),
+                    }
+                    match reader.interp(parts, below, &mut open)? {
+                        Some(whole) => node = whole,
+                        None => break,
+                    }
                 }
             }
         }
@@ -314,12 +329,43 @@ impl Reader {
                     }
                 }
             },
-            Tok::Op(_) => return Err(self.error("unexpected token")),
+            Tok::Start => return self.interp(Vec::new(), 0, open),
+            // The text and the end of a string follow its start.
+            Tok::Op(_) | Tok::Text(_) | Tok::End => {
+                self.at -= 1;
+                return Err(self.error("unexpected token"));
+            }
         };
         Ok(Some(Node {
             expr: leaf,
             depth: 1,
         }))
+    }
+
+    /// Goes on with a string with values inside it, after its start or
+    /// after one of its values: the whole string when it ends there, or
+    /// `None` with the string put on `open` when a value comes first.
+    fn interp(
+        &mut self,
+        mut parts: Vec<Expr>,
+        mut below: usize,
+        open: &mut Vec<Open>,
+    ) -> Result<Option<Node>, ParseError> {
+        if let Some(Tok::Text(text)) = self.peek() {
+            add_text(&mut parts, text);
+            below = below.max(1);
+            self.at += 1;
+        }
+        if self.eat("{") {
+            open.push(Open::Interp(parts, below));
+            return Ok(None);
+        }
+        match self.peek() {
+            Some(Tok::End) => self.at += 1,
+            // The lexer ends every string it starts.
+            _ => return Err(self.error("unexpected token")),
+        }
+        self.node(below, Expr::Interp(parts)).map(Some)
     }
 
     /// The unary operator a `(` holds, taken, when it holds one. A `-`
@@ -384,6 +430,10 @@ mod tests {
             "(x.as) < y",
             "as.as",
             "- - - x",
+            r#"f"""#,
+            r#"f"a{b + 1}c{'d'}{e}\u007b""#,
+            r#"f"{f"{-1}{(-1).to_s}"}".length + f"{x ? "}" : '{'}"[0]"#,
+            r#"[f"{a}", f"b"].size == f.f(f"{f}")"#,
         ] {
             reads_back(&parse(src).unwrap_or_else(|error| panic!("{src}: {error}")));
         }
@@ -449,6 +499,9 @@ mod tests {
             ("", ".as<t>"),
             ("x[", "]"),
             ("", "[x]"),
+            ("f\"{", "}\""),
+            ("f\"a{", "}{x}b\""),
+            ("f\"{x}{", "}\""),
         ];
         for (before, after) in around {
             let nested = |depth: usize| {
@@ -469,12 +522,37 @@ mod tests {
             "x[".repeat(100_000),
             "(~".repeat(100_000),
             format!("x{}", ".a".repeat(100_000)),
+            "f\"{".repeat(100_000),
+            "f\"a{(".repeat(100_000),
         ] {
             assert!(parse_stored(&src).is_err());
         }
         for src in [
-            "", "(", "(a", "(a b)", "(a + b", "a b", "a.", "[1,", "x.f(1", "- x", "(a ? b)",
-            "x.as<", "sizeof<>", "'", ")", "-",
+            "",
+            "(",
+            "(a",
+            "(a b)",
+            "(a + b",
+            "a b",
+            "a.",
+            "[1,",
+            "x.f(1",
+            "- x",
+            "(a ? b)",
+            "x.as<",
+            "sizeof<>",
+            "'",
+            ")",
+            "-",
+            "f\"",
+            "f\"{",
+            "f\"{x",
+            "f\"{x}",
+            "f\"{}\"",
+            "f\"{x y}\"",
+            "f\"}\"",
+            "}",
+            "f\"a\" b",
         ] {
             assert!(parse_stored(src).is_err(), "{src}");
         }
