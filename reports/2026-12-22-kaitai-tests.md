@@ -90,8 +90,8 @@ an open point (brief, section 14, point 44).
 
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
-  the values a parser must find in given bytes: comparing them is a
-  command still to come.
+  the values a parser must find in given bytes: they are compared in
+  [another report](2026-12-22-kaitai-suite.md), where 228 pass.
 - The suite also holds 156 descriptions that a parser must refuse
   (`formats_err`). They are not measured here.
 - 5 names name nothing in 4 descriptions: the types that no description

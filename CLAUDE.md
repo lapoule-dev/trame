@@ -212,6 +212,14 @@ cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
 file with the description of its type, by both engines, and writes the
 report.
 
+`suite` reads Kaitai's test suite with both engines and judges each value
+the suite expects:
+
+```sh
+cargo run -p trame-bench --bin suite -- kaitai/tests \
+  https://github.com/kaitai-io/kaitai_struct_tests
+```
+
 The other engineering rules are in section 13 of the brief.
 
 ## Layout
@@ -250,15 +258,17 @@ crates/
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
                 census, coverage reports, the round trip through the
-                store, what the types of descriptions depend on
+                store, what the types of descriptions depend on, and the
+                specifications of Kaitai's test suite (`kst`)
   trame-cli     a parser from a description (`Parser`: description, plan,
                 engine, data; where and why a file does not match) and
                 the `trame` command: `parse`, `check`
-  trame-bench   the benchmark; for now the corpus only: its manifest, and
+  trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
                 those that do not match stop, how many bytes are given
-                to a field
+                to a field; and the `suite` command, which reads Kaitai's
+                test suite and judges the values it expects
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
