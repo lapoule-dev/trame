@@ -203,7 +203,10 @@ crates/
                 one list with what each name means there (`tree`), the
                 content hash of each (`hash`), what each depends on
                 (`deps`), and the stored form of a library, versioned
-                (`store`)
+                (`store`); what Kaitai's grammar cannot say: relations,
+                checksums, opaque regions, text, layers, composites,
+                evidence (`enrich`), and structures written by hand
+                with them (`known`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name
     expr        expression language: parser, storage form and its

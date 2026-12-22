@@ -6,7 +6,7 @@
 - Stored and read back the same, hashes included: 194
 - Not the same: 0
 - Not read: 0
-- Bytes stored: 1337146
+- Bytes stored: 1425614
 - Types hashed: 2155
 - Distinct hashes: 1593
 

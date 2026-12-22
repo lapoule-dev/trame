@@ -174,7 +174,8 @@ conditions in 59 %, switches in 48 %. trame's expression parser reads all
 4 946 expressions of the gallery.
 
 The brief then enriches the grammar with what discovery needs. This part is
-designed, not built yet:
+in the model, stored and hashed
+([report](reports/2026-12-22-model-enrich.md)); no engine reads it yet:
 
 - **Layers are nodes.** Base64, gzip, JSON or YAML can sit above or below
   any node, and are to be found automatically.
