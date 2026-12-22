@@ -6,7 +6,9 @@
 
 use trame_core::lower::{Lowered, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
-use trame_core::plan::build::{also, call, field, keep, lit, peek, set, skip, slot, sub};
+use trame_core::plan::build::{
+    also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
+};
 use trame_core::plan::{self, Num, Op, Plan, known};
 use trame_core::prim::Prim;
 use trame_ksy::import::import;
@@ -630,6 +632,346 @@ types:
         .map(|rule| (rule.name.as_str(), rule.params))
         .collect();
     assert_eq!(params, [("t", 0), ("t::row", 4), ("t::row::tail", 3)]);
+}
+
+#[test]
+fn a_value_of_a_structure_is_given_back_to_the_field_that_holds_it() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: head
+    type: head
+  - id: body
+    size: head.len
+types:
+  head:
+    seq:
+      - id: len
+        type: u1
+      - id: pad
+        type: u1
+";
+    let Lowered { plan, .. } = lowered(source);
+    assert_eq!(
+        plan.fields,
+        ["t/head", "t/body", "t::head/len", "t::head/pad"]
+    );
+    let [file, head] = &plan.rules[..] else {
+        panic!("{plan:?}");
+    };
+    // The rule of the structure gives the number back, and the call keeps it.
+    let body = [
+        field(0, call_into(1, [], [Some(0)])),
+        field(1, skip(slot(0))),
+    ];
+    assert_eq!((file.slots, &file.body), (1, &Op::Seq(body.to_vec())));
+    assert_eq!(file.gives, []);
+    let body = [field(2, keep(Prim::U8, 0)), field(3, number(Prim::U8))];
+    assert_eq!((head.slots, &head.body), (1, &Op::Seq(body.to_vec())));
+    assert_eq!(head.gives, [slot(0)]);
+    let expected = "5: t/head 0..2, t::head/len 0..1, t::head/pad 1..2, t/body 2..5";
+    assert_eq!(read(&plan, b"\x03-abcdef"), expected);
+    assert_eq!(read(&plan, b"\x03-ab"), "no match");
+
+    // A rule gives back what any caller asks for, and each call keeps what
+    // its own field is asked for.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: a
+    type: pair
+  - id: b
+    type: pair
+  - id: x
+    size: a.p + a.p
+  - id: y
+    size: b.q
+types:
+  pair:
+    seq:
+      - id: p
+        type: u1
+      - id: q
+        type: u1
+";
+    let Lowered { plan, .. } = lowered(source);
+    let [file, pair] = &plan.rules[..] else {
+        panic!("{plan:?}");
+    };
+    let body = [
+        field(0, call_into(1, [], [Some(0), None])),
+        field(1, call_into(1, [], [None, Some(1)])),
+        field(2, skip(slot(0) + slot(0))),
+        field(3, skip(slot(1))),
+    ];
+    assert_eq!((file.slots, &file.body), (2, &Op::Seq(body.to_vec())));
+    assert_eq!((pair.slots, &pair.gives[..]), (2, &[slot(0), slot(1)][..]));
+    let expected = "10: t/a 0..2, t::pair/p 0..1, t::pair/q 1..2, \
+        t/b 2..4, t::pair/p 2..3, t::pair/q 3..4, t/x 4..8, t/y 8..10";
+    assert_eq!(read(&plan, b"\x02\x07\x09\x02abcdefgh"), expected);
+}
+
+#[test]
+fn what_a_structure_gives_back_is_anything_it_can_name() {
+    // A structure it holds itself, a computed instance, a parameter, what
+    // it takes from above, and the size of its stream.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: unit
+    type: u1
+  - id: head
+    type: head(3)
+  - id: a
+    size: head.inner.n
+  - id: b
+    size: head.twice
+  - id: c
+    size: head.extra
+  - id: d
+    size: head.inner.above
+  - id: boxed
+    type: head(0)
+    size: 4
+  - id: e
+    size: head._io.size.to_i - 24
+  - id: f
+    size: boxed._io.size + boxed.inner._io.size - 7
+  - id: tail
+    type: tail
+types:
+  head:
+    params:
+      - id: extra
+        type: u1
+    seq:
+      - id: len
+        type: u1
+      - id: inner
+        type: inner
+    instances:
+      twice:
+        value: len * 2
+    types:
+      inner:
+        seq:
+          - id: n
+            type: u1
+        instances:
+          above:
+            value: _root.unit + _parent.len
+  tail:
+    seq:
+      - id: z
+        size: _parent.head.len
+      - id: y
+        size: _root.head.inner.n
+";
+    let Lowered { plan, .. } = lowered(source);
+    // unit 5, then len 1 and n 2: a 2, b 2, c 3, d 6. The first head is
+    // read from the whole stream, 27 bytes: e is 3. The boxed head is 4
+    // bytes long, and so is the stream of what it holds: f is 1. Then z 1
+    // and y 2.
+    let input = b"\x05\x01\x02aabbcccdddddd\x00\x00..eeefZyy";
+    let expected = "27: t/unit 0..1, t/head 1..3, t::head/len 1..2, t::head/inner 2..3, \
+        t::head::inner/n 2..3, t/a 3..5, t/b 5..7, t/c 7..10, t/d 10..16, \
+        t/boxed 16..20, t::head/len 16..17, t::head/inner 17..18, t::head::inner/n 17..18, \
+        t/e 20..23, t/f 23..24, t/tail 24..27, t::tail/z 24..25, t::tail/y 25..27";
+    assert_eq!(read(&plan, input), expected);
+    // One byte less in the stream is one byte less in e.
+    let shorter = expected
+        .replace("27: ", "26: ")
+        .replace("t/e 20..23, t/f 23..24", "t/e 20..22, t/f 22..23")
+        .replace("t/tail 24..27", "t/tail 23..26")
+        .replace("z 24..25", "z 23..24")
+        .replace("y 25..27", "y 24..26");
+    assert_eq!(read(&plan, &input[1..]), "no match");
+    assert_eq!(read(&plan, &[&input[..20], &input[21..]].concat()), shorter);
+    let gives: Vec<(&str, usize)> = plan
+        .rules
+        .iter()
+        .map(|rule| (rule.name.as_str(), rule.gives.len()))
+        .collect();
+    // Each value once, whoever asks: the head gives seven, five of its own
+    // and two of streams. The first rule says where the stream starts.
+    let expected = [
+        ("t", 0),
+        ("t", 0),
+        ("t::head", 7),
+        ("t::tail", 0),
+        ("t::head::inner", 3),
+    ];
+    assert_eq!(gives, expected);
+
+    // A computed instance that stands for a structure is that structure.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: head
+    type: head
+  - id: part
+    type: part
+instances:
+  first:
+    value: head
+types:
+  head:
+    seq:
+      - id: len
+        type: u1
+  part:
+    seq:
+      - id: a
+        size: start.len
+      - id: b
+        size: _root.first.len + 1
+    instances:
+      start:
+        value: _parent.first
+";
+    let expected = "6: t/head 0..1, t::head/len 0..1, t/part 1..6, t::part/a 1..3, t::part/b 3..6";
+    assert_eq!(reads(source, b"\x02aabbb"), expected);
+}
+
+#[test]
+fn a_structure_that_was_not_read_gives_nothing_and_one_read_again_gives_anew() {
+    // Under a condition that does not hold, what the structure would give is 0.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: has
+    type: u1
+  - id: opt
+    type: head
+    if: has == 1
+  - id: body
+    size: opt.len + 1
+types:
+  head:
+    seq:
+      - id: len
+        type: u1
+";
+    assert_eq!(
+        reads(source, b"\x01\x02abc"),
+        "5: t/has 0..1, t/opt 1..2, t::head/len 1..2, t/body 2..5"
+    );
+    assert_eq!(reads(source, b"\x00\x02abc"), "2: t/has 0..1, t/body 1..2");
+
+    // `_` is the structure that a repetition just read.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: items
+    type: item
+    repeat: until
+    repeat-until: _.last == 1 or _index == 3
+  - id: rest
+    size: 1
+types:
+  item:
+    seq:
+      - id: last
+        type: u1
+      - id: value
+        type: u1
+";
+    let item = |at: usize| {
+        let (start, end) = (2 * at, 2 * at + 2);
+        format!(
+            "t/items {start}..{end}, t::item/last {start}..{}, t::item/value {}..{end}",
+            start + 1,
+            start + 1
+        )
+    };
+    let expected = format!(
+        "7: t/items 0..6, {}, {}, {}, t/rest 6..7",
+        item(0),
+        item(1),
+        item(2)
+    );
+    assert_eq!(reads(source, b"\x00a\x02b\x01c\x00"), expected);
+    let expected = format!(
+        "9: t/items 0..8, {}, {}, {}, {}, t/rest 8..9",
+        item(0),
+        item(1),
+        item(2),
+        item(3)
+    );
+    assert_eq!(reads(source, b"\x00a\x00b\x00c\x00d\x00"), expected);
+    assert_eq!(reads(source, b"\x00a\x00b\x00"), "no match");
+
+    // A structure that holds one of its own type: each is given its own.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: top
+    type: node
+types:
+  node:
+    seq:
+      - id: n
+        type: u1
+      - id: child
+        type: node
+        if: n != 0
+      - id: pad
+        size: child.n + child.n
+        if: n != 0
+";
+    let expected = "5: t/top 0..5, t::node/n 0..1, t::node/child 1..3, t::node/n 1..2, \
+        t::node/child 2..3, t::node/n 2..3, t::node/pad 3..3, t::node/pad 3..5";
+    assert_eq!(reads(source, b"\x02\x01\x00ab"), expected);
+
+    // Under a byte order that a value chooses, a field is written once for
+    // each order: what it gives goes to one slot.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: mark
+    type: u1
+  - id: rest
+    type: rest
+types:
+  rest:
+    meta:
+      endian:
+        switch-on: _root.mark
+        cases:
+          1: le
+          2: be
+    seq:
+      - id: head
+        type: head
+      - id: body
+        size: head.len
+    types:
+      head:
+        seq:
+          - id: len
+            type: u2
+";
+    let Lowered { plan, .. } = lowered(source);
+    let rest = plan.rules.iter().find(|rule| rule.name == "t::rest");
+    // The mark it is given, and what the head gives back.
+    assert_eq!(rest.map(|rule| (rule.params, rule.slots)), Some((1, 2)));
+    let expected = |end: usize| {
+        format!(
+            "{end}: t/mark 0..1, t/rest 1..{end}, t::rest/head 1..3, t::rest::head/len 1..3, \
+             t::rest/body 3..{end}"
+        )
+    };
+    assert_eq!(read(&plan, b"\x01\x02\x00ab"), expected(5));
+    assert_eq!(read(&plan, b"\x02\x00\x03abc"), expected(6));
+    assert_eq!(read(&plan, b"\x02\x03\x00abc"), "no match");
 }
 
 #[test]
@@ -1481,10 +1823,22 @@ seq:
     repeat-expr: 1
   - id: pair
     type: pair
+  - id: either
+    type:
+      switch-on: n
+      cases:
+        1: pair
+        2: pair
+  - id: pairs
+    type: pair
+    repeat: expr
+    repeat-expr: 1
   - id: x
 {lines}
   - id: later
     type: u1
+  - id: after
+    type: pair
 instances:
   far:
     pos: 0
@@ -1495,6 +1849,12 @@ instances:
     value: loop_a + 1
   alias:
     value: n
+  same:
+    value: pair
+  loop_c:
+    value: loop_c
+  raw:
+    value: pair
 types:
   pair:
     seq:
@@ -1656,20 +2016,55 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: far", "expr/instance read at a position"),
         ("    size: far.foo", "expr/instance read at a position"),
         ("    size: loop_a", "instance/defined by itself"),
-        ("    size: pair.p", "expr/field of a structure"),
-        ("    size: pair.p.q", "expr/field of a structure"),
-        ("    size: _root.pair.p", "expr/field of a structure"),
-        ("    size: _parent.pair.p", "expr/field of a structure"),
-        ("    size: alias.foo", "expr/member of a computed value"),
+        ("    size: _parent.pair.p", "expr/_parent of a root"),
+        ("    size: after.p", "expr/field that is not read yet"),
+        (
+            "    type: pair\n    if: x.p == 1",
+            "expr/field that is not read yet",
+        ),
+        ("    size: either.p", "expr/field of a choice of types"),
+        ("    size: pairs.p", "expr/array: p"),
+        ("    size: pairs[0].p", "expr/element of an array"),
+        ("    size: pair.as<pair>.p", "expr/cast"),
+        (
+            "    size: pair._io.pos",
+            "expr/stream of a structure, other than its size",
+        ),
+        (
+            "    size: pair._io.eof.to_i",
+            "expr/stream of a structure, other than its size",
+        ),
+        (
+            "    size: pair._io.size.foo",
+            "expr/stream of a structure, other than its size",
+        ),
+        (
+            "    size: pair._io",
+            "expr/stream of a structure, other than its size",
+        ),
+        ("    size: pair._sizeof", "expr/_sizeof"),
+        ("    size: n._sizeof", "expr/_sizeof"),
+        ("    size: raw._sizeof", "expr/_sizeof"),
+        ("    size: _root.pair._sizeof", "expr/_sizeof"),
+        // A computed instance is written out before its member is looked at.
+        ("    size: alias.foo", "expr/method: foo"),
+        (
+            "    size: same.p.to_i + same._io.pos",
+            "expr/stream of a structure, other than its size",
+        ),
+        ("    size: loop_c.p", "instance/defined by itself"),
         ("    size: n.foo", "expr/method: foo"),
+        ("    size: raw.foo.bar", "expr/bytes: foo"),
+        // A field is found before a computed instance of the same name.
+        ("    size: raw.p", "expr/bytes: p"),
         ("    size: _parent.n", "expr/_parent of a root"),
         (
             "    type: pair\n    repeat: until\n    repeat-until: _ == 1",
             "expr/a structure as a value",
         ),
         (
-            "    type: pair\n    repeat: until\n    repeat-until: _.p == 1",
-            "expr/field of a structure",
+            "    type:\n      switch-on: n\n      cases:\n        1: pair\n    repeat: until\n    repeat-until: _.p == 1",
+            "expr/field of a choice of types",
         ),
         (
             "    size: 1\n    repeat: until\n    repeat-until: _.length == 1",
@@ -1694,13 +2089,38 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     }
 
     // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw + pair.p + raw\n    process: zlib");
+    let several = with_field("    size: raw + far + raw\n    process: zlib");
     let expected = [
         "t/x: expr/bytes as a value",
-        "t/x: expr/field of a structure",
+        "t/x: expr/instance read at a position",
         "t/x: process/zlib",
     ];
     assert_eq!(refused(&several), expected);
+
+    // What is asked of a structure is refused where that structure is
+    // written, when it cannot give it.
+    for (lines, expected) in [
+        ("    size: pair.p.q", "t::pair: expr/method: q"),
+        ("    size: pair.missing", "t::pair: expr/name not found"),
+        ("    size: same.missing", "t::pair: expr/name not found"),
+    ] {
+        assert_eq!(refused(&with_field(lines)), [expected], "{lines}");
+    }
+    // And what that structure then takes from above, at each field that
+    // reads one.
+    let above =
+        ["after", "either", "pair", "pairs"].map(|at| format!("t/{at}: expr/bytes as a value"));
+    assert_eq!(refused(&with_field("    size: pair._parent.raw")), above);
+    // The first type is called by nobody.
+    let alone = "meta:\n  id: t\nparams:\n  - id: n\n    type: u1\nseq:\n  - id: a\n    size: n\n";
+    assert_eq!(refused(alone), ["t: type/parameters on the first type"]);
+    assert_eq!(
+        refused(&alone.replace("size: n", "size: missing")),
+        [
+            "t: type/parameters on the first type",
+            "t/a: expr/name not found"
+        ]
+    );
 
     // What only a type that is not the root can say.
     let nested = |lines: &str, first: &str| {
@@ -1872,6 +2292,42 @@ fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
     let input: Vec<u8> = [1u8; 16].into_iter().chain([0; 16]).collect();
     assert!(read(&sixteen, &input).starts_with("32: "));
     assert_eq!(refused(&kept(17)), ["t: type/more than 16 values kept"]);
+
+    // And gives sixteen back at most, to all its callers together.
+    let given = |count: usize| {
+        let asking = |name: &str, values: std::ops::Range<usize>| {
+            let sum: Vec<String> = values.map(|at| format!("(big.i{at} & 1)")).collect();
+            let halves = sum.chunks(3).map(|part| format!("({})", part.join(" + ")));
+            let halves: Vec<String> = halves.collect();
+            format!(
+                "  {name}:\n    seq:\n      - id: big\n        type: big\n      - id: all\n        size: {}\n",
+                halves.join(" + ")
+            )
+        };
+        let mut source = String::from(
+            "meta:\n  id: t\nseq:\n  - id: one\n    type: one\n  - id: two\n    type: two\ntypes:\n",
+        );
+        source.push_str(&asking("one", 0..9));
+        source.push_str(&asking("two", 9..count));
+        source.push_str("  big:\n    seq:\n      - id: n\n        type: u1\n    instances:\n");
+        for at in 0..count {
+            source.push_str(&format!("      i{at}:\n        value: n + {at}\n"));
+        }
+        source
+    };
+    let sixteen = lowered(&given(16)).plan;
+    let gives: Vec<usize> = sixteen.rules.iter().map(|rule| rule.gives.len()).collect();
+    assert_eq!(gives, [0, 0, 0, 16]);
+    // 1 gives five odd numbers among nine, then three among seven.
+    assert_eq!(
+        read(&sixteen, b"\x0112345\x01123"),
+        "10: t/one 0..6, t::one/big 0..1, t::big/n 0..1, t::one/all 1..6, \
+         t/two 6..10, t::two/big 6..7, t::big/n 6..7, t::two/all 7..10"
+    );
+    assert_eq!(
+        refused(&given(17)),
+        ["t::big: type/more than 16 values given back"]
+    );
 
     // An expression a plan cannot nest that deep.
     let deep = |depth: usize| {
