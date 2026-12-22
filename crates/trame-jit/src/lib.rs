@@ -391,9 +391,11 @@ impl Units {
     }
 
     /// How long compiling this plan is expected to take: nothing for the
-    /// units that are kept, and for each of the others a time that follows
-    /// its size ([`tier::compiling`]). It is computed, not measured: the
-    /// same plan with the same units kept always costs the same.
+    /// units that are kept, the same time for each of those that are in the
+    /// store ([`tier::taking`]), and for each of the others a time that
+    /// follows its size ([`tier::compiling`]). It is computed, not measured:
+    /// the same plan with the same units kept and stored always costs the
+    /// same.
     pub fn cost(&self, plan: &Plan) -> Result<Duration, CompileError> {
         let parts: Vec<(Hash, usize)> = units(plan)?
             .iter()
@@ -410,7 +412,16 @@ impl Units {
             .filter(|(key, _)| !known.contains_key(key))
             .copied()
             .collect();
-        missing.values().map(|size| tier::compiling(*size)).sum()
+        // The store is asked outside the lock: other threads go on meanwhile.
+        drop(known);
+        let stored = |key: &Hash| self.store.as_ref().is_some_and(|store| store.has(key));
+        missing
+            .iter()
+            .map(|(key, size)| match stored(key) {
+                true => tier::taking(),
+                false => tier::compiling(*size),
+            })
+            .sum()
     }
 
     /// How many times what is kept has changed.

@@ -191,6 +191,11 @@ impl Store {
         self.dir.join(self.name(key).to_string())
     }
 
+    /// Whether there is an entry for the unit `key`, damaged or not.
+    pub fn has(&self, key: &Hash) -> bool {
+        self.path(key).is_file()
+    }
+
     pub fn get(&self, key: &Hash) -> Found {
         match fs::read(self.path(key)) {
             Ok(entry) => match Loose::read(&entry, &self.name(key)) {

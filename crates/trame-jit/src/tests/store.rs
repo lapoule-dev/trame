@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::store::{Found, Loose, Maker, Store};
+use crate::tier::taking;
 use crate::{Code, Counts, emit, machine};
 use cranelift_codegen::ir::{ExtFuncData, ExternalName, InstBuilder, LibCall, UserFuncName};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -359,6 +360,31 @@ fn plans_drawn_at_random_agree_with_an_empty_store_and_with_a_full_one() {
     let full = dir.units();
     same(&full, "full store");
     assert_eq!(full.counts(), counts(0, asked, 0, 0));
+}
+
+#[test]
+fn a_unit_in_the_store_costs_a_plan_that_waits_little() {
+    let (dir, json) = (Dir::new(), known::json());
+    // One rule of five is there: the others are to be compiled.
+    let whole = dir.units().cost(&json).unwrap();
+    assert_eq!(whole, Units::new().cost(&json).unwrap());
+    let alone = json.rules.iter().find(|rule| rule.unit().calls.is_empty());
+    let mut other = one(0, lit(b"another plan"));
+    other.rules.push(alone.unwrap().clone());
+    other.fields = json.fields.clone();
+    dir.units().compile(&other).unwrap();
+    let left = whole - compiling(alone.unwrap().unit().size) + taking();
+    assert_eq!(dir.units().cost(&json).unwrap(), left);
+    // All five are: 100 µs, where a file of `sample.json` is expected to
+    // take the reference engine 5.57 µs. Without a store it is 753 files.
+    dir.units().compile(&json).unwrap();
+    assert_eq!(dir.units().cost(&json).unwrap(), taking() * 5);
+    let tiered = Tiered::new(json.clone(), Arc::new(dir.units())).unwrap();
+    assert!(!tiered.compiled());
+    assert_eq!(compiled_at(&tiered, JSON, 0, 100), Some(18));
+    assert_eq!(tiered.units().counts(), counts(0, 5, 0, 0));
+    // Once they are kept here they cost nothing.
+    assert_eq!(tiered.units().cost(&json).unwrap(), Duration::ZERO);
 }
 
 #[test]
