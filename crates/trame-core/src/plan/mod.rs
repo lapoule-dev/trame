@@ -22,6 +22,8 @@
 //!   or larger than what is left of the view fails.
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
 //!   order of a walk from the root, parents first.
+//! - Spans may share bytes: [`Op::Also`] reads bytes that what follows it
+//!   reads again, and keeps the fields found both times.
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
 //!   would let its rule go deeper is an error, not a failure.
@@ -53,8 +55,9 @@ pub const MAX_NESTING: usize = 32;
 /// pass this bound, whether or not the input leads there.
 ///
 /// The reference engine recurses once per level. At this depth it was
-/// measured to need just under 1 MiB of stack in a debug build and 224 KiB
-/// in a release build, so the 2 MiB of an ordinary thread are enough.
+/// measured to need a little over 1 MiB of stack in a debug build (1056 KiB
+/// are enough, 1024 KiB are not) and 224 KiB in a release build, so the
+/// 2 MiB of an ordinary thread are enough.
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
@@ -109,6 +112,9 @@ pub enum Op {
     Ahead(Box<Op>),
     /// Matches where the body fails, without moving.
     Not(Box<Op>),
+    /// Matches where the body matches, without moving, and keeps the fields
+    /// the body found: what follows reads the same bytes again.
+    Also(Box<Op>),
     /// Another rule, with its arguments.
     Call { rule: usize, args: Vec<Num> },
     /// The bytes the body covers are a field.
@@ -130,7 +136,8 @@ impl Op {
         1 + match self {
             Op::Seq(items) | Op::Choice(items) => deepest(items),
             Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
-            Op::Ahead(body) | Op::Not(body) | Op::Field { body, .. } => body.nesting(),
+            Op::Ahead(body) | Op::Not(body) | Op::Also(body) => body.nesting(),
+            Op::Field { body, .. } => body.nesting(),
             Op::Switch { cases, default, .. } => {
                 let of_cases = cases
                     .iter()

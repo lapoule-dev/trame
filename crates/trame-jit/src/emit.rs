@@ -235,7 +235,7 @@ fn records(op: &Op) -> bool {
         Op::Field { .. } | Op::Call { .. } => true,
         Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
-        Op::Ahead(body) | Op::Not(body) => records(body),
+        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => records(body),
         Op::Switch { cases, default, .. } => {
             cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
         }
@@ -564,6 +564,11 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.ins().jump(fail, &[]);
                 self.b.switch_to_block(absent);
                 self.restore(mark);
+            }
+            Op::Also(body) => {
+                let pos = self.pos();
+                self.op(body, limit, fail, inside);
+                self.b.def_var(self.pos, pos);
             }
             Op::Call { rule, args } => {
                 // Which rule is called, and what it is handed, is in the record.

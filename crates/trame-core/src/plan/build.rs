@@ -119,6 +119,10 @@ pub fn not(body: Op) -> Op {
     Op::Not(Box::new(body))
 }
 
+pub fn also(body: Op) -> Op {
+    Op::Also(Box::new(body))
+}
+
 pub fn call(rule: usize, args: impl Into<Vec<Num>>) -> Op {
     Op::Call {
         rule,

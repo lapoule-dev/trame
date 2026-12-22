@@ -210,6 +210,10 @@ impl Writing {
                 self.num(value);
             }
             Op::End => self.tag(17),
+            Op::Also(body) => {
+                self.tag(18);
+                self.op(body);
+            }
         }
     }
 
@@ -382,6 +386,8 @@ mod tests {
             bodies.push(bin(op, 1, 2));
         }
         bodies.push(bin(Add, 2, 1));
+        // Operations added since the writing was frozen come last.
+        bodies.extend([also(end()), also(seq([]))]);
         bodies
     }
 
@@ -426,10 +432,19 @@ mod tests {
     /// it changes only on purpose, with its version.
     #[test]
     fn the_writing_of_a_unit_is_frozen() {
-        let everything = rule(1, 4, seq(different_bodies()));
+        // What was written before an operation was added is written as it
+        // was: a new operation only adds keys.
+        let mut bodies = different_bodies();
+        let added = bodies.split_off(bodies.len() - 2);
+        let everything = rule(1, 4, seq(bodies.clone()));
         assert_eq!(
             everything.unit().key.to_string(),
             "07f0cb948803d427091a5074bfe3fd9c4955b629b81306d752900693f0806c7d"
+        );
+        bodies.extend(added);
+        assert_eq!(
+            rule(1, 4, seq(bodies)).unit().key.to_string(),
+            "414d01c7d14f4091337951d8e26d2bb041581d5e9b00f9af0e8263835f0194ea"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

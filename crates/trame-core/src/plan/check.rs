@@ -61,7 +61,7 @@ impl Plan {
             Op::Seq(items) | Op::Choice(items) => items
                 .iter()
                 .try_for_each(|item| self.op(rule, item, depth + 1)),
-            Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) => {
+            Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) | Op::Also(body) => {
                 self.op(rule, body, depth + 1)
             }
             Op::Times { count: value, body } | Op::Sub { len: value, body } => {

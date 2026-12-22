@@ -384,6 +384,30 @@ fn position_and_peek_are_read_where_the_plan_stands() {
 }
 
 #[test]
+fn reading_again_does_not_move_and_keeps_its_spans() {
+    let plan = one(seq([also(field(A, lit(b"ab"))), field(B, lit(b"a"))]));
+    assert_eq!(spans(&plan, b"ab"), [(A, 0, 2), (B, 0, 1)]);
+    assert_eq!(stop(&plan, b"ab"), Some(1));
+    // The body must match.
+    assert_eq!(stop(&plan, b"ac"), None);
+    // What catches a later failure forgets these spans like any other.
+    let plan = one(choice([
+        seq([also(field(A, lit(b"a"))), lit(b"ab")]),
+        field(B, lit(b"a")),
+    ]));
+    assert_eq!(spans(&plan, b"ab"), [(A, 0, 1)]);
+    assert_eq!(spans(&plan, b"ac"), [(B, 0, 1)]);
+    // It reads within its view, and slots it sets stay set.
+    let boxed = seq([also(seq([field(A, skip(1)), set(0, 1)])), skip(slot(0))]);
+    let plan = one(seq([sub(num(1), boxed), field(B, skip(1))]));
+    assert_eq!(spans(&plan, b"ab"), [(A, 0, 1), (B, 1, 2)]);
+    assert_eq!(stop(&one(sub(num(1), also(skip(2)))), b"ab"), None);
+    // A round made of it alone does not move: the rounds end, without it.
+    let plan = one(seq([many(also(field(A, skip(1)))), field(B, skip(1))]));
+    assert_eq!(spans(&plan, b"a"), [(B, 0, 1)]);
+}
+
+#[test]
 fn spans_come_parents_first() {
     let plan = one(field(
         A,
@@ -571,7 +595,7 @@ fn nesting_has_a_bound() {
     assert_eq!(error.to_string(), "rule 0: nested more than 32 deep");
     // The bound holds through every operation that contains another.
     type Wrap = fn(Op) -> Op;
-    let wrappers: [(&str, Wrap); 10] = [
+    let wrappers: [(&str, Wrap); 11] = [
         ("seq", |op| seq([op])),
         ("choice", |op| choice([op])),
         ("many", many),
@@ -581,6 +605,7 @@ fn nesting_has_a_bound() {
         ("default", |op| switch_or(num(0), [], op)),
         ("ahead", ahead),
         ("not", not),
+        ("also", also),
         ("field", |op| field(A, op)),
     ];
     for (name, wrap) in wrappers {
