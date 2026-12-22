@@ -295,7 +295,8 @@ pub enum What {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Extent {
     /// A number of bytes, or all that is left. What is kept of them may be
-    /// cut short at a terminator, and then of padding at its end.
+    /// cut short at a terminator, or of padding at its end when no
+    /// terminator is found.
     Sized {
         size: Size,
         terminator: Option<Terminator>,
