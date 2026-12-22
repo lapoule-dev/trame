@@ -39,6 +39,13 @@ impl Rule {
         writing.count(self.params);
         writing.count(self.slots);
         writing.op(&self.body);
+        // What came after the first writing is written only where it is
+        // used: a rule that gives nothing back keeps its key.
+        if !self.gives.is_empty() {
+            writing.tag(20);
+            writing.count(self.gives.len());
+            self.gives.iter().for_each(|give| writing.num(give));
+        }
         Unit {
             key: Hash::of(&writing.out),
             calls: writing.calls.in_order,
@@ -187,12 +194,18 @@ impl Writing {
                 self.tag(12);
                 self.op(body);
             }
-            Op::Call { rule, args } => {
-                self.tag(13);
+            Op::Call { rule, args, into } => {
+                self.tag(if into.is_empty() { 13 } else { 19 });
                 let number = self.calls.number(*rule);
                 self.count(number);
                 self.count(args.len());
                 args.iter().for_each(|arg| self.num(arg));
+                if !into.is_empty() {
+                    self.count(into.len());
+                    // Nothing is 0, and a slot is one more than its index.
+                    into.iter()
+                        .for_each(|slot| self.count(slot.map_or(0, |slot| slot + 1)));
+                }
             }
             Op::Field { field, body } => {
                 self.tag(14);
@@ -269,6 +282,7 @@ mod tests {
             params,
             slots,
             body,
+            gives: Vec::new(),
         }
     }
 
@@ -388,6 +402,14 @@ mod tests {
         bodies.push(bin(Add, 2, 1));
         // Operations added since the writing was frozen come last.
         bodies.extend([also(end()), also(seq([]))]);
+        bodies.extend([
+            call_into(0, [], [None]),
+            call_into(0, [], [Some(0)]),
+            call_into(0, [], [Some(1)]),
+            call_into(0, [], [None, None]),
+            call_into(0, [], [None, Some(0)]),
+            call_into(0, [num(1)], [None]),
+        ]);
         bodies
     }
 
@@ -398,6 +420,12 @@ mod tests {
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
+        // What a rule gives back is part of it.
+        let giving = |gives: &[Num]| Rule {
+            gives: gives.to_vec(),
+            ..rule(0, 3, end())
+        };
+        rules.extend([&[num(1)][..], &[num(2)], &[num(1), num(1)], &[slot(0)]].map(giving));
         for plan in [known::json(), known::jpeg(), known::png()] {
             rules.extend(plan.rules);
         }
@@ -435,16 +463,28 @@ mod tests {
         // What was written before an operation was added is written as it
         // was: a new operation only adds keys.
         let mut bodies = different_bodies();
-        let added = bodies.split_off(bodies.len() - 2);
+        let mut added = bodies.split_off(bodies.len() - 8);
         let everything = rule(1, 4, seq(bodies.clone()));
         assert_eq!(
             everything.unit().key.to_string(),
             "07f0cb948803d427091a5074bfe3fd9c4955b629b81306d752900693f0806c7d"
         );
+        // With `Op::Also`.
+        let calls = added.split_off(2);
         bodies.extend(added);
         assert_eq!(
-            rule(1, 4, seq(bodies)).unit().key.to_string(),
+            rule(1, 4, seq(bodies.clone())).unit().key.to_string(),
             "414d01c7d14f4091337951d8e26d2bb041581d5e9b00f9af0e8263835f0194ea"
+        );
+        // With calls that keep what a rule gives back, and a rule that gives.
+        bodies.extend(calls);
+        let giving = Rule {
+            gives: vec![num(1), slot(0)],
+            ..rule(1, 4, seq(bodies))
+        };
+        assert_eq!(
+            giving.unit().key.to_string(),
+            "23dfa52e2eba660166ffde07161debb8d2f34bd877bcc805720e6e4a806efedf"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

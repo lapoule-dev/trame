@@ -33,6 +33,7 @@ fn png() -> Plan {
         params: 0,
         slots,
         body,
+        gives: Vec::new(),
     };
     Plan {
         rules: vec![rule("png", 0, file), rule("chunk", 1, chunk)],

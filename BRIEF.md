@@ -883,6 +883,13 @@ Raised by lowering structures to plans (5.8):
     structure (`header.len`) is what stops most descriptions of the
     gallery: 77 of 194 (report of 2026-12-22 on the lowering). Either the
     type is written inside the rule that asks, or rules give numbers back.
+    Taken for now, to confirm: rules give numbers back. A rule says what it
+    gives, worked out where it ends, and a call says which slots take it.
+    Writing the type inside the rule that asks would make one piece of
+    code for each place a type is used, where section 5.8 wants a piece
+    compiled once and used again, and would spend the sixteen slots of the
+    asking rule on the numbers of the type it holds. What a rule gives is
+    part of its key: asking a type for one more number makes another unit.
 25. **Bits and spans.** A plan counts in bytes. The span of a bit field is
     the bytes that hold its bits, so two bit fields of one byte have the
     same span, and which bits are whose is not in the plan. To settle when

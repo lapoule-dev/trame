@@ -24,6 +24,9 @@
 //!   order of a walk from the root, parents first.
 //! - Spans may share bytes: [`Op::Also`] reads bytes that what follows it
 //!   reads again, and keeps the fields found both times.
+//! - A rule that matches gives numbers back to the rule that called it:
+//!   [`Rule::gives`], worked out where the rule ends. The call keeps those
+//!   it has a slot for.
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
 //!   would let its rule go deeper is an error, not a failure.
@@ -55,8 +58,8 @@ pub const MAX_NESTING: usize = 32;
 /// pass this bound, whether or not the input leads there.
 ///
 /// The reference engine recurses once per level. At this depth it was
-/// measured to need a little over 1 MiB of stack in a debug build (1056 KiB
-/// are enough, 1024 KiB are not) and 224 KiB in a release build, so the
+/// measured to need a little over 1 MiB of stack in a debug build (1120 KiB
+/// are enough, 1088 KiB are not) and 224 KiB in a release build, so the
 /// 2 MiB of an ordinary thread are enough.
 pub const MAX_DEPTH: usize = 1024;
 
@@ -77,6 +80,9 @@ pub struct Rule {
     /// Number of slots, parameters included. The others start at zero.
     pub slots: usize,
     pub body: Op,
+    /// What the rule gives back when it matches, worked out where it ends:
+    /// [`MAX_SLOTS`] numbers at most.
+    pub gives: Vec<Num>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,8 +121,13 @@ pub enum Op {
     /// Matches where the body matches, without moving, and keeps the fields
     /// the body found: what follows reads the same bytes again.
     Also(Box<Op>),
-    /// Another rule, with its arguments.
-    Call { rule: usize, args: Vec<Num> },
+    /// Another rule, with its arguments. `into` has a place for each number
+    /// the rule gives back: the slot that takes it, or nothing.
+    Call {
+        rule: usize,
+        args: Vec<Num>,
+        into: Vec<Option<usize>>,
+    },
     /// The bytes the body covers are a field.
     Field { field: u32, body: Box<Op> },
     /// Sets a slot.

@@ -17,6 +17,7 @@ fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
             params,
             slots,
             body,
+            gives: Vec::new(),
         })
         .collect();
     Plan {
@@ -78,6 +79,12 @@ fn a_run_is_counted_for_what_it_asks_whatever_its_answer() {
 /// Where the plan stops, or `None` when the input does not match.
 fn stop(plan: &Plan, input: &[u8]) -> Option<usize> {
     run(plan, input).unwrap().map(|parsed| parsed.end)
+}
+
+/// The plan with what one of its rules gives back.
+fn gives(mut plan: Plan, rule: usize, gives: impl Into<Vec<Num>>) -> Plan {
+    plan.rules[rule].gives = gives.into();
+    plan
 }
 
 /// The spans as `(field, start, end)`.
@@ -408,6 +415,74 @@ fn reading_again_does_not_move_and_keeps_its_spans() {
 }
 
 #[test]
+fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
+    // Rule 1 reads a length. It gives it back, with where it ended and how
+    // much is left there.
+    let header = || seq([keep(Prim::U8, 0), lit(b":")]);
+    let plan = |into: [Option<usize>; 3], body: Op| {
+        let first = seq([call_into(1, [], into), body]);
+        let plan = rules(vec![(0, 3, first), (0, 1, header())]);
+        gives(plan, 1, [slot(0), Num::Pos, Num::Left])
+    };
+    let sized = plan([Some(0), None, None], seq([field(A, skip(slot(0))), end()]));
+    assert_eq!(spans(&sized, b"\x02:ab"), [(A, 2, 4)]);
+    assert_eq!(stop(&sized, b"\x03:ab"), None);
+    // A number with no place is not kept, and the others go where the call says.
+    let placed = plan(
+        [None, Some(2), Some(1)],
+        seq([
+            check(slot(2).is(2)),
+            check(slot(1).is(3)),
+            check(slot(0).is(0)),
+        ]),
+    );
+    assert_eq!(stop(&placed, b"\x09:abc"), Some(2));
+    assert_eq!(stop(&placed, b"\x09:ab"), None);
+    // What is left is counted to the end of the view the call stands in.
+    let boxed = seq([call_into(1, [], [Some(0)]), skip(1)]);
+    let first = seq([sub(num(3), boxed), check(slot(0).is(1))]);
+    let plan = gives(rules(vec![(0, 1, first), (0, 0, skip(2))]), 1, [Num::Left]);
+    assert_eq!(stop(&plan, b"abcdef"), Some(3));
+    // A call that fails leaves the slots as they were.
+    let tried = choice([call_into(1, [], [Some(0)]), seq([])]);
+    let first = seq([set(0, 4), tried, skip(slot(0))]);
+    let plan = gives(rules(vec![(0, 1, first), (0, 0, lit(b"x"))]), 1, [num(1)]);
+    assert_eq!(stop(&plan, b"xabcd"), Some(2));
+    assert_eq!(stop(&plan, b"abcd"), Some(4));
+}
+
+#[test]
+fn what_a_rule_gives_back_is_its_own_whatever_it_called() {
+    // Rule 2 gives 5 and 8. Rule 1 takes the first, and gives one more, and 9.
+    let first = seq([
+        call_into(1, [], [Some(0), Some(1)]),
+        check(slot(0).is(6)),
+        check(slot(1).is(9)),
+    ]);
+    let plan = rules(vec![
+        (0, 2, first),
+        (0, 1, call_into(2, [], [Some(0), None])),
+        (0, 0, seq([])),
+    ]);
+    let plan = gives(plan, 1, [slot(0) + 1, num(9)]);
+    assert_eq!(stop(&gives(plan, 2, [num(5), num(8)]), b""), Some(0));
+    // A rule that calls itself counts on the way back: as many `a` as it
+    // read, and then as many `b` are asked for.
+    let more = seq([lit(b"a"), call_into(1, [], [Some(0)]), set(0, slot(0) + 1)]);
+    let first = seq([
+        call_into(1, [], [Some(0)]),
+        times(slot(0), lit(b"b")),
+        end(),
+    ]);
+    let plan = rules(vec![(0, 1, first), (0, 1, choice([more, seq([])]))]);
+    let plan = gives(plan, 1, [slot(0)]);
+    assert_eq!(stop(&plan, b"aaabbb"), Some(6));
+    assert_eq!(stop(&plan, b"aaabb"), None);
+    assert_eq!(stop(&plan, b"aabbb"), None);
+    assert_eq!(stop(&plan, b""), Some(0));
+}
+
+#[test]
 fn spans_come_parents_first() {
     let plan = one(field(
         A,
@@ -557,6 +632,38 @@ fn a_plan_that_points_nowhere_is_refused() {
         "rule 0: slot 9 of 4"
     );
     assert_eq!(refused(one(call(1, []))), "rule 0: call to rule 1 of 1");
+    // What a rule gives back, and the places a call has for it.
+    let giving = |gives: Vec<Num>, into: Vec<Option<usize>>| {
+        let mut plan = rules(vec![(0, 2, call_into(1, [], into)), (0, 1, seq([]))]);
+        plan.rules[1].gives = gives;
+        plan
+    };
+    assert_eq!(giving(vec![slot(0)], vec![Some(1)]).check(), Ok(()));
+    let most = giving(vec![num(1); MAX_SLOTS], vec![None; MAX_SLOTS]);
+    assert_eq!(most.check(), Ok(()));
+    assert_eq!(
+        refused(giving(
+            vec![num(1); MAX_SLOTS + 1],
+            vec![None; MAX_SLOTS + 1]
+        )),
+        "rule 1: gives 17 numbers, at most 16"
+    );
+    assert_eq!(
+        refused(giving(vec![num(1)], vec![])),
+        "rule 0: rule 1 gives 1 numbers, the call has places for 0"
+    );
+    assert_eq!(
+        refused(giving(vec![], vec![None])),
+        "rule 0: rule 1 gives 0 numbers, the call has places for 1"
+    );
+    assert_eq!(
+        refused(giving(vec![num(1)], vec![Some(2)])),
+        "rule 0: slot 2 of 2"
+    );
+    assert_eq!(
+        refused(giving(vec![slot(1)], vec![None])),
+        "rule 1: slot 1 of 1"
+    );
     assert_eq!(
         refused(rules(vec![(0, 0, call(1, [])), (1, 1, seq([]))])),
         "rule 0: rule 1 called with 0 arguments, takes 1"
@@ -621,6 +728,13 @@ fn nesting_has_a_bound() {
         assert_eq!(one(check(sum(MAX_NESTING))).check(), Ok(()));
         assert!(one(check(sum(MAX_NESTING + 1))).check().is_err());
         assert!(one(seq([check(sum(MAX_NESTING))])).check().is_err());
+        // A number given back counts as one held by an operation.
+        assert_eq!(gives(one(seq([])), 0, [sum(MAX_NESTING)]).check(), Ok(()));
+        assert!(
+            gives(one(seq([])), 0, [sum(MAX_NESTING + 1)])
+                .check()
+                .is_err()
+        );
     }
     // The depth of an operation is that of its deepest part, wherever it is.
     let three = || seq([seq([fail()])]);
