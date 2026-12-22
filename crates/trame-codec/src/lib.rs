@@ -1,0 +1,213 @@
+//! Byte codecs behind one interface.
+//!
+//! ```
+//! use trame_codec::{Codec, Settings, decode, encode};
+//!
+//! let (mut packed, mut bytes) = (Vec::new(), Vec::new());
+//! encode(Codec::Gzip, b"warp and weft", &Settings::default(), &mut packed).unwrap();
+//! let used = decode(Codec::Gzip, &packed, 1 << 20, &mut bytes).unwrap();
+//! assert_eq!((used, &bytes[..]), (packed.len(), &b"warp and weft"[..]));
+//! ```
+//!
+//! Nothing here is generic: a codec is a number, the output is a buffer the
+//! caller owns and can use again, and an error is two numbers. So a call can
+//! be wrapped as a plain function over a pointer and a length.
+//!
+//! # What decoding gives
+//!
+//! The bytes, and how many bytes of the input were taken. A compressed
+//! format says where it ends, and one call reads one stream: a member of
+//! gzip, a frame of LZ4 or Zstandard. Bytes after its end are not an error
+//! and are not read: only the caller knows whether something else belongs
+//! there. Files made of several members or frames are read by calling again
+//! on what is left; what they hold is what the calls give, one after the
+//! other. A skippable frame of LZ4 or Zstandard is taken, and gives nothing.
+//!
+//! Base64 and hex have no end of their own: the whole input is taken, or it
+//! is an error.
+//!
+//! # What encoding gives
+//!
+//! Decoding what was encoded gives the input back. Encoding what was decoded
+//! gives the *same bytes* only from the encoder that wrote them:
+//!
+//! | Codec | Encoding again gives |
+//! |---|---|
+//! | base64, hex | the same bytes as any encoder, once the settings are known: lines all of one width with nothing after the last, unused bits at zero, hex of one case |
+//! | zlib, gzip, deflate | the bytes of this version of `zlib-rs`. They are not those of zlib, but for some settings (see [`Settings::effort`]) |
+//! | gzip | besides, a header with no name and no date |
+//! | LZ4 | the bytes of this version of `lz4_flex`: not those of the reference encoder |
+//! | Zstandard | the bytes of this version of `ruzstd`: not those of the reference encoder |
+
+#![forbid(unsafe_code)]
+
+mod deflate;
+mod lz4;
+mod settings;
+mod text;
+mod zstd;
+
+pub use settings::{Knob, Refused, Settings};
+
+use std::fmt;
+
+/// A codec: bytes in, bytes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Codec {
+    /// Base64 with `+` and `/` (RFC 4648, section 4).
+    Base64,
+    /// Base64 with `-` and `_` (RFC 4648, section 5).
+    Base64Url,
+    /// Two digits for each byte, of either case.
+    Hex,
+    /// RFC 1950.
+    Zlib,
+    /// One member (RFC 1952).
+    Gzip,
+    /// Deflate alone, with no header and no checksum (RFC 1951).
+    Deflate,
+    /// One frame of the LZ4 frame format.
+    Lz4,
+    /// One frame of Zstandard (RFC 8878).
+    Zstd,
+}
+
+impl Codec {
+    /// Every codec, each at the index that is its number.
+    pub const ALL: [Codec; 8] = [
+        Codec::Base64,
+        Codec::Base64Url,
+        Codec::Hex,
+        Codec::Zlib,
+        Codec::Gzip,
+        Codec::Deflate,
+        Codec::Lz4,
+        Codec::Zstd,
+    ];
+}
+
+/// Why bytes cannot be decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub wrong: Wrong,
+    /// Where in the input, in bytes from its start. For [`Wrong::Corrupt`]
+    /// in a deflate stream it is where the decoder stood when it found out,
+    /// and in LZ4 and Zstandard the start of the block that is wrong.
+    pub at: usize,
+}
+
+/// What is wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Wrong {
+    /// The input ends too early. The place is its end.
+    Truncated,
+    /// Not the start of a stream of this codec, or a header it does not
+    /// allow.
+    Header,
+    /// The compressed data means nothing.
+    Corrupt,
+    /// A checksum is not that of the data. The place is that of the
+    /// checksum.
+    Checksum,
+    /// The length the stream states is not that of the data. The place is
+    /// that of the length.
+    Length,
+    /// A byte that is neither a digit nor a line break.
+    Digit,
+    /// Base64 whose `=` are too few, too many, or not at the end.
+    Padding,
+    /// The data does not fit in what the caller accepts. The place is how
+    /// far the input was read.
+    TooMuch,
+    /// The data needs a dictionary, which nobody gave.
+    Dictionary,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.wrong {
+            Wrong::Truncated => "the input ends too early",
+            Wrong::Header => "not a header of this codec",
+            Wrong::Corrupt => "corrupt data",
+            Wrong::Checksum => "wrong checksum",
+            Wrong::Length => "the length stated is not that of the data",
+            Wrong::Digit => "a byte that is not a digit",
+            Wrong::Padding => "wrong padding",
+            Wrong::TooMuch => "more data than accepted",
+            Wrong::Dictionary => "a dictionary is needed",
+        };
+        write!(f, "{what}, at byte {}", self.at)
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn error<T>(wrong: Wrong, at: usize) -> Result<T, Error> {
+    Err(Error { wrong, at })
+}
+
+/// Decodes one stream at the start of `input` into `out`, and gives how many
+/// bytes of the input it took.
+///
+/// `out` is emptied first, and is empty after an error. It never holds more
+/// than `max` bytes: data that is longer is [`Wrong::TooMuch`], found before
+/// room is made for it. What a decoder needs to work comes on top, and does
+/// not follow what the input claims: under 64 KiB for deflate, under 13 MiB
+/// for LZ4, about three times `max` for Zstandard.
+pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Result<usize, Error> {
+    out.clear();
+    let used = match codec {
+        Codec::Base64 | Codec::Base64Url => text::decode_base64(codec, input, max, out),
+        Codec::Hex => text::decode_hex(input, max, out),
+        Codec::Zlib | Codec::Gzip | Codec::Deflate => deflate::decode(codec, input, max, out),
+        Codec::Lz4 => lz4::decode(input, max, out),
+        Codec::Zstd => zstd::decode(input, max, out),
+    };
+    if used.is_err() {
+        out.clear();
+    }
+    used
+}
+
+/// Encodes `input` into `out`, which is emptied first. It fails only when it
+/// is told something this codec cannot be told, and then does nothing.
+pub fn encode(
+    codec: Codec,
+    input: &[u8],
+    settings: &Settings<'_>,
+    out: &mut Vec<u8>,
+) -> Result<(), Refused> {
+    settings.check(codec)?;
+    out.clear();
+    match codec {
+        Codec::Base64 | Codec::Base64Url => text::encode_base64(codec, input, settings, out),
+        Codec::Hex => text::encode_hex(input, settings, out),
+        Codec::Zlib | Codec::Gzip | Codec::Deflate => deflate::encode(codec, input, settings, out),
+        Codec::Lz4 => lz4::encode(input, out),
+        Codec::Zstd => zstd::encode(input, out),
+    }
+    Ok(())
+}
+
+/// The number written in `bytes`, the lowest byte first; `None` past the end.
+fn number(input: &[u8], at: usize, size: usize) -> Option<u64> {
+    let bytes = input.get(at..at.checked_add(size)?)?;
+    let add = |all, byte: &u8| all << 8 | u64::from(*byte);
+    Some(bytes.iter().rev().fold(0, add))
+}
+
+/// The end of a skippable frame, which LZ4 and Zstandard have in common, if
+/// the input starts with one.
+fn skippable(input: &[u8]) -> Option<Result<usize, Error>> {
+    let magic = number(input, 0, 4)?;
+    if magic & !0xf != 0x184d_2a50 {
+        return None;
+    }
+    let end = number(input, 4, 4).and_then(|size| usize::try_from(size).ok()?.checked_add(8));
+    Some(match end {
+        Some(end) if end <= input.len() => Ok(end),
+        _ => error(Wrong::Truncated, input.len()),
+    })
+}
