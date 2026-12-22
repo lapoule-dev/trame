@@ -856,7 +856,10 @@ Points raised while implementing, to settle:
     machine compiles again what it receives and compares.
 14. **CLIF between versions (5.8).** Cranelift states no compatibility of
     its text format from one version to the next. Machines of one run must
-    use the same version, or fall back to the plan.
+    use the same version, or fall back to the plan. The same holds for
+    what generated code reads besides its arguments: it grows only at its
+    end, so code made before finds everything where it was, but code made
+    after must not be run by a version that came before.
 15. **Vectors in generated code (5.8).** Runs of bytes are read sixteen at a
     time by vector instructions that the generated code holds itself, not
     by a kernel: a call to a kernel measured slower on runs of 16 to 100
@@ -923,6 +926,15 @@ Raised by lowering structures to plans (5.8):
     covers every byte must read them all: that needs an operation that
     reads elsewhere and comes back, an order to read them in, and a rule
     for bytes that two of them cover.
+
+    The operation exists (`Op::At`): the body is read from a position, in
+    a view with an end, both counted from the start of the input, and the
+    plan then goes on from where it stood. It is the one operation that
+    reads outside the view it is in, as an instance read in the stream of
+    the first type must. Reading to confirm: a field found there is inside
+    the field that was being read, so the list of spans is the tree of the
+    structure and no longer one of bytes that hold each other. The
+    lowering does not use it yet.
 24. **A number out of a rule.** An expression that names a field of a
     structure (`header.len`) is what stops most descriptions of the
     gallery: 77 of 194 (report of 2026-12-22 on the lowering). Either the

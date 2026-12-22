@@ -126,15 +126,15 @@ type Slots = [i64; MAX_SLOTS];
 /// Where an operation stands: its position, the end of its view, and how
 /// many operations enclose it at run time, calls included.
 #[derive(Clone, Copy)]
-struct At {
+struct Place {
     pos: usize,
     limit: usize,
     depth: usize,
 }
 
-impl At {
-    fn moved(self, pos: usize) -> At {
-        At { pos, ..self }
+impl Place {
+    fn moved(self, pos: usize) -> Place {
+        Place { pos, ..self }
     }
 }
 
@@ -163,7 +163,7 @@ impl Machine<'_> {
         let mut slots = [0; MAX_SLOTS];
         slots[..args.len()].copy_from_slice(args);
         let rule = &self.plan.rules[index];
-        let at = At {
+        let at = Place {
             pos,
             limit,
             depth: depth + 1,
@@ -176,7 +176,7 @@ impl Machine<'_> {
     /// Works out what a rule gives back, where it ended. Out of line, as
     /// [`Machine::keep`] is: the frames of the recursion stay small.
     #[inline(never)]
-    fn give(&mut self, gives: &[Num], slots: &Slots, at: At) {
+    fn give(&mut self, gives: &[Num], slots: &Slots, at: Place) {
         for (index, give) in gives.iter().enumerate() {
             self.given[index] = self.num(give, slots, at);
         }
@@ -193,9 +193,9 @@ impl Machine<'_> {
         }
     }
 
-    fn op(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
+    fn op(&mut self, op: &Op, slots: &mut Slots, at: Place) -> Step {
         self.work.ops += 1;
-        let inside = At {
+        let inside = Place {
             depth: at.depth + 1,
             ..at
         };
@@ -218,6 +218,7 @@ impl Machine<'_> {
             Op::Ahead(body) => self.ahead(body, slots, inside),
             Op::Not(body) => self.not(body, slots, inside),
             Op::Also(body) => self.also(body, slots, inside),
+            Op::At { pos, end, body } => self.at(pos, end, body, slots, inside),
             Op::Call { rule, args, into } => self.call(*rule, args, into, slots, at),
             Op::Field { field, body } => self.field(*field, body, slots, inside),
             leaf => self.leaf(leaf, slots, at),
@@ -225,7 +226,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn seq(&mut self, items: &[Op], slots: &mut Slots, at: At) -> Step {
+    fn seq(&mut self, items: &[Op], slots: &mut Slots, at: Place) -> Step {
         let mut pos = at.pos;
         for item in items {
             pos = self.op(item, slots, at.moved(pos))?;
@@ -234,7 +235,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn choice(&mut self, alternatives: &[Op], slots: &mut Slots, at: At) -> Step {
+    fn choice(&mut self, alternatives: &[Op], slots: &mut Slots, at: Place) -> Step {
         let mark = self.spans.len();
         for alternative in alternatives {
             match self.op(alternative, slots, at) {
@@ -246,7 +247,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn many(&mut self, min: u32, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn many(&mut self, min: u32, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let (mut pos, mut rounds) = (at.pos, 0u32);
         loop {
             let mark = self.spans.len();
@@ -268,7 +269,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn times(&mut self, count: &Num, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn times(&mut self, count: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let rounds = self.length(count, slots, at)?;
         let mut pos = at.pos;
         for _ in 0..rounds {
@@ -282,16 +283,16 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn sub(&mut self, len: &Num, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn sub(&mut self, len: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let end = at.pos + self.length(len, slots, at)?;
-        match self.op(body, slots, At { limit: end, ..at })? == end {
+        match self.op(body, slots, Place { limit: end, ..at })? == end {
             true => Ok(end),
             false => Err(Stop::Fail),
         }
     }
 
     #[inline(never)]
-    fn ahead(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn ahead(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let mark = self.spans.len();
         self.op(body, slots, at)?;
         self.spans.truncate(mark);
@@ -299,13 +300,26 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn also(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn also(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
         self.op(body, slots, at)?;
         Ok(at.pos)
     }
 
     #[inline(never)]
-    fn not(&mut self, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn at(&mut self, pos: &Num, end: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
+        let place = |value: &Num| usize::try_from(self.num(value, slots, at));
+        let (Ok(pos), Ok(limit)) = (place(pos), place(end)) else {
+            return Err(Stop::Fail);
+        };
+        if pos > limit || limit > self.input.len() {
+            return Err(Stop::Fail);
+        }
+        self.op(body, slots, Place { pos, limit, ..at })?;
+        Ok(at.pos)
+    }
+
+    #[inline(never)]
+    fn not(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let mark = self.spans.len();
         match self.op(body, slots, at) {
             Ok(_) => Err(Stop::Fail),
@@ -324,7 +338,7 @@ impl Machine<'_> {
         args: &[Num],
         into: &[Option<usize>],
         slots: &mut Slots,
-        at: At,
+        at: Place,
     ) -> Step {
         let mut values = [0; MAX_SLOTS];
         for (value, arg) in values.iter_mut().zip(args) {
@@ -336,7 +350,7 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn field(&mut self, field: u32, body: &Op, slots: &mut Slots, at: At) -> Step {
+    fn field(&mut self, field: u32, body: &Op, slots: &mut Slots, at: Place) -> Step {
         let index = self.spans.len();
         if index >= self.room {
             return Err(Stop::TooMany);
@@ -358,8 +372,8 @@ impl Machine<'_> {
 
     /// The operations that contain no other.
     #[inline(never)]
-    fn leaf(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
-        let At { pos, limit, .. } = at;
+    fn leaf(&mut self, op: &Op, slots: &mut Slots, at: Place) -> Step {
+        let Place { pos, limit, .. } = at;
         let matched = |matches: bool, end: usize| if matches { Ok(end) } else { Err(Stop::Fail) };
         match op {
             Op::Lit(bytes) => matched(self.input[pos..limit].starts_with(bytes), pos + bytes.len()),
@@ -391,14 +405,14 @@ impl Machine<'_> {
     }
 
     /// A length is good when it is neither negative nor past the view.
-    fn length(&self, value: &Num, slots: &Slots, at: At) -> Result<usize, Stop> {
+    fn length(&self, value: &Num, slots: &Slots, at: Place) -> Result<usize, Stop> {
         match usize::try_from(self.num(value, slots, at)) {
             Ok(len) if len <= at.limit - at.pos => Ok(len),
             _ => Err(Stop::Fail),
         }
     }
 
-    fn num(&self, value: &Num, slots: &Slots, at: At) -> i64 {
+    fn num(&self, value: &Num, slots: &Slots, at: Place) -> i64 {
         match value {
             Num::Const(value) => *value,
             Num::Slot(slot) => slots[*slot],

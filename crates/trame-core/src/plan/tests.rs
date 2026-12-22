@@ -415,6 +415,84 @@ fn reading_again_does_not_move_and_keeps_its_spans() {
 }
 
 #[test]
+fn reading_somewhere_else_does_not_move_and_keeps_its_spans() {
+    let whole = || Num::Pos + Num::Left;
+    let plan = one(seq([
+        at(3, whole(), field(A, lit(b"de"))),
+        field(B, lit(b"ab")),
+    ]));
+    assert_eq!(spans(&plan, b"abcde"), [(A, 3, 5), (B, 0, 2)]);
+    assert_eq!(stop(&plan, b"abcde"), Some(2));
+    // The body must match there.
+    assert_eq!(stop(&plan, b"abcdx"), None);
+    // Its view ends at `end`, which is also where `End` is, and what is
+    // left is counted to there.
+    let inside = |end: i64, body: Op| stop(&one(at(3, end, body)), b"abcde");
+    assert_eq!(inside(4, lit(b"de")), None);
+    assert_eq!(inside(4, lit(b"d")), Some(0));
+    assert_eq!(inside(4, seq([skip(1), end()])), Some(0));
+    assert_eq!(inside(5, seq([skip(1), end()])), None);
+    assert_eq!(
+        inside(5, check((Num::Pos * 10 + Num::Left).is(32))),
+        Some(0)
+    );
+    // Where it reads from and to is worked out where it stands.
+    let plan = one(seq([
+        skip(1),
+        at(Num::Pos + 1, whole(), field(A, skip(Num::Left))),
+    ]));
+    assert_eq!(spans(&plan, b"abcde"), [(A, 2, 5)]);
+    // 0 <= pos <= end <= the length of the input, or it fails.
+    let placed = |pos: i64, end: i64| stop(&one(at(pos, end, seq([]))), b"abcde");
+    assert_eq!(placed(0, 0), Some(0));
+    assert_eq!(placed(0, 5), Some(0));
+    assert_eq!(placed(5, 5), Some(0));
+    assert_eq!(placed(2, 2), Some(0));
+    assert_eq!(placed(3, 2), None);
+    assert_eq!(placed(0, 6), None);
+    assert_eq!(placed(6, 6), None);
+    assert_eq!(placed(-1, 5), None);
+    assert_eq!(placed(-2, -1), None);
+    assert_eq!(placed(0, -1), None);
+    assert_eq!(placed(i64::MIN, i64::MAX), None);
+    assert_eq!(placed(0, i64::MAX), None);
+    // It reads outside the view it is in, and that view is the same after.
+    let out = seq([at(3, 5, field(A, skip(2))), field(B, skip(Num::Left))]);
+    let plan = one(seq([sub(2, out), skip(3)]));
+    assert_eq!(spans(&plan, b"abcde"), [(A, 3, 5), (B, 0, 2)]);
+    // A rule called from there has that view.
+    let called = rules(vec![
+        (0, 0, at(1, 3, call(1, []))),
+        (0, 0, field(A, skip(Num::Left))),
+    ]);
+    assert_eq!(spans(&called, b"abcde"), [(A, 1, 3)]);
+    // What catches a later failure forgets these spans like any other.
+    let plan = one(choice([
+        seq([at(1, 2, field(A, lit(b"b"))), lit(b"x")]),
+        field(B, lit(b"a")),
+    ]));
+    assert_eq!(spans(&plan, b"ab"), [(B, 0, 1)]);
+    // Slots it sets stay set.
+    let plan = one(seq([at(1, 2, set(0, 2)), field(A, skip(slot(0)))]));
+    assert_eq!(spans(&plan, b"abc"), [(A, 0, 2)]);
+    // A round made of it alone does not move: the rounds end, without it.
+    let plan = one(seq([many(at(0, 1, field(A, skip(1)))), field(B, skip(1))]));
+    assert_eq!(spans(&plan, b"a"), [(B, 0, 1)]);
+    // A field found there is inside the field that was being read.
+    let plan = one(field(A, seq([skip(1), at(3, 5, field(B, skip(2)))])));
+    let parsed = run(&plan, b"abcde").unwrap().unwrap();
+    let found: Vec<_> = parsed
+        .spans
+        .iter()
+        .map(|span| (span.field, span.start, span.end, span.inside))
+        .collect();
+    assert_eq!(found, [(A, 0, 1, 1), (B, 3, 5, 0)]);
+    // A rule that reads itself there never moves: it is stopped by depth.
+    let forever = one(at(0, 0, call(0, [])));
+    assert_eq!(run(&forever, b""), Err(Error::TooDeep));
+}
+
+#[test]
 fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
     // Rule 1 reads a length. It gives it back, with where it ended and how
     // much is left there.
@@ -572,12 +650,13 @@ fn a_bare_plan_matches_the_same_and_records_nothing() {
         ahead(field(9, lit(b"!"))),
         not(field(10, lit(b"?"))),
         also(field(11, skip(1))),
+        at(0, 1, field(15, skip(1))),
         field(12, field(13, lit(b"!"))),
         call(1, []),
         end(),
     ]);
     let mut plan = rules(vec![(0, 0, field(0, inner)), (0, 0, field(14, seq([])))]);
-    plan.fields = (0..15).map(|field| format!("f{field}")).collect();
+    plan.fields = (0..16).map(|field| format!("f{field}")).collect();
     let expected = seq([
         digits(),
         choice([lit(b"a"), lit(b"b")]),
@@ -588,6 +667,7 @@ fn a_bare_plan_matches_the_same_and_records_nothing() {
         ahead(lit(b"!")),
         not(lit(b"?")),
         also(skip(1)),
+        at(0, 1, skip(1)),
         lit(b"!"),
         call(1, []),
         end(),
@@ -609,8 +689,8 @@ fn a_bare_plan_matches_the_same_and_records_nothing() {
     // Where each stops and how many fields it records.
     type Found = Option<(usize, usize)>;
     let inputs: [(&[u8], Found); 6] = [
-        (b"12a,,zzyyx!", Some((11, 13))),
-        (b"7bzzqqw!", Some((8, 11))),
+        (b"12a,,zzyyx!", Some((11, 14))),
+        (b"7bzzqqw!", Some((8, 12))),
         (b"12a,,zzyyx?", None),
         (b"12a,,zzyyx!!", None),
         (b"12c", None),
@@ -771,6 +851,9 @@ fn a_plan_that_points_nowhere_is_refused() {
     assert_eq!(refused(one(set(4, 0))), "rule 0: slot 4 of 4");
     assert_eq!(refused(one(keep(Prim::U8, 4))), "rule 0: slot 4 of 4");
     assert_eq!(refused(one(skip(slot(4)))), "rule 0: slot 4 of 4");
+    assert_eq!(refused(one(at(slot(4), 0, seq([])))), "rule 0: slot 4 of 4");
+    assert_eq!(refused(one(at(0, slot(5), seq([])))), "rule 0: slot 5 of 4");
+    assert_eq!(refused(one(at(0, 0, set(6, 0)))), "rule 0: slot 6 of 4");
     assert_eq!(
         refused(one(check(slot(0) + slot(9)))),
         "rule 0: slot 9 of 4"
@@ -846,7 +929,7 @@ fn nesting_has_a_bound() {
     assert_eq!(error.to_string(), "rule 0: nested more than 32 deep");
     // The bound holds through every operation that contains another.
     type Wrap = fn(Op) -> Op;
-    let wrappers: [(&str, Wrap); 11] = [
+    let wrappers: [(&str, Wrap); 12] = [
         ("seq", |op| seq([op])),
         ("choice", |op| choice([op])),
         ("many", many),
@@ -857,6 +940,7 @@ fn nesting_has_a_bound() {
         ("ahead", ahead),
         ("not", not),
         ("also", also),
+        ("at", |op| at(0, 0, op)),
         ("field", |op| field(A, op)),
     ];
     for (name, wrap) in wrappers {
