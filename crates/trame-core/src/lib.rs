@@ -6,3 +6,5 @@
 //! Nothing here reads `.ksy` files or depends on Kaitai code or tools.
 
 #![forbid(unsafe_code)]
+
+pub mod expr;

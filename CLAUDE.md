@@ -136,6 +136,7 @@ The other engineering rules are in section 13 of the brief.
 ```
 crates/
   trame-core    structure language; later views, parse, serialize, hashing
+    expr        expression language: parser and storage form
 ```
 
 Milestone in progress: M0 (representation). Reports go in `reports/`, one
