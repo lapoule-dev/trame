@@ -267,6 +267,7 @@ Rust stable, edition 2024.
 crates/
   trame-core    the structure language: expressions, primitives, plans,
                 the reference engine
+  trame-codec   byte codecs behind one interface
   trame-jit     plans compiled to machine code with Cranelift
   trame-ksy     the only crate that reads .ksy files
 reports/        dated reports, with the command behind every number
