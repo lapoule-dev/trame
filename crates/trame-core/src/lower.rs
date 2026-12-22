@@ -280,6 +280,12 @@ impl<'a> Lowerer<'a> {
         self.field_ids.clear();
         self.refused.clear();
         self.unread.clear();
+        // Nobody calls the first type: nothing can be handed to it.
+        if !self.nodes[root].ty.params.is_empty() {
+            let at = self.nodes[root].path.clone();
+            let construct = "type/parameters on the first type";
+            self.refused.insert(unsupported(&at, construct));
+        }
         let key = self.key(root, None);
         // A root that is given something is given where its stream starts:
         // a rule before it says so.

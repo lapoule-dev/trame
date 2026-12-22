@@ -1702,6 +1702,17 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     ];
     assert_eq!(refused(&several), expected);
 
+    // The first type is called by nobody.
+    let alone = "meta:\n  id: t\nparams:\n  - id: n\n    type: u1\nseq:\n  - id: a\n    size: n\n";
+    assert_eq!(refused(alone), ["t: type/parameters on the first type"]);
+    assert_eq!(
+        refused(&alone.replace("size: n", "size: missing")),
+        [
+            "t: type/parameters on the first type",
+            "t/a: expr/name not found"
+        ]
+    );
+
     // What only a type that is not the root can say.
     let nested = |lines: &str, first: &str| {
         format!(
