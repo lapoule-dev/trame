@@ -22,7 +22,9 @@
 //!
 //! A plan whose units are all compiled already costs nothing, and is
 //! compiled at once. The cost of a plan that waits falls when another plan
-//! has a unit of it compiled.
+//! has a unit of it compiled. A unit that is in the store on disk of the
+//! [`Units`] costs what taking it from there does ([`taking`]), little beside
+//! compiling it.
 //!
 //! The tier changes when an answer comes, never the answer: both engines
 //! agree on every plan and every input.
@@ -50,6 +52,9 @@ const RUN_BYTE: u64 = 65;
 const UNIT: u64 = 100_000;
 /// The same for each byte of the writing of a unit.
 const UNIT_BYTE: u64 = 1_500;
+/// Nanoseconds taking a unit from a store on disk is expected to take
+/// whatever its size, from `cargo bench -p trame-jit --bench store`.
+const TAKE: u64 = 20_000;
 
 /// What the reference engine is expected to take for this work, done in
 /// this many runs.
@@ -63,6 +68,11 @@ pub fn reference(work: Work, runs: u64) -> Duration {
 /// What compiling a unit of this size is expected to take.
 pub fn compiling(size: usize) -> Duration {
     Duration::from_nanos(UNIT + UNIT_BYTE * size as u64)
+}
+
+/// What taking a unit from a store on disk is expected to take.
+pub fn taking() -> Duration {
+    Duration::from_nanos(TAKE)
 }
 
 /// Whether a plan is due to be compiled: it has spent `spent` nanoseconds
@@ -153,7 +163,8 @@ impl Tiered {
     }
 
     /// What compiling the plan is expected to take, now: nothing for the
-    /// units that are compiled already, whoever had them compiled.
+    /// units that are compiled already, whoever had them compiled, and
+    /// little for those that are in the store.
     pub fn cost(&self) -> Duration {
         let changes = self.units.changes();
         if self.seen.load(Ordering::Relaxed) != changes {
