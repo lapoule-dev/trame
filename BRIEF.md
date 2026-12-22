@@ -134,7 +134,15 @@ adopt the `.ksy` file format as its representation.
   and bit-sized types, sizes and terminators, the three kinds of repetition,
   `switch-on`, substreams, `process`, `contents` and `valid`, and the
   expression language with `_root`, `_parent` and `_io`. Model it from the
-  public documentation; do not port compiler source.
+  public documentation; do not port compiler source. How bit fields
+  behave is read from the code and the tests of Kaitai (decision of the
+  maintainer, 2026-12-22): read, and not ported.
+- **Instances.** Kaitai reads an instance when it is asked for. A plan
+  reads them all, since it must say which field covers every byte. An
+  instance that cannot be read does not fail the file: it is left out, the
+  data and `trame check` say so, and the file matches (decision of the
+  maintainer, 2026-12-22). A value of it that an expression needs is no
+  match where the value is looked for, as in Kaitai.
 - **Enriched.** First-class constructs that Kaitai lacks are added to the
   grammar itself, not bolted on as comments:
   - derived fields with an explicit relation (`len_of`, `count_of`,
@@ -264,12 +272,26 @@ What a layer has to keep is paid for in bits, so the judge prefers the first
 level that works. Under a frozen layer, gate 4 compares the decoded content,
 not the bytes.
 
+**Where codecs come from.** Decision of the maintainer (2026-12-22): it
+depends on the codec. Every codec stands behind one interface, and for each
+the implementation is chosen by measure: trame's own when it is the faster,
+a proven crate otherwise. Kaitai's `process: zlib` goes through the same
+interface. A proven crate is the start; an implementation of trame replaces
+it only with the measure that shows it faster, on real data, and the same
+bytes out.
+
 ### 5.7 Composite nodes
 
 Above the base grammar, composite nodes can be built: named structures made
 of base nodes and of other composites, such as a length-prefixed string, a
 tag-length-value run or a chunk with its checksum. They are tried on real
 data like any other hypothesis.
+
+A composite has parameters. They are values, and types: a
+tag-length-value of T, a list of T after its count. Decision of the
+maintainer (2026-12-22): types as parameters enter the model before the
+engines read composites (step 4 of 11.1), so that the stored form changes
+once.
 
 **Reuse.** A sub-structure, a layer or a composite is a named piece of a
 structure, identified by its content hash. Search and genetics can reuse it:
@@ -963,6 +985,15 @@ Raised by lowering structures to plans (5.8):
     repeated, chosen by a value) are refused: they need a position in
     bits at run time.
 
+    Decided (2026-12-22, section 5.2): how bit fields behave is read
+    from the code and the tests of Kaitai, and checked on definitions of
+    Kaitai for formats that are tested. A first branch lowered these bit
+    fields that way; it is taken up again on the lowering of today.
+
+    To confirm: whether Kaitai's code is read in the same way for the
+    other constructs, where its documentation is silent. The brief says
+    of them only that the compiler's source is not ported.
+
 Raised by the decision on what parsing gives (5.9):
 
 26. **What the JSON holds.** Reading to confirm: a structure is an object,
@@ -1012,9 +1043,10 @@ Raised by the decision on what parsing gives (5.9):
     another at most.
 29. **Phase 1 (11.1).** Proposed with the plan and awaiting the maintainer:
     the corpus keeps every format of the gallery for which a file that may
-    be used freely exists, rather than the forty of section 5.4; the codecs
-    of layers (zlib, lz4, zstd) come from existing crates, behind one
-    module; the object file of point 16 is in phase 1, last.
+    be used freely exists, rather than the forty of section 5.4; the object
+    file of point 16 is in phase 1, last. Decided since (2026-12-22, section
+    5.6): a codec is trame's own when measured faster, a proven crate
+    otherwise, behind one interface.
 30. **Divisions.** Readings to confirm. A plan divides as the evaluator of
     expressions does: the quotient rounded down, the remainder of the sign
     of the divisor; the user guide of Kaitai states the second and not
@@ -1136,12 +1168,12 @@ Raised by the decision on what parsing gives (5.9):
     with the name of a field is read and cannot be named; the data then
     has that name twice.
 
-    For the maintainer: a plan reads every instance, where Kaitai reads
-    one when asked. On the first corpus 15 files that matched no longer
-    do, each for an instance that truly cannot be read (report of
-    2026-12-22 on the corpus read). Either that stays, and such files are
-    outside their description; or an instance that cannot be read is left
-    out and told, and the file matches.
+    Decided (2026-12-22, section 5.2): an instance that cannot be read is
+    left out and told, and the file matches. A plan read every instance
+    and failed the file: on the first corpus 15 files that matched no
+    longer did, each for an instance that truly cannot be read (report of
+    2026-12-22 on the corpus read). To do in the lowering and the
+    engines.
 
     Raised, to do in the engines. A structure that holds itself, as a
     directory its own entry `.`, is followed to the limit of depth and the
