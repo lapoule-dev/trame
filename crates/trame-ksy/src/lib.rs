@@ -15,4 +15,5 @@ pub mod import;
 pub mod load;
 pub mod report;
 pub mod scan;
+pub mod stored;
 pub mod yaml;

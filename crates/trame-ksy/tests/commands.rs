@@ -152,3 +152,47 @@ fn ksy_lower_reports_on_every_description_of_a_directory() {
     assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn ksy_store_says_whether_every_description_comes_back_the_same() {
+    let command = env!("CARGO_BIN_EXE_ksy-store");
+    let user = "meta:\n  id: user\n  imports:\n    - /b/good\nseq:\n  - id: a\n    type: good\n";
+    let dir = directory("store", &[("b/good.ksy", GOOD), ("a/user.ksy", user)]);
+    let (code, out, err) = run(command, &[dir.to_str().unwrap(), "somewhere"]);
+    // 130 bytes for the one that stands alone, 270 for the other with it.
+    let expected = "\
+# Descriptions stored and read back
+
+- Source: somewhere
+- Descriptions: 2
+- Stored and read back the same, hashes included: 2
+- Not the same: 0
+- Not read: 0
+- Bytes stored: 400
+- Types hashed: 3
+- Distinct hashes: 2
+
+A description is stored with those it imports, so their bytes and their
+types are counted once for each description that imports them.
+";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
+
+    // One description that is not read fails the whole.
+    fs::write(dir.join("a/bad.ksy"), BAD).unwrap();
+    let (code, out, err) = run(command, &[dir.to_str().unwrap()]);
+    assert_eq!((code, err.as_str()), (Some(1), ""));
+    assert!(out.contains("\n- Descriptions: 3\n"), "{out}");
+    assert!(out.contains("\n- Not read: 1\n"), "{out}");
+    let row = "\n## Not the same\n\n| Description | Why |\n|---|---|\n\
+        | `a/bad.ksy` | not read: unknown key/attribute: sise: not known |\n";
+    assert!(out.ends_with(row), "{out}");
+
+    let (code, out, err) = run(command, &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.starts_with("usage: ksy-store "), "{err}");
+    let missing = dir.join("missing");
+    let (code, out, err) = run(command, &[missing.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
