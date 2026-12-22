@@ -124,9 +124,20 @@ pub fn also(body: Op) -> Op {
 }
 
 pub fn call(rule: usize, args: impl Into<Vec<Num>>) -> Op {
+    call_into(rule, args, [])
+}
+
+/// A call that keeps the numbers the rule gives back: for each, the slot
+/// that takes it, or nothing.
+pub fn call_into(
+    rule: usize,
+    args: impl Into<Vec<Num>>,
+    into: impl Into<Vec<Option<usize>>>,
+) -> Op {
     Op::Call {
         rule,
         args: args.into(),
+        into: into.into(),
     }
 }
 

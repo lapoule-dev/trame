@@ -297,6 +297,7 @@ impl<'a> Lowerer<'a> {
                 params: 0,
                 slots: 0,
                 body: call(first, vec![Num::Pos; given]),
+                gives: Vec::new(),
             });
         }
         !self.changed
@@ -509,6 +510,7 @@ impl<'a> Lowerer<'a> {
             params,
             slots: scope.slots,
             body,
+            gives: Vec::new(),
         }
     }
 

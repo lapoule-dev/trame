@@ -13,8 +13,8 @@ use std::time::Duration;
 use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    ByteSet, Case, Error, MAX_DEPTH, Num, NumOp, Op, Parsed, Plan, Rule, Span, Work, known, run,
-    run_counted,
+    ByteSet, Case, Error, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan, Rule, Span, Work,
+    known, run, run_counted,
 };
 use trame_core::prim::Prim;
 
@@ -471,6 +471,7 @@ fn what_engines_are_expected_to_take_is_computed_from_what_is_counted() {
         params: 0,
         slots: 0,
         body: lit(b"more"),
+        gives: Vec::new(),
     });
     assert_eq!(cost(&longer), compiling(longer.rules[5].unit().size));
     units.clear();
@@ -696,9 +697,10 @@ fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
             Op::Ahead(body) => Op::Ahead(boxed(body)),
             Op::Not(body) => Op::Not(boxed(body)),
             Op::Also(body) => Op::Also(boxed(body)),
-            Op::Call { rule, args } => Op::Call {
+            Op::Call { rule, args, into } => Op::Call {
                 rule: place[*rule],
                 args: args.clone(),
+                into: into.clone(),
             },
             Op::Field { field, body } => Op::Field {
                 field: renumber(*field),
@@ -1095,6 +1097,91 @@ fn reading_again_keeps_its_spans_and_does_not_move() {
     assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1)])));
 }
 
+/// The plan with what one of its rules gives back.
+fn gives(mut plan: Plan, rule: usize, gives: impl Into<Vec<Num>>) -> Plan {
+    plan.rules[rule].gives = gives.into();
+    plan
+}
+
+#[test]
+fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
+    let stop = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        agree(plan, &program, input, &|| format!("{plan:?}"));
+        program.run(input).unwrap().map(|parsed| parsed.end)
+    };
+    // Rule 1 reads a length. It gives it back, with where it ended and how
+    // much is left there.
+    let header = || seq([keep(Prim::U8, 0), lit(b":")]);
+    let plan = |into: [Option<usize>; 3], body: Op| {
+        let first = seq([call_into(1, [], into), body]);
+        let plan = rules(vec![(0, 3, first), (0, 1, header())]);
+        gives(plan, 1, [slot(0), Num::Pos, Num::Left])
+    };
+    let sized = plan([Some(0), None, None], seq([skip(slot(0)), end()]));
+    assert_eq!(stop(&sized, b"\x02:ab"), Some(4));
+    assert_eq!(stop(&sized, b"\x03:ab"), None);
+    // A number with no place is not kept, and the others go where the call says.
+    let checks = [
+        check(slot(2).is(2)),
+        check(slot(1).is(3)),
+        check(slot(0).is(0)),
+    ];
+    let placed = plan([None, Some(2), Some(1)], seq(checks));
+    assert_eq!(stop(&placed, b"\x09:abc"), Some(2));
+    assert_eq!(stop(&placed, b"\x09:ab"), None);
+    // What is left is counted to the end of the view the call stands in.
+    let boxed = seq([call_into(1, [], [Some(0)]), skip(1)]);
+    let first = seq([sub(num(3), boxed), check(slot(0).is(1))]);
+    let plan = gives(rules(vec![(0, 1, first), (0, 0, skip(2))]), 1, [Num::Left]);
+    assert_eq!(stop(&plan, b"abcdef"), Some(3));
+    // A call that fails leaves the slots as they were.
+    let tried = choice([call_into(1, [], [Some(0)]), seq([])]);
+    let first = seq([set(0, 4), tried, skip(slot(0))]);
+    let plan = gives(rules(vec![(0, 1, first), (0, 0, lit(b"x"))]), 1, [num(1)]);
+    assert_eq!(stop(&plan, b"xabcd"), Some(2));
+    assert_eq!(stop(&plan, b"abcd"), Some(4));
+
+    // What a rule gives back is its own, whatever it called: rule 2 gives 5
+    // and 8, rule 1 takes the first and gives one more, and 9.
+    let first = seq([
+        call_into(1, [], [Some(0), Some(1)]),
+        check(slot(0).is(6)),
+        check(slot(1).is(9)),
+    ]);
+    let plan = rules(vec![
+        (0, 2, first),
+        (0, 1, call_into(2, [], [Some(0), None])),
+        (0, 0, seq([])),
+    ]);
+    let plan = gives(plan, 1, [slot(0) + 1, num(9)]);
+    assert_eq!(stop(&gives(plan, 2, [num(5), num(8)]), b""), Some(0));
+    // A rule that calls itself counts on the way back.
+    let more = seq([lit(b"a"), call_into(1, [], [Some(0)]), set(0, slot(0) + 1)]);
+    let first = seq([
+        call_into(1, [], [Some(0)]),
+        times(slot(0), lit(b"b")),
+        end(),
+    ]);
+    let plan = rules(vec![(0, 1, first), (0, 1, choice([more, seq([])]))]);
+    let plan = gives(plan, 1, [slot(0)]);
+    assert_eq!(stop(&plan, b"aaabbb"), Some(6));
+    assert_eq!(stop(&plan, b"aaabb"), None);
+    assert_eq!(stop(&plan, b"aabbb"), None);
+    assert_eq!(stop(&plan, b""), Some(0));
+    // As many numbers as a rule may give, each in its place.
+    let all: Vec<Num> = (0..MAX_SLOTS as i64)
+        .map(|index| num(100 + index))
+        .collect();
+    let into: Vec<Option<usize>> = (0..MAX_SLOTS).rev().map(Some).collect();
+    let sum = (0..MAX_SLOTS).fold(num(0), |sum, index| sum + slot(index) * (index as i64 + 1));
+    // Slot i holds 100 + (15 - i).
+    let expected: i64 = (0..16).map(|index| (115 - index) * (index + 1)).sum();
+    let first = seq([call_into(1, [], into), check(sum.is(expected))]);
+    let plan = gives(rules(vec![(0, MAX_SLOTS, first), (0, 0, seq([]))]), 1, all);
+    assert_eq!(stop(&plan, b""), Some(0));
+}
+
 #[test]
 fn errors_say_what_went_wrong_and_room_for_spans_grows_fourfold() {
     let wrong = one(0, call(3, []));
@@ -1315,6 +1402,7 @@ fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
         params,
         slots,
         body,
+        gives: Vec::new(),
     };
     Plan {
         rules: list.into_iter().map(rule).collect(),
@@ -1330,6 +1418,8 @@ struct Draw<'a> {
     rng: &'a mut Rng,
     /// The number of parameters of every rule of the plan.
     params: Vec<usize>,
+    /// How many numbers every rule of the plan gives back.
+    gives: Vec<usize>,
     /// The slots of the rule being drawn.
     slots: usize,
 }
@@ -1447,7 +1537,12 @@ impl Draw<'_> {
             9 => {
                 let rule = self.rng.below(self.params.len());
                 let args = (0..self.params[rule]).map(|_| self.num(1)).collect();
-                Op::Call { rule, args }
+                let kept = |draw: &mut Self| {
+                    let keeps = draw.slots > 0 && draw.rng.one_in(2);
+                    keeps.then(|| draw.rng.below(draw.slots))
+                };
+                let into = (0..self.gives[rule]).map(|_| kept(self)).collect();
+                Op::Call { rule, args, into }
             }
             _ => Op::Field {
                 field: self.rng.below(3) as u32,
@@ -1492,12 +1587,17 @@ fn drawn_plan(rng: &mut Rng) -> Plan {
     let params: Vec<usize> = (0..count)
         .map(|rule| if rule == 0 { 0 } else { rng.below(3) })
         .collect();
+    // One rule in four gives numbers back.
+    let gives: Vec<usize> = (0..count)
+        .map(|_| if rng.one_in(4) { 1 + rng.below(2) } else { 0 })
+        .collect();
     let rules = (0..count)
         .map(|index| {
             let slots = params[index] + rng.below(3);
             let mut draw = Draw {
                 rng,
                 params: params.clone(),
+                gives: gives.clone(),
                 slots,
             };
             let body = draw.op(4);
@@ -1506,6 +1606,7 @@ fn drawn_plan(rng: &mut Rng) -> Plan {
                 params: params[index],
                 slots,
                 body,
+                gives: (0..gives[index]).map(|_| draw.num(2)).collect(),
             }
         })
         .collect();
@@ -1587,10 +1688,11 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
         share(matched) >= 10 && share(failed) >= 10 && too_deep > 0,
         "{matched} {failed} {too_deep}"
     );
-    // And the sharing only if rules did come back.
+    // And the sharing only if rules did come back: one in twenty at least.
+    // The more a rule can say, the fewer rules drawn at random are the same.
     compiled += units.len();
     assert!(
-        compiled * 10 < rules * 9,
+        compiled * 20 < rules * 19,
         "{compiled} units for {rules} rules"
     );
 }

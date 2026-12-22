@@ -44,6 +44,15 @@ impl Plan {
             if let Err(what) = self.op(rule, &rule.body, 1) {
                 return error(index, what);
             }
+            if rule.gives.len() > MAX_SLOTS {
+                let gives = rule.gives.len();
+                return error(index, format!("gives {gives} numbers, at most {MAX_SLOTS}"));
+            }
+            // A number given back counts as one held by an operation of
+            // the rule.
+            if let Err(what) = rule.gives.iter().try_for_each(|give| num(rule, give, 2)) {
+                return error(index, what);
+            }
         }
         Ok(())
     }
@@ -83,7 +92,11 @@ impl Plan {
                     .as_ref()
                     .map_or(Ok(()), |body| self.op(rule, body, depth + 1))
             }
-            Op::Call { rule: callee, args } => {
+            Op::Call {
+                rule: callee,
+                args,
+                into,
+            } => {
                 let Some(target) = self.rules.get(*callee) else {
                     return Err(format!("call to rule {callee} of {}", self.rules.len()));
                 };
@@ -93,6 +106,13 @@ impl Plan {
                         "rule {callee} called with {given} arguments, takes {wanted}"
                     ));
                 }
+                if into.len() != target.gives.len() {
+                    let (taken, given) = (into.len(), target.gives.len());
+                    return Err(format!(
+                        "rule {callee} gives {given} numbers, the call has places for {taken}"
+                    ));
+                }
+                into.iter().flatten().try_for_each(|index| slot(*index))?;
                 args.iter().try_for_each(num)
             }
             Op::Field { field, body } => {

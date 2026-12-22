@@ -11,7 +11,10 @@
 //! Every function has the signature
 //! `(context, record, position, limit, depth, parameters...) -> result`,
 //! all 64-bit integers. The result is the position after the rule, or one
-//! of the negative codes below.
+//! of the negative codes below. The numbers a rule gives back do not go
+//! through the result: the rule leaves them in the context where it ends,
+//! and the call that has slots for them reads them there before anything
+//! else is called.
 //!
 //! Inside a function the position and the slots are variables; the limit of
 //! the current view is a value handed down, so leaving a sub-view restores
@@ -28,7 +31,7 @@ use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
-use trame_core::plan::{ByteSet, MAX_DEPTH, Num, NumOp, Op, Rule, Span, Unit};
+use trame_core::plan::{ByteSet, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Rule, Span, Unit};
 use trame_core::prim::{Kind, Order, Prim};
 
 /// The rule does not match.
@@ -45,6 +48,8 @@ pub(crate) struct Context {
     pub spans: *mut Span,
     pub span_len: u64,
     pub span_cap: u64,
+    /// What the rule that last matched gives back to the one that called it.
+    pub given: [i64; MAX_SLOTS],
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -81,6 +86,7 @@ const INPUT: i32 = offset_of!(Context, input) as i32;
 const SPANS: i32 = offset_of!(Context, spans) as i32;
 const SPAN_LEN: i32 = offset_of!(Context, span_len) as i32;
 const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
+const GIVEN: i32 = offset_of!(Context, given) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -303,6 +309,13 @@ impl<'a, 'b> Emit<'a, 'b> {
         emit.table_base = emit.word(record::TABLES);
         let fail = emit.b.create_block();
         emit.op(&rule.body, limit, fail, 1);
+        // What the rule gives back is left in the context for its caller. A
+        // checked rule gives `MAX_SLOTS` numbers at most.
+        for (index, give) in rule.gives.iter().enumerate() {
+            let value = emit.num(give, limit);
+            let place = GIVEN + 8 * index as i32;
+            emit.b.ins().store(field(), value, context, place);
+        }
         let end = emit.b.use_var(pos);
         emit.b.ins().return_(&[end]);
         emit.leave_with(fail, FAIL);
@@ -570,7 +583,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.op(body, limit, fail, inside);
                 self.b.def_var(self.pos, pos);
             }
-            Op::Call { rule, args } => {
+            Op::Call { rule, args, into } => {
                 // Which rule is called, and what it is handed, is in the record.
                 let code = record::code(self.calls[rule]);
                 let (code, theirs) = (self.word(code), self.word(code + 1));
@@ -595,6 +608,14 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.ins().brif(failed, fail, &[], self.leave, &[]);
                 self.b.switch_to_block(after);
                 self.b.def_var(self.pos, end);
+                // What the rule gave back, before anything else is called.
+                for (index, slot) in into.iter().enumerate() {
+                    if let Some(slot) = slot {
+                        let place = GIVEN + 8 * index as i32;
+                        let given = self.b.ins().load(I64, field(), self.context, place);
+                        self.b.def_var(self.slots[*slot], given);
+                    }
+                }
             }
             Op::Field { field: index, body } => {
                 let count = self.span_len();

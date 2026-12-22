@@ -26,6 +26,7 @@ fn rule(name: &str, params: usize, slots: usize, body: Op) -> Rule {
         params,
         slots,
         body,
+        gives: Vec::new(),
     }
 }
 

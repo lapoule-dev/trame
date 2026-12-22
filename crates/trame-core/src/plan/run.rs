@@ -72,6 +72,7 @@ pub fn run_counted(plan: &Plan, input: &[u8]) -> (Result<Option<Parsed>, Error>,
         input,
         spans: Vec::new(),
         nesting,
+        given: [0; MAX_SLOTS],
         work: Work::default(),
     };
     let answer = match machine.rule(0, &[], 0, input.len(), 0) {
@@ -117,6 +118,8 @@ struct Machine<'a> {
     spans: Vec<Span>,
     /// How deep the operations of each rule nest.
     nesting: Vec<usize>,
+    /// What the rule that last matched gives back.
+    given: Slots,
     work: Work,
 }
 
@@ -131,16 +134,35 @@ impl Machine<'_> {
         }
         let mut slots = [0; MAX_SLOTS];
         slots[..args.len()].copy_from_slice(args);
-        let plan = self.plan;
-        self.op(
-            &plan.rules[index].body,
-            &mut slots,
-            At {
-                pos,
-                limit,
-                depth: depth + 1,
-            },
-        )
+        let rule = &self.plan.rules[index];
+        let at = At {
+            pos,
+            limit,
+            depth: depth + 1,
+        };
+        let end = self.op(&rule.body, &mut slots, at)?;
+        self.give(&rule.gives, &slots, at.moved(end));
+        Ok(end)
+    }
+
+    /// Works out what a rule gives back, where it ended. Out of line, as
+    /// [`Machine::keep`] is: the frames of the recursion stay small.
+    #[inline(never)]
+    fn give(&mut self, gives: &[Num], slots: &Slots, at: At) {
+        for (index, give) in gives.iter().enumerate() {
+            self.given[index] = self.num(give, slots, at);
+        }
+    }
+
+    /// Puts what the rule just called gave back in the slots a call has
+    /// for it.
+    #[inline(never)]
+    fn keep(&self, into: &[Option<usize>], slots: &mut Slots) {
+        for (given, into) in self.given.iter().zip(into) {
+            if let Some(slot) = into {
+                slots[*slot] = *given;
+            }
+        }
     }
 
     fn op(&mut self, op: &Op, slots: &mut Slots, at: At) -> Step {
@@ -168,7 +190,7 @@ impl Machine<'_> {
             Op::Ahead(body) => self.ahead(body, slots, inside),
             Op::Not(body) => self.not(body, slots, inside),
             Op::Also(body) => self.also(body, slots, inside),
-            Op::Call { rule, args } => self.call(*rule, args, slots, at),
+            Op::Call { rule, args, into } => self.call(*rule, args, into, slots, at),
             Op::Field { field, body } => self.field(*field, body, slots, inside),
             leaf => self.leaf(leaf, slots, at),
         }
@@ -268,12 +290,21 @@ impl Machine<'_> {
     }
 
     #[inline(never)]
-    fn call(&mut self, rule: usize, args: &[Num], slots: &Slots, at: At) -> Step {
+    fn call(
+        &mut self,
+        rule: usize,
+        args: &[Num],
+        into: &[Option<usize>],
+        slots: &mut Slots,
+        at: At,
+    ) -> Step {
         let mut values = [0; MAX_SLOTS];
         for (value, arg) in values.iter_mut().zip(args) {
             *value = self.num(arg, slots, at);
         }
-        self.rule(rule, &values[..args.len()], at.pos, at.limit, at.depth)
+        let end = self.rule(rule, &values[..args.len()], at.pos, at.limit, at.depth)?;
+        self.keep(into, slots);
+        Ok(end)
     }
 
     #[inline(never)]
