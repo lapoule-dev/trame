@@ -6,8 +6,9 @@ use trame_core::expr::{Expr, parse};
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process,
-    Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, Valid, ValueType, What,
+    Algorithm, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer, Level,
+    Library, Number, Param, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch,
+    Text, Type, Valid, ValueType, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
@@ -269,6 +270,34 @@ fn every_expression_of_a_relation_is_read() {
     let mut root = ty("root");
     root.seq = vec![field];
     assert_eq!(targets(root, 7), (1..=7).collect::<Vec<usize>>());
+}
+
+#[test]
+fn the_settings_of_every_layer_are_read() {
+    let setting = |knob, at: usize| Setting {
+        knob,
+        value: Some(e(&format!("sizeof<t{at}>"))),
+    };
+    let unsaid = Setting {
+        knob: Knob::Window,
+        value: None,
+    };
+    let layer = |codec, level| Layer { codec, level };
+    let exact = |settings| layer(Codec::Zlib, Level::Exact(settings));
+    let mut field = attr(What::Bytes);
+    field.layers = vec![
+        exact(vec![
+            setting(Knob::Effort, 0),
+            unsaid,
+            setting(Knob::Memory, 1),
+        ]),
+        layer(Codec::Gzip, Level::Frozen),
+        layer(Codec::Json, Level::Tree),
+        exact(vec![setting(Knob::Strategy, 2)]),
+    ];
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 3), [1, 2, 3]);
 }
 
 fn named(at: usize) -> What {

@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use super::hash::{cast_target, components, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Path, Process, Quantity, Relation,
-    Repeat, Size, Switch, Text, Type, ValueType, What,
+    Attr, Endian, Enum, Extent, InstanceBody, Level, Library, Number, Path, Process, Quantity,
+    Relation, Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -383,6 +383,7 @@ impl<'a> Reader<'_, 'a> {
             cond,
             parent,
             relation,
+            layers,
         } = attr;
         match extent {
             Some(Extent::Sized {
@@ -416,6 +417,17 @@ impl<'a> Reader<'_, 'a> {
         self.option(parent);
         if let Some(relation) = relation {
             self.relation(relation);
+        }
+        // A layer names what its settings do, when the structure states
+        // them.
+        for layer in layers {
+            let settings = match &layer.level {
+                Level::Exact(settings) => settings.as_slice(),
+                Level::Tree | Level::Frozen => &[],
+            };
+            for setting in settings {
+                self.option(&setting.value);
+            }
         }
     }
 

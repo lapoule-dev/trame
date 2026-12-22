@@ -7,8 +7,8 @@ use trame_core::lower::lower;
 use trame_core::model::enrich::{align, measured};
 use trame_core::model::store::{Error, ErrorKind, MAX_TEXT_DEPTH, Nesting, parse, to_bytes};
 use trame_core::model::{
-    Algorithm, Attr, Extent, Instance, InstanceBody, Library, Number, Quantity, Region, Relation,
-    Repeat, Size, Switch, Text, Type, What,
+    Algorithm, Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Knob, Layer, Level, Library,
+    Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text, Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
@@ -202,6 +202,8 @@ fn a_field_with_a_relation_is_hashed_under_a_tag_of_its_own() {
         name("_"),
         vec![0],
         vec![0; 16],
+        // No layers.
+        word(0),
         // The field: its id, a number, and nothing else said.
         vec![1],
         text("n"),
@@ -374,6 +376,100 @@ fn the_lowering_refuses_text_by_name() {
     refused(&deep(2_000, b"x"));
 }
 
+fn under(layers: Vec<Layer>) -> Library {
+    holding(vec![Attr {
+        layers,
+        ..sized(What::Bytes)
+    }])
+}
+
+fn frozen(codec: Codec) -> Layer {
+    let level = Level::Frozen;
+    Layer { codec, level }
+}
+
+fn exact(knob: Knob, value: Option<&str>) -> Library {
+    let value = value.map(expr);
+    under(vec![Layer {
+        codec: Codec::Zlib,
+        level: Level::Exact(vec![Setting { knob, value }]),
+    }])
+}
+
+#[test]
+fn layers_are_kept_and_count_in_the_hash() {
+    let codecs = [
+        Codec::Base64(Alphabet::Standard),
+        Codec::Base64(Alphabet::Url),
+        Codec::Hex,
+        Codec::Zlib,
+        Codec::Gzip,
+        Codec::Deflate,
+        Codec::Lz4,
+        Codec::Zstd,
+        Codec::Json,
+        Codec::Yaml,
+    ];
+    let knobs = [
+        Knob::Padding,
+        Knob::LineWidth,
+        Knob::LineEnd,
+        Knob::Upper,
+        Knob::Effort,
+        Knob::Window,
+        Knob::Memory,
+        Knob::Strategy,
+    ];
+    let mut all = vec![under(vec![])];
+    all.extend(codecs.map(|codec| under(vec![frozen(codec)])));
+    all.extend(knobs.map(|knob| exact(knob, None)));
+    all.push(exact(Knob::Effort, Some("6")));
+    all.push(exact(Knob::Effort, Some("n")));
+    for level in [Level::Tree, Level::Exact(vec![])] {
+        let codec = Codec::Json;
+        all.push(under(vec![Layer { codec, level }]));
+    }
+    // Which one is outside counts, and so does how many there are.
+    let (hex, zlib) = (|| frozen(Codec::Hex), || frozen(Codec::Zlib));
+    all.push(under(vec![hex(), zlib()]));
+    all.push(under(vec![zlib(), hex()]));
+    all.push(under(vec![hex(), hex()]));
+    // The `process` of a description is another way to say zlib.
+    let mut process = under(vec![]);
+    process.roots[0].seq[0].process = Some(Process::Zlib);
+    all.push(process);
+    told_apart(&all);
+}
+
+#[test]
+fn an_unknown_codec_level_or_setting_is_refused() {
+    let one = |codec| under(vec![frozen(codec)]);
+    let of = |level| {
+        let codec = Codec::Json;
+        under(vec![Layer { codec, level }])
+    };
+    let base64 = |alphabet| one(Codec::Base64(alphabet));
+    unknown_tag("a codec", &one(Codec::Hex), &one(Codec::Zlib));
+    unknown_tag(
+        "an alphabet",
+        &base64(Alphabet::Standard),
+        &base64(Alphabet::Url),
+    );
+    unknown_tag(
+        "a level of round trip",
+        &of(Level::Tree),
+        &of(Level::Frozen),
+    );
+    let knob = |knob| exact(knob, None);
+    unknown_tag("a setting", &knob(Knob::Upper), &knob(Knob::Effort));
+}
+
+#[test]
+fn the_lowering_refuses_a_layer_by_name() {
+    let json = under(vec![frozen(Codec::Json)]);
+    assert_eq!(refused(&json), ["t/_unnamed0: enrich/layer"]);
+}
+
 #[test]
 fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
     let sum = checksum(Algorithm::Adler32, Region::span("a", "b"));
@@ -388,6 +484,7 @@ fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
         text(Text::Not(Box::new(What::Opaque))),
     ]);
     cut_and_changed(&holding(vec![text(choice)]));
+    cut_and_changed(&exact(Knob::Window, Some("15")));
 }
 
 #[test]

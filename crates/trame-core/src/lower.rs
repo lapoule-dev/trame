@@ -1487,6 +1487,9 @@ impl<'a> Lowerer<'a> {
                 ["enrich/relation", "enrich/checksum"][usize::from(sum)],
             );
         }
+        if !attr.layers.is_empty() {
+            self.refuse(scope, "enrich/layer");
+        }
         if let Some(process) = &attr.process {
             let name = match process {
                 Process::Xor(_) => "xor",

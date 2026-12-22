@@ -31,9 +31,9 @@ use std::fmt;
 
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
-    Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
-    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Text, Type, Valid,
-    ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
+    Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat, Setting,
+    Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::prim::{Kind, Order, Prim};
@@ -395,6 +395,7 @@ impl Writer {
             cond,
             parent,
             relation,
+            layers,
         } = attr;
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -406,6 +407,7 @@ impl Writer {
         self.option(cond.as_ref(), Self::expr);
         self.option(parent.as_ref(), Self::expr);
         self.option(relation.as_ref(), Self::relation);
+        self.list(layers, Self::layer);
     }
 
     fn what(&mut self, what: &What) {
@@ -607,6 +609,54 @@ impl Writer {
                 self.region(region);
             }
         }
+    }
+
+    fn layer(&mut self, layer: &Layer) {
+        let Layer { codec, level } = layer;
+        self.codec(*codec);
+        match level {
+            Level::Exact(settings) => {
+                self.tag(0);
+                self.list(settings, Self::setting);
+            }
+            Level::Tree => self.tag(1),
+            Level::Frozen => self.tag(2),
+        }
+    }
+
+    fn codec(&mut self, codec: Codec) {
+        self.tag(match codec {
+            Codec::Base64(_) => 0,
+            Codec::Hex => 1,
+            Codec::Zlib => 2,
+            Codec::Gzip => 3,
+            Codec::Deflate => 4,
+            Codec::Lz4 => 5,
+            Codec::Zstd => 6,
+            Codec::Json => 7,
+            Codec::Yaml => 8,
+        });
+        if let Codec::Base64(alphabet) = codec {
+            self.tag(match alphabet {
+                Alphabet::Standard => 0,
+                Alphabet::Url => 1,
+            });
+        }
+    }
+
+    fn setting(&mut self, setting: &Setting) {
+        let Setting { knob, value } = setting;
+        self.tag(match knob {
+            Knob::Padding => 0,
+            Knob::LineWidth => 1,
+            Knob::LineEnd => 2,
+            Knob::Upper => 3,
+            Knob::Effort => 4,
+            Knob::Window => 5,
+            Knob::Memory => 6,
+            Knob::Strategy => 7,
+        });
+        self.option(value.as_ref(), Self::expr);
     }
 
     fn region(&mut self, region: &Region) {
@@ -948,6 +998,7 @@ impl<'a> Reader<'a> {
             cond: self.option(Self::expr)?,
             parent: self.option(Self::expr)?,
             relation: self.option(Self::relation)?,
+            layers: self.list(Self::layer)?,
         })
     }
 
@@ -1085,6 +1136,50 @@ impl<'a> Reader<'a> {
                 region: self.region()?,
             },
             tag => return self.unknown("a quantity", tag),
+        })
+    }
+
+    fn layer(&mut self) -> Result<Layer, Error> {
+        Ok(Layer {
+            codec: match self.byte()? {
+                0 => Codec::Base64(match self.byte()? {
+                    0 => Alphabet::Standard,
+                    1 => Alphabet::Url,
+                    tag => return self.unknown("an alphabet", tag),
+                }),
+                1 => Codec::Hex,
+                2 => Codec::Zlib,
+                3 => Codec::Gzip,
+                4 => Codec::Deflate,
+                5 => Codec::Lz4,
+                6 => Codec::Zstd,
+                7 => Codec::Json,
+                8 => Codec::Yaml,
+                tag => return self.unknown("a codec", tag),
+            },
+            level: match self.byte()? {
+                0 => Level::Exact(self.list(Self::setting)?),
+                1 => Level::Tree,
+                2 => Level::Frozen,
+                tag => return self.unknown("a level of round trip", tag),
+            },
+        })
+    }
+
+    fn setting(&mut self) -> Result<Setting, Error> {
+        Ok(Setting {
+            knob: match self.byte()? {
+                0 => Knob::Padding,
+                1 => Knob::LineWidth,
+                2 => Knob::LineEnd,
+                3 => Knob::Upper,
+                4 => Knob::Effort,
+                5 => Knob::Window,
+                6 => Knob::Memory,
+                7 => Knob::Strategy,
+                tag => return self.unknown("a setting", tag),
+            },
+            value: self.option(Self::expr)?,
         })
     }
 

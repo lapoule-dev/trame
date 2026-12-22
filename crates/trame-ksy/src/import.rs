@@ -535,6 +535,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             cond: None,
             parent: None,
             relation: None,
+            layers: Vec::new(),
         },
         pos: None,
         io: None,
@@ -914,6 +915,7 @@ enums:
             cond: None,
             parent: None,
             relation: None,
+            layers: Vec::new(),
         }
     }
 

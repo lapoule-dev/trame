@@ -146,6 +146,88 @@ pub enum Text {
     Not(Box<What>),
 }
 
+/// A layer over the bytes of a field: they are decoded, and what comes out
+/// is what the field reads. It generalises Kaitai's `process`, with a
+/// format of its own and what is needed to encode again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub codec: Codec,
+    pub level: Level,
+}
+
+/// What a layer decodes.
+///
+/// A byte codec gives bytes. A syntax gives a tree, and a type read there
+/// finds the leaves with instances: `_io` is the tree, `_io["key"]` a member
+/// of an object, `_io[2]` an item of a list, each a stream in its turn. The
+/// stream of a leaf holds its text, with its escapes undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Base64(Alphabet),
+    Hex,
+    Zlib,
+    Gzip,
+    /// Deflate alone, with no header and no checksum.
+    Deflate,
+    /// The frame format of LZ4.
+    Lz4,
+    Zstd,
+    Json,
+    Yaml,
+}
+
+/// The two characters of base64 that differ (RFC 4648).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alphabet {
+    /// `+` and `/`.
+    Standard,
+    /// `-` and `_`.
+    Url,
+}
+
+/// How a use of a layer gives the bytes of the file back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Level {
+    /// Encoding again with these settings gives the same bytes.
+    Exact(Vec<Setting>),
+    /// The tree keeps all that the syntax wrote: spaces, comments, the text
+    /// of scalars.
+    Tree,
+    /// The bytes are kept, and written back while the content is what it
+    /// was. Changed content is encoded with settings by default.
+    Frozen,
+}
+
+/// A choice an encoder makes that decoding does not need.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    pub knob: Knob,
+    /// Its value, when the structure says it. `None`: it is recorded with
+    /// the data, each time the layer is met.
+    pub value: Option<Expr>,
+}
+
+/// What an encoder can be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Knob {
+    /// Whether base64 is padded.
+    Padding,
+    /// Characters on a line; 0 for a single line.
+    LineWidth,
+    /// What ends a line.
+    LineEnd,
+    /// Whether the letters of hex are capitals.
+    Upper,
+    /// The compression level.
+    Effort,
+    /// The size of the window, as a power of two.
+    Window,
+    /// The memory level of deflate.
+    Memory,
+    /// The strategy of deflate.
+    Strategy,
+}
+
 /// A class of bytes as 256 bits, byte 0 the lowest of the first.
 pub(super) fn to_bitmap(set: ByteSet) -> [u8; 32] {
     let bit = |byte: usize, at: usize| u8::from(set.has((8 * byte + at) as u8)) << at;
