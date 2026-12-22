@@ -1090,6 +1090,23 @@ Raised by the decision on what parsing gives (5.9):
     holds on the gallery (report of 2026-12-22 on the model stored); a
     list of what each node depends on is still to give. The enrichments of
     5.2 will change the writing, and its version line with it.
+35. **Reading the corpus (9).** As built, to confirm. `corpus read` reads
+    each file with the description of its type by both engines, compares
+    their answers, and their data for a file of at most 1 MiB. It ends
+    with 0 when both engines read every file and agree, whether or not a
+    file matches its description; a description that is missing or
+    refused, an engine that gives up, or data that neither engine writes
+    ends it with 1. The report holds no time and no path of the machine.
+    A type is compiled once and lowered twice, once for each engine: a
+    parser cannot yet share its lowering. Raised by the first reading
+    (report of 2026-12-22 on the corpus read): a file that does not match
+    is told without the place reached, the field or the reason (bytes
+    that differ, the end of the input, a `valid`, a repetition that does
+    not move); a switch that takes no case and reads nothing is silent; a
+    file read in part does not say which field was the last; a file that
+    does not match gives no data at all. Each of the ten files that did
+    not match took a change to a description to explain. To do with the
+    engines: the furthest place reached, with the field and the reason.
 
 ## 15. References
 
