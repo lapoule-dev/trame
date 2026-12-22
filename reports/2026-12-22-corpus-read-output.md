@@ -24,17 +24,17 @@ when there is no parser.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 105 | 105 |
-| Read in part | 92 | 92 |
-| Does not match | 29 | 29 |
+| Read whole | 109 | 109 |
+| Read in part | 93 | 93 |
+| Does not match | 33 | 33 |
 | Gave up | 1 | 1 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
-| Not run: description refused | 50 | 50 |
+| Not run: description refused | 41 | 41 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 227 of 227 files both ran on
-- Data: 188 same, 0 differ, 0 not written, 9 over 1 MiB
+- Engines agree: 236 of 236 files both ran on
+- Data: 193 same, 0 differ, 0 not written, 9 over 1 MiB
 
 ## Types
 
@@ -56,7 +56,7 @@ when there is no parser.
 | `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 1 |
 | `common/utf16_with_bom.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | `common/utf8_string.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
-| `database/dbf.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
+| `database/dbf.ksy` | 3 | 2 | 1 | 0 | 0 | 0 | 0 |
 | `database/gettext_mo.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
@@ -86,7 +86,7 @@ when there is no parser.
 | `font/grub2_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | `font/pcf_font.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 3 |
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 |
-| `game/allegro_dat.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
+| `game/allegro_dat.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 0 |
 | `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | `game/minecraft_nbt.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 |
 | `game/quake2_md2.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
@@ -127,7 +127,7 @@ when there is no parser.
 | `media/id3v2_3.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 |
 | `media/id3v2_4.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
 | `media/magicavoxel_vox.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `media/ogg.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
+| `media/ogg.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | `media/standard_midi_file.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - |
@@ -192,15 +192,15 @@ when there is no parser.
 | `archive/rar.ksy` | `rar14.rar` | 29 | no match | no match | yes | - |
 | `archive/rar.ksy` | `rar4.rar` | 53 | whole | whole | yes | same |
 | `archive/rar.ksy` | `rar5.rar` | 65 | no match | no match | yes | - |
-| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v4.rpm` | 7829 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
-| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v6.rpm` | 7492 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
-| `archive/rpm.ksy` | `tests/data/RPMS/hello-1.0-1.x86_64.rpm-v3` | 4374 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
+| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v4.rpm` | 7829 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - |
+| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v6.rpm` | 7492 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - |
+| `archive/rpm.ksy` | `tests/data/RPMS/hello-1.0-1.x86_64.rpm-v3` | 4374 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - |
 | `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - |
 | `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - |
 | `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | not run: description refused: expr/array: size, expr/cast, expr/element of an array, valid/on a structure | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - |
 | `archive/zip.ksy` | `zip.zip` | 22 | whole | whole | yes | same |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | 1170 | no match | no match | yes | - |
 | `archive/zip.ksy` | `src/archive/zip/testdata/winxp.zip` | 412 | whole | whole | yes | same |
@@ -212,9 +212,9 @@ when there is no parser.
 | `common/utf8_string.ksy` | `Lib/test/cjkencodings/big5-utf8.txt` | 564 | whole | whole | yes | same |
 | `common/utf8_string.ksy` | `Lib/test/cjkencodings/euc_kr-utf8.txt` | 586 | whole | whole | yes | same |
 | `common/utf8_string.ksy` | `Lib/test/cjkencodings/gbk-utf8.txt` | 1043 | whole | whole | yes | same |
-| `database/dbf.ksy` | `autotest/cpp/data/poly.dbf` | 529 | not run: description refused: expr/array: size, expr/element of an array | not run: description refused: expr/array: size, expr/element of an array | - | - |
-| `database/dbf.ksy` | `autotest/gdrivers/data/miramon/normal/2x3_6_categs.dbf` | 409 | not run: description refused: expr/array: size, expr/element of an array | not run: description refused: expr/array: size, expr/element of an array | - | - |
-| `database/dbf.ksy` | `autotest/gcore/data/gtiff/testrat.tif.vat.dbf` | 890 | not run: description refused: expr/array: size, expr/element of an array | not run: description refused: expr/array: size, expr/element of an array | - | - |
+| `database/dbf.ksy` | `autotest/cpp/data/poly.dbf` | 529 | whole | whole | yes | same |
+| `database/dbf.ksy` | `autotest/gdrivers/data/miramon/normal/2x3_6_categs.dbf` | 409 | whole | whole | yes | same |
+| `database/dbf.ksy` | `autotest/gcore/data/gtiff/testrat.tif.vat.dbf` | 890 | part: 889 | part: 889 | yes | same |
 | `database/gettext_mo.ksy` | `Lib/test/test_tools/msgfmt_data/fuzzy.mo` | 40 | part: 28 | part: 28 | yes | same |
 | `database/gettext_mo.ksy` | `Lib/test/test_tools/msgfmt_data/general.mo` | 723 | part: 28 | part: 28 | yes | same |
 | `database/gettext_mo.ksy` | `ext/gettext/tests/locale/en_US.UTF-8/LC_MESSAGES/messages.mo` | 201 | part: 28 | part: 28 | yes | same |
@@ -230,8 +230,8 @@ when there is no parser.
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same |
 | `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same |
 | `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same |
-| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | not run: description refused: expr/cast, expr/element of an array | not run: description refused: expr/cast, expr/element of an array | - | - |
-| `executable/java_class.ksy` | `java-class.class` | 122 | not run: description refused: expr/cast, expr/element of an array | not run: description refused: expr/cast, expr/element of an array | - | - |
+| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
+| `executable/java_class.ksy` | `java-class.class` | 122 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same |
 | `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | no match | no match | yes | - |
@@ -266,8 +266,8 @@ when there is no parser.
 | `firmware/ines.ksy` | `format/nes/testdata/nestest.nes` | 24592 | whole | whole | yes | same |
 | `firmware/ines.ksy` | `format/nes/testdata/header_ines_31.nes` | 24592 | whole | whole | yes | same |
 | `firmware/ines.ksy` | `format/nes/testdata/header_nes20_4_0.nes` | 65552 | no match | no match | yes | - |
-| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Adafruit-Feather-RP2040-Passthru.uf2` | 39936 | not run: description refused: expr/bytes: first, expr/bytes: last, expr/element of an array | not run: description refused: expr/bytes: first, expr/bytes: last, expr/element of an array | - | - |
-| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Pico-RP2040-Passthru.UF2` | 68608 | not run: description refused: expr/bytes: first, expr/bytes: last, expr/element of an array | not run: description refused: expr/bytes: first, expr/bytes: last, expr/element of an array | - | - |
+| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Adafruit-Feather-RP2040-Passthru.uf2` | 39936 | not run: description refused: expr/bytes: first, expr/bytes: last | not run: description refused: expr/bytes: first, expr/bytes: last | - | - |
+| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Pico-RP2040-Passthru.UF2` | 68608 | not run: description refused: expr/bytes: first, expr/bytes: last | not run: description refused: expr/bytes: first, expr/bytes: last | - | - |
 | `font/grub2_font.ksy` | `common/terminus-12.pf2` | 21895 | part: 8343 | part: 8343 | yes | same |
 | `font/grub2_font.ksy` | `common/terminus-14.pf2` | 23941 | part: 8343 | part: 8343 | yes | same |
 | `font/grub2_font.ksy` | `common/dejavu_sans_12.pf2` | 168761 | part: 56751 | part: 56751 | yes | same |
@@ -277,9 +277,9 @@ when there is no parser.
 | `font/ttf.ksy` | `Tests/fonts/ArefRuqaa-Regular.ttf` | 113020 | part: 252 | part: 252 | yes | same |
 | `font/ttf.ksy` | `Tests/fonts/BungeeColor-Regular_colr_Windows.ttf` | 75348 | part: 252 | part: 252 | yes | same |
 | `font/ttf.ksy` | `Tests/fonts/AdobeVFPrototype.ttf` | 183752 | part: 348 | part: 348 | yes | same |
-| `game/allegro_dat.ksy` | `examples/example.dat` | 10362 | not run: description refused: expr/array: last | not run: description refused: expr/array: last | - | - |
-| `game/allegro_dat.ksy` | `examples/running.dat` | 38688 | not run: description refused: expr/array: last | not run: description refused: expr/array: last | - | - |
-| `game/allegro_dat.ksy` | `demos/skater/level.dat` | 45148 | not run: description refused: expr/array: last | not run: description refused: expr/array: last | - | - |
+| `game/allegro_dat.ksy` | `examples/example.dat` | 10362 | no match | no match | yes | - |
+| `game/allegro_dat.ksy` | `examples/running.dat` | 38688 | no match | no match | yes | - |
+| `game/allegro_dat.ksy` | `demos/skater/level.dat` | 45148 | no match | no match | yes | - |
 | `game/doom_wad.ksy` | `levels/dm01.wad` | 67478 | part: 12 | part: 12 | yes | same |
 | `game/doom_wad.ksy` | `levels/dm02.wad` | 45227 | part: 12 | part: 12 | yes | same |
 | `game/doom_wad.ksy` | `levels/dm07.wad` | 41546 | part: 12 | part: 12 | yes | same |
@@ -325,8 +325,8 @@ when there is no parser.
 | `image/jpeg.ksy` | `jpeg.jpg` | 107 | whole | whole | yes | same |
 | `image/jpeg.ksy` | `format/jpeg/testdata/4x4.jpg` | 160 | whole | whole | yes | same |
 | `image/jpeg.ksy` | `src/image/testdata/video-001.progressive.jpeg` | 20732 | whole | whole | yes | same |
-| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/rgb.ntf` | 8432 | not run: description refused: expr/element of an array, expr/method: substring, expr/string: to_i | not run: description refused: expr/element of an array, expr/method: substring, expr/string: to_i | - | - |
-| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | 1943 | not run: description refused: expr/element of an array, expr/method: substring, expr/string: to_i | not run: description refused: expr/element of an array, expr/method: substring, expr/string: to_i | - | - |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/rgb.ntf` | 8432 | not run: description refused: expr/method: substring, expr/string: to_i | not run: description refused: expr/method: substring, expr/string: to_i | - | - |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | 1943 | not run: description refused: expr/method: substring, expr/string: to_i | not run: description refused: expr/method: substring, expr/string: to_i | - | - |
 | `image/pcx.ksy` | `Tests/images/odd_stride.pcx` | 14313 | part: 128 | part: 128 | yes | same |
 | `image/pcx.ksy` | `Tests/images/p_4_planes.pcx` | 136 | part: 128 | part: 128 | yes | same |
 | `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | no match | no match | yes | - |
@@ -334,9 +334,9 @@ when there is no parser.
 | `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB332_rle.pif` | 60 | not run: description refused: bits/in a choice of types | not run: description refused: bits/in a choice of types | - | - |
-| `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
-| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
-| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of an array, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
+| `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
+| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
+| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - |
 | `image/psx_tim.ksy` | `examples/graphics/balls/ball16c.tim` | 192 | whole | whole | yes | same |
 | `image/psx_tim.ksy` | `examples/graphics/gte/texture.tim` | 16928 | part: 800 | part: 800 | yes | same |
 | `image/psx_tim.ksy` | `libpsn00b/psxgpu/dbugfont.tim` | 2112 | part: 80 | part: 80 | yes | same |
@@ -375,18 +375,18 @@ when there is no parser.
 | `media/id3v2_4.ksy` | `format/mp3/testdata/header-zeros-frames.mp3` | 256 | not run: description refused: expr/field that is not read yet | not run: description refused: expr/field that is not read yet | - | - |
 | `media/id3v2_4.ksy` | `format/mp3/testdata/headerfooter.mp3` | 606 | not run: description refused: expr/field that is not read yet | not run: description refused: expr/field that is not read yet | - | - |
 | `media/magicavoxel_vox.ksy` | `media/magicavoxel_vox/ball.vox` | 29298 | whole | whole | yes | same |
-| `media/ogg.ksy` | `format/ogg/testdata/vorbis.ogg` | 3655 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
-| `media/ogg.ksy` | `format/ogg/testdata/opus.ogg` | 945 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
-| `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | 796 | not run: description refused: expr/element of an array | not run: description refused: expr/element of an array | - | - |
+| `media/ogg.ksy` | `format/ogg/testdata/vorbis.ogg` | 3655 | whole | whole | yes | same |
+| `media/ogg.ksy` | `format/ogg/testdata/opus.ogg` | 945 | whole | whole | yes | same |
+| `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | 796 | no match | no match | yes | - |
 | `media/quicktime_mov.ksy` | `Mpeg4.mp4` | 262 | whole | whole | yes | same |
 | `media/quicktime_mov.ksy` | `format/prores/testdata/prores_frame.mov` | 28415 | whole | whole | yes | same |
 | `media/quicktime_mov.ksy` | `format/isobmff/testdata/avc.mp4` | 4320 | whole | whole | yes | same |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | 29 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/sysex-message.mid` | 30 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | 29 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | not run: description refused: expr/element of an array, expr/member of a parameter | not run: description refused: expr/element of an array, expr/member of a parameter | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | not run: description refused: expr/element of an array, expr/member of a parameter | not run: description refused: expr/element of an array, expr/member of a parameter | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | not run: description refused: expr/element of an array, expr/member of a parameter | not run: description refused: expr/element of an array, expr/member of a parameter | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | no match | no match | yes | - |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | no match | no match | yes | - |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/format_s3m_schism.s3m` | 320 | part: 134 | part: 134 | yes | same |
@@ -398,8 +398,8 @@ when there is no parser.
 | `media/stl.ksy` | `test/models/STL/3DSMaxExport.STL` | 100084 | whole | whole | yes | same |
 | `media/wav.ksy` | `wav.wav` | 44 | whole | whole | yes | same |
 | `media/wav.ksy` | `Lib/test/audiodata/pluck-pcm16.wav` | 13370 | whole | whole | yes | same |
-| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/array: last, expr/array: size, expr/cast, expr/element of an array, valid/on a structure | not run: description refused: expr/array: last, expr/array: size, expr/cast, expr/element of an array, valid/on a structure | - | - |
-| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/array: last, expr/array: size, expr/cast, expr/element of an array, valid/on a structure | not run: description refused: expr/array: last, expr/array: size, expr/cast, expr/element of an array, valid/on a structure | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | - | - |
 | `network/bitcoin_transaction.ksy` | `format/bitcoin/testdata/tx_b941ddad.dat` | 359 | part: 234 | part: 234 | yes | same |
 | `network/dns_packet.ksy` | `format/dns/testdata/cern-rsp` | 80 | whole | whole | yes | same |
 | `network/dns_packet.ksy` | `format/dns/testdata/chained-ptr` | 65 | whole | whole | yes | same |
@@ -427,8 +427,8 @@ when there is no parser.
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v4.pak` | 63 | part: 39 | part: 39 | yes | same |
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5-utf16.pak` | 50 | part: 30 | part: 30 | yes | same |
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5.pak` | 64 | part: 40 | part: 40 | yes | same |
-| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/golden_message` | 531 | not run: description refused: expr/array: last, expr/cast, expr/element of an array | not run: description refused: expr/array: last, expr/cast, expr/element of an array | - | - |
-| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/signed_and_nested` | 18 | not run: description refused: expr/array: last, expr/cast, expr/element of an array | not run: description refused: expr/array: last, expr/cast, expr/element of an array | - | - |
+| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/golden_message` | 531 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
+| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/signed_and_nested` | 18 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - |
 | `serialization/microsoft_cfb.ksy` | `tests/images/test-ole-file.doc` | 22016 | part: 512 | part: 512 | yes | same |
 | `serialization/microsoft_cfb.ksy` | `test_data/Document.doc` | 59392 | part: 512 | part: 512 | yes | same |
 | `serialization/msgpack.ksy` | `format/msgpack/testdata/types.msgpack` | 67 | whole | whole | yes | same |
