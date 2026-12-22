@@ -133,6 +133,29 @@ pub(super) fn sizeof_target(tree: &Tree, ty: usize, name: &str) -> Option<usize>
     writer.named(name)
 }
 
+/// Whether a name is a number or bits, which no type of that name takes
+/// the place of.
+fn number_or_bits(name: &str) -> bool {
+    let number = |order: &str| Prim::from_name(&format!("{name}{order}"));
+    let bits = name.strip_prefix('b').is_some_and(|rest| {
+        let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
+        order.unwrap_or(rest).parse::<u64>().is_ok()
+    });
+    bits || number("").or_else(|| number("le")).is_some()
+}
+
+/// Whether `.as<...>` gives a name a meaning of its own, whatever types
+/// there are.
+fn cast_word(name: &str) -> bool {
+    matches!(name, "bool" | "str" | "bytes" | "struct" | "io" | "any")
+}
+
+/// Whether a name is one of the language: for [`super::deps`], which does
+/// not list such a name among those that name nothing.
+pub(super) fn of_the_language(name: &str) -> bool {
+    number_or_bits(name) || cast_word(name)
+}
+
 /// The writing of one type, but for its references to types: each is a
 /// hole, filled according to the component it is written for.
 #[derive(Default)]
@@ -406,8 +429,7 @@ impl<'a> Writer<'_, 'a> {
             Some(name) => (name, true),
             None => (written, false),
         };
-        let builtin = matches!(name, "bool" | "str" | "bytes" | "struct" | "io" | "any");
-        match self.named(name).filter(|_| !builtin) {
+        match self.named(name).filter(|_| !cast_word(name)) {
             Some(target) => {
                 self.tag(if array { 2 } else { 1 });
                 self.hole(target);
@@ -422,12 +444,7 @@ impl<'a> Writer<'_, 'a> {
     /// The type that `sizeof` or `as` names: a number or bits are what they
     /// say, whatever types there are.
     fn named(&self, name: &str) -> Option<usize> {
-        let number = |order: &str| Prim::from_name(&format!("{name}{order}"));
-        let bits = name.strip_prefix('b').is_some_and(|rest| {
-            let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
-            order.unwrap_or(rest).parse::<u64>().is_ok()
-        });
-        if bits || number("").or_else(|| number("le")).is_some() {
+        if number_or_bits(name) {
             return None;
         }
         let path: Path = name.split("::").map(str::to_string).collect();

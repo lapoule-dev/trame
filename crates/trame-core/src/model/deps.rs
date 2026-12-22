@@ -14,11 +14,11 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use super::hash::{Hashes, cast_target, components, sizeof_target};
+use super::hash::{Hashes, cast_target, components, of_the_language, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Level, Library, Number, Path, Process, Quantity,
-    Relation, Repeat, Size, Switch, Text, Type, ValueType, What,
+    Attr, Endian, Enum, Extent, InstanceBody, Level, Number, Path, Process, Quantity, Relation,
+    Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -225,20 +225,6 @@ fn type_of(reference: &Ref) -> Option<usize> {
     }
 }
 
-/// Whether a name is one of the language, which no type takes: the hashes
-/// look past a type so called. So it is asked of them, with such a type.
-fn builtin(name: &str) -> bool {
-    let named = |id: &str, types| Type {
-        id: id.into(),
-        types,
-        ..Type::default()
-    };
-    let library = Library::alone(named("", vec![named(name, Vec::new())]));
-    let tree = Tree::new(&library);
-    let path = !name.contains("::");
-    path && (cast_target(&tree, 0, name).is_none() || sizeof_target(&tree, 0, name).is_none())
-}
-
 fn split(name: &str) -> Path {
     name.split("::").map(str::to_string).collect()
 }
@@ -353,7 +339,7 @@ impl<'a> Reader<'_, 'a> {
     fn written(&mut self, via: Via, name: &str, target: Option<usize>) {
         match target {
             Some(target) => self.found(via, Target::Type(target)),
-            None if builtin(name) => {}
+            None if of_the_language(name) => {}
             None => self.lost(via, split(name)),
         }
     }
