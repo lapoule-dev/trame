@@ -32,9 +32,11 @@ pub mod known;
 mod run;
 #[cfg(test)]
 mod tests;
+mod unit;
 
 pub use check::PlanError;
 pub use run::{Error, Parsed, Span, run};
+pub use unit::Unit;
 
 use crate::prim::Prim;
 use std::fmt;
