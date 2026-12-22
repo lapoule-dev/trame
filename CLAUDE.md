@@ -140,6 +140,8 @@ crates/
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine,
                 plans written by hand for known layouts and syntaxes
+  trame-jit     plans compiled to machine code with Cranelift, checked against
+                the reference engine; the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, construct census
 reports/        dated Markdown reports, with the command behind every number
 ```
