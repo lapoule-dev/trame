@@ -3435,17 +3435,12 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type:\n      switch-on: n\n      cases:\n        1: str",
             "attr/bytes with no size",
         ),
+        // A structure up to a terminator, or in bytes that a terminator
+        // or padding cuts, is lowered: what is refused of a terminator is
+        // refused of it too.
         (
-            "    type: pair\n    size: 2\n    terminator: 0",
-            "attr/terminator or padding around a structure",
-        ),
-        (
-            "    type: pair\n    size: 2\n    pad-right: 0",
-            "attr/terminator or padding around a structure",
-        ),
-        (
-            "    type: pair\n    terminator: 0",
-            "attr/structure up to a terminator",
+            "    type: pair\n    terminator: 0\n    include: true\n    consume: false",
+            "attr/terminator kept and not consumed",
         ),
         (
             "    terminator: 0\n    include: true\n    consume: false",

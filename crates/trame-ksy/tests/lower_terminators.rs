@@ -9,6 +9,18 @@ use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
 
+/// What is refused of a description, or `lowered`.
+fn refused(source: &str) -> Vec<String> {
+    let library = Library {
+        roots: vec![import(source).unwrap()],
+        imports: vec![Vec::new()],
+    };
+    match lower(&library) {
+        Ok(_) => vec!["lowered".into()],
+        Err(refused) => refused.iter().map(ToString::to_string).collect(),
+    }
+}
+
 fn lowered(source: &str) -> Lowered {
     let library = Library {
         roots: vec![import(source).unwrap()],
@@ -641,4 +653,436 @@ fn a_wide_string_up_to_its_zero_is_compared_with_a_constant() {
     assert!(!is(open, "aȀ", &little[..5]));
     assert!(is(open, "aȀ", &little));
     assert!(is(open, "", &[]));
+}
+
+/// The types the structures below are of: `run` takes all of its stream,
+/// `pair` two bytes of it, and `framed` says what its stream is.
+const TYPES: &str = "
+types:
+  run:
+    seq:
+      - id: all
+        size-eos: true
+  pair:
+    seq:
+      - id: a
+        type: u1
+      - id: b
+        type: u1
+  framed:
+    seq:
+      - id: len
+        type: u1
+      - id: body
+        size: _io.size - 2
+      - id: at
+        size: 0
+        if: _io.pos == len
+      - id: last
+        type: u1
+    instances:
+      first:
+        pos: 0
+        type: u1
+";
+
+/// A structure `s` with these keys, then what is left of the stream.
+fn held(keys: &str) -> String {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    described(&format!(
+        "seq:\n  - id: s\n{keys}  - id: rest\n    size-eos: true{TYPES}"
+    ))
+}
+
+#[test]
+fn a_structure_is_read_up_to_a_terminator() {
+    let source = described(&format!(
+        "
+seq:
+  - id: first
+    type: run
+    terminator: 0x2c
+  - id: second
+    type: run
+    terminator: 0x3b
+    consume: false
+  - id: mark
+    type: u1
+  - id: third
+    type: run
+    terminator: 0x2e
+    include: true
+  - id: rest
+    size-eos: true{TYPES}"
+    ));
+    let found = lowered(&source);
+    // The field is the stream of the structure: the bytes before the
+    // terminator, and the terminator when it is part of them.
+    let expected = "t/first 0..2, t::run/all 0..2, t/second 3..5, t::run/all 3..5, \
+        t/mark 5..6, t/third 6..9, t::run/all 6..9, t/rest 9..11";
+    assert_eq!(spans(&found, b"ab,cd;ef.gh"), expected);
+    let expected = concat!(
+        r#"{"first":{"all":"6162"},"second":{"all":"6364"},"mark":59,"#,
+        r#""third":{"all":"65662e"},"rest":"6768"}"#
+    );
+    assert_eq!(data_of(&found, b"ab,cd;ef.gh"), expected);
+    // A terminator at once: the structure has no bytes.
+    let expected = concat!(
+        r#"{"first":{"all":""},"second":{"all":""},"mark":59,"#,
+        r#""third":{"all":"2e"},"rest":""}"#
+    );
+    assert_eq!(data_of(&found, b",;."), expected);
+    // Only the first terminator counts, and each field has its own.
+    let expected = concat!(
+        r#"{"first":{"all":"3b2e"},"second":{"all":"2c"},"mark":59,"#,
+        r#""third":{"all":"3b2c2e"},"rest":"2e"}"#
+    );
+    assert_eq!(data_of(&found, b";.,,;;,.."), expected);
+    // A stream that ends before a terminator is an error.
+    let short: [&[u8]; 5] = [b"", b"ab", b"ab,cd", b"ab,cd;", b"ab,cd;ef"];
+    for input in short {
+        assert_eq!(data_of(&found, input), "no match", "{input:?}");
+    }
+}
+
+#[test]
+fn a_structure_up_to_a_terminator_may_end_with_its_stream() {
+    let open = "type: run\nterminator: 0x2c\neos-error: false";
+    let cases = [
+        // The keys, then the data of `ab,cd`, of `ab` and of nothing.
+        (
+            "",
+            r#"{"s":{"all":"6162"},"rest":"6364"}"#,
+            r#"{"s":{"all":"6162"},"rest":""}"#,
+            r#"{"s":{"all":""},"rest":""}"#,
+        ),
+        (
+            "\nconsume: false",
+            r#"{"s":{"all":"6162"},"rest":"2c6364"}"#,
+            r#"{"s":{"all":"6162"},"rest":""}"#,
+            r#"{"s":{"all":""},"rest":""}"#,
+        ),
+        (
+            "\ninclude: true",
+            r#"{"s":{"all":"61622c"},"rest":"6364"}"#,
+            r#"{"s":{"all":"6162"},"rest":""}"#,
+            r#"{"s":{"all":""},"rest":""}"#,
+        ),
+    ];
+    for (keys, ended, unended, empty) in cases {
+        let source = held(&format!("{open}{keys}"));
+        assert_eq!(data(&source, b"ab,cd"), ended, "{keys}");
+        assert_eq!(data(&source, b"ab"), unended, "{keys}");
+        assert_eq!(data(&source, b""), empty, "{keys}");
+        // Without `eos-error: false` the same stream is an error.
+        let source = held(&format!("type: run\nterminator: 0x2c{keys}"));
+        assert_eq!(data(&source, b"ab,cd"), ended, "{keys}");
+        assert_eq!(data(&source, b"ab"), "no match", "{keys}");
+    }
+}
+
+#[test]
+fn the_bytes_before_a_terminator_are_the_stream_of_the_structure() {
+    // A structure need not fill them, and must fit in them.
+    let pair = held("type: pair\nterminator: 0x2c");
+    let found = lowered(&pair);
+    let expected = "t/s 0..3, t::pair/a 0..1, t::pair/b 1..2, t/rest 4..5";
+    assert_eq!(spans(&found, b"abc,7"), expected);
+    assert_eq!(
+        data_of(&found, b"abc,7"),
+        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    );
+    assert_eq!(
+        data_of(&found, b"ab,7"),
+        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    );
+    assert_eq!(data_of(&found, b"a,7"), "no match");
+    assert_eq!(data_of(&found, b",ab7"), "no match");
+    // The terminator is looked for before the structure is read: a byte
+    // of the structure that is the terminator ends it.
+    assert_eq!(data_of(&found, b"a,b,7"), "no match");
+    // With the terminator, the structure has one byte more.
+    let kept = held("type: pair\nterminator: 0x2c\ninclude: true");
+    assert_eq!(data(&kept, b"a,7"), r#"{"s":{"a":97,"b":44},"rest":"37"}"#);
+
+    // Its size, its positions and its end are those of these bytes.
+    let framed = held("type: framed\nterminator: 0x2c");
+    let found = lowered(&framed);
+    let input = b"\x04abc!,7";
+    let expected = "t/s 0..5, t::framed/len 0..1, t::framed/body 1..4, t::framed/at 4..4, \
+        t::framed/last 4..5, t::framed/first 0..1, t/rest 6..7";
+    assert_eq!(spans(&found, input), expected);
+    let expected = concat!(
+        r#"{"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"#,
+        r#""rest":"37"}"#
+    );
+    assert_eq!(data_of(&found, input), expected);
+    // The same structure after two other bytes: nothing of it changes.
+    let later = described(&format!(
+        "seq:\n  - id: skipped\n    size: 2\n  - id: s\n    type: framed\n    terminator: 0x2c{TYPES}"
+    ));
+    let expected =
+        r#"{"skipped":"7878","s":{"len":4,"body":"616263","at":"","last":33,"first":4}}"#;
+    assert_eq!(data(&later, b"xx\x04abc!,7"), expected);
+    // A value of the structure is known after it.
+    let sized = described(&format!(
+        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2c\n  - id: next\n    size: s.a - 0x30\n  - id: is\n    size: 0\n    if: s.b == 0x62{TYPES}"
+    ));
+    assert_eq!(
+        data(&sized, b"2b,xyz"),
+        r#"{"s":{"a":50,"b":98},"next":"7879","is":""}"#
+    );
+}
+
+#[test]
+fn structures_up_to_a_terminator_are_repeated() {
+    // To the end of the stream, each with its terminator.
+    let all = described(&format!(
+        "seq:\n  - id: s\n    type: run\n    terminator: 0x2e\n    include: true\n    repeat: eos{TYPES}"
+    ));
+    let found = lowered(&all);
+    let expected = "t/s 0..7, t/s 0..3, t::run/all 0..3, t/s 3..4, t::run/all 3..4, \
+        t/s 4..7, t::run/all 4..7";
+    assert_eq!(spans(&found, b"ab..cd."), expected);
+    let expected = r#"{"s":[{"all":"61622e"},{"all":"2e"},{"all":"63642e"}]}"#;
+    assert_eq!(data_of(&found, b"ab..cd."), expected);
+    assert_eq!(data_of(&found, b"ab..cd"), "no match");
+    // A number of times, the terminator passed over.
+    let twice = described(&format!(
+        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2e\n    repeat: expr\n    repeat-expr: 2\n  - id: rest\n    size-eos: true{TYPES}"
+    ));
+    let expected = r#"{"s":[{"a":97,"b":98},{"a":99,"b":100}],"rest":"65"}"#;
+    assert_eq!(data(&twice, b"ab.cdx.e"), expected);
+    // Until a value of the structure.
+    let until = described(&format!(
+        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2e\n    repeat: until\n    repeat-until: _.a == 0x63\n  - id: rest\n    size-eos: true{TYPES}"
+    ));
+    assert_eq!(data(&until, b"ab.cdx.e"), expected);
+    // One of several types, each up to the terminator.
+    let either = described(&format!(
+        "seq:\n  - id: kind\n    type: u1\n  - id: s\n    terminator: 0x2e\n    type:\n      switch-on: kind\n      cases:\n        1: pair\n        2: run\n  - id: rest\n    size-eos: true{TYPES}"
+    ));
+    assert_eq!(
+        data(&either, b"\x01abc.d"),
+        r#"{"kind":1,"s":{"a":97,"b":98},"rest":"64"}"#
+    );
+    assert_eq!(
+        data(&either, b"\x02abc.d"),
+        r#"{"kind":2,"s":{"all":"616263"},"rest":"64"}"#
+    );
+    // No type for the number: the bytes up to the terminator stay bytes.
+    assert_eq!(
+        data(&either, b"\x03abc.d"),
+        r#"{"kind":3,"s":"616263","rest":"64"}"#
+    );
+}
+
+#[test]
+fn a_structure_in_counted_bytes_is_read_in_their_value() {
+    // The cases of bytes: the keys of six bytes, the bytes, their value.
+    let cases: [(&str, &[u8], &[u8]); 12] = [
+        ("pad-right: 0x2e", b"ab....", b"ab"),
+        ("pad-right: 0x2e", b"a.b...", b"a.b"),
+        ("pad-right: 0x2e", b"......", b""),
+        ("pad-right: 0x2e", b"abcdef", b"abcdef"),
+        ("terminator: 0x2e", b"ab.c.d", b"ab"),
+        ("terminator: 0x2e\ninclude: true", b"ab.c.d", b"ab."),
+        ("terminator: 0x2e", b"abcdef", b"abcdef"),
+        ("terminator: 0x2e\npad-right: 0x2e", b"ab....", b"ab"),
+        (
+            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
+            b"ab....",
+            b"ab.",
+        ),
+        ("terminator: 0x3b\npad-right: 0x2e", b"ab..;.", b"ab.."),
+        (
+            "terminator: 0x3b\ninclude: true\npad-right: 0x2e",
+            b"ab..;.",
+            b"ab..;",
+        ),
+        ("terminator: 0x3b\npad-right: 0x2e", b"ab.c..", b"ab.c"),
+    ];
+    for (keys, input, expected) in cases {
+        let source = held(&format!("type: run\nsize: 6\n{keys}"));
+        let found = lowered(&source);
+        let input = [input, &b"7"[..]].concat();
+        // The field is the bytes counted, whatever their value is.
+        let spans = spans(&found, &input);
+        let end = expected.len();
+        let fields = format!("t/s 0..6, t::run/all 0..{end}, t/rest 6..7");
+        assert_eq!(spans, fields, "{keys} {input:?}");
+        let data = format!("{{\"s\":{{\"all\":{}}},\"rest\":\"37\"}}", hex(expected));
+        assert_eq!(data_of(&found, &input), data, "{keys} {input:?}");
+    }
+    // Fewer bytes than counted, and a structure that does not fit in the
+    // value.
+    let source = held("type: run\nsize: 6\npad-right: 0x2e");
+    assert_eq!(data(&source, b"ab..."), "no match");
+    let pair = held("type: pair\nsize: 6\npad-right: 0x2e");
+    assert_eq!(
+        data(&pair, b"ab....7"),
+        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    );
+    assert_eq!(
+        data(&pair, b"abc...7"),
+        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    );
+    assert_eq!(data(&pair, b"a.....7"), "no match");
+    let pair = held("type: pair\nsize: 6\nterminator: 0x2e");
+    assert_eq!(
+        data(&pair, b"ab.cde7"),
+        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    );
+    assert_eq!(data(&pair, b"a.bcde7"), "no match");
+    // Its stream is the value: its size is not that of the bytes counted.
+    let framed = held("type: framed\nsize: 8\nterminator: 0x3b\npad-right: 0x2e");
+    let expected = concat!(
+        r#"{"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"#,
+        r#""rest":"37"}"#
+    );
+    assert_eq!(data(&framed, b"\x04abc!...7"), expected);
+    assert_eq!(data(&framed, b"\x04abc!;..7"), expected);
+    // To the end of the stream, and of a size that is read.
+    let to_end = described(&format!(
+        "seq:\n  - id: len\n    type: u1\n  - id: s\n    type: run\n    size: len\n    pad-right: 0x2e\n  - id: t\n    type: run\n    size-eos: true\n    terminator: 0x3b{TYPES}"
+    ));
+    assert_eq!(
+        data(&to_end, b"\x03a..b;c"),
+        r#"{"len":3,"s":{"all":"61"},"t":{"all":"62"}}"#
+    );
+}
+
+#[test]
+fn a_structure_and_bytes_are_cut_alike_whatever_the_bytes() {
+    let letters = *b"a. ";
+    let inputs = words(&letters, 5);
+    assert_eq!(inputs.len(), 364);
+    for pad in [None, Some(b'.'), Some(b' ')] {
+        for ender in [None, Some((b'.', false)), Some((b'.', true))] {
+            let mut keys = String::from("    size: len\n");
+            if let Some(pad) = pad {
+                keys.push_str(&format!("    pad-right: {pad}\n"));
+            }
+            if let Some((ender, include)) = ender {
+                keys.push_str(&format!(
+                    "    terminator: {ender}\n    include: {include}\n"
+                ));
+            }
+            // A structure in counted bytes, and one up to the terminator
+            // read from the same place.
+            let mut source = described(&format!(
+                "seq:\n  - id: len\n    type: u1\n  - id: s\n    type: run\n{keys}"
+            ));
+            if let Some((ender, include)) = ender {
+                source.push_str(&format!(
+                    "instances:\n  again:\n    pos: 1\n    type: run\n    terminator: {ender}\n    include: {include}\n    eos-error: false\n"
+                ));
+            }
+            source.push_str(TYPES.trim_start_matches('\n'));
+            let lowered = lowered(&source);
+            for input in &inputs {
+                let value = value_of(input, pad, ender);
+                let mut expected = format!(
+                    "{{\"len\":{},\"s\":{{\"all\":{}}}",
+                    input.len(),
+                    hex(&value)
+                );
+                if ender.is_some() {
+                    let unpadded = value_of(input, None, ender);
+                    expected.push_str(&format!(",\"again\":{{\"all\":{}}}", hex(&unpadded)));
+                }
+                expected.push('}');
+                let bytes = [&[input.len() as u8], &input[..]].concat();
+                let found = data_of(&lowered, &bytes);
+                assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminator_kept_and_not_consumed_is_refused() {
+    // Kaitai's documentation says what each key does, and its test suite
+    // never sets both: nothing says what the next field would read.
+    for keys in ["", "    type: run\n", "    type: strz\n"] {
+        let source = described(&format!(
+            "seq:\n  - id: s\n{keys}    terminator: 0\n    include: true\n    consume: false{TYPES}"
+        ));
+        let expected = ["t/s: attr/terminator kept and not consumed"];
+        assert_eq!(refused(&source), expected, "{keys}");
+    }
+}
+
+#[test]
+fn the_stream_of_a_cut_structure_is_its_value_for_the_structure_above() {
+    // The size of the stream of `s`, and an instance read in it.
+    let above = |keys: &str| {
+        let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+        described(&format!(
+            "seq:\n  - id: s\n    type: run\n{keys}  - id: n\n    size: s._io.size\n\
+             instances:\n  far:\n    io: s._io\n    pos: 1\n    size-eos: true{TYPES}"
+        ))
+    };
+    let input = b"abc...xyzuvw";
+    let cases = [
+        (
+            "size: 6\npad-right: 0x2e",
+            "t/s 0..6, t::run/all 0..3, t/n 6..9, t/far 1..3",
+            r#"{"s":{"all":"616263"},"n":"78797a","far":"6263"}"#,
+        ),
+        (
+            "size: 6\nterminator: 0x2e\ninclude: true",
+            "t/s 0..6, t::run/all 0..4, t/n 6..10, t/far 1..4",
+            r#"{"s":{"all":"6162632e"},"n":"78797a75","far":"62632e"}"#,
+        ),
+        (
+            "terminator: 0x2e",
+            "t/s 0..3, t::run/all 0..3, t/n 4..7, t/far 1..3",
+            r#"{"s":{"all":"616263"},"n":"2e2e78","far":"6263"}"#,
+        ),
+        (
+            "terminator: 0x2e\ninclude: true",
+            "t/s 0..4, t::run/all 0..4, t/n 4..8, t/far 1..4",
+            r#"{"s":{"all":"6162632e"},"n":"2e2e7879","far":"62632e"}"#,
+        ),
+    ];
+    for (keys, fields, expected) in cases {
+        let found = lowered(&above(keys));
+        assert_eq!(spans(&found, input), fields, "{keys}");
+        assert_eq!(data_of(&found, input), expected, "{keys}");
+    }
+}
+
+#[test]
+fn what_a_cut_structure_holds_is_compared_with_a_constant() {
+    // The bytes of the structure go to the end of its stream: where that
+    // is decides what they are compared with.
+    let source = |keys: &str, constant: &str| {
+        let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+        described(&format!(
+            "seq:\n  - id: s\n    type: run\n{keys}  - id: same\n    size: 0\n    \
+             if: 's.all == {constant}'{TYPES}"
+        ))
+    };
+    let same = |keys: &str, constant: &[u8], input: &[u8]| {
+        let found = data(&source(keys, &list(constant)), input);
+        assert_ne!(found, "no match", "{keys}");
+        found.contains(r#""same":"""#)
+    };
+    let padded = "size: 6\npad-right: 0x2e";
+    assert!(same(padded, b"ab", b"ab...."));
+    assert!(!same(padded, b"ab....", b"ab...."));
+    assert!(!same(padded, b"ab", b"ab...c"));
+    assert!(same(padded, b"ab...c", b"ab...c"));
+    let ended = "size: 6\nterminator: 0x2e";
+    assert!(same(ended, b"ab", b"ab.c.d"));
+    assert!(!same(ended, b"ab.", b"ab.c.d"));
+    assert!(same(&format!("{ended}\ninclude: true"), b"ab.", b"ab.c.d"));
+    let both = "size: 6\nterminator: 0x2e\ninclude: true\npad-right: 0x2e";
+    assert!(same(both, b"ab.", b"ab...."));
+    assert!(!same(both, b"ab", b"ab...."));
+    let open = "terminator: 0x2e";
+    assert!(same(open, b"ab", b"ab.c.d"));
+    assert!(!same(open, b"ab.c", b"ab.c.d"));
+    assert!(same(&format!("{open}\ninclude: true"), b"ab.", b"ab.c.d"));
 }

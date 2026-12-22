@@ -95,6 +95,10 @@
 //! as in Kaitai: it is looked for from the start of the string at every
 //! multiple of that width, so the zero byte of a character is not one.
 //!
+//! A structure read up to a terminator, or in counted bytes that a
+//! terminator or padding cuts, is read in the bytes of that value: they
+//! are its stream, and it need not fill them.
+//!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
 //! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` change
