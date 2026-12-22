@@ -258,6 +258,130 @@ instances:
 }
 
 #[test]
+fn a_computed_place_in_the_stream_is_that_of_when_it_was_first_asked_for() {
+    // The way descriptions keep where a type starts: a field that is never
+    // there asks for it first.
+    let source = described(
+        "
+seq:
+  - id: skipped
+    size: 1
+  - id: parts
+    type: part
+    repeat: expr
+    repeat-expr: 2
+  - id: last
+    type: part
+  - id: x
+    size: last.start - 4
+types:
+  part:
+    seq:
+      - id: save
+        size: 0
+        if: start < 0
+      - id: a
+        type: u1
+      - id: b
+        type: u1
+    instances:
+      start:
+        value: _io.pos
+      again:
+        pos: start
+        size: 2
+      whole:
+        value: _io.size
+      ending:
+        pos: whole - 1
+        type: u1
+",
+    );
+    let input = [9, 1, 2, 3, 4, 5, 6, 7];
+    assert_eq!(
+        data(&source, &input),
+        concat!(
+            r#"{"skipped":"09","parts":[{"a":1,"b":2,"again":"0102","ending":7},"#,
+            r#"{"a":3,"b":4,"again":"0304","ending":7}],"#,
+            r#""last":{"a":5,"b":6,"again":"0506","ending":7},"x":"07"}"#
+        )
+    );
+    // The place is kept, and where the stream ends needs no keeping: it is
+    // the same all along. The other number is where the stream starts.
+    let part = &lowered(&source).plan.rules[2];
+    assert_eq!(
+        (part.name.as_str(), part.params, part.slots),
+        ("t::part", 1, 2)
+    );
+    // Asked for by nothing before the end, it is where the end is.
+    let later = source.replace(
+        "      - id: save\n        size: 0\n        if: start < 0\n",
+        "",
+    );
+    assert_eq!(data(&later, &input), "no match");
+    let later = later
+        .replace("size: 2", "size: 1")
+        .replace("last.start - 4", "last.start - 7");
+    let mut input = input.to_vec();
+    input.push(8);
+    assert!(data(&later, &input).contains(r#"{"a":1,"b":2,"again":"03","ending":8}"#));
+}
+
+#[test]
+fn a_computed_place_is_worked_out_where_it_is_asked_for() {
+    // After the field for what checks it, at each round for what ends a
+    // repetition, where the structure ends for the one that holds it, at
+    // its position for an instance. Before a repetition, it is the same for
+    // all its rounds.
+    let source = described(
+        "
+seq:
+  - id: a
+    type: u1
+    valid:
+      expr: _ == here
+  - id: many
+    type: u1
+    repeat: until
+    repeat-until: _ == there
+  - id: part
+    type: part
+  - id: x
+    size: part.end
+  - id: twice
+    size: once - 5
+    repeat: expr
+    repeat-expr: 2
+instances:
+  here:
+    value: _io.pos
+  there:
+    value: _io.pos
+  once:
+    value: _io.pos
+  far:
+    pos: 1
+    size: at_far
+  at_far:
+    value: _io.pos
+types:
+  part:
+    seq:
+      - id: b
+        type: u1
+    instances:
+      end:
+        value: _io.pos - 4
+",
+    );
+    assert_eq!(
+        data(&source, &[1, 9, 9, 4, 0, 7, 8, 9]),
+        r#"{"a":1,"many":[9,9,4],"part":{"b":0},"x":"07","twice":["08","09"],"far":"09"}"#
+    );
+    assert_eq!(data(&source, &[0, 9, 9, 4, 0, 7, 8, 9]), "no match");
+}
+
+#[test]
 fn a_position_counts_from_the_start_of_the_stream_of_the_type() {
     let source = described(
         "

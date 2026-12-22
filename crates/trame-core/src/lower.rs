@@ -415,13 +415,18 @@ struct Scope {
     read: usize,
     /// The instance being written, by its place after the sequence.
     reading: Option<usize>,
-    /// The instances that are written, by their places in the type.
+    /// The instances that are written, by their places in the type: those
+    /// read at a position, and the computed ones that are kept.
     done: BTreeSet<usize>,
     /// What reads the instances that the field being written needs, before
     /// it.
     early: Vec<Op>,
     /// Where the instance about to be written is read.
     away: Option<Away>,
+    /// Whether what is being written runs where the type is, before the
+    /// field being written: what is put before the field finds the same
+    /// position.
+    ahead: bool,
     /// The start of the stream being read, when it is not that of the type.
     stream: Option<Num>,
     /// Whether the field being written is read too: its checks come after
@@ -884,6 +889,7 @@ impl<'a> Lowerer<'a> {
             done: BTreeSet::new(),
             early: Vec::new(),
             away: None,
+            ahead: true,
             stream: None,
             own: false,
             bits: None,
@@ -924,6 +930,7 @@ impl<'a> Lowerer<'a> {
             _ => self.seq(&mut scope, ty),
         };
         // What its callers ask of it, worked out where it ends.
+        scope.ahead = false;
         let gives = self.gives.get(&index).cloned().unwrap_or_default();
         let gives: Vec<Num> = gives
             .iter()
@@ -1051,6 +1058,7 @@ impl<'a> Lowerer<'a> {
             done: std::mem::take(&mut scope.done),
             early: std::mem::take(&mut scope.early),
             away: None,
+            ahead: true,
             stream: None,
             own: false,
             bits,
@@ -1213,6 +1221,7 @@ impl<'a> Lowerer<'a> {
         // What is said once, before the first element.
         let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
+        scope.ahead = away.is_none();
         let count = match &attr.repeat {
             Some(Repeat::Times(count)) => self.num(scope, count),
             _ => num(0),
@@ -1241,6 +1250,7 @@ impl<'a> Lowerer<'a> {
             None => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value));
+        scope.ahead = false;
         match (&attr.valid, value, sort) {
             (Some(valid), Some(value), _) => {
                 scope.own = true;
@@ -1303,7 +1313,7 @@ impl<'a> Lowerer<'a> {
                 ops.push(check(slot(flag).is_not(0)));
             }
         }
-        scope.stream = None;
+        (scope.stream, scope.ahead) = (None, true);
         if let Some(Away { pos, end, good, .. }) = away {
             let found = at(pos, end, Op::Seq(ops));
             ops = good.into_iter().chain([found]).collect();
@@ -2081,11 +2091,20 @@ impl<'a> Lowerer<'a> {
         scope.held.get(name).map_or(num(0), |&held| slot(held))
     }
 
-    /// A computed instance, written out where it is used.
+    /// A computed instance, written out where it is used. Kaitai works it
+    /// out once, when it is first asked for: one that depends on where the
+    /// stream is by then is kept.
     fn instance(&mut self, scope: &mut Scope, instance: &Instance) -> Num {
         let InstanceBody::Value { value, cond, .. } = &instance.body else {
             unreachable!("an instance that is read is a field");
         };
+        let is = |one: &Instance| std::ptr::eq(one, instance);
+        let index = self.nodes[scope.ty].ty.instances.iter().position(is);
+        if let (Some(index), Some(kept)) = (index, scope.held.get(&instance.id))
+            && scope.done.contains(&index)
+        {
+            return slot(*kept);
+        }
         if scope.expanding.contains(&instance.id) {
             return self.bad(scope, "instance/defined by itself");
         }
@@ -2099,6 +2118,12 @@ impl<'a> Lowerer<'a> {
             value = under(value, &cond);
         }
         scope.expanding.pop();
+        if scope.ahead && moves(&value) {
+            let kept = scope.hold(Some(&instance.id));
+            scope.done.extend(index);
+            scope.early.push(set(kept, value));
+            return slot(kept);
+        }
         value
     }
 
@@ -2579,6 +2604,17 @@ fn reads_left(value: &Num) -> bool {
         Num::Left => true,
         Num::Bin(_, a, b) => reads_left(a) || reads_left(b),
         _ => false,
+    }
+}
+
+/// Whether a number changes as the plan reads on in the same view: it
+/// depends on the position, other than for where the view ends.
+fn moves(value: &Num) -> bool {
+    match value {
+        Num::Pos | Num::Left | Num::Peek(_) => true,
+        Num::Bin(NumOp::Add, a, b) if (&**a, &**b) == (&Num::Pos, &Num::Left) => false,
+        Num::Bin(_, a, b) => moves(a) || moves(b),
+        Num::Const(_) | Num::Slot(_) => false,
     }
 }
 
