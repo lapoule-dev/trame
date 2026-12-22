@@ -955,6 +955,14 @@ Raised by the decision on what parsing gives (5.9):
     It runs the plan without its fields (`Plan::bare`), so it records
     nothing however many fields a file has. A field is one level of
     nesting: at the bound on depth a file may be checked and not parsed.
+28. **Sizes known before reading.** Reading to confirm: `x._sizeof`,
+    `sizeof<type>` and `_sizeof` are numbers the lowering works out, never
+    the engine, as Kaitai's compiler does. Only what is always there and
+    always as long has a size: not a field under a condition, repeated a
+    number of times that is read, ended by a terminator, or of a type that
+    a value chooses, even when every case is as long; not a structure that
+    ends inside a byte. A size is worked out through 64 types inside one
+    another at most.
 
 ## 15. References
 
