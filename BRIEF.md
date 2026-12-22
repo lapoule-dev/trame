@@ -858,6 +858,15 @@ Raised by the decisions on the parser product, tiers and units (5.8, 5.9):
     machine code is not freed unit by unit. Units need generations, or a
     limit and an eviction rule.
 
+Raised by the model and the importer (5.2):
+
+21. **What the model keeps (5.2).** Reading to confirm: the model keeps
+    structure only. Documentation, the descriptive entries of `meta` and
+    `to-string` are dropped on import, so an export will not give them
+    back. Names of types and enums are kept as written and are resolved
+    when a structure is turned into a plan. The 194 descriptions of the
+    gallery are imported (report of 2026-12-22 on the import).
+
 ## 15. References
 
 The research behind this brief is summarised in

@@ -30,6 +30,68 @@ const GOOD: &str = "meta:\n  id: good\nseq:\n  - id: a\n    type: u1\n";
 const BAD: &str = "meta:\n  id: bad\nseq:\n  - id: a\n    sise: 1\n";
 
 #[test]
+fn ksy_import_reports_on_every_description_of_a_directory() {
+    let command = env!("CARGO_BIN_EXE_ksy-import");
+    let dir = directory("import", &[("b/good.ksy", GOOD), ("a/bad.ksy", BAD)]);
+    let (code, out, err) = run(command, &[dir.to_str().unwrap(), "somewhere"]);
+    let expected = "\
+# Descriptions imported into the model
+
+- Source: somewhere
+- Descriptions read: 2
+- Imported: 1 (50.0 %)
+- Refused: 1
+
+## What was imported
+
+| | Count |
+|---|---:|
+| Types | 1 |
+| Fields read in order | 1 |
+| Instances | 0 |
+| Parameters | 0 |
+| Enums | 0 |
+| Values of enums | 0 |
+
+## Refused, by construct
+
+| Construct | Descriptions |
+|---|---:|
+| `unknown key/attribute: sise` | 1 |
+
+## Refused descriptions
+
+| Description | Line | Construct | Why |
+|---|---:|---|---|
+| `a/bad.ksy` | 5 | `unknown key/attribute: sise` | not known |
+";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
+
+    // A file that is not text is a description that was refused.
+    fs::write(dir.join("b/good.ksy"), [0xff, 0xfe]).unwrap();
+    let (code, out, _) = run(command, &[dir.to_str().unwrap()]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("- Imported: 0 (0.0 %)\n- Refused: 2\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("| `b/good.ksy` | 0 | `file/not readable` | "),
+        "{out}"
+    );
+    assert!(!out.contains("Source:"));
+
+    let (code, out, err) = run(command, &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.starts_with("usage: ksy-import "), "{err}");
+    let missing = dir.join("missing");
+    let (code, out, err) = run(command, &[missing.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn ksy_scan_counts_the_constructs_of_a_directory() {
     let command = env!("CARGO_BIN_EXE_ksy-scan");
     let dir = directory("scan", &[("good.ksy", GOOD), ("sub/bad.ksy", BAD)]);
