@@ -965,6 +965,7 @@ impl<'a> Lowerer<'a> {
         let fixed = |count: &Expr| u64::try_from(self.constant(ty, count)?).ok();
         let count = match (&attr.cond, &attr.repeat) {
             (Some(_), _) | (_, Some(Repeat::ToEnd | Repeat::Until(_))) => return None,
+            (None, Some(Repeat::Many { .. })) => return None,
             (None, Some(Repeat::Times(count))) => fixed(count)?,
             (None, None) => 1,
         };
@@ -984,7 +985,8 @@ impl<'a> Lowerer<'a> {
                 let bits = self.bits_of_type(callee, inside)?;
                 (bits % 8 == 0).then_some(bits)?
             }
-            (None, What::Bytes | What::Str { .. } | What::Switch(_) | What::Opaque) => return None,
+            (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
+            (None, What::Opaque | What::Text(_)) => return None,
         };
         count.checked_mul(one)
     }
@@ -1620,6 +1622,7 @@ impl<'a> Lowerer<'a> {
                 ops.push(field(id, many(Op::Seq(round))));
                 ops.push(check(slot(flag).is_not(0)));
             }
+            Some(Repeat::Many { .. }) => ops = vec![self.no(scope, "enrich/text")],
         }
         (scope.stream, scope.ahead) = (None, true);
         if let Some(Away { pos, end, good, .. }) = away {
@@ -1716,6 +1719,7 @@ impl<'a> Lowerer<'a> {
                 ops
             }
             What::Opaque => vec![self.no(scope, "enrich/opaque")],
+            What::Text(_) => vec![self.no(scope, "enrich/text")],
         }
     }
 
@@ -3574,7 +3578,7 @@ fn integer(what: &What) -> bool {
 fn sort(what: &What) -> Option<&'static str> {
     let float = |kind: Kind| (kind == Kind::Float).then_some("a float");
     match what {
-        What::Magic(_) | What::Bytes | What::Opaque => Some("bytes"),
+        What::Magic(_) | What::Bytes | What::Opaque | What::Text(_) => Some("bytes"),
         What::Str { .. } => Some("a string"),
         What::Number(Number::Exact(prim)) => float(prim.kind()),
         What::Number(Number::Default { kind, .. }) => float(*kind),

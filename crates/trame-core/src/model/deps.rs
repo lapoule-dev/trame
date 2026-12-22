@@ -7,9 +7,9 @@
 //! types nested in it are theirs, and those of a byte order chosen by value
 //! are those of the type that declares the choice.
 //!
-//! Nothing recurses over the graph of the types or over their nesting. An
-//! expression is recursed over as deep as it nests, which the parser of
-//! [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
+//! Nothing recurses over the graph of the types, over their nesting or over
+//! text held in text. An expression is recursed over as deep as it nests,
+//! which the parser of [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
 
 use std::collections::HashMap;
 
@@ -17,7 +17,7 @@ use super::hash::{cast_target, components, sizeof_target};
 use super::tree::Tree;
 use super::{
     Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Path, Process, Quantity, Relation,
-    Repeat, Size, Switch, Type, ValueType, What,
+    Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -234,6 +234,17 @@ fn split(name: &str) -> Path {
     name.split("::").map(str::to_string).collect()
 }
 
+/// What is left to read of a field.
+enum Left<'w> {
+    /// What a field, a case or a text holds, and what makes it a reference
+    /// when it is a type.
+    What(&'w What, Via),
+    /// The key of a case.
+    Key(&'w Option<Expr>),
+    /// What a field says beside what it holds.
+    Around(&'w Attr),
+}
+
 /// Reads one type.
 struct Reader<'r, 'a> {
     tree: &'r Tree<'a>,
@@ -345,10 +356,25 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
+    /// A field: what it holds, then what else it says. Text holds fields
+    /// that hold text, as deep as it is written, so what is left to read is
+    /// kept in a list, last first, and nothing recurses.
     fn attr(&mut self, attr: &Attr, via: Via) {
+        let mut left = vec![Left::Around(attr), Left::What(&attr.what, via)];
+        while let Some(next) = left.pop() {
+            match next {
+                Left::What(what, via) => self.what(what, via, &mut left),
+                Left::Key(key) => self.option(key),
+                Left::Around(attr) => self.around(attr),
+            }
+        }
+    }
+
+    /// What a field says beside what it holds.
+    fn around(&mut self, attr: &Attr) {
         let Attr {
             id: _,
-            what,
+            what: _,
             extent,
             process,
             enum_name,
@@ -358,7 +384,6 @@ impl<'a> Reader<'_, 'a> {
             parent,
             relation,
         } = attr;
-        self.what(what, via);
         match extent {
             Some(Extent::Sized {
                 size: Size::Bytes(len),
@@ -385,7 +410,7 @@ impl<'a> Reader<'_, 'a> {
         }
         match repeat {
             Some(Repeat::Times(expr) | Repeat::Until(expr)) => self.expr(expr),
-            Some(Repeat::ToEnd) | None => {}
+            Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
         }
         self.option(cond);
         self.option(parent);
@@ -409,7 +434,7 @@ impl<'a> Reader<'_, 'a> {
         self.expr(&relation.value);
     }
 
-    fn what(&mut self, what: &What, via: Via) {
+    fn what<'w>(&mut self, what: &'w What, via: Via, left: &mut Vec<Left<'w>>) {
         match what {
             What::Magic(_) | What::Bytes | What::Opaque => {}
             What::Str { encoding: None, .. } => {
@@ -433,11 +458,19 @@ impl<'a> Reader<'_, 'a> {
             }
             What::Switch(Switch { on, cases }) => {
                 self.expr(on);
-                for (key, case) in cases {
-                    self.option(key);
-                    self.what(case, Via::Case);
+                for (key, case) in cases.iter().rev() {
+                    left.push(Left::What(case, Via::Case));
+                    left.push(Left::Key(key));
                 }
             }
+            What::Text(Text::Run { .. }) => {}
+            What::Text(Text::Choice(alternatives)) => {
+                for alternative in alternatives.iter().rev() {
+                    left.push(Left::Around(alternative));
+                    left.push(Left::What(&alternative.what, via));
+                }
+            }
+            What::Text(Text::Ahead(what) | Text::Not(what)) => left.push(Left::What(what, via)),
         }
     }
 

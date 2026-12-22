@@ -23,19 +23,24 @@
 //! writing recurses over the nesting of one expression, which the parser of
 //! [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`], and of one switch,
 //! whose cases are never switches. A structure built by hand that nests
-//! either deeper is recursed over as deep.
+//! either deeper is recursed over as deep. Text that nests in one field
+//! ([`super::Text`]) is recursed over to [`MAX_TEXT_DEPTH`]; what is deeper
+//! is put aside and written after the type, in the order it was met.
 //!
 //! The writing is fixed: one byte says what comes, and whatever has a
 //! length is preceded by it, so no two structures are written the same way.
 //! Changing it changes every hash: what was cached then starts again from
 //! nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
+use super::enrich::to_bitmap;
+use super::store::MAX_TEXT_DEPTH;
 use super::tree::Tree;
 use super::{
     Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
-    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Valid, ValueType, What,
+    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Text, Valid, ValueType,
+    What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -59,6 +64,8 @@ impl Hashes {
                     ty,
                     enums: &mut enums,
                     writing: Writing::default(),
+                    depth: 0,
+                    deeper: VecDeque::new(),
                 };
                 writer.ty();
                 writer.writing
@@ -98,6 +105,8 @@ pub(super) fn cast_target(tree: &Tree, ty: usize, written: &str) -> Option<usize
         ty,
         enums: &mut HashMap::new(),
         writing: Writing::default(),
+        depth: 0,
+        deeper: VecDeque::new(),
     };
     writer.cast(written);
     writer.writing.holes.first().map(|&(_, target)| target)
@@ -110,6 +119,8 @@ pub(super) fn sizeof_target(tree: &Tree, ty: usize, name: &str) -> Option<usize>
         ty,
         enums: &mut HashMap::new(),
         writing: Writing::default(),
+        depth: 0,
+        deeper: VecDeque::new(),
     };
     writer.named(name)
 }
@@ -240,9 +251,13 @@ struct Writer<'w, 'a> {
     /// The hash of each enum met, by its address in the library.
     enums: &'w mut HashMap<usize, Hash>,
     writing: Writing,
+    /// How deep the text being written is in the texts of its field.
+    depth: usize,
+    /// Texts at [`MAX_TEXT_DEPTH`], still to be written.
+    deeper: VecDeque<&'a Text>,
 }
 
-impl Writer<'_, '_> {
+impl<'a> Writer<'_, 'a> {
     fn ty(&mut self) {
         let ty = self.tree.nodes()[self.ty].ty;
         // A type that declares how the order is chosen chooses it, whatever
@@ -257,6 +272,9 @@ impl Writer<'_, '_> {
         self.list(&ty.params, Self::param);
         self.list(&ty.seq, Self::attr);
         self.list(&ty.instances, Self::instance);
+        while let Some(text) = self.deeper.pop_front() {
+            self.content(text);
+        }
     }
 
     // Pieces.
@@ -269,9 +287,12 @@ impl Writer<'_, '_> {
         self.tag(u8::from(flag));
     }
 
+    fn word(&mut self, word: u64) {
+        self.writing.out.extend_from_slice(&word.to_le_bytes());
+    }
+
     fn count(&mut self, count: usize) {
-        let word = (count as u64).to_le_bytes();
-        self.writing.out.extend_from_slice(&word);
+        self.word(count as u64);
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -283,7 +304,11 @@ impl Writer<'_, '_> {
         self.bytes(text.as_bytes());
     }
 
-    fn option<T: ?Sized>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+    fn option<'x, T: ?Sized>(
+        &mut self,
+        value: Option<&'x T>,
+        write: impl FnOnce(&mut Self, &'x T),
+    ) {
         match value {
             None => self.tag(0),
             Some(value) => {
@@ -293,7 +318,7 @@ impl Writer<'_, '_> {
         }
     }
 
-    fn list<T>(&mut self, items: &[T], mut write: impl FnMut(&mut Self, &T)) {
+    fn list<'x, T>(&mut self, items: &'x [T], mut write: impl FnMut(&mut Self, &'x T)) {
         self.count(items.len());
         items.iter().for_each(|item| write(self, item));
     }
@@ -354,6 +379,8 @@ impl Writer<'_, '_> {
             ty: self.ty,
             enums: &mut *self.enums,
             writing: Writing::default(),
+            depth: 0,
+            deeper: VecDeque::new(),
         };
         writer.bytes(b"trame enum 1\n");
         writer.list(&values, |writer, (value, label)| {
@@ -438,7 +465,7 @@ impl Writer<'_, '_> {
         }
     }
 
-    fn attr(&mut self, attr: &Attr) {
+    fn attr(&mut self, attr: &'a Attr) {
         let Attr {
             id,
             what,
@@ -468,7 +495,7 @@ impl Writer<'_, '_> {
         self.option(parent.as_ref(), Self::expr);
     }
 
-    fn what(&mut self, what: &What) {
+    fn what(&mut self, what: &'a What) {
         match what {
             What::Magic(fixed) => {
                 self.tag(0);
@@ -505,10 +532,44 @@ impl Writer<'_, '_> {
                 self.switch(choice, Self::what);
             }
             What::Opaque => self.tag(7),
+            What::Text(text) => {
+                self.tag(8);
+                if self.depth < MAX_TEXT_DEPTH {
+                    self.content(text);
+                } else {
+                    self.tag(4);
+                    self.deeper.push_back(text);
+                }
+            }
         }
     }
 
-    fn switch<T>(&mut self, choice: &Switch<T>, mut write: impl FnMut(&mut Self, &T)) {
+    fn content(&mut self, text: &'a Text) {
+        self.depth += 1;
+        match text {
+            Text::Run { set, min, max } => {
+                self.tag(0);
+                self.writing.out.extend_from_slice(&to_bitmap(*set));
+                self.word(*min);
+                self.option(max.as_ref(), |writer, max| writer.word(*max));
+            }
+            Text::Choice(alternatives) => {
+                self.tag(1);
+                self.list(alternatives, Self::attr);
+            }
+            Text::Ahead(what) => {
+                self.tag(2);
+                self.what(what);
+            }
+            Text::Not(what) => {
+                self.tag(3);
+                self.what(what);
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn switch<'x, T>(&mut self, choice: &'x Switch<T>, mut write: impl FnMut(&mut Self, &'x T)) {
         let Switch { on, cases } = choice;
         self.expr(on);
         self.list(cases, |writer, (key, case)| {
@@ -654,6 +715,10 @@ impl Writer<'_, '_> {
                 self.tag(2);
                 self.expr(ended);
             }
+            Repeat::Many { min } => {
+                self.tag(3);
+                self.word(*min);
+            }
         }
     }
 
@@ -695,7 +760,7 @@ impl Writer<'_, '_> {
         self.expr(last);
     }
 
-    fn instance(&mut self, instance: &Instance) {
+    fn instance(&mut self, instance: &'a Instance) {
         let Instance { id, body } = instance;
         self.text(id);
         match body {

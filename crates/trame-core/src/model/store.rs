@@ -14,8 +14,9 @@
 //!
 //! The bytes read are not trusted. Nothing is reserved from a length that
 //! they give, and what nests is bounded: types by [`MAX_TYPE_DEPTH`], arrays
-//! of value types by [`MAX_ARRAY_DEPTH`], expressions by
-//! [`crate::expr::MAX_DEPTH`], and a case of a switch is never a switch.
+//! of value types by [`MAX_ARRAY_DEPTH`], text in one field by
+//! [`MAX_TEXT_DEPTH`], expressions by [`crate::expr::MAX_DEPTH`], and a case
+//! of a switch is never a switch.
 //!
 //! Writing never fails. A model built by hand can hold what cannot be read
 //! back: nesting beyond those bounds, a number the table of primitives does
@@ -28,10 +29,11 @@
 
 use std::fmt;
 
+use super::enrich::{from_bitmap, to_bitmap};
 use super::{
     Algorithm, Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path,
-    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Type, Valid, ValueType,
-    What,
+    Process, Quantity, Region, Relation, Repeat, Size, Switch, Terminator, Text, Type, Valid,
+    ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::prim::{Kind, Order, Prim};
@@ -47,6 +49,9 @@ pub const MAX_TYPE_DEPTH: usize = 64;
 
 /// How many arrays of arrays a value type may be.
 pub const MAX_ARRAY_DEPTH: usize = 32;
+
+/// How many [`Text`] nodes may be inside one another in one field.
+pub const MAX_TEXT_DEPTH: usize = 32;
 
 /// Why bytes are not a stored library, and where in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +80,8 @@ pub enum ErrorKind {
     Expr(ParseError),
     /// The text of an expression that reads, but is not how it is written.
     ExprWriting,
-    /// Types or arrays nested beyond their bound, or a switch in a switch.
+    /// Types, arrays or text nested beyond their bound, or a switch in a
+    /// switch.
     Nesting(Nesting),
     /// A name that no number has.
     NumberName,
@@ -87,6 +93,7 @@ pub enum ErrorKind {
 pub enum Nesting {
     Types,
     Arrays,
+    Texts,
     Switches,
 }
 
@@ -112,6 +119,12 @@ impl fmt::Display for Error {
             ErrorKind::Nesting(Nesting::Arrays) => {
                 write!(f, "arrays nested more than {MAX_ARRAY_DEPTH} deep")
             }
+            ErrorKind::Nesting(Nesting::Texts) => {
+                write!(
+                    f,
+                    "text nested more than {MAX_TEXT_DEPTH} deep in one field"
+                )
+            }
             ErrorKind::Nesting(Nesting::Switches) => f.write_str("a switch in a case of a switch"),
             ErrorKind::NumberName => f.write_str("a name no number has"),
             ErrorKind::Number { kind, bytes } => {
@@ -129,6 +142,7 @@ pub fn to_bytes(library: &Library) -> Vec<u8> {
     let Library { roots, imports } = library;
     let mut writer = Writer {
         out: VERSION.to_vec(),
+        depth: 0,
     };
     writer.list(roots, |writer, root| writer.ty(root, 1));
     writer.list(imports, |writer, of| {
@@ -139,7 +153,11 @@ pub fn to_bytes(library: &Library) -> Vec<u8> {
 
 /// The library that bytes hold.
 pub fn parse(bytes: &[u8]) -> Result<Library, Error> {
-    let mut reader = Reader { bytes, at: 0 };
+    let mut reader = Reader {
+        bytes,
+        at: 0,
+        depth: 0,
+    };
     reader.version()?;
     let roots = reader.list(|reader| reader.ty(1))?;
     let imports = reader.list(|reader| reader.list(Reader::index))?;
@@ -188,6 +206,8 @@ fn shallow(expr: &Expr) -> bool {
 
 struct Writer {
     out: Vec<u8>,
+    /// How deep what is written is in the texts of its field.
+    depth: usize,
 }
 
 impl Writer {
@@ -201,9 +221,12 @@ impl Writer {
         self.tag(u8::from(flag));
     }
 
+    fn word(&mut self, word: u64) {
+        self.out.extend_from_slice(&word.to_le_bytes());
+    }
+
     fn count(&mut self, count: usize) {
-        let word = (count as u64).to_le_bytes();
-        self.out.extend_from_slice(&word);
+        self.word(count as u64);
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -423,6 +446,38 @@ impl Writer {
                 });
             }
             What::Opaque => self.tag(7),
+            What::Text(text) => {
+                self.tag(8);
+                // Beyond the bound, it is left at its tag, which is refused.
+                if self.depth < MAX_TEXT_DEPTH {
+                    self.depth += 1;
+                    self.content(text);
+                    self.depth -= 1;
+                }
+            }
+        }
+    }
+
+    fn content(&mut self, text: &Text) {
+        match text {
+            Text::Run { set, min, max } => {
+                self.tag(0);
+                self.out.extend_from_slice(&to_bitmap(*set));
+                self.word(*min);
+                self.option(max.as_ref(), |writer, max| writer.word(*max));
+            }
+            Text::Choice(alternatives) => {
+                self.tag(1);
+                self.list(alternatives, Self::attr);
+            }
+            Text::Ahead(what) => {
+                self.tag(2);
+                self.what(what);
+            }
+            Text::Not(what) => {
+                self.tag(3);
+                self.what(what);
+            }
         }
     }
 
@@ -515,6 +570,10 @@ impl Writer {
                 self.tag(2);
                 self.expr(ended);
             }
+            Repeat::Many { min } => {
+                self.tag(3);
+                self.word(*min);
+            }
         }
     }
 
@@ -592,6 +651,8 @@ impl Writer {
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// How deep what is read is in the texts of its field.
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -914,7 +975,31 @@ impl<'a> Reader<'a> {
             }
             6 => What::Switch(self.switch(|reader| reader.what(true))?),
             7 => What::Opaque,
+            8 if self.depth == MAX_TEXT_DEPTH => {
+                self.at -= 1;
+                return self.fail(ErrorKind::Nesting(Nesting::Texts));
+            }
+            8 => {
+                self.depth += 1;
+                let text = self.content()?;
+                self.depth -= 1;
+                What::Text(text)
+            }
             tag => return self.unknown("what a field holds", tag),
+        })
+    }
+
+    fn content(&mut self) -> Result<Text, Error> {
+        Ok(match self.byte()? {
+            0 => Text::Run {
+                set: from_bitmap(self.array()?),
+                min: self.word()?,
+                max: self.option(Self::word)?,
+            },
+            1 => Text::Choice(self.list(Self::attr)?),
+            2 => Text::Ahead(Box::new(self.what(false)?)),
+            3 => Text::Not(Box::new(self.what(false)?)),
+            tag => return self.unknown("a text", tag),
         })
     }
 
@@ -973,6 +1058,7 @@ impl<'a> Reader<'a> {
             0 => Ok(Repeat::Times(self.expr()?)),
             1 => Ok(Repeat::ToEnd),
             2 => Ok(Repeat::Until(self.expr()?)),
+            3 => Ok(Repeat::Many { min: self.word()? }),
             tag => self.unknown("a repetition", tag),
         }
     }

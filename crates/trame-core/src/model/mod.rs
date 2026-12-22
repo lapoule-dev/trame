@@ -29,7 +29,7 @@ pub mod hash;
 pub mod store;
 pub mod tree;
 
-pub use enrich::{Algorithm, Quantity, Region, Relation};
+pub use enrich::{Algorithm, Quantity, Region, Relation, Text};
 
 /// A description and those it imports, directly or not.
 ///
@@ -223,6 +223,8 @@ pub enum What {
     /// but a part of the file nothing is known of. The extent of the field
     /// says how far they go.
     Opaque,
+    /// Content as a syntax writes it.
+    Text(Text),
 }
 
 /// How far a field goes.
@@ -306,6 +308,9 @@ pub enum Repeat {
     ToEnd,
     /// Until this holds of the last one read, written `_`.
     Until(Expr),
+    /// As long as an element reads and moves forward, `min` times at least.
+    /// What stops it is not an error, and is read by what follows.
+    Many { min: u64 },
 }
 
 /// A value found on demand.
