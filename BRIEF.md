@@ -704,6 +704,35 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 | **M10** | Learned proposer (section 12) | Gain at equal compute on unseen format families, larger than seed-to-seed variance | Leave it out |
 | **M11** | Search in the style of AlphaGo (section 12.1), to be refined | Gain at equal compute, network cost included, over the best search kept so far, on unseen format families | Leave it out |
 
+### 11.1 Two phases
+
+Decision of the maintainer (2026-12-22): the representation and its engines
+are finished first; discovery comes second.
+
+- **Phase 1** is M0 carried to the end: all of Kaitai's grammar read and
+  written, every enrichment of section 5.2, the engine of section 5.8, and
+  the proof on real files. It goes past the thresholds of M0: its gates are
+  those of the steps below.
+- **Phase 2** is discovery: M1 to M11 as they stand above. Nothing of
+  sections 6, 7, 8 and 12 is written in phase 1.
+
+Phase 1 is done in steps. A step is over when its gate, which is measured,
+holds.
+
+| Step | What | Gate |
+|---|---|---|
+| 1. Model: foundations | Content hash of every node; references resolved, and what each node depends on; trame's own stored form, versioned | The 194 descriptions of the gallery, stored and read back, give the same hashes |
+| 2. Plan: all of Kaitai, read | Reading at a position, streams as values; instances in the data; bytes, strings, floats and arrays as values; division, casts; bit fields whose place depends on a value; the simple `process` | 194 descriptions of 194 lowered, all with nothing left unread, all compiled, both engines giving the same |
+| 3. Model: the enrichments | Stated relations, checksums, opaque regions, text, layers with their level of round trip, composites, evidence | Each enrichment of 5.2 is a node, stored and hashed |
+| 4. The enrichments, read | Relations and checksums checked; layers decoded and read again; text lowered from the model; composites called by hash | A PNG read with its checksums and its compressed data; JSON and YAML read from the model as the plans written by hand read them |
+| 5. Writing | Data that loses nothing; the reference writer; derived fields and checksums worked out again; layers at their three levels; the compiled writer | Every file of the corpus is written back byte for byte, by both engines |
+| 6. Engine | The rule of tiers on a first input (point 18); the cache shared on disk, then over the network (points 13, 14, 20); the object file, if kept (point 16) | A unit compiled by one process is taken up by another |
+| Throughout: corpus | The store, real files by type, a report per format, the M0 report | Each format kept: read whole, every byte given to a field, written back exactly |
+
+Steps 2 and 3 go side by side after step 1; the corpus goes on from the
+start. Outside phase 1: vectors wider than 128 bits, which are speed, and
+the comparison with Kaitai's own parsers (point 17), which is a measure.
+
 ## 12. Learned proposer (M10, not before)
 
 Only if M5 and M6 are conclusive, and the benchmark holds at least 200
@@ -963,6 +992,11 @@ Raised by the decision on what parsing gives (5.9):
     a value chooses, even when every case is as long; not a structure that
     ends inside a byte. A size is worked out through 64 types inside one
     another at most.
+29. **Phase 1 (11.1).** Proposed with the plan and awaiting the maintainer:
+    the corpus keeps every format of the gallery for which a file that may
+    be used freely exists, rather than the forty of section 5.4; the codecs
+    of layers (zlib, lz4, zstd) come from existing crates, behind one
+    module; the object file of point 16 is in phase 1, last.
 
 ## 15. References
 
