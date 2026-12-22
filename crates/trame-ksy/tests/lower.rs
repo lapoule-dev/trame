@@ -3543,7 +3543,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         (
             "    size: 'many[0] == \"a\" ? 1 : 2'",
-            "expr/element of an array",
+            "expr/a number compared with a string",
         ),
         ("    size: 'n.as<u1> == \"a\" ? 1 : 2'", "expr/cast"),
         (
@@ -3584,9 +3584,8 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: n.to_s(2)", "expr/method: to_s"),
         ("    size: raw.length", "expr/bytes: length"),
         ("    size: text.length", "expr/string: length"),
-        ("    size: many.size", "expr/array: size"),
-        ("    size: many[0]", "expr/element of an array"),
-        ("    size: many[0].foo", "expr/element of an array"),
+        ("    size: many.min", "expr/array: min"),
+        ("    size: many[0].foo", "expr/method: foo"),
         ("    size: n.as<u1>", "expr/cast"),
         (
             "    size: sizeof<nope>",
@@ -3629,7 +3628,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         ("    size: either.p", "expr/field of a choice of types"),
         ("    size: pairs.p", "expr/array: p"),
-        ("    size: pairs[0].p", "expr/element of an array"),
         ("    size: pair.as<pair>.p", "expr/cast"),
         (
             "    size: pair._io.pos",
