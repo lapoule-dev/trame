@@ -44,12 +44,13 @@ With the types each description imports counted once for each importer,
 ## How to reproduce
 
 ```sh
+git submodule update --init kaitai/formats
 cargo run --release -p trame-ksy --bin ksy-deps -- \
-  gallery https://github.com/kaitai-io/kaitai_struct_formats
+  kaitai/formats https://github.com/kaitai-io/kaitai_struct_formats
 ```
 
-where `gallery` is a checkout of that repository at the revision above.
-The run is deterministic and takes no seed or budget. Every count comes
+The submodule is that repository at the revision above. The run is
+deterministic and takes no seed or budget. Every count comes
 from [`2026-12-22-model-deps-output.md`](2026-12-22-model-deps-output.md),
 the unedited output, which also lists the 31 cycles. The command ends
 with 0 only when every description is read and every name names

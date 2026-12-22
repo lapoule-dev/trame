@@ -8,9 +8,8 @@ of 5.2 is a node, stored and hashed.
 
 ```sh
 cargo test -p trame-core --test enrich --test known --test deps
-git clone https://github.com/kaitai-io/kaitai_struct_formats gallery
-git -C gallery checkout 8654656f8d7e1248714618d9c174d7a2d7f4d1c9
-cargo run --release -p trame-ksy --bin ksy-store -- gallery \
+git submodule update --init kaitai/formats
+cargo run --release -p trame-ksy --bin ksy-store -- kaitai/formats \
   https://github.com/kaitai-io/kaitai_struct_formats
 ```
 
