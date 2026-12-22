@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **134** | **69.1 %** |
-| of which nothing is left unread | 68 | 35.1 % |
-| Refused | 60 | 30.9 % |
+| **Lowered to a plan** | **138** | **71.1 %** |
+| of which nothing is left unread | 70 | 36.1 % |
+| Refused | 56 | 28.9 % |
 
-Four measures were taken, each with the command above:
+Five measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -42,11 +42,13 @@ Four measures were taken, each with the command above:
 | With bit fields | 90 (46.4 %) | 41 |
 | With the fields of a structure (`header.len`) | 128 (66.0 %) | 66 |
 | With sizes (`header._sizeof`) | 134 (69.1 %) | 68 |
+| With divisions | 138 (71.1 %) | 70 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
 alone in the way of 46. A size stood in the way of 14, and alone in the way
-of 6.
+of 6. A division or a remainder by other than a power of two stood in the
+way of 6, and alone in the way of 4.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -58,9 +60,10 @@ named, with its type and field.
 What the plan reads is what Kaitai reads when it is handed a file: the
 sequence of each type, from the root down. Kaitai reads an instance at a
 position only when it is asked for. The plan does not read those at all,
-and says which: 66 of the 134 plans leave some unread. A parser that must
-say which field covers every byte has to read them, and that needs an
-operation a plan does not have: read somewhere else, and come back.
+and says which: 68 of the 138 plans leave some unread. A parser that must
+say which field covers every byte has to read them. The operation that
+does it, read somewhere else and come back, is in the plans and in both
+engines; the lowering does not use it yet.
 
 ## What stands in the way
 
@@ -74,9 +77,10 @@ The first lines of the output decide the next steps:
 | A choice of types on something that is not an integer | 11 | 0 |
 | A string written in an expression | 8 | 0 |
 
-Then come casts (7 descriptions), checks on bytes (7), divisions by other
-than a power of two (4), checks on strings (4), `zlib` (3). Three descriptions take parameters on their first type: they
-are written to be used by another description, and nobody calls them here.
+Then come casts (7 descriptions), checks on bytes (7), checks on strings
+(4), `zlib` (3). Three descriptions take parameters on their first type:
+they are written to be used by another description, and nobody calls them
+here.
 
 ## Fields of a structure
 
@@ -111,6 +115,26 @@ refused by name; no description of the gallery does.
 A size is worked out through 64 types inside one another at most, and a
 type inside itself has none.
 
+## Divisions
+
+A plan divides since the fifth measure: the quotient is rounded down and
+the remainder has the sign of the divisor, as the expression language of
+this repository works them out. A number of a plan never fails, so a
+division by zero gives 0 there, and the lowering puts before it a check
+that the divisor is not zero: a file that makes Kaitai divide by zero does
+not match.
+
+Kaitai does not work out the side of a `?:`, of an `and` or of an `or` that
+it leaves alone, nor an instance whose `if` does not hold. A plan works out
+both sides and drops one, so on the side that is dropped the divisor is
+made other than zero and nothing fails there.
+
+One case is refused by name, `expr/division handed to another structure`: a
+division whose divisor may be zero, in a value that a structure gives back
+or is handed from above. Kaitai works such a value out only if it is used,
+and the check would refuse files that Kaitai reads. No description of the
+gallery does it.
+
 ## Bit fields
 
 The span of a bit field is the bytes that hold its bits: a plan counts in
@@ -132,8 +156,9 @@ These are stated in `trame_core::lower` and tested:
 - Every round of a repetition takes at least one byte, so a repeated
   element that is empty fails. The engine asks this of every loop to be
   sure it ends.
-- A division or a remainder is by a constant power of two, written as a
-  shift or a mask. Anything else is refused: a plan has no division.
+- A division or a remainder by zero is a file that does not match, where
+  Kaitai stops with an error. The lowest number divided by -1 wraps to
+  itself.
 - A computed instance is a number whatever its `if` says.
 - A field that was not read, under a condition that did not hold, is 0
   where an expression names it, and so is anything of a structure that was
@@ -156,6 +181,10 @@ These are stated in `trame_core::lower` and tested:
   value and every span. The masks that the user guide of Kaitai Struct
   gives as the meaning of bit fields (version 0.11, section 4.15) are a
   test too. They are not compared with what Kaitai's own code reads.
+- Divisions are compared with the evaluator of expressions on a table of
+  edges (signs, zero, the lowest number), in the plan and in the code the
+  compiled engine emits, and tested on bytes under each construct that
+  leaves a side alone.
 - A value given back by a structure is tested on bytes for each thing it
   may name, under a condition that does not hold, in a repetition, in a
   structure that holds one of its own type, and under a byte order that a
