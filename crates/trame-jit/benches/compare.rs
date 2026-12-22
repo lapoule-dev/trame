@@ -19,13 +19,14 @@
 //! is written next to its name: the comparison is of times, not of equal
 //! work.
 
-use std::hint::black_box;
 use std::io::Cursor;
-use std::time::{Duration, Instant};
 
 use base64::Engine;
 use trame_core::plan::{Plan, Span, known, run};
 use trame_jit::{Program, Units, ir};
+
+mod timer;
+use timer::{Call, Timer, call, pretty_time, sample};
 
 /// xorshift64*, the generator of the tests: small, fixed, good enough.
 struct Rng(u64);
@@ -270,74 +271,6 @@ fn jpeg_by_hand(bytes: &[u8]) -> Option<usize> {
             _ => return None,
         }
         segments += 1;
-    }
-}
-
-struct Timer {
-    sample: Duration,
-    samples: usize,
-}
-
-impl Timer {
-    fn from_env() -> Timer {
-        let number = |name: &str, default: u64| {
-            std::env::var(name)
-                .ok()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(default)
-        };
-        Timer {
-            sample: Duration::from_millis(number("TRAME_BENCH_MS", 20)),
-            samples: number("TRAME_BENCH_SAMPLES", 25) as usize,
-        }
-    }
-
-    /// The time of one call of each of `calls`, in nanoseconds: that of its
-    /// fastest sample. Samples are taken in turn, one of each per round.
-    fn time(&self, calls: &mut [Call<'_>]) -> Vec<f64> {
-        let batch = |call: &mut Call<'_>, count: u64| {
-            let start = Instant::now();
-            for _ in 0..count {
-                call();
-            }
-            start.elapsed()
-        };
-        // For each, as many calls as fill one sample.
-        let counts: Vec<u64> = calls
-            .iter_mut()
-            .map(|call| {
-                let mut count = 1;
-                while batch(call, count) < self.sample && count < 1 << 30 {
-                    count *= 2;
-                }
-                count
-            })
-            .collect();
-        let mut best = vec![f64::INFINITY; calls.len()];
-        for _ in 0..self.samples {
-            for (index, call) in calls.iter_mut().enumerate() {
-                let nanos = batch(call, counts[index]).as_nanos() as f64 / counts[index] as f64;
-                best[index] = best[index].min(nanos);
-            }
-        }
-        best
-    }
-}
-
-/// Something to time.
-type Call<'a> = Box<dyn FnMut() + 'a>;
-
-fn call<'a, T>(mut work: impl FnMut() -> T + 'a) -> Call<'a> {
-    Box::new(move || {
-        black_box(work());
-    })
-}
-
-fn pretty_time(nanos: f64) -> String {
-    match nanos {
-        n if n < 1e3 => format!("{n:.0} ns"),
-        n if n < 1e6 => format!("{:.1} µs", n / 1e3),
-        n => format!("{:.2} ms", n / 1e6),
     }
 }
 
@@ -596,14 +529,6 @@ fn riff_table(timer: &Timer, title: &str, input: &[u8]) {
     table.print();
 }
 
-fn sample(name: &str) -> Vec<u8> {
-    let path = format!(
-        "{}/../trame-core/tests/data/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
-}
-
 fn compile_table(timer: &Timer) {
     println!("\n## From a plan to code\n");
     println!(
@@ -649,17 +574,8 @@ fn compile_table(timer: &Timer) {
 }
 
 fn main() {
-    // `cargo bench` passes `--bench`; `cargo test --benches` does not, and
-    // then one quick pass is enough to know that everything still runs.
-    let quick = !std::env::args().any(|arg| arg == "--bench");
-    let timer = if quick {
-        Timer {
-            sample: Duration::ZERO,
-            samples: 1,
-        }
-    } else {
-        Timer::from_env()
-    };
+    let timer = Timer::from_args();
+    let quick = timer.quick;
     let size = if quick { 4 << 10 } else { 1 << 20 };
     let side = if quick { 32 } else { 1024 };
 
