@@ -1,0 +1,511 @@
+//! The files of the corpus read with the description of their type, by the
+//! reference engine and by compiled code, and what that gave as a Markdown
+//! report.
+//!
+//! The description of a type is the file of that name in a directory of
+//! descriptions, which is also where its imports that start with `/` are
+//! read from. A description is lowered and compiled once per type, when the
+//! first file of the type is there to be read.
+//!
+//! The report holds no time, no date and no absolute path: the same corpus
+//! and descriptions give the same bytes.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+
+use trame_cli::{Engine, Error, Failed, Parser};
+use trame_core::plan;
+
+use crate::manifest::Entry;
+use crate::store::{self, State};
+
+/// The largest file whose data is written out with both engines and
+/// compared.
+pub const DATA_LIMIT: u64 = 1 << 20;
+
+/// What `check` gave for one file with one engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The description reads every byte.
+    Whole,
+    /// The description reads this many bytes, fewer than the file holds.
+    Part(usize),
+    /// The file is not what the description says.
+    NoMatch,
+    /// The engine stopped before it could tell.
+    GaveUp(String),
+    NotRun(NotRun),
+}
+
+impl Outcome {
+    /// What the engine said about a file of `size` bytes.
+    pub fn of(checked: Result<Option<usize>, plan::Error>, size: u64) -> Outcome {
+        match checked {
+            Ok(Some(read)) if read as u64 == size => Outcome::Whole,
+            Ok(Some(read)) => Outcome::Part(read),
+            Ok(None) => Outcome::NoMatch,
+            Err(error) => Outcome::GaveUp(error.to_string()),
+        }
+    }
+
+    /// Whether the engine ran to an answer, or to giving up.
+    fn ran(&self) -> bool {
+        !matches!(self, Outcome::NotRun(_))
+    }
+
+    /// Whether the engine told what the file is to the description.
+    fn answered(&self) -> bool {
+        matches!(self, Outcome::Whole | Outcome::Part(_) | Outcome::NoMatch)
+    }
+
+    fn matches(&self) -> bool {
+        matches!(self, Outcome::Whole | Outcome::Part(_))
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Whole => f.write_str("whole"),
+            Outcome::Part(read) => write!(f, "part: {read}"),
+            Outcome::NoMatch => f.write_str("no match"),
+            Outcome::GaveUp(why) => write!(f, "gave up: {why}"),
+            Outcome::NotRun(why) => write!(f, "not run: {why}"),
+        }
+    }
+}
+
+/// Why an engine was not run on a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRun {
+    /// The store does not hold the file.
+    Missing,
+    /// The store holds something else than the manifest says.
+    Differs,
+    /// The file of the store could not be read.
+    Unreadable(String),
+    NoDescription,
+    /// The description, or one it imports, could not be read.
+    BadDescription(String),
+    /// What the lowering cannot say yet, each construct once.
+    Refused(Vec<String>),
+    NotCompiled(String),
+}
+
+impl fmt::Display for NotRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotRun::Missing => f.write_str("file missing from the store"),
+            NotRun::Differs => f.write_str("file differs from the manifest"),
+            NotRun::Unreadable(why) => write!(f, "file not readable: {why}"),
+            NotRun::NoDescription => f.write_str("description missing"),
+            NotRun::BadDescription(why) => write!(f, "description unreadable: {why}"),
+            NotRun::Refused(constructs) => {
+                write!(f, "description refused: {}", constructs.join(", "))
+            }
+            NotRun::NotCompiled(why) => write!(f, "not compiled: {why}"),
+        }
+    }
+}
+
+/// How the data of a file stands between the two engines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Data {
+    /// Not asked for: neither engine says the file matches.
+    NotAsked,
+    /// The file is larger than [`DATA_LIMIT`].
+    TooLarge,
+    Same,
+    Differs,
+    /// Both engines say the same, and it is not data.
+    NotGiven(String),
+}
+
+/// What `parse` gave with one engine.
+pub type Parsed = Result<Option<(usize, String)>, Failed>;
+
+impl Data {
+    pub fn compare(reference: &Parsed, compiled: &Parsed) -> Data {
+        if reference != compiled {
+            return Data::Differs;
+        }
+        match reference {
+            Ok(Some(_)) => Data::Same,
+            Ok(None) => Data::NotGiven("no match".into()),
+            Err(error) => Data::NotGiven(error.to_string()),
+        }
+    }
+}
+
+impl fmt::Display for Data {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Data::NotAsked => f.write_str("-"),
+            Data::TooLarge => f.write_str("over 1 MiB"),
+            Data::Same => f.write_str("same"),
+            Data::Differs => f.write_str("differs"),
+            Data::NotGiven(why) => write!(f, "none: {why}"),
+        }
+    }
+}
+
+/// What reading one file of the manifest gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub kind: String,
+    /// Where the file is in its source.
+    pub path: String,
+    pub size: u64,
+    pub reference: Outcome,
+    pub compiled: Outcome,
+    pub data: Data,
+    /// How many instances the parser of the type leaves unread, when there
+    /// is a parser.
+    pub unread: Option<usize>,
+}
+
+impl Row {
+    /// Whether the two engines gave the same, when both ran.
+    pub fn agree(&self) -> Option<bool> {
+        (self.reference.ran() && self.compiled.ran()).then(|| self.reference == self.compiled)
+    }
+
+    /// Whether the engines gave two answers somewhere.
+    fn disagree(&self) -> bool {
+        self.agree() == Some(false) || self.data == Data::Differs
+    }
+
+    /// Whether both engines read the file and agree on it. A file that does
+    /// not match the description is read.
+    pub fn passed(&self) -> bool {
+        self.reference.answered()
+            && self.compiled.answered()
+            && !self.disagree()
+            && !matches!(self.data, Data::NotGiven(_))
+    }
+}
+
+/// The two parsers of a type, each or why it is not there.
+struct Parsers {
+    reference: Result<Parser, NotRun>,
+    compiled: Result<Parser, NotRun>,
+}
+
+impl Parsers {
+    fn new(descriptions: &Path, kind: &str) -> Parsers {
+        let file = descriptions.join(kind);
+        let parser = |engine| match file.is_file() {
+            false => Err(NotRun::NoDescription),
+            true => Parser::load(&file, descriptions, engine)
+                .map_err(|error| refusal(descriptions, error)),
+        };
+        Parsers {
+            reference: parser(Engine::Reference),
+            compiled: parser(Engine::Compiled),
+        }
+    }
+}
+
+/// Why a description gives no parser, without the place of the directory.
+fn refusal(descriptions: &Path, error: Error) -> NotRun {
+    match error {
+        Error::Load(error) => {
+            let root = fs::canonicalize(descriptions);
+            let root = root.as_deref().unwrap_or(descriptions);
+            let file = error.file.strip_prefix(root).unwrap_or_else(|_| {
+                let name = error.file.file_name();
+                Path::new(name.unwrap_or_default())
+            });
+            NotRun::BadDescription(format!("{}: {}", file.display(), error.error))
+        }
+        Error::Refused(constructs) => {
+            let constructs: BTreeSet<String> =
+                constructs.into_iter().map(|one| one.construct).collect();
+            NotRun::Refused(constructs.into_iter().collect())
+        }
+        Error::Compile(error) => NotRun::NotCompiled(error.to_string()),
+    }
+}
+
+/// The bytes of a file of the store, once it is what the manifest says.
+fn held(store: &Path, entry: &Entry) -> Result<Vec<u8>, NotRun> {
+    let unreadable = |error: std::io::Error| NotRun::Unreadable(error.to_string());
+    match store::state(store, entry).map_err(unreadable)? {
+        State::Right => fs::read(store::place(store, entry)).map_err(unreadable),
+        State::Missing => Err(NotRun::Missing),
+        State::Differs => Err(NotRun::Differs),
+    }
+}
+
+/// Reads one file with the parsers of its type.
+fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
+    let size = input.len() as u64;
+    let check = |parser: &Result<Parser, NotRun>| match parser {
+        Ok(parser) => Outcome::of(parser.check(input), size),
+        Err(why) => Outcome::NotRun(why.clone()),
+    };
+    let reference = check(&parsers.reference);
+    let compiled = check(&parsers.compiled);
+    let data = match (&parsers.reference, &parsers.compiled) {
+        (Ok(one), Ok(other)) if reference.matches() || compiled.matches() => {
+            match size <= DATA_LIMIT {
+                true => Data::compare(&one.parse(input), &other.parse(input)),
+                false => Data::TooLarge,
+            }
+        }
+        _ => Data::NotAsked,
+    };
+    let unread = parsers
+        .reference
+        .as_ref()
+        .ok()
+        .map(|one| one.unread().len());
+    Row {
+        kind: entry.kind.clone(),
+        path: entry.path.clone(),
+        size: entry.size,
+        reference,
+        compiled,
+        data,
+        unread,
+    }
+}
+
+/// Reads every file the manifest names, in its order. `failed` is told of
+/// each thing that keeps the whole from passing: a description once, a file
+/// each time.
+pub fn read(
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    failed: &mut dyn FnMut(&str),
+) -> Vec<Row> {
+    let mut types: HashMap<&str, Parsers> = HashMap::new();
+    let mut rows = Vec::new();
+    for entry in entries {
+        let name = format!(
+            "{}/{} ({} of {})",
+            entry.kind, entry.hash, entry.path, entry.source
+        );
+        let input = match held(store, entry) {
+            Ok(input) => input,
+            Err(why) => {
+                failed(&format!("{name}: {why}"));
+                rows.push(Row {
+                    kind: entry.kind.clone(),
+                    path: entry.path.clone(),
+                    size: entry.size,
+                    reference: Outcome::NotRun(why.clone()),
+                    compiled: Outcome::NotRun(why),
+                    data: Data::NotAsked,
+                    unread: None,
+                });
+                continue;
+            }
+        };
+        let parsers = types.entry(&entry.kind).or_insert_with(|| {
+            let parsers = Parsers::new(descriptions, &entry.kind);
+            let one = parsers.reference.as_ref().err();
+            let other = parsers.compiled.as_ref().err();
+            if let Some(why) = one.or(other) {
+                failed(&format!("{}: {why}", entry.kind));
+            }
+            parsers
+        });
+        let row = row(parsers, entry, &input);
+        // What stopped a parser was said with its type.
+        if !row.passed() && row.reference.ran() && row.compiled.ran() {
+            let (reference, compiled, data) = (&row.reference, &row.compiled, &row.data);
+            failed(&format!(
+                "{name}: reference {reference}; compiled {compiled}; data {data}"
+            ));
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// Text for a table cell.
+fn plain(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+/// Text for a table cell, as code.
+fn code(text: &str) -> String {
+    let text = plain(text);
+    // A backtick inside needs a longer fence.
+    if text.contains('`') {
+        format!("`` {text} ``")
+    } else {
+        format!("`{text}`")
+    }
+}
+
+/// A line of the table of totals: its title and what it counts.
+type Total = (&'static str, fn(&Outcome) -> bool);
+
+const TOTALS: [Total; 8] = [
+    ("Read whole", |one| *one == Outcome::Whole),
+    ("Read in part", |one| matches!(one, Outcome::Part(_))),
+    ("Does not match", |one| *one == Outcome::NoMatch),
+    ("Gave up", |one| matches!(one, Outcome::GaveUp(_))),
+    ("Not run: file missing or differing", |one| {
+        matches!(
+            one,
+            Outcome::NotRun(NotRun::Missing | NotRun::Differs | NotRun::Unreadable(_))
+        )
+    }),
+    ("Not run: description missing or unreadable", |one| {
+        matches!(
+            one,
+            Outcome::NotRun(NotRun::NoDescription | NotRun::BadDescription(_))
+        )
+    }),
+    ("Not run: description refused", |one| {
+        matches!(one, Outcome::NotRun(NotRun::Refused(_)))
+    }),
+    ("Not run: not compiled", |one| {
+        matches!(one, Outcome::NotRun(NotRun::NotCompiled(_)))
+    }),
+];
+
+const COLUMNS: &str = "\
+Each file is checked by both engines. `whole`: the description reads every
+byte. `part: N`: it reads N bytes, fewer than the file holds. `no match`: the
+file is not what the description says. `gave up`: the engine stopped before
+it could tell. `not run`: says why.
+
+\"Agree\" says whether the two answers are the same. \"Data\" compares the
+JSON the two engines write, for a file that matches and is at most 1 MiB:
+`same`, `differs`, `none` with the reason when neither writes it, `-` when
+there is nothing to compare.
+
+In the table of types, a file on which the engines disagree counts under
+\"Disagree\" only, and one they did not both read under \"Not read\".
+\"Unread\" is the number of instances the parser of the type leaves out, `-`
+when there is no parser.
+";
+
+/// The counts of one type.
+#[derive(Default)]
+struct Type<'a> {
+    name: &'a str,
+    /// Whole, in part, no match, not read, disagree.
+    counts: [usize; 5],
+    unread: Option<usize>,
+}
+
+impl Type<'_> {
+    fn add(&mut self, row: &Row) {
+        let at = match (row.disagree(), &row.reference, &row.compiled) {
+            (true, ..) => 4,
+            (false, Outcome::Whole, Outcome::Whole) => 0,
+            (false, Outcome::Part(_), Outcome::Part(_)) => 1,
+            (false, Outcome::NoMatch, Outcome::NoMatch) => 2,
+            _ => 3,
+        };
+        self.counts[at] += 1;
+        self.unread = self.unread.or(row.unread);
+    }
+}
+
+/// The counts of each type, in the order the types first come.
+fn types(rows: &[Row]) -> Vec<Type<'_>> {
+    let mut places = HashMap::new();
+    let mut types: Vec<Type> = Vec::new();
+    for row in rows {
+        let at = *places.entry(row.kind.as_str()).or_insert(types.len());
+        if at == types.len() {
+            types.push(Type {
+                name: &row.kind,
+                ..Type::default()
+            });
+        }
+        types[at].add(row);
+    }
+    types
+}
+
+/// The report of these rows. `source` lines open it and say what was read
+/// with what.
+pub fn render(rows: &[Row], source: &[String]) -> String {
+    let count = |of: &dyn Fn(&Row) -> bool| rows.iter().filter(|row| of(row)).count();
+    let types = types(rows);
+    let mut out = String::from("# The corpus read by both engines\n\n");
+    let w = &mut out;
+    for line in source {
+        writeln!(w, "- {line}").unwrap();
+    }
+    writeln!(w, "- Files named: {}", rows.len()).unwrap();
+    writeln!(w, "- Types: {}", types.len()).unwrap();
+    writeln!(w, "\n{COLUMNS}").unwrap();
+
+    writeln!(w, "## Totals\n").unwrap();
+    writeln!(w, "| | Reference | Compiled |\n|---|---:|---:|").unwrap();
+    for (what, is) in TOTALS {
+        let reference = count(&|row| is(&row.reference));
+        let compiled = count(&|row| is(&row.compiled));
+        writeln!(w, "| {what} | {reference} | {compiled} |").unwrap();
+    }
+    let both = count(&|row| row.agree().is_some());
+    let agree = count(&|row| row.agree() == Some(true));
+    writeln!(w, "\n- Engines agree: {agree} of {both} files both ran on").unwrap();
+    let same = count(&|row| row.data == Data::Same);
+    let differs = count(&|row| row.data == Data::Differs);
+    let none = count(&|row| matches!(row.data, Data::NotGiven(_)));
+    let large = count(&|row| row.data == Data::TooLarge);
+    writeln!(
+        w,
+        "- Data: {same} same, {differs} differ, {none} not written, {large} over 1 MiB"
+    )
+    .unwrap();
+
+    writeln!(w, "\n## Types\n").unwrap();
+    writeln!(
+        w,
+        "| Type | Files | Whole | In part | No match | Not read | Disagree | Unread |"
+    )
+    .unwrap();
+    writeln!(w, "|---|---:|---:|---:|---:|---:|---:|---:|").unwrap();
+    for one in &types {
+        let name = code(one.name);
+        let files: usize = one.counts.iter().sum();
+        let [whole, part, no, not, disagree] = one.counts;
+        let unread = one.unread.map_or("-".into(), |unread| unread.to_string());
+        writeln!(
+            w,
+            "| {name} | {files} | {whole} | {part} | {no} | {not} | {disagree} | {unread} |"
+        )
+        .unwrap();
+    }
+
+    writeln!(w, "\n## Files\n").unwrap();
+    writeln!(
+        w,
+        "| Type | File | Size | Reference | Compiled | Agree | Data |"
+    )
+    .unwrap();
+    writeln!(w, "|---|---|---:|---|---|---|---|").unwrap();
+    for row in rows {
+        let agree = match row.agree() {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "-",
+        };
+        writeln!(
+            w,
+            "| {} | {} | {} | {} | {} | {agree} | {} |",
+            code(&row.kind),
+            code(&row.path),
+            row.size,
+            plain(&row.reference.to_string()),
+            plain(&row.compiled.to_string()),
+            plain(&row.data.to_string()),
+        )
+        .unwrap();
+    }
+    out
+}
