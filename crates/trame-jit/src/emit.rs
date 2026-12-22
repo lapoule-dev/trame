@@ -1,14 +1,17 @@
 //! From a plan to Cranelift's intermediate representation.
 //!
-//! One function per rule. Nothing here depends on the process that builds
-//! it: no address is written into the code, tables of byte sets are reached
-//! through the context, and rules call each other by index. The same plan
-//! gives the same text on every machine of one kind.
+//! One function per rule, compiled as a unit (`trame_core::plan::Unit`):
+//! the code depends on the body of the rule and on nothing else of its
+//! plan. It holds no address, no index of a rule and no index of a field.
+//! What differs from one use of a unit to the next is in a record the
+//! function is handed: the rules it calls, the fields it records. The same
+//! unit gives the same text on every machine of one kind, and its machine
+//! code calls nothing by name, so it runs wherever it is put.
 //!
 //! Every function has the signature
-//! `(context, position, limit, depth, parameters...) -> result`, all 64-bit
-//! integers. The result is the position after the rule, or one of the
-//! negative codes below.
+//! `(context, record, position, limit, depth, parameters...) -> result`,
+//! all 64-bit integers. The result is the position after the rule, or one
+//! of the negative codes below.
 //!
 //! Inside a function the position and the slots are variables; the limit of
 //! the current view is a value handed down, so leaving a sub-view restores
@@ -18,13 +21,14 @@
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, Block, Endianness, ExtFuncData, ExternalName, FuncRef, Function, InstBuilder,
-    MemFlagsData, Signature, UserExternalName, UserFuncName, Value, types,
+    AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature,
+    UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
-use trame_core::plan::{ByteSet, MAX_DEPTH, Num, NumOp, Op, Plan, Rule, Span};
+use trame_core::plan::{ByteSet, MAX_DEPTH, Num, NumOp, Op, Rule, Span, Unit};
 use trame_core::prim::{Kind, Order, Prim};
 
 /// The rule does not match.
@@ -41,15 +45,42 @@ pub(crate) struct Context {
     pub spans: *mut Span,
     pub span_len: u64,
     pub span_cap: u64,
-    /// One table of 256 bytes per byte set that needs one.
-    pub tables: *const u8,
+}
+
+/// What a function is handed besides the context: a record, made when a
+/// program is put together. Words of eight bytes: the address of the tables
+/// of the unit, then for each rule it calls the address of its code and
+/// that of its record, then the field each of its field numbers stands for.
+pub(crate) mod record {
+    /// The most rules a unit may call, and the most fields it may record:
+    /// every place in a record is then well inside what an offset holds.
+    pub const MOST: usize = 1 << 16;
+
+    /// The word that holds the address of the tables.
+    pub const TABLES: usize = 0;
+
+    /// The word that holds the address of the code of a call. The address
+    /// of its record is in the next one.
+    pub fn code(call: usize) -> usize {
+        1 + 2 * call
+    }
+
+    /// The word that holds the field of a field number, in a unit that
+    /// calls `calls` rules.
+    pub fn field(calls: usize, number: usize) -> usize {
+        code(calls) + number
+    }
+
+    /// How many words the record of a unit takes.
+    pub fn words(calls: usize, fields: usize) -> usize {
+        field(calls, fields)
+    }
 }
 
 const INPUT: i32 = offset_of!(Context, input) as i32;
 const SPANS: i32 = offset_of!(Context, spans) as i32;
 const SPAN_LEN: i32 = offset_of!(Context, span_len) as i32;
 const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
-const TABLES: i32 = offset_of!(Context, tables) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -135,7 +166,7 @@ impl Tables {
 /// The signature of a rule that takes `params` parameters.
 pub(crate) fn signature(conv: CallConv, params: usize) -> Signature {
     let mut signature = Signature::new(conv);
-    let count = 4 + params;
+    let count = 5 + params;
     signature
         .params
         .extend((0..count).map(|_| AbiParam::new(I64)));
@@ -143,44 +174,32 @@ pub(crate) fn signature(conv: CallConv, params: usize) -> Signature {
     signature
 }
 
-/// One function per rule of a checked plan, and the tables they use.
-pub(crate) fn functions(plan: &Plan, machine: &dyn TargetIsa) -> (Vec<Function>, Tables) {
+/// The function of a rule of a checked plan, as the unit it is, and the
+/// tables it uses.
+pub(crate) fn function(rule: &Rule, unit: &Unit, machine: &dyn TargetIsa) -> (Function, Tables) {
     let (conv, config) = (machine.default_call_conv(), machine.frontend_config());
     let mut tables = Tables::default();
     let mut context = FunctionBuilderContext::new();
-    let nesting: Vec<usize> = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
-    let build = |(index, rule): (usize, &Rule)| {
-        let name = UserFuncName::user(0, index as u32);
-        let mut function = Function::with_name_signature(name, signature(conv, rule.params));
-        let calls: Vec<FuncRef> = plan
-            .rules
-            .iter()
-            .enumerate()
-            .map(|(callee, target)| {
-                let signature = function.import_signature(signature(conv, target.params));
-                let name = function
-                    .declare_imported_user_function(UserExternalName::new(0, callee as u32));
-                function.import_function(ExtFuncData {
-                    name: ExternalName::user(name),
-                    signature,
-                    colocated: true,
-                    patchable: false,
-                })
-            })
-            .collect();
-        let builder = FunctionBuilder::new(&mut function, &mut context);
-        Emit::rule(builder, config, rule, nesting[index], &calls, &mut tables);
-        function
-    };
-    let functions = plan.rules.iter().enumerate().map(build).collect();
-    (functions, tables)
+    // Every unit has the same name: nothing refers to a function by name.
+    let name = UserFuncName::user(0, 0);
+    let mut function = Function::with_name_signature(name, signature(conv, rule.params));
+    let builder = FunctionBuilder::new(&mut function, &mut context);
+    Emit::rule(builder, config, conv, rule, unit, &mut tables);
+    (function, tables)
 }
 
 struct Emit<'a, 'b> {
     b: FunctionBuilder<'b>,
-    calls: &'a [FuncRef],
+    conv: CallConv,
+    /// The number the unit gives each rule it calls, and how many it calls.
+    calls: HashMap<usize, usize>,
+    /// The number the unit gives each field it records.
+    fields: HashMap<u32, usize>,
+    /// The signatures of the rules called so far, by number of arguments.
+    signatures: Vec<(usize, SigRef)>,
     tables: &'a mut Tables,
     context: Value,
+    record: Value,
     input: Value,
     spans: Value,
     table_base: Value,
@@ -196,6 +215,11 @@ struct Emit<'a, 'b> {
 /// Memory that is known to be there: a field of the context or of a span.
 fn field() -> MemFlagsData {
     MemFlagsData::new().with_notrap().with_aligned(true)
+}
+
+/// A word of the record, which nothing writes while a program runs.
+fn linked() -> MemFlagsData {
+    field().with_readonly(true)
 }
 
 /// Bytes of the input, read after a check against the limit of the view.
@@ -223,18 +247,18 @@ impl<'a, 'b> Emit<'a, 'b> {
     fn rule(
         mut b: FunctionBuilder<'b>,
         config: TargetFrontendConfig,
+        conv: CallConv,
         rule: &Rule,
-        nesting: usize,
-        calls: &'a [FuncRef],
+        unit: &Unit,
         tables: &'a mut Tables,
     ) {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let params = b.block_params(entry).to_vec();
-        let (context, limit, depth) = (params[0], params[2], params[3]);
+        let (context, record, limit, depth) = (params[0], params[1], params[3], params[4]);
         let pos = b.declare_var(I64);
-        b.def_var(pos, params[1]);
+        b.def_var(pos, params[2]);
         let result = b.declare_var(I64);
         let zero = b.ins().iconst(I64, 0);
         b.def_var(result, zero);
@@ -242,7 +266,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         let slots: Vec<Variable> = (0..rule.slots)
             .map(|slot| {
                 let variable = b.declare_var(I64);
-                b.def_var(variable, params.get(4 + slot).copied().unwrap_or(zero));
+                b.def_var(variable, params.get(5 + slot).copied().unwrap_or(zero));
                 variable
             })
             .collect();
@@ -252,9 +276,13 @@ impl<'a, 'b> Emit<'a, 'b> {
             spans: zero,
             table_base: zero,
             b,
-            calls,
+            conv,
+            calls: (unit.calls.iter().copied().zip(0..)).collect(),
+            fields: (unit.fields.iter().copied().zip(0..)).collect(),
+            signatures: Vec::new(),
             tables,
             context,
+            record,
             depth,
             pos,
             slots,
@@ -262,6 +290,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             leave,
         };
         // A rule is refused for the depth it could reach, as in the reference engine.
+        let nesting = rule.body.nesting();
         let deepest = emit.b.ins().iadd_imm_s(depth, nesting as i64);
         let shallow =
             emit.b
@@ -271,7 +300,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         emit.guard(shallow, too_deep);
         emit.input = emit.b.ins().load(I64, field(), context, INPUT);
         emit.spans = emit.b.ins().load(I64, field(), context, SPANS);
-        emit.table_base = emit.b.ins().load(I64, field(), context, TABLES);
+        emit.table_base = emit.word(record::TABLES);
         let fail = emit.b.create_block();
         emit.op(&rule.body, limit, fail, 1);
         let end = emit.b.use_var(pos);
@@ -283,6 +312,23 @@ impl<'a, 'b> Emit<'a, 'b> {
         emit.b.ins().return_(&[code]);
         emit.b.seal_all_blocks();
         emit.b.finalize(config);
+    }
+
+    /// A word of the record.
+    fn word(&mut self, index: usize) -> Value {
+        // In range: a unit calls and records `record::MOST` things at most.
+        let offset = 8 * index as i32;
+        self.b.ins().load(I64, linked(), self.record, offset)
+    }
+
+    /// The signature of a rule that takes `params` parameters, declared once.
+    fn signature(&mut self, params: usize) -> SigRef {
+        if let Some((_, known)) = self.signatures.iter().find(|(count, _)| *count == params) {
+            return *known;
+        }
+        let declared = self.b.import_signature(signature(self.conv, params));
+        self.signatures.push((params, declared));
+        declared
     }
 
     /// Fills `block` so that it leaves the function with `code`.
@@ -520,11 +566,15 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.restore(mark);
             }
             Op::Call { rule, args } => {
+                // Which rule is called, and what it is handed, is in the record.
+                let code = record::code(self.calls[rule]);
+                let (code, theirs) = (self.word(code), self.word(code + 1));
                 let pos = self.pos();
                 let depth = self.b.ins().iadd_imm_s(self.depth, level);
-                let mut values = vec![self.context, pos, limit, depth];
+                let mut values = vec![self.context, theirs, pos, limit, depth];
                 values.extend(args.iter().map(|arg| self.num(arg, limit)));
-                let call = self.b.ins().call(self.calls[*rule], &values);
+                let signature = self.signature(args.len());
+                let call = self.b.ins().call_indirect(signature, code, &values);
                 let end = self.b.inst_results(call)[0];
                 // A negative result is a failure, or something that ends the run.
                 let matched = self
@@ -557,7 +607,9 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let pos = self.pos();
                 self.b.ins().store(field(), pos, span, SPAN_START);
                 self.b.ins().store(field(), pos, span, SPAN_END);
-                let index = self.b.ins().iconst(types::I32, i64::from(*index));
+                // Which field this is in the plan is in the record.
+                let index = self.word(record::field(self.calls.len(), self.fields[index]));
+                let index = self.b.ins().ireduce(types::I32, index);
                 self.b.ins().store(field(), index, span, SPAN_FIELD);
                 let more = self.b.ins().iadd_imm_s(count, 1);
                 self.b.ins().store(field(), more, self.context, SPAN_LEN);

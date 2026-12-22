@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use trame_core::plan::{Plan, Span, known, run};
-use trame_jit::{Program, ir};
+use trame_jit::{Program, Units, ir};
 
 /// xorshift64*, the generator of the tests: small, fixed, good enough.
 struct Rng(u64);
@@ -606,8 +606,10 @@ fn sample(name: &str) -> Vec<u8> {
 
 fn compile_table(timer: &Timer) {
     println!("\n## From a plan to code\n");
-    println!("| Plan | Rules | Text of the IR | Plan to text | Plan to code | Text to code |");
-    println!("|---|---:|---:|---:|---:|---:|");
+    println!(
+        "| Plan | Rules | Units | Text of the IR | Plan to text | Plan to code | Text to code | Units already compiled |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|");
     let plans = [
         ("PNG", known::png()),
         ("RIFF", known::riff()),
@@ -617,22 +619,31 @@ fn compile_table(timer: &Timer) {
         ("YAML", known::yaml()),
         ("ASCII lines", known::ascii_lines()),
     ];
-    let texts: Vec<String> = plans.iter().map(|(_, plan)| ir(plan).unwrap()).collect();
+    let texts: Vec<_> = plans.iter().map(|(_, plan)| ir(plan).unwrap()).collect();
+    // What compiling a plan costs once all its units are there.
+    let units = Units::new();
+    for (_, plan) in &plans {
+        units.compile(plan).unwrap();
+    }
+    let units = &units;
     let mut calls = Vec::new();
     for ((_, plan), text) in plans.iter().zip(&texts) {
         calls.push(call(|| ir(plan).unwrap().len()));
         calls.push(call(|| Program::compile(plan).unwrap()));
         calls.push(call(|| Program::from_ir(plan, text).unwrap()));
+        calls.push(call(|| units.compile(plan).unwrap()));
     }
     let times = timer.time(&mut calls);
-    for (((name, plan), text), times) in plans.iter().zip(&texts).zip(times.chunks(3)) {
+    for (((name, plan), text), times) in plans.iter().zip(&texts).zip(times.chunks(4)) {
+        let bytes: usize = text.iter().map(|(_, text)| text.len()).sum();
         println!(
-            "| {name} | {} | {} bytes | {} | {} | {} |",
+            "| {name} | {} | {} | {bytes} bytes | {} | {} | {} | {} |",
             plan.rules.len(),
             text.len(),
             pretty_time(times[0]),
             pretty_time(times[1]),
-            pretty_time(times[2])
+            pretty_time(times[2]),
+            pretty_time(times[3])
         );
     }
 }

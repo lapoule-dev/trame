@@ -5,9 +5,16 @@
 //! `trame_core::plan` gives, for every plan and every input: same match,
 //! same end, same spans, same error. The tests of this crate compare the two.
 //!
-//! A program can also travel. [`ir`] prints the intermediate representation
-//! of a plan as text, and [`Program::from_ir`] compiles that text on a
-//! machine of the same kind without building it again.
+//! Code is compiled piece by piece. Each rule is compiled as a unit
+//! (`trame_core::plan::Unit`): code that depends on the body of the rule
+//! and on nothing else of its plan. [`Units`] keeps what it compiled, so a
+//! rule that is the same unit as one already compiled, in the same plan or
+//! in another, is not compiled again. A program is the code of its rules
+//! and one record per rule that ties them together.
+//!
+//! A unit can also travel. [`ir`] prints the intermediate representation
+//! of the units of a plan as text, and [`Units::learn`] compiles that text
+//! on a machine of the same kind without building it again.
 //!
 //! This is the only crate of the workspace that generates code and calls
 //! it, and so the only one with `unsafe`. Each use says why it is sound.
@@ -21,10 +28,12 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module, default_libcall_names};
-use emit::Context;
+use emit::{Context, record};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::OnceLock;
-use trame_core::plan::{Error, Parsed, Plan, PlanError, Span};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use trame_core::hash::Hash;
+use trame_core::plan::{Error, Parsed, Plan, PlanError, Rule, Span, Unit};
 
 /// Why a plan could not be compiled.
 #[derive(Debug)]
@@ -75,110 +84,247 @@ fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
         .map_err(|what| CompileError::Machine(what.clone()))
 }
 
-/// The intermediate representation of a plan, as text: one Cranelift
-/// function per rule. The same plan gives the same text.
-pub fn ir(plan: &Plan) -> Result<String, CompileError> {
+/// Each rule of a plan as a unit, once the plan is checked and every unit
+/// is known to fit a record.
+fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
     plan.check().map_err(CompileError::Plan)?;
-    let (functions, _) = emit::functions(plan, machine()?.as_ref());
-    Ok(functions
-        .iter()
-        .map(|function| function.display().to_string())
-        .collect())
+    let units: Vec<Unit> = plan.rules.iter().map(Rule::unit).collect();
+    for (rule, unit) in units.iter().enumerate() {
+        let refused = |count: usize, things: &str| {
+            let what = format!("{count} {things}, at most {}", record::MOST);
+            Err(CompileError::Plan(PlanError { rule, what }))
+        };
+        if unit.calls.len() > record::MOST {
+            return refused(unit.calls.len(), "rules called");
+        }
+        if unit.fields.len() > record::MOST {
+            return refused(unit.fields.len(), "fields recorded");
+        }
+    }
+    Ok(units)
 }
 
-type Entry = unsafe extern "C" fn(*mut Context, i64, i64, i64) -> i64;
+/// The intermediate representation of each unit of a plan, as text, with
+/// the key of the unit: one Cranelift function each. A unit that several
+/// rules share comes once. The same unit gives the same text.
+pub fn ir(plan: &Plan) -> Result<Vec<(Hash, String)>, CompileError> {
+    let (units, machine) = (units(plan)?, machine()?);
+    let mut seen = HashSet::new();
+    let mut texts = Vec::new();
+    for (rule, unit) in plan.rules.iter().zip(&units) {
+        if seen.insert(unit.key) {
+            let (function, _) = emit::function(rule, unit, machine.as_ref());
+            texts.push((unit.key, function.display().to_string()));
+        }
+    }
+    Ok(texts)
+}
 
-/// A plan compiled to machine code.
-pub struct Program {
-    /// Kept only to free the code when the program is dropped.
+/// The machine code of one unit.
+struct Code {
+    /// Kept only to free the code when its last user is dropped.
     module: Option<JITModule>,
-    entry: Entry,
+    start: *const u8,
+    /// One table of 256 bytes per byte set that needs one.
     tables: Vec<u8>,
 }
 
-// SAFETY: once built, a program is only read. `run` uses `entry`, a pointer
-// to code that is never written again, and `tables`; it never touches
-// `module`, whose only later use is to be freed by `drop`, which has
-// exclusive access. Nothing in it is tied to the thread that built it.
-unsafe impl Send for Program {}
-// SAFETY: as above: `run` takes `&self` and shares nothing that changes.
-unsafe impl Sync for Program {}
+// SAFETY: once built, code is only run and its tables only read. `start`
+// points to code that is never written again, and nothing touches `module`
+// but `drop`, which has exclusive access. Nothing in it is tied to the
+// thread that built it.
+unsafe impl Send for Code {}
+// SAFETY: as above: whoever shares it only reads.
+unsafe impl Sync for Code {}
 
-impl Program {
-    /// Compiles a plan.
-    pub fn compile(plan: &Plan) -> Result<Program, CompileError> {
-        plan.check().map_err(CompileError::Plan)?;
-        let (functions, tables) = emit::functions(plan, machine()?.as_ref());
-        Program::build(functions, tables.bytes())
-    }
-
-    /// Compiles the text that [`ir`] gave for this plan, here or on another
-    /// machine of the same kind.
-    ///
-    /// The text is trusted: a plan is checked before it runs, generated code
-    /// is not. Give this only what [`ir`] printed for the same plan.
-    pub fn from_ir(plan: &Plan, text: &str) -> Result<Program, CompileError> {
-        plan.check().map_err(CompileError::Plan)?;
-        let (expected, tables) = emit::functions(plan, machine()?.as_ref());
-        let functions = cranelift_reader::parse_functions(text)
-            .map_err(|error| CompileError::Ir(error.to_string()))?;
-        if functions.len() != expected.len() {
-            let (found, wanted) = (functions.len(), expected.len());
-            return Err(CompileError::Ir(format!(
-                "{found} functions for {wanted} rules"
-            )));
-        }
-        for (index, (function, expected)) in functions.iter().zip(&expected).enumerate() {
-            if function.signature != expected.signature {
-                return Err(CompileError::Ir(format!(
-                    "rule {index} has another signature"
-                )));
-            }
-        }
-        Program::build(functions, tables.bytes())
-    }
-
-    fn build(functions: Vec<Function>, tables: Vec<u8>) -> Result<Program, CompileError> {
+impl Code {
+    fn build(function: Function, tables: Vec<u8>) -> Result<Code, CompileError> {
         let codegen =
             |error: cranelift_module::ModuleError| CompileError::Codegen(format!("{error:?}"));
+        // A module for this unit alone: its code names no other function,
+        // so nothing has to be resolved, and it is freed by itself.
         let mut module = JITModule::new(JITBuilder::with_isa(
             machine()?.clone(),
             default_libcall_names(),
         ));
-        // Rules call each other by index: a function's id is its rule's.
-        let mut ids = Vec::new();
-        for (index, function) in functions.iter().enumerate() {
-            let id = module.declare_function(
-                &format!("rule{index}"),
-                Linkage::Local,
-                &function.signature,
-            );
-            let id = id.map_err(codegen)?;
-            assert_eq!(
-                id.as_u32() as usize,
-                index,
-                "function ids follow rule indices"
-            );
-            ids.push(id);
-        }
+        let id = module
+            .declare_function("unit", Linkage::Local, &function.signature)
+            .map_err(codegen)?;
         let mut context = module.make_context();
-        for (id, function) in ids.iter().zip(functions) {
-            context.func = function;
-            module.define_function(*id, &mut context).map_err(codegen)?;
-            module.clear_context(&mut context);
-        }
+        context.func = function;
+        module.define_function(id, &mut context).map_err(codegen)?;
         module.finalize_definitions().map_err(codegen)?;
-        let code = module.get_finalized_function(ids[0]);
-        // SAFETY: `code` is the finished code of rule 0, which `emit` built
-        // with the signature (context, position, limit, depth) -> result,
-        // four 64-bit integers in the default calling convention of this
-        // machine, which for integers is that of `extern "C"`.
-        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code) };
-        Ok(Program {
+        let start = module.get_finalized_function(id);
+        Ok(Code {
             module: Some(module),
-            entry,
+            start,
             tables,
         })
+    }
+}
+
+impl Drop for Code {
+    fn drop(&mut self) {
+        if let Some(module) = self.module.take() {
+            // SAFETY: `start` points into this memory and is not used again:
+            // every program that runs this code holds a reference to it,
+            // and `drop` runs when the last one is gone.
+            unsafe { module.free_memory() };
+        }
+    }
+}
+
+/// The units compiled so far, kept for the programs to come.
+///
+/// Programs compiled through one `Units` share the code of the rules they
+/// have in common. A program keeps the code it uses: dropping or clearing
+/// the `Units` takes nothing from it.
+#[derive(Default)]
+pub struct Units {
+    known: Mutex<HashMap<Hash, Arc<Code>>>,
+}
+
+impl Units {
+    pub fn new() -> Units {
+        Units::default()
+    }
+
+    /// The map of units. Nothing leaves it half-changed, so it is still
+    /// good after a thread that held it panicked.
+    fn known(&self) -> MutexGuard<'_, HashMap<Hash, Arc<Code>>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many units are kept.
+    pub fn len(&self) -> usize {
+        self.known().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Forgets every unit. Programs keep theirs.
+    pub fn clear(&self) {
+        self.known().clear();
+    }
+
+    /// Keeps `code` for the unit `key`, unless another thread was first:
+    /// the code that is kept is the one every program gets.
+    fn keep(&self, key: Hash, code: Code) -> Arc<Code> {
+        let mut known = self.known();
+        known.entry(key).or_insert_with(|| Arc::new(code)).clone()
+    }
+
+    /// Compiles a plan: the rules whose unit is not kept yet are compiled,
+    /// the others reuse the code there is.
+    pub fn compile(&self, plan: &Plan) -> Result<Program, CompileError> {
+        let (units, machine) = (units(plan)?, machine()?);
+        let mut codes = Vec::with_capacity(units.len());
+        for (rule, unit) in plan.rules.iter().zip(&units) {
+            let kept = self.known().get(&unit.key).cloned();
+            codes.push(match kept {
+                Some(code) => code,
+                // Compiled outside the lock: other threads go on meanwhile.
+                None => {
+                    let (function, tables) = emit::function(rule, unit, machine.as_ref());
+                    self.keep(unit.key, Code::build(function, tables.bytes())?)
+                }
+            });
+        }
+        Ok(Program::link(&units, codes))
+    }
+
+    /// Compiles the units of this plan that are not kept yet from the text
+    /// [`ir`] gave for them, here or on another machine of the same kind.
+    /// Texts of other units are ignored.
+    ///
+    /// A text is trusted: a plan is checked before it runs, generated code
+    /// is not. Give this only what [`ir`] printed.
+    pub fn learn(&self, plan: &Plan, texts: &[(Hash, String)]) -> Result<(), CompileError> {
+        let (units, machine) = (units(plan)?, machine()?);
+        let texts: HashMap<&Hash, &String> = texts.iter().map(|(key, text)| (key, text)).collect();
+        for (rule, unit) in plan.rules.iter().zip(&units) {
+            let Some(text) = texts.get(&unit.key) else {
+                continue;
+            };
+            if self.known().contains_key(&unit.key) {
+                continue;
+            }
+            let mut functions = cranelift_reader::parse_functions(text)
+                .map_err(|error| CompileError::Ir(error.to_string()))?;
+            let function = match (functions.pop(), functions.len()) {
+                (Some(function), 0) => function,
+                (found, others) => {
+                    let count = others + usize::from(found.is_some());
+                    return Err(CompileError::Ir(format!(
+                        "{count} functions for unit {}",
+                        unit.key
+                    )));
+                }
+            };
+            let (expected, tables) = emit::function(rule, unit, machine.as_ref());
+            if function.signature != expected.signature {
+                return Err(CompileError::Ir(format!(
+                    "unit {} has another signature",
+                    unit.key
+                )));
+            }
+            self.keep(unit.key, Code::build(function, tables.bytes())?);
+        }
+        Ok(())
+    }
+}
+
+type Entry = unsafe extern "C" fn(*mut Context, *const u64, i64, i64, i64) -> i64;
+
+/// A plan compiled to machine code.
+pub struct Program {
+    /// The code of each rule. Records point into it and into its tables.
+    codes: Vec<Arc<Code>>,
+    /// One record per rule, one after the other, that of the first rule
+    /// first. Never changed or moved once the program is put together.
+    records: Vec<u64>,
+}
+
+impl Program {
+    /// Compiles a plan by itself, sharing code with no other program.
+    pub fn compile(plan: &Plan) -> Result<Program, CompileError> {
+        Units::new().compile(plan)
+    }
+
+    /// Compiles a plan from the text [`ir`] gave for it. See
+    /// [`Units::learn`]: a unit without a text is compiled from the plan.
+    pub fn from_ir(plan: &Plan, texts: &[(Hash, String)]) -> Result<Program, CompileError> {
+        let units = Units::new();
+        units.learn(plan, texts)?;
+        units.compile(plan)
+    }
+
+    /// Puts a program together: the record of each rule gets the address
+    /// of the code and of the record of every rule it calls.
+    fn link(units: &[Unit], codes: Vec<Arc<Code>>) -> Program {
+        let mut starts = Vec::with_capacity(units.len());
+        let mut words = 0;
+        for unit in units {
+            starts.push(words);
+            words += record::words(unit.calls.len(), unit.fields.len());
+        }
+        let mut records = vec![0u64; words];
+        let base = records.as_ptr();
+        for ((unit, code), start) in units.iter().zip(&codes).zip(&starts) {
+            let record = &mut records[*start..];
+            record[record::TABLES] = code.tables.as_ptr() as u64;
+            for (number, called) in unit.calls.iter().enumerate() {
+                let word = record::code(number);
+                record[word] = codes[*called].start as u64;
+                record[word + 1] = base.wrapping_add(starts[*called]) as u64;
+            }
+            for (number, field) in unit.fields.iter().enumerate() {
+                record[record::field(unit.calls.len(), number)] = u64::from(*field);
+            }
+        }
+        Program { codes, records }
     }
 
     /// Runs the program over an input. `Ok(None)` means the input does not
@@ -194,25 +340,45 @@ impl Program {
     /// the spans only when the answer is `Ok(Some(end))`.
     pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
         spans.clear();
+        // SAFETY: `start` is the finished code of the first rule, which
+        // `emit` built with the signature
+        // (context, record, position, limit, depth) -> result, five 64-bit
+        // integers in the default calling convention of this machine, which
+        // for integers is that of `extern "C"`. A checked plan gives its
+        // first rule no parameter.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(self.codes[0].start) };
         loop {
             let mut context = Context {
                 input: input.as_ptr(),
                 spans: spans.as_mut_ptr(),
                 span_len: 0,
                 span_cap: spans.capacity() as u64,
-                tables: self.tables.as_ptr(),
             };
-            // SAFETY: the code was generated by `emit` from a checked plan,
-            // or is the text `ir` printed for one. It reads `input` only
-            // below a limit that starts at `input.len()` and only shrinks:
-            // each read, of one byte or of several, comes after a
-            // comparison of what it takes with what is left to that limit. It
-            // writes spans only below `span_cap`, the capacity of `spans`.
-            // It reads tables only at `256 * index + byte` for the indices
-            // `emit` handed out, all inside `tables`. It keeps no pointer
-            // after it returns. A slice is never longer than `isize::MAX`,
-            // so the length fits.
-            let end = unsafe { (self.entry)(&mut context, 0, input.len() as i64, 0) };
+            // SAFETY: the code of every rule was generated by `emit` from a
+            // checked plan, or is the text `ir` printed for the same unit.
+            // It reads `input` only below a limit that starts at
+            // `input.len()` and only shrinks: each read, of one byte or of
+            // several, comes after a comparison of what it takes with what
+            // is left to that limit. It writes spans only below `span_cap`,
+            // the capacity of `spans`. Of its record it reads the words
+            // `link` filled for its unit and no other: the address of its
+            // tables, which it reads only at `256 * index + byte` for the
+            // indices `emit` handed out, all inside them; the code and the
+            // record of each rule it calls, both kept by this program as
+            // long as it lives, the code having the signature the call
+            // gives it since a checked plan passes each rule as many
+            // arguments as it takes; its fields. It keeps no pointer after
+            // it returns. A slice is never longer than `isize::MAX`, so the
+            // length fits.
+            let end = unsafe {
+                entry(
+                    &mut context,
+                    self.records.as_ptr(),
+                    0,
+                    input.len() as i64,
+                    0,
+                )
+            };
             match end {
                 emit::SPANS_FULL => {
                     // Start again with more room: the run has no other effect.
@@ -236,15 +402,4 @@ impl Program {
 /// fourfold, so that starting again costs a third more at most.
 fn more_room(capacity: usize) -> usize {
     capacity.saturating_mul(4).max(256)
-}
-
-impl Drop for Program {
-    fn drop(&mut self) {
-        if let Some(module) = self.module.take() {
-            // SAFETY: `entry` points into this memory and is not used again:
-            // `drop` has the only reference to the program, and no run
-            // outlives the `&self` it borrowed.
-            unsafe { module.free_memory() };
-        }
-    }
 }

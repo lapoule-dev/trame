@@ -4,8 +4,11 @@
 //! of `trame_core::plan::run`? On the real files, on damaged copies of them,
 //! on plans and inputs drawn at random, at the bounds.
 
-use crate::emit::{few_ranges, ranges};
-use crate::{CompileError, Program, ir, more_room};
+use crate::emit::{few_ranges, ranges, record};
+use crate::{CompileError, Program, Units, ir, more_room, units};
+use std::collections::HashMap;
+use std::sync::Arc;
+use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{ByteSet, Case, Error, MAX_DEPTH, Num, NumOp, Op, Plan, Rule, known, run};
 use trame_core::prim::Prim;
@@ -245,43 +248,358 @@ fn more_spans_than_there_was_room_for_are_all_kept() {
     assert_eq!(spans, run(&plan, b"7").unwrap().unwrap().spans);
 }
 
+/// Every text of the units of a plan, one after the other.
+fn text(plan: &Plan) -> String {
+    let texts = ir(plan).unwrap();
+    texts.into_iter().map(|(_, text)| text).collect()
+}
+
 #[test]
-fn a_program_travels_as_text() {
+fn a_unit_travels_as_text() {
     for (plan, _) in known_plans() {
         let name = plan.rules[0].name.clone();
-        let text = ir(&plan).unwrap();
-        // The same plan gives the same text: it can be the value of a cache.
-        assert_eq!(text, ir(&plan).unwrap(), "{name}");
-        assert_eq!(
-            text.matches("\nfunction ").count() + 1,
-            plan.rules.len(),
+        let texts = ir(&plan).unwrap();
+        // The same unit gives the same text: it can be the value of a cache.
+        assert_eq!(texts, ir(&plan).unwrap(), "{name}");
+        // One text per unit, under its key, and one function per text.
+        let mut keys: Vec<Hash> = plan.rules.iter().map(|rule| rule.unit().key).collect();
+        keys.dedup();
+        let mut distinct = keys.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(texts.len(), distinct.len(), "{name}");
+        for (key, text) in &texts {
+            assert!(keys.contains(key), "{name}");
+            assert_eq!(text.matches("function ").count(), 1, "{name}");
+        }
+        // What was learnt from the texts is not compiled from the plan.
+        let units = Units::new();
+        units.learn(&plan, &texts).unwrap();
+        assert_eq!(units.len(), texts.len(), "{name}");
+        let learnt: Vec<Arc<_>> = texts.iter().map(|(key, _)| kept(&units, key)).collect();
+        let program = units.compile(&plan).unwrap();
+        assert_eq!(units.len(), texts.len(), "{name}");
+        for code in &program.codes {
+            assert!(
+                learnt.iter().any(|known| Arc::ptr_eq(known, code)),
+                "{name}"
+            );
+        }
+        // Learning again changes nothing.
+        units.learn(&plan, &texts).unwrap();
+        assert!(
+            Arc::ptr_eq(&kept(&units, &texts[0].0), &learnt[0]),
             "{name}"
         );
-        let program = Program::from_ir(&plan, &text).unwrap();
         for (index, sample) in SAMPLES.iter().enumerate() {
             agree(&plan, &program, sample, &|| {
                 format!("{name} from text, on sample {index}")
             });
+            agree(
+                &plan,
+                &Program::from_ir(&plan, &texts).unwrap(),
+                sample,
+                &|| format!("{name} from text by itself, on sample {index}"),
+            );
         }
     }
     let (png, json) = (known::png(), known::json());
-    let refused = |plan: &Plan, text: &str| match Program::from_ir(plan, text) {
-        Err(CompileError::Ir(what)) => what,
-        Err(other) => panic!("another error: {other}"),
-        Ok(_) => panic!("accepted"),
+    // Texts of other units are left alone, and so are units without a text.
+    let units = Units::new();
+    units.learn(&json, &ir(&png).unwrap()).unwrap();
+    assert!(units.is_empty());
+    let some = &ir(&json).unwrap()[..2];
+    units.learn(&json, some).unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units.compile(&json).unwrap().run(JSON), run(&json, JSON));
+    assert_eq!(units.len(), json.rules.len());
+    // A text that is not the function of its unit is refused.
+    let refused = |plan: &Plan, key: Hash, text: &str| {
+        let units = Units::new();
+        let answer = units.learn(plan, &[(key, text.to_string())]);
+        assert!(units.is_empty());
+        match answer {
+            Err(CompileError::Ir(what)) => what,
+            Err(other) => panic!("another error: {other}"),
+            Ok(()) => panic!("accepted"),
+        }
     };
+    let key = png.rules[0].unit().key;
+    assert!(refused(&png, key, "function nonsense").contains("1:"));
+    let both = text(&png);
     assert_eq!(
-        refused(&json, &ir(&png).unwrap()),
-        "2 functions for 5 rules"
+        refused(&png, key, &both),
+        format!("2 functions for unit {key}")
     );
-    assert!(refused(&png, "function nonsense").contains("1:"));
+    assert_eq!(
+        refused(&png, key, ""),
+        format!("0 functions for unit {key}")
+    );
     // A rule with a parameter is not a rule without one.
     let with = rules(vec![(0, 0, call(1, [num(1)])), (1, 1, seq([]))]);
-    let without = rules(vec![(0, 0, call(1, [])), (0, 0, seq([]))]);
+    let without = one(0, seq([]));
+    let key = without.rules[0].unit().key;
+    let taking_one = &ir(&with).unwrap()[1].1;
     assert_eq!(
-        refused(&without, &ir(&with).unwrap()),
-        "rule 1 has another signature"
+        refused(&without, key, taking_one),
+        format!("unit {key} has another signature")
     );
+}
+
+/// The code kept for a unit.
+fn kept(units: &Units, key: &Hash) -> Arc<crate::Code> {
+    units.known().get(key).unwrap().clone()
+}
+
+#[test]
+fn a_rule_already_compiled_is_not_compiled_again() {
+    let units = Units::new();
+    assert!(units.is_empty());
+    let json = known::json();
+    let first = units.compile(&json).unwrap();
+    assert_eq!(units.len(), json.rules.len());
+    assert!(!units.is_empty());
+    let second = units.compile(&json).unwrap();
+    assert_eq!(units.len(), json.rules.len());
+    for (once, again) in first.codes.iter().zip(&second.codes) {
+        assert!(Arc::ptr_eq(once, again));
+    }
+    assert_eq!(second.run(JSON), run(&json, JSON));
+    // Inside one plan too: the mapping and the sequence of YAML are one
+    // unit, which records another field and calls another rule in each.
+    let yaml = known::yaml();
+    let program = units.compile(&yaml).unwrap();
+    assert_eq!(units.len(), json.rules.len() + yaml.rules.len() - 1);
+    let rule = |name: &str| yaml.rules.iter().position(|rule| rule.name == name);
+    let (map, seq) = (rule("map").unwrap(), rule("seq").unwrap());
+    assert!(Arc::ptr_eq(&program.codes[map], &program.codes[seq]));
+    assert_eq!(program.run(YAML), run(&yaml, YAML));
+    let fields = |name: &str| {
+        let field = yaml.fields.iter().position(|field| field == name).unwrap();
+        let spans = program.run(YAML).unwrap().unwrap().spans;
+        spans
+            .iter()
+            .filter(|span| span.field == field as u32)
+            .count()
+    };
+    assert!(fields("map") > 0 && fields("seq") > 0);
+    // A program compiled by itself shares nothing.
+    let alone = Program::compile(&json).unwrap();
+    assert!(!Arc::ptr_eq(&alone.codes[0], &first.codes[0]));
+    // Programs keep their code when the units are forgotten.
+    units.clear();
+    assert!(units.is_empty());
+    drop(units);
+    assert_eq!(first.run(JSON), run(&json, JSON));
+    assert_eq!(program.run(YAML), run(&yaml, YAML));
+}
+
+/// The same rules in another order, their fields numbered otherwise.
+fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
+    // The first rule stays the first: it is where a plan starts.
+    let mut order: Vec<usize> = (0..plan.rules.len()).collect();
+    for index in (2..order.len()).rev() {
+        order.swap(index, 1 + rng.below(index));
+    }
+    let mut place = vec![0; order.len()];
+    for (new, old) in order.iter().enumerate() {
+        place[*old] = new;
+    }
+    let turn = 1 + rng.below(plan.fields.len() + 1);
+    let count = plan.fields.len() + 2;
+    let renumber = |field: u32| (field + turn as u32) % count as u32;
+    fn moved(op: &Op, place: &[usize], renumber: &dyn Fn(u32) -> u32) -> Op {
+        let go = |op: &Op| moved(op, place, renumber);
+        let boxed = |op: &Op| Box::new(moved(op, place, renumber));
+        match op {
+            Op::Seq(items) => Op::Seq(items.iter().map(go).collect()),
+            Op::Choice(items) => Op::Choice(items.iter().map(go).collect()),
+            Op::Many { min, body } => Op::Many {
+                min: *min,
+                body: boxed(body),
+            },
+            Op::Times { count, body } => Op::Times {
+                count: count.clone(),
+                body: boxed(body),
+            },
+            Op::Sub { len, body } => Op::Sub {
+                len: len.clone(),
+                body: boxed(body),
+            },
+            Op::Switch { on, cases, default } => Op::Switch {
+                on: on.clone(),
+                cases: cases
+                    .iter()
+                    .map(|case| Case {
+                        lo: case.lo,
+                        hi: case.hi,
+                        body: go(&case.body),
+                    })
+                    .collect(),
+                default: default.as_deref().map(boxed),
+            },
+            Op::Ahead(body) => Op::Ahead(boxed(body)),
+            Op::Not(body) => Op::Not(boxed(body)),
+            Op::Call { rule, args } => Op::Call {
+                rule: place[*rule],
+                args: args.clone(),
+            },
+            Op::Field { field, body } => Op::Field {
+                field: renumber(*field),
+                body: boxed(body),
+            },
+            other => other.clone(),
+        }
+    }
+    let mut fields = vec![String::new(); count];
+    for (field, name) in plan.fields.iter().enumerate() {
+        fields[renumber(field as u32) as usize] = name.clone();
+    }
+    let rules = order.iter().map(|old| Rule {
+        name: format!("moved {}", plan.rules[*old].name),
+        body: moved(&plan.rules[*old].body, &place, &renumber),
+        ..plan.rules[*old].clone()
+    });
+    Plan {
+        rules: rules.collect(),
+        fields,
+    }
+}
+
+#[test]
+fn units_are_shared_by_plans_that_use_them_otherwise() {
+    // A rule that records two fields and calls two rules, and two rules to
+    // be called, used by one plan in one way and by another the other way.
+    let pair = |first: usize, second: usize, x: u32, y: u32| {
+        seq([
+            field(x, call(first, [num(1)])),
+            many(field(y, call(second, [num(2)]))),
+            end(),
+        ])
+    };
+    let letters = |set: &[u8]| times(slot(0), byte(ByteSet::of(set)));
+    let plan = |list: Vec<(usize, usize, Op)>| Plan {
+        fields: (0..6).map(|field| format!("f{field}")).collect(),
+        ..rules(list)
+    };
+    let here = plan(vec![
+        (0, 0, pair(1, 2, 0, 1)),
+        (1, 1, letters(b"a")),
+        (1, 1, letters(b"b")),
+    ]);
+    let there = plan(vec![
+        (0, 0, field(5, call(3, []))),
+        (1, 1, letters(b"b")),
+        (1, 1, letters(b"a")),
+        (0, 0, pair(1, 2, 4, 2)),
+    ]);
+    let units = Units::new();
+    let (first, second) = (
+        units.compile(&here).unwrap(),
+        units.compile(&there).unwrap(),
+    );
+    // The three rules of the first plan, and the first rule of the second.
+    assert_eq!(units.len(), 4);
+    assert!(Arc::ptr_eq(&first.codes[0], &second.codes[3]));
+    assert!(Arc::ptr_eq(&first.codes[1], &second.codes[2]));
+    assert!(Arc::ptr_eq(&first.codes[2], &second.codes[1]));
+    for input in [&b"abbbb"[..], b"baaaa", b"a", b"b", b"abb", b"aab", b""] {
+        agree(&here, &first, input, &|| format!("here, {input:?}"));
+        agree(&there, &second, input, &|| format!("there, {input:?}"));
+    }
+    // Each plan finds its own fields: what one reads as `a` then `b`s, the
+    // other reads as `b` then `a`s.
+    let fields = |program: &Program, input: &[u8]| {
+        let spans = program.run(input).unwrap().unwrap().spans;
+        spans.iter().map(|span| span.field).collect::<Vec<u32>>()
+    };
+    assert_eq!(fields(&first, b"abbbb"), [0, 1, 1]);
+    assert_eq!(fields(&second, b"baaaa"), [5, 4, 2, 2]);
+    assert_eq!(second.run(b"abbbb"), Ok(None));
+}
+
+#[test]
+fn a_unit_reaches_many_rules_and_fields_and_not_too_many() {
+    // Far more than one byte counts, each rule and each field its own.
+    let many_of = 300;
+    let mut list = vec![(
+        0,
+        0,
+        seq((0..many_of)
+            .map(|index| field(index as u32, call(1 + index, [])))
+            .collect::<Vec<Op>>()),
+    )];
+    list.extend((0..many_of).map(|index| (0, 0, lit(&[index as u8, (index >> 8) as u8]))));
+    let plan = Plan {
+        fields: (0..many_of).map(|field| format!("f{field}")).collect(),
+        ..rules(list)
+    };
+    let program = Program::compile(&plan).unwrap();
+    let mut input: Vec<u8> = (0..many_of)
+        .flat_map(|index| [index as u8, (index >> 8) as u8])
+        .collect();
+    let parsed = program.run(&input).unwrap().unwrap();
+    assert_eq!(Ok(Some(parsed.clone())), run(&plan, &input));
+    assert_eq!(parsed.spans.len(), many_of);
+    assert_eq!(parsed.spans[299].field, 299);
+    // The last rule called is the one that reads the last two bytes.
+    input[2 * many_of - 1] ^= 1;
+    agree(&plan, &program, &input, &|| "the last rule".to_string());
+    assert_eq!(program.run(&input), Ok(None));
+
+    // A record has room for so many rules and fields, and the plan is
+    // refused past that, before anything is compiled.
+    let calling = |count: usize| {
+        let mut list = vec![(
+            0,
+            0,
+            seq((0..count)
+                .map(|index| call(1 + index, []))
+                .collect::<Vec<Op>>()),
+        )];
+        list.extend((0..count).map(|_| (0, 0, end())));
+        rules(list)
+    };
+    let recording = |count: usize| Plan {
+        fields: vec![String::new(); count],
+        ..one(
+            0,
+            seq((0..count)
+                .map(|index| field(index as u32, end()))
+                .collect::<Vec<Op>>()),
+        )
+    };
+    let refusal = |plan: &Plan| match units(plan) {
+        Err(CompileError::Plan(error)) => error.to_string(),
+        Err(other) => panic!("another error: {other}"),
+        Ok(_) => "accepted".to_string(),
+    };
+    assert_eq!(record::MOST, 65_536);
+    assert_eq!(refusal(&calling(record::MOST)), "accepted");
+    assert_eq!(
+        refusal(&calling(record::MOST + 1)),
+        "rule 0: 65537 rules called, at most 65536"
+    );
+    assert_eq!(refusal(&recording(record::MOST)), "accepted");
+    assert_eq!(
+        refusal(&recording(record::MOST + 1)),
+        "rule 0: 65537 fields recorded, at most 65536"
+    );
+    let too_many = recording(record::MOST + 1);
+    assert!(matches!(
+        Program::compile(&too_many),
+        Err(CompileError::Plan(_))
+    ));
+    assert!(matches!(ir(&too_many), Err(CompileError::Plan(_))));
+    assert!(matches!(
+        Units::new().learn(&too_many, &[]),
+        Err(CompileError::Plan(_))
+    ));
+    // The record of a unit: its tables, two words a call, one a field.
+    assert_eq!(record::words(0, 0), 1);
+    assert_eq!(record::words(3, 5), 12);
+    assert_eq!([record::code(0), record::code(2)], [1, 5]);
+    assert_eq!([record::field(0, 0), record::field(3, 4)], [1, 11]);
 }
 
 #[test]
@@ -295,9 +613,16 @@ fn a_plan_that_fails_its_check_is_not_compiled() {
     }
     assert!(matches!(ir(&wrong), Err(CompileError::Plan(_))));
     assert!(matches!(
-        Program::from_ir(&wrong, ""),
+        Program::from_ir(&wrong, &[]),
         Err(CompileError::Plan(_))
     ));
+    let units = Units::new();
+    assert!(matches!(units.compile(&wrong), Err(CompileError::Plan(_))));
+    assert!(matches!(
+        units.learn(&wrong, &[]),
+        Err(CompileError::Plan(_))
+    ));
+    assert!(units.is_empty());
 }
 
 #[test]
@@ -484,9 +809,9 @@ fn errors_say_what_went_wrong_and_room_for_spans_grows_fourfold() {
     let wrong = one(0, call(3, []));
     let error = Program::compile(&wrong).err().unwrap();
     assert_eq!(error.to_string(), "rule 0: call to rule 3 of 1");
-    let error = Program::from_ir(&known::png(), "function nonsense")
-        .err()
-        .unwrap();
+    let png = known::png();
+    let nonsense = [(png.rules[0].unit().key, "function nonsense".to_string())];
+    let error = Program::from_ir(&png, &nonsense).err().unwrap();
     assert!(
         error
             .to_string()
@@ -919,15 +1244,43 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
     let cases = cases_to_draw(2_000);
     let mut rng = Rng(0x0074_7261_6d65);
     let (mut matched, mut failed, mut too_deep) = (0, 0, 0);
+    // Every plan is compiled through the same units, so that plans share
+    // code with the plans before them whenever a rule comes back.
+    let units = Units::new();
+    let (mut rules, mut compiled) = (0, 0);
+    let mut texts: HashMap<Hash, String> = HashMap::new();
     for case in 0..cases {
+        if case % 500 == 0 {
+            // Programs keep their code; a long draw does not keep it all.
+            compiled += units.len();
+            units.clear();
+        }
         let plan = drawn_plan(&mut rng);
         assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
-        let program = Program::compile(&plan)
+        let program = units
+            .compile(&plan)
             .unwrap_or_else(|error| panic!("case {case}: {error}\n{plan:?}"));
+        rules += plan.rules.len();
+        // The same rules in another order, with other fields: nothing new
+        // to compile, and the answer of the reference engine for that plan.
+        let twin = shuffled(&plan, &mut rng);
+        let before = units.len();
+        let twin_program = units.compile(&twin).unwrap();
+        assert_eq!(units.len(), before, "case {case}: {plan:?}\n{twin:?}");
+        if case < 300 {
+            // One key, one text, whatever plan the unit comes from.
+            for (key, text) in ir(&plan).unwrap().into_iter().chain(ir(&twin).unwrap()) {
+                let known = texts.entry(key).or_insert_with(|| text.clone());
+                assert_eq!(*known, text, "case {case}: {plan:?}\n{twin:?}");
+            }
+        }
         for _ in 0..6 {
             let input = drawn_input(&mut rng);
             agree(&plan, &program, &input, &|| {
                 format!("case {case}, input {input:?}\n{plan:?}")
+            });
+            agree(&twin, &twin_program, &input, &|| {
+                format!("case {case}, input {input:?}\n{twin:?}")
             });
             match run(&plan, &input) {
                 Ok(Some(_)) => matched += 1,
@@ -942,13 +1295,19 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
         share(matched) >= 10 && share(failed) >= 10 && too_deep > 0,
         "{matched} {failed} {too_deep}"
     );
+    // And the sharing only if rules did come back.
+    compiled += units.len();
+    assert!(
+        compiled * 10 < rules * 9,
+        "{compiled} units for {rules} rules"
+    );
 }
 
 /// These choices change no answer, so nothing above would notice them gone.
 /// They are why the code is generated at all: the text of the code is read.
 #[test]
 fn generated_code_takes_the_short_way() {
-    let count = |plan: &Plan, what: &str| ir(plan).unwrap().matches(what).count();
+    let count = |plan: &Plan, what: &str| text(plan).matches(what).count();
     // A literal is compared with the widest loads that cover it, the last
     // one overlapping the one before when the literal is long.
     let loads = |len: usize| {
