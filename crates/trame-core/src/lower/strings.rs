@@ -30,6 +30,12 @@
 //! for each part keeps which constant it is, among those it is compared
 //! with, or 0, or -1 when the string has no such part.
 //!
+//! A constant that an instance names (`ack` for `[65, 67, 75]`) is that
+//! constant where it is compared with what is read. Two values that are
+//! read and compared with each other, ordered or joined are refused by
+//! what is done with them, whichever structure holds them: a plan has no
+//! memory for the bytes of one while it looks at the other.
+//!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
 //! - The length of a string is how many characters it has. In UTF-8 that
@@ -223,6 +229,51 @@ impl Lowerer<'_> {
                 Some(self.bad(scope, construct))
             }
         }
+    }
+
+    /// An operation on two values when one of them is bytes or a string,
+    /// wherever it is read or written: nothing when none is known to be.
+    /// A constant that an instance names is that constant. What another
+    /// structure holds is refused here as what this one holds is, by what
+    /// is done with it.
+    pub(super) fn on_texts(
+        &mut self,
+        scope: &mut Scope,
+        op: BinOp,
+        a: &Expr,
+        b: &Expr,
+    ) -> Option<Num> {
+        let construct: fn(&str) -> String = match op {
+            BinOp::Eq | BinOp::Ne => |sort| format!("expr/{sort} compared with no constant"),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => |sort| format!("expr/order of {sort}"),
+            BinOp::Add => |sort| format!("expr/{sort} joined to another"),
+            _ => return self.on_text(scope, op, a, b),
+        };
+        let named = |side: &Expr| match side {
+            Expr::Name(_) => match self.text_named(scope, side, ALIASES)? {
+                Named::Fixed(fixed) => Some(literal(fixed)),
+                Named::Read(..) => None,
+            },
+            _ => None,
+        };
+        // Against what is read: two constants are not compared here.
+        let written = match (named(a), named(b)) {
+            (Some(a), None) if Fixed::of(b).is_none() => Some((a, b.clone())),
+            (None, Some(b)) if Fixed::of(a).is_none() => Some((a.clone(), b)),
+            _ => None,
+        };
+        if let Some((a, b)) = written {
+            return Some(self.num(scope, &Expr::Binary(op, Box::new(a), Box::new(b))));
+        }
+        if let Some(said) = self.on_text(scope, op, a, b) {
+            return Some(said);
+        }
+        let held = |side: &Expr| match side {
+            Expr::Member(..) => self.text_held(scope, side),
+            _ => None,
+        };
+        let sort = held(a).or_else(|| held(b))?;
+        Some(self.bad(scope, construct(sort)))
     }
 
     /// Which constant a string that an expression makes is, among those it
@@ -743,6 +794,16 @@ fn kept_as(place: usize, measure: Measure) -> String {
     match measure {
         Measure::Part(from, to, _) => format!("{place} Part({from}, {to})"),
         _ => format!("{place} {measure:?}"),
+    }
+}
+
+/// A constant as a description writes it.
+fn literal(fixed: Fixed) -> Expr {
+    match fixed {
+        Fixed::Text(text) => Expr::Str(text),
+        Fixed::Bytes(bytes) => {
+            Expr::Array(bytes.iter().map(|byte| Expr::Int((*byte).into())).collect())
+        }
     }
 }
 

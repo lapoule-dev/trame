@@ -92,7 +92,7 @@ impl Lowerer<'_> {
                     UnOp::Not => inner.is(0),
                 }
             }
-            Expr::Binary(op, a, b) => match self.on_text(scope, *op, a, b) {
+            Expr::Binary(op, a, b) => match self.on_texts(scope, *op, a, b) {
                 Some(value) => value,
                 None => self.binary(scope, *op, a, b),
             },

@@ -1119,3 +1119,76 @@ types:
     );
     assert_eq!(data_of(&lowered, b"ba"), r#"{"head":{"reverse":"ba"}}"#);
 }
+
+#[test]
+fn a_constant_that_an_instance_names_is_compared_as_a_constant() {
+    let rest = |cond: &str| {
+        format!(
+            "seq:\n  - id: two\n    size: 3\n  - id: name\n    type: str\n    size: 2\n  - id: same\n    size: 0\n    if: '{cond}'\ninstances:\n  ack:\n    value: '[65, 67, 75]'\n  again:\n    value: ack\n  hi:\n    value: '\"hi\"'\n"
+        )
+    };
+    let is = |cond: &str, input: &[u8]| {
+        let lowered = lowered(&described(&rest(cond)));
+        // Which constant the field is, in one slot: the instance is not
+        // kept.
+        assert_eq!(lowered.plan.rules[0].slots, 1, "{cond}");
+        let data = data_of(&lowered, input);
+        (data != "no match").then(|| data.contains("\"same\""))
+    };
+    assert_eq!(is("two == ack", b"ACKhi"), Some(true));
+    assert_eq!(is("two == ack", b"ACLhi"), Some(false));
+    assert_eq!(is("two != ack", b"ACLhi"), Some(true));
+    assert_eq!(is("ack == two", b"ACKhi"), Some(true));
+    assert_eq!(is("again != two", b"ACKhi"), Some(false));
+    assert_eq!(is("name == hi", b"ACKhi"), Some(true));
+    assert_eq!(is("hi == name", b"ACKho"), Some(false));
+    // Not a constant of another sort.
+    let unlike = refused(&described(&rest("name == ack")));
+    assert_eq!(unlike, ["t/same: expr/a string compared with bytes"]);
+}
+
+#[test]
+fn what_is_done_with_bytes_of_another_structure_is_refused_by_what_it_is() {
+    let rest = |cond: &str| {
+        format!(
+            "seq:\n  - id: a\n    type: part\n  - id: b\n    type: part\n  - id: same\n    size: 0\n    if: '{cond}'\ntypes:\n  part:\n    seq:\n      - id: raw\n        size: 1\n      - id: name\n        type: str\n        size: 1\n      - id: n\n        type: u1\n"
+        )
+    };
+    // Asked of the element just read: the same names as for what this
+    // structure reads itself.
+    let until = |cond: &str| {
+        let parts = format!(
+            "  - id: parts\n    type: part\n    repeat: until\n    repeat-until: '{cond}'\ntypes:"
+        );
+        let source = rest("true").replace("types:", &parts);
+        refused(&described(&source)).join(", ")
+    };
+    for (cond, expected) in [
+        ("_.raw == a.raw", "expr/bytes compared with no constant"),
+        ("a.raw != _.raw", "expr/bytes compared with no constant"),
+        ("_.raw < a.raw", "expr/order of bytes"),
+        ("a.n >= _.raw", "expr/order of bytes"),
+        (
+            "_.name == a.name",
+            "expr/a string compared with no constant",
+        ),
+        ("_.name > a.name", "expr/order of a string"),
+        ("_.name + _.name == 2", "expr/a string joined to another"),
+        ("a.n == _.raw", "expr/bytes compared with no constant"),
+    ] {
+        assert_eq!(until(cond), format!("t/parts: {expected}"), "{cond}");
+    }
+    assert_eq!(until("_.n == a.n"), "lowered");
+    // Numbers of another structure are compared and added as before.
+    let lowered = lowered(&described(&rest("a.n + 1 == b.n and a.n < b.n")));
+    let read = |input: &[u8]| data_of(&lowered, input).contains("\"same\"");
+    assert!(read(b"xy\x01xy\x02"));
+    assert!(!read(b"xy\x02xy\x02"));
+    // And so is what is asked of its bytes and of its strings.
+    let asked = "a.raw == [120] and a.raw.size == b.name.length and a.raw[0] > b.raw[0]";
+    let lowered = self::lowered(&described(&rest(asked)));
+    let read = |input: &[u8]| data_of(&lowered, input).contains("\"same\"");
+    assert!(read(b"xy\x01wy\x02"));
+    assert!(!read(b"xy\x01xy\x02"));
+    assert!(!read(b"yy\x01wy\x02"));
+}

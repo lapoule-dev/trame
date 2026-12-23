@@ -605,3 +605,29 @@ fn the_engines_hold_what_the_suite_says_of_made_strings() {
         assert_eq!(with(&other), r#"{"one":"foo|b"}"#, "{other}");
     }
 }
+
+#[test]
+fn the_engines_compare_bytes_with_a_constant_of_the_suite_the_same() {
+    let Some(kaitai) = kaitai() else {
+        return;
+    };
+    // The description of the suite, with one field more: read only where
+    // its bytes are the constant that an instance of it names.
+    let description = kaitai.join("tests/formats/expr_bytes_cmp.ksy");
+    let description = std::fs::read_to_string(description).unwrap();
+    let input = std::fs::read(kaitai.join("tests/src/fixed_struct.bin")).unwrap();
+    let with = |cond: &str| {
+        let field = format!("  - id: all\n    size: 0\n    if: {cond}\ninstances:\n");
+        let source = description.replacen("instances:\n", &field, 1);
+        assert_ne!(source, description);
+        agreed(&parsers(&source), &input).expect("a file of the suite")
+    };
+    let both = r#"{"one":"50","two":"41434b","all":""}"#;
+    assert_eq!(with("is_eq and not is_ne"), both);
+    assert_eq!(with("two == ack and ack == two"), both);
+    assert_eq!(with("is_ne"), r#"{"one":"50","two":"41434b"}"#);
+    assert_eq!(
+        with("two == ack2 or two == hi_val"),
+        r#"{"one":"50","two":"41434b"}"#
+    );
+}
