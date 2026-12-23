@@ -12,6 +12,10 @@
 //! without their padding. Bytes that a description writes (`contents`, a
 //! list of bytes, a string) are asked nothing: the answer is known here.
 //!
+//! One byte at a place that is not a constant (`raw[n]`) is not known
+//! where the field is read. It is looked at once the place is, where the
+//! value is: the field keeps where its value starts and how long it is.
+//!
 //! What is asked of a value that another structure holds
 //! (`header.name.length`) is asked of that structure, as any value of it.
 //!
@@ -58,8 +62,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, InstanceBody, What};
 use crate::plan::build::{
-    ahead, at, byte, bytes, check, choice, end, lit, many, not, num, opt, peek, seq, set, skip,
-    slot, sub, times,
+    ahead, at, byte, bytes, case, check, choice, end, lit, many, not, num, opt, peek, seq, set,
+    skip, slot, sub, switch_or, times,
 };
 use crate::plan::{ByteSet, Num, Op};
 
@@ -244,11 +248,37 @@ impl Lowerer<'_> {
                 Ok(at) => self.answer(scope, named, Asked::At(at), "element"),
                 Err(_) => Some(missing(scope)),
             },
-            (None, None) => {
-                let construct = "expr/element of bytes at a place that is not a constant";
-                Some(self.bad(scope, construct))
-            }
+            (None, None) => self.byte_at(scope, named, index),
         }
+    }
+
+    /// One byte of bytes that are read, at a place that is worked out. It
+    /// is looked at where the bytes are, once the place is known: nothing
+    /// is kept of it where the field is read but where its value starts
+    /// and how long it is. A place that the bytes do not have has no
+    /// answer.
+    fn byte_at(&mut self, scope: &mut Scope, named: Named, index: &Expr) -> Option<Num> {
+        let Named::Read(place, of) = named else {
+            return None;
+        };
+        let start = self.answer(scope, Named::Read(place, of), Asked::Start, "element")?;
+        let size = self.answer(scope, Named::Read(place, of), Asked::Size, "element")?;
+        // The place is worked out once.
+        let mut at_place = self.num(scope, index);
+        if !matches!(at_place, Num::Slot(_) | Num::Const(_)) {
+            let kept = scope.borrow();
+            scope.before.push(set(kept, at_place));
+            at_place = slot(kept);
+        }
+        let kept = scope.borrow();
+        let within = at_place.clone().at_least(0) & at_place.clone().below(size);
+        let from = start - 1 + at_place;
+        let looked = at(from.clone(), from + 1, set(kept, peek(0)));
+        scope
+            .before
+            .push(switch_or(within, [case(0, set(kept, -1))], looked));
+        scope.demand(slot(kept).is_not(-1), Vec::new());
+        Some(slot(kept))
     }
 
     /// An operation on two values when one of them is bytes or a string,

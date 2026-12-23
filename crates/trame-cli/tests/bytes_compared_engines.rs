@@ -256,6 +256,49 @@ fn the_engines_write_a_number_as_text_the_same() {
 }
 
 #[test]
+fn the_engines_look_at_a_byte_where_a_number_says() {
+    // A place, four bytes, then as many bytes as the one at that place
+    // says: every place, against what Rust finds there.
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 4\n  - id: found\n    size: raw[n]\n  - id: rest\n    size-eos: true\n";
+    let parsers = parsers(&described_in("ASCII", rest));
+    let after = b"wxyz";
+    for raw in [[0, 1, 2, 3], [3, 0, 4, 1], [5, 2, 255, 0]] {
+        for n in 0..=255_u8 {
+            let input = [&[n][..], &raw, after].concat();
+            let count = raw.get(usize::from(n)).map(|count| usize::from(*count));
+            let expected = count.filter(|count| *count <= after.len()).map(|count| {
+                let found: String = after[..count].iter().map(|b| format!("{b:02x}")).collect();
+                format!("\"found\":\"{found}\",")
+            });
+            let data = agreed(&parsers, &input);
+            match (&data, &expected) {
+                (Some(data), Some(expected)) => assert!(data.contains(expected), "{n}: {data}"),
+                (None, None) => {}
+                _ => panic!("{raw:?} {n}: {data:?}, not {expected:?}"),
+            }
+        }
+    }
+    // The byte at the place of each round ends a repetition, and a place
+    // that the structure above says is looked at in bytes of a size.
+    let rest = "seq:\n  - id: raw\n    size: 4\n  - id: items\n    type: u1\n    repeat: until\n    repeat-until: raw[_index] == 0x2e\n";
+    let parsers = self::parsers(&described_in("ASCII", rest));
+    let data = agreed(&parsers, b"ab.d1234");
+    assert_eq!(
+        data.as_deref(),
+        Some(r#"{"raw":"61622e64","items":[49,50,51]}"#)
+    );
+    assert_eq!(agreed(&parsers, b"abcd1234"), None);
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: box\n    type: box\n    size: 4\ntypes:\n  box:\n    seq:\n      - id: raw\n        size: 3\n      - id: found\n        size: raw[_parent.n] - 0x62\n";
+    let parsers = self::parsers(&described_in("ASCII", rest));
+    let data = agreed(&parsers, b"\x02abcd");
+    assert_eq!(
+        data.as_deref(),
+        Some(r#"{"n":2,"box":{"raw":"616263","found":"64"}}"#)
+    );
+    assert_eq!(agreed(&parsers, b"\x03abcd"), None);
+}
+
+#[test]
 fn the_engines_read_a_last_element_of_no_byte_the_same() {
     // Words up to a `.` that is not taken, until one has as many letters
     // as a byte read first says: every engine has the word of no letter

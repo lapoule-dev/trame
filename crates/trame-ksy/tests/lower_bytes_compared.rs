@@ -1426,6 +1426,197 @@ fn what_the_suite_says_of_strings_that_are_made_holds_on_its_files() {
     assert_eq!(is(r#"f"abc={seq_str}" == "abc=foo|c""#), Some(false));
 }
 
+/// A byte `n`, then bytes `raw` with these keys, then a field `same` that
+/// is read when a condition holds, and all that follows.
+fn placed(keys: &str, cond: &str) -> Lowered {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    let rest = format!(
+        "seq:\n  - id: n\n    type: s1\n  - id: raw\n{keys}  - id: same\n    size: 0\n    if: '{cond}'\n  - id: rest\n    size-eos: true\n"
+    );
+    lowered(&described(&rest))
+}
+
+#[test]
+fn a_byte_of_bytes_is_looked_at_where_a_number_says() {
+    // The place is a number that is read: the byte is looked at where
+    // the bytes are, and a place that they do not have is no match, though
+    // other bytes are there.
+    let third = placed("size: 4", "raw[n] == 0x63");
+    let is = |lowered: &Lowered, n: i8| holds_in(lowered, &[&[n as u8][..], b"abcdc"].concat());
+    assert_eq!(is(&third, 0), Some(false));
+    assert_eq!(is(&third, 1), Some(false));
+    assert_eq!(is(&third, 2), Some(true));
+    assert_eq!(is(&third, 3), Some(false));
+    assert_eq!(is(&third, 4), None);
+    assert_eq!(is(&third, 127), None);
+    assert_eq!(is(&third, -1), None);
+    assert_eq!(is(&third, -128), None);
+    // The number, where the bytes start and how long they are, and the
+    // byte: nothing else is kept.
+    assert_eq!(third.plan.rules[0].slots, 4);
+    // A place that is worked out is worked out once, and kept.
+    let before = placed("size: 4", "raw[n - 1] == 0x63");
+    assert_eq!(is(&before, 0), None);
+    assert_eq!(is(&before, 1), Some(false));
+    assert_eq!(is(&before, 3), Some(true));
+    assert_eq!(is(&before, 4), Some(false));
+    assert_eq!(is(&before, 5), None);
+    assert_eq!(before.plan.rules[0].slots, 5);
+    // Two bytes, each at its place.
+    let both = placed("size: 4", "raw[n] * 256 + raw[n + 1] == 0x6263");
+    assert_eq!(is(&both, 0), Some(false));
+    assert_eq!(is(&both, 1), Some(true));
+    assert_eq!(is(&both, 2), Some(false));
+    assert_eq!(is(&both, 3), None);
+    // A place that the bytes say themselves.
+    let own = placed("size: 4", "raw[raw[n] - 0x61] == 0x61");
+    assert_eq!(is(&own, 0), Some(true));
+    assert_eq!(is(&own, 1), Some(false));
+    assert_eq!(
+        is(&placed("size: 4", "raw[raw.size - 1] == raw.last"), 0),
+        Some(true)
+    );
+    // The value is what Kaitai holds: a terminator or padding is no byte
+    // of it.
+    for keys in ["terminator: 0x64", "size: 4\npad-right: 0x64"] {
+        let cut = placed(keys, "raw[n] == 0x63");
+        assert_eq!(is(&cut, 0), Some(false), "{keys}");
+        assert_eq!(is(&cut, 2), Some(true), "{keys}");
+        assert_eq!(is(&cut, 3), None, "{keys}");
+    }
+    let included = placed("terminator: 0x64\ninclude: true", "raw[n] == 0x64");
+    assert_eq!(is(&included, 3), Some(true));
+    assert_eq!(is(&included, 4), None);
+    // Bytes to the end of the stream.
+    let all = placed("size-eos: true", "raw[n] == 0x63");
+    assert_eq!(is(&all, 2), Some(true));
+    assert_eq!(is(&all, 4), Some(true));
+    assert_eq!(is(&all, 5), None);
+    // A place is asked only where the condition gets to it.
+    let guarded = placed("size: 4", "n >= 0 and n < 4 and raw[n] == 0x63");
+    assert_eq!(is(&guarded, 2), Some(true));
+    assert_eq!(is(&guarded, 4), Some(false));
+    assert_eq!(is(&guarded, -1), Some(false));
+    let either = placed("size: 4", "(n < 4 ? raw[n] : 0x63) == 0x63");
+    assert_eq!(is(&either, 1), Some(false));
+    assert_eq!(is(&either, 2), Some(true));
+    assert_eq!(is(&either, 100), Some(true));
+    // Bytes that were not read have no byte.
+    let unread = "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 2\n    if: n > 0\n  - id: same\n    size: 0\n    if: raw[n] == 0x62\n";
+    let unread = lowered(&described(unread));
+    assert_eq!(holds_in(&unread, b"\x01ab"), Some(true));
+    assert_eq!(holds_in(&unread, b"\x00ab"), None);
+}
+
+#[test]
+fn a_byte_at_a_place_is_a_number_wherever_one_is_used() {
+    // A size, and what a choice is made on.
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 4\n  - id: more\n    size: raw[n] - 0x60\n  - id: one\n    type:\n      switch-on: raw[n]\n      cases:\n        0x63: u1\n        _: u2\n";
+    let sized = lowered(&described(rest));
+    assert_eq!(
+        data_of(&sized, b"\x02abcdxyz1234"),
+        r#"{"n":2,"raw":"61626364","more":"78797a","one":49}"#
+    );
+    assert_eq!(
+        data_of(&sized, b"\x01abcdxy1234"),
+        r#"{"n":1,"raw":"61626364","more":"7879","one":12849}"#
+    );
+    assert_eq!(data_of(&sized, b"\x04abcdxy1234"), "no match");
+    // What ends a repetition: the byte at the place of each round.
+    let rest = "seq:\n  - id: raw\n    size: 4\n  - id: items\n    type: u1\n    repeat: until\n    repeat-until: raw[_index] == 0x2e\n";
+    let rounds = lowered(&described(rest));
+    assert_eq!(
+        data_of(&rounds, b"ab.d1234"),
+        r#"{"raw":"61622e64","items":[49,50,51]}"#
+    );
+    assert_eq!(data_of(&rounds, b"abcd1234"), "no match");
+    // What a type is handed, and a place that the structure above says.
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 4\n  - id: tail\n    type: tail(raw[n])\ntypes:\n  tail:\n    params:\n      - id: k\n        type: u1\n    seq:\n      - id: same\n        size: 0\n        if: k == 0x63\n";
+    let handed = lowered(&described(rest));
+    assert_eq!(holds_in(&handed, b"\x02abcd"), Some(true));
+    assert_eq!(holds_in(&handed, b"\x01abcd"), Some(false));
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: pad\n    size: 2\n  - id: box\n    type: box\n    size: 4\ntypes:\n  box:\n    seq:\n      - id: raw\n        size: 3\n      - id: same\n        size: 0\n        if: raw[_parent.n] == 0x63\n";
+    let inside = lowered(&described(rest));
+    assert_eq!(holds_in(&inside, b"\x02..abcd"), Some(true));
+    assert_eq!(holds_in(&inside, b"\x00..abcd"), Some(false));
+    assert_eq!(holds_in(&inside, b"\x03..abcd"), None);
+    // A structure that asks the one above for the byte: a place that the
+    // bytes do not have is no match only where the byte is used.
+    let asks = |cond: &str| {
+        let rest = format!(
+            "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 4\n  - id: box\n    type: box\ntypes:\n  box:\n    seq:\n      - id: same\n        size: 0\n        if: {cond}\ninstances:\n  found:\n    value: raw[n]\n"
+        );
+        lowered(&described(&rest))
+    };
+    let used = asks("_parent.found == 0x63");
+    assert_eq!(holds_in(&used, b"\x02abcd"), Some(true));
+    assert_eq!(holds_in(&used, b"\x03abcd"), Some(false));
+    assert_eq!(holds_in(&used, b"\x04abcd"), None);
+    let guarded = asks("_parent.n < 4 and _parent.found == 0x63");
+    assert_eq!(holds_in(&guarded, b"\x02abcd"), Some(true));
+    assert_eq!(holds_in(&guarded, b"\x03abcd"), Some(false));
+    assert_eq!(holds_in(&guarded, b"\x04abcd"), Some(false));
+    // Bytes that an instance reads at a place of its own, and the last
+    // of an array of bytes.
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: same\n    size: 0\n    if: far[n] == 0x63\ninstances:\n  far:\n    pos: 2\n    size: 3\n";
+    let far = lowered(&described(rest));
+    assert_eq!(holds_in(&far, b"\x01abcd"), Some(true));
+    assert_eq!(holds_in(&far, b"\x02abcd"), Some(false));
+    assert_eq!(holds_in(&far, b"\x03abcd"), None);
+    let last = placed(
+        "size: 2\nrepeat: expr\nrepeat-expr: 2",
+        "raw.last[n] == 0x63",
+    );
+    assert_eq!(holds_in(&last, b"\x00abcd"), Some(true));
+    assert_eq!(holds_in(&last, b"\x01abcd"), Some(false));
+    assert_eq!(holds_in(&last, b"\x02abcd"), None);
+}
+
+#[test]
+fn a_byte_at_a_place_is_refused_where_the_bytes_are_not_in_the_stream() {
+    let of = |keys: &str, cond: &str| {
+        let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+        let rest = format!(
+            "seq:\n  - id: n\n    type: u1\n  - id: raw\n{keys}  - id: same\n    size: 0\n    if: '{cond}'\n"
+        );
+        refused(&described(&rest))
+    };
+    // Decoded bytes are in a stream of their own, as for any place.
+    for cond in ["raw[n] == 0x63", "raw[1] == 0x63"] {
+        for keys in ["size: 4\nprocess: xor(1)", "size: 4\nprocess: xor(n)"] {
+            assert_eq!(
+                of(keys, cond),
+                "t/same: process/decoded bytes: element",
+                "{keys} {cond}"
+            );
+        }
+    }
+    // A string has no element, and an array of bytes is asked only for
+    // its last.
+    assert_eq!(
+        of("type: str\nsize: 4", "raw[n] == 0x63"),
+        "t/same: expr/element of a string"
+    );
+    let twice = "size: 2\nrepeat: expr\nrepeat-expr: 2";
+    for cond in ["raw[1][n] == 0x63", "raw[n][1] == 0x63"] {
+        assert_eq!(
+            of(twice, cond),
+            "t/same: expr/element of an array",
+            "{cond}"
+        );
+    }
+    // Bytes of another structure are asked at a constant place only.
+    let rest = "seq:\n  - id: n\n    type: u1\n  - id: rec\n    type: rec\n  - id: same\n    size: 0\n    if: rec.raw[n] == 0x63\ntypes:\n  rec:\n    seq:\n      - id: raw\n        size: 4\n";
+    assert_eq!(refused(&described(rest)), "t/same: expr/element of bytes");
+    // The description of the suite that asks this has its bytes decoded:
+    // what it asks is refused where a field uses it.
+    let rest = "seq:\n  - id: key\n    type: u8\n  - id: bytes\n    size: 8\n    process: xor(key)\n  - id: same\n    size: 0\n    if: bytes_sub_key == 0\ninstances:\n  bytes_sub_key:\n    value: bytes[key]\n";
+    assert_eq!(
+        refused(&described(rest)),
+        "t/same: process/decoded bytes: element"
+    );
+}
+
 /// The directory of Kaitai's test suite, when it is there.
 fn suite() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");

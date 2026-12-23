@@ -531,10 +531,6 @@ fn what_cannot_be_asked_is_refused_by_name() {
         "t/n: expr/string: to_i in a radix that is not a constant from 2 to 36"
     );
     assert_eq!(
-        one(asking("ASCII", "size: 4", "x[x.size - 1]")),
-        "t/n: expr/element of bytes at a place that is not a constant"
-    );
-    assert_eq!(
         one(asking("ASCII", "size: 4\nprocess: xor(1)", "x.size")),
         "t/n: process/decoded bytes: size"
     );
