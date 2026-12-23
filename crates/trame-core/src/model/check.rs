@@ -635,6 +635,22 @@ fn too_deep(entries: &[Vec<Entry>]) -> Vec<Fault> {
     faults
 }
 
+/// Every expression that a type writes, but for those of the types inside it.
+/// Nothing when something in it nests deeper than the stored form keeps: a
+/// copy of it might run out of stack.
+pub(crate) fn expressions(ty: &Type) -> Option<Vec<&Expr>> {
+    let entries = [entries(ty)];
+    if !too_deep(&entries).is_empty() {
+        return None;
+    }
+    let mut found = Vec::new();
+    for entry in entries.into_iter().flatten() {
+        found.extend(entry.exprs);
+        found.extend(entry.pieces.iter().flat_map(Piece::exprs));
+    }
+    Some(found)
+}
+
 // Expressions.
 
 fn nests_too_deep(expr: &Expr) -> bool {

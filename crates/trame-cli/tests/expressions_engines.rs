@@ -3,7 +3,7 @@
 //! reference engine gives, and that data was worked out by hand from the
 //! bytes.
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Parser, Value};
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -538,4 +538,119 @@ types:
     let found = found.recv_timeout(std::time::Duration::from_secs(60));
     let data = r#"{"n":4,"w":5,"s":1099511627776}"#.to_string();
     assert_eq!(found, Ok(Ok(Some(data))));
+}
+
+/// Casts of fields of every sort, of a member and of a parameter: `u` is
+/// read when those of `inner` hold, and `w` when `COND` does.
+const CAST: &str = "
+meta: {id: t, endian: le, encoding: ASCII}
+seq:
+  - {id: s, type: str, size: 3}
+  - {id: b, size: 2}
+  - {id: a, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: f, type: f4}
+  - {id: c, type: 'inner(f.as<f8> + 1)'}
+  - {id: ps, type: pair, repeat: expr, repeat-expr: 2}
+  - {id: w, type: u1, if: COND}
+types:
+  pair: {seq: [{id: x, type: u1}]}
+  inner:
+    params: [{id: p, type: f8}]
+    seq:
+      - {id: t, type: str, size: 1}
+      - {id: u, type: u1, if: _parent.s.as<str>.length == t.as<str>.length + 2 and p.as<f8> > 2}
+";
+const CASTS: &[u8] = b"abc\x01\x02\x03\x04\0\0\xc0\x3fz\x05\x06\x07\x08";
+
+#[test]
+fn a_cast_to_what_a_value_is_changes_nothing() {
+    let data = |last: &str| {
+        let start = r#"{"s":"abc","b":"0102","a":[3,4],"f":1.5,"c":{"t":"z","u":5},"#;
+        Some(format!(r#"{start}"ps":[{{"x":6}},{{"x":7}}]{last}}}"#))
+    };
+    for (cond, holds) in [
+        ("s.as<str>.length == 3", true),
+        ("s.as<str> == 'abc'", true),
+        ("s.as<str>.as<str> == 'abd'", false),
+        ("b.as<bytes>.length == 2", true),
+        ("b.as<bytes>[1] == 2", true),
+        ("a.as<u1[]>.size == 2", true),
+        ("a.as<u1[]>[1] == 4", true),
+        ("a.as<u1[]>.max == 3", false),
+        ("f.as<f8> == 1.5", true),
+        ("f.as<f4> > 1.5", false),
+        ("1.5.as<f8> == f", true),
+        ("'abc'.as<str> == s", true),
+        ("c.t.as<str> == 'z'", true),
+        ("_root.s.as<str> == 'abc'", true),
+        ("ps.as<pair[]>[1].x == 7", true),
+        ("[1, 2].as<bytes> == b", true),
+        ("[1, 2].as<bytes>.as<bytes>.length == 3", false),
+    ] {
+        let source = CAST.replace("COND", &format!("{cond:?}"));
+        let last = if holds { r#","w":8"# } else { "" };
+        assert_eq!(agreed(&source, CASTS), data(last), "{cond}");
+    }
+    // A cast to something else is not one of these: it says so.
+    for (cond, construct) in [
+        ("a.as<s1[]>.size == 2", "expr/cast to an array"),
+        ("a.as<u2[]>.size == 2", "expr/cast to an array"),
+        ("ps.as<inner[]>.size == 2", "expr/cast to an array"),
+        ("a.as<bytes>.length == 2", "expr/cast to bytes"),
+        ("b.as<str>.length == 2", "expr/cast to a string"),
+        ("s.as<bytes>.length == 3", "expr/cast to bytes"),
+        ("nope.as<str>.length == 3", "expr/cast to a string"),
+    ] {
+        let source = CAST.replace("COND", &format!("{cond:?}"));
+        let why = read(&source, CASTS).expect_err(cond);
+        assert!(why.contains(construct), "{cond}: {why}");
+    }
+}
+
+#[test]
+fn a_cast_is_of_the_first_type_as_it_is_read_there() {
+    // The outermost `t` has a constant for `q`, and those inside it a
+    // parameter of eight bytes.
+    let source = "
+meta: {id: t}
+params: [{id: q, type: f8}]
+seq:
+  - {id: n, type: u1, if: q.as<f8> > 1}
+  - {id: next, type: t(q - 1), if: q.as<f8> > 1}
+  - {id: end, type: u1, if: n == 5}
+";
+    let library = Library::alone(import(source).unwrap());
+    for engine in Engine::ALL {
+        let given = [("q".to_string(), Value::Float(2.5))];
+        let parser = Parser::with_params(&library, &given, engine);
+        let parser = parser.unwrap_or_else(|error| panic!("{error}"));
+        let data = parser.data(&[5, 6, 7]).unwrap().unwrap().json;
+        let expected = r#"{"n":5,"next":{"n":6,"next":{}},"end":7}"#;
+        assert_eq!(data, expected, "{engine:?}");
+    }
+}
+
+#[test]
+fn an_element_of_a_list_of_constants_is_a_constant() {
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}, {id: w, type: u1, if: COND}]
+instances: {v: {value: COND}}
+";
+    for (cond, holds) in [
+        ("[[1, 2], [3]][0][1] == n", true),
+        ("[[1, 2], [3]][1][0] == n", false),
+        ("[[1, 2], [3]][0].size == n", true),
+        ("[[[1], [2]], [[3]]][0][1][0] == n", true),
+        ("['a', 'b'][1] == 'b'", true),
+        ("[1.5, 2.5][1] > n", true),
+        ("[true, false][1]", false),
+    ] {
+        let source = source.replace("COND", &format!("{cond:?}"));
+        let data = match holds {
+            true => r#"{"n":2,"w":3,"v":true}"#,
+            false => r#"{"n":2,"v":false}"#,
+        };
+        assert_eq!(agreed(&source, &[2, 3]).as_deref(), Some(data), "{cond}");
+    }
 }

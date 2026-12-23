@@ -325,6 +325,7 @@ mod refusals;
 mod roots;
 mod rules;
 mod scope;
+mod simpler;
 mod sizes;
 mod streams;
 mod strings;
@@ -357,6 +358,7 @@ use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
 use constants::Fixed;
+use simpler::Simpler;
 use work::out_of_work;
 
 pub use left_out::LeftOut;
@@ -530,6 +532,8 @@ struct Source<'a> {
 
 /// [`lower`], within these steps: they are left with as many fewer.
 fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
+    let simpler = Simpler::of(source);
+    let source = simpler.as_ref().map_or(source, Simpler::source);
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
