@@ -270,6 +270,8 @@ crates/
     expr        expression language: parser, storage form and its
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
+    encoding    text in every encoding that Kaitai knows: the names, the text
+                that bytes are, the bytes of a text
     plan        parsing programs: operations, check, reference engine
                 and where one of its runs stopped and why, the steps a
                 run may take before it gives up, the bytes a run
