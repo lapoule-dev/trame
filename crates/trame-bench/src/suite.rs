@@ -431,31 +431,24 @@ fn form(error: &EvalError) -> String {
 }
 
 /// Whether the engines find the two sides equal once the bytes are read.
-/// The question is asked the first way that the lowering takes
-/// ([`asked::ways`]); when it takes none, what stood in the way of the last
-/// is what is said.
+/// The question is asked from around the description ([`asked::asked`]);
+/// when the lowering does not take it, what stood in the way is what is
+/// said.
 fn by_engines(
     library: &Library,
     actual: Expr,
     expected: Expr,
     input: &[u8],
 ) -> Result<Engines, Outcome> {
-    let mut refused = Vec::new();
-    for asked in asked::ways(library, actual, expected) {
-        let engines = match Both::new(&asked) {
-            Ok(engines) => engines,
-            Err(Outcome::Refused(constructs)) => {
-                refused = constructs;
-                continue;
-            }
-            Err(outcome) => return Err(outcome),
-        };
-        return Ok(match engines.parse(input)? {
-            Some(_) => Engines::Hold,
-            None => Engines::Deny,
-        });
-    }
-    Ok(Engines::Refuse(refused))
+    let engines = match Both::new(&asked::asked(library, actual, expected)) {
+        Ok(engines) => engines,
+        Err(Outcome::Refused(constructs)) => return Ok(Engines::Refuse(constructs)),
+        Err(outcome) => return Err(outcome),
+    };
+    Ok(match engines.parse(input)? {
+        Some(_) => Engines::Hold,
+        None => Engines::Deny,
+    })
 }
 
 /// Text for a table cell.

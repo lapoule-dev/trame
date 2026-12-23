@@ -2290,16 +2290,17 @@ Raised by the decision on what parsing gives (5.9):
     `_io` stays; an enum or a type is named from the root of its
     description. Neither the type nor its field has a name that a
     description can write. Readings to confirm:
-    - the field at the end of the first type is kept as a second way,
-      tried only when the lowering refuses the first and nothing reads
+    - the field at the end of the first type was kept as a second way,
+      tried only when the lowering refused the first and nothing read
       the first type again: from around, a division is a value handed
       to another structure, which the lowering refuses where it may be
       by zero. On the suite as it is, the second way changes no line
       of the output (measured by the worker); it goes when that
       refusal goes. The refusal went with point 66, and the second way
-      is still there: removing it is a change of its own;
-    - when both ways are refused, the refusal told is that of the last
-      tried.
+      went after point 70: with the first way alone the suite gives
+      the same bytes, and the judge asks from around and nowhere else;
+    - when both ways were refused, the refusal told was that of the
+      last tried. It is now that of the one way.
 
     Measured, by the command of the report on the suite: 280
     specifications pass, where 277 did; none fails, where

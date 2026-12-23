@@ -7,27 +7,19 @@
 //! match, when they are not. The bytes then match when the answer is yes.
 //!
 //! The question is for the first structure alone, and it must not change
-//! what the description says. There are two places for the field, and
-//! [`ways`] gives them in the order they are tried:
+//! what the description says. So the field stands around the description
+//! ([`asked`]): the description is left as it is, and one more reads it,
+//! the first structure, then the field, where every name of the question
+//! is written as a member of that structure ([`from_outside`]). Read so,
+//! the first type is what it was: `_root` is its outermost structure,
+//! which has no parent, a type has the name and the size it had, and a
+//! cast is to the type that is read.
 //!
-//! - **Around the description** ([`around`]). The description is left as it
-//!   is, and one more reads it: the first structure, then the field, where
-//!   every name of the question is written as a member of that structure
-//!   ([`from_outside`]). Read so, the first type is what it was: `_root` is
-//!   its outermost structure, which has no parent, a type has the name and
-//!   the size it had, and a cast is to the type that is read.
-//! - **At the end of the first type** ([`within`]), when the lowering
-//!   refuses the first way. A value that a structure gives to another is
-//!   worked out whether it is used or not, and the lowering refuses there
-//!   what it takes where the value is used, as a division that may be by
-//!   zero. One more field changes the type: its size is no longer known
-//!   before it is read, which the lowering then refuses to give, and every
-//!   structure of the type reads the field, each asking of itself. So this
-//!   way is left out when the first type is read again, by itself or by a
-//!   description it imports.
+//! A field at the end of the first type would change it: its size is no
+//! longer known before it is read, and every structure of the type reads
+//! the field, each asking of itself.
 
 use trame_core::expr::{BinOp, Expr};
-use trame_core::model::deps::Deps;
 use trame_core::model::tree::Tree;
 use trame_core::model::{Attr, Extent, Library, Size, Type, What};
 use trame_core::prim::Prim;
@@ -40,17 +32,12 @@ const FIRST: &str = "the first";
 /// can write it either: it is the name of no type.
 const ASKED: &str = ", asked";
 
-/// The libraries that read the first description and match only when the
-/// two values are equal in its first structure, in the order they are to
-/// be tried: the next one is for when the lowering refuses the one before.
-pub fn ways(library: &Library, actual: Expr, expected: Expr) -> Vec<Library> {
+/// The library that reads the first description and matches only when the
+/// two values are equal in its first structure.
+pub fn asked(library: &Library, actual: Expr, expected: Expr) -> Library {
     let equal = Expr::Binary(BinOp::Eq, Box::new(actual), Box::new(expected));
     let tree = Tree::new(library);
-    let mut ways = vec![around(library, from_outside(&tree, &equal))];
-    if !Deps::of(&tree).reachable(0).contains(&0) {
-        ways.push(within(library, equal));
-    }
-    ways
+    around(library, from_outside(&tree, &equal))
 }
 
 /// A field of no byte when this holds, and of a negative length when it
@@ -65,13 +52,6 @@ fn check(holds: Expr) -> Attr {
         pad_right: None,
     });
     field
-}
-
-/// The description with the question at the end of its first type.
-fn within(library: &Library, holds: Expr) -> Library {
-    let mut asked = library.clone();
-    asked.roots[0].seq.push(check(holds));
-    asked
 }
 
 /// The description as it is, read by one more that comes first: that one
