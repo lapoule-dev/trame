@@ -783,15 +783,15 @@ impl Program {
             // a comparison of what it takes with what is left to the limit.
             // `Op::Decode` calls `context.decode`, which is `decode` above,
             // with the context it was handed, and for a constant key the
-            // address and the size of a slot of its frame that it has just
-            // filled. For a function that is not in the plan, these are the
-            // address and the length of what `emit` wrote for that call in
-            // the tables of the unit, and the code has just written in
-            // `given` a number for each argument that says. When that call
-            // gives a stream, the context says where its bytes are, the
-            // address of the first and how many: a buffer
-            // that `host` keeps, and never changes, until this function has
-            // the answer, so past every read. The body then runs from that
+            // address and the length of the key, which `emit` put among the
+            // tables of the unit. For a function that is not in the plan,
+            // these are the address and the length of what `emit` wrote for
+            // that call in the same tables, and the code has just written
+            // in `given` a number for each argument that says. When that
+            // call gives a stream, the context says where its bytes are,
+            // the address of the first and how many: a buffer that `host`
+            // keeps, and never changes, until this function has the answer,
+            // so past every read. The body then runs from that
             // first address to the end of the stream as the whole run does
             // over the input, and the three words of the context are put
             // back as they were before what follows the body reads again,
@@ -810,7 +810,8 @@ impl Program {
             // there alone. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
             // it reads only at a place `emit` put the 256 bytes of a set,
-            // plus a byte, all inside them; the code and the record of each
+            // plus a byte, all inside them, and hands to `decode` only as
+            // said above; the code and the record of each
             // rule it calls, both kept by this program as long as it lives,
             // the code having the signature the call gives it since a
             // checked plan passes each rule as many arguments as it takes;
