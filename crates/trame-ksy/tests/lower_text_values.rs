@@ -531,10 +531,6 @@ fn what_cannot_be_asked_is_refused_by_name() {
         "t/n: expr/string: to_i in a radix that is not a constant from 2 to 36"
     );
     assert_eq!(
-        one(asking("ASCII", "size: 4", "x[x.size - 1]")),
-        "t/n: expr/element of bytes at a place that is not a constant"
-    );
-    assert_eq!(
         one(asking("ASCII", "size: 4\nprocess: xor(1)", "x.size")),
         "t/n: process/decoded bytes: size"
     );
@@ -1051,10 +1047,10 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             "expr/a string compared with bytes",
         ),
         (r#"x.reverse == [65]"#, "expr/a string compared with bytes"),
-        (r#"(x + y) == "ab""#, "expr/a string joined to another"),
+        (r#"(x + y) < "ab""#, "expr/a string joined to another"),
         (
-            r#"(x + raw.to_s("ASCII")) == "ab""#,
-            "expr/a string joined to another",
+            r#"(x + raw.to_s("ASCII")) >= "ab""#,
+            "expr/order of a string",
         ),
         (r#"raw.to_s("KOI8-R") == "a""#, "encoding/KOI8-R"),
         (
@@ -1067,15 +1063,8 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             r#""ab".to_s("ASCII") == "ab""#,
             "expr/a string compared with bytes",
         ),
-        (r#"n.to_s == "5""#, "expr/method: to_s"),
-        // The number that bytes or a string give, written as text: it is
-        // the writing that is missing, not what is asked.
-        (r#"raw.last.to_s == "5""#, "expr/method: to_s"),
-        (r#"raw.max.to_s == "5""#, "expr/method: to_s"),
-        (r#"raw[1].to_s == "5""#, "expr/method: to_s"),
-        (r#"x.length.to_s == "4""#, "expr/method: to_s"),
-        (r#"x.to_i(16).to_s == "4""#, "expr/method: to_s"),
-        (r#"[65, 255].max.to_s == "255""#, "expr/method: to_s"),
+        // What is asked of the number that bytes give, when it is not
+        // asked of a number: the name of what is asked.
         (r#"raw.last.to_x == "5""#, "expr/method: to_x"),
         (r#"x.to_s == "5""#, "expr/string: to_s"),
         (r#"x.upcase == "A""#, "expr/string: upcase"),
@@ -1093,9 +1082,9 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
     assert!(data_of(&nested, b"ab").contains("\"same\""));
     assert!(!data_of(&nested, b"ac").contains("\"same\""));
     // The same through an instance that names what is asked.
-    let rest = "seq:\n  - id: raw\n    size: 2\n  - id: same\n    size: 0\n    if: 'last.to_s == \"5\"'\ninstances:\n  last:\n    value: raw.last\n";
+    let rest = "seq:\n  - id: raw\n    size: 2\n  - id: same\n    size: 0\n    if: 'last.to_x == \"5\"'\ninstances:\n  last:\n    value: raw.last\n";
     let refusals = refused(&described(rest));
-    assert_eq!(refusals, ["t/same: expr/method: to_s"]);
+    assert_eq!(refusals, ["t/same: expr/method: to_x"]);
     // The places of a part of a string that another structure holds are
     // written out: that structure does not know the names of this one.
     let there = held(r#"head.name.substring(0, head.raw.size) == "MM""#);
@@ -1203,15 +1192,11 @@ fn what_is_done_with_bytes_of_another_structure_is_refused_by_what_it_is() {
         refused(&described(&source)).join(", ")
     };
     for (cond, expected) in [
-        ("_.raw == a.raw", "expr/bytes compared with no constant"),
-        ("a.raw != _.raw", "expr/bytes compared with no constant"),
-        ("_.raw < a.raw", "expr/order of bytes"),
+        ("_.raw == a.n", "expr/bytes compared with no constant"),
+        ("_.raw < a.n", "expr/order of bytes"),
         ("a.n >= _.raw", "expr/order of bytes"),
-        (
-            "_.name == a.name",
-            "expr/a string compared with no constant",
-        ),
-        ("_.name > a.name", "expr/order of a string"),
+        ("_.name == a.n", "expr/a string compared with no constant"),
+        ("_.name > a.n", "expr/order of a string"),
         ("_.name + _.name == 2", "expr/a string joined to another"),
         ("a.n == _.raw", "expr/bytes compared with no constant"),
     ] {

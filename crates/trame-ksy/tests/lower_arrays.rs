@@ -1277,10 +1277,6 @@ types:
             "expr/element that is a string at a place that is not a constant",
         ),
         ("reals.last", "expr/element that is a float"),
-        (
-            "raw[n]",
-            "expr/element of bytes at a place that is not a constant",
-        ),
         ("text[0]", "expr/element of a string"),
         ("n[0]", "expr/element of an array"),
         ("far.sum", "expr/array: sum"),

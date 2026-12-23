@@ -1118,7 +1118,7 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
             "expr/a structure compared with a string",
         ),
         (
-            "body.as<two>.name == body.as<two>.name ? 1 : 2",
+            "body.as<two>.name == kind ? 1 : 2",
             "expr/a string compared with no constant",
         ),
         ("body.a", "expr/field of a choice of types"),

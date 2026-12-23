@@ -12,6 +12,10 @@
 //! without their padding. Bytes that a description writes (`contents`, a
 //! list of bytes, a string) are asked nothing: the answer is known here.
 //!
+//! One byte at a place that is not a constant (`raw[n]`) is not known
+//! where the field is read. It is looked at once the place is, where the
+//! value is: the field keeps where its value starts and how long it is.
+//!
 //! What is asked of a value that another structure holds
 //! (`header.name.length`) is asked of that structure, as any value of it.
 //!
@@ -31,10 +35,12 @@
 //! with, or 0, or -1 when the string has no such part.
 //!
 //! A constant that an instance names (`ack` for `[65, 67, 75]`) is that
-//! constant where it is compared with what is read. Two values that are
-//! read and compared with each other, ordered or joined are refused by
-//! what is done with them, whichever structure holds them: a plan has no
-//! memory for the bytes of one while it looks at the other.
+//! constant where it is compared with what is read, and so is one made of
+//! constants alone. Two values that are read are compared with each
+//! other, or put in order, from where each is: the module `compared` says
+//! how. Two strings that are joined, or a string with values inside, are
+//! a constant when their pieces are those of the constant: the module
+//! `made` says how.
 //!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
@@ -51,22 +57,23 @@
 //!   answer, and neither has one between places that are not in order.
 //! - A string reversed is its characters in the other order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, InstanceBody, What};
 use crate::plan::build::{
-    ahead, at, byte, bytes, check, choice, end, lit, many, not, num, opt, peek, seq, set, skip,
-    slot, sub, times,
+    ahead, at, byte, bytes, case, check, choice, end, lit, many, not, num, opt, peek, seq, set,
+    skip, slot, sub, switch_or, times,
 };
 use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::{measured, text};
+use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, encoded};
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::word;
-use super::paths::{WHICH, chain, members};
+use super::paths::{WHICH, anchor, chain, members, written};
 use super::process::decodes;
 use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
@@ -77,11 +84,24 @@ use super::{Cut, Lowerer};
 const NOT_A_NUMBER: i64 = i64::MIN;
 
 /// Through how many computed instances bytes or a string are looked for.
-const ALIASES: usize = 8;
+pub(super) const ALIASES: usize = 8;
 
-/// What each field is asked of the bytes or the string it reads, as a type
-/// and the place of the field in it.
-pub(super) type Measures = BTreeMap<(usize, usize), BTreeSet<Measure>>;
+/// What fields are asked of the bytes or the strings they read, each as a
+/// type and the place of the field in it.
+#[derive(Default)]
+pub(super) struct Measures {
+    /// What each field keeps of the value it reads.
+    asked: BTreeMap<(usize, usize), BTreeSet<Measure>>,
+    /// What each repeated field keeps of the element before the one it
+    /// just read, among what it asks of its structures (`carried`).
+    pub(super) carried: HashMap<(usize, usize), Vec<super::Asked>>,
+}
+
+impl Measures {
+    pub(super) fn new() -> Measures {
+        Measures::default()
+    }
+}
 
 /// What a field keeps of the bytes or the string it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,6 +122,9 @@ pub(super) enum Measure {
     /// constant of this number. One slot for all the constants of a part:
     /// the number of the one it is, 0 for none, -1 for no such part.
     Part(u32, u32, i64),
+    /// One more than the address of its first byte in the stream: no
+    /// value that was read has 0.
+    Start,
 }
 
 /// An encoding in which a character may be several bytes.
@@ -133,10 +156,11 @@ enum Asked {
     Max,
     Chars,
     Number(u8),
+    Start,
 }
 
 /// Bytes or a string that an expression names, where they can be asked.
-enum Named {
+pub(super) enum Named {
     /// Written in the description.
     Fixed(Fixed),
     /// What the field at this place of the type being written reads.
@@ -145,7 +169,7 @@ enum Named {
 
 /// Which of the values that a field reads.
 #[derive(Clone, Copy, PartialEq)]
-enum Of {
+pub(super) enum Of {
     /// The one value of a field that is not repeated.
     Field,
     /// The one that was just read: `_`.
@@ -181,7 +205,6 @@ impl Lowerer<'_> {
         if let Some(named) = self.text_named(scope, base, ALIASES) {
             return self.asked_by(scope, named, name, args);
         }
-        let written = |arg: &Expr| matches!(arg, Expr::Int(_) | Expr::Str(_));
         if !args.iter().all(written) {
             return None;
         }
@@ -224,11 +247,37 @@ impl Lowerer<'_> {
                 Ok(at) => self.answer(scope, named, Asked::At(at), "element"),
                 Err(_) => Some(missing(scope)),
             },
-            (None, None) => {
-                let construct = "expr/element of bytes at a place that is not a constant";
-                Some(self.bad(scope, construct))
-            }
+            (None, None) => self.byte_at(scope, named, index),
         }
+    }
+
+    /// One byte of bytes that are read, at a place that is worked out. It
+    /// is looked at where the bytes are, once the place is known: nothing
+    /// is kept of it where the field is read but where its value starts
+    /// and how long it is. A place that the bytes do not have has no
+    /// answer.
+    fn byte_at(&mut self, scope: &mut Scope, named: Named, index: &Expr) -> Option<Num> {
+        let Named::Read(place, of) = named else {
+            return None;
+        };
+        let start = self.answer(scope, Named::Read(place, of), Asked::Start, "element")?;
+        let size = self.answer(scope, Named::Read(place, of), Asked::Size, "element")?;
+        // The place is worked out once.
+        let mut at_place = self.num(scope, index);
+        if !matches!(at_place, Num::Slot(_) | Num::Const(_)) {
+            let kept = scope.borrow();
+            scope.before.push(set(kept, at_place));
+            at_place = slot(kept);
+        }
+        let kept = scope.borrow();
+        let within = at_place.clone().at_least(0) & at_place.clone().below(size);
+        let from = start - 1 + at_place;
+        let looked = at(from.clone(), from + 1, set(kept, peek(0)));
+        scope
+            .before
+            .push(switch_or(within, [case(0, set(kept, -1))], looked));
+        scope.demand(slot(kept).is_not(-1), Vec::new());
+        Some(slot(kept))
     }
 
     /// An operation on two values when one of them is bytes or a string,
@@ -249,11 +298,9 @@ impl Lowerer<'_> {
             BinOp::Add => |sort| format!("expr/{sort} joined to another"),
             _ => return self.on_text(scope, op, a, b),
         };
-        let named = |side: &Expr| match side {
-            Expr::Name(_) => match self.text_named(scope, side, ALIASES)? {
-                Named::Fixed(fixed) => Some(literal(fixed)),
-                Named::Read(..) => None,
-            },
+        // A constant that is named or made, as it would be written.
+        let named = |side: &Expr| match self.text_named(scope, side, ALIASES)? {
+            Named::Fixed(fixed) if Fixed::of(side).is_none() => Some(literal(fixed)),
             _ => None,
         };
         // Against what is read: two constants are not compared here.
@@ -264,6 +311,9 @@ impl Lowerer<'_> {
         };
         if let Some((a, b)) = written {
             return Some(self.num(scope, &Expr::Binary(op, Box::new(a), Box::new(b))));
+        }
+        if let Some(said) = self.side_by_side(scope, op, a, b) {
+            return Some(said);
         }
         if let Some(said) = self.on_text(scope, op, a, b) {
             return Some(said);
@@ -299,9 +349,18 @@ impl Lowerer<'_> {
                 let from = |made: &str| Ok(Some(Fixed::Text(made.chars().rev().collect())));
                 Some(self.which_from(scope, of, from))
             }
-            // What is asked of bytes or of a string is a number, and a
-            // number written as text (`to_s`) is compared with nothing
-            // yet: said here, or what is asked would be named for it.
+            // Of what is neither bytes, a string nor a structure, it is
+            // the number written as text.
+            Expr::Member(of, name)
+                if name == "to_s"
+                    && self.text_held(scope, of).is_none()
+                    && self.find(scope, of).is_none() =>
+            {
+                Some(self.which_number(scope, of))
+            }
+            // Anything else that is asked of bytes or of a string is a
+            // number, not a string: said here, or what is asked would be
+            // named for it.
             Expr::Member(of, name) if self.asks_text(scope, of) => {
                 Some(self.bad(scope, format!("expr/method: {name}")))
             }
@@ -314,14 +373,47 @@ impl Lowerer<'_> {
                     let rest = |made: &str| Ok(made.strip_suffix(&last).map(fixed_text));
                     Some(self.which_from(scope, a, rest))
                 }
+                _ if self.is_string(scope, a) || self.is_string(scope, b) => {
+                    Some(self.which_joined(scope, a, b))
+                }
                 _ => {
                     let sort = self.text_held(scope, a);
                     let sort = sort.or_else(|| self.text_held(scope, b))?;
                     Some(self.bad(scope, format!("expr/{sort} joined to another")))
                 }
             },
+            Expr::Interp(parts) => Some(self.which_filled(scope, parts)),
             _ => None,
         }
+    }
+
+    /// Which constant a number written as text is: the one that writes
+    /// that number as `to_s` does, in decimal, with a `-` before a
+    /// negative one and nothing else.
+    fn which_number(&mut self, scope: &mut Scope, of: &Expr) -> Num {
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != "a string";
+        if scope.among.iter().any(unlike) {
+            return self.unlike(scope, "a string");
+        }
+        let among = std::mem::take(&mut scope.among);
+        let written = |number: &i64| match &self.constants[*number as usize - 1] {
+            Fixed::Text(text) => {
+                let value = text.parse::<i64>().ok()?;
+                (value.to_string() == *text).then_some((value, *number))
+            }
+            Fixed::Bytes(_) => None,
+        };
+        let written: Vec<(i64, i64)> = among.iter().filter_map(written).collect();
+        let mut value = self.num(scope, of);
+        scope.among = among;
+        // The number is worked out once, whatever it is compared with.
+        if written.len() > 1 && !matches!(value, Num::Slot(_) | Num::Const(_)) {
+            let kept = scope.borrow();
+            scope.before.push(set(kept, value));
+            value = slot(kept);
+        }
+        let is = |(written, number): (i64, i64)| value.clone().is(written) * number;
+        sum(written.into_iter().map(is).collect())
     }
 
     /// Whether an expression is a string: one that is read, written or
@@ -471,6 +563,13 @@ impl Lowerer<'_> {
         base: &Expr,
         asked: impl FnOnce(Expr) -> Expr,
     ) -> Option<Num> {
+        // A structure above, or one that is handed, is asked as one below.
+        if let "_parent" | "_root" = anchor(base) {
+            return Some(self.outside(scope, &asked(base.clone())));
+        }
+        if self.takes_whole(scope.ty, anchor(base)) {
+            return Some(self.of_parameter(scope, &asked(base.clone())));
+        }
         let names = chain(base)?;
         let (first, rest) = names.split_first()?;
         let field = self.structure(scope, first, rest.first()?)?;
@@ -504,6 +603,13 @@ impl Lowerer<'_> {
             }
             None => {}
         }
+        let (_, attr) = self.field_held(scope, expr)?;
+        text(sort(&attr.what))
+    }
+
+    /// The field that an expression names in a structure that it names,
+    /// when the field is read once, and the type it stands in.
+    pub(super) fn field_held(&self, scope: &Scope, expr: &Expr) -> Option<(usize, &Attr)> {
         let Expr::Member(base, name) = expr else {
             return None;
         };
@@ -517,13 +623,13 @@ impl Lowerer<'_> {
         let named = |attr: &Attr| attr.id.as_deref() == Some(name);
         let field = holder.seq.iter().position(named);
         let attr = self.attr_at(ty, field.or_else(|| self.instance_at(ty, name))?);
-        text(sort(&attr.what)).filter(|_| attr.repeat.is_none())
+        attr.repeat.is_none().then_some((ty, attr))
     }
 
     /// The bytes or the string that an expression names, when the type
     /// being written reads them or the description writes them: through
     /// `left` computed instances at most.
-    fn text_named(&self, scope: &Scope, expr: &Expr, left: usize) -> Option<Named> {
+    pub(super) fn text_named(&self, scope: &Scope, expr: &Expr, left: usize) -> Option<Named> {
         if let Some(fixed) = Fixed::of(expr) {
             return Some(Named::Fixed(fixed));
         }
@@ -566,7 +672,11 @@ impl Lowerer<'_> {
                     _ => None,
                 }
             }
-            _ => None,
+            // What is made of what the description writes alone.
+            _ => {
+                let made = self.written_by(scope, expr, &mut { MAX_PIECES });
+                made.map(Named::Fixed)
+            }
         }
     }
 
@@ -591,6 +701,8 @@ impl Lowerer<'_> {
             (true, "last", []) => Asked::Last,
             (true, "min", []) => Asked::Min,
             (true, "max", []) => Asked::Max,
+            (_, BEGIN, []) => Asked::Start,
+            (_, BYTES, []) => Asked::Size,
             (false, "length", []) => Asked::Chars,
             (false, "to_i", []) => Asked::Number(10),
             (false, "to_i", [radix]) => match self.constant(scope.ty, radix) {
@@ -629,6 +741,7 @@ impl Lowerer<'_> {
         let encoding = self.written_in(scope.ty, place);
         let (measure, none) = match asked {
             Asked::Size => (Measure::Size, None),
+            Asked::Start => (Measure::Start, None),
             Asked::At(at) => (Measure::At(at), Some(-1)),
             Asked::Last => (Measure::Last, Some(-1)),
             Asked::Min => (Measure::Min, Some(-1)),
@@ -691,7 +804,7 @@ impl Lowerer<'_> {
     /// The slot that keeps what a field is asked. Asking is what makes the
     /// field keep it, the next time everything is written.
     fn asked_here(&mut self, scope: &Scope, place: usize, measure: Measure) -> Num {
-        let asked = self.measures.entry((scope.ty, place)).or_default();
+        let asked = self.measures.asked.entry((scope.ty, place)).or_default();
         self.changed |= asked.insert(measure);
         let kept = scope.held.get(&kept_as(place, measure));
         kept.map_or(num(0), |&kept| slot(kept))
@@ -713,7 +826,8 @@ impl Lowerer<'_> {
                     Err(_) => None,
                 }
             }
-            (Fixed::Bytes(_), Asked::Chars | Asked::Number(_)) | (Fixed::Text(_), _) => None,
+            (Fixed::Bytes(_), Asked::Chars | Asked::Number(_) | Asked::Start)
+            | (Fixed::Text(_), _) => None,
         };
         known.map_or_else(|| missing(scope), num)
     }
@@ -723,7 +837,7 @@ impl Lowerer<'_> {
     /// move.
     fn measuring(&mut self, scope: &mut Scope) -> Vec<Op> {
         let place = scope.place();
-        let Some(asked) = self.measures.get(&(scope.ty, place)) else {
+        let Some(asked) = self.measures.asked.get(&(scope.ty, place)) else {
             return Vec::new();
         };
         let mut ops = Vec::new();
@@ -827,7 +941,7 @@ fn fixed_text(text: &str) -> Fixed {
 }
 
 /// The sum of numbers, by halves: a plan nests a number only so deep.
-fn sum(mut terms: Vec<Num>) -> Num {
+pub(super) fn sum(mut terms: Vec<Num>) -> Num {
     while terms.len() > 1 {
         let pair = |pair: &[Num]| pair.iter().cloned().reduce(|a, b| a + b);
         terms = terms.chunks(2).filter_map(pair).collect();
@@ -904,6 +1018,7 @@ fn worked_out(measure: Measure, kept: usize) -> Vec<Op> {
     let each = |with: Op| ahead(many(seq([check(Num::Left.is_not(0)), with, skip(1)])));
     match measure {
         Measure::Size => vec![set(kept, Num::Left)],
+        Measure::Start => vec![set(kept, Num::Pos + 1)],
         Measure::At(at) => vec![set(kept, peek(at))],
         Measure::Last => {
             let before = (Num::Left - 1) * Num::Left.is_not(0);

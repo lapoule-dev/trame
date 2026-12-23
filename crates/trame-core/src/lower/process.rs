@@ -52,6 +52,7 @@ use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
 use crate::plan::{Codec, Decoder, MAX_KEY, Num, Op};
 
 use super::bytes::{cut, measured, up_to};
+use super::compared::BEGIN;
 use super::constants::Fixed;
 use super::numbers::reads_here;
 use super::paths::{END, PLACE, START, anchor, chain};
@@ -82,7 +83,7 @@ enum Bytes {
 /// Whether a value is a place in a stream, as an address of the run.
 fn place(value: &Expr) -> bool {
     let written = value.to_string();
-    [START, END, PLACE]
+    [START, END, PLACE, BEGIN]
         .iter()
         .any(|name| written.contains(name))
 }

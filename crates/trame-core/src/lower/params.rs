@@ -277,6 +277,9 @@ fn put(arg: &Expr, need: &Expr) -> Expr {
             }
             (base, _) => Expr::Index(Box::new(base), index.clone()),
         },
+        Expr::Call(base, name, args) => {
+            Expr::Call(Box::new(put(arg, base)), name.clone(), args.clone())
+        }
         _ => arg.clone(),
     }
 }
@@ -284,7 +287,7 @@ fn put(arg: &Expr, need: &Expr) -> Expr {
 /// Through how many names and places an expression asks.
 fn steps(expr: &Expr) -> usize {
     let (mut count, mut expr) = (0, expr);
-    while let Expr::Member(base, _) | Expr::Index(base, _) = expr {
+    while let Expr::Member(base, _) | Expr::Index(base, _) | Expr::Call(base, _, _) = expr {
         (count, expr) = (count + 1, base);
     }
     count

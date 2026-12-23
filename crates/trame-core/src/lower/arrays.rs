@@ -340,6 +340,9 @@ impl<'a> Lowerer<'a> {
             Stage::After | Stage::Past if last && array.of.is_none() => {
                 return self.latest(scope, &array, &rest);
             }
+            Stage::After if before && self.carries(&array, &rest) => {
+                return self.before_it(scope, &array, &rest);
+            }
             _ => {}
         }
         if let Some(value) = self.handed_element(scope, &array, &pick, &rest) {

@@ -3406,24 +3406,27 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: 1.5", "expr/float"),
         ("    size: '\"a\"'", "expr/string"),
         ("    size: '[1, 2]'", "expr/array"),
-        // Bytes and strings are compared with constants of their own sort,
-        // and that is all that is done with them.
-        ("    size: 'text == text ? 1 : 2'", NO_CONSTANT),
-        ("    size: 'text != pair.name ? 1 : 2'", NO_CONSTANT),
-        ("    size: 'pair.name == pair.name ? 1 : 2'", NO_CONSTANT),
+        // Bytes and strings are compared with their own sort, and that is
+        // all that is done with them.
+        ("    size: 'text == n ? 1 : 2'", NO_CONSTANT),
+        ("    size: 'text != pair ? 1 : 2'", NO_CONSTANT),
         (
-            "    size: 'raw == raw ? 1 : 2'",
+            "    size: 'raw == n ? 1 : 2'",
             "expr/bytes compared with no constant",
         ),
         ("    size: 'text == 1 ? 1 : 2'", NO_CONSTANT),
-        ("    size: '\"a\" == \"a\" ? 1 : 2'", "expr/string"),
-        ("    size: 'text < \"a\" ? 1 : 2'", "expr/order of a string"),
+        ("    size: 'text < n ? 1 : 2'", "expr/order of a string"),
+        ("    size: 'text <= pair ? 1 : 2'", "expr/order of a string"),
+        ("    size: 'n > text ? 1 : 2'", "expr/order of a string"),
+        ("    size: 'raw >= n ? 1 : 2'", "expr/order of bytes"),
         (
-            "    size: 'text <= \"a\" ? 1 : 2'",
-            "expr/order of a string",
+            "    size: 'raw > text ? 1 : 2'",
+            "expr/bytes compared with a string",
         ),
-        ("    size: '\"a\" > text ? 1 : 2'", "expr/order of a string"),
-        ("    size: 'raw >= raw ? 1 : 2'", "expr/order of bytes"),
+        (
+            "    size: 'text >= raw ? 1 : 2'",
+            "expr/a string compared with bytes",
+        ),
         ("    size: text + text", "expr/a string joined to another"),
         ("    size: n + '\"a\"'", "expr/a string joined to another"),
         ("    size: '\"a\" * 2'", "expr/string"),
@@ -3528,7 +3531,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/a number compared with bytes",
         ),
         (
-            "    size: 1\n    repeat: until\n    repeat-until: _ == _",
+            "    size: 1\n    repeat: until\n    repeat-until: _ == n",
             "expr/bytes compared with no constant",
         ),
         (

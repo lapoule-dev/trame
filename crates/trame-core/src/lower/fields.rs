@@ -15,6 +15,7 @@ use super::numbers::word;
 use super::parents::otherwise;
 use super::process::decodes;
 use super::scope::{It, Scope};
+use super::until::rounds_until;
 use super::{Cut, Field, Lowerer, Reading};
 
 impl<'a> Lowerer<'a> {
@@ -155,6 +156,7 @@ impl<'a> Lowerer<'a> {
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
         self.kept_as_read(scope, value, &mut one);
+        let carried = self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
@@ -169,6 +171,7 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
+        let read = carried..one.len();
         let ended = match &attr.repeat {
             Some(Repeat::Until(ended)) => {
                 scope.it = match (sort, value) {
@@ -203,17 +206,8 @@ impl<'a> Lowerer<'a> {
                 }
                 ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
             }
-            // A flag says that the last element was read. A round that
-            // starts with the flag up fails, and that ends the rounds.
             Some(Repeat::Until(_)) => {
-                let flag = scope.take();
-                let mut round = vec![check(slot(flag).is(0))];
-                round.extend(one);
-                round.push(set(flag, ended));
-                round.extend(next);
-                ops.push(set(flag, 0));
-                ops.push(field(id, many(Op::Seq(round))));
-                ops.push(check(slot(flag).is_not(0)));
+                ops.extend(rounds_until(scope.take(), id, (one, read), ended, counter));
             }
             Some(Repeat::Many { min }) => {
                 ops.extend(self.many(scope, (id, *min), one, (next, value)));

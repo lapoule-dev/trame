@@ -112,7 +112,7 @@ const BYTE: &str = "seq:\n  - {id: x, type: u1}\n";
 const TEXT: &str = "seq:
   - {id: x, type: u1}
 instances:
-  text: {value: 'x.to_s + \"!\"'}
+  text: {value: 'x.to_s.substring(0, 1) + \"!\"'}
 ";
 
 #[test]
