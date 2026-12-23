@@ -301,34 +301,18 @@ impl Lowerer<'_> {
     }
 }
 
-/// The bytes of a constant string in the encoding of a field, or why it is
-/// not compared: a decoder must give the constant for these bytes and for
-/// no others.
-///
-/// In the code pages 437, 1251, 1252 and 932 the bytes are those that
-/// [`Encoding::encode`] gives. A constant that code page 932 writes in
-/// more than one way is not written: the field could be any of them.
+/// The bytes of a constant string in the encoding of a field, as
+/// [`Encoding::encode`] gives them, or why it is not compared: a decoder
+/// must give the constant for these bytes and for no others. A constant
+/// that an encoding writes in more than one way is not written: the field
+/// could be any of them.
 pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is compared".into());
     };
-    let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
-    let bytes = match name.to_ascii_uppercase().as_str() {
-        "ASCII" | "US-ASCII" => Some(text).filter(|text| text.is_ascii()).map(Into::into),
-        "UTF-8" | "UTF8" => Some(text.into()),
-        "UTF-16LE" => Some(units(u16::to_le_bytes)),
-        "UTF-16BE" => Some(units(u16::to_be_bytes)),
-        _ => match Encoding::named(name) {
-            Some(
-                page @ (Encoding::Ibm437
-                | Encoding::Windows1251
-                | Encoding::Windows1252
-                | Encoding::ShiftJis),
-            ) => page.encode(text),
-            _ => return Err(format!("encoding/{name}")),
-        },
-    };
+    let encoding = Encoding::named(name).ok_or_else(|| format!("encoding/{name}"))?;
     // Bytes that are not text may be read as the replacement character.
+    let bytes = encoding.encode(text);
     let bytes = bytes.filter(|_| !text.contains(char::REPLACEMENT_CHARACTER));
     bytes.ok_or_else(|| "encoding/cannot write a constant".into())
 }

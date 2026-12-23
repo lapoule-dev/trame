@@ -1,6 +1,7 @@
 //! Bytes and strings: how far one goes, what is taken off its end, and the
 //! encoding of a string.
 
+use crate::encoding::Encoding;
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Terminator};
 use crate::plan::build::{ahead, byte, bytes, choice, end, field, lit, many, not, seq, set, skip};
@@ -96,9 +97,16 @@ pub(super) fn text(sort: Option<&'static str>) -> Option<&'static str> {
 /// How many bytes the zero that ends a string is in this encoding: those of
 /// one code unit.
 pub(super) fn unit(encoding: Option<&str>) -> u8 {
-    match encoding.map(str::to_ascii_uppercase).as_deref() {
-        Some("UTF-16LE" | "UTF-16BE") => 2,
-        Some("UTF-32LE" | "UTF-32BE") => 4,
+    let Some(name) = encoding else {
+        return 1;
+    };
+    match Encoding::named(name) {
+        Some(Encoding::Utf16Le | Encoding::Utf16Be) => 2,
+        None if ["UTF-32LE", "UTF-32BE"].map(|wide| wide.eq_ignore_ascii_case(name))
+            != [false; 2] =>
+        {
+            4
+        }
         _ => 1,
     }
 }

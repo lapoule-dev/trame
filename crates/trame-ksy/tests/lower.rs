@@ -2974,7 +2974,7 @@ seq:
             "a",
             "none for a string that is compared",
         ),
-        ("str\n    size: 1\n    encoding: KOI8-R", "a", "KOI8-R"),
+        ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
         (
             "str\n    size: 1\n    encoding: ASCII",
             "\u{e9}",

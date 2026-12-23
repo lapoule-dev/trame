@@ -140,9 +140,8 @@
 //! passed on and given back as any other. The value is what Kaitai
 //! compares: the bytes up to their terminator, or without their padding
 //! when no terminator is found. A constant string is compared by its bytes
-//! in the encoding of the field: ASCII, UTF-8, UTF-16 in either order, or
-//! one of the code pages 437, 1251, 1252 and 932, when the constant is
-//! written there in one way and no other ([`crate::encoding`]).
+//! in the encoding of the field, when the constant is written there in one
+//! way and no other ([`crate::encoding`]).
 //!
 //! What else is asked of bytes or of a string is an integer: how long they
 //! are, one of their bytes, the least or the greatest, the number that a

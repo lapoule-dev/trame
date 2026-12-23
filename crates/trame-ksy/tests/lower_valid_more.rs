@@ -469,9 +469,9 @@ fn an_order_that_cannot_be_said_is_refused_by_name() {
             "encoding/cannot write a constant",
         ),
         (
-            format!("{text}KOI8-R"),
+            format!("{text}KOI8-U"),
             "      min: '\"a\"'".into(),
-            "encoding/KOI8-R",
+            "encoding/KOI8-U",
         ),
         (
             "    size: 2\n    type: str".into(),

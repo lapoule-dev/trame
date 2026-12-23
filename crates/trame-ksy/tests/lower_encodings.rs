@@ -321,16 +321,8 @@ fn a_constant_that_a_code_page_does_not_write_in_one_way_is_refused() {
 
 #[test]
 fn a_constant_in_another_encoding_is_still_refused_by_the_name_of_the_encoding() {
-    // An encoding that the data holds as text, but whose constants are not
-    // written; no order of UTF-16; a name that is not known.
-    for name in [
-        "ISO-8859-1",
-        "latin1",
-        "UTF-16",
-        "KOI8-R",
-        "CP932",
-        "IBM4370",
-    ] {
+    // No order of UTF-16; a name that is not known.
+    for name in ["UTF-16", "KOI8-U", "CP932", "IBM4370"] {
         let expected = [format!("t/x: encoding/{name}")];
         assert_eq!(refused(&equal(1, name, "a")), expected, "{name}");
         let ordered = held(1, name, "      min: '\"a\"'");

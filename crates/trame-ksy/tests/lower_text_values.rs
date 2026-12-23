@@ -1052,7 +1052,7 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             r#"(x + raw.to_s("ASCII")) >= "ab""#,
             "expr/order of a string",
         ),
-        (r#"raw.to_s("KOI8-R") == "a""#, "encoding/KOI8-R"),
+        (r#"raw.to_s("KOI8-U") == "a""#, "encoding/KOI8-U"),
         (
             r#"raw.to_s("ASCII") == "é""#,
             "encoding/cannot write a constant",
@@ -1094,7 +1094,7 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
         ("UTF-16LE", "expr/string: substring in UTF-16LE"),
         ("UTF-32BE", "expr/string: substring in UTF-32BE"),
         ("SJIS", "encoding/SJIS for a string that is measured"),
-        ("ISO-8859-1", "encoding/ISO-8859-1"),
+        ("KOI8-U", "encoding/KOI8-U for a string that is measured"),
     ] {
         let cond = r#"x.substring(0, 1) == "a""#;
         assert_eq!(of(encoding, cond), format!("t/same: {expected}"));

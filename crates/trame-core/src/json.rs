@@ -17,11 +17,10 @@
 //!   `name` and its `value`. A value with no name stays a number.
 //! - Bytes are a string of hexadecimal digits, two for each byte.
 //! - Text is a string, decoded as its encoding says, for the encodings that
-//!   [`crate::encoding`] knows: ASCII, UTF-8, UTF-16 in either order,
-//!   ISO-8859-1, the code pages 437, 1251 and 1252, Shift_JIS. Text in
-//!   another encoding, in none, or that is not text in its own is an object
-//!   with its `encoding`, named as the description names it, and its
-//!   `bytes` in hexadecimal: nothing is guessed and nothing is lost.
+//!   [`crate::encoding`] knows. Text in another encoding, in none, or that
+//!   is not text in its own is an object with its `encoding`, named as the
+//!   description names it, and its `bytes` in hexadecimal: nothing is
+//!   guessed and nothing is lost.
 //!
 //! What follows a syntax is written with the same rules, and what has a
 //! name there is what shows ([`crate::lower`] says which fields those are).
@@ -1071,7 +1070,7 @@ mod tests {
             text(Some("UTF-16BE"), &[0xd8, 0x3d]),
             raw("\"UTF-16BE\"", "d83d")
         );
-        assert_eq!(text(Some("KOI8-R"), b"ab"), raw("\"KOI8-R\"", "6162"));
+        assert_eq!(text(Some("KOI8-U"), b"ab"), raw("\"KOI8-U\"", "6162"));
         assert_eq!(text(None, b"ab"), raw("null", "6162"));
         // The value is cut before it is decoded.
         let cut = Cut {

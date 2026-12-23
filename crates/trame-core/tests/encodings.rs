@@ -127,11 +127,7 @@ fn a_name_is_known_whatever_its_case_and_no_other_is() {
         "UTF-8\\'x",
         "SJIS\\\"x",
         "IBM437\\nx",
-        "SHIFT-JIS",
         "CP932",
-        "437",
-        "LATIN-1",
-        "KOI8-R",
         "ÀSCII",
     ];
     for name in unknown {

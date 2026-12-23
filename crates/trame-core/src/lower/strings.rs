@@ -59,6 +59,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, InstanceBody, What};
 use crate::plan::build::{
@@ -990,18 +991,13 @@ fn counted(encoding: Option<&str>) -> Result<Counted, String> {
         return Err("encoding/none for a string that is measured".into());
     };
     let upper = name.to_ascii_uppercase();
-    // One byte for each character, and ASCII as it is.
-    let prefixed = |prefix: &&str| upper.starts_with(*prefix);
-    let single = matches!(
-        upper.as_str(),
-        "ASCII" | "US-ASCII" | "LATIN1" | "CP437" | "IBM437" | "CP866" | "IBM866" | "KOI8-R"
-    ) || ["ISO-8859-", "WINDOWS-125", "CP125"].iter().any(prefixed);
-    Ok(match upper.as_str() {
-        "UTF-8" | "UTF8" => Counted::Wide(Wide::Utf8),
-        "UTF-16LE" => Counted::Wide(Wide::Utf16Le),
-        "UTF-16BE" => Counted::Wide(Wide::Utf16Be),
-        "UTF-32LE" | "UTF-32BE" => Counted::Four,
-        _ if single => Counted::Bytes,
+    Ok(match Encoding::named(name) {
+        Some(Encoding::Utf8) => Counted::Wide(Wide::Utf8),
+        Some(Encoding::Utf16Le) => Counted::Wide(Wide::Utf16Le),
+        Some(Encoding::Utf16Be) => Counted::Wide(Wide::Utf16Be),
+        // One byte for each character, and ASCII as it is.
+        Some(encoding) if encoding.is_of_one_byte() => Counted::Bytes,
+        _ if matches!(upper.as_str(), "UTF-32LE" | "UTF-32BE") => Counted::Four,
         _ => return Err(format!("encoding/{name} for a string that is measured")),
     })
 }
