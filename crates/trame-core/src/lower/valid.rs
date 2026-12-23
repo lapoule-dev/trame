@@ -1,5 +1,6 @@
 //! What `valid` says a number must be, as checks after the field. What it
-//! says of bytes and strings is looked for before, with their constants.
+//! says of bytes and strings is looked for before, with their constants
+//! and in their order.
 //! Of a structure it says what holds once the structure is read: an
 //! expression that names what the structure gives back (`_.len`).
 
@@ -92,9 +93,6 @@ impl Lowerer<'_> {
         match sort {
             // What bytes and strings must be was looked for before them.
             _ if text(Some(sort)).is_some() => {
-                if ranged {
-                    self.refuse(scope, format!("valid/min or max on {sort}"));
-                }
                 if valid.in_enum {
                     self.refuse(scope, format!("valid/in-enum on {sort}"));
                 }
