@@ -382,14 +382,17 @@ fn split_args(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The arguments between the parentheses of `name(args)`: those of a call,
-/// after which no comma stands.
+/// What stands between the parentheses of `name(args)`, when there are some:
+/// a value at least.
 fn arguments(at: &Yaml, args: Option<&str>, construct: &str) -> Res<Vec<Expr>> {
     let Some(args) = args else {
         return Ok(Vec::new());
     };
-    match parsed(at, &format!("_.of({args})"), construct)? {
-        Expr::Call(base, _, items) if *base == Expr::Name("_".into()) => Ok(items),
+    if args.trim().is_empty() {
+        return refuse(at, construct, "nothing is between the parentheses");
+    }
+    match parsed(at, &format!("[{args}]"), construct)? {
+        Expr::Array(items) => Ok(items),
         _ => refuse(at, construct, "arguments are expected"),
     }
 }
@@ -610,28 +613,49 @@ fn valid(value: &Yaml) -> Res<Valid> {
     Ok(valid)
 }
 
+/// `process`: one of the four that Kaitai has, written with what it takes,
+/// or a function that is given from outside. Any other way to write one of
+/// the four, such as `xor` alone or `zlib(1)`, is a function of that name.
 fn process(value: &Yaml) -> Res<Process> {
-    let (name, args) = split_args(text(value, "attr/process")?);
-    let mut args = arguments(value, args, "process/arguments")?;
-    let one = |args: &mut Vec<Expr>| match args.len() {
-        1 => Ok(args.remove(0)),
-        count => refuse(
+    let written = text(value, "attr/process")?;
+    let (name, args) = match written.split_once('(') {
+        Some((name, rest)) if let Some(args) = rest.strip_suffix(')') => (name, Some(args)),
+        _ => (written, None),
+    };
+    let letter = |c: char| c.is_ascii_lowercase();
+    let inside = |c: char| letter(c) || c.is_ascii_digit() || c == '_' || c == '.';
+    if !name.starts_with(letter) || !name.chars().all(inside) {
+        return refuse(value, "process/name", format!("`{name}` is not a name"));
+    }
+    // A comma may stand after the last argument of a type, and not here.
+    if args.is_some_and(|args| args.trim_end().ends_with(',')) {
+        return refuse(
+            value,
+            "process/arguments",
+            "nothing is after the last comma",
+        );
+    }
+    let args = arguments(value, args, "process/arguments")?;
+    let makes: Option<fn(Expr) -> Process> = match name {
+        "xor" => Some(Process::Xor),
+        "rol" => Some(Process::Rol),
+        "ror" => Some(Process::Ror),
+        _ => None,
+    };
+    let count = args.len();
+    match (makes, <[Expr; 1]>::try_from(args)) {
+        (Some(make), Ok([arg])) => Ok(make(arg)),
+        (Some(_), Err(args)) if !args.is_empty() => refuse(
             value,
             format!("process/{name}"),
             format!("{count} arguments where one is expected"),
         ),
-    };
-    Ok(match name {
-        "xor" => Process::Xor(one(&mut args)?),
-        "rol" => Process::Rol(one(&mut args)?),
-        "ror" => Process::Ror(one(&mut args)?),
-        "zlib" if args.is_empty() => Process::Zlib,
-        "zlib" => return refuse(value, "process/zlib", "takes no argument"),
-        _ => Process::Custom {
+        (_, Err(args)) if name == "zlib" && args.is_empty() => Ok(Process::Zlib),
+        (_, args) => Ok(Process::Custom {
             name: name.to_string(),
-            args,
-        },
-    })
+            args: args.map_or_else(|args| args, Vec::from),
+        }),
+    }
 }
 
 /// A field as it is written, in `seq` or as an instance that is read: the
@@ -1602,10 +1626,8 @@ enums:
                 "valid/in-enum",
             ),
             ("    type: u1\n    valid: [1]", 6, "valid/not a mapping"),
-            ("    size: 1\n    process: xor", 6, "process/xor"),
             ("    size: 1\n    process: rol(1, 2)", 6, "process/rol"),
-            ("    size: 1\n    process: ror()", 6, "process/ror"),
-            ("    size: 1\n    process: zlib(1)", 6, "process/zlib"),
+            ("    size: 1\n    process: ror()", 6, "process/arguments"),
             ("    size: 1\n    process: xor(1 +)", 6, "process/arguments"),
             ("    size: 1\n    process: [zlib]", 6, "attr/process"),
         ];

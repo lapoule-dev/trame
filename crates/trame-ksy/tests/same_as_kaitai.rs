@@ -3,7 +3,7 @@
 //! its runtimes, with bytes small enough to be read by hand.
 
 use trame_core::expr::Expr;
-use trame_core::model::{InstanceBody, Type, What};
+use trame_core::model::{InstanceBody, Process, Type, What};
 use trame_ksy::import::import;
 
 #[track_caller]
@@ -164,4 +164,66 @@ fn a_float_is_the_one_that_yaml_reads() {
     }
     let nowhere = "meta: {id: t}\ninstances: {i: {value: .inf}}\n";
     assert_eq!(refused(nowhere), ("attr/value".into(), 2));
+}
+
+#[test]
+fn a_process_with_no_argument_or_another_one_is_a_function_of_its_name() {
+    let process = |written: &str| {
+        let source = field(&format!("size: 1, process: '{written}'"));
+        read(&source).seq.remove(0).process.unwrap()
+    };
+    let function = |name: &str, args: &[i128]| Process::Custom {
+        name: name.into(),
+        args: args.iter().map(|arg| Expr::Int(*arg)).collect(),
+    };
+    for name in ["xor", "rol", "ror"] {
+        assert_eq!(process(name), function(name, &[]));
+    }
+    assert_eq!(process("zlib(1)"), function("zlib", &[1]));
+    assert_eq!(process("a.b_2.c"), function("a.b_2.c", &[]));
+    assert_eq!(process("rolx(1, 2)"), function("rolx", &[1, 2]));
+    // Those that Kaitai has.
+    assert_eq!(process("zlib"), Process::Zlib);
+    assert_eq!(process("xor( 1 )"), Process::Xor(Expr::Int(1)));
+    assert_eq!(process("rol(2)"), Process::Rol(Expr::Int(2)));
+    assert_eq!(process("ror(3)"), Process::Ror(Expr::Int(3)));
+}
+
+#[test]
+fn a_process_that_kaitai_cannot_read_is_refused() {
+    for (written, construct) in [
+        ("xor()", "process/arguments"),
+        ("zlib()", "process/arguments"),
+        ("foo( )", "process/arguments"),
+        ("xor(1,)", "process/arguments"),
+        ("xor(1, 2)", "process/xor"),
+        ("Foo", "process/name"),
+        ("_foo", "process/name"),
+        ("xor (1)", "process/name"),
+        ("1x", "process/name"),
+        ("foo(1", "process/name"),
+        ("foo(1) + 1", "process/name"),
+        ("", "process/name"),
+    ] {
+        let source = field(&format!("size: 1, process: '{written}'"));
+        assert_eq!(refused(&source), (construct.into(), 3), "{written}");
+    }
+}
+
+#[test]
+fn a_type_is_given_a_value_at_least_between_parentheses() {
+    let args = |written: &str| match read(&field(&format!("type: '{written}'")))
+        .seq
+        .remove(0)
+        .what
+    {
+        What::User { args, .. } => args.len(),
+        other => panic!("{other:?}"),
+    };
+    let counts = ["u", "u(1)", "u (1)", "u(1, )", "u(1, 2)"].map(args);
+    assert_eq!(counts, [0, 1, 1, 1, 2]);
+    for written in ["u()", "u( )", "u(,)", "u1()"] {
+        let source = field(&format!("type: '{written}'"));
+        assert_eq!(refused(&source), ("type/arguments".into(), 3), "{written}");
+    }
 }

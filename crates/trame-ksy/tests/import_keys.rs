@@ -339,14 +339,7 @@ fn arguments_are_those_of_a_call() {
         let process = of(format!("size: 1, process: 'foo{args}'"));
         (ty.map(|_| ()), process.map(|_| ()))
     };
-    for args in [
-        "",
-        "()",
-        "(1)",
-        "( 1 , 2 )",
-        "((1) + (2))",
-        "([1, 2,], x.f(3))",
-    ] {
+    for args in ["", "(1)", "( 1 , 2 )", "((1) + (2))", "([1, 2,], x.f(3))"] {
         assert_eq!(both(args), (Ok(()), Ok(())), "{args}");
     }
     let refused = (
@@ -354,13 +347,19 @@ fn arguments_are_those_of_a_call() {
         Err("process/arguments".to_string()),
     );
     for args in [
-        "(1, )",
-        "(1, 2,)",
+        "()",
+        "( )",
+        "(,)",
+        "(1,,)",
         "(, 1)",
         "(1 2)",
         "(1) + f(2)",
         "(1).f(2)",
     ] {
         assert_eq!(both(args), refused, "{args}");
+    }
+    // A comma after the last is for a type alone.
+    for args in ["(1, )", "(1, 2,)"] {
+        assert_eq!(both(args), (Ok(()), refused.1.clone()), "{args}");
     }
 }

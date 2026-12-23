@@ -306,10 +306,6 @@ impl<'y> Shape<'y> {
     /// What stands between the parentheses of `name(values)`: how many
     /// values, when they are.
     fn values(&mut self, text: &str) -> Option<usize> {
-        if text.trim_end().ends_with(',') {
-            self.tell(format!("{}: nothing is after the last comma", short(text)));
-            return None;
-        }
         match expr::parse(&format!("[{text}]")) {
             Ok(Expr::Array(values)) => Some(values.len()),
             Ok(_) => {
@@ -672,6 +668,13 @@ impl<'y> Shape<'y> {
         let Some(text) = self.text("the name of a process", value) else {
             return;
         };
+        // A comma may stand after the last value that a type is given, and
+        // not here.
+        let given = text.split_once('(');
+        let given = given.and_then(|(_, rest)| rest.trim_end().strip_suffix(')'));
+        if let Some(given) = given.filter(|given| given.trim_end().ends_with(',')) {
+            return self.tell(format!("{}: nothing is after the last comma", short(given)));
+        }
         let Some((name, given)) = self.call(text) else {
             return;
         };

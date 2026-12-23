@@ -142,7 +142,7 @@ fn a_field_is_what_the_function_gives() {
         "
 seq:
   - {id: a, size: 2, process: nested.deeply.twice}
-  - {id: b, size: 1, process: nested.deeply.twice(), type: pair}
+  - {id: b, size: 1, process: nested.deeply.twice, type: pair}
   - {id: c, type: u1}
 types:
   pair:
