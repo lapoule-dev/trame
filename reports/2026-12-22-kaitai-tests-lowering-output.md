@@ -5,7 +5,8 @@
 - Descriptions read: 339
 - Lowered: 324 (95.6 %)
 - Lowered with nothing left unread: 322 (95.0 %)
-- Refused: 15
+- Refused: 8
+- Needing values for the parameters of their first type: 7
 - Not read: 0
 
 ## What stands in the way
@@ -14,7 +15,6 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/parameters on the first type` | 7 | 7 | 7 |
 | `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
 
@@ -57,8 +57,8 @@
 | `bytes_pad_term_roundtrip.ksy` | 1 | 4 | 0 | |
 | `bytes_pad_term_zero_size.ksy` | 1 | 4 | 0 | |
 | `cast_nested.ksy` | 4 | 6 | 0 | |
-| `cast_to_imported.ksy` | | | | `type/parameters on the first type` |
-| `cast_to_imported2.ksy` | | | | `type/parameters on the first type` |
+| `cast_to_imported.ksy` | | | | needs values for its parameters |
+| `cast_to_imported2.ksy` | | | | needs values for its parameters |
 | `cast_to_top.ksy` | 3 | 4 | 0 | |
 | `combine_bool.ksy` | 1 | 1 | 0 | |
 | `combine_bytes.ksy` | 1 | 3 | 0 | |
@@ -97,7 +97,7 @@
 | `enum_of_value_inst.ksy` | 1 | 2 | 0 | |
 | `enum_to_i.ksy` | 1 | 2 | 0 | |
 | `enum_to_i_class_border_1.ksy` | 3 | 3 | 0 | |
-| `enum_to_i_class_border_2.ksy` | | | | `type/parameters on the first type` |
+| `enum_to_i_class_border_2.ksy` | | | | needs values for its parameters |
 | `enum_to_i_invalid.ksy` | 1 | 2 | 0 | |
 | `eof_exception_bits_be.ksy` | 1 | 2 | 0 | |
 | `eof_exception_bits_be2.ksy` | 1 | 2 | 0 | |
@@ -212,10 +212,10 @@
 | `optional_id.ksy` | 1 | 3 | 0 | |
 | `params_call.ksy` | 3 | 5 | 0 | |
 | `params_call_extra_parens.ksy` | 2 | 2 | 0 | |
-| `params_def.ksy` | | | | `type/parameters on the first type` |
-| `params_def_array_usertype_imported.ksy` | | | | `type/parameters on the first type` |
-| `params_def_enum_imported.ksy` | | | | `type/parameters on the first type` |
-| `params_def_usertype_imported.ksy` | | | | `type/parameters on the first type` |
+| `params_def.ksy` | | | | needs values for its parameters |
+| `params_def_array_usertype_imported.ksy` | | | | needs values for its parameters |
+| `params_def_enum_imported.ksy` | | | | needs values for its parameters |
+| `params_def_usertype_imported.ksy` | | | | needs values for its parameters |
 | `params_enum.ksy` | 2 | 2 | 0 | |
 | `params_pass_array_int.ksy` | 2 | 4 | 0 | |
 | `params_pass_array_io.ksy` | 3 | 4 | 0 | |

@@ -5,16 +5,9 @@
 - Descriptions read: 194
 - Lowered: 191 (98.5 %)
 - Lowered with nothing left unread: 189 (97.4 %)
-- Refused: 3
+- Refused: 0
+- Needing values for the parameters of their first type: 3
 - Not read: 0
-
-## What stands in the way
-
-"Alone" counts the descriptions that nothing else stops.
-
-| Construct | Descriptions | Places | Alone |
-|---|---:|---:|---:|
-| `type/parameters on the first type` | 3 | 3 | 3 |
 
 ## What keeps instances unread
 
@@ -50,7 +43,7 @@
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 4 | 11 | 0 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
-| `common/bcd.ksy` | | | | `type/parameters on the first type` |
+| `common/bcd.ksy` | | | | needs values for its parameters |
 | `common/bytes_with_io.ksy` | 1 | 1 | 0 | |
 | `common/dos_datetime.ksy` | 3 | 8 | 0 | |
 | `common/riff.ksy` | 8 | 23 | 0 | |
@@ -154,7 +147,7 @@
 | `macos/mac_os_resource_snd.ksy` | 9 | 45 | 0 | |
 | `macos/resource_compression/dcmp_0.ksy` | 12 | 27 | 0 | |
 | `macos/resource_compression/dcmp_1.ksy` | 9 | 14 | 0 | |
-| `macos/resource_compression/dcmp_2.ksy` | | | | `type/parameters on the first type` |
+| `macos/resource_compression/dcmp_2.ksy` | | | | needs values for its parameters |
 | `macos/resource_compression/dcmp_variable_length_integer.ksy` | 1 | 3 | 0 | |
 | `macos/resource_fork.ksy` | 14 | 57 | 0 | |
 | `media/android_opengl_shaders_cache.ksy` | 5 | 19 | 0 | |
@@ -188,7 +181,7 @@
 | `network/microsoft_network_monitor_v2.ksy` | 23 | 116 | 0 | |
 | `network/packet_ppi.ksy` | 28 | 148 | 0 | |
 | `network/pcap.ksy` | 31 | 174 | 0 | |
-| `network/protocol_body.ksy` | | | | `type/parameters on the first type` |
+| `network/protocol_body.ksy` | | | | needs values for its parameters |
 | `network/rtcp_payload.ksy` | 13 | 56 | 0 | |
 | `network/rtp_packet.ksy` | 3 | 15 | 0 | |
 | `network/rtpdump.ksy` | 5 | 31 | 0 | |

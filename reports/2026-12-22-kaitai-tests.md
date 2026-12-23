@@ -70,11 +70,10 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 15 of the 339.** All the lines of the output:
+**Of the lowering, 8 of the 339.** All the lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| Parameters on the first type | 7 | 7 |
 | A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 4 |
 
@@ -102,8 +101,14 @@ asked for is a number kept where the field is read (point 75),
 read are compared with each other (point 78): `repeat_until_term_bytes`
 and `repeat_until_term_struct`, which compare an element with the one
 before it, and `switch_else_only`, a choice on bytes whose only case is
-the one for everything else. The two lines above that call code from
-outside aside, only parameters on the first type are left.
+the one for everything else. Only the two lines above that call code from
+outside are left.
+
+Seven more descriptions are neither lowered nor refused: their first
+type has parameters, and a report has no value to give them. Given values,
+`params_def` and `params_def_enum_imported` are lowered, though the second
+has no field to read; the five others take a structure or an array, which
+nothing outside a file can give (brief, section 14, point 85).
 
 Two of the 324 descriptions that are lowered leave instances unread,
 and the output says what keeps them: decoded bytes read from outside
@@ -135,7 +140,7 @@ an open point (brief, section 14, point 44).
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
   the values a parser must find in given bytes: they are compared in
-  [another report](2026-12-22-kaitai-suite.md), where 253 pass.
+  [another report](2026-12-22-kaitai-suite.md), where 309 pass.
 - The suite also holds 156 descriptions that a parser must refuse
   (`formats_err`). A first look: `ksy-import`, given
   `kaitai/tests/formats_err`, refuses 43 and accepts 113. By the

@@ -9,6 +9,10 @@
 //! The data of a file is the same whichever engine ran: an engine finds
 //! the fields, and the data is written from the fields.
 //!
+//! A first type that has parameters is given a value for each when its
+//! parser is made ([`Parser::with_params`]), by name; without them there is
+//! no parser, and the error says what each takes.
+//!
 //! A file that is not what the description says is explained by
 //! [`Parser::explain`]: where the reference engine stopped, in which field
 //! and why.
@@ -25,7 +29,7 @@
 mod marks;
 mod why;
 
-pub use trame_core::lower::{LeftOut, Missing};
+pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use why::{Tried, Why};
 
 use std::fmt;
@@ -33,7 +37,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use trame_core::json::{Malformed, json};
-use trame_core::lower::{Field, Lowered, Reading, Unsupported, lower};
+use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
 use trame_core::plan::{self, Parsed, Plan, Span};
 use trame_jit::tier::Tiered;
@@ -73,6 +77,13 @@ impl Engine {
 pub enum Error {
     /// It could not be read.
     Load(LoadError),
+    /// Its first type has parameters, and the values given are not one
+    /// that each takes: every name that does not fit, and why.
+    Params {
+        /// The name of the first type.
+        ty: String,
+        unfit: Vec<Unfit>,
+    },
     /// It says things a plan cannot say yet: each of them.
     Refused(Vec<Unsupported>),
     /// Its plan could not be compiled.
@@ -84,6 +95,10 @@ impl fmt::Display for Error {
         match self {
             Error::Load(error) => write!(f, "{error}"),
             Error::Compile(error) => write!(f, "{error}"),
+            Error::Params { ty, unfit } => {
+                write!(f, "the parameters of {ty}:")?;
+                unfit.iter().try_for_each(|one| write!(f, "\n  {one}"))
+            }
             Error::Refused(constructs) => {
                 write!(f, "not said by a plan yet:")?;
                 constructs
@@ -199,13 +214,43 @@ impl Parser {
         dirs: &[D],
         engine: Engine,
     ) -> Result<Parser, Error> {
+        Parser::load_with_params(description, dirs, &[], engine)
+    }
+
+    /// As [`Parser::load_from`], with a value for each parameter of the
+    /// first type: see [`Parser::with_params`].
+    pub fn load_with_params<D: AsRef<Path>>(
+        description: &Path,
+        dirs: &[D],
+        params: &[(String, Value)],
+        engine: Engine,
+    ) -> Result<Parser, Error> {
         let library = load_from(description, dirs).map_err(Error::Load)?;
-        Parser::new(&library, engine)
+        Parser::with_params(&library, params, engine)
     }
 
     /// The parser of the first description of a library.
     pub fn new(library: &Library, engine: Engine) -> Result<Parser, Error> {
-        let lowered = lower(library).map_err(Error::Refused)?;
+        Parser::with_params(library, &[], engine)
+    }
+
+    /// The parser of the first description of a library, with a value for
+    /// each parameter of its first type, by name: exactly one for each. The
+    /// values are constants of the parser, which reads every file with
+    /// them.
+    pub fn with_params(
+        library: &Library,
+        params: &[(String, Value)],
+        engine: Engine,
+    ) -> Result<Parser, Error> {
+        let given = Given::of(library, params).map_err(|unfit| {
+            let first = library.roots.first();
+            Error::Params {
+                ty: first.map_or_else(String::new, |first| first.id.clone()),
+                unfit,
+            }
+        })?;
+        let lowered = lower_given(&given).map_err(Error::Refused)?;
         let units = Arc::new(Units::new());
         let runner = |plan| Runner::new(plan, engine, &units).map_err(Error::Compile);
         let fields = runner(lowered.plan.clone())?;

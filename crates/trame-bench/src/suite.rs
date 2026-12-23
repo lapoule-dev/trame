@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, Parser};
 use trame_core::expr::{self, EvalError, Expr};
+use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::Library;
 use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
 use trame_ksy::load::{LoadError, load_from};
@@ -306,6 +307,8 @@ impl Both {
                     let once: BTreeSet<String> = names.collect();
                     Outcome::Refused(once.into_iter().collect())
                 }
+                // A specification gives no value to the first type.
+                Error::Params { .. } => Outcome::Refused(vec![NEEDS_VALUES.to_string()]),
                 error => Outcome::Disagree(format!("{} engine: {error}", engine.name())),
             })
         };
