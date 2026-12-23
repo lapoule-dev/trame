@@ -10,6 +10,7 @@ use crate::prim::Kind;
 
 use super::bits::Bits;
 use super::bytes::{cut, measured, text, up_to};
+use super::floats::widened;
 use super::instances::Away;
 use super::numbers::word;
 use super::parents::otherwise;
@@ -134,10 +135,15 @@ impl<'a> Lowerer<'a> {
         let until = matches!(attr.repeat, Some(Repeat::Until(_)));
         let wanted = kept || until || attr.valid.is_some();
         let sort = sort(&attr.what);
-        let value = (wanted && sort.is_none()).then(|| scope.hold(name));
+        let float = sort == Some("a float");
+        // A float is kept where an expression names it, and no further.
+        let held = match float {
+            true => kept,
+            false => wanted && sort.is_none(),
+        };
+        let value = held.then(|| scope.hold(name));
         // The bits of a float are kept for what `valid` says of it alone.
-        let float = attr.valid.is_some() && sort == Some("a float");
-        let bits = float.then(|| scope.borrow());
+        let bits = (float && attr.valid.is_some()).then(|| scope.borrow());
 
         scope.index = attr.repeat.as_ref().map(|_| counter);
         if in_rounds {
@@ -155,13 +161,18 @@ impl<'a> Lowerer<'a> {
             None => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
+        // A float that is kept is one of eight bytes, whatever was read.
+        if let (true, Some(value)) = (float, value) {
+            one.extend(bits.map(|bits| set(bits, slot(value))));
+            one.extend(widened(&attr.what, Some(value)));
+        }
         self.kept_as_read(scope, value, &mut one);
         let carried = self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
         match (&attr.valid, value, sort) {
-            (Some(valid), Some(value), _) => {
+            (Some(valid), Some(value), None) => {
                 scope.own = true;
                 one.extend(self.valid(scope, attr, valid, value));
                 scope.own = false;

@@ -1093,7 +1093,7 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("items[0].as<one>", "expr/a structure as a value"),
         ("body.as<u1>", "expr/a structure as a value"),
         ("raw.as<u1>", "expr/bytes as a value"),
-        ("real.as<u4>", "expr/a float as a value"),
+        ("real.as<u4>", "expr/cast of a float"),
         ("items.as<u1>", "expr/an array as a value"),
         ("body.as<two>.raw", "expr/bytes as a value"),
         ("body.as<two>.name.first", "expr/string: first"),

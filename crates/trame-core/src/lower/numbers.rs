@@ -2,15 +2,14 @@
 //! of a field that was read, and members of what an expression names.
 
 use crate::expr::{self, BinOp, Expr, UnOp};
-use crate::model::{Attr, InstanceBody, Param, ValueType, What};
+use crate::model::{Attr, InstanceBody, Param, ValueType};
 use crate::plan::Num;
-use crate::plan::build::{num, slot};
+use crate::plan::build::{float, num, slot};
 
 use super::Lowerer;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
-use super::fields::{integer, sort};
 use super::instances::circular;
 use super::names::Found;
 use super::once::either;
@@ -69,13 +68,16 @@ impl Lowerer<'_> {
     }
 
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        if let Some(float) = self.float(scope, expr) {
+            return float;
+        }
         match expr {
             Expr::Int(value) => match word(*value) {
                 Some(value) => num(value),
                 None => self.bad(scope, "expr/integer wider than 64 bits"),
             },
             Expr::Bool(value) => num(i64::from(*value)),
-            Expr::Float(_) => self.bad(scope, "expr/float"),
+            Expr::Float(value) => float(*value),
             Expr::Str(_) => self.bad(scope, "expr/string"),
             Expr::Interp(_) => self.bad(scope, "expr/string with values inside"),
             Expr::Array(_) => self.bad(scope, "expr/array"),
@@ -260,7 +262,7 @@ impl Lowerer<'_> {
         if attr.repeat.is_some() {
             return self.bad(scope, "expr/an array as a value");
         }
-        if let Some(sort) = sort(&attr.what) {
+        if let Some(sort) = self.not_kept(scope, &attr.what) {
             return self.bad(scope, format!("expr/{sort} as a value"));
         }
         let after = self.nodes[scope.ty].ty.seq.len();
@@ -428,12 +430,11 @@ pub(super) fn word(value: i128) -> Option<i64> {
     i64::try_from(value).ok().or_else(wrapped)
 }
 
-/// Whether a parameter is an integer: a number, bits, a condition, or
-/// nothing said.
+/// Whether a parameter is a number: an integer or a float, bits, a
+/// condition, or nothing said.
 fn counts(param: &Param) -> bool {
     match &param.ty {
-        None | Some(ValueType::Bits(_) | ValueType::Bool) => true,
-        Some(ValueType::Number(number)) => integer(&What::Number(*number)),
+        None | Some(ValueType::Bits(_) | ValueType::Bool | ValueType::Number(_)) => true,
         Some(_) => false,
     }
 }

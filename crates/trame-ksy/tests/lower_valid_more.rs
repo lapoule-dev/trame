@@ -808,7 +808,6 @@ fn what_cannot_be_said_of_a_float_is_refused_by_name() {
             "valid/on a float with an integer of more than 53 bits",
         ),
         ("      in-enum: true\n", "valid/in-enum on a float"),
-        ("      expr: _ > 0.5\n", "expr/a float as a value"),
     ];
     for (valid, expected) in cases {
         let source = float("f8", valid) + "  - id: other\n    type: u1\n";

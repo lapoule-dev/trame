@@ -144,6 +144,7 @@ impl Lowerer<'_> {
             }
             _ => (false, key, expr),
         };
+        self.handed_as(scope, (ty, key), expr);
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
         let known = scope.handed.iter().position(|(known, ..)| known == expr);
@@ -158,7 +159,7 @@ impl Lowerer<'_> {
             let outer = scope.doubt.replace(None);
             let around = self.looking();
             let written = self.written(expr);
-            let value = self.worked_out(scope, written);
+            let value = self.handed_out(scope, written);
             let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
             let ops = std::mem::replace(&mut scope.before, outer_ops);

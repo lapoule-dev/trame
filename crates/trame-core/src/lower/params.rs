@@ -112,7 +112,7 @@ impl Lowerer<'_> {
     pub(super) fn argument(&mut self, scope: &mut Scope, param: &Param, arg: &Expr) -> Num {
         match whole(param) {
             true => num(0),
-            false => self.num(scope, arg),
+            false => self.argued(scope, param, arg),
         }
     }
 
