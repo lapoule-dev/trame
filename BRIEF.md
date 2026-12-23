@@ -2259,7 +2259,8 @@ Raised by the decision on what parsing gives (5.9):
     - what is known of two types that read each other (always reads,
       never moves) does not depend on the order they are written in.
 
-    Found on the way, and not changed:
+    Found on the way, and not changed then; point 67 answers the
+    first and the third:
     - **the check takes cubic time on a ring of types written against
       their order**: one type is learnt at each pass. 400 types take
       0.7 s and 1 600 take 47 s, where the same ring written with the
@@ -2590,6 +2591,64 @@ Raised by the decision on what parsing gives (5.9):
     takes bytes and a stream as a parameter, as in point 65; a
     sequence that asks for what is read later, which no reading order
     gives.
+
+67. **The check of the model has a bound on its work (points 40, 43
+    and 61).** As built in `model/check.rs`, to confirm. It answers
+    the first and the third of the things point 61 found.
+
+    **The work.** What is known of the types without a file, that one
+    always reads or never moves forward, was found by going over the
+    types that read each other until nothing changed. Each rule now
+    gives a formula over what is asked of other types, all of them or
+    any of them, and one loop finds the least that holds: what is
+    found to hold is told once to what waits for it. Chosen by the
+    worker over a list of types to look at again, which stays cubic
+    when one type reads every type of a ring.
+
+    **The bound.** A step takes one thing found to hold, and each is
+    found once: there are no more steps than the sequences hold parts,
+    two for each type and one for each choice or switch in it. The
+    loop takes that many at most. `faults_bounded(tree, steps)` lets a
+    caller allow fewer, as `plan::run_bounded` does for a run; where
+    they are not enough the library has one fault, `TooManySteps`, on
+    a type that was being looked at, and no other is listed, as
+    `TooDeep` stops the check. `faults` allows any number: with it the
+    fault is reached only if the code is wrong. Tested: every
+    allowance under the least gives that one fault and nothing else;
+    the least is the same in four orders and grows by the same number
+    for each hundred types; a ring of 4 000 types written against its
+    order, and a type that reads every type of such a ring, are each
+    checked within 60 s, a limit the test holds itself.
+
+    Measured by the worker, one run each, a test build, a busy
+    machine, with a harness kept out of the repository: the ring of
+    1 600 written against its order, 34.3 s before and 80 ms after;
+    that of 4 000, 703 s and 0.46 s; a type that reads every type of a
+    ring of 1 600, 60.6 s and 150 ms. What reproduces it here is the
+    test of 4 000 types: `cargo test -p trame-core --test check_bound
+    in_time`.
+
+    **The tests with no limit of their own.** With each of two changes
+    that keep the new loop supplied without end, every test program
+    ended, by the fault or by a wrong answer, and none by time. No
+    test that existed was changed.
+
+    **The same answers.** While the work was done, the check as it was
+    ran beside the new one and the two lists of faults were compared:
+    the same on the 533 descriptions of the two repositories, on every
+    library the tests of the workspace build, and on 842 000 libraries
+    drawn. That probe is not committed. The four measures of the
+    reports are the same bytes before and after.
+
+    Raised, not changed:
+    - `Tree::find_type` looks a name up among the types beside it one
+      by one, so with n types beside each other the check still grows
+      as the square, and `Deps::of` and the lowering pay it too: it
+      wants an index in `model/tree.rs`;
+    - the lowering of text asks `faults` for `NeverMoves` alone: if
+      the check gave up it would see none;
+    - `Library::define` with a placeholder first (point 43) was met
+      again in the libraries drawn.
 
 ## 15. References
 

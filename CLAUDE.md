@@ -244,7 +244,8 @@ crates/
                 (`store`); what Kaitai's grammar cannot say: relations,
                 checksums, opaque regions, text, layers, composites and
                 the types they take, evidence (`enrich`), what of it
-                cannot mean anything (`check`), and structures written
+                cannot mean anything, found in a number of steps that
+                the library bounds (`check`), and structures written
                 by hand with them (`known`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for

@@ -54,6 +54,15 @@
 //! [`MAX_TYPE_ARG_DEPTH`], [`MAX_DEPTH`]). That is looked at first,
 //! and nothing recurses to do it. A library that nests deeper has these
 //! faults and no other listed. Nothing recurses over the types.
+//!
+//! What is known of the types without a file, that one always reads or
+//! never moves forward, is worked out in steps: one for each thing found to
+//! hold, of a type, of its sequence, or of a choice or a switch in it. Each
+//! is found once, so there are no more steps than the sequences hold,
+//! however the types read each other and in whatever order they are
+//! written. The check takes that many at most, or fewer when its caller
+//! says so ([`faults_bounded`]). Where they are not enough it gives up: the
+//! library has [`Wrong::TooManySteps`] and no other fault listed.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -109,6 +118,10 @@ pub enum Wrong {
     /// others, a composite given to too many others, a switch in a case of a
     /// switch, or an expression.
     TooDeep,
+    /// What is known of the types was not worked out in the steps the check
+    /// may take ([`faults_bounded`]). It is said of a type that was being
+    /// looked at, and no other fault is listed.
+    TooManySteps,
 
     /// No field, instance or parameter has this name, or what is named is
     /// an element before the first.
@@ -222,12 +235,33 @@ pub enum Taken {
 /// goes, its repetition, its relation, its layers, its evidence. For each
 /// expression only the first fault is listed.
 pub fn faults(tree: &Tree) -> Vec<Fault> {
+    faults_bounded(tree, usize::MAX)
+}
+
+/// The same, taking `steps` at most to work out what is known of the types:
+/// one for each thing found to hold, of a type, of its sequence, or of a
+/// choice or a switch in it. A library that needs more has
+/// [`Wrong::TooManySteps`] and no other fault listed.
+///
+/// No library needs more steps than its sequences hold, and the check takes
+/// no more whatever it is allowed: [`faults`] allows any number.
+pub fn faults_bounded(tree: &Tree, steps: usize) -> Vec<Fault> {
     let entries: Vec<Vec<Entry>> = tree.nodes().iter().map(|node| entries(node.ty)).collect();
     let deep = too_deep(&entries);
     if !deep.is_empty() {
         return deep;
     }
-    let mut checker = Checker::new(tree, &entries);
+    let mut checker = match Checker::new(tree, &entries, steps) {
+        Ok(checker) => checker,
+        Err(ty) => {
+            return vec![Fault {
+                ty,
+                place: None,
+                inside: Vec::new(),
+                wrong: Wrong::TooManySteps,
+            }];
+        }
+    };
     for (ty, node) in tree.nodes().iter().enumerate() {
         checker.ty = ty;
         checker.type_params(node.ty, node.parent.is_some());
@@ -822,43 +856,176 @@ fn doubtful(evidence: &Option<Evidence>) -> bool {
 
 // How text reads.
 
+/// Whether something holds, when that follows from what holds of types.
+enum Is {
+    Known(bool),
+    /// What is asked at this index holds: see [`Reads::always_of`].
+    Asked(usize),
+    All(Vec<Is>),
+    Any(Vec<Is>),
+}
+
+impl Is {
+    /// Whether it holds, given what is asked at each index.
+    fn given(&self, asked: &[bool]) -> bool {
+        match self {
+            Is::Known(is) => *is,
+            Is::Asked(at) => asked[*at],
+            Is::All(of) => of.iter().all(|one| one.given(asked)),
+            Is::Any(of) => of.iter().any(|one| one.given(asked)),
+        }
+    }
+}
+
+/// Something that holds once enough of what it is made of does.
+struct Part {
+    /// How many more of them must hold: none once it holds.
+    wants: usize,
+    /// The part it is one of; none for what is asked.
+    of: Option<usize>,
+    /// The index of what is asked that it is a part of.
+    asked: usize,
+}
+
+/// One more of what a part is made of holds.
+fn tell(parts: &mut [Part], found: &mut Vec<usize>, part: usize) {
+    let wants = &mut parts[part].wants;
+    if *wants > 0 {
+        *wants -= 1;
+        if *wants == 0 {
+            found.push(part);
+        }
+    }
+}
+
+/// Whether each thing asked holds, when each is made of the others: the
+/// least that holds. What is asked in a circle, and that nothing else
+/// settles, does not hold. The order in which they are asked changes
+/// nothing.
+///
+/// A part is found to hold once at most: [`tell`] finds it when the last
+/// thing it wants holds, and counts nothing more for it. A step takes one
+/// part found and tells those that want it, each of which wants it in one
+/// place. So there are no more steps than parts, the parts are what is
+/// asked and each [`Is::All`] and [`Is::Any`] in it, and all the steps
+/// together tell no more than is written there. The loop is over that many
+/// steps, and ends whatever a step does.
+///
+/// `steps` is how many the caller allows. `Err` with the index of something
+/// asked, when a part of it was found to hold and could not be told of in
+/// the steps allowed: with as many steps as there are parts, that is a
+/// fault of this code and not of what is asked.
+fn settle(asked: &[Is], steps: usize) -> Result<Vec<bool>, usize> {
+    // What is asked comes first, each at its index.
+    let whole = |asked| Part {
+        wants: 1,
+        of: None,
+        asked,
+    };
+    let mut parts: Vec<Part> = (0..asked.len()).map(whole).collect();
+    // The parts that want each thing asked.
+    let mut waiting = vec![Vec::new(); asked.len()];
+    // The parts found to hold that nothing was told of yet.
+    let mut found = Vec::new();
+    let mut left: Vec<(&Is, usize)> = asked.iter().zip(0..).collect();
+    while let Some((is, of)) = left.pop() {
+        let (made_of, wants) = match is {
+            Is::Known(true) => {
+                tell(&mut parts, &mut found, of);
+                continue;
+            }
+            Is::Known(false) => continue,
+            Is::Asked(at) => {
+                waiting[*at].push(of);
+                continue;
+            }
+            Is::All(made_of) => (made_of, made_of.len()),
+            Is::Any(made_of) => (made_of, 1),
+        };
+        let part = parts.len();
+        parts.push(Part {
+            wants,
+            of: Some(of),
+            asked: parts[of].asked,
+        });
+        if wants == 0 {
+            found.push(part);
+        }
+        left.extend(made_of.iter().map(|one| (one, part)));
+    }
+    for _ in 0..parts.len().min(steps) {
+        let Some(part) = found.pop() else { break };
+        match parts[part].of {
+            Some(of) => tell(&mut parts, &mut found, of),
+            None => {
+                for &one in &waiting[part] {
+                    tell(&mut parts, &mut found, one);
+                }
+            }
+        }
+    }
+    match found.last() {
+        Some(&part) => Err(parts[part].asked),
+        None => Ok(parts[..asked.len()]
+            .iter()
+            .map(|part| part.wants == 0)
+            .collect()),
+    }
+}
+
 /// What is known of the types without a file: that they always read, that
 /// they never move forward. What is not known is said to be false.
 struct Reads<'r, 'a> {
     tree: &'r Tree<'a>,
     /// The type each composite in use is.
     composites: HashMap<Hash, usize>,
-    always: Vec<bool>,
-    still: Vec<bool>,
+    /// For each type, whether it always reads, then whether it never moves
+    /// forward.
+    known: Vec<bool>,
 }
 
 impl<'r, 'a> Reads<'r, 'a> {
-    fn of(tree: &'r Tree<'a>, deps: &Deps, composites: HashMap<Hash, usize>) -> Self {
-        let count = tree.nodes().len();
+    /// `Err` with a type when it takes more than `steps`.
+    fn of(
+        tree: &'r Tree<'a>,
+        composites: HashMap<Hash, usize>,
+        steps: usize,
+    ) -> Result<Self, usize> {
         let mut reads = Reads {
             tree,
             composites,
-            always: vec![false; count],
-            still: vec![false; count],
+            known: Vec::new(),
         };
-        // Each type after those it refers to. In a cycle, until nothing more
-        // is found: what is found is never taken back. A type alone is read
-        // once: what it says of itself through itself is not known.
-        for members in deps.components() {
-            let mut more = true;
-            while more {
-                more = false;
-                for &ty in members {
-                    let seq = &tree.nodes()[ty].ty.seq;
-                    let always = seq.iter().all(|attr| reads.always(ty, attr));
-                    let still = seq.iter().all(|attr| reads.still(ty, attr));
-                    let known = (reads.always[ty], reads.still[ty]);
-                    more |= members.len() > 1 && (always, still) != known;
-                    (reads.always[ty], reads.still[ty]) = (always, still);
-                }
-            }
+        // A type does what every field of its sequence does. What it says of
+        // itself through itself, or through types that read each other, is
+        // not known.
+        let mut asked = Vec::new();
+        for (ty, node) in tree.nodes().iter().enumerate() {
+            let seq = &node.ty.seq;
+            asked.push(Is::All(
+                seq.iter().map(|attr| reads.always(ty, attr)).collect(),
+            ));
+            asked.push(Is::All(
+                seq.iter().map(|attr| reads.still(ty, attr)).collect(),
+            ));
         }
-        reads
+        reads.known = settle(&asked, steps).map_err(|asked| asked / 2)?;
+        Ok(reads)
+    }
+
+    /// That the type at an index always reads, as it is asked.
+    fn always_of(ty: usize) -> Is {
+        Is::Asked(2 * ty)
+    }
+
+    /// That the type at an index never moves forward, as it is asked.
+    fn still_of(ty: usize) -> Is {
+        Is::Asked(2 * ty + 1)
+    }
+
+    /// Whether something holds, with what is known of the types.
+    fn holds(&self, is: Is) -> bool {
+        is.given(&self.known)
     }
 
     fn target(&self, from: usize, what: &What) -> Option<usize> {
@@ -870,15 +1037,15 @@ impl<'r, 'a> Reads<'r, 'a> {
     }
 
     /// Whether a field that is there reads whatever the bytes are.
-    fn always(&self, ty: usize, attr: &Attr) -> bool {
+    fn always(&self, ty: usize, attr: &Attr) -> Is {
         match &attr.repeat {
             None => {}
-            Some(Repeat::Many { min }) => return *min == 0,
-            Some(Repeat::Times(times)) => return whole_constant(times) == Some(0),
-            Some(Repeat::ToEnd | Repeat::Until(_)) => return false,
+            Some(Repeat::Many { min }) => return Is::Known(*min == 0),
+            Some(Repeat::Times(times)) => return Is::Known(whole_constant(times) == Some(0)),
+            Some(Repeat::ToEnd | Repeat::Until(_)) => return Is::Known(false),
         }
         if attr.valid.is_some() || attr.process.is_some() || !attr.layers.is_empty() {
-            return false;
+            return Is::Known(false);
         }
         match &attr.extent {
             None => self.always_reads(ty, &attr.what),
@@ -886,58 +1053,64 @@ impl<'r, 'a> Reads<'r, 'a> {
                 size: Size::ToEnd,
                 terminator: None,
                 ..
-            }) => matches!(attr.what, What::Bytes | What::Opaque),
-            Some(_) => false,
+            }) => Is::Known(matches!(attr.what, What::Bytes | What::Opaque)),
+            Some(_) => Is::Known(false),
         }
     }
 
-    fn always_reads(&self, ty: usize, what: &What) -> bool {
+    fn always_reads(&self, ty: usize, what: &What) -> Is {
         match what {
-            What::Magic(bytes) => bytes.is_empty(),
-            What::Text(Text::Run { min, .. }) => *min == 0,
+            What::Magic(bytes) => Is::Known(bytes.is_empty()),
+            What::Text(Text::Run { min, .. }) => Is::Known(*min == 0),
             What::Text(Text::Ahead(what)) => self.always_reads(ty, what),
             What::Text(Text::Choice(alternatives)) => {
-                alternatives.iter().any(|one| self.always_taken(ty, one))
+                let taken = |one| self.always_taken(ty, one);
+                Is::Any(alternatives.iter().map(taken).collect())
             }
             What::User { .. } | What::Composite { .. } => {
-                self.target(ty, what).is_some_and(|ty| self.always[ty])
+                let target = self.target(ty, what);
+                target.map_or(Is::Known(false), Self::always_of)
             }
-            _ => false,
+            _ => Is::Known(false),
         }
     }
 
     /// Whether an alternative reads whenever it is reached.
-    fn always_taken(&self, ty: usize, one: &Attr) -> bool {
-        one.cond.is_none() && self.always(ty, one)
+    fn always_taken(&self, ty: usize, one: &Attr) -> Is {
+        match one.cond {
+            None => self.always(ty, one),
+            Some(_) => Is::Known(false),
+        }
     }
 
     /// Whether a field takes no byte, whatever the bytes are.
-    fn still(&self, ty: usize, attr: &Attr) -> bool {
+    fn still(&self, ty: usize, attr: &Attr) -> Is {
         match &attr.extent {
             None => self.stays(ty, &attr.what),
             Some(Extent::Sized {
                 size: Size::Bytes(size),
                 ..
-            }) => whole_constant(size) == Some(0),
-            Some(_) => false,
+            }) => Is::Known(whole_constant(size) == Some(0)),
+            Some(_) => Is::Known(false),
         }
     }
 
-    fn stays(&self, ty: usize, what: &What) -> bool {
+    fn stays(&self, ty: usize, what: &What) -> Is {
         match what {
-            What::Magic(bytes) => bytes.is_empty(),
-            What::Text(Text::Run { set, max, .. }) => set.is_empty() || *max == Some(0),
-            What::Text(Text::Ahead(_) | Text::Not(_)) => true,
+            What::Magic(bytes) => Is::Known(bytes.is_empty()),
+            What::Text(Text::Run { set, max, .. }) => Is::Known(set.is_empty() || *max == Some(0)),
+            What::Text(Text::Ahead(_) | Text::Not(_)) => Is::Known(true),
             What::Text(Text::Choice(alternatives)) => {
-                alternatives.iter().all(|one| self.still(ty, one))
+                Is::All(alternatives.iter().map(|one| self.still(ty, one)).collect())
             }
             What::Switch(Switch { cases, .. }) => {
-                cases.iter().all(|(_, case)| self.stays(ty, case))
+                Is::All(cases.iter().map(|(_, case)| self.stays(ty, case)).collect())
             }
             What::User { .. } | What::Composite { .. } => {
-                self.target(ty, what).is_some_and(|ty| self.still[ty])
+                let target = self.target(ty, what);
+                target.map_or(Is::Known(false), Self::still_of)
             }
-            _ => false,
+            _ => Is::Known(false),
         }
     }
 }
@@ -1034,9 +1207,11 @@ fn composites(deps: &Deps, entries: &[Vec<Entry>]) -> HashMap<Hash, usize> {
 }
 
 impl<'r, 'a> Checker<'r, 'a> {
-    fn new(tree: &'r Tree<'a>, entries: &'r [Vec<Entry<'a>>]) -> Self {
+    /// `Err` with a type when what is known of the types takes more than
+    /// `steps`.
+    fn new(tree: &'r Tree<'a>, entries: &'r [Vec<Entry<'a>>], steps: usize) -> Result<Self, usize> {
         let deps = Deps::of(tree);
-        let reads = Reads::of(tree, &deps, composites(&deps, entries));
+        let reads = Reads::of(tree, composites(&deps, entries), steps)?;
         let mut uses = Vec::new();
         let mut reading = vec![Vec::new(); entries.len()];
         let mut read_by = vec![Vec::new(); entries.len()];
@@ -1057,7 +1232,7 @@ impl<'r, 'a> Checker<'r, 'a> {
                 }
             }
         }
-        Checker {
+        Ok(Checker {
             tree,
             entries,
             reads,
@@ -1067,7 +1242,7 @@ impl<'r, 'a> Checker<'r, 'a> {
             taken: HashMap::new(),
             ty: 0,
             faults: Vec::new(),
-        }
+        })
     }
 
     fn node(&self, ty: usize) -> &'a Type {
@@ -1108,7 +1283,7 @@ impl<'r, 'a> Checker<'r, 'a> {
             repeated: piece.repeated,
         };
         let endless = matches!(attr.repeat, Some(Repeat::Many { .. } | Repeat::ToEnd));
-        if endless && self.reads.still(self.ty, attr) {
+        if endless && self.reads.holds(self.reads.still(self.ty, attr)) {
             self.add(Some(place), piece.inside.clone(), Wrong::NeverMoves);
         }
         if let Some(relation) = &attr.relation {
@@ -1161,7 +1336,9 @@ impl<'r, 'a> Checker<'r, 'a> {
             What::Text(Text::Choice(alternatives)) if alternatives.is_empty() => {
                 wrong.push(Wrong::NoAlternative);
             }
-            What::Text(Text::Not(held)) if self.reads.always_reads(self.ty, held) => {
+            What::Text(Text::Not(held))
+                if self.reads.holds(self.reads.always_reads(self.ty, held)) =>
+            {
                 wrong.push(Wrong::NeverReads);
             }
             What::Composite { hash, args, types } => {
@@ -1192,7 +1369,7 @@ impl<'r, 'a> Checker<'r, 'a> {
         let starts = matches!((literal(before), literal(one)),
             (Some(start), Some(bytes)) if bytes.starts_with(start));
         let alike = before.cond.is_none() && (starts || alike(before, one));
-        alike || self.reads.always_taken(self.ty, before)
+        alike || self.reads.holds(self.reads.always_taken(self.ty, before))
     }
 
     // Layers.
