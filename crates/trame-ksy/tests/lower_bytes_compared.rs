@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_KEPT, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, MAX_PIECES, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -639,6 +639,39 @@ fn comparing_long_values_often_ends_with_an_error() {
     let data = data_of(&often, &early);
     assert!(data.starts_with("{\"a\":\"31"), "{}", &data[..20]);
     assert_eq!(data.matches("\"s").count(), 0);
+}
+
+#[test]
+fn a_side_of_more_pieces_than_it_may_have_is_refused() {
+    // Instances that each join the one below so many times: by four, 4,
+    // 16 and 64 pieces, and 65 with one more.
+    let source = |cond: &str, levels: usize, times: usize| {
+        let mut instances = String::new();
+        for level in 0..levels {
+            let below = match level {
+                0 => "x".to_string(),
+                _ => format!("p{}", level - 1),
+            };
+            let joined = vec![below; times].join(" + ");
+            instances += &format!("  p{level}:\n    value: {joined}\n");
+        }
+        described(&format!(
+            "seq:\n  - id: x\n    type: str\n    size: 1\n  - id: y\n    type: strz\n  - id: same\n    size: 0\n    if: '{cond}'\ninstances:\n{instances}"
+        ))
+    };
+    assert_eq!(MAX_PIECES, 64);
+    let most = lowered(&source("p2 == y", 3, 4));
+    let input = |letters: &[u8]| [b"a", letters, b"\0"].concat();
+    assert_eq!(holds_in(&most, &input(&[b'a'; 64])), Some(true));
+    assert_eq!(holds_in(&most, &input(&[b'a'; 63])), Some(false));
+    assert_eq!(holds_in(&most, &input(&[b'a'; 65])), Some(false));
+    let expected = "t/same: expr/a string joined from more than 64 pieces";
+    assert_eq!(refused(&source("p2 + x == y", 3, 4)), expected);
+    assert_eq!(refused(&source("y < x + p2", 3, 4)), expected);
+    // Far more pieces than could be looked at one by one: 16 to the power
+    // of 8 on each side.
+    assert_eq!(refused(&source("p7 == p7", 8, 16)), expected);
+    assert_eq!(refused(&source("p7 >= y", 8, 16)), expected);
 }
 
 /// Entries of a count and a name of as many bytes, up to one of no name,

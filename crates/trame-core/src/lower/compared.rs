@@ -21,7 +21,9 @@
 //! pieces that are written or read: its byte at a place is then found in
 //! the piece that holds the place. The side that is walked along is one
 //! value that is read. Two sides that are both written are compared here,
-//! and nothing is read for them.
+//! and nothing is read for them. A side has [`MAX_PIECES`] pieces at most,
+//! through the computed instances that name them: past that it is
+//! refused, and no more of it is looked at.
 //!
 //! Strings are compared by their bytes, so only where the bytes say what
 //! the characters do. Two strings are the same when their bytes are, in
@@ -86,6 +88,9 @@ const BEFORE: i64 = 1;
 const SAME: i64 = 2;
 const AFTER: i64 = 4;
 
+/// How many pieces a side of a comparison is joined from, at most.
+pub const MAX_PIECES: usize = 64;
+
 /// A piece of a side of a comparison, as the description says it.
 enum Said<'e> {
     /// Written in the description.
@@ -130,6 +135,10 @@ impl<'a> Lowerer<'a> {
         let (mut first, mut second) = (Vec::new(), Vec::new());
         self.said(scope, a, ALIASES, &mut first)?;
         self.said(scope, b, ALIASES, &mut second)?;
+        if first.len().max(second.len()) > MAX_PIECES {
+            let construct = format!("expr/a string joined from more than {MAX_PIECES} pieces");
+            return Some(self.bad(scope, construct));
+        }
         let written = |side: &[Said]| side.iter().all(|said| matches!(said, Said::Fixed(_)));
         if asked == SAME && written(&first) != written(&second) {
             return None;
@@ -153,7 +162,8 @@ impl<'a> Lowerer<'a> {
 
     /// The pieces that bytes or a string are made of, added to `into`.
     /// Nothing for what is neither: a number, an array, a structure, or
-    /// what is named through more than `left` computed instances.
+    /// what is named through more than `left` computed instances. Once
+    /// there are more than [`MAX_PIECES`], no other is looked for.
     fn said<'e>(
         &self,
         scope: &Scope,
@@ -164,6 +174,9 @@ impl<'a> Lowerer<'a> {
     where
         'a: 'e,
     {
+        if into.len() > MAX_PIECES {
+            return Some(());
+        }
         let read = |ty: usize, attr: &Attr| {
             let text = match &attr.what {
                 What::Magic(fixed) => return Some(Said::Fixed(Fixed::Bytes(fixed.clone()))),

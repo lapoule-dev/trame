@@ -317,6 +317,7 @@ mod work;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
