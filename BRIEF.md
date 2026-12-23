@@ -26,9 +26,10 @@ prove or refute it:
 > structure: a child is verified before it exists.
 
 **Order of work.** Before any inference, trame must be able to *represent*
-existing formats: load a description of a known format, parse real files with
-it and write them back byte for byte (section 5, milestone M0). A search
-cannot find what the language cannot express.
+existing formats: load a description of a known format and parse real files
+with it (section 5, milestone M0). A search cannot find what the language
+cannot express. Writing files back comes later, after discovery (section
+11.1).
 
 **A product on the way.** Representing a format and compiling every construct
 gives, before any inference, an optimised native parser from the description
@@ -437,6 +438,10 @@ Reject an individual if any of these fails:
    be consistent and every `Derived` field must have followed. A structure
    that hard-codes a length or a checksum fails here.
 
+Gates 2 and 4 need a writer, which comes after discovery (section 11.1):
+what the judge does until then is a reading to confirm (section 14, point
+82).
+
 Gates 1 and 2 say what is **possible**. Search never proposes an individual
 that fails them (section 8.0); the judge checks them all the same, and a
 failure there is a bug in an operator. Gates 3 and 4 catch what is possible
@@ -759,8 +764,12 @@ Thresholds are proposals: confirm or change them before M1 ends, then freeze.
 Decision of the maintainer (2026-12-22): the representation and its engines
 are finished first; discovery comes second.
 
-- **Phase 1** is M0 carried to the end: all of Kaitai's grammar read and
-  written, every enrichment of section 5.2, the engine of section 5.8, and
+Decision of the maintainer (2026-12-23): writing files back is not needed
+now, nor for discovery. It will be done later. It was step 5 of phase 1: it
+now comes after phase 2.
+
+- **Phase 1** is M0 carried to the end: all of Kaitai's grammar read,
+  every enrichment of section 5.2, the engine of section 5.8, and
   the proof on real files. It goes past the thresholds of M0: its gates are
   those of the steps below.
 - **Phase 2** is discovery: M1 to M11 as they stand above. Nothing of
@@ -775,13 +784,24 @@ holds.
 | 2. Plan: all of Kaitai, read | Reading at a position, streams as values; instances in the data; bytes, strings, floats and arrays as values; division, casts; bit fields whose place depends on a value; the simple `process` | Every description of Kaitai's two repositories, the gallery (194) and the test suite (339), imported and lowered, with nothing left unread, compiled, both engines giving the same; the values the test suite states, found |
 | 3. Model: the enrichments | Stated relations, checksums, opaque regions, text, layers with their level of round trip, composites, evidence | Each enrichment of 5.2 is a node, stored and hashed |
 | 4. The enrichments, read | Relations and checksums checked; layers decoded and read again; text lowered from the model; composites called by hash | A PNG read with its checksums and its compressed data; JSON and YAML read from the model as the plans written by hand read them |
-| 5. Writing | Data that loses nothing; the reference writer; derived fields and checksums worked out again; layers at their three levels; the compiled writer | Every file of the corpus is written back byte for byte, by both engines |
+| 5. Writing: later, after phase 2 | Data that loses nothing; the reference writer; derived fields and checksums worked out again; layers at their three levels; the compiled writer | Every file of the corpus is written back byte for byte, by both engines |
 | 6. Engine | The rule of tiers on a first input (point 18); the cache shared on disk, then over the network (points 13, 14, 20); the object file, if kept (point 16) | A unit compiled by one process is taken up by another |
-| Throughout: corpus | The store, real files by type, a report per format, the M0 report | Each format kept: read whole, every byte given to a field, written back exactly |
+| Throughout: corpus | The store, real files by type, a report per format, the M0 report | Each format kept: read whole, every byte given to a field; written back exactly once step 5 is done |
 
 Steps 2 and 3 go side by side after step 1; the corpus goes on from the
 start. Outside phase 1: vectors wider than 128 bits, which are speed, and
 the comparison with Kaitai's own parsers (point 17), which is a measure.
+
+### 11.2 A demonstration: a selective reader of Parquet
+
+Decision of the maintainer (2026-12-23): once all of Kaitai is implemented,
+trame is used, as a demonstration, to build an extractor of Parquet files
+that takes parameters. The name of a column, the index of a column and the
+identifier of a row group are each optional, alone or together, and only the
+data they select is extracted. It uses the tools that exist as much as
+possible.
+
+What this asks of trame, and what is missing, is in section 14, point 83.
 
 ## 12. Learned proposer (M10, not before)
 
@@ -3518,6 +3538,70 @@ Raised by the decision on what parsing gives (5.9):
     not counted in the work of a lowering (point 74). Their length is
     bounded by the depth of an expression, and they are only done for a
     description that has floats.
+81. **What is left of Kaitai to read (11.1, step 2).** Looked for on
+    2026-12-23 with one small description for each construct of the user
+    guide, on top of what the two repositories say. Writing is not in
+    the list (point 82).
+
+    **The data is wrong**: a `u8` of 2^63 and more is compared, divided
+    and written as text as a negative number (point 22): `a > 5` is false
+    of 18446744073709551615, though the data shows the right number.
+
+    **Not in the data, or not whole:**
+    - a computed instance (`value:`), whatever its type. Expressions use
+      it and the data does not have it: the gallery has 819 of them;
+    - an instance read in the stream of bytes that were decoded, asked
+      from outside (`io: a._io` where `a` has a `process`): left unread;
+    - a string in an encoding other than the nine that are known: its
+      bytes are given, with the name of the encoding;
+    - 7 instances of `elf` and `rpm`, 6 of them because a rule keeps 32
+      values.
+
+    **Refused:**
+    - `params` on the first type: nothing gives them a value;
+    - a `process` that calls code outside the description, and an opaque
+      type (`ks-opaque-types`): the code is not in the description;
+    - a string or bytes handed to a type as a parameter;
+    - `valid` on a string or on bytes, with other than a constant;
+    - a question asked of a value that is made: `(a + b).length`,
+      `n.to_s.length`; a float written as text; an array compared with a
+      list; a string compared with bytes read as text.
+
+    **The run gives up**: an instance of the first type that is of the
+    first type (`cast_to_top`). Every instance is read, where Kaitai
+    reads one when it is asked for (point 36).
+
+    Order proposed, awaiting the maintainer: computed instances in the
+    data and the `u8`, which are about the data being right; then the
+    parameters of the first type, which the demonstration of 11.2 needs;
+    instances read when asked for; then the strings.
+82. **Without writing, until it comes (6.1, 8.0 and 11.1).** The
+    maintainer decided on 2026-12-23 that writing comes after discovery.
+    What follows from it is a reading, to confirm:
+    - gate 2 (byte-exact round trip) and gate 4 (semantic mutation) of
+      the judge need a writer. Until there is one, the judge has gates 1
+      and 3, and says in its report that the two others were not run;
+    - what gate 4 was there to catch, a length or a checksum that is
+      hard-coded, is looked for by reading: a relation is kept when it
+      holds on every sample, held-out ones included;
+    - an operator of 8.0 verifies a change by a parse alone;
+    - the thresholds of M0 and M1 that count round trips are not asked;
+    - the model keeps what a writer will need (relations, checksums, the
+      level of a layer): nothing of step 3 is undone.
+83. **The demonstration on Parquet (11.2).** Readings of the decision of
+    2026-12-23, to confirm:
+    - all of Kaitai is implemented, for this purpose, when it can be
+      read: writing comes later (point 82);
+    - the name of a column, its index and the row group are parameters of
+      the first type, given when the file is parsed. That makes the
+      parameters of the first type part of trame, not of the extractor.
+
+    Looked for in the repository: no description of Parquet or of the
+    compact protocol of Thrift, which its metadata are written in; the
+    gallery has the variable-length integers (`vlq_base128_le`); no
+    Parquet file in the corpus. `trame-codec` has gzip, Zstandard and
+    LZ4, and no Snappy; a codec chosen by a value of the file is not
+    possible yet: it is step 4 of 11.1.
 
 ## 15. References
 
