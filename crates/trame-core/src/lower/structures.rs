@@ -7,11 +7,10 @@ use crate::plan::build::{call_into, check, num, set, slot};
 use crate::plan::{Num, Op};
 
 use super::casts::seen;
-use super::divisions::{divides, guard};
 use super::fields::sort;
 use super::instances::INSIDE;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
-use super::refusals::{HANDED, NEVER};
+use super::refusals::NEVER;
 use super::scope::{It, Scope};
 use super::{Asked, Lowerer};
 
@@ -87,9 +86,6 @@ impl Lowerer<'_> {
             };
             scope.flush(&mut before);
             scope.among.clear();
-            if divides(&value) {
-                self.refuse(scope, HANDED);
-            }
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
         scope.expanding.pop();
@@ -130,7 +126,7 @@ impl Lowerer<'_> {
 
     /// A value that a type gives back or is handed, which `key` is for that
     /// type: it is worked out whether it is used or not, so an element that
-    /// is not there is said by a second number.
+    /// is not there, or a division by zero, is said by a second number.
     pub(super) fn handed(&mut self, scope: &mut Scope, ty: usize, key: &Expr, expr: &Expr) -> Num {
         let (asks, key, expr) = match (key, expr) {
             (Expr::Member(key, name), Expr::Member(expr, _)) if name == THERE => {
@@ -151,11 +147,6 @@ impl Lowerer<'_> {
                 scope.before.push(set(kept, 1));
                 slot(kept)
             });
-            let mut guarded = Op::Seq(ops.clone());
-            guard(&mut guarded);
-            if guarded != Op::Seq(ops.clone()) {
-                self.refuse(scope, HANDED);
-            }
             scope.before.extend(ops);
             let known = (expr.clone(), value.clone(), sure.clone());
             scope.handed.push(known);

@@ -14,8 +14,6 @@ pub(super) const UNNAMED: &str = "expr/element that takes what cannot be named f
 
 pub(super) const NEVER: &str = "expr/cast to a type that is never read there";
 
-pub(super) const HANDED: &str = "expr/division handed to another structure";
-
 impl Lowerer<'_> {
     pub(super) fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
         self.refused.insert(unsupported(&scope.at, construct));

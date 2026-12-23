@@ -9,7 +9,7 @@ use crate::plan::build::{num, slot};
 use super::Lowerer;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
-use super::divisions::under;
+use super::divisions::{sound, under};
 use super::fields::{integer, sort};
 use super::instances::circular;
 use super::names::Found;
@@ -145,8 +145,14 @@ impl Lowerer<'_> {
             return match (op, power) {
                 (BinOp::Div, Some(by @ 1..)) => a >> i64::from(by.trailing_zeros()),
                 (_, Some(by @ 1..)) => a & (by - 1),
-                (BinOp::Div, _) => a / self.num(scope, b),
-                _ => a % self.num(scope, b),
+                (op, _) => {
+                    let by = self.num(scope, b);
+                    let by = sound(scope, by);
+                    match op {
+                        BinOp::Div => a / by,
+                        _ => a % by,
+                    }
+                }
             };
         }
         let a = self.num(scope, a);

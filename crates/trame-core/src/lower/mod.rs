@@ -201,9 +201,10 @@
 //!   element that is empty fails.
 //! - A division or a remainder by zero is no match, as Kaitai stops there
 //!   with an error: only where Kaitai works it out, so not in the side of a
-//!   `?:`, an `and` or an `or` that it leaves alone. One that may be by zero
-//!   is refused in a value that a structure gives back or is handed from
-//!   above, which Kaitai works out only if it is used.
+//!   `?:`, an `and` or an `or` that it leaves alone. In a value that a
+//!   structure gives back or is handed from above, which Kaitai works out
+//!   only if it is used, a second number says that the divisor was zero,
+//!   and whoever uses the value fails then.
 //! - A computed instance is a number whatever its `if` says.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
