@@ -989,7 +989,8 @@ Raised by the model and the importer (5.2):
 
 Raised by lowering structures to plans (5.8):
 
-22. **Where a plan and Kaitai differ.** Numbers are 64 bits wide and wrap;
+22. **Where a plan and Kaitai differ.** Numbers are 64 bits wide and wrap
+    (one of eight bytes without a sign is read as such since point 87);
     every round of a repetition takes at least one byte (no longer of
     one with a count: point 48); a division is by
     a constant power of two; a computed instance is a number whatever its
@@ -1452,9 +1453,9 @@ Raised by the decision on what parsing gives (5.9):
       where the value is looked for: it is neither cut to the size of the
       type nor kept as it is. Set aside: cutting it, which is what a cast
       does in C and what a reader may expect.
-    - `.as<u8>` and `.as<s8>` change nothing: a plan has numbers of 64
+    - `.as<u8>` and `.as<s8>` keep the 64 bits: a plan has numbers of 64
       bits, and a negative one seen as `u8` is the number of the same
-      bits. It still compares as signed (point 22).
+      bits. It is compared as that number since point 87.
     - A member asked through a cast of a field that read another type,
       that was left as bytes, or that was not read, is no match, only
       where the member is looked for. This is stricter than a plain
@@ -3420,7 +3421,8 @@ Raised by the decision on what parsing gives (5.9):
     - while the array is read, the least and the greatest are those of
       the elements read so far, the one just read included in
       `repeat-until` and in `valid`;
-    - numbers are compared as signed, 64 bits wide (point 22);
+    - numbers are compared as signed, 64 bits wide (point 22; no longer
+      those of eight bytes without a sign: point 87);
     - a list seen as an array of a type has each element cast to it;
     - every number of a list is worked out whatever is asked of it, and
       one that cannot be is no match.
@@ -3547,7 +3549,8 @@ Raised by the decision on what parsing gives (5.9):
 
     **The data is wrong**: a `u8` of 2^63 and more is compared, divided
     and written as text as a negative number (point 22): `a > 5` is false
-    of 18446744073709551615, though the data shows the right number.
+    of 18446744073709551615, though the data shows the right number
+    (done since, point 87).
 
     **Not in the data, or not whole:**
     - a computed instance (`value:`), whatever its type. Expressions use
@@ -3739,6 +3742,52 @@ Raised by the decision on what parsing gives (5.9):
     To settle: the evaluator is exact where a plan wraps, so that a
     product of two `u4` past 2^63 is one number in the data and another in
     a condition. Kaitai leaves both to the language it writes.
+87. **Numbers of eight bytes without a sign (5.8, points 22, 42 and
+    81).** A `u8` or a `b64` of 2^63 and more was a negative number
+    wherever an expression looked at it as a whole: `a > 5` did not hold,
+    `a / 2`, `a % 10` and `a.to_s` were wrong, and `valid` and
+    `switch-on` took one number for another.
+
+    A plan still keeps 64 bits and says nothing of their sign. The
+    lowering tells from the description the least and the greatest number
+    that an expression may be. Where both sides are held with a sign it
+    writes what it always wrote; where both are held without one, one of
+    seven operations that read 64 bits so; otherwise it works them out in
+    128 bits. The plan of a description without such a number is what it
+    was: of 533 descriptions of the two repositories, 9 changed.
+
+    Readings, to confirm:
+    - numbers of any two types compare as the numbers that are written: a
+      `u8` of 2^64 - 1 is not equal to an `s8` of -1;
+    - an expression in which no such number has a part wraps at 64 bits,
+      as before: the product of two `u4` past 2^63 is negative in a
+      condition, and `a.as<u8> * b` is exact. The data has the exact
+      number in both (point 86);
+    - past 64 bits a number is compared as what it is; it is no match
+      where it is divided or made a float, or past 128 bits;
+    - `.as<u8>` and `.as<s8>` keep the 64 low bits and read them without
+      a sign or with one, in a plan and in the data: -1 as `u8` is
+      2^64 - 1;
+    - a parameter that is a `u8` holds no negative number, and any other,
+      or one with no type, no number of 2^63 and more: no match;
+    - a field that is `u8` or `s8` by a value of the file keeps which it
+      was. An array of both does not, and is refused by name where that
+      matters;
+    - a value of an enum has the name of the number that the field reads:
+      2^64 - 1 and -1 are two names;
+    - a function of `process` is handed the 64 bits as they are, as an
+      `i64`: `as u64` gives a key of eight bytes back.
+
+    Refused where it was accepted: an instance that depends on `_io.pos`
+    and has to check 128 bits (`a * a / 3 - _io.pos`), and an expression
+    that needs more than the 32 values a rule keeps. No description of
+    the two repositories is among them.
+
+    Left: `to_i` of a string of the file that writes 2^63 or more wraps
+    (point 75), so that it is not equal to a `u8` of the same number; a
+    float between 2^63 and 2^64 is no integer (`to_i`); a shift by 64 and
+    more uses six bits of its count; a size past 2^64 is what is left of
+    it.
 
 ## 15. References
 
