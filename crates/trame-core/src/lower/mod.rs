@@ -128,8 +128,9 @@
 //!
 //! A size (`header._sizeof`, `sizeof<header>`, `_sizeof` for the type an
 //! expression stands in) is a number known before anything is read, as in
-//! Kaitai: that of a type every field of which is always there and has a
-//! size of its own. Anything else has no such size and is refused.
+//! Kaitai: that of a type every field of which has a size of its own, each
+//! counted whatever its `if` says. Anything else has no such size and is
+//! refused.
 //!
 //! Bytes and strings are compared with constants
 //! (`magic == "RIFF"`, a choice of types on a string). Every constant of
@@ -346,7 +347,7 @@ pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
-pub(crate) use sizes::Sizes;
+pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;

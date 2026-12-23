@@ -6,6 +6,7 @@ use crate::expr::{BinOp, Expr};
 
 use super::Lowerer;
 use super::casts::{Cast, seen_as};
+use super::sizes::bytes_for;
 
 /// The member of `_io` that stands for where a stream starts. No
 /// description can write it.
@@ -33,10 +34,7 @@ impl Lowerer<'_> {
     pub(super) fn rebased(&self, owner: usize, of: &Expr, expr: &Expr) -> Option<Expr> {
         let again = |expr: &Expr| self.rebased(owner, of, expr);
         let boxed = |expr: &Expr| again(expr).map(Box::new);
-        let bytes = |bits: Option<u64>| {
-            let whole = bits.filter(|bits| bits % 8 == 0)?;
-            Some(Expr::Int(i128::from(whole / 8)))
-        };
+        let bytes = |bits: Option<u64>| Some(Expr::Int(i128::from(bytes_for(bits?))));
         Some(match expr {
             Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) => expr.clone(),
             // Enums, types and sizes are those the first type knows.
@@ -46,7 +44,7 @@ impl Lowerer<'_> {
             Expr::Member(base, name) if name == "_sizeof" => bytes(self.bits_of(owner, base))?,
             Expr::Name(name) => match name.as_str() {
                 "_index" => expr.clone(),
-                "_sizeof" => bytes(self.bits_of_type(owner, &mut Vec::new()))?,
+                "_sizeof" => bytes(self.bits_of_type(owner))?,
                 // The round of what is read again is not that of `of`.
                 _ if mentions(of, "_index") => return None,
                 _ => named_in(Some(of.clone()), name),

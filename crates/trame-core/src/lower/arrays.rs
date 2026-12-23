@@ -592,7 +592,7 @@ impl<'a> Lowerer<'a> {
             cond: None,
             ..attr.clone()
         };
-        let bits = self.bits_of_field(array.owner, &single, &mut Vec::new());
+        let bits = self.bits_taken(array.owner, &single);
         let size = bits.filter(|bits| bits % 8 == 0 && !chained);
         let size = size.and_then(|bits| i64::try_from(bits / 8).ok());
         // An element is read again up to where its stream ends. A number of

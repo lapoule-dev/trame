@@ -442,7 +442,7 @@ fn a_size_is_asked_of_an_instance_read_like_a_field() {
     );
     // What has no size as a field of the sequence has none as an
     // instance: bytes to the end, a string to its terminator, a count
-    // that is read, a field that may not be there.
+    // that is read. One that may not be there has the size it has there.
     let sized = |instance: &str| {
         let source = format!(
             "
@@ -490,7 +490,7 @@ types:
             "none",
         ),
         ("    type: rec\n    repeat: eos", "none"),
-        ("    type: rec\n    if: n == 1", "none"),
+        ("    type: rec\n    if: n == 1", "a size"),
         ("    size: n", "none"),
     ] {
         assert_eq!(sized(instance), expected, "{instance}");
@@ -560,24 +560,25 @@ fn a_field_of_no_byte_under_a_condition_leaves_a_size() {
         read(&conditional(no_element), b"\x07\x03\x00"),
         r#"{"entry":{"kind":7,"next":3}}"#
     );
-    // A field that takes a byte where it is there has no size: the
-    // structure is one byte longer with it.
-    let none = ["t::entry/next: expr/_sizeof of what has no fixed size"];
-    let a_byte = conditional("      - id: one\n        size: 1\n        if: start < 0");
-    assert_eq!(refused(&a_byte), none);
-    let read_size = conditional("      - id: one\n        type: u1\n        if: start < 0");
-    assert_eq!(refused(&read_size), none);
-    // Nor has a field of no byte that ends a byte bits began: the
-    // structure is 16 bits with it and 12 without.
+    // A field that takes a byte counts where it is not there too: the size
+    // is that of the description.
+    let one = conditional("      - id: one\n        size: 1\n        if: start < 0");
+    assert_eq!(
+        read(&one, b"\x07\x04\x00"),
+        r#"{"entry":{"kind":7,"next":4}}"#
+    );
+    assert_eq!(read(&one, b"\x07\x03\x00"), "no match");
+    // A field of no byte ends the byte that bits began, and counts so: 4
+    // bits, 4 more from the next byte on, 1 byte and 2.
     let after_bits = conditional(
         "      - id: half\n        type: b4\n      - size: 0\n        if: start < 0\n      \
          - id: other\n        type: b4",
     );
     assert_eq!(
-        refused(&after_bits.replace("min: _sizeof", "min: sizeof<entry>")),
-        ["t::entry/next: expr/sizeof of what has no fixed size"]
+        read(&after_bits, b"\x21\x07\x05\x00"),
+        r#"{"entry":{"half":2,"other":1,"kind":7,"next":5}}"#
     );
-    assert_eq!(refused(&after_bits), none);
+    assert_eq!(read(&after_bits, b"\x21\x07\x04\x00"), "no match");
     // On a whole byte it ends nothing.
     let whole = conditional(
         "      - id: half\n        type: b4\n      - id: other\n        type: b4\n      \

@@ -454,3 +454,88 @@ types:
         ],
     );
 }
+
+#[test]
+fn a_size_counts_every_field_there_or_not() {
+    // `cond` is 3 bytes whatever is there. The bits are 4, then 8 from the
+    // next byte on, then 1: the third byte is begun.
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: cond}
+  - {id: b, type: bits, size: 1 + 2}
+  - {id: w, type: u1, if: a._sizeof == 3}
+instances:
+  s: {value: a._sizeof * 1000 + sizeof<bits> * 100 + bitsizeof<bits>}
+types:
+  cond:
+    seq:
+      - {id: n, type: u1, if: _sizeof == 4}
+      - {id: x, type: u1, if: _root.a.of > 0}
+      - {id: k, type: u1, if: k_size == 1}
+    instances:
+      of: {value: _parent._sizeof - 7}
+      k_size: {value: k._sizeof}
+  bits:
+    seq: [{id: h, type: b4}, {id: m, size: 1}, {id: l, type: b1}]
+";
+    // `_parent._sizeof` is 3 + 3 + 1, so `of` is 0 and `x` is not there.
+    let data = concat!(
+        r#"{"a":{"k":1,"of":0,"k_size":1},"#,
+        r#""b":{"h":15,"m":"02","l":true},"w":9,"s":3317}"#
+    );
+    gives(
+        source,
+        &[(&[1, 0xf0, 2, 0x80, 9], Some(data)), (&[1, 0xf0], None)],
+    );
+}
+
+#[test]
+fn an_element_after_fields_that_may_not_be_there_is_where_it_was_read() {
+    // `_sizeof` counts `c`, and an element need not have it.
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: el, repeat: expr, repeat-expr: 3}
+  - {id: w, type: u1, if: 'a[1].k == 7'}
+types:
+  el: {seq: [{id: n, type: u1}, {id: c, type: u1, if: n == 1}, {id: k, type: u1}]}
+";
+    let read = |last: &str| {
+        let elements = r#"{"n":1,"c":5,"k":6},{"n":0,"k":7},{"n":1,"c":8,"k":9}"#;
+        Some(format!(r#"{{"a":[{elements}]{last}}}"#))
+    };
+    let input = [1, 5, 6, 0, 7, 1, 8, 9, 42];
+    assert_eq!(agreed(source, &input), read(r#","w":42"#));
+    // The second element ends with another number.
+    let input = [1, 5, 6, 0, 8, 1, 8, 9, 42];
+    let other = read("").map(|data| data.replace(r#""k":7"#, r#""k":8"#));
+    assert_eq!(agreed(source, &input), other);
+}
+
+#[test]
+fn a_size_through_types_that_double_is_worked_out_once_for_each() {
+    // Each type reads the next one twice: 2 to the 40 bytes, of 40 types.
+    let next = |at: usize| match at {
+        39 => "u1".to_string(),
+        at => format!("c{}", at + 1),
+    };
+    let types = (0..40).map(|at| {
+        let of = next(at);
+        format!("  c{at}: {{seq: [{{id: x, type: {of}}}, {{id: y, type: {of}}}]}}\n")
+    });
+    let source = format!(
+        "
+meta: {{id: t}}
+seq: [{{id: n, type: u1}}, {{id: w, type: u1, if: sizeof<c0> >> 38 == n}}]
+instances: {{s: {{value: sizeof<c0>}}}}
+types:
+{}",
+        types.collect::<String>()
+    );
+    let (done, found) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(read(&source, &[4, 5])));
+    let found = found.recv_timeout(std::time::Duration::from_secs(60));
+    let data = r#"{"n":4,"w":5,"s":1099511627776}"#.to_string();
+    assert_eq!(found, Ok(Ok(Some(data))));
+}

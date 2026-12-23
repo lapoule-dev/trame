@@ -1,19 +1,31 @@
 //! Sizes known before anything is read: of a type, of a field, and of what
 //! `sizeof` names.
 //!
-//! The guide of Kaitai says nothing of `_sizeof` and `sizeof<>`: its test
-//! suite gives the size of a number, of bytes of a constant size, of a
-//! structure whose fields all have one, and of a field with a `size`,
-//! which is that size. Two readings are added, for what the descriptions
-//! of its gallery ask:
+//! There are two of them ([`Counted`]), for a field that may not be there.
 //!
-//! - what is asked of an instance read like a field is what its
-//!   description says, as for a field of the sequence: where it is read
-//!   changes nothing of its size;
-//! - a field under a condition has a size when it takes no byte where it
-//!   is there: it takes none either way.
+//! What a description asks for, with `_sizeof` and `sizeof<>`, is a size of
+//! the description itself. The guide of Kaitai says nothing of it. Its test
+//! suite gives the size of a number, of bytes of a constant size, of a
+//! structure whose fields all have one, and of a field with a `size`, which
+//! is that size. Its compiler settles that every field counts, whether it
+//! is there or not, and that a size in bytes is rounded up. Two readings
+//! are added:
+//!
+//! - what is asked of an instance read like a field is what its description
+//!   says, as for a field of the sequence: the descriptions of the gallery
+//!   ask for it;
+//! - what is not bits starts on a byte, as it does when it is read. The
+//!   compiler adds up the bits with nothing between: `b4`, `u1` and `b4`
+//!   are two bytes for it, and three here.
+//!
+//! What a plan needs, to find an element of an array without reading those
+//! before it, is how many bytes are taken in any file. A field under a
+//! condition has such a size when it takes no byte where it is there: it
+//! takes none either way.
 
-use crate::expr::Expr;
+use std::collections::HashMap;
+
+use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::model::{Attr, Extent, Library, Number, Repeat, Size, What};
 use crate::plan::Num;
 use crate::plan::build::num;
@@ -26,6 +38,39 @@ use super::{Lowerer, Source};
 
 /// Through how many types inside one another a size is worked out.
 const SIZED: usize = 64;
+
+/// An expression that names nothing is a constant.
+struct Nothing;
+
+impl Env for Nothing {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        Err(EvalError::UnknownName(name.to_string()))
+    }
+}
+
+/// What a size counts.
+#[derive(Clone, Copy, PartialEq)]
+enum Counted {
+    /// What `_sizeof` says: every field, as if it were there.
+    Said,
+    /// What is taken in any file.
+    Taken,
+}
+
+/// The types that a size is worked out through.
+#[derive(Default)]
+struct Through {
+    /// How many stand around the one that is looked at.
+    above: usize,
+    /// Those whose size was found, with how many types inside one another
+    /// each is. What several fields read is worked out once.
+    known: HashMap<usize, (u64, usize)>,
+}
+
+/// How many bytes these bits take: a byte that is begun is one.
+pub(crate) fn bytes_for(bits: u64) -> u64 {
+    bits.div_ceil(8)
+}
 
 /// The sizes, in bits, that the types of a library have before anything is
 /// read, for whoever works a value out without a plan.
@@ -41,7 +86,7 @@ impl<'a> Sizes<'a> {
 
     /// That of a type, by its place in [`crate::model::tree::Tree`].
     pub(crate) fn of_type(&self, ty: usize) -> Option<u64> {
-        self.0.bits_of_type(ty, &mut Vec::new())
+        self.0.bits_of_type(ty)
     }
 
     /// That of what an expression names, from the type it stands in.
@@ -56,56 +101,80 @@ impl<'a> Sizes<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    /// How many bits the sequence of a type takes, when that is known
-    /// without reading anything: every field is there and has a size of
-    /// its own. `inside` is the types this one is sized for, each inside
-    /// the one before: a type inside itself has no such size, nor one
-    /// more than [`SIZED`] types down.
-    pub(super) fn bits_of_type(&self, ty: usize, inside: &mut Vec<usize>) -> Option<u64> {
-        if inside.len() >= SIZED || inside.contains(&ty) {
+    /// How many bits `_sizeof` says that the sequence of a type takes, when
+    /// that is known without reading anything: every field has a size of
+    /// its own. One more than [`SIZED`] types down has no such size, and so
+    /// a type inside itself has none.
+    pub(super) fn bits_of_type(&self, ty: usize) -> Option<u64> {
+        let through = &mut Through::default();
+        Some(self.bits_through(ty, Counted::Said, through)?.0)
+    }
+
+    /// How many bits a field takes in any file, all its elements together,
+    /// when that is known without reading anything. A field under a
+    /// condition takes as many whether it is there or not only when it
+    /// takes none.
+    pub(super) fn bits_taken(&self, ty: usize, attr: &Attr) -> Option<u64> {
+        let through = &mut Through::default();
+        Some(self.bits_of_field(ty, attr, Counted::Taken, through)?.0)
+    }
+
+    /// The bits of the sequence of a type, and how many types inside one
+    /// another it is: one when it reads no other.
+    fn bits_through(
+        &self,
+        ty: usize,
+        counted: Counted,
+        through: &mut Through,
+    ) -> Option<(u64, usize)> {
+        let above = through.above;
+        if let Some(&(bits, types)) = through.known.get(&ty) {
+            return (above + types <= SIZED).then_some((bits, types));
+        }
+        if above >= SIZED {
             return None;
         }
-        inside.push(ty);
+        through.above += 1;
         let mut fields = self.nodes[ty].ty.seq.iter();
-        let total = fields.try_fold(0u64, |total, attr| {
-            // What is not bits starts on a byte.
+        let total = fields.try_fold((0u64, 1), |(total, types), attr| {
+            // What is not bits is read from the start of a byte.
             let start = match attr.what {
                 What::Bits { .. } => total,
                 _ => total.next_multiple_of(8),
             };
             // A field that may not be there, and takes nothing where it
             // is, still ends a byte that bits began: only where it is.
-            if attr.cond.is_some() && start != total {
+            if attr.cond.is_some() && counted == Counted::Taken && start != total {
                 return None;
             }
-            start.checked_add(self.bits_of_field(ty, attr, inside)?)
+            let (bits, below) = self.bits_of_field(ty, attr, counted, through)?;
+            Some((start.checked_add(bits)?, types.max(1 + below)))
         });
-        inside.pop();
+        through.above -= 1;
+        through.known.insert(ty, total?);
         total
     }
 
-    /// How many bits a field takes, all its elements together, when that
-    /// is known without reading anything. A field under a condition takes
-    /// as many whether it is there or not only when it takes none.
-    pub(super) fn bits_of_field(
+    /// The bits of a field, all its elements together, and how many types
+    /// inside one another it reads.
+    fn bits_of_field(
         &self,
         ty: usize,
         attr: &Attr,
-        inside: &mut Vec<usize>,
-    ) -> Option<u64> {
-        let bits = self.bits_where_read(ty, attr, inside)?;
-        (attr.cond.is_none() || bits == 0).then_some(bits)
-    }
-
-    /// How many bits a field takes where it is read, all its elements
-    /// together.
-    fn bits_where_read(&self, ty: usize, attr: &Attr, inside: &mut Vec<usize>) -> Option<u64> {
-        let fixed = |count: &Expr| u64::try_from(self.constant(ty, count)?).ok();
+        counted: Counted,
+        through: &mut Through,
+    ) -> Option<(u64, usize)> {
+        let fixed = |count: &Expr| match (self.constant(ty, count), expr::eval(count, &Nothing)) {
+            (Some(count), _) => u64::try_from(count).ok(),
+            (None, Ok(Value::Int(count))) => u64::try_from(count).ok(),
+            _ => None,
+        };
         let count = match &attr.repeat {
             Some(Repeat::ToEnd | Repeat::Until(_) | Repeat::Many { .. }) => return None,
             Some(Repeat::Times(count)) => fixed(count)?,
             None => 1,
         };
+        let mut types = 0;
         let one = match (&attr.extent, &attr.what) {
             (Some(Extent::Sized { size, .. }), _) => match size {
                 Size::Bytes(len) => fixed(len)?.checked_mul(8)?,
@@ -116,24 +185,26 @@ impl<'a> Lowerer<'a> {
             (None, What::Number(Number::Exact(prim))) => 8 * prim.size() as u64,
             (None, What::Number(Number::Default { bytes, .. })) => 8 * *bytes as u64,
             (None, What::Bits { width, .. }) => u64::from(*width),
-            // A structure that ends inside a byte has no size in bytes.
             (None, What::User { path, .. }) => {
                 let callee = self.find_type(ty, path)?;
-                let bits = self.bits_of_type(callee, inside)?;
-                (bits % 8 == 0).then_some(bits)?
+                let (bits, below) = self.bits_through(callee, counted, through)?;
+                types = below;
+                bits
             }
             (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
             (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
             (None, What::TypeParam(_)) => return None,
         };
-        count.checked_mul(one)
+        let bits = count.checked_mul(one)?;
+        let there = attr.cond.is_none() || counted == Counted::Said || bits == 0;
+        there.then_some((bits, types))
     }
 
     /// The field that names lead to from a type, each a field of the
     /// structure before it, and the type it stands in. A name may be that
     /// of an instance read like a field: its size is what its description
     /// says, wherever it is read.
-    fn attr_named(&self, mut ty: usize, names: &[&str]) -> Option<(usize, &'a Attr)> {
+    pub(super) fn attr_named(&self, mut ty: usize, names: &[&str]) -> Option<(usize, &'a Attr)> {
         let (last, through) = names.split_last()?;
         let place = |ty: usize, name: &str| {
             let mut fields = self.nodes[ty].ty.seq.iter();
@@ -156,24 +227,37 @@ impl<'a> Lowerer<'a> {
         Some((ty, self.attr_at(ty, place(ty, last)?)))
     }
 
-    /// How many bits what an expression names takes: a field or an
-    /// instance read like one, named from the type the expression stands
-    /// in or from the first type, or one of these types itself.
+    /// The type that names start from, written in the type `from`, and
+    /// the names that are left: `_root` and `_parent` are taken.
+    pub(super) fn named_from<'n>(
+        &self,
+        from: usize,
+        mut names: &'n [&'n str],
+    ) -> Option<(usize, &'n [&'n str])> {
+        let mut ty = from;
+        while let [first @ ("_root" | "_parent"), rest @ ..] = names {
+            ty = match *first {
+                "_root" => self.top(ty),
+                _ => self.above[ty]?,
+            };
+            names = rest;
+        }
+        Some((ty, names))
+    }
+
+    /// How many bits what an expression names takes, as `_sizeof` says it:
+    /// a field or an instance read like one, or a structure around the one
+    /// the expression stands in.
     pub(super) fn bits_of(&self, from: usize, named: &Expr) -> Option<u64> {
         let plain = self.uncast(from, named);
-        let mut names = chain(plain.as_ref().unwrap_or(named))?;
-        let mut ty = from;
-        if names[0] == "_root" {
-            while let Some(parent) = self.nodes[ty].parent {
-                ty = parent;
-            }
-            names.remove(0);
-        }
+        let names = chain(plain.as_ref().unwrap_or(named))?;
+        let (ty, names) = self.named_from(from, &names)?;
         if names.is_empty() {
-            return self.bits_of_type(ty, &mut Vec::new());
+            return self.bits_of_type(ty);
         }
-        let (ty, attr) = self.attr_named(ty, &names)?;
-        self.bits_of_field(ty, attr, &mut Vec::new())
+        let (ty, attr) = self.attr_named(ty, names)?;
+        let through = &mut Through::default();
+        Some(self.bits_of_field(ty, attr, Counted::Said, through)?.0)
     }
 
     /// How many bits a type takes, by the name `sizeof` gives it: a
@@ -191,14 +275,13 @@ impl<'a> Lowerer<'a> {
             return (1..=64).contains(&width).then_some(width);
         }
         let path: Vec<String> = name.split("::").map(str::to_string).collect();
-        self.bits_of_type(self.find_type(from, &path)?, &mut Vec::new())
+        self.bits_of_type(self.find_type(from, &path)?)
     }
 
     /// A size in bytes as a number of the plan, or the refusal of what has
     /// none: `construct` says how it was asked for.
     pub(super) fn sized(&mut self, scope: &Scope, bits: Option<u64>, construct: &str) -> Num {
-        let bytes = bits.filter(|bits| bits % 8 == 0).map(|bits| bits / 8);
-        match bytes.and_then(|bytes| i64::try_from(bytes).ok()) {
+        match bits.and_then(|bits| i64::try_from(bytes_for(bits)).ok()) {
             Some(bytes) => num(bytes),
             None => self.bad(scope, format!("expr/{construct} of what has no fixed size")),
         }
