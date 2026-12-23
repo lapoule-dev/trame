@@ -2000,6 +2000,34 @@ Raised by the decision on what parsing gives (5.9):
     test bounds the walk over four real files at 30 seconds; a unit
     test of `path` has no bound, so a mutation run still counts the two
     breaks as hangs.
+56. **Why an instance is unread (step 2 of 11.1, point 36).** As built,
+    to confirm. The gate of step 2 asks that nothing be left unread, and
+    nothing said what kept an instance out. The lowering now keeps, for
+    each instance it leaves unread, what was refused when the plan was
+    written with that instance added, alone, to those that are read
+    (`Lowered::why_unread`, beside `unread` and in its order). The
+    lowering report names those constructs in the row of the
+    description, and counts them in a table of its own, "What keeps
+    instances unread". The plans, the fields and the data are as they
+    were. Readings:
+    - a refusal is found where its construct is, which is often not in
+      the instance: in a type that the instance reads, or in a rule that
+      has one number too many to keep once the instance is read with the
+      others;
+    - an instance that is unread only because it needs another one that
+      cannot be written has the refusals of that other, and is counted
+      under its construct;
+    - two of the lines are limits of a plan and not constructs of the
+      grammar (16 numbers kept by a rule, 32 levels of nesting): which
+      instance meets the first depends on the order in which they are
+      tried;
+    - in the table an instance counts once for each construct that keeps
+      it, a description counts as stopped by one construct alone when
+      every unread instance of it has that construct and no other, and
+      an instance of an imported description is counted in each
+      description that reads it;
+    - nothing of this is told by `trame parse` or by the library of the
+      command yet: only the report says it.
 
 ## 15. References
 

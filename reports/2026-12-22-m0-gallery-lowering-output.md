@@ -34,6 +34,30 @@
 | `expr/method: to_s` | 1 | 2 | 0 |
 | `expr/string: length` | 1 | 1 | 0 |
 
+## What keeps instances unread
+
+"Alone" counts the descriptions in which nothing else keeps an instance unread.
+
+| Construct | Descriptions | Instances | Alone |
+|---|---:|---:|---:|
+| `instance/with no position` | 6 | 10 | 3 |
+| `expr/field that is not read yet` | 5 | 9 | 3 |
+| `expr/division handed to another structure` | 4 | 5 | 3 |
+| `type/more than 16 values kept` | 3 | 3 | 1 |
+| `expr/_sizeof of what has no fixed size` | 2 | 5 | 1 |
+| `expr/a structure as a value` | 2 | 3 | 0 |
+| `expr/element read again inside itself` | 2 | 2 | 2 |
+| `instance/defined by itself` | 2 | 2 | 2 |
+| `instance/io that is not the stream of a structure` | 2 | 4 | 2 |
+| `plan/nested more than 32 deep` | 2 | 2 | 0 |
+| `expr/array: max` | 1 | 1 | 1 |
+| `expr/element of an array` | 1 | 1 | 1 |
+| `expr/member of a parameter` | 1 | 1 | 0 |
+| `expr/string: length` | 1 | 1 | 1 |
+| `expr/string: to_i` | 1 | 1 | 1 |
+| `process/zlib` | 1 | 1 | 1 |
+| `valid/on a structure` | 1 | 6 | 1 |
+
 ## Descriptions
 
 | Description | Rules | Fields | Instances unread | In the way |
@@ -50,35 +74,35 @@
 | `archive/lzh.ksy` | 8 | 28 | 0 | |
 | `archive/mozilla_mar.ksy` | 8 | 28 | 0 | |
 | `archive/nix_nar.ksy` | | | | `expr/bytes: max`, `expr/bytes: size`, `valid/on a structure` |
-| `archive/phar_without_stub.ksy` | 8 | 33 | 1 | |
+| `archive/phar_without_stub.ksy` | 8 | 33 | 1 | `expr/string: to_i` |
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
 | `archive/rpm.ksy` | | | | `type/more than 16 values kept` |
 | `archive/xar.ksy` | | | | `process/zlib` |
 | `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept`, `valid/on a structure` |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
-| `archive/zisofs.ksy` | 2 | 8 | 1 | |
+| `archive/zisofs.ksy` | 2 | 8 | 1 | `instance/with no position` |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
 | `common/bcd.ksy` | | | | `type/parameters on the first type` |
 | `common/bytes_with_io.ksy` | 1 | 1 | 0 | |
 | `common/dos_datetime.ksy` | 3 | 8 | 0 | |
-| `common/riff.ksy` | 8 | 22 | 1 | |
+| `common/riff.ksy` | 8 | 22 | 1 | `expr/element of an array` |
 | `common/utf16_with_bom.ksy` | 1 | 3 | 0 | |
 | `common/utf8_string.ksy` | 3 | 4 | 0 | |
 | `common/vlq_base128_be.ksy` | 2 | 4 | 0 | |
 | `common/vlq_base128_le.ksy` | 2 | 4 | 0 | |
 | `database/dbf.ksy` | 7 | 41 | 0 | |
 | `database/gettext_mo.ksy` | 9 | 28 | 0 | |
-| `database/sqlite3.ksy` | 3 | 33 | 1 | |
+| `database/sqlite3.ksy` | 3 | 33 | 1 | `expr/a structure as a value`, `expr/member of a parameter` |
 | `database/tsm.ksy` | 7 | 20 | 0 | |
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
-| `executable/dex.ksy` | 24 | 117 | 1 | |
+| `executable/dex.ksy` | 24 | 117 | 1 | `type/more than 16 values kept` |
 | `executable/dos_mz.ksy` | 5 | 22 | 0 | |
-| `executable/elf.ksy` | 17 | 130 | 7 | |
+| `executable/elf.ksy` | 17 | 130 | 7 | `expr/_sizeof of what has no fixed size`, `expr/field that is not read yet`, `instance/with no position` |
 | `executable/java_class.ksy` | 29 | 93 | 0 | |
-| `executable/mach_o.ksy` | 76 | 301 | 2 | |
-| `executable/mach_o_fat.ksy` | 78 | 311 | 2 | |
-| `executable/microsoft_pe.ksy` | 15 | 103 | 1 | |
+| `executable/mach_o.ksy` | 76 | 301 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
+| `executable/mach_o_fat.ksy` | 78 | 311 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
+| `executable/microsoft_pe.ksy` | 15 | 103 | 1 | `instance/defined by itself` |
 | `executable/python_pyc_27.ksy` | 13 | 36 | 0 | |
 | `executable/swf.ksy` | | | | `process/zlib` |
 | `executable/uefi_te.ksy` | 6 | 27 | 0 | |
@@ -88,36 +112,36 @@
 | `filesystem/apple_single_double.ksy` | 5 | 18 | 0 | |
 | `filesystem/btrfs_stream.ksy` | 8 | 20 | 0 | |
 | `filesystem/cramfs.ksy` | 7 | 26 | 0 | |
-| `filesystem/ext2.ksy` | 1 | 0 | 1 | |
+| `filesystem/ext2.ksy` | 1 | 0 | 1 | `expr/division handed to another structure` |
 | `filesystem/gpt_partition_table.ksy` | 4 | 24 | 0 | |
 | `filesystem/iso9660.ksy` | 14 | 83 | 0 | |
 | `filesystem/luks.ksy` | 4 | 21 | 0 | |
 | `filesystem/lvm2.ksy` | 12 | 36 | 0 | |
 | `filesystem/mbr_partition_table.ksy` | 3 | 13 | 0 | |
-| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | |
+| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | `expr/field that is not read yet` |
 | `filesystem/tr_dos_image.ksy` | 9 | 35 | 0 | |
-| `filesystem/ubifs.ksy` | 1 | 0 | 6 | |
-| `filesystem/vdi.ksy` | 11 | 43 | 1 | |
-| `filesystem/vfat.ksy` | 6 | 42 | 1 | |
+| `filesystem/ubifs.ksy` | 1 | 0 | 6 | `valid/on a structure` |
+| `filesystem/vdi.ksy` | 11 | 43 | 1 | `expr/division handed to another structure` |
+| `filesystem/vfat.ksy` | 6 | 42 | 1 | `expr/division handed to another structure` |
 | `filesystem/vmware_vmdk.ksy` | 3 | 26 | 0 | |
 | `filesystem/zx_spectrum_tap.ksy` | 6 | 19 | 0 | |
 | `firmware/andes_firmware.ksy` | 2 | 9 | 0 | |
-| `firmware/broadcom_trx.ksy` | 9 | 32 | 1 | |
+| `firmware/broadcom_trx.ksy` | 9 | 32 | 1 | `expr/element read again inside itself` |
 | `firmware/dfu.ksy` | 6 | 34 | 0 | |
 | `firmware/ines.ksy` | 8 | 35 | 0 | |
 | `firmware/uf2.ksy` | | | | `expr/bytes: first`, `expr/bytes: last` |
 | `firmware/uimage.ksy` | 5 | 24 | 0 | |
 | `font/grub2_font.ksy` | 15 | 28 | 0 | |
-| `font/pcf_font.ksy` | 12 | 53 | 3 | |
-| `font/ttf.ksy` | 4 | 14 | 1 | |
+| `font/pcf_font.ksy` | 12 | 53 | 3 | `expr/field that is not read yet` |
+| `font/ttf.ksy` | 4 | 14 | 1 | `expr/array: max` |
 | `game/allegro_dat.ksy` | 11 | 41 | 0 | |
 | `game/doom_wad.ksy` | 20 | 77 | 0 | |
-| `game/dune_2_pak.ksy` | 4 | 6 | 1 | |
-| `game/fallout2_dat.ksy` | 6 | 15 | 1 | |
+| `game/dune_2_pak.ksy` | 4 | 6 | 1 | `expr/field that is not read yet`, `type/more than 16 values kept` |
+| `game/fallout2_dat.ksy` | 6 | 15 | 1 | `process/zlib` |
 | `game/fallout_dat.ksy` | 5 | 22 | 0 | |
 | `game/ftl_dat.ksy` | 4 | 9 | 0 | |
 | `game/gran_turismo_vol.ksy` | 3 | 13 | 0 | |
-| `game/heaps_pak.ksy` | 6 | 19 | 1 | |
+| `game/heaps_pak.ksy` | 6 | 19 | 1 | `expr/field that is not read yet` |
 | `game/heroes_of_might_and_magic_agg.ksy` | 4 | 11 | 0 | |
 | `game/heroes_of_might_and_magic_bmp.ksy` | 1 | 4 | 0 | |
 | `game/minecraft_nbt.ksy` | 9 | 34 | 0 | |
@@ -131,15 +155,15 @@
 | `geospatial/shapefile_main.ksy` | 21 | 132 | 0 | |
 | `hardware/dtb.ksy` | 9 | 30 | 0 | |
 | `hardware/edid.ksy` | 4 | 55 | 0 | |
-| `hardware/mifare/mifare_classic.ksy` | 11 | 32 | 4 | |
+| `hardware/mifare/mifare_classic.ksy` | 11 | 32 | 4 | `expr/a structure as a value`, `expr/division handed to another structure`, `type/more than 16 values kept` |
 | `image/bmp.ksy` | 16 | 66 | 0 | |
 | `image/dicom.ksy` | 5 | 33 | 0 | |
-| `image/exif.ksy` | 7 | 22 | 2 | |
+| `image/exif.ksy` | 7 | 22 | 2 | `instance/io that is not the stream of a structure` |
 | `image/gif.ksy` | 14 | 45 | 0 | |
 | `image/gimp_brush.ksy` | 3 | 10 | 0 | |
-| `image/icc_4.ksy` | 10 | 49 | 1 | |
+| `image/icc_4.ksy` | 10 | 49 | 1 | `expr/string: length` |
 | `image/ico.ksy` | 3 | 14 | 0 | |
-| `image/jpeg.ksy` | 15 | 60 | 2 | |
+| `image/jpeg.ksy` | 15 | 60 | 2 | `instance/io that is not the stream of a structure` |
 | `image/nitf.ksy` | | | | `expr/method: substring`, `expr/string: to_i` |
 | `image/pcx.ksy` | 5 | 25 | 0 | |
 | `image/pcx_dcx.ksy` | 7 | 30 | 0 | |
@@ -153,19 +177,19 @@
 | `log/aix_utmp.ksy` | 3 | 15 | 0 | |
 | `log/glibc_utmp.ksy` | 3 | 15 | 0 | |
 | `log/hashcat_restore.ksy` | 1 | 10 | 0 | |
-| `log/mcap.ksy` | 30 | 111 | 4 | |
+| `log/mcap.ksy` | 30 | 111 | 4 | `expr/_sizeof of what has no fixed size` |
 | `log/sudoers_ts.ksy` | 6 | 27 | 0 | |
 | `log/systemd_journal.ksy` | 5 | 52 | 0 | |
 | `log/windows_evt_log.ksy` | 6 | 45 | 0 | |
 | `machine_code/code_6502.ksy` | 2 | 6 | 0 | |
 | `macos/compressed_resource.ksy` | 6 | 17 | 0 | |
-| `macos/ds_store.ksy` | 7 | 24 | 1 | |
+| `macos/ds_store.ksy` | 7 | 24 | 1 | `instance/with no position` |
 | `macos/mac_os_resource_snd.ksy` | 9 | 45 | 0 | |
 | `macos/resource_compression/dcmp_0.ksy` | 12 | 27 | 0 | |
 | `macos/resource_compression/dcmp_1.ksy` | 9 | 14 | 0 | |
 | `macos/resource_compression/dcmp_2.ksy` | | | | `expr/member of a parameter`, `type/parameters on the first type` |
 | `macos/resource_compression/dcmp_variable_length_integer.ksy` | 1 | 3 | 0 | |
-| `macos/resource_fork.ksy` | 13 | 54 | 1 | |
+| `macos/resource_fork.ksy` | 13 | 54 | 1 | `instance/defined by itself` |
 | `media/android_opengl_shaders_cache.ksy` | 5 | 19 | 0 | |
 | `media/au.ksy` | 2 | 8 | 0 | |
 | `media/avi.ksy` | 7 | 41 | 0 | |
@@ -198,7 +222,7 @@
 | `network/packet_ppi.ksy` | 26 | 143 | 0 | |
 | `network/pcap.ksy` | 29 | 169 | 0 | |
 | `network/protocol_body.ksy` | | | | `type/parameters on the first type` |
-| `network/rtcp_payload.ksy` | 13 | 54 | 2 | |
+| `network/rtcp_payload.ksy` | 13 | 54 | 2 | `instance/with no position` |
 | `network/rtp_packet.ksy` | 3 | 15 | 0 | |
 | `network/rtpdump.ksy` | 5 | 31 | 0 | |
 | `network/some_ip/some_ip.ksy` | 25 | 95 | 0 | |
@@ -219,7 +243,7 @@
 | `security/ssh_public_key.ksy` | 8 | 18 | 0 | |
 | `serialization/asn1/asn1_der.ksy` | 6 | 13 | 0 | |
 | `serialization/bson.ksy` | 14 | 42 | 0 | |
-| `serialization/chrome_pak.ksy` | 4 | 15 | 1 | |
+| `serialization/chrome_pak.ksy` | 4 | 15 | 1 | `expr/element read again inside itself` |
 | `serialization/google_protobuf.ksy` | 5 | 12 | 0 | |
 | `serialization/microsoft_cfb.ksy` | 5 | 41 | 0 | |
 | `serialization/msgpack.ksy` | 2 | 25 | 0 | |
