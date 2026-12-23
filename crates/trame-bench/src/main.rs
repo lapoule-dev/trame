@@ -15,7 +15,8 @@
 //! `read` reads every file the manifest names with the description of its
 //! type, the file of that name under DESCRIPTIONS, with the reference engine
 //! and with compiled code, and writes a report in Markdown (see
-//! [`trame_bench::read`]).
+//! [`trame_bench::read`]). A type that has no description there and that
+//! the model knows as text is read with the structure of the model.
 //!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
@@ -48,7 +49,8 @@ fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
 list    the types of MANIFEST with their number of files
 read    reads each file of STORE with the description of its type, found
-        under DESCRIPTIONS, with both engines, and reports in Markdown
+        under DESCRIPTIONS, with both engines, and reports in Markdown;
+        text that the model knows needs no description
 ";
 
 enum Command {
@@ -119,6 +121,7 @@ fn report(
     let name = manifest.file_name().unwrap_or_default();
     let mut source = vec![format!("Manifest: `{}`", name.display())];
     source.extend(gallery::source(descriptions, None));
+    source.extend(read::of_the_model(entries, descriptions));
     out.write_all(read::render(&rows, &source).as_bytes())?;
     out.flush()?;
     Ok(rows.iter().all(read::Row::passed))
