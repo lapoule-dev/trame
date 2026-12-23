@@ -30,6 +30,10 @@ row here. All of these were taken on 2026-12-22.
 | Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
 | The command writes to standard output only: writing a file is the shell's work | 5.9 |
 | Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
+| How bit fields behave is read from the code and the tests of Kaitai: read, not ported | 5.2 |
+| An instance that cannot be read is left out and told: the file matches | 5.2 |
+| A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
+| A composite takes types as parameters, in the model before the engines read composites | 5.7 |
 
 What is still open is in section 14 of the brief: decisions awaiting the
 maintainer, readings of decisions to confirm, and points raised while
@@ -114,9 +118,10 @@ keeps the stack in order.
   decisions already taken, the tests expected. It does not push, open a PR,
   or edit `BRIEF.md`, `CLAUDE.md`, `README.md` and `reports/`.
 - The brief of a worker says again what the brief of the project says of
-  Kaitai (section 5.2): its behaviour is taken from its public
-  documentation, not from the source of its compiler or of its runtimes.
-  Where the documentation is silent, the worker chooses, tests and reports.
+  Kaitai (section 5.2): it is modelled from its public documentation, the
+  source of its compiler is not ported, and how bit fields behave is read
+  from its code and its tests. A worker reports what it read there, and
+  what it chose where nothing settles a behaviour.
 - The integrator reads every diff, runs `cargo-mutants`, one run at a
   time, rebases the branch on the top of the stack, writes the documents
   and opens the PR. The PR is a draft until its mutation run is in.
