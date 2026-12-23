@@ -255,6 +255,42 @@ fn the_engines_write_a_number_as_text_the_same() {
     }
 }
 
+#[test]
+fn the_engines_read_a_last_element_of_no_byte_the_same() {
+    // Words up to a `.` that is not taken, until one has as many letters
+    // as a byte read first says: every engine has the word of no letter
+    // that ends them, where there is one.
+    let source = described_in(
+        "ASCII",
+        "seq:\n  - id: n\n    type: u1\n  - id: words\n    terminator: 0x2e\n    consume: false\n    repeat: until\n    repeat-until: _.length == n\n  - id: rest\n    size-eos: true\n",
+    );
+    let parsers = parsers(&source);
+    for word in words(b"a.", 4) {
+        for n in 0..3_u8 {
+            let input = [&[n][..], &word[..]].concat();
+            // The first word, and the empty one that every other is.
+            let first = word.split(|byte| *byte == b'.').next().unwrap_or_default();
+            let hex: String = first.iter().map(|byte| format!("{byte:02x}")).collect();
+            let rest: String = (word[first.len()..].iter())
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            // A word is read up to its `.`: there is none without one.
+            let ended = first.len() < word.len();
+            let expected = match (ended, first.len() == n.into(), n) {
+                (false, ..) => None,
+                (true, true, _) => {
+                    Some(format!(r#"{{"n":{n},"words":["{hex}"],"rest":"{rest}"}}"#))
+                }
+                (true, false, 0) => Some(format!(
+                    r#"{{"n":{n},"words":["{hex}",""],"rest":"{rest}"}}"#
+                )),
+                (true, false, _) => None,
+            };
+            assert_eq!(agreed(&parsers, &input), expected, "{input:?}");
+        }
+    }
+}
+
 /// The directory of the submodules of Kaitai Struct, when both are there.
 fn kaitai() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
@@ -295,6 +331,18 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     assert_eq!(
         read("switch_else_only", "switch_opcodes.bin").as_deref(),
         Some(r#"{"opcode":83,"prim_byte":102,"indicator":"6f6f6261","ut":{"value":"72004942"}}"#)
+    );
+    // Records up to one that is the last of those read first: the last
+    // is of no byte, and stands before the byte that ends it.
+    assert_eq!(
+        read("repeat_until_term_bytes", "repeat_until_process.bin").as_deref(),
+        Some(r#"{"records1":["e8ba",""],"records2":["aa","fa9eb8aa"],"records3":["aaaa",""]}"#)
+    );
+    let held = read("repeat_until_term_struct", "repeat_until_process.bin");
+    let held = held.expect("the file of the suite");
+    assert!(
+        held.ends_with(r#""records3":[{"value":"aaaa"},{"value":""}]}"#),
+        "{held}"
     );
     // What the suite says of that file, in a description written for
     // this test: one byte, then three, and how they stand.

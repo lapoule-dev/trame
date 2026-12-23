@@ -1022,13 +1022,110 @@ fn descriptions_of_the_suite_that_compare_what_is_read_are_lowered() {
     );
     // Records up to one that is the last of those read first: of the
     // bytes themselves, then of a structure that holds them.
-    let bytes = read("repeat_until_term_bytes", "repeat_until_process.bin");
-    assert!(
-        bytes.starts_with(
-            r#"{"records1":["e8ba",""],"records2":["aa","fa9eb8aa"],"records3":["aaaa""#
-        ),
-        "{bytes}"
+    // The last of the third is of no byte, as the last of the first is:
+    // it stands before the byte that ends it, which is not taken.
+    assert_eq!(
+        read("repeat_until_term_bytes", "repeat_until_process.bin"),
+        r#"{"records1":["e8ba",""],"records2":["aa","fa9eb8aa"],"records3":["aaaa",""]}"#
     );
-    let held = read("repeat_until_term_struct", "repeat_until_process.bin");
-    assert!(held.contains(r#""records3":[{"value":"aaaa"}"#), "{held}");
+    assert_eq!(
+        read("repeat_until_term_struct", "repeat_until_process.bin"),
+        r#"{"records1":[{"value":"e8ba"},{"value":""}],"records2":[{"value":"aa"},{"value":"fa9eb8aa"}],"records3":[{"value":"aaaa"},{"value":""}]}"#
+    );
+}
+
+/// Bytes up to a `.` that is not taken, until a condition holds, then one
+/// byte and how many of them were read.
+fn up_to_a_dot(keys: &str, until: &str) -> Lowered {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    lowered(&described(&format!(
+        "seq:\n  - id: words\n{keys}    repeat: until\n    repeat-until: '{until}'\n  - id: next\n    type: u1\n  - id: count\n    size: 0\n    if: words.size == 2\n"
+    )))
+}
+
+#[test]
+fn a_last_element_of_no_byte_is_in_the_data() {
+    let keys = "terminator: 0x2e\nconsume: false";
+    // The second element stands on the byte that ends the first, and so
+    // would every one after it.
+    let empty = up_to_a_dot(keys, "_.length == 0");
+    assert_eq!(
+        data_of(&empty, b"ab.c"),
+        r#"{"words":["6162",""],"next":46,"count":""}"#
+    );
+    // The first one may be the last.
+    assert_eq!(data_of(&empty, b".c"), r#"{"words":[""],"next":46}"#);
+    // An element that took bytes is the last as it was: none follows it.
+    let first = up_to_a_dot(keys, "_.length == 2");
+    assert_eq!(data_of(&first, b"ab.c"), r#"{"words":["6162"],"next":46}"#);
+    assert_eq!(
+        data_of(&up_to_a_dot(keys, "_index == 1"), b"ab.c"),
+        r#"{"words":["6162",""],"next":46,"count":""}"#
+    );
+    // A structure, with the fields that it reads.
+    let held = described(
+        "seq:\n  - id: words\n    type: word\n    terminator: 0x2e\n    consume: false\n    repeat: until\n    repeat-until: _.letters.length == 0\n  - id: next\n    type: u1\ntypes:\n  word:\n    seq:\n      - id: letters\n        size-eos: true\n",
+    );
+    assert_eq!(
+        data_of(&lowered(&held), b"ab.c"),
+        r#"{"words":[{"letters":"6162"},{"letters":""}],"next":46}"#
+    );
+    // What the last element was is what that round kept.
+    let last = described(
+        "seq:\n  - id: words\n    terminator: 0x2e\n    consume: false\n    repeat: until\n    repeat-until: _.length == 0\n  - id: same\n    size: 0\n    if: words.last.length == 0\n",
+    );
+    assert_eq!(holds_in(&lowered(&last), b"ab.c"), Some(true));
+}
+
+#[test]
+fn a_last_element_of_no_byte_is_read_as_its_round_read_it() {
+    // As many bytes as the number of the round: the first has none, and
+    // is the last. Read again as the second, it would take a byte.
+    let counted = described(
+        "seq:\n  - id: words\n    size: _index\n    repeat: until\n    repeat-until: _.length == 0\n  - id: next\n    type: u1\n  - id: one\n    size: 0\n    if: words.size == 1\n",
+    );
+    assert_eq!(
+        data_of(&lowered(&counted), b"abc"),
+        r#"{"words":[""],"next":97,"one":""}"#
+    );
+    // The second has one byte when it is the third that is the last.
+    let third = described(
+        "seq:\n  - id: words\n    size: '_index == 2 ? 0 : 1'\n    repeat: until\n    repeat-until: _.length == 0\n  - id: next\n    type: u1\n",
+    );
+    assert_eq!(
+        data_of(&lowered(&third), b"abc"),
+        r#"{"words":["61","62",""],"next":99}"#
+    );
+    // An element that is told how long it is by the one before it is not
+    // read again as its round read it, once that round has said what the
+    // last one is: the bytes are refused, and no other element is given.
+    let told = |until: &str| {
+        lowered(&described(&format!(
+            "seq:\n  - id: recs\n    type: 'rec(_index == 0 ? 1 : 1 - recs.last.len)'\n    repeat: until\n    repeat-until: '{until}'\n  - id: next\n    type: u1\ntypes:\n  rec:\n    params:\n      - id: len\n        type: u1\n    seq:\n      - id: body\n        size: len\n"
+        )))
+    };
+    assert_eq!(data_of(&told("_.len == 0"), b"abc"), "no match");
+    assert_eq!(
+        data_of(&told("_.len == 1"), b"abc"),
+        r#"{"recs":[{"body":"61"}],"next":98}"#
+    );
+}
+
+#[test]
+fn a_round_of_no_byte_that_is_not_the_last_is_no_match() {
+    let keys = "terminator: 0x2e\nconsume: false";
+    // Kaitai would read the empty element for ever, or as often as its
+    // number says: the rounds end here, and the bytes are refused.
+    assert_eq!(
+        data_of(&up_to_a_dot(keys, "_.length == 3"), b"ab.c"),
+        "no match"
+    );
+    assert_eq!(
+        data_of(&up_to_a_dot(keys, "_index == 2"), b"ab.c"),
+        "no match"
+    );
+    assert_eq!(
+        data_of(&up_to_a_dot(keys, "_index == 2"), b".c"),
+        "no match"
+    );
 }
