@@ -131,6 +131,11 @@
 //! terminator or padding cuts, is read in the bytes of that value: they
 //! are its stream, and it need not fill them.
 //!
+//! A field whose bytes are decoded before they are read (`process`) is
+//! found in a stream of its own, once its bytes are found as those of any
+//! field: the module `process` says how each is decoded, when Kaitai works
+//! out what depends on the position, and what is refused.
+//!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
 //! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` change
@@ -248,6 +253,7 @@ mod left_out;
 mod names;
 mod numbers;
 mod paths;
+mod process;
 mod refusals;
 mod rules;
 mod scope;

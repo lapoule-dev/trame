@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1230, of which 1200 hold
-- Asserts that the data alone does not settle: 293, of which the engines confirm 121
+- Asserts judged on bytes that were read: 1294, of which 1257 hold
+- Asserts that the data alone does not settle: 310, of which the engines confirm 122
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 53 |
-| not judged | 11 |
-| passes | 253 |
+| refused | 33 |
+| not judged | 13 |
+| passes | 271 |
 
 ## What stands in the way
 
@@ -35,22 +35,18 @@ be lowered.
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `process/xor` | 16 | 15 |
 | `expr/a structure as a value` | 5 | 3 |
 | `expr/an array as a value` | 4 | 1 |
 | `process/custom` | 4 | 4 |
 | `attr/parent` | 3 | 1 |
 | `expr/array` | 3 | 1 |
 | `expr/bytes: length` | 3 | 1 |
-| `process/rol` | 3 | 1 |
 | `expr/bytes as a value` | 2 | 1 |
 | `expr/element of a parameter` | 2 | 0 |
 | `expr/member of a parameter` | 2 | 0 |
 | `expr/name not found` | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 1 |
-| `process/ror` | 2 | 0 |
-| `process/zlib` | 2 | 2 |
-| `type/not found` | 2 | 1 |
+| `type/not found` | 2 | 2 |
 | `encoding/IBM437` | 1 | 0 |
 | `encoding/SJIS` | 1 | 0 |
 | `expr/a stream as a value` | 1 | 0 |
@@ -122,9 +118,9 @@ None.
 
 | What is not evaluated | Specifications | Asserts |
 |---|---:|---:|
+| `instance that the parser leaves unread` | 4 | 11 |
 | `text in IBM437, which trame gives as bytes` | 3 | 5 |
 | `text in SJIS, which trame gives as bytes` | 3 | 4 |
-| `instance that the parser leaves unread` | 2 | 4 |
 | `size of a type` | 2 | 2 |
 | `` evaluator: no `to_s` on array `` | 1 | 3 |
 | `` stream (`_io`) `` | 1 | 3 |
@@ -145,21 +141,24 @@ None.
 | `expr/method: to_i` | 4 | 7 |
 | `expr/element of an array` | 3 | 7 |
 | `expr/method: size` | 3 | 5 |
+| `expr/method: value` | 3 | 5 |
 | `expr/method: length` | 3 | 4 |
 | `encoding/IBM437` | 3 | 3 |
 | `encoding/SJIS` | 3 | 3 |
 | `expr/method: to_s` | 3 | 3 |
 | `expr/string: length` | 3 | 3 |
+| `expr/a computed value compared with bytes` | 2 | 9 |
 | `expr/method: substring` | 2 | 8 |
 | `expr/a float as a value` | 2 | 7 |
 | `expr/order of a string` | 2 | 7 |
+| `instance/io that is not the stream of a structure` | 2 | 7 |
 | `expr/method: max` | 2 | 5 |
 | `expr/method: first` | 2 | 4 |
 | `expr/method: last` | 2 | 4 |
 | `expr/method: min` | 2 | 4 |
 | `expr/_sizeof of what has no fixed size` | 2 | 2 |
+| `expr/element of bytes` | 2 | 2 |
 | `expr/method: reverse` | 2 | 2 |
-| `expr/a computed value compared with bytes` | 1 | 7 |
 | `expr/order of bytes` | 1 | 6 |
 | `expr/array: max` | 1 | 3 |
 | `expr/array: min` | 1 | 3 |
@@ -179,8 +178,8 @@ None.
 | `expr/bytes: first` | 1 | 1 |
 | `expr/bytes: min` | 1 | 1 |
 | `expr/bytes: size` | 1 | 1 |
+| `expr/cast to a type that is never read there` | 1 | 1 |
 | `expr/cast to bytes` | 1 | 1 |
-| `expr/element of bytes` | 1 | 1 |
 | `expr/member of a parameter` | 1 | 1 |
 | `expr/string` | 1 | 1 |
 | `expr/string: reverse` | 1 | 1 |
@@ -283,7 +282,7 @@ that the engines do not confirm, for the constructs named after.
 | `expr_enum` | passes | 3 of 3 | 0 |  |
 | `expr_fstring_0` | passes | 9 of 9 | 7 | `expr/a computed value compared with a string` |
 | `expr_if_int_eq` | passes | 10 of 10 | 0 |  |
-| `expr_if_int_ops` | refused | - | 0 | `process/xor` |
+| `expr_if_int_ops` | passes | 4 of 4 | 1 | `expr/element of bytes` |
 | `expr_int_div` | passes | 6 of 6 | 0 |  |
 | `expr_io_eof` | passes | 4 of 4 | 0 |  |
 | `expr_io_eof_bits` | passes | 5 of 5 | 0 |  |
@@ -376,26 +375,26 @@ that the engines do not confirm, for the constructs named after.
 | `position_abs` | passes | 2 of 2 | 0 |  |
 | `position_in_seq` | passes | 1 of 1 | 0 |  |
 | `position_to_end` | passes | 2 of 2 | 0 |  |
-| `process_bytes_pad_term` | refused | - | 0 | `process/xor` |
-| `process_coerce_bytes` | refused | - | 0 | `process/xor` |
-| `process_coerce_switch` | refused | - | 0 | `process/xor` |
-| `process_coerce_usertype1` | refused | - | 0 | `process/xor` |
-| `process_coerce_usertype2` | refused | - | 0 | `process/xor` |
+| `process_bytes_pad_term` | passes | 4 of 4 | 0 |  |
+| `process_coerce_bytes` | passes | 4 of 4 | 2 | `expr/a computed value compared with bytes` |
+| `process_coerce_switch` | passes | 3 of 3 | 1 | `expr/cast to a type that is never read there` |
+| `process_coerce_usertype1` | passes | 4 of 4 | 2 | `expr/method: value` |
+| `process_coerce_usertype2` | passes | 4 of 4 | 2 | `expr/method: value` |
 | `process_custom` | refused | - | 0 | `process/custom` |
 | `process_custom_no_args` | refused | - | 0 | `process/custom` |
-| `process_repeat_bytes` | refused | - | 0 | `process/xor` |
-| `process_repeat_usertype` | refused | - | 0 | `process/xor` |
+| `process_repeat_bytes` | passes | 2 of 2 | 0 |  |
+| `process_repeat_usertype` | passes | 4 of 4 | 0 |  |
 | `process_repeat_usertype_dynarg_custom` | refused | - | 0 | `process/custom` |
-| `process_repeat_usertype_dynarg_rotate` | refused | - | 0 | `process/rol`, `process/ror` |
-| `process_repeat_usertype_dynarg_xor` | refused | - | 0 | `process/xor` |
-| `process_rotate` | refused | - | 0 | `process/rol`, `process/ror` |
-| `process_struct_pad_term` | refused | - | 0 | `process/xor` |
+| `process_repeat_usertype_dynarg_rotate` | not judged | 6 of 11 | 0 | instance that the parser leaves unread |
+| `process_repeat_usertype_dynarg_xor` | not judged | 3 of 5 | 0 | instance that the parser leaves unread |
+| `process_rotate` | passes | 3 of 3 | 0 |  |
+| `process_struct_pad_term` | passes | 4 of 4 | 0 |  |
 | `process_term_struct` | refused | - | 0 | `process/custom` |
-| `process_to_user` | refused | - | 0 | `process/rol` |
-| `process_xor4_const` | refused | - | 0 | `process/xor` |
-| `process_xor4_value` | refused | - | 0 | `process/xor` |
-| `process_xor_const` | refused | - | 0 | `process/xor` |
-| `process_xor_value` | refused | - | 0 | `process/xor` |
+| `process_to_user` | passes | 1 of 1 | 0 |  |
+| `process_xor4_const` | passes | 2 of 2 | 0 |  |
+| `process_xor4_value` | passes | 2 of 2 | 0 |  |
+| `process_xor_const` | passes | 2 of 2 | 0 |  |
+| `process_xor_value` | passes | 2 of 2 | 0 |  |
 | `recursive_one` | passes | 4 of 4 | 0 |  |
 | `repeat_eos_bits_b1` | passes | 17 of 17 | 0 |  |
 | `repeat_eos_bits_b4` | passes | 5 of 5 | 0 |  |
@@ -478,9 +477,9 @@ that the engines do not confirm, for the constructs named after.
 | `term_u1_val` | passes | 2 of 2 | 0 |  |
 | `ts_packet_header` | passes | 7 of 7 | 0 |  |
 | `type_int_unary_op` | passes | 4 of 4 | 0 |  |
-| `type_ternary` | refused | - | 0 | `process/xor` |
+| `type_ternary` | passes | 1 of 1 | 1 | `expr/method: value` |
 | `type_ternary_2nd_falsy` | passes | 13 of 13 | 7 | `expr/a computed value compared with a string`, `expr/float`, `expr/method: length`, `expr/method: size` |
-| `type_ternary_opaque` | refused | - | 0 | `process/xor`, `type/not found` |
+| `type_ternary_opaque` | refused | - | 0 | `type/not found` |
 | `user_type` | passes | 2 of 2 | 0 |  |
 | `valid_eq_str_encodings` | refused | - | 0 | `encoding/IBM437`, `encoding/SJIS` |
 | `valid_fail_anyof_int` | passes | - | 0 |  |
@@ -511,5 +510,5 @@ that the engines do not confirm, for the constructs named after.
 | `valid_short` | passes | - | 0 |  |
 | `valid_switch` | passes | - | 0 |  |
 | `yaml_ints` | passes | 4 of 4 | 0 |  |
-| `zlib_surrounded` | refused | - | 0 | `process/zlib` |
-| `zlib_with_header_78` | refused | - | 0 | `process/zlib` |
+| `zlib_surrounded` | passes | 1 of 1 | 0 |  |
+| `zlib_with_header_78` | passes | 1 of 1 | 0 |  |

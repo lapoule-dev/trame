@@ -29,29 +29,29 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 247 of the 303,
-the same answer for each, and the same data, as JSON, for the 215 files
+**The two engines agree on every file they both read**: 253 of the 303,
+the same answer for each, and the same data, as JSON, for the 221 files
 that match their description and are at most 1 MiB. The 11 larger ones
 are checked and not written out. 14 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
-The other 56 files are not read yet. 30 are of 11 formats whose
+The other 50 files are not read yet. 24 are of 9 formats whose
 description is not lowered. 26 are text, of six types that have no
 description: `text/base64`, `text/c`, `text/csv`, `text/json`,
 `text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-Eight measures were taken, each with the commands above:
+Nine measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -250,6 +250,32 @@ than was seen then. Three things to read with these figures:
   ("operations nested more than 1024 deep"), and the file is checked as
   before, in part.
 
+## The six files that decoding brings
+
+Two formats are lowered since the ninth measure and have files: bytes
+that a `process` decodes are decoded into a stream of their own before
+they are read (brief, section 14, point 57). No other answer of the
+output changes; the three PNG files are still refused, for bytes and
+strings as values and no longer for `zlib`.
+
+| File | Answer |
+|---|---|
+| `nocksum-dir.xar` | whole, 299 bytes, every byte given to a field |
+| `md5-dir.xar` | in part, 338 of 354, every byte read given to a field |
+| `sha1-file-nocomp.xar` | in part, 443 of 479, every byte read given to a field |
+| `flash.swf`, `test4pix.swf`, `200x100.swf` | whole: 140, 609 and 71 bytes, every byte given to a field |
+
+Both engines give the same data for the six. The three archives are the
+real bytes on which `zlib` is exercised: their table of contents is
+compressed, and the data shows it as the XML it holds. The sequence of
+the description ends where the table ends, so the two files that are
+read in part stop before what follows it. The three SWF files are not
+compressed: they were refused because their description names `zlib`
+for the files that are.
+
+Bytes that are decoded before they are read count as given to a field
+when every byte they decode to is, and not at all otherwise.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -276,18 +302,19 @@ position, -8. They now say "its position is not in its stream".
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 215 files that match and are at most 1 MiB.
+counted for the 221 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 123 of 215 |
-| Bytes given to a field, in those 215 files | 4 091 261 of 7 205 993 |
+| Files of which every byte is given to a field | 127 of 221 |
+| Bytes given to a field, in those 221 files | 4 093 161 of 7 207 945 |
 
 That is 56.8 % of the bytes, where the seventh measure had 60.6 % of
-those of 203 files: the twelve files more are read without the instances
-that held most of their bytes, 230 860 given of 834 504. The table of
+those of 203 files: twelve files more were then read without the
+instances that held most of their bytes, 230 860 given of 834 504. The
+six files of the ninth measure add 1 900 bytes given of 1 952. The table of
 types gives both for each type. A file read whole is not always one of
-the 123: bytes of a sized field that nothing inside reads belong to no
+the 127: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.
@@ -323,5 +350,5 @@ read is beyond it.
   time, when the answer had no place, no field and no reason. The
   reference engine now gives them, and `trame check` prints them (brief,
   section 14, point 41).
-- The gate of the corpus asks for every byte given to a field: 123 files
-  of the 215 measured are there, and 56.8 % of their bytes.
+- The gate of the corpus asks for every byte given to a field: 127 files
+  of the 221 measured are there, and 56.8 % of their bytes.

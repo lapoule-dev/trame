@@ -516,11 +516,11 @@ instances:
   far:
     pos: 0
     size: 1
-    process: zlib
+    process: mine
   further:
     pos: 1
     size: 1
-    process: zlib
+    process: mine
   near:
     pos: 1
     type: u1

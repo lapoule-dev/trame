@@ -10,7 +10,7 @@
 use std::fmt::{self, Write};
 
 use trame_core::lower::{Lowered, Reading};
-use trame_core::plan::{ByteSet, Reason, Step, Stopped};
+use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded};
 
 /// The most bytes of a constant that are written out.
 const SHOWN: usize = 16;
@@ -18,8 +18,12 @@ const SHOWN: usize = 16;
 /// Why a file is not what the description says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Why {
-    /// The furthest byte reached.
+    /// The furthest byte reached: of the file, or of the bytes that
+    /// `decoded` says.
     pub at: usize,
+    /// When the run stopped in bytes that it decoded: where the bytes they
+    /// were decoded from start and end.
+    pub decoded: Option<(u64, u64)>,
     /// What could not go on there: at least one.
     pub tries: Vec<Tried>,
 }
@@ -37,6 +41,21 @@ pub struct Tried {
 
 impl Why {
     pub(crate) fn new(lowered: &Lowered, stopped: &Stopped, input: &[u8]) -> Why {
+        // A run that stopped in bytes it decoded is told in those bytes:
+        // places count from the first of them.
+        let read = match &stopped.stream {
+            Some(stream) => Read {
+                bytes: &stream.bytes,
+                start: stream.start as usize,
+                name: "the decoded bytes",
+            },
+            None => Read {
+                bytes: input,
+                start: 0,
+                name: "the file",
+            },
+        };
+        let at = stopped.at - read.start;
         let tried = |one: &trame_core::plan::Try| {
             let after = one.after.map(|after| {
                 let mut steps = one.fields.clone();
@@ -46,11 +65,13 @@ impl Why {
             Tried {
                 field: path(lowered, &one.fields),
                 after,
-                reason: words(lowered, &one.why, stopped.at, input),
+                reason: words(lowered, &one.why, at, &read),
             }
         };
+        let decoded = stopped.stream.as_ref();
         Why {
-            at: stopped.at,
+            at,
+            decoded: decoded.map(|stream| (stream.read.start, stream.read.end)),
             tries: stopped.tries.iter().map(tried).collect(),
         }
     }
@@ -61,6 +82,9 @@ impl Why {
         let line = |(index, one): (usize, &Tried)| {
             let mut line = String::from(if index == 0 { "" } else { "or " });
             write!(line, "at byte {}", self.at).unwrap();
+            if let Some((start, end)) = self.decoded {
+                write!(line, " of what the bytes {start} to {end} decode to").unwrap();
+            }
             if !one.field.is_empty() {
                 write!(line, ", in {}", one.field).unwrap();
             }
@@ -125,22 +149,33 @@ fn set(set: ByteSet) -> String {
     }
 }
 
-/// What is wrong with a place that is not in the input.
-fn outside(name: &str, pos: i64, end: i64, size: usize) -> String {
+/// The bytes a run stopped in: the file, or bytes that it decoded.
+struct Read<'a> {
+    bytes: &'a [u8],
+    /// The address of the first of them.
+    start: usize,
+    name: &'a str,
+}
+
+/// What is wrong with a place that is not in the bytes being read.
+fn outside(name: &str, pos: i64, end: i64, read: &Read) -> String {
+    let (size, whole) = (read.bytes.len(), read.name);
+    // A place is an address: it is told from the first of these bytes.
+    let (pos, end) = (pos - read.start as i64, end - read.start as i64);
     if pos < 0 {
-        format!("{name} is read at byte {pos}, before the start of the file")
+        format!("{name} is read at byte {pos}, before the start of {whole}")
     } else if pos > end && usize::try_from(end) == Ok(size) {
-        format!("{name} is read at byte {pos}, past the end of the file at byte {size}")
+        format!("{name} is read at byte {pos}, past the end of {whole} at byte {size}")
     } else if pos > end {
         format!("{name} is read at byte {pos}, past byte {end} where its bytes end")
     } else {
-        format!("{name} is read up to byte {end}, past the end of the file at byte {size}")
+        format!("{name} is read up to byte {end}, past the end of {whole} at byte {size}")
     }
 }
 
-/// A reason in plain words, for what stopped at byte `at` of `input`.
-fn words(lowered: &Lowered, why: &Reason, at: usize, input: &[u8]) -> String {
-    let here = &input[at.min(input.len())..];
+/// A reason in plain words, for what stopped at byte `at` of what is read.
+fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
+    let here = &read.bytes[at.min(read.bytes.len())..];
     match why {
         Reason::NotBytes(constant) => format!(
             "expected the bytes {}, found {}",
@@ -169,10 +204,17 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, input: &[u8]) -> String {
         Reason::Outside { pos, end, field } => {
             let field = field.and_then(|field| lowered.fields.get(field as usize));
             let name = field.map_or("something", |field| &field.name);
-            outside(name, *pos, *end, input.len())
+            outside(name, *pos, *end, read)
         }
         Reason::Left(left) => format!("{} left where the end should be", bytes(*left)),
         Reason::Excluded => "found what must not be there".into(),
+        // The codec says where, from the first byte it was given.
+        Reason::Undecoded(Undecoded::Codec(error)) => {
+            format!("what follows cannot be decoded: {error} of it")
+        }
+        Reason::Undecoded(Undecoded::Key { len, .. }) => {
+            format!("what follows is decoded with a key of {len} bytes, which is none")
+        }
     }
 }
 
@@ -180,6 +222,8 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, input: &[u8]) -> String {
 mod tests {
     use super::*;
     use trame_core::lower::Field;
+    use trame_core::plan::build::*;
+    use trame_core::plan::{Codec, Decoder, Num, Plan, Rule, run_explained};
 
     #[test]
     fn every_reason_is_said_in_words() {
@@ -199,8 +243,25 @@ mod tests {
             unread: Vec::new(),
             why_unread: Vec::new(),
         };
-        let said = |why: Reason, at| words(&lowered, &why, at, input);
+        let read = Read {
+            bytes: input,
+            start: 0,
+            name: "the file",
+        };
+        let said = |why: Reason, at| words(&lowered, &why, at, &read);
         let outside = |pos, end, field| Reason::Outside { pos, end, field };
+        // What a codec says of bytes it does not read.
+        let hex = Plan {
+            rules: vec![Rule {
+                name: "top".into(),
+                params: 0,
+                slots: 0,
+                gives: Vec::new(),
+                body: decode(Decoder::Codec(Codec::Hex), skip(Num::Left)),
+            }],
+            fields: Vec::new(),
+        };
+        let undecoded = run_explained(&hex, b"77x1").1.unwrap().tries.remove(0).why;
         let cases = [
             (
                 Reason::NotBytes(b"Rar!".to_vec()),
@@ -278,6 +339,16 @@ mod tests {
             ),
             (Reason::Left(2), 3, "2 bytes left where the end should be"),
             (Reason::Excluded, 0, "found what must not be there"),
+            (
+                undecoded,
+                0,
+                "what follows cannot be decoded: a byte that is not a digit, at byte 2 of it",
+            ),
+            (
+                Reason::Undecoded(Undecoded::Key { pos: 9, len: 0 }),
+                0,
+                "what follows is decoded with a key of 0 bytes, which is none",
+            ),
         ];
         for (why, at, words) in cases {
             assert_eq!(said(why, at), words);
@@ -329,5 +400,54 @@ mod tests {
         assert_eq!(said(300, 0), [past]);
         // And from inside the file.
         assert_eq!(said(125, 175), [past]);
+    }
+
+    #[test]
+    fn a_stop_in_decoded_bytes_is_told_in_those_bytes() {
+        // Four bytes of the file, from the second, decode to `warp`.
+        let body = seq([lit(b"wa"), lit(b"ft")]);
+        let rule = Rule {
+            name: "top".into(),
+            params: 0,
+            slots: 0,
+            gives: Vec::new(),
+            body: seq([skip(1), sub(4, decode(Decoder::Xor(num(0x20)), body))]),
+        };
+        let plan = Plan {
+            rules: vec![rule],
+            fields: vec!["far".into()],
+        };
+        let lowered = |plan: Plan| Lowered {
+            plan,
+            fields: vec![Field {
+                name: "far".into(),
+                reading: Reading::Structure,
+                names: None,
+                instance: None,
+            }],
+            enums: Vec::new(),
+            unread: Vec::new(),
+            why_unread: Vec::new(),
+        };
+        let told = |plan: &Plan| {
+            let stopped = run_explained(plan, b".WARP.").1.unwrap();
+            Why::new(&lowered(plan.clone()), &stopped, b".WARP.").to_string()
+        };
+        assert_eq!(
+            told(&plan),
+            "at byte 2 of what the bytes 1 to 5 decode to: expected the bytes 66 74 (\"ft\"), \
+             found 72 70 (\"rp\")"
+        );
+        // A place there is a place of those bytes.
+        let mut far = plan.clone();
+        far.rules[0].body = seq([
+            skip(1),
+            sub(4, decode(Decoder::Xor(num(0x20)), at(9, 12, lit(b"x")))),
+        ]);
+        assert_eq!(
+            told(&far),
+            "at byte 0 of what the bytes 1 to 5 decode to: something is read up to byte 5, \
+             past the end of the decoded bytes at byte 4"
+        );
     }
 }

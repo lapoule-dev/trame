@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory that is removed at the end of the test, passed or not.
-struct Dir(PathBuf);
+pub(super) struct Dir(PathBuf);
 
 impl Dir {
-    fn new() -> Dir {
+    pub(super) fn new() -> Dir {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let name = format!("trame-jit-test-{}-{number}", std::process::id());
@@ -25,7 +25,7 @@ impl Dir {
         dir
     }
 
-    fn units(&self) -> Units {
+    pub(super) fn units(&self) -> Units {
         Units::with_store(&self.0).unwrap()
     }
 
@@ -232,8 +232,10 @@ fn an_entry_made_for_another_machine_is_compiled_again() {
     small.refused(&std::fs::read(theirs).unwrap(), "another unit");
 }
 
-/// Code from before steps were counted would run without a bound, and code
-/// from before a counted round could read nothing would refuse one.
+/// Code from before steps were counted would run without a bound, code
+/// from before a counted round could read nothing would refuse one, and
+/// code from before bytes were decoded would read the input of a run where
+/// the stream it is in begins.
 #[test]
 fn a_unit_stored_by_a_version_before_is_not_taken() {
     (1..emit::CODE).for_each(not_taken_from);
@@ -300,7 +302,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 3] = [
+    let ever: [(u32, &[usize]); 4] = [
         (
             1,
             &[
@@ -327,6 +329,16 @@ fn what_generated_code_reads_changes_with_its_version() {
                 0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
         ),
+        // Where the stream being read begins, what decodes and what it is
+        // handed, after the steps.
+        (
+            4,
+            &[
+                0, 8, 16, 24, 32, 160, 168, 176, 184, 192, 200, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
     ];
     let now = [
         offset_of!(Context, input),
@@ -336,6 +348,9 @@ fn what_generated_code_reads_changes_with_its_version() {
         offset_of!(Context, given),
         offset_of!(Context, input_len),
         offset_of!(Context, steps),
+        offset_of!(Context, base),
+        offset_of!(Context, decode),
+        offset_of!(Context, host),
         size_of::<Context>(),
         offset_of!(Span, start),
         offset_of!(Span, end),
@@ -379,8 +394,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            3,
-            "d60e611d7a34ee60a3dee9427e3353e3d62190ef410e3c3ea87c448017495b13"
+            4,
+            "51472f3faed35421d07216eafc741f74b7075d69c349ebfe0b4a82a18f26b5eb"
         )
     );
 }

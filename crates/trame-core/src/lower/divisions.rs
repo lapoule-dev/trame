@@ -69,6 +69,10 @@ pub(super) fn guard(op: &mut Op) {
             divisors(end, &mut found);
             guard(body);
         }
+        Op::Decode { decoder, body } => {
+            decoder.nums().for_each(|value| divisors(value, &mut found));
+            guard(body);
+        }
         Op::Switch { on, cases, default } => {
             divisors(on, &mut found);
             cases.iter_mut().for_each(|case| guard(&mut case.body));

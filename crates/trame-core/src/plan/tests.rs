@@ -1,5 +1,7 @@
 use super::build::*;
 use super::*;
+
+mod decode;
 use crate::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use crate::prim::Prim;
 
@@ -1729,6 +1731,7 @@ fn size(op: &Op) -> usize {
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => size(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => size(body),
         Op::Field { body, .. } | Op::At { body, .. } => size(body),
+        Op::Decode { body, .. } => size(body),
         Op::Switch { cases, default, .. } => {
             let cases = cases.iter().map(|case| size(&case.body)).sum::<usize>();
             cases + default.as_deref().map_or(0, size)
@@ -1756,7 +1759,17 @@ fn agrees(plan: &Plan, input: &[u8]) -> Option<usize> {
         "{plan:?} on {input:?}"
     );
     let stopped = stopped?;
-    assert!(stopped.at <= input.len(), "{plan:?} on {input:?}");
+    // In the input, or in the stream that is told with it.
+    let (first, last) = match &stopped.stream {
+        None => (0, input.len()),
+        Some(stream) => {
+            let start = stream.start as usize;
+            assert!(start > input.len(), "{plan:?} on {input:?}");
+            (start, start + stream.bytes.len())
+        }
+    };
+    let within = first <= stopped.at && stopped.at <= last;
+    assert!(within, "{plan:?} on {input:?}");
     let count = stopped.tries.len();
     assert!((1..=TRIES).contains(&count), "{plan:?} on {input:?}");
     for one in &stopped.tries {
@@ -1833,7 +1846,7 @@ impl Draw {
     /// An operation of rule `rule` of `rules`: it calls later rules only,
     /// so a run ends.
     fn op(&mut self, depth: usize, rule: usize, rules: usize) -> Op {
-        let kinds = if depth == 0 { 9 } else { 22 };
+        let kinds = if depth == 0 { 9 } else { 23 };
         let next = |draw: &mut Draw| draw.op(depth - 1, rule, rules);
         match self.below(kinds) {
             0 => lit([&b"a"[..], b"b", b"ab", b"aa"][self.below(4) as usize]),
@@ -1860,6 +1873,18 @@ impl Draw {
             18 => also(next(self)),
             19 => at(self.number(), self.number(), next(self)),
             20 => field(self.below(2) as u32, next(self)),
+            21 => {
+                let decoder = match self.below(4) {
+                    0 => Decoder::Xor(self.number()),
+                    1 => Decoder::Rotate(self.number()),
+                    2 => Decoder::Codec(Codec::Hex),
+                    _ => Decoder::XorAt {
+                        pos: self.number(),
+                        len: self.number(),
+                    },
+                };
+                decode(decoder, next(self))
+            }
             _ if rule + 1 < rules => {
                 let to = rule + 1 + self.below((rules - rule - 1) as u64) as usize;
                 call(to, [])

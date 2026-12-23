@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 178 (91.8 %)
-- Lowered with nothing left unread: 149 (76.8 %)
-- Refused: 16
+- Lowered: 180 (92.8 %)
+- Lowered with nothing left unread: 152 (78.4 %)
+- Refused: 14
 - Not read: 0
 
 ## What stands in the way
@@ -14,7 +14,6 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/zlib` | 3 | 7 | 2 |
 | `type/more than 16 values kept` | 3 | 5 | 1 |
 | `type/parameters on the first type` | 3 | 3 | 2 |
 | `valid/on a structure` | 3 | 27 | 0 |
@@ -55,7 +54,6 @@
 | `expr/member of a parameter` | 1 | 1 | 0 |
 | `expr/string: length` | 1 | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 | 1 |
-| `process/zlib` | 1 | 1 | 1 |
 | `valid/on a structure` | 1 | 6 | 1 |
 
 ## Descriptions
@@ -78,7 +76,7 @@
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
 | `archive/rpm.ksy` | | | | `type/more than 16 values kept` |
-| `archive/xar.ksy` | | | | `process/zlib` |
+| `archive/xar.ksy` | 4 | 11 | 0 | |
 | `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept`, `valid/on a structure` |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 2 | 8 | 1 | `instance/with no position` |
@@ -104,7 +102,7 @@
 | `executable/mach_o_fat.ksy` | 78 | 311 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
 | `executable/microsoft_pe.ksy` | 15 | 103 | 1 | `instance/defined by itself` |
 | `executable/python_pyc_27.ksy` | 13 | 36 | 0 | |
-| `executable/swf.ksy` | | | | `process/zlib` |
+| `executable/swf.ksy` | 11 | 38 | 0 | |
 | `executable/uefi_te.ksy` | 6 | 27 | 0 | |
 | `filesystem/amlogic_emmc_partitions.ksy` | 3 | 14 | 0 | |
 | `filesystem/android_super.ksy` | 10 | 54 | 0 | |
@@ -137,7 +135,7 @@
 | `game/allegro_dat.ksy` | 11 | 41 | 0 | |
 | `game/doom_wad.ksy` | 20 | 77 | 0 | |
 | `game/dune_2_pak.ksy` | 4 | 6 | 1 | `expr/field that is not read yet`, `type/more than 16 values kept` |
-| `game/fallout2_dat.ksy` | 6 | 15 | 1 | `process/zlib` |
+| `game/fallout2_dat.ksy` | 6 | 16 | 0 | |
 | `game/fallout_dat.ksy` | 5 | 22 | 0 | |
 | `game/ftl_dat.ksy` | 4 | 9 | 0 | |
 | `game/gran_turismo_vol.ksy` | 3 | 13 | 0 | |
@@ -168,7 +166,7 @@
 | `image/pcx.ksy` | 5 | 25 | 0 | |
 | `image/pcx_dcx.ksy` | 7 | 30 | 0 | |
 | `image/pif.ksy` | 5 | 18 | 0 | |
-| `image/png.ksy` | | | | `expr/element of bytes`, `expr/method: substring`, `expr/method: to_s`, `expr/string: length`, `process/zlib` |
+| `image/png.ksy` | | | | `expr/element of bytes`, `expr/method: substring`, `expr/method: to_s`, `expr/string: length` |
 | `image/psx_tim.ksy` | 2 | 10 | 0 | |
 | `image/tga.ksy` | 4 | 36 | 0 | |
 | `image/webp.ksy` | 11 | 58 | 0 | |

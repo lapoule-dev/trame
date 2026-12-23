@@ -648,6 +648,7 @@ mod tests {
                 let nothing = Parsed {
                     end: end.unwrap_or(0),
                     spans: Vec::new(),
+                    streams: Vec::new(),
                 };
                 assert_eq!(without, end.map(|_| nothing), "{name} on sample {index}");
                 // Every plan here records fields in the file it matches.

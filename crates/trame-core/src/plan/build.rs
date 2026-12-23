@@ -1,6 +1,6 @@
 //! Short names to write plans by hand.
 
-use super::{ByteSet, Case, Num, NumOp, Op};
+use super::{ByteSet, Case, Decoder, Num, NumOp, Op};
 use crate::prim::Prim;
 use std::ops;
 
@@ -128,6 +128,14 @@ pub fn at(pos: impl Into<Num>, end: impl Into<Num>, body: Op) -> Op {
     Op::At {
         pos: pos.into(),
         end: end.into(),
+        body: Box::new(body),
+    }
+}
+
+/// The body over the bytes left in the view, once decoded.
+pub fn decode(decoder: Decoder, body: Op) -> Op {
+    Op::Decode {
+        decoder,
         body: Box::new(body),
     }
 }

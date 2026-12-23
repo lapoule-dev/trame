@@ -1,0 +1,279 @@
+//! Streams: bytes that a run decoded, and the one place that decodes them.
+//!
+//! Both engines decode here, so that they give the same bytes, take the
+//! same steps and give up at the same point. The rules are stated in the
+//! module above.
+
+use super::{Num, RUN_STEP};
+use std::ops::Range;
+pub use trame_codec::Codec;
+
+/// The most bytes of a constant key ([`Decoder::XorBytes`]).
+pub const MAX_KEY: usize = 256;
+
+/// The most bytes the streams of a run may hold, all together, over an input
+/// of `len` bytes when its caller gives no bound of its own. The one place
+/// that holds the rule: both engines ask it.
+///
+/// Sixteen times the input, and four mebibytes however short it is: what
+/// the steps of [`most_steps`](super::most_steps) pay for an empty input.
+pub fn most_decoded(len: usize) -> u64 {
+    FREE_BYTES.saturating_add(INPUT_BYTES.saturating_mul(len as u64))
+}
+
+const FREE_BYTES: u64 = 1 << 22;
+const INPUT_BYTES: u64 = 16;
+
+/// How [`Op::Decode`](super::Op::Decode) gets the bytes of its stream from
+/// those of its view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decoder {
+    /// Each byte xored with the low eight bits of a number.
+    Xor(Num),
+    /// Each byte xored with one of these, taken in turn and again from the
+    /// first: one at least, [`MAX_KEY`] at most.
+    XorBytes(Vec<u8>),
+    /// As [`Decoder::XorBytes`], with the `len` bytes that stand at the
+    /// address `pos`: in the input, or in a stream of the run. It fails
+    /// when they do not stand there, and when there is none.
+    XorAt { pos: Num, len: Num },
+    /// Each byte rotated to the left by a number of bits, taken modulo 8:
+    /// a negative number rotates to the right.
+    Rotate(Num),
+    /// One stream of a codec, read at the start of the view. What the view
+    /// holds after the end of that stream is not read.
+    Codec(Codec),
+}
+
+impl Decoder {
+    /// The numbers it works out.
+    pub fn nums(&self) -> impl Iterator<Item = &Num> {
+        let (first, second) = match self {
+            Decoder::Xor(value) | Decoder::Rotate(value) => (Some(value), None),
+            Decoder::XorAt { pos, len } => (Some(pos), Some(len)),
+            Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
+/// A decoder with its numbers worked out.
+#[derive(Clone, Copy, Debug)]
+pub enum How<'a> {
+    Xor(i64),
+    Key(&'a [u8]),
+    KeyAt { pos: i64, len: i64 },
+    Rotate(i64),
+    Codec(Codec),
+}
+
+/// Bytes that a run decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    /// The address of its first byte.
+    pub start: u64,
+    pub bytes: Vec<u8>,
+    /// The addresses of the bytes it was decoded from.
+    pub read: Range<u64>,
+}
+
+/// Why bytes could not be decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecoded {
+    /// They are not what the codec reads.
+    Codec(trame_codec::Error),
+    /// The key is not bytes of the run, or is no byte at all: `len` bytes
+    /// from the address `pos`.
+    Key { pos: i64, len: i64 },
+}
+
+/// What ends a run where it decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// No step is left: all were taken.
+    Steps,
+    /// The streams would hold more than they may.
+    Bytes,
+}
+
+/// The bytes from the address `start` to the address `end` of a run over
+/// `input` that decoded `streams`; nothing when they are not bytes of one
+/// of them.
+pub fn bytes_at<'a>(
+    input: &'a [u8],
+    streams: &'a [Stream],
+    start: u64,
+    end: u64,
+) -> Option<&'a [u8]> {
+    let within = |bytes: &'a [u8], first: u64| {
+        let from = usize::try_from(start.checked_sub(first)?).ok()?;
+        let to = usize::try_from(end.checked_sub(first)?).ok()?;
+        bytes.get(from..to)
+    };
+    if end <= input.len() as u64 {
+        return within(input, 0);
+    }
+    let stream = stream_at(streams, start)?;
+    within(&stream.bytes, stream.start)
+}
+
+/// The stream whose bytes hold an address, its end included; nothing for
+/// an address of the input.
+pub(super) fn stream_at(streams: &[Stream], address: u64) -> Option<&Stream> {
+    // Streams stand in the order of their addresses, after the input.
+    let after = streams.partition_point(|stream| stream.start <= address);
+    streams.get(after.checked_sub(1)?)
+}
+
+/// The streams of one run.
+#[derive(Debug)]
+pub struct Streams {
+    list: Vec<Stream>,
+    /// How many bytes they hold, and how many they may.
+    held: u64,
+    most: u64,
+    /// The address of the stream that comes next.
+    next: u64,
+}
+
+impl Streams {
+    /// Those of a run over an input of `len` bytes, which may hold `most`
+    /// bytes. The input takes the addresses up to `len`, the end included.
+    pub fn new(len: usize, most: u64) -> Streams {
+        Streams {
+            list: Vec::new(),
+            held: 0,
+            most,
+            next: len as u64 + 1,
+        }
+    }
+
+    pub fn get(&self, index: usize) -> &Stream {
+        &self.list[index]
+    }
+
+    /// The most bytes they may hold.
+    pub fn most(&self) -> u64 {
+        self.most
+    }
+
+    /// The streams, in the order they were decoded, which is that of their
+    /// addresses.
+    pub fn into_list(self) -> Vec<Stream> {
+        self.list
+    }
+
+    /// Decodes the bytes from the address `pos` to the address `limit` into
+    /// a new stream, and gives its place in the list. `left` is the steps
+    /// the run may still take: what the decoding costs is taken from it.
+    pub fn decode(
+        &mut self,
+        input: &[u8],
+        how: How<'_>,
+        pos: u64,
+        limit: u64,
+        left: &mut u64,
+    ) -> Result<Result<usize, Undecoded>, Over> {
+        // An engine asks for the view it is in, which is bytes of the run.
+        let raw = bytes_at(input, &self.list, pos, limit).unwrap_or_default();
+        take(left, 1 + raw.len() as u64 / RUN_STEP)?;
+        let room = self.most - self.held;
+        // What the steps left pay for: a step for each `RUN_STEP` whole
+        // bytes, and what is left of them for nothing.
+        let paid = left.saturating_mul(RUN_STEP).saturating_add(RUN_STEP - 1);
+        // A stream that fits neither ends the run for the bound met first.
+        let over = |left: &mut u64| match paid < room {
+            true => {
+                *left = 0;
+                Over::Steps
+            }
+            false => Over::Bytes,
+        };
+        let bytes = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
+        let mut out = Vec::new();
+        let key = match how {
+            How::Codec(codec) => {
+                // Little room at first, and `RUN_STEP` times more each time
+                // the stream is shown to need more. One that fails has cost
+                // the room it was given, whatever it wrote: when that is
+                // not the first room, one part in `RUN_STEP` of it at
+                // least. What the steps left pay for changes nothing to
+                // what is taken.
+                let mut given = room.min(first_room(raw.len()));
+                let used = loop {
+                    let most = given.min(paid);
+                    match trame_codec::decode(codec, raw, bytes(most), &mut out) {
+                        Ok(used) => break used,
+                        Err(error) if error.wrong != trame_codec::Wrong::TooMuch => {
+                            take(left, given / RUN_STEP)?;
+                            return Ok(Err(Undecoded::Codec(error)));
+                        }
+                        Err(_) if most < given || given == room => return Err(over(left)),
+                        Err(_) => given = room.min(given.saturating_mul(RUN_STEP)),
+                    }
+                };
+                return Ok(Ok(self.keep(out, pos..pos + used as u64, left)));
+            }
+            How::Rotate(_) => &[][..],
+            How::Xor(key) => &[key as u8][..],
+            How::Key(key) => key,
+            How::KeyAt { pos, len } => {
+                let end = pos.checked_add(len).filter(|_| pos >= 0 && len > 0);
+                let key = end.and_then(|end| bytes_at(input, &self.list, pos as u64, end as u64));
+                match key {
+                    Some(key) => key,
+                    None => return Ok(Err(Undecoded::Key { pos, len })),
+                }
+            }
+        };
+        // A byte out for each byte in.
+        if raw.len() as u64 > room.min(paid) {
+            return Err(over(left));
+        }
+        match how {
+            How::Rotate(by) => {
+                let by = by.rem_euclid(8) as u32;
+                out.extend(raw.iter().map(|byte| byte.rotate_left(by)));
+            }
+            // A key holds a byte: an engine checks its plan first, and a
+            // key read in the run is asked for one byte at least.
+            _ => out.extend(
+                raw.iter()
+                    .zip(key.iter().cycle())
+                    .map(|(byte, key)| byte ^ key),
+            ),
+        }
+        Ok(Ok(self.keep(out, pos..limit, left)))
+    }
+
+    /// Keeps a stream that was decoded, takes the steps of what was
+    /// written, which were left, and gives its place in the list.
+    fn keep(&mut self, bytes: Vec<u8>, read: Range<u64>, left: &mut u64) -> usize {
+        *left -= bytes.len() as u64 / RUN_STEP;
+        self.held += bytes.len() as u64;
+        let start = self.next;
+        self.next = start + bytes.len() as u64 + 1;
+        self.list.push(Stream { start, bytes, read });
+        self.list.len() - 1
+    }
+}
+
+/// The room a codec is first given for what it writes: sixteen bytes for
+/// each byte it reads, and sixteen steps' worth more. It is never none, so
+/// that the room given next is more.
+fn first_room(raw: usize) -> u64 {
+    (raw as u64)
+        .saturating_add(RUN_STEP)
+        .saturating_mul(RUN_STEP)
+}
+
+/// Takes `count` steps, or all there are when there are fewer, and then
+/// gives up.
+fn take(left: &mut u64, count: u64) -> Result<(), Over> {
+    let enough = count <= *left;
+    *left -= count.min(*left);
+    match enough {
+        true => Ok(()),
+        false => Err(Over::Steps),
+    }
+}

@@ -18,8 +18,17 @@
 //!   were. Slots are not put back.
 //! - A **view** is the range of bytes an operation may read. [`Op::Sub`]
 //!   narrows it for its body. [`Op::At`] gives its body another one,
-//!   anywhere in the input: it is the one operation that reads outside the
-//!   view it is in.
+//!   anywhere in the stream being read: it is the one operation that reads
+//!   outside the view it is in.
+//! - A **stream** is bytes that stand one after the other: the input, and
+//!   each buffer that [`Op::Decode`] fills with the bytes of its view once
+//!   decoded. A position is an **address**, and no two bytes of a run have
+//!   the same: the input has the addresses from 0 to its length, the end
+//!   included, and each stream starts one past the end of what came before
+//!   it, in the order the streams are decoded. So a span says by itself
+//!   which stream its field is in, and a place of one stream is never
+//!   taken for a place of another. A run keeps every stream it decoded,
+//!   those of what failed later included: [`Parsed::streams`].
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
@@ -44,6 +53,26 @@
 //!   before it is counted. No operation is evaluated more than once for a
 //!   rule entered or a round begun: so the steps bound the time of a run,
 //!   and the fields it records, whatever the plan and the input.
+//! - **Decoding costs steps as a run of bytes does**: one for the stream,
+//!   one for each [`RUN_STEP`] whole bytes it reads and one for each it
+//!   writes. What a codec writes is not known before it is written, so
+//!   it is paid for before: a codec is given room for what the steps left
+//!   can pay and no more, and a stream that does not fit there ends the run
+//!   as a run of bytes too long does. A codec that fails has cost the room
+//!   it was given, whatever it wrote, and is first given little:
+//!   [`RUN_STEP`] bytes for each byte it reads and [`RUN_STEP`] steps'
+//!   worth more. One that is shown to need more is decoded again with
+//!   [`RUN_STEP`] times that room, as often as it takes and never with
+//!   more than the streams may still hold: so what a failure costs is in
+//!   proportion to what was written before it. A run that cannot pay for
+//!   a failure gives up.
+//! - The streams of a run hold so many bytes at most, all together: the
+//!   bound of its caller, or [`most_decoded`]. A stream that would pass it
+//!   ends the run with an error, [`Error::TooMuchDecoded`]. When a stream
+//!   fits neither bound, the run is said to give up for the one it met
+//!   first: its steps when they pay for less than the streams may hold.
+//! - Streams nest as operations do: a stream decoded inside another is one
+//!   more operation deep, so [`MAX_DEPTH`] bounds them.
 //!
 //! Where an input does not match, [`run_explained`] says how far the
 //! reference engine went and what stopped it there.
@@ -54,6 +83,7 @@ mod explain;
 pub mod known;
 mod moves;
 mod run;
+mod stream;
 #[cfg(test)]
 mod tests;
 mod unit;
@@ -62,6 +92,9 @@ pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained};
 pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
+};
+pub use stream::{
+    Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,
 };
 pub use unit::Unit;
 
@@ -147,10 +180,14 @@ pub enum Op {
     /// the body found: what follows reads the same bytes again.
     Also(Box<Op>),
     /// Matches where the body matches somewhere else: from `pos`, in a view
-    /// that ends at `end`, both counted from the start of the input. Does
+    /// that ends at `end`, both addresses of the stream being read. Does
     /// not move, and keeps the fields the body found. Fails unless
-    /// `0 <= pos <= end` and `end` is in the input.
+    /// `pos <= end` and both are in that stream, its end included.
     At { pos: Num, end: Num, body: Box<Op> },
+    /// The bytes left in the view, decoded, are a stream of their own, and
+    /// the body must match exactly that stream: it is its view. Moves to
+    /// the end of the view. Fails when the bytes cannot be decoded.
+    Decode { decoder: Decoder, body: Box<Op> },
     /// Another rule, with its arguments. `into` has a place for each number
     /// the rule gives back: the slot that takes it, or nothing.
     Call {
@@ -179,6 +216,7 @@ impl Op {
             Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
             Op::Ahead(body) | Op::Not(body) | Op::Also(body) => body.nesting(),
             Op::Field { body, .. } | Op::At { body, .. } => body.nesting(),
+            Op::Decode { body, .. } => body.nesting(),
             Op::Switch { cases, default, .. } => {
                 let of_cases = cases
                     .iter()
@@ -252,6 +290,10 @@ impl Op {
                 end: end.clone(),
                 body: boxed(body),
             },
+            Op::Decode { decoder, body } => Op::Decode {
+                decoder: decoder.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)
@@ -279,8 +321,8 @@ pub struct Case {
 pub enum Num {
     Const(i64),
     Slot(usize),
-    /// The position in the input. Only differences of positions mean
-    /// something to a structure.
+    /// The position: an address in the stream being read. Only
+    /// differences of positions mean something to a structure.
     Pos,
     /// Bytes left in the view.
     Left,

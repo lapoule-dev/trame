@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use trame_core::hash::Hash;
-use trame_core::plan::{Error, Parsed, Plan, Span, Work, most_steps, run_bounded};
+use trame_core::plan::{Error, Parsed, Plan, Span, Stream, Work, most_steps, run_bounded};
 
 // The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
 // tables show what they expect next to what was measured: report of
@@ -221,9 +221,15 @@ impl Tiered {
         }
     }
 
-    /// As [`Tiered::run`], with the spans in a list the caller keeps.
-    pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
-        self.run_bounded(input, spans, most_steps(input.len()))
+    /// As [`Tiered::run`], with the spans and the streams in lists the
+    /// caller keeps.
+    pub fn run_into(
+        &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
+    ) -> Result<Option<usize>, Error> {
+        self.run_bounded(input, spans, streams, most_steps(input.len()))
     }
 
     /// As [`Tiered::run_into`], taking `most` steps at most in place of
@@ -232,14 +238,17 @@ impl Tiered {
         &self,
         input: &[u8],
         spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
         most: u64,
     ) -> Result<Option<usize>, Error> {
         if let Some(program) = self.program(input.len()) {
-            return program.run_bounded(input, spans, most).0;
+            return program.run_bounded(input, spans, streams, most).0;
         }
         spans.clear();
+        streams.clear();
         Ok(self.reference(input, most)?.map(|parsed| {
             *spans = parsed.spans;
+            *streams = parsed.streams;
             parsed.end
         }))
     }

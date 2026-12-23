@@ -292,8 +292,10 @@ bytes out.
 The interface is the crate `trame-codec`: a codec is a number, bytes go in,
 a buffer of the caller comes out with a bound on what it may hold, and an
 error is a kind and a place. The first measure kept a proven crate for each
-codec (report of 2026-12-22 on the codecs; section 14, point 47). No engine
-calls it yet: that is step 4 of 11.1.
+codec (report of 2026-12-22 on the codecs; section 14, point 47). Both
+engines call it to decode the bytes of Kaitai's `process` (section 14,
+point 57); layers, which are step 4 of 11.1, are to be decoded the same
+way.
 
 ### 5.7 Composite nodes
 
@@ -1520,7 +1522,9 @@ Raised by the decision on what parsing gives (5.9):
       second: all 339 imported and read with their imports, 263 lowered
       (point 49). The third: 271 lowered (point 50). The fourth: 277
       lowered (point 51), and 178 of the 194 of the gallery; and of the
-      320 specifications of the suite 253 pass (point 46);
+      320 specifications of the suite 253 pass (point 46). The fifth:
+      297 lowered, 180 of the gallery, and 271 specifications pass
+      (point 57);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2028,6 +2032,84 @@ Raised by the decision on what parsing gives (5.9):
       description that reads it;
     - nothing of this is told by `trame parse` or by the library of the
       command yet: only the report says it.
+57. **Bytes decoded before they are read: `process` (5.2, 5.6, 5.8, step
+    2 of 11.1).** As built, to confirm. A plan has one more operation,
+    `Decode`: the bytes left in its view are decoded into a stream of
+    their own, and its body must match exactly that stream. It decodes
+    by xor with a number, with constant bytes or with bytes read
+    before, by a rotation of each byte, or with a codec of
+    `trame-codec`, every one of them: what layers need is there. Both
+    engines decode in one place (`plan::stream`), so that they give the
+    same bytes, take the same steps and give up at the same point;
+    compiled code calls it through the context of its run and holds no
+    address, so a unit that decodes is stored and taken up as any
+    other. The lowering writes Kaitai's `xor`, `rol`, `ror` and `zlib`
+    with it. Readings:
+    - **one space of addresses for a run.** The input has the addresses
+      from 0 to its length; each stream starts one past the end of what
+      came before. A span says by itself which stream its field is in,
+      and `Parsed::streams` holds the bytes. No operation, slot or span
+      grew;
+    - **nothing is read across streams.** A place is a place of the
+      stream being read. What a description would need across (an
+      instance with the `io` of another stream, an array read again
+      across) is refused by name, and left unread when nothing needs
+      it. Two specifications of the suite are judged in part for it;
+    - the streams of what failed later are kept and counted against the
+      bound: an address never names two things;
+    - **bounds**, each an error and not a crash, in both engines at the
+      same point: decoding costs a step for the stream, one for each 16
+      bytes read and one for each 16 written; the streams of a run hold
+      16 times the input and 4 MiB more, all together
+      (`most_decoded`), or what the caller says; a few bytes that stand
+      for a gibibyte end the run; a stream in a stream is one operation
+      deeper; a constant key holds 256 bytes at most (`MAX_KEY`). The
+      figures are a choice;
+    - a codec does not say how much it will write: it is given 16 bytes
+      for each byte it reads, then 16 times more each time it needs
+      more, and decodes again from the start. `trame-codec` cannot go
+      on from where it stopped, nor say how much is needed;
+    - terminator and padding are looked for in the bytes as they stand,
+      and what is left is decoded: the suite says so. A decoded field
+      starts at a whole byte;
+    - an instance that cannot be decoded, when nothing asks for it, is
+      left out and told (point 52);
+    - `process` on a piece of text is refused; a composite and the type
+      a use gives are read in decoded bytes as any type is; in text, an
+      alternative with a `process` stays refused;
+    - a routine of the description's own stays refused,
+      `process/custom` (point 44).
+
+    Where Kaitai's guide and its suite are both silent, what was
+    chosen, each with its test. Its code would settle them, if it is
+    read for more than bit fields (an open question to the maintainer):
+    a number as a key of xor is its low eight bits; a rotation is taken
+    modulo 8, and a negative one turns the other way; bytes that follow
+    a zlib stream inside the field are not read, and are no error; a
+    key that is bytes not read, their condition not holding, is no
+    match; a key that depends on the position is worked out past a
+    terminator that is consumed; what a type is handed is worked out
+    where the bytes start, as without `process`; with a choice of types
+    where no case is taken, the field is the decoded bytes; `process`
+    on a string, a number or `contents` is refused, as are bytes with
+    `process` that are compared with a constant or have `valid`.
+
+    Cost where nothing is decoded, counted in instructions with
+    cachegrind by the worker, the timing of this machine being too
+    noisy to tell: nothing for each byte or operation. The reference
+    engine takes 52 to 63 instructions more for a run of a binary plan
+    and none for text; compiled code takes 50 more for a run, whatever
+    the plan: 9 % of the shortest run measured (a WAV of 44 bytes, 545
+    instructions), 0.4 % of a JSON file. A second entry for programs
+    that decode nothing would take it away; it is not written.
+
+    Measured (reports of 2026-12-22 on the suite, the descriptions and
+    the corpus): 297 of the 339 descriptions of the suite are lowered,
+    where 277 were, and 271 specifications pass, where 253 did; 180 of
+    the 194 of the gallery, where 178 were; in the corpus six files
+    more are read, three XAR archives whose table of contents is
+    compressed and three SWF files, and both engines give the same
+    data for the 221 files that match.
 
 ## 15. References
 

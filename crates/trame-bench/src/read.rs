@@ -232,13 +232,45 @@ pub struct Row {
 }
 
 /// How many bytes are given to a field: those covered by at least one field
-/// that holds no other, each counted once, wherever it was read.
+/// that holds no other, each counted once, wherever it was read. Bytes that
+/// a run decoded are given when a field is found in what they decode to and
+/// every byte of that is given: none of them alone is the byte of a field.
 pub fn given(parsed: &plan::Parsed) -> u64 {
     let leaves = parsed.spans.iter().filter(|span| span.inside == 0);
     let mut leaves: Vec<_> = leaves.map(|span| (span.start, span.end)).collect();
     leaves.sort_unstable();
+    // The bytes of the file come before every stream, and a stream after
+    // the one its bytes were decoded from: the last one first.
+    let streams = &parsed.streams;
+    let file = streams.first().map_or(leaves.len(), |first| {
+        leaves.partition_point(|&(start, _)| start < first.start)
+    });
+    let mut decoded = vec![Vec::new(); streams.len()];
+    let mut read = leaves[..file].to_vec();
+    for (index, stream) in streams.iter().enumerate().rev() {
+        let end = stream.start + stream.bytes.len() as u64;
+        let from = leaves.partition_point(|&(start, _)| start < stream.start);
+        let to = leaves.partition_point(|&(start, _)| start <= end);
+        let mut found = std::mem::take(&mut decoded[index]);
+        found.extend_from_slice(&leaves[from..to]);
+        if found.is_empty() || covered(found) != end - stream.start {
+            continue;
+        }
+        let whole = (stream.read.start, stream.read.end);
+        let holder = streams.partition_point(|other| other.start <= whole.0);
+        match holder.checked_sub(1) {
+            Some(holder) => decoded[holder].push(whole),
+            None => read.push(whole),
+        }
+    }
+    covered(read)
+}
+
+/// How many places these ranges cover, each counted once.
+fn covered(mut ranges: Vec<(u64, u64)>) -> u64 {
+    ranges.sort_unstable();
     let (mut count, mut reached) = (0, 0);
-    for (start, end) in leaves {
+    for (start, end) in ranges {
         count += end.saturating_sub(start.max(reached));
         reached = reached.max(end);
     }
@@ -527,10 +559,12 @@ not the instances of \"Unread\", which the parser reads in no file.
 
 \"Given\" is how many bytes of a file are given to a field: those covered
 by at least one field that holds no other, each counted once, wherever it
-was read. It is counted for a file that matches and is at most 1 MiB, `-`
-otherwise. A file is explained whole when every byte is given to a field,
-whatever `check` says of the end reached. \"Bytes given\" is the sum over
-those files, of the sum of their sizes.
+was read. Bytes that are decoded before they are read are given when every
+byte they decode to is, and not at all otherwise. It is counted for a file
+that matches and is at most 1 MiB, `-` otherwise. A file is explained whole
+when every byte is given to a field, whatever `check` says of the end
+reached. \"Bytes given\" is the sum over those files, of the sum of their
+sizes.
 ";
 
 /// The counts of one type.

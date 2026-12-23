@@ -6,18 +6,19 @@
 
 use crate::emit::{few_ranges, ranges, record};
 use crate::tier::{compiling, due, reference};
-use crate::{CompileError, Program, Tiered, Units, ir, more_room, units};
+use crate::{Bounds, CompileError, Program, Tiered, Units, ir, more_room, units};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    ByteSet, Case, Error, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan, Rule, Span, Work,
-    known, most_steps, run, run_bounded, run_counted,
+    ByteSet, Case, Codec, Decoder, Error, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan, Rule,
+    Span, Work, known, most_decoded, most_steps, run, run_bounded, run_counted,
 };
 use trame_core::prim::Prim;
 
+mod decode;
 mod store;
 
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
@@ -103,9 +104,14 @@ fn agree_within(
 ) -> (Result<Option<Parsed>, Error>, u64) {
     let (answer, _, steps) = run_bounded(plan, input, most);
     let reference = (answer, steps);
-    let mut spans = Vec::new();
-    let (end, steps) = program.run_bounded(input, &mut spans, most);
-    let parsed = end.map(|end| end.map(|end| Parsed { end, spans }));
+    let (mut spans, mut streams) = (Vec::new(), Vec::new());
+    let (end, steps) = program.run_bounded(input, &mut spans, &mut streams, most);
+    let parsed = |end| Parsed {
+        end,
+        spans,
+        streams,
+    };
+    let parsed = end.map(|end| end.map(parsed));
     let compiled = (parsed, steps);
     assert!(
         compiled == reference,
@@ -128,7 +134,12 @@ fn agree_at_the_bound(
 ) -> u64 {
     let usual = most_steps(input.len());
     let (answer, steps) = agree_within(plan, program, input, usual, what);
-    let gives_up = matches!(answer, Err(Error::TooManySteps { .. }));
+    // Streams that would hold too much end a run as steps do: with the
+    // steps it took and no more, it has none left to find that out.
+    let gives_up = matches!(
+        answer,
+        Err(Error::TooManySteps { .. } | Error::TooMuchDecoded { .. })
+    );
     if !gives_up {
         let exact = agree_within(plan, program, input, steps, what);
         assert_eq!(exact, (answer, steps), "{}", what());
@@ -155,6 +166,7 @@ fn the_known_plans_find_the_same_fields_in_real_files() {
         let nothing = Parsed {
             end: own.len(),
             spans: Vec::new(),
+            streams: Vec::new(),
         };
         assert_eq!(unrecorded.run(own), Ok(Some(nothing)), "{name}");
         for (index, sample) in SAMPLES.iter().enumerate() {
@@ -313,11 +325,20 @@ fn more_spans_than_there_was_room_for_are_all_kept() {
         assert_eq!(parsed.spans.len(), count + 1);
     }
     // A list that is kept between runs is emptied, and holds the spans of the last one.
-    let mut spans = Vec::new();
-    assert_eq!(program.run_into(b"[1,2,3]", &mut spans), Ok(Some(7)));
+    let (mut spans, mut streams) = (Vec::new(), Vec::new());
+    assert_eq!(
+        program.run_into(b"[1,2,3]", &mut spans, &mut streams),
+        Ok(Some(7))
+    );
     assert_eq!(spans.len(), 4);
-    assert_eq!(program.run_into(b"[1,2", &mut spans), Ok(None));
-    assert_eq!(program.run_into(b"7", &mut spans), Ok(Some(1)));
+    assert_eq!(
+        program.run_into(b"[1,2", &mut spans, &mut streams),
+        Ok(None)
+    );
+    assert_eq!(
+        program.run_into(b"7", &mut spans, &mut streams),
+        Ok(Some(1))
+    );
     assert_eq!(spans, run(&plan, b"7").unwrap().unwrap().spans);
 }
 
@@ -556,7 +577,7 @@ fn what_engines_are_expected_to_take_is_computed_from_what_is_counted() {
 fn compiled_at(tiered: &Tiered, input: &[u8], corpus: u64, most: usize) -> Option<usize> {
     let plan = tiered.plan().clone();
     let (expected, work) = run_counted(&plan, input);
-    let mut spans = Vec::new();
+    let (mut spans, mut streams) = (Vec::new(), Vec::new());
     for file in 1..=most {
         let before = file as u64 - 1;
         let spent = reference(
@@ -579,10 +600,11 @@ fn compiled_at(tiered: &Tiered, input: &[u8], corpus: u64, most: usize) -> Optio
         if file % 2 == 0 {
             assert_eq!(tiered.run(input), expected, "file {file}");
         } else {
-            let end = tiered.run_into(input, &mut spans).unwrap();
+            let end = tiered.run_into(input, &mut spans, &mut streams).unwrap();
             let parsed = end.map(|end| Parsed {
                 end,
                 spans: spans.clone(),
+                streams: streams.clone(),
             });
             assert_eq!(Ok(parsed), expected, "file {file}");
         }
@@ -637,6 +659,7 @@ fn a_tiered_plan_is_compiled_when_the_reference_engine_has_cost_as_much() {
     // Inputs that do not match, and errors, cost and count like the others.
     let forever = one(0, call(0, []));
     let tiered = Tiered::new(forever.clone(), Arc::new(Units::new())).unwrap();
+    let mut streams = Vec::new();
     let mut spans = vec![Span {
         start: 9,
         end: 9,
@@ -644,14 +667,20 @@ fn a_tiered_plan_is_compiled_when_the_reference_engine_has_cost_as_much() {
         inside: 0,
     }];
     assert_eq!(tiered.run(b"abc"), Err(Error::TooDeep));
-    assert_eq!(tiered.run_into(b"abc", &mut spans), Err(Error::TooDeep));
+    assert_eq!(
+        tiered.run_into(b"abc", &mut spans, &mut streams),
+        Err(Error::TooDeep)
+    );
     assert!(!tiered.compiled() && tiered.spent() > Duration::ZERO);
     tiered.expect(u64::MAX);
     assert_eq!(tiered.run(b"abc"), Err(Error::TooDeep));
     assert!(tiered.compiled());
-    assert_eq!(tiered.run_into(b"abc", &mut spans), Err(Error::TooDeep));
+    assert_eq!(
+        tiered.run_into(b"abc", &mut spans, &mut streams),
+        Err(Error::TooDeep)
+    );
     let tiered = new();
-    assert_eq!(tiered.run_into(b"[1,", &mut spans), Ok(None));
+    assert_eq!(tiered.run_into(b"[1,", &mut spans, &mut streams), Ok(None));
     assert_eq!(spans, []);
     assert_eq!(tiered.spent(), reference(run_counted(&json, b"[1,").1, 1));
 
@@ -769,6 +798,10 @@ fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
             Op::At { pos, end, body } => Op::At {
                 pos: pos.clone(),
                 end: end.clone(),
+                body: boxed(body),
+            },
+            Op::Decode { decoder, body } => Op::Decode {
+                decoder: decoder.clone(),
                 body: boxed(body),
             },
             Op::Call { rule, args, into } => Op::Call {
@@ -1452,9 +1485,13 @@ fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
     // failure that a choice or a repetition catches.
     let within = |plan: &Plan, input: &[u8], most: usize| {
         let program = Program::compile(plan).unwrap();
-        let mut spans = Vec::new();
-        let steps = most_steps(input.len());
-        let answer = program.run_within(input, &mut spans, most, steps).0;
+        let (mut spans, mut streams) = (Vec::new(), Vec::new());
+        let bounds = Bounds {
+            fields: most,
+            steps: most_steps(input.len()),
+            decoded: most_decoded(input.len()),
+        };
+        let answer = (program.run_within(input, &mut spans, &mut streams, bounds)).0;
         answer.map(|end| end.map(|_| spans.len()))
     };
     let digits = one(0, seq([many(field(0, byte(digit()))), end()]));
@@ -1615,24 +1652,33 @@ fn counted_rounds_may_read_nothing_and_end_as_in_the_reference_engine() {
 fn a_tiered_plan_keeps_the_bound_of_its_caller_in_both_tiers() {
     let plan = one(0, many(field(0, skip(1))));
     let tiered = Tiered::new(plan.clone(), Arc::new(Units::new())).unwrap();
-    let mut spans = Vec::new();
+    let (mut spans, mut streams) = (Vec::new(), Vec::new());
     for compiled in [false, true] {
         assert_eq!(tiered.compiled(), compiled);
-        assert_eq!(tiered.run_bounded(b"abc", &mut spans, 5), Ok(Some(3)));
+        assert_eq!(
+            tiered.run_bounded(b"abc", &mut spans, &mut streams, 5),
+            Ok(Some(3))
+        );
         assert_eq!(spans.len(), 3);
         let gave_up = Error::TooManySteps { most: 4 };
-        assert_eq!(tiered.run_bounded(b"abc", &mut spans, 4), Err(gave_up));
+        assert_eq!(
+            tiered.run_bounded(b"abc", &mut spans, &mut streams, 4),
+            Err(gave_up)
+        );
         // Without one, the usual bound.
-        assert_eq!(tiered.run_into(b"abc", &mut spans), Ok(Some(3)));
+        assert_eq!(
+            tiered.run_into(b"abc", &mut spans, &mut streams),
+            Ok(Some(3))
+        );
         assert_eq!(tiered.run(b"abc"), run(&plan, b"abc"));
         tiered.expect(u64::MAX);
         tiered.run(b"abc").unwrap();
     }
     let twenty = Tiered::new(doubling(20), Arc::new(Units::new())).unwrap();
     let gave_up = Err(Error::TooManySteps { most: 262_144 });
-    assert_eq!(twenty.run_into(b"", &mut spans), gave_up);
+    assert_eq!(twenty.run_into(b"", &mut spans, &mut streams), gave_up);
     assert!(!twenty.compiled());
-    assert_eq!(twenty.run_into(b"", &mut spans), gave_up);
+    assert_eq!(twenty.run_into(b"", &mut spans, &mut streams), gave_up);
 }
 
 #[test]
@@ -1946,7 +1992,7 @@ impl Draw<'_> {
                 .map(|_| draw.op(inner))
                 .collect::<Vec<_>>()
         };
-        match self.rng.below(13) {
+        match self.rng.below(14) {
             0 | 1 => Op::Seq(several(self)),
             2 => Op::Choice(several(self)),
             3 => Op::Many {
@@ -1990,9 +2036,14 @@ impl Draw<'_> {
             8 => Op::Not(Box::new(self.op(inner))),
             10 => Op::Also(Box::new(self.op(inner))),
             11 => {
-                // Most often a place near the start, in a view that ends
-                // where this one does; sometimes any two numbers.
-                let near = Num::Const(self.rng.below(5) as i64);
+                // Most often a place near the start of the input or near
+                // this one, which is a place of whatever stream is read, in
+                // a view that ends where this one does; sometimes any two
+                // numbers.
+                let near = match self.rng.below(3) {
+                    0 => Num::Pos - Num::Const(self.rng.below(3) as i64),
+                    _ => Num::Const(self.rng.below(5) as i64),
+                };
                 let whole = Num::Bin(NumOp::Add, Box::new(Num::Pos), Box::new(Num::Left));
                 let pos = if self.rng.one_in(4) {
                     self.num(1)
@@ -2008,6 +2059,46 @@ impl Draw<'_> {
                     pos,
                     end,
                     body: Box::new(self.op(inner)),
+                }
+            }
+            12 => {
+                // Most often a key that leaves letters letters, and a
+                // decoder that takes any bytes.
+                let decoder = match self.rng.below(10) {
+                    0 => Decoder::Xor(self.num(1)),
+                    1 | 2 => Decoder::Xor(Num::Const(self.rng.below(2) as i64)),
+                    3 => {
+                        let len = 1 + self.rng.below(3);
+                        Decoder::XorBytes((0..len).map(|_| self.rng.pick(ALPHABET)).collect())
+                    }
+                    4 => Decoder::XorBytes(vec![0, 1]),
+                    5 => Decoder::XorAt {
+                        pos: Num::Const(self.rng.below(4) as i64),
+                        len: Num::Const(1 + self.rng.below(2) as i64),
+                    },
+                    6 => Decoder::XorAt {
+                        pos: self.num(1),
+                        len: self.num(1),
+                    },
+                    7 => Decoder::Rotate(self.num(1)),
+                    8 => Decoder::Rotate(Num::Const(8 * self.rng.below(2) as i64)),
+                    _ => Decoder::Codec(self.rng.pick(&Codec::ALL)),
+                };
+                // The body is to use up the stream: most often something
+                // skips what it leaves, and a field holds it all.
+                let body = self.op(inner);
+                let rest = Op::Seq(vec![body.clone(), Op::Skip(Num::Left)]);
+                let body = match self.rng.below(4) {
+                    0 => body,
+                    1 => rest,
+                    _ => Op::Field {
+                        field: self.rng.below(3) as u32,
+                        body: Box::new(rest),
+                    },
+                };
+                Op::Decode {
+                    decoder,
+                    body: Box::new(body),
                 }
             }
             9 => {
@@ -2113,6 +2204,8 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
     let cases = cases_to_draw(2_000);
     let mut rng = Rng(0x0074_7261_6d65);
     let (mut matched, mut failed, mut too_deep) = (0, 0, 0);
+    // Runs that match with bytes they decoded, and with fields found there.
+    let (mut decoded, mut read_there) = (0, 0);
     // Every plan is compiled through the same units, so that plans share
     // code with the plans before them whenever a rule comes back.
     let units = Units::new();
@@ -2152,7 +2245,12 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
                 format!("case {case}, input {input:?}\n{twin:?}")
             });
             match run(&plan, &input) {
-                Ok(Some(_)) => matched += 1,
+                Ok(Some(parsed)) => {
+                    matched += 1;
+                    decoded += usize::from(!parsed.streams.is_empty());
+                    let there = |span: &Span| span.start > input.len() as u64;
+                    read_there += usize::from(parsed.spans.iter().any(there));
+                }
                 Ok(None) => failed += 1,
                 Err(_) => too_deep += 1,
             }
@@ -2163,6 +2261,11 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
     assert!(
         share(matched) >= 10 && share(failed) >= 10 && too_deep > 0,
         "{matched} {failed} {too_deep}"
+    );
+    // And for decoding only if streams are made, and read.
+    assert!(
+        decoded * 50 >= matched && read_there * 200 >= matched,
+        "{decoded} {read_there} of {matched}"
     );
     // And the sharing only if rules did come back: one in twenty at least.
     // The more a rule can say, the fewer rules drawn at random are the same.
