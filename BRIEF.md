@@ -1973,6 +1973,33 @@ Raised by the decision on what parsing gives (5.9):
     - an element written out in an element written out
       (`_parent.rows[1].cells[0]`) is handed down by each type above;
       one whose place is worked out (`rows[1].cells[1 - 1]`) is refused.
+55. **Rules of the model and of the explanation that tests now hold
+    (points 40 and 41).** The mutation runs over the enrichments of
+    the model and over what says why a file does not match left 17
+    breaks that no test caught or that ran out of time. Made again by
+    hand where the code now stands: 14 fail a new test, 1 fails tests
+    written since, and 2 change nothing that can be seen, each with the
+    reason and what was tried. No fault was found. What the new tests
+    state, and was written nowhere but in the code, to confirm:
+    - several reads by position that fail at one place are told in the
+      order they were met, 8 at most (`TRIES`), and the same failure
+      from several of them is told once;
+    - a class of bytes is told by the bytes it holds when it holds half
+      of them or fewer (128), and by those it leaves out past that;
+    - a place that ends past the file is said by where it ends when it
+      starts at the first byte or holds no byte;
+    - text nested past its bound (32) is written in the hash where the
+      bound is met and after the type that holds it beyond; the store
+      refuses it by naming the first text that is one too deep. The
+      tests look at where the writing puts it, and pin no hash: an exact
+      hash of such a type would hold it from outside, and none is
+      frozen.
+
+    A break of the walk that finds the way to a field
+    (`Parsed::path`) never gives a wrong answer: it does not end. A new
+    test bounds the walk over four real files at 30 seconds; a unit
+    test of `path` has no bound, so a mutation run still counts the two
+    breaks as hangs.
 
 ## 15. References
 
