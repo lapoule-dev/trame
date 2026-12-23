@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 184 | 257 | 318 |
-| of which nothing is left unread | 178 | 255 | 316 |
+| Lowered to a plan | 189 | 257 | 321 |
+| of which nothing is left unread | 186 | 255 | 319 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,15 +70,15 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 21 of the 339.** The first lines of the output:
+**Of the lowering, 18 of the 339.** All the lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | Parameters on the first type | 7 | 7 |
 | A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 4 |
-| The length of bytes | 3 | 1 |
-| Bytes as a value | 2 | 1 |
+| Bytes compared with bytes that are read | 2 | 2 |
+| Bytes as a value | 1 | 1 |
 
 `xor` stood in the way of 16 descriptions, `rol` of 3, `ror` and `zlib`
 of 2 each: twenty descriptions are lowered since bytes are decoded
@@ -95,10 +95,17 @@ way of 5, an array as a value of 4, a list written out of 3, an
 element or a member of a parameter and the stream of a structure of 2
 each: thirteen descriptions are lowered since a structure, a stream
 or an array is handed whole to a type (point 73), and no description
-is refused for any of these any more. What is left, the two lines
-above that are not constructs aside, is bytes as a value.
+is refused for any of these any more. The length of bytes stood in
+the way of 3, their size and one of their elements of one each:
+three descriptions are lowered since what bytes and strings are
+asked for is a number kept where the field is read (point 75),
+`repeat_until_bytes`, `repeat_until_bytes_pad` and
+`valid_fail_contents_inst`. What is left, the two lines above that
+are not constructs aside, is three descriptions: two that compare
+bytes with the bytes of the element before, and `switch_else_only`,
+a choice on bytes whose only case is the one for everything else.
 
-Two of the 318 descriptions that are lowered leave instances unread,
+Two of the 321 descriptions that are lowered leave instances unread,
 and the output says what keeps them: decoded bytes read from outside
 the structure that decodes them, five instances in
 `process_repeat_usertype_dynarg_rotate` and two in

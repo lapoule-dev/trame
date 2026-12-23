@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **184** | **94.8 %** |
-| of which nothing is left unread | 178 | 91.8 % |
-| Refused | 10 | 5.2 % |
+| **Lowered to a plan** | **189** | **97.4 %** |
+| of which nothing is left unread | 186 | 95.9 % |
+| Refused | 5 | 2.6 % |
 
-Sixteen measures were taken, each with the command above:
+Seventeen measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -54,6 +54,7 @@ Sixteen measures were taken, each with the command above:
 | With values handed between structures | 181 (93.3 %) | 169 |
 | With more numbers kept by a rule, and deeper nesting | 183 (94.3 %) | 175 |
 | With a structure, a stream or an array handed to a type | 184 (94.8 %) | 178 |
+| With what bytes and strings are asked for | 189 (97.4 %) | 186 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -73,8 +74,9 @@ the way of 7, and alone in the way of 5, which are lowered with it:
 `some_ip`, `some_ip_container`, `openpgp_message`, `pif` and
 `mifare_classic`. `zlib` stood in the way of 3, and alone in the way of
 2, `xar` and `swf`, which are lowered since bytes are decoded before
-they are read; `png` waits for bytes and strings as values, and the one
-instance that `fallout2_dat` left unread is read. A structure named
+they are read; `png` waited for bytes and strings as values until the
+seventeenth measure, and the one instance that `fallout2_dat` left
+unread is read. A structure named
 through the field that holds it, while it is read, stood alone in the
 way of `id3v2_4`, which is lowered (brief, section 14, point 58). A
 check on a structure stood in the way of 3 with other things, and kept
@@ -94,7 +96,13 @@ keeps 32 numbers where it kept 16, and nests 256 deep where it nested
 `fasttracker_xm_module`, and three leave nothing unread that were
 refused or left some: it, `sqlite3` and `mifare_classic`. A structure
 is handed to a type as a parameter, and what the type asks of it is
-worked out by whoever hands it (point 73).
+worked out by whoever hands it (point 73). At the seventeenth five
+more are lowered, `zchunk`, `uf2`, `nitf`, `png` and
+`php_serialized_value`, and three more leave nothing unread,
+`phar_without_stub`, `riff` and `icc_4`: what an expression asks of
+bytes or of a string, its length, one of its bytes, the number it
+writes, a part of it, is a number kept where the field is read
+(point 75).
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -108,8 +116,8 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 6 of the 184 plans leave
-some unread, 10 instances in all. What keeps each of them out is told
+expression needs it, and the plan says which: 3 of the 189 plans leave
+some unread, 7 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
@@ -119,13 +127,16 @@ The first lines of the output decide the next steps:
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | Parameters on the first type | 3 | 3 |
-| An element of bytes | 2 | 1 |
-| A string turned into a number | 2 | 1 |
+| A float as a value | 1 | 1 |
+| An order between bytes | 1 | 1 |
 
-The three descriptions that take parameters on their first type are
-written to be used by another description, and nobody calls them here.
-Then comes, with 2 descriptions and alone in the way of none: a part
-of a string. A member of a parameter stood in the way of 2 and a
+These are all five. The three descriptions that take parameters on
+their first type are written to be used by another description, and
+nobody calls them here. `avantes_roh60` turns a float into an integer,
+and `nix_nar` asks whether the names of two entries are in order. An
+element of bytes, a string turned into a number and a part of a string
+stood in the way of 2 descriptions each, until the seventeenth
+measure. A member of a parameter stood in the way of 2 and a
 structure as a value of 1, until the sixteenth measure. No bit field
 is refused any more. A rule had 16 slots for the numbers it keeps, and that stood in
 the way of three descriptions until the fifteenth measure: `rpm`, which
@@ -136,18 +147,21 @@ of bytes alone.
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 6
-descriptions and their 10 instances:
+are read. The second table of the output counts it, for the 3
+descriptions and their 7 instances, `elf`, `rpm` and `ttf`:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | More than 32 numbers kept by a rule | 2 | 6 | 1 |
-| The greatest of an array, an element of an array, the length of a string, a string turned into a number | 1 each | 1 each | 1 each |
+| The greatest of an array | 1 | 1 | 1 |
 | A field that is not read yet | 1 | 1 | 0 |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 5 of the 6. An instance kept by two
-constructs counts under both: the column sums to 11. A structure as a
+that construct and no other: 2 of the 3. An instance kept by two
+constructs counts under both: the column sums to 8. An element of an
+array, the length of a string and a string turned into a number kept
+one instance each, of `riff`, `icc_4` and `phar_without_stub`, until
+the seventeenth measure. A structure as a
 value kept 3 instances of 2 descriptions, and a member of a parameter
 1, until the sixteenth measure. At the twelfth
 measure there were 27 descriptions and 46 instances, and the first
@@ -464,10 +478,57 @@ encoding of the field: ASCII, UTF-8, or UTF-16 where no terminator ends
 the field.
 
 Refused by name: two fields compared with each other, an order between
-strings (`<`), strings joined, `to_i`, `min` and `max` on bytes or a
-string, any other encoding, and a string in UTF-16 that a terminator
+bytes or strings (`<`), two strings that are read joined to each
+other, any other encoding, and a string in UTF-16 that a terminator
 ends, since the lowering ends it at the first zero byte where Kaitai
-ends it at two (see the brief, section 14).
+ends it at two (see the brief, section 14). `to_i`, `min` and `max`
+were refused too, until the seventeenth measure.
+
+## What bytes and strings are asked for
+
+Since the seventeenth measure (brief, section 14, point 75), what an
+expression asks of bytes or of a string is lowered: how long they are
+(`size`, `length`), one of their bytes at a place that is written
+(`x[0]`, `first`, `last`), the least and the greatest (`min`, `max`),
+and the number that a string writes (`to_i`, in a radix that is
+written). Each is a number, worked out once where the field is read,
+in the bytes that are the value, and kept in a slot of the rule: one
+slot for each thing asked of a field.
+
+A string that an expression makes is kept nowhere, and can only be
+compared with constants: bytes read as text (`to_s`), a string
+reversed, a string joined to a constant, and a part of a string
+(`substring`) between two places that are written. A constant that an
+instance names is that constant where it is compared.
+
+| Description | Before | After |
+|---|---|---|
+| `image/png` | refused: an element of bytes, a part of a string, `to_s`, the length of a string | lowered, 169 rules, 514 fields, nothing unread |
+| `image/nitf` | refused: a part of a string, a string turned into a number | lowered, 24 rules, 180 fields, nothing unread |
+| `archive/zchunk` | refused: an element of bytes | lowered, 10 rules, 41 fields, nothing unread |
+| `firmware/uf2` | refused: the first and the last of bytes | lowered, 6 rules, 27 fields, nothing unread |
+| `serialization/php_serialized_value` | refused: a string turned into a number | lowered, 14 rules, 41 fields, nothing unread |
+| `image/icc_4` | 10 rules, 49 fields, 1 instance unread | 96 rules, 326 fields, nothing unread |
+| `archive/phar_without_stub` | 8 rules, 33 fields, 1 instance unread | 22 rules, 75 fields, nothing unread |
+| `common/riff` | 8 rules, 22 fields, 1 instance unread | 8 rules, 23 fields, nothing unread |
+| `archive/nix_nar` | refused: bytes as a value, the least, the greatest and the size of bytes, an element read again inside itself | refused: an order between bytes, alone |
+
+What has no answer is a file that does not match, only where the value
+is looked for: the first byte of no bytes, a string that writes no
+number, a part that the string does not have. Refused by name: a place,
+a radix or the places of a part that are worked out; `to_i` and a part
+in UTF-16 or UTF-32; the length of a string in an encoding other than
+ASCII, UTF-8, UTF-16, UTF-32 and those of one byte for each character;
+a number written as text (`n.to_s`); two values that are both read,
+compared, ordered or joined.
+
+The command takes 0.353, 0.348 and 0.350 s, a release build, the
+machine doing other work, where it took 0.322, 0.323 and 0.322 s: the
+lowering of the gallery takes 744 672 steps where it took 672 934
+(point 74), and `png`, which is lowered now, 66 636 of them. The
+worker counted instructions with callgrind, which the load of a
+machine does not move, before the lowering had a bound: 7.3 % more,
+of which 0.3 % for the descriptions that did not move.
 
 ## Divisions
 
@@ -586,7 +647,7 @@ These are stated in `trame_core::lower` and tested:
   that were run. None made the command stop otherwise than with an answer
   or a refusal. The tool that makes them is not in the repository: this
   is a check that was made, not a measure that can be made again.
-- The plans of 113 formats are run on real files by both engines, which
+- The plans of 117 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was

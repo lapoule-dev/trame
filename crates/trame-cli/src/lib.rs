@@ -808,7 +808,7 @@ seq:
   - id: kind
     type: str
     size: 1
-    encoding: ASCII
+    encoding: UTF-16LE
   - id: body
     type:
       switch-on: kind.to_i
@@ -830,7 +830,7 @@ instances:
             };
             let expected = "\
 not said by a plan yet:
-  t/body: expr/string: to_i
+  t/body: expr/string: to_i in UTF-16LE
   t/body: switch/case that is not a constant";
             assert_eq!(error.to_string(), expected);
             assert!(matches!(error, Error::Refused(constructs) if constructs.len() == 2));
@@ -840,7 +840,7 @@ not said by a plan yet:
         let source = source
             .replace("kind: u1", "1: u1")
             .replace("type: str", "type: u1");
-        let source = source.replace("    size: 1\n    encoding: ASCII\n", "");
+        let source = source.replace("    size: 1\n    encoding: UTF-16LE\n", "");
         let parser = parser(&source, Engine::Reference);
         assert_eq!(parser.unread(), ["t/far"]);
         assert_eq!(

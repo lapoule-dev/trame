@@ -131,7 +131,7 @@
 //! Kaitai: that of a type every field of which is always there and has a
 //! size of its own. Anything else has no such size and is refused.
 //!
-//! Bytes and strings are only ever compared with constants
+//! Bytes and strings are compared with constants
 //! (`magic == "RIFF"`, a choice of types on a string). Every constant of
 //! the library has a number, from 1 on. Where a field that is compared is
 //! read, the plan looks at its bytes ahead and keeps the number of the
@@ -143,6 +143,14 @@
 //! in the encoding of the field: ASCII, UTF-8, UTF-16 in either order, or
 //! one of the code pages 437, 1251, 1252 and 932, when the constant is
 //! written there in one way and no other ([`crate::encoding`]).
+//!
+//! What else is asked of bytes or of a string is an integer: how long they
+//! are, one of their bytes, the least or the greatest, the number that a
+//! string writes. The module `strings` says how each is worked out where
+//! the field is read, and what is refused. A string that an expression
+//! makes (bytes read as text, a part of a string, a string reversed or
+//! joined to a constant) is compared with constants as well: the same
+//! module says from what.
 //!
 //! A terminator is one byte, wherever it stands. The zero that ends a
 //! string in UTF-16 or in UTF-32 is a whole code unit, two bytes or four,
@@ -296,6 +304,7 @@ mod rules;
 mod scope;
 mod sizes;
 mod streams;
+mod strings;
 mod structures;
 mod text;
 mod unplaced;
@@ -610,6 +619,8 @@ struct Lowerer<'a> {
     /// Likewise for what a type takes from outside or gives back, as the
     /// type and the value it writes.
     among: HashMap<(usize, String), BTreeSet<i64>>,
+    /// What each field is asked of the bytes or the string it reads.
+    measures: strings::Measures,
     /// Instances that are read: those asked for from the start, and those
     /// that an expression needs.
     wanted: Instances,
@@ -705,6 +716,7 @@ impl<'a> Lowerer<'a> {
             constants: Vec::new(),
             compared: HashMap::new(),
             among: HashMap::new(),
+            measures: strings::Measures::new(),
             wanted: Instances::new(),
             flagged: Instances::new(),
             placed: BTreeSet::new(),
