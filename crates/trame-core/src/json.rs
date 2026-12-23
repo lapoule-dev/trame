@@ -571,7 +571,7 @@ fn integer(out: &mut String, lowered: &Lowered, field: &Field, value: i64, unsig
 }
 
 /// A number, with its name when it has one.
-fn named(out: &mut String, number: &dyn fmt::Display, name: Option<&str>) {
+pub(crate) fn named(out: &mut String, number: &dyn fmt::Display, name: Option<&str>) {
     match name {
         Some(name) => {
             out.push_str("{\"name\":");
@@ -600,7 +600,7 @@ fn float(out: &mut String, prim: Prim, word: u64) {
 }
 
 /// A float whose digits these are, when it is finite.
-fn finite_or_not(out: &mut String, value: f64, digits: &str) {
+pub(crate) fn finite_or_not(out: &mut String, value: f64, digits: &str) {
     if value.is_finite() {
         out.push_str(digits);
     } else if value.is_nan() {
@@ -628,7 +628,7 @@ pub(crate) fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
     &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
 }
 
-fn hex(out: &mut String, bytes: &[u8]) {
+pub(crate) fn hex(out: &mut String, bytes: &[u8]) {
     out.push('"');
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");
@@ -637,7 +637,7 @@ fn hex(out: &mut String, bytes: &[u8]) {
 }
 
 /// A string of JSON: quotes, backslashes and control characters escaped.
-fn string(out: &mut String, text: &str) {
+pub(crate) fn string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
