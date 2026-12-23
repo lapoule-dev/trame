@@ -12,11 +12,16 @@ use crate::plan::{MAX_SLOTS, Num, Op, Rule};
 ///
 /// A plan may say more ([`MAX_SLOTS`]), and both engines run it. The
 /// lowering stops here because an instance that is left out for the numbers
-/// it needs is worked on until the bound is met, and that work grows fast
-/// with the bound: with the bound of a plan, the descriptions of Kaitai's
-/// gallery took 378 s to lower where they take half a second, `elf` alone
-/// 277 s, and as many were lowered. It goes up when that work has a bound
-/// of its own.
+/// it needs is worked on until the bound is met, and each number that a
+/// rule takes is handed wherever the rule is called. That work has a bound
+/// of its own ([`MAX_WORK`](super::MAX_WORK)), and this one was tried
+/// again under it. With 64, the descriptions of Kaitai's gallery take
+/// 0.7 s to lower where they take a third of a second; with the bound of a
+/// plan, 2.6 s, where they took 378 s. Neither reads more of them: the
+/// instances of `elf` that meet this bound at 32 meet it at 64, and with
+/// the bound of a plan the tries that read them meet the bound on work,
+/// which leaves more of `elf` unread. It goes up when a description is
+/// found that a higher bound reads.
 pub const MAX_KEPT: usize = 32;
 
 const _: () = assert!(MAX_KEPT <= MAX_SLOTS);
