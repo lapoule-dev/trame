@@ -3369,14 +3369,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "valid/on a string with other than a constant",
         ),
         (
-            "    size: 1\n    valid:\n      min: '[1]'",
-            "valid/min or max on bytes",
-        ),
-        (
-            "    size: 1\n    valid:\n      max: '[1]'",
-            "valid/min or max on bytes",
-        ),
-        (
             "    size: 1\n    valid:\n      in-enum: true",
             "valid/in-enum on bytes",
         ),

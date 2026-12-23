@@ -228,3 +228,64 @@ fn every_engine_holds_a_structure_to_what_valid_says_of_it() {
         assert_eq!(said(test, HELD, input), unmatched(), "{test}");
     }
 }
+
+/// Bytes between a least and a greatest value, then a string that a zero
+/// ends, at most `P1`.
+const ORDERED: &str = "
+meta:
+  id: t
+seq:
+  - id: len
+    type: u1
+  - id: foo
+    size: len
+    valid:
+      min: '[1, 80]'
+      max: '[80, 255]'
+  - id: name
+    type: strz
+    encoding: ASCII
+    valid:
+      max: '\"P1\"'
+";
+
+/// Every string of bytes over these, up to a length, the short ones first.
+fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
+    let mut all = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..longest {
+        let until = all.len();
+        for at in from..until {
+            for letter in letters {
+                all.push([&all[at][..], &[*letter]].concat());
+            }
+        }
+        from = until;
+    }
+    all
+}
+
+#[test]
+fn every_engine_orders_bytes_and_strings_the_same() {
+    let parsers = parsers(ORDERED);
+    let (least, most): (&[u8], &[u8]) = (&[1, 80], &[80, 255]);
+    // Every value of up to three bytes over a few: the engines agree, and
+    // on what the order of bytes is.
+    for value in words(&[0, 1, 80, 255], 3) {
+        let input = [&[value.len() as u8][..], &value, b"P\0"].concat();
+        let within = &value[..] >= least && &value[..] <= most;
+        assert_eq!(agreed(&parsers, &input).is_some(), within, "{value:?}");
+    }
+    // And every name of up to two characters.
+    for name in words(b"0129OPQ", 2) {
+        let input = [&[1, 80][..], &name, &[0]].concat();
+        let within = name[..] <= b"P1"[..];
+        assert_eq!(agreed(&parsers, &input).is_some(), within, "{name:?}");
+    }
+    let data = r#"{"len":2,"foo":"5001","name":"P0"}"#;
+    let ordered = b"\x02P\x01P0\x00";
+    assert_eq!(agreed(&parsers, ordered).as_deref(), Some(data));
+    assert_eq!(said("ordered", ORDERED, ordered), matched(data, 6));
+    let above = b"\x02P\x01P2\x00";
+    assert_eq!(said("ordered-no", ORDERED, above), unmatched());
+}
