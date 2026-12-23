@@ -40,7 +40,7 @@ impl Lowerer<'_> {
         }
         // A member of this structure, if it is of the type it is seen as.
         if let (Some(ty), Expr::Member(..) | Expr::Index(..)) = (seen(anchor(expr)), expr) {
-            if ty != scope.ty {
+            if !self.alike(ty, scope.ty) {
                 self.casts += 1;
                 scope.demand(num(0), Vec::new());
                 return num(0);

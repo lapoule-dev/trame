@@ -40,8 +40,10 @@ impl<'a> Lowerer<'a> {
         let mut at = Some(from);
         while let (None, Some(index)) = (found, at) {
             let node = &self.nodes[index];
-            // A root is known inside itself by its own name.
-            let itself = (node.parent.is_none() && node.ty.id == *first).then_some(index);
+            // A root is known inside itself by its own name: read there,
+            // it is the type that is read again.
+            let itself = node.parent.is_none() && node.ty.id == *first;
+            let itself = itself.then(|| self.inner(index));
             found = named(&node.children).or(itself);
             at = node.parent;
         }
@@ -108,6 +110,12 @@ impl<'a> Lowerer<'a> {
     pub(super) fn parents(&self) -> Vec<Option<usize>> {
         let mut readers = vec![BTreeSet::new(); self.nodes.len()];
         for (reader, node) in self.nodes.iter().enumerate() {
+            // A first type that is read again reads the same types both
+            // ways: the one that is read again stands for both, as the
+            // more general of the two.
+            if self.inner(reader) != reader && node.parent.is_none() {
+                continue;
+            }
             let instances = node.ty.instances.iter();
             let read = instances.filter_map(|instance| match &instance.body {
                 InstanceBody::Read { attr, .. } => Some(&**attr),

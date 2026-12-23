@@ -255,6 +255,7 @@ mod numbers;
 mod paths;
 mod process;
 mod refusals;
+mod roots;
 mod rules;
 mod scope;
 mod sizes;
@@ -501,6 +502,8 @@ struct Lowerer<'a> {
     nodes: Vec<Node<'a>>,
     /// The root type of each description.
     roots: Vec<usize>,
+    /// The same as it is read from inside its description, when it is.
+    inside: Vec<Option<usize>>,
     /// The type that `_parent` is in each type, when only one reads it.
     above: Vec<Option<usize>>,
 
@@ -602,6 +605,7 @@ impl<'a> Lowerer<'a> {
             library,
             nodes,
             roots,
+            inside: Vec::new(),
             above: Vec::new(),
             kept: BTreeSet::new(),
             needs: HashMap::new(),
@@ -635,6 +639,7 @@ impl<'a> Lowerer<'a> {
         // The types of every use of a composite are types like the others
         // from here on.
         lowerer.find_uses();
+        lowerer.read_again();
         lowerer.above = lowerer.parents();
         lowerer.read_otherwise();
         lowerer
