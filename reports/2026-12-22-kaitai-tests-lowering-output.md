@@ -44,6 +44,15 @@
 | `valid/min or max on bytes` | 1 | 1 | 1 |
 | `valid/on a float` | 1 | 1 | 1 |
 
+## What keeps instances unread
+
+"Alone" counts the descriptions in which nothing else keeps an instance unread.
+
+| Construct | Descriptions | Instances | Alone |
+|---|---:|---:|---:|
+| `expr/a structure as a value` | 1 | 1 | 1 |
+| `expr/field that is not read yet` | 1 | 1 | 1 |
+
 ## Descriptions
 
 | Description | Rules | Fields | Instances unread | In the way |
@@ -114,7 +123,7 @@
 | `enum_negative.ksy` | 1 | 2 | 0 | |
 | `enum_of_value_inst.ksy` | 1 | 2 | 0 | |
 | `enum_to_i.ksy` | 1 | 2 | 0 | |
-| `enum_to_i_class_border_1.ksy` | 1 | 2 | 1 | |
+| `enum_to_i_class_border_1.ksy` | 1 | 2 | 1 | `expr/a structure as a value` |
 | `enum_to_i_class_border_2.ksy` | | | | `type/parameters on the first type` |
 | `enum_to_i_invalid.ksy` | 1 | 2 | 0 | |
 | `eof_exception_bits_be.ksy` | 1 | 2 | 0 | |
@@ -186,7 +195,7 @@
 | `instance_in_repeat_expr.ksy` | 3 | 5 | 0 | |
 | `instance_in_repeat_until.ksy` | 2 | 3 | 0 | |
 | `instance_in_sized.ksy` | 5 | 12 | 0 | |
-| `instance_io_user.ksy` | 3 | 8 | 1 | |
+| `instance_io_user.ksy` | 3 | 8 | 1 | `expr/field that is not read yet` |
 | `instance_io_user_earlier.ksy` | | | | `instance/io that is not the stream of a structure` |
 | `instance_std.ksy` | 2 | 1 | 0 | |
 | `instance_std_array.ksy` | 2 | 5 | 0 | |
