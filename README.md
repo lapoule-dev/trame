@@ -242,6 +242,13 @@ real TGA image whose footer points at an area it does not have:
 trame: targa.tga: left out: footer/ext_area (tga::tga_footer/ext_area): the bytes at its position do not match
 ```
 
+A description whose first type has parameters is given their values, one
+`--param` for each. The command says what each takes when one is missing:
+
+```sh
+trame parse --param num_digits=8 --param bits_per_digit=4 --param is_le=true bcd.ksy file
+```
+
 Not there yet: the constructs the lowering still refuses, which the command
 names when it meets one.
 

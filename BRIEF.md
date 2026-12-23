@@ -3558,7 +3558,8 @@ Raised by the decision on what parsing gives (5.9):
       values.
 
     **Refused:**
-    - `params` on the first type: nothing gives them a value;
+    - `params` on the first type: nothing gives them a value (done since,
+      point 85);
     - a `process` that calls code outside the description (decided
       since, point 84), and an opaque type (`ks-opaque-types`);
     - a string or bytes handed to a type as a parameter;
@@ -3624,6 +3625,52 @@ Raised by the decision on what parsing gives (5.9):
     Open: how the command `trame parse` is given such a function, since
     it takes no code; and opaque types, which are the same idea for a type
     that reads the stream itself.
+85. **Values for the parameters of the first type (11.2, points 81 and
+    83).** A type with parameters cannot be read from a file directly:
+    something must supply them (user guide, 7.10). For the first type it
+    is whoever makes the parser: `Parser::with_params` in the library,
+    `--param name=value` in the command. The values are constants of the
+    lowering: the plan is written for them, and no engine changed.
+
+    Readings, to confirm:
+    - every parameter is given a value, exactly one. Kaitai has no
+      optional parameter: the demonstration of 11.2, where each is
+      optional, needs a boolean beside each, or a rule of trame's own;
+    - an integer is one that its declared type holds; a float of 4 bytes
+      is the nearest there is; infinity and what is not a number are out
+      of range; `bool`, and `b1` without an enum, are `true` or `false`
+      and nothing else;
+    - an enum takes one of its names, or any number its type holds, named
+      or not, as a field does. Of a name written twice in the enum, it is
+      the first value;
+    - bytes, which are also what a parameter with no type is, are written
+      in hexadecimal, two digits for each and nothing between them;
+    - a structure, a stream, an array and `any` cannot be given from
+      outside, and are refused by the name of the parameter;
+    - a parameter that has the name of another, of a field or of an
+      instance of its type is refused: which of the two an expression
+      names is not said;
+    - every fault is told at once, before a file is read, and the command
+      ends with 2;
+    - a first type that is read again inside a file is handed its
+      parameters by the field that reads it, and has nothing of what was
+      given from outside. `_root` is still the outermost structure there.
+
+    `_parent.name` finds a parameter of the first type as a computed
+    instance: that does for a number and for an enum, and is refused by
+    name for a string that is compared and for a case. `_root.name` works
+    in both.
+
+    The report on a set of descriptions has no value to give. It counts
+    apart the descriptions that need values, neither lowered nor refused:
+    3 in the gallery, 7 in the test suite. With values, four of them are
+    lowered: `bcd`, `protocol_body`, `params_def`, and
+    `params_def_enum_imported`, which has no field to read. The six
+    others take a structure or an array.
+
+    Left: a string or bytes handed as a parameter to a type that is not
+    the first. It needs a copy of the type for each constant, and no
+    description of the two repositories asks for it.
 
 ## 15. References
 

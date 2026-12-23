@@ -32,7 +32,8 @@ repository: each description carries its own licence.
 | Read, with what they import | 194 | 100.0 % |
 | **Lowered to a plan** | **191** | **98.5 %** |
 | of which nothing is left unread | 189 | 97.4 % |
-| Refused | 3 | 1.5 % |
+| Refused | 0 | 0.0 % |
+| Needing values for the parameters of their first type | 3 | 1.5 % |
 
 Twenty measures were taken, each with the command above:
 
@@ -130,14 +131,14 @@ by the lowering since, and counted below.
 
 ## What stands in the way
 
-One line is left in the output:
-
-| Construct | Descriptions | Alone in the way |
-|---|---:|---:|
-| Parameters on the first type | 3 | 3 |
-
-The three descriptions, `bcd`, `dcmp_2` and `protocol_body`, are written
-to be used by another description, and nobody calls them here. A float
+Nothing is left in the output but three descriptions that need values:
+`bcd`, `dcmp_2` and `protocol_body` are written to be used by another
+description, which hands their first type its parameters. A report has
+none to give, and counts them apart. Whoever makes a parser can give them
+(brief, section 14, point 85): `bcd` and `protocol_body` are lowered with
+values, and a test reads bytes with each. `dcmp_2` takes a structure,
+which nothing outside a file can give, and no description of the gallery
+hands it one. A float
 as a value stood in the way of `avantes_roh60` until the twentieth
 measure, and an order between bytes in that of `nix_nar` until the
 nineteenth. An
@@ -569,8 +570,8 @@ descriptions), repeated (2), or one of the types a value chooses among
 (2). Since the tenth measure they are lowered: the lowering follows, for
 each field, how many bits of a byte may be taken where it starts, and a
 slot of the rule says which when several can be. Five of the seven are
-lowered with it; `bcd` and `dcmp_2` wait for parameters on the first
-type. What is still refused of bit fields, by name, is met by no
+lowered with it; `bcd` and `dcmp_2` need values for the parameters of
+their first type. What is still refused of bit fields, by name, is met by no
 description of the gallery or of Kaitai's test suite (brief, section 14,
 point 51).
 
