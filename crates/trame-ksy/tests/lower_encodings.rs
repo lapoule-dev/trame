@@ -618,3 +618,42 @@ seq:
         assert!(found.contains("\"second\""), "{name}: {found}");
     }
 }
+
+#[test]
+fn a_string_is_ordered_against_ascii_as_its_characters_are() {
+    let valid = "      min: '\"A\"'\n      max: '\"Aa\"'";
+    for (name, letters, len) in [
+        ("GB18030", &[0x30, 0x41, 0x61, 0x81, 0xfe][..], 4),
+        ("UTF-8", &[0x41, 0x60, 0x61, 0x62, 0xc3, 0xa9], 4),
+        ("UTF-16LE", &[0x00, 0x41, 0x61, 0xd8, 0xdc], 4),
+        ("UTF-16BE", &[0x00, 0x41, 0x61, 0xd8, 0xdc], 4),
+        ("UTF-16", &[0x00, 0x41, 0x61, 0xff, 0xfe], 4),
+        ("UTF-16", &[0x00, 0x41, 0x61, 0xff, 0xfe], 6),
+        ("UTF-32LE", &[0x00, 0x01, 0x41, 0x61], 4),
+        ("UTF-32BE", &[0x00, 0x01, 0x41], 8),
+        ("UTF-32", &[0x00, 0xff, 0xfe, 0x41], 8),
+    ] {
+        let encoding = Encoding::named(name).unwrap();
+        let both = lowered(&held(len, name, valid));
+        let least = lowered(&held(len, name, "      min: '\"Aa\"'"));
+        let most = lowered(&held(len, name, "      max: '\"A\"'"));
+        let mut seen = [0; 3];
+        for word in words(letters, len as u32) {
+            let holds = |lowered: &Lowered| plan::run(&lowered.plan, &word).unwrap().is_some();
+            let Some(text) = encoding.decode(&word) else {
+                continue;
+            };
+            let expected = [
+                ("A"..="Aa").contains(&&text[..]),
+                &text[..] >= "Aa",
+                &text[..] <= "A",
+            ];
+            let found = [holds(&both), holds(&least), holds(&most)];
+            assert_eq!(found, expected, "{name} {word:02x?} {text:?}");
+            for (seen, holds) in seen.iter_mut().zip(expected) {
+                *seen += usize::from(holds);
+            }
+        }
+        assert!(seen.iter().sum::<usize>() > 0, "{name} {seen:?}");
+    }
+}

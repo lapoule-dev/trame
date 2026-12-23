@@ -32,17 +32,27 @@ const INSIDE: ByteSet = ByteSet::span(0x80, 0xbf);
 
 /// What is done to a string: what `each` gives for its encoding or, when
 /// that says no order, for the order that the string says itself, once its
-/// mark is passed over. What `each` gives always matches: the order that
-/// one mark says is then the only one that is looked at.
-fn by_mark(encoding: Encoding, each: impl Fn(Encoding) -> Op) -> Op {
+/// mark is passed over. Nothing is tried in another order when that does
+/// not match.
+pub(super) fn by_mark(encoding: Encoding, each: impl Fn(Encoding) -> Op) -> Op {
     let Some(ways) = encoding.marks() else {
         return each(encoding);
     };
+    let marks = ways.iter().filter(|(mark, _)| !mark.is_empty());
+    let none = || marks.clone().map(|(mark, _)| not(lit(mark)));
     let way = |(mark, order): &(&[u8], Encoding)| match mark.is_empty() {
-        true => each(*order),
+        true => Op::Seq(none().chain([each(*order)]).collect()),
         false => seq([lit(mark), each(*order)]),
     };
     choice(ways.iter().map(way).collect::<Vec<_>>())
+}
+
+/// The zeros that an encoding which says its order puts before the byte of
+/// a character of ASCII, and after it: how many.
+pub(super) fn zeros(encoding: Encoding) -> [usize; 2] {
+    let zero = encoding.encode("0").unwrap_or_default();
+    let at = zero.iter().position(|byte| *byte == b'0');
+    at.map_or([0, 0], |at| [at, zero.len() - at - 1])
 }
 
 /// What keeps in a slot how many characters a string is. It does not move.
@@ -176,10 +186,7 @@ fn digits(radix: u8) -> ByteSet {
 pub(super) fn number(encoding: Encoding, kept: usize, radix: u8) -> Op {
     let held = || slot(kept);
     let read = |encoding: Encoding| {
-        // The zeros around a digit where a unit is several bytes.
-        let zero = encoding.encode("0").unwrap_or_default();
-        let at = zero.iter().position(|byte| *byte == b'0').unwrap_or(0);
-        let (before, after) = (&zero[..at], &zero[zero.len().min(at + 1)..]);
+        let [before, after] = zeros(encoding);
         let digit = digits(radix);
         // A letter is worth 25 more than the digit that has its five low
         // bits.
@@ -188,7 +195,7 @@ pub(super) fn number(encoding: Encoding, kept: usize, radix: u8) -> Op {
             false => peek(0) - i64::from(b'0'),
         };
         let more = set(kept, held() * i64::from(radix) + worth);
-        let zeros = |zeros: &[u8]| (!zeros.is_empty()).then(|| lit(zeros));
+        let zeros = |count: usize| (count > 0).then(|| lit(&vec![0; count]));
         let mut first: Vec<Op> = zeros(before).into_iter().collect();
         let mut one = first.clone();
         first.push(byte(digit));

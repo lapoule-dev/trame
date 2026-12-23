@@ -451,8 +451,7 @@ fn an_order_that_cannot_be_said_is_refused_by_name() {
             "      min: '[97]'".into(),
             "valid/on a string with other than a constant",
         ),
-        // A string against what is not ASCII, or in an encoding that does
-        // not write ASCII as itself.
+        // A string against what is not ASCII.
         (
             format!("{text}UTF-8"),
             "      max: '\"\u{e9}\"'".into(),
@@ -460,7 +459,7 @@ fn an_order_that_cannot_be_said_is_refused_by_name() {
         ),
         (
             format!("{text}UTF-16LE"),
-            "      min: '\"a\"'".into(),
+            "      min: '\"\u{e9}\"'".into(),
             "valid/min or max on a string that is not ASCII",
         ),
         (

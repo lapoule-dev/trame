@@ -547,3 +547,42 @@ fn a_number_is_read_from_a_string_of_more_than_a_byte_to_a_character() {
         assert_eq!(data(&source, &bytes), None, "{name} {digits}");
     }
 }
+
+#[test]
+fn a_string_of_more_than_a_byte_to_a_character_is_held_between_two_of_ascii() {
+    for (name, digits, text) in WIDE.iter().chain(SEVERAL) {
+        let bytes = hex(digits);
+        let first = text.chars().next().filter(char::is_ascii);
+        let first = first.map_or("~".to_string(), String::from);
+        for bound in ["A", "a", "~", "", &first] {
+            for (key, holds) in [("min", *text >= bound), ("max", *text <= bound)] {
+                let keys = format!("    valid:\n      {key}: '\"{bound}\"'\n");
+                let field = string("s", name, bytes.len(), &keys);
+                let found = data(&format!("meta:\n  id: t\nseq:\n{field}"), &bytes);
+                assert_eq!(found.is_some(), holds, "{name} {key} {bound}");
+            }
+        }
+    }
+    for (text, holds) in [
+        ("A", true),
+        ("Ab", true),
+        ("b", true),
+        ("bz", true),
+        ("bz0", false),
+        ("b{", false),
+        ("c", false),
+        ("bé", false),
+        ("@z", false),
+        ("", false),
+        ("A\u{ffff}", true),
+        ("A😀", true),
+        ("😀", false),
+    ] {
+        for (name, bytes) in wide(text) {
+            let keys = "    valid:\n      min: '\"A\"'\n      max: '\"bz\"'\n";
+            let field = string("s", name, bytes.len(), keys);
+            let found = data(&format!("meta:\n  id: t\nseq:\n{field}"), &bytes);
+            assert_eq!(found.is_some(), holds, "{name} {text}");
+        }
+    }
+}
