@@ -18,6 +18,8 @@ use trame_core::plan::{
 };
 use trame_core::prim::Prim;
 
+mod store;
+
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
 const WAV: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.wav");
 const JPEG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.jpg");

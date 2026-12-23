@@ -19,27 +19,36 @@
 //! of the units of a plan as text, and [`Units::learn`] compiles that text
 //! on a machine of the same kind without building it again.
 //!
+//! Compiled units can outlive the process: [`Units::with_store`] keeps them
+//! in a directory, where another process takes them up. **Whoever can write
+//! to that directory can run code in this process**: it is trusted as the
+//! program itself is.
+//!
 //! This is the only crate of the workspace that generates code and calls
 //! it, and so the only one with `unsafe`. Each use says why it is sound.
 
 mod emit;
+mod store;
 #[cfg(test)]
 mod tests;
 pub mod tier;
 
 pub use tier::Tiered;
 
-use cranelift_codegen::ir::Function;
+use cranelift_codegen::Context as Compiler;
+use cranelift_codegen::ir::{Function, Signature};
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Linkage, Module, default_libcall_names};
+use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, default_libcall_names};
 use emit::{Context, record};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
+use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{Error, MAX_FIELDS, MAX_SLOTS, Parsed, Plan, PlanError, Rule, Span, Unit};
 
@@ -54,6 +63,8 @@ pub enum CompileError {
     Ir(String),
     /// Cranelift refused the code.
     Codegen(String),
+    /// The directory of a store cannot be used.
+    Store(String),
 }
 
 impl fmt::Display for CompileError {
@@ -63,6 +74,7 @@ impl fmt::Display for CompileError {
             CompileError::Machine(what) => write!(f, "no code generator for this machine: {what}"),
             CompileError::Ir(what) => write!(f, "intermediate representation: {what}"),
             CompileError::Codegen(what) => write!(f, "code generation: {what}"),
+            CompileError::Store(what) => write!(f, "store of compiled units: {what}"),
         }
     }
 }
@@ -145,28 +157,68 @@ unsafe impl Send for Code {}
 // SAFETY: as above: whoever shares it only reads.
 unsafe impl Sync for Code {}
 
+/// An error of Cranelift's.
+fn codegen(error: impl fmt::Debug) -> CompileError {
+    CompileError::Codegen(format!("{error:?}"))
+}
+
+/// A module for one unit alone, and the unit in it: its code names no other
+/// function, so it is freed by itself.
+fn module(signature: &Signature) -> Result<(JITModule, FuncId), CompileError> {
+    let mut module = JITModule::new(JITBuilder::with_isa(
+        machine()?.clone(),
+        default_libcall_names(),
+    ));
+    let id = module
+        .declare_function("unit", Linkage::Local, signature)
+        .map_err(codegen)?;
+    Ok((module, id))
+}
+
 impl Code {
-    fn build(function: Function, tables: Vec<u8>) -> Result<Code, CompileError> {
-        let codegen =
-            |error: cranelift_module::ModuleError| CompileError::Codegen(format!("{error:?}"));
-        // A module for this unit alone: its code names no other function,
-        // so nothing has to be resolved, and it is freed by itself.
-        let mut module = JITModule::new(JITBuilder::with_isa(
-            machine()?.clone(),
-            default_libcall_names(),
-        ));
-        let id = module
-            .declare_function("unit", Linkage::Local, &function.signature)
-            .map_err(codegen)?;
-        let mut context = module.make_context();
-        context.func = function;
-        module.define_function(id, &mut context).map_err(codegen)?;
-        module.finalize_definitions().map_err(codegen)?;
-        let start = module.get_finalized_function(id);
-        Ok(Code {
-            module: Some(module),
-            start,
+    /// Compiles a unit and places its code. The code also comes back as it
+    /// can be placed again, unless it refers to something outside itself:
+    /// no unit does, but that is for Cranelift to say.
+    fn build(function: Function, tables: Vec<u8>) -> Result<(Code, Option<Loose>), CompileError> {
+        let (module, id) = module(&function.signature)?;
+        let mut compiler = Compiler::for_function(function);
+        let compiled = compiler
+            .compile(module.isa(), &mut Default::default())
+            .map_err(|error| codegen(error.inner))?;
+        let loose = Loose {
+            align: compiled.buffer.min_alignment,
+            code: compiled.code_buffer().to_vec(),
             tables,
+        };
+        let found = compiled.buffer.relocs().to_vec();
+        let outside: Vec<ModuleReloc> = (found.iter())
+            .map(|reloc| ModuleReloc::from_mach_reloc(reloc, &compiler.func, id))
+            .collect();
+        let code = Code::define(module, id, &loose, &outside)?;
+        Ok((code, outside.is_empty().then_some(loose)))
+    }
+
+    /// Places code compiled before, by this process or by another, that
+    /// refers to nothing outside itself.
+    fn place(loose: &Loose, signature: &Signature) -> Result<Code, CompileError> {
+        let (module, id) = module(signature)?;
+        Code::define(module, id, loose, &[])
+    }
+
+    fn define(
+        mut module: JITModule,
+        id: FuncId,
+        loose: &Loose,
+        outside: &[ModuleReloc],
+    ) -> Result<Code, CompileError> {
+        module
+            .define_function_bytes(id, u64::from(loose.align), &loose.code, outside)
+            .map_err(codegen)?;
+        module.finalize_definitions().map_err(codegen)?;
+        Ok(Code {
+            start: module.get_finalized_function(id),
+            module: Some(module),
+            tables: loose.tables.clone(),
         })
     }
 }
@@ -187,17 +239,81 @@ impl Drop for Code {
 /// Programs compiled through one `Units` share the code of the rules they
 /// have in common. A program keeps the code it uses: dropping or clearing
 /// the `Units` takes nothing from it.
+///
+/// With a store ([`Units::with_store`]), what is compiled is also kept on
+/// disk, and a unit that is there is not compiled.
 #[derive(Default)]
 pub struct Units {
     known: Mutex<HashMap<Hash, Arc<Code>>>,
     /// How many times what is kept has changed: a plan that waits to be
     /// compiled works its cost out again when this moves.
     changes: AtomicU64,
+    store: Option<Store>,
+    compiled: AtomicU64,
+    taken: AtomicU64,
+    damaged: AtomicU64,
+    unsaved: AtomicU64,
+}
+
+/// What became of the units that a [`Units`] was asked for and did not keep
+/// yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Units compiled here.
+    pub compiled: u64,
+    /// Units taken from the store.
+    pub taken: u64,
+    /// Entries of the store that could not be used: their units were
+    /// compiled.
+    pub damaged: u64,
+    /// Units compiled that the store could not take: the disk is full, say.
+    pub unsaved: u64,
+}
+
+fn add_one(count: &AtomicU64) {
+    count.fetch_add(1, Ordering::Relaxed);
 }
 
 impl Units {
     pub fn new() -> Units {
         Units::default()
+    }
+
+    /// Units kept on disk too, in `dir`, which is made when it is not
+    /// there. What another process compiled there is not compiled again, if
+    /// this program and this machine would give the same code.
+    ///
+    /// The code found in `dir` is run, and nothing checks what it does:
+    /// **whoever can write to `dir` can run code in this process.** Trust it
+    /// as the program itself. An entry that is only damaged is found out,
+    /// and its unit compiled again.
+    ///
+    /// Several processes may use one directory at once. Nothing is removed
+    /// from it.
+    pub fn with_store(dir: impl AsRef<Path>) -> Result<Units, CompileError> {
+        Units::made_by(dir.as_ref(), &Maker::new(machine()?.as_ref()))
+    }
+
+    /// The same, for code made by `maker`.
+    fn made_by(dir: &Path, maker: &Maker) -> Result<Units, CompileError> {
+        let store = Store::open(dir, maker)
+            .map_err(|error| CompileError::Store(format!("{}: {error}", dir.display())))?;
+        Ok(Units {
+            store: Some(store),
+            ..Units::default()
+        })
+    }
+
+    /// What was compiled and what was taken from the store since this
+    /// `Units` was made. When two threads compile the same unit at the same
+    /// time, both count.
+    pub fn counts(&self) -> Counts {
+        Counts {
+            compiled: self.compiled.load(Ordering::Relaxed),
+            taken: self.taken.load(Ordering::Relaxed),
+            damaged: self.damaged.load(Ordering::Relaxed),
+            unsaved: self.unsaved.load(Ordering::Relaxed),
+        }
     }
 
     /// The map of units. Nothing leaves it half-changed, so it is still
@@ -215,7 +331,7 @@ impl Units {
         self.len() == 0
     }
 
-    /// Forgets every unit. Programs keep theirs.
+    /// Forgets every unit. Programs keep theirs, and so does the store.
     pub fn clear(&self) {
         self.known().clear();
         self.changes.fetch_add(1, Ordering::Relaxed);
@@ -229,29 +345,57 @@ impl Units {
         known.entry(key).or_insert_with(|| Arc::new(code)).clone()
     }
 
-    /// Compiles a plan: the rules whose unit is not kept yet are compiled,
-    /// the others reuse the code there is.
+    /// The code of a unit that is not kept yet: from the store if it is
+    /// there, compiled and stored if not.
+    fn make(&self, rule: &Rule, unit: &Unit) -> Result<Code, CompileError> {
+        let machine = machine()?;
+        if let Some(store) = &self.store {
+            match store.get(&unit.key) {
+                Found::Code(loose) => {
+                    let signature = emit::signature(machine.default_call_conv(), rule.params);
+                    let code = Code::place(&loose, &signature)?;
+                    add_one(&self.taken);
+                    return Ok(code);
+                }
+                Found::Damaged => add_one(&self.damaged),
+                Found::Nothing => {}
+            }
+        }
+        let (function, tables) = emit::function(rule, unit, machine.as_ref());
+        let (code, loose) = Code::build(function, tables.bytes())?;
+        add_one(&self.compiled);
+        if let Some(store) = &self.store {
+            // A store that takes nothing more costs time, not the program.
+            let saved = loose.is_some_and(|loose| store.put(&unit.key, &loose).is_ok());
+            if !saved {
+                add_one(&self.unsaved);
+            }
+        }
+        Ok(code)
+    }
+
+    /// Compiles a plan: the rules whose unit is neither kept yet nor in the
+    /// store are compiled, the others reuse the code there is.
     pub fn compile(&self, plan: &Plan) -> Result<Program, CompileError> {
-        let (units, machine) = (units(plan)?, machine()?);
+        let units = units(plan)?;
         let mut codes = Vec::with_capacity(units.len());
         for (rule, unit) in plan.rules.iter().zip(&units) {
             let kept = self.known().get(&unit.key).cloned();
             codes.push(match kept {
                 Some(code) => code,
-                // Compiled outside the lock: other threads go on meanwhile.
-                None => {
-                    let (function, tables) = emit::function(rule, unit, machine.as_ref());
-                    self.keep(unit.key, Code::build(function, tables.bytes())?)
-                }
+                // Made outside the lock: other threads go on meanwhile.
+                None => self.keep(unit.key, self.make(rule, unit)?),
             });
         }
         Ok(Program::link(&units, codes))
     }
 
     /// How long compiling this plan is expected to take: nothing for the
-    /// units that are kept, and for each of the others a time that follows
-    /// its size ([`tier::compiling`]). It is computed, not measured: the
-    /// same plan with the same units kept always costs the same.
+    /// units that are kept, the same time for each of those that are in the
+    /// store ([`tier::taking`]), and for each of the others a time that
+    /// follows its size ([`tier::compiling`]). It is computed, not measured:
+    /// the same plan with the same units kept and stored always costs the
+    /// same.
     pub fn cost(&self, plan: &Plan) -> Result<Duration, CompileError> {
         let parts: Vec<(Hash, usize)> = units(plan)?
             .iter()
@@ -268,7 +412,16 @@ impl Units {
             .filter(|(key, _)| !known.contains_key(key))
             .copied()
             .collect();
-        missing.values().map(|size| tier::compiling(*size)).sum()
+        // The store is asked outside the lock: other threads go on meanwhile.
+        drop(known);
+        let stored = |key: &Hash| self.store.as_ref().is_some_and(|store| store.has(key));
+        missing
+            .iter()
+            .map(|(key, size)| match stored(key) {
+                true => tier::taking(),
+                false => tier::compiling(*size),
+            })
+            .sum()
     }
 
     /// How many times what is kept has changed.
@@ -278,7 +431,8 @@ impl Units {
 
     /// Compiles the units of this plan that are not kept yet from the text
     /// [`ir`] gave for them, here or on another machine of the same kind.
-    /// Texts of other units are ignored.
+    /// Texts of other units are ignored. The store is neither read nor
+    /// written: what it holds was generated here from a plan.
     ///
     /// A text is trusted: a plan is checked before it runs, generated code
     /// is not. Give this only what [`ir`] printed.
@@ -311,7 +465,9 @@ impl Units {
                     unit.key
                 )));
             }
-            self.keep(unit.key, Code::build(function, tables.bytes())?);
+            let (code, _) = Code::build(function, tables.bytes())?;
+            add_one(&self.compiled);
+            self.keep(unit.key, code);
         }
         Ok(())
     }
@@ -409,7 +565,10 @@ impl Program {
                 input_len: input.len() as u64,
             };
             // SAFETY: the code of every rule was generated by `emit` from a
-            // checked plan, or is the text `ir` printed for the same unit.
+            // checked plan, or is the text `ir` printed for the same unit,
+            // or was read from a store, which is trusted to hold what this
+            // same program generated for the same unit on the same kind of
+            // machine: the name of an entry covers all of that.
             // It reads `input` only below a limit that is never more than
             // `input.len()`: the limit starts there, `Op::Sub` only shrinks
             // it, and `Op::At` sets it to a number it has just compared
