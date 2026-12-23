@@ -2183,6 +2183,36 @@ Raised by the decision on what parsing gives (5.9):
     unread, where 152 were; in the corpus the three files of
     `id3v2_4` are read, two in part and one that does not match, and
     both engines give the same data for the 223 files that match.
+59. **Rules of casts that tests now hold (point 42).** The mutation run
+    over the lowering of casts left 18 breaks that no test caught. Four
+    were closed by the tests of point 54. Of the other fourteen, made
+    again by hand where the code now stands, 12 fail a new test and 2
+    change nothing that can be seen, each with the reason and what was
+    tried. No fault was found in what is read. Readings that follow
+    from what was built and are now stated by a test, to confirm:
+    - an instance whose value is a cast gives, for an element of an
+      array of the type it sees, the plan of the cast written out;
+    - a number reached through a cast to a type is cast to an integer
+      type like any other: 257 as `u1` is no match;
+    - a cast in a computed instance names its type from the type that
+      declares the instance: a name that only the type using the
+      instance knows is not found;
+    - `_root.as<one>` in a first type that is no `one` is a cast that
+      may fail. Point 42 says it of `_parent` only;
+    - in an instance that depends on where the stream is, what may be
+      no match is refused as a cast when a cast is among what may fail;
+      a cast that always holds and a size are worked out;
+    - an element of what is no array (`kind[0]`) is refused as an
+      element of an array, whatever it is seen as and whatever follows.
+
+    Two names of refusals disagree with their neighbours and are held
+    by no test: an element of an array behind a cast of an element
+    (`items[0].as<two>.list[kind]`) is refused as an element of an
+    array where a number or a size there is refused as a cast to a
+    type that is never read; and a type not found through an instance
+    is refused as an element of an array for `[0]`, as a cast to a
+    type that is not found for `.last` and `.size`. What is refused is
+    the same; only the name differs.
 
 ## 15. References
 
