@@ -7,7 +7,7 @@
 
 use super::function::{Arg, Broken, Functions, Given};
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
-use super::reader::{Left, NotRead};
+use super::reader::{Left, Made, NotRead};
 use super::{Num, RUN_STEP};
 use crate::found::MAX_NESTED;
 use std::ops::Range;
@@ -216,6 +216,8 @@ pub struct Streams {
     most: u64,
     /// The address of the stream that comes next.
     next: u64,
+    /// What reads types and takes steps to make.
+    made: Made,
 }
 
 impl Streams {
@@ -227,6 +229,7 @@ impl Streams {
             held: 0,
             most,
             next: len as u64 + 1,
+            made: Made::default(),
         }
     }
 
@@ -372,7 +375,9 @@ impl Streams {
             steps: *left,
             levels: typed.levels,
         };
-        let read = typed.functions.read(name, typed.args, raw, &mut room);
+        let read = typed
+            .functions
+            .read(name, typed.args, raw, &mut room, &mut self.made);
         // It takes steps and gives none.
         *left = room.steps.min(*left);
         let given_up = |why| {

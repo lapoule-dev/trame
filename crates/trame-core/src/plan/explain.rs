@@ -34,7 +34,8 @@
 //!   [`Stopped::stream`] is the stream the run stopped in.
 
 use super::function::Functions;
-use super::run::{Bounds, Error, Parsed, Watch, run_watched};
+use super::reader::Left;
+use super::run::{Bounds, Error, Parsed, Ran, Ready, Watch, run_watched};
 use super::{ByteSet, Plan, Stream, Undecoded, Unmade};
 use std::ops::Range;
 
@@ -144,7 +145,25 @@ pub fn run_explained_with(
         functions,
         ..Bounds::usual(input)
     };
-    let ran = run_watched(plan, input, bounds, Told::new());
+    told(run_watched(plan, input, bounds, Told::new()), input)
+}
+
+impl Ready {
+    /// As [`Ready::run_inside`], and says where the run stopped, as
+    /// [`run_explained`] does.
+    pub fn run_explained_inside(
+        &self,
+        input: &[u8],
+        functions: &Functions,
+        left: &mut Left,
+    ) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
+        let ran = self.watched_inside(input, functions, left, Told::new());
+        told(ran, input)
+    }
+}
+
+/// What a run answered, and where it stopped when that is no match.
+fn told(ran: Ran<Told>, input: &[u8]) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
     let stopped = matches!(ran.answer, Ok(None)).then(|| {
         let mut stopped = ran.watch.best.stopped;
         // Streams stand in the order of their addresses, past the input.

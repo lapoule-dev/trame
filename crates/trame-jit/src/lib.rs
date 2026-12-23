@@ -59,8 +59,8 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Broken, Codec, Error, Functions, How, MAX_DEPTH, MAX_FIELDS, NumOp, Op, Over, Parsed, Plan,
-    PlanError, Rule, Span, Stream, Streams, Typed, Unit, most_decoded, most_steps,
+    Broken, Codec, Error, Functions, How, Left, MAX_DEPTH, MAX_FIELDS, NumOp, Op, Over, Parsed,
+    Plan, PlanError, Rule, Span, Stream, Streams, Typed, Unit, most_decoded, most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -827,9 +827,41 @@ impl Program {
         self.run_within(input, spans, streams, bounds)
     }
 
+    /// Runs the plan inside another run, as
+    /// [`Ready::run_inside`](trame_core::plan::Ready::run_inside) does.
+    pub fn run_inside(&self, input: &[u8], left: &mut Left) -> Result<Option<Parsed>, Error> {
+        let bounds = Bounds {
+            fields: MAX_FIELDS,
+            steps: left.steps,
+            decoded: most_decoded(input.len()),
+        };
+        let depth = MAX_DEPTH.saturating_sub(left.levels);
+        let (mut spans, mut streams) = (Vec::new(), Vec::new());
+        let (end, steps) = self.run_from(depth, input, &mut spans, &mut streams, bounds);
+        left.steps -= steps;
+        let parsed = |end| Parsed {
+            end,
+            spans,
+            streams,
+        };
+        Ok(end?.map(parsed))
+    }
+
     /// As [`Program::run_bounded`], within bounds that are all given.
     fn run_within(
         &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
+        bounds: Bounds,
+    ) -> (Result<Option<usize>, Error>, u64) {
+        self.run_from(0, input, spans, streams, bounds)
+    }
+
+    /// The same, `depth` levels deep already: [`MAX_DEPTH`] at most.
+    fn run_from(
+        &self,
+        depth: usize,
         input: &[u8],
         spans: &mut Vec<Span>,
         streams: &mut Vec<Stream>,
@@ -936,7 +968,9 @@ impl Program {
             // same as before. Its start and its length are numbers to the
             // code, which reads no byte with them but as said of `Op::At`.
             // The steps left are a number of the context, read and written
-            // there alone. Of its record it reads the words `link` filled
+            // there alone. How deep the run is where it starts, `MAX_DEPTH`
+            // at most, is compared with that bound before each rule runs,
+            // the first included, and is part of no address. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
             // it reads only at a place `emit` put the 256 bytes of a set,
             // plus a byte, all inside them, and hands to `decode` and `make`
@@ -954,7 +988,7 @@ impl Program {
                     self.records.as_ptr(),
                     0,
                     input.len() as i64,
-                    0,
+                    depth as i64,
                 )
             };
             let answer = match end {

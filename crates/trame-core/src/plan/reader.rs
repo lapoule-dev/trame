@@ -43,6 +43,7 @@
 //! assert!(!functions.has("point"));
 //! ```
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::function::{Arg, Broken, Functions, guarded};
@@ -65,6 +66,14 @@ pub trait Reader {
     fn read_within(&self, bytes: &[u8], left: &mut Left) -> Result<(usize, Found), NotRead> {
         let _ = left;
         Ok(self.read(bytes)?)
+    }
+
+    /// How many steps making it from its arguments is worth, when that is
+    /// more than keeping them: a run takes them once for each list of
+    /// arguments, however many times it reads with it. The arguments may
+    /// come from the file, and nothing else counts how many there are.
+    fn making(&self) -> u64 {
+        0
     }
 }
 
@@ -133,10 +142,31 @@ impl Functions {
         args: &[Arg<'_>],
         bytes: &[u8],
         left: &mut Left,
+        made: &mut Made,
     ) -> Result<Result<(usize, Found), NotRead>, Broken> {
         let Some(make) = self.types.get(name) else {
             return Err(Broken::TypeNotGiven(name.into()));
         };
-        guarded(name, || make(args)?.read_within(bytes, left))
+        guarded(name, || {
+            let reader = make(args)?;
+            let making = reader.making();
+            if making > 0 && made.is_new(name, args) {
+                let more = left.steps.checked_sub(making);
+                left.steps = more.unwrap_or(0);
+                more.ok_or_else(|| NotRead::GaveUp("no step is left to make it".into()))?;
+            }
+            reader.read_within(bytes, left)
+        })
+    }
+}
+
+/// What a run made that takes steps to make ([`Reader::making`]).
+#[derive(Debug, Default)]
+pub(super) struct Made(HashSet<String>);
+
+impl Made {
+    /// Whether it is the first time for these arguments.
+    fn is_new(&mut self, name: &str, args: &[Arg<'_>]) -> bool {
+        self.0.insert(format!("{name}{args:?}"))
     }
 }

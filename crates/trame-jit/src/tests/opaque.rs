@@ -4,7 +4,9 @@
 use super::store::Dir;
 use super::*;
 use trame_core::found::{Found, MAX_NESTED};
-use trame_core::plan::{Arg, Broken, Functions, Given, Left, MAX_ARGS, NotRead, Reader, run_with};
+use trame_core::plan::{
+    Arg, Broken, Functions, Given, Left, MAX_ARGS, NotRead, Reader, Ready, run_with,
+};
 
 /// Takes the steps it is handed, and says how many levels it is told are
 /// left.
@@ -23,6 +25,19 @@ impl Reader for Counts {
         }
         let levels = Found::int(left.levels as i64);
         Ok((0, Found::structure([("levels", levels)])))
+    }
+}
+
+/// Takes 50 steps to make, and reads a byte.
+struct Made;
+
+impl Reader for Made {
+    fn read(&self, _: &[u8]) -> Result<(usize, Found), String> {
+        Ok((1, Found::null()))
+    }
+
+    fn making(&self) -> u64 {
+        50
     }
 }
 
@@ -435,4 +450,70 @@ fn a_tiered_plan_reads_a_type_in_either_engine() {
     tiered.expect(u64::MAX);
     assert_eq!(tiered.run(b"\x01a"), Ok(Some(first)));
     assert!(tiered.compiled());
+}
+
+/// Parentheses inside one another, a type after each that opens and as many
+/// bytes as it says.
+fn nests() -> Plan {
+    let run = typed(
+        "run",
+        int(slot(0)),
+        [(path("len"), [1, 0])],
+        field(0, skip(Num::Left)),
+    );
+    let inside = seq([lit(b"("), run, call(0, []), lit(b")")]);
+    one(2, field(0, choice([inside, seq([])])))
+}
+
+/// Compiled code run inside another run answers as the reference engine
+/// does there, takes the same steps and goes as deep.
+#[test]
+fn compiled_code_runs_inside_another_run() {
+    let functions = functions().with_type("made", |_| Ok(Box::new(Made)));
+    let made = |on: Num| typed("made", int(on), [], skip(Num::Left));
+    let plans = [
+        nests(),
+        one(
+            1,
+            seq([made(Num::Pos), made(num(0)), many(made(Num::Pos & num(1)))]),
+        ),
+    ];
+    let (mut told, mut random) = ([0; 5], Rng(11));
+    for plan in &plans {
+        let ready = Ready::new(plan.clone()).unwrap();
+        let program = Program::compile(plan).unwrap();
+        let program = program.with_functions(functions.clone());
+        let tiered = Tiered::new(plan.clone(), Arc::new(Units::new())).unwrap();
+        let tiered = tiered.with_functions(functions.clone());
+        for _ in 0..600 {
+            let deep = random.below(30);
+            let input = [b"(\x02ab".repeat(deep), b")".repeat(deep)].concat();
+            let left = Left {
+                steps: [60, 400, 1 << 20][random.below(3)],
+                levels: [20, 100, 1024][random.below(3)],
+            };
+            let mut taken = left;
+            let (answer, _) = ready.run_inside(&input, &functions, &mut taken);
+            for _ in 0..2 {
+                let mut also = left;
+                assert_eq!(program.run_inside(&input, &mut also), answer, "{left:?}");
+                assert_eq!(also, taken);
+                let mut also = left;
+                assert_eq!(tiered.run_inside(&input, &mut also), answer, "{left:?}");
+                assert_eq!(also, taken);
+            }
+            told[match answer {
+                Ok(Some(_)) => 0,
+                Ok(None) => 1,
+                Err(Error::TooDeep) => 2,
+                Err(Error::TooManySteps { most }) => {
+                    assert_eq!((most, taken.steps), (left.steps, 0));
+                    3
+                }
+                Err(_) => 4,
+            }] += 1;
+        }
+        assert!(tiered.compiled());
+    }
+    assert!(told[0] > 100 && told[2] > 100 && told[3] > 100, "{told:?}");
 }

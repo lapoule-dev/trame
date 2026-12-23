@@ -254,7 +254,7 @@ impl std::error::Error for Failed {}
 
 /// What runs one plan.
 enum Runner {
-    Tiered(Tiered),
+    Tiered(Box<Tiered>),
     Compiled(Program),
     Reference(Plan, Functions),
 }
@@ -273,7 +273,7 @@ impl Runner {
             Engine::Compiled => Runner::Compiled(units.compile(&plan)?.with_functions(functions)),
             Engine::Tiered => {
                 let tiered = Tiered::new(plan, Arc::clone(units))?;
-                Runner::Tiered(tiered.with_functions(functions))
+                Runner::Tiered(Box::new(tiered.with_functions(functions)))
             }
         })
     }
