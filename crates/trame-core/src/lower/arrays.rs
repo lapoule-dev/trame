@@ -384,6 +384,8 @@ impl<'a> Lowerer<'a> {
         pick: &Pick,
         rest: &[&str],
     ) -> Option<Num> {
+        // The elements of an array of this type are not named for another.
+        array.of.as_ref()?;
         let named = self.array_as(array);
         let element = match pick {
             Pick::At(index) => Expr::Index(Box::new(named), Box::new((*index).clone())),
@@ -392,7 +394,7 @@ impl<'a> Lowerer<'a> {
         };
         // One at a place that is written, of an array named by names and
         // such places alone.
-        if array.of.is_none() || !handed_whole(&element) {
+        if !handed_whole(&element) {
             return None;
         }
         let written = rest

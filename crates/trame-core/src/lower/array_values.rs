@@ -289,19 +289,30 @@ impl Lowerer<'_> {
     /// What the array being read keeps once an element of it is read: its
     /// least and its greatest, `value` being the slot of the number of
     /// that element, or which constant the element at a written place is.
-    /// Nothing for an array that is asked for none of them.
-    pub(super) fn kept_as_read(&mut self, scope: &mut Scope, value: Option<usize>) -> Vec<Op> {
+    /// It is added to `ops`: nothing for an array that is asked for none
+    /// of them.
+    pub(super) fn kept_as_read(
+        &mut self,
+        scope: &mut Scope,
+        value: Option<usize>,
+        ops: &mut Vec<Op>,
+    ) {
+        // A field that is not repeated is asked for none of them: their
+        // names are not looked for.
+        if scope.index.is_none() {
+            return;
+        }
         match (value, scope.which.get(&scope.place())) {
-            (Some(value), _) => self.extremes(scope, value),
-            (None, Some(&which)) => self.which_at_places(scope, which),
-            (None, None) => Vec::new(),
+            (Some(value), _) => self.extremes(scope, value, ops),
+            (None, Some(&which)) => self.which_at_places(scope, which, ops),
+            (None, None) => {}
         }
     }
 
     /// What keeps which constant the elements at written places are, once
     /// an element is read: `which` is the slot that says it of that
     /// element.
-    fn which_at_places(&mut self, scope: &mut Scope, which: usize) -> Vec<Op> {
+    fn which_at_places(&mut self, scope: &mut Scope, which: usize, ops: &mut Vec<Op>) {
         let from = which_at(scope.place());
         let asked =
             |(ty, kept_as): &&(usize, String)| *ty == scope.ty && kept_as.starts_with(&from);
@@ -309,21 +320,18 @@ impl Lowerer<'_> {
         let places: Vec<String> = (places.take_while(asked))
             .map(|(_, kept_as)| kept_as.clone())
             .collect();
-        let mut ops = Vec::new();
         for kept_as in places {
             let at: i64 = kept_as[from.len()..].parse().expect("a place");
             let kept = scope.hold(Some(&kept_as));
             let here = self.name(scope, "_index").is(at);
             ops.push(set(kept, slot(kept) + (slot(which) - slot(kept)) * here));
         }
-        ops
     }
 
     /// What keeps the least and the greatest of the array being read, once
     /// an element of it is: `value` is the slot of the number of that
     /// element.
-    fn extremes(&mut self, scope: &mut Scope, value: usize) -> Vec<Op> {
-        let mut ops = Vec::new();
+    fn extremes(&mut self, scope: &mut Scope, value: usize, ops: &mut Vec<Op>) {
         for extreme in [Extreme::Least, Extreme::Greatest] {
             let kept_as = extreme.kept_as(scope.place());
             if !self.kept.contains(&(scope.ty, kept_as.clone())) {
@@ -339,7 +347,6 @@ impl Lowerer<'_> {
             let moved = (slot(value) - slot(kept)) * (better | first);
             ops.push(set(kept, slot(kept) + moved));
         }
-        ops
     }
 }
 
@@ -411,17 +418,12 @@ impl Lowerer<'_> {
     /// Nothing when it asks nothing of one, or what a list has no answer
     /// to.
     fn of_list(&mut self, scope: &mut Scope, whole: &Expr) -> Option<Num> {
-        let (mut expr, mut rest) = (whole, Vec::new());
-        let (items, name) = loop {
-            let Expr::Member(base, name) = expr else {
-                return None;
-            };
-            if let Some(items) = self.listed(scope, base) {
-                break (items, name.as_str());
-            }
-            rest.push(name.as_str());
-            expr = base;
-        };
+        // A list is a member of nothing: it is what the chain starts from.
+        let (first, _) = members_of(whole).last()?;
+        let items = self.listed(scope, first)?;
+        // What is asked of the list, then what is asked of the answer.
+        let mut rest: Vec<&str> = members_of(whole).map(|(_, name)| name).collect();
+        let name = rest.pop()?;
         rest.reverse();
         match name {
             "size" => {
@@ -559,6 +561,18 @@ impl Lowerer<'_> {
             },
         }
     }
+}
+
+/// The members of a chain, from the last one: what each is a member of,
+/// and its name.
+fn members_of(whole: &Expr) -> impl Iterator<Item = (&Expr, &str)> {
+    fn member(expr: &Expr) -> Option<(&Expr, &str)> {
+        match expr {
+            Expr::Member(base, name) => Some((base, name)),
+            _ => None,
+        }
+    }
+    std::iter::successors(member(whole), |(base, _)| member(base))
 }
 
 /// The start of the names under which a rule keeps which constant the

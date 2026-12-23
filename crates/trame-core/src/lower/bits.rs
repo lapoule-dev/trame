@@ -957,7 +957,7 @@ impl<'a> Lowerer<'a> {
             Some(run) => self.bits_at(scope, attr, of.taken(place), run, true),
             None => self.element(scope, attr, of.what, of.value),
         };
-        ops.extend(self.kept_as_read(scope, of.value));
+        self.kept_as_read(scope, of.value, &mut ops);
         scope.taken = num(of.taken(place + 1) as i64);
         scope.added = true;
         if let (Some(valid), Some(value)) = (&attr.valid, of.value) {
