@@ -21,6 +21,7 @@ use std::sync::Arc;
 use trame_core::computed::{At, Held, Known, Source, Spans, Values};
 use trame_core::encoding::Encoding;
 use trame_core::expr::{self, EvalError, Expr, Value};
+use trame_core::found::Found;
 use trame_core::model::{Library, Number, What};
 use trame_core::prim::Kind;
 use trame_ksy::yaml::Yaml;
@@ -285,6 +286,10 @@ impl Source for Json<'_> {
         None
     }
 
+    fn found(&self, at: At) -> Option<Found> {
+        Some(found(self.node(at)))
+    }
+
     fn label(&self, at: At) -> Option<Option<&str>> {
         Some(self.node(at).get("name").and_then(Yaml::text))
     }
@@ -292,6 +297,52 @@ impl Source for Json<'_> {
     fn spans(&self) -> Option<&Spans<'_>> {
         None
     }
+}
+
+/// What was found of a type that the description does not define, as the JSON
+/// says it: nothing else does. Text in quotes is text, though what was found
+/// may be bytes, and an object is a number with its name, or text that is not
+/// decoded, when it is written as one. The JSON nests no deeper than what
+/// reads it lets it ([`trame_ksy::yaml::MAX_DEPTH`]).
+fn found(json: &Yaml) -> Found {
+    let part = |name: &str| json.get(name).and_then(Yaml::scalar);
+    let number = |text: &str| text.parse::<i128>().ok();
+    match json {
+        Yaml::Seq(items) => Found::list(items.iter().map(found)),
+        Yaml::Map(members) if members.len() == 2 => {
+            let named = part("name").zip(part("value"));
+            let named = named.filter(|(name, value)| !name.plain && value.plain);
+            let named = named.and_then(|(name, value)| Some((&name.text, number(&value.text)?)));
+            let lost = part("encoding").zip(part("bytes").and_then(|bytes| unhex(&bytes.text)));
+            match (named, lost) {
+                (Some((name, value)), _) => Found::named(name, value),
+                (None, Some((encoding, bytes))) => {
+                    let encoding = (!encoding.plain).then_some(encoding.text.as_str());
+                    Found::undecoded(encoding, &bytes)
+                }
+                (None, None) => structure(members),
+            }
+        }
+        Yaml::Map(members) => structure(members),
+        Yaml::Scalar(scalar) => match scalar.text.as_str() {
+            text if !scalar.plain => Found::text(text),
+            "null" => Found::null(),
+            "true" => Found::bool(true),
+            "false" => Found::bool(false),
+            text => match (number(text), text.parse()) {
+                (Some(number), _) => Found::int(number),
+                (None, Ok(float)) => Found::float(float),
+                (None, Err(_)) => Found::text(text),
+            },
+        },
+    }
+}
+
+fn structure(members: &[(Yaml, Yaml)]) -> Found {
+    let names = members
+        .iter()
+        .map(|(name, _)| name.text().unwrap_or_default());
+    Found::structure(names.zip(members.iter().map(|(_, value)| found(value))))
 }
 
 fn kind(number: Number) -> Kind {

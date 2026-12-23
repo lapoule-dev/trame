@@ -202,8 +202,8 @@ fn what_is_unusual_is_told_and_the_files_are_read() {
 
 #[test]
 fn a_type_that_a_library_lacks_is_told_by_what_reads_it() {
-    // It may be defined elsewhere, which a library does not say. A file
-    // does: it is wrong there, unless the file says so.
+    // It may be defined elsewhere, which a library does not say. In a file
+    // that does not say so either, it is wrong.
     let source = "meta: {id: t}\nseq:\n  - {id: a, type: elsewhere}\n";
     let library = Library::alone(import(source).unwrap());
     let made = Parser::new(&library, Engine::Reference);
@@ -212,10 +212,8 @@ fn a_type_that_a_library_lacks_is_told_by_what_reads_it() {
     };
     assert!(error.to_string().contains("type/not found"), "{error}");
 
-    let opaque = source.replace("id: t", "id: t, ks-opaque-types: true");
-    let dir = directory("lacks", &[("t.ksy", source), ("opaque.ksy", &opaque)]);
-    let made = |name: &str| Parser::load(&dir.join(name), &dir, Engine::Reference);
-    assert!(matches!(made("t.ksy"), Err(Error::Faults { .. })));
-    assert!(matches!(made("opaque.ksy"), Err(Error::Refused(_))));
+    let dir = directory("lacks", &[("t.ksy", source)]);
+    let made = Parser::load(&dir.join("t.ksy"), &dir, Engine::Reference);
+    assert!(matches!(made, Err(Error::Faults { .. })));
     fs::remove_dir_all(dir).unwrap();
 }

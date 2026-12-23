@@ -415,7 +415,8 @@ impl<'a> Lowerer<'a> {
         let empty = |what: &What| match what {
             What::User { path, .. } => {
                 let found = self.find_type(ty, path);
-                found.is_none_or(|callee| self.nodes[callee].ty.seq.is_empty())
+                let nothing = |callee: usize| self.nodes[callee].ty.seq.is_empty();
+                found.is_none_or(|callee| nothing(callee) && !self.is_opaque(callee))
             }
             _ => false,
         };

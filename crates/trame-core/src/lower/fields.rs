@@ -331,7 +331,8 @@ impl<'a> Lowerer<'a> {
             }
             What::Bits { .. } => self.bits(scope, attr, what, value),
             What::User { path, args } => {
-                let id = self.field(scope, attr, Reading::Structure);
+                let reading = self.holds(self.find_type(scope.ty, path));
+                let id = self.field(scope, attr, reading);
                 self.user(scope, attr, id, path, args)
             }
             What::Switch(choice) => {

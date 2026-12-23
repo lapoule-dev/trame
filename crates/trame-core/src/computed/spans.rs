@@ -9,6 +9,7 @@ use super::places::Places;
 use super::{At, Evaluated, FIRST, Held, Known, Source, invalid, unsupported};
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
+use crate::found::Found;
 use crate::json::{bits, kept};
 use crate::lower::{Field, Lowered, Reading};
 use crate::model::What;
@@ -202,6 +203,7 @@ impl Source for Spans<'_> {
                 let holder = |at| self.known.holder(self.span(at)?.field as usize);
                 Held::Structure(first.and_then(holder))
             }
+            Reading::Opaque => Held::Opaque,
             _ => Held::Value,
         })
     }
@@ -271,6 +273,15 @@ impl Source for Spans<'_> {
     fn bytes(&self, at: At) -> Option<&[u8]> {
         match &self.field(at)?.reading {
             Reading::Bytes(cut) => Some(kept(self.field_bytes(at)?, cut)),
+            _ => None,
+        }
+    }
+
+    fn found(&self, at: At) -> Option<Found> {
+        // What was found is the one field inside it.
+        let inside = self.held_by(at).next()?;
+        match self.field(inside)?.reading {
+            Reading::Found => Found::read(self.field_bytes(inside)?),
             _ => None,
         }
     }

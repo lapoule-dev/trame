@@ -34,6 +34,13 @@
 //! member of the structure around them: a name may come several times in
 //! one object, in the order of the file. Nothing read ahead is there.
 //!
+//! A type that the description names and does not define is what the
+//! function that read it found ([`crate::found`]), written with the same
+//! rules: a structure with its members, a list, text, bytes, a number with
+//! its name or without, `null` where the function says that nothing is
+//! there. The way to a structure that the function gives is one from what
+//! it found: it is written as one from the first structure of the file.
+//!
 //! An instance read at a position is a member of the structure that has it,
 //! after the fields of its sequence, in the order instances are declared,
 //! wherever it was read. The list of fields is the tree of the structure:
@@ -72,9 +79,10 @@ use crate::computed::{
 };
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
+use crate::found::{self, Item};
 use crate::lower::{Cut, Field, Lowered, Reading};
 use crate::model::Library;
-use crate::plan::{MAX_DEPTH, Parsed};
+use crate::plan::{MAX_DEPTH, Parsed, Span};
 use crate::prim::{Kind, Order, Prim};
 
 /// Fields that are not those of a run of this plan over this input.
@@ -212,10 +220,25 @@ fn write(
         let malformed = |what| Unwritten::Malformed(Malformed { span: index, what });
         close(&mut out, &mut open, index, &mut computing);
         let depth = open.len();
-        let holder = open.last_mut().expect("the first structure is open");
         let Some(field) = lowered.fields.get(span.field as usize) else {
             return Err(malformed("not a field of the plan"));
         };
+        // It was written with the field that holds it.
+        if field.reading == Reading::Found && opaque(lowered, spans, index) {
+            continue;
+        }
+        let item = match field.reading {
+            Reading::Opaque => {
+                let item = item_in(lowered, parsed, input, index);
+                Some(item.ok_or_else(|| malformed("not what was found of a type"))?)
+            }
+            _ => None,
+        };
+        let from = match item {
+            Some(item) if item.names_a_place() => way(lowered, spans, &open, field),
+            _ => String::new(),
+        };
+        let holder = open.last_mut().expect("the first structure is open");
         holder.found += 1;
         // An instance that was left out left a mark, and no data.
         if let Reading::LeftOut(_) = field.reading {
@@ -248,6 +271,13 @@ fn write(
         let array = match field.reading {
             Reading::Structure => false,
             Reading::Array => true,
+            Reading::Opaque => {
+                if let Some(item) = item {
+                    found::print(&mut out, item, &from);
+                }
+                put_aside(&mut out, holder, aside);
+                continue;
+            }
             _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
             _ => {
                 value_of(&mut out, lowered, field, bytes).map_err(malformed)?;
@@ -277,6 +307,48 @@ fn write(
     }
     close(&mut out, &mut open, usize::MAX, &mut computing);
     Ok(out)
+}
+
+/// Whether the field at this place is what was found of a type, inside the
+/// field of that type.
+fn opaque(lowered: &Lowered, spans: &[Span], index: usize) -> bool {
+    let holder = index.checked_sub(1).map(|before| &spans[before]);
+    holder.is_some_and(|holder| {
+        let field = lowered.fields.get(holder.field as usize);
+        let opaque = field.is_some_and(|field| field.reading == Reading::Opaque);
+        opaque && holder.inside == 1 && spans[index].inside == 0
+    })
+}
+
+/// What was found of the type that the field at this place holds.
+fn item_in<'p>(
+    lowered: &Lowered,
+    parsed: &'p Parsed,
+    input: &'p [u8],
+    index: usize,
+) -> Option<Item<'p>> {
+    let inside = parsed.spans.get(index + 1)?;
+    let field = lowered.fields.get(inside.field as usize)?;
+    let found = field.reading == Reading::Found && opaque(lowered, &parsed.spans, index + 1);
+    Item::of(parsed.bytes(input, inside).filter(|_| found)?)
+}
+
+/// The names that lead to a field that starts now, from the first structure,
+/// joined by `/`.
+fn way(lowered: &Lowered, spans: &[Span], open: &[Open], field: &Field) -> String {
+    let mut names = Vec::new();
+    for (holder, one) in open.iter().zip(open.iter().skip(1).map(Some).chain([None])) {
+        let field = match one {
+            Some(one) => &lowered.fields[spans[one.at as usize - 1].field as usize],
+            None => field,
+        };
+        names.push(match holder.array {
+            // The one that starts now is not among those found yet.
+            true => (holder.found - usize::from(one.is_some())).to_string(),
+            false => field.name.clone(),
+        });
+    }
+    names.join("/")
 }
 
 /// Closes what ends before the field at this place.
@@ -441,6 +513,7 @@ impl Computing<'_> {
             Value::Obj(object) => match self.values.seen(*object)? {
                 Seen::Nothing => return Ok(false),
                 Seen::Kept(value) => return self.write(out, &value, lists),
+                Seen::Found(found, place) => found::print(out, found.part(place), ""),
                 Seen::Structure(path) => {
                     out.push_str("{\"path\":");
                     string(out, &path);
@@ -531,7 +604,8 @@ fn value_of(
                 }
             }
         }
-        Reading::Structure | Reading::Array => return Err("holds fields"),
+        Reading::Structure | Reading::Array | Reading::Opaque => return Err("holds fields"),
+        Reading::Found => return Err("what was found of no type"),
         Reading::LeftOut(_) => return Err("was left out"),
     }
     Ok(())

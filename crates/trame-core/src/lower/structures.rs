@@ -42,6 +42,9 @@ impl Lowerer<'_> {
         callee: usize,
         args: &[Expr],
     ) -> Vec<Op> {
+        if self.is_opaque(callee) {
+            return self.outside_type(scope, attr, id, callee, args);
+        }
         if args.len() != self.nodes[callee].ty.params.len() {
             let construct = "type/arguments that do not match its parameters";
             return vec![self.no(scope, construct)];
@@ -100,21 +103,26 @@ impl Lowerer<'_> {
         }
         scope.expanding.pop();
         scope.handed = handed;
-        // What the rule gives back, and what this field is asked for of it.
+        let into = self.kept_here(scope, callee);
+        let mut ops = self.fitted(scope, attr, id, before, call_into(rule, given, into));
+        ops.extend(left.map(|left| check(slot(left).is(0))));
+        ops
+    }
+
+    /// Where what a type gives back is kept, for each of what it gives: what
+    /// this field is asked for of it.
+    pub(super) fn kept_here(&self, scope: &mut Scope, callee: usize) -> Vec<Option<usize>> {
         let asked = self.asked.get(&(scope.ty, scope.place()));
         let wanted = |give: &Asked| asked.is_some_and(|asked| asked.contains(give));
         let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
-        let into: Vec<Option<usize>> = gives
+        gives
             .iter()
             .map(|give| (callee, give.clone()))
             .map(|give| match &scope.again {
                 Some(again) if scope.home.is_some() => again.member(&give),
                 _ => wanted(&give).then(|| scope.member(scope.place(), &give)),
             })
-            .collect();
-        let mut ops = self.fitted(scope, attr, id, before, call_into(rule, given, into));
-        ops.extend(left.map(|left| check(slot(left).is(0))));
-        ops
+            .collect()
     }
 
     /// What a value asked of the structure of a field is asked of: the type
@@ -129,9 +137,10 @@ impl Lowerer<'_> {
     }
 
     /// Whether a value of a structure may need an element that is not
-    /// there.
-    pub(super) fn may_miss(&self, (callee, member): &Asked) -> bool {
-        self.doubtful.contains(&(*callee, member.to_string()))
+    /// there, or may not be there itself.
+    pub(super) fn may_miss(&self, asked: &Asked) -> bool {
+        let (callee, member) = asked;
+        self.may_not_have(asked) || self.doubtful.contains(&(*callee, member.to_string()))
     }
 
     /// A value that a type gives back or is handed, which `key` is for that
@@ -245,6 +254,9 @@ impl Lowerer<'_> {
             && seen(name).is_some()
         {
             return self.bad(scope, "expr/a structure as a value");
+        }
+        if let Some(construct) = self.asks_outside(&asked) {
+            return self.bad(scope, construct);
         }
         if let Some(code) = cast.and_then(|ty| self.code(scope.ty, field, ty)) {
             self.changed |= self.told_apart.insert((scope.ty, field));

@@ -510,6 +510,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
                 }
                 _ => expr::method(values.given(Value::Obj(obj))?, name, &[]),
             },
+            Handle::Loose(at) => values.loose_member(at, name),
             Handle::Leaf(at) => match (name, values.source.bytes(at)) {
                 ("size" | "length", Some(bytes)) => Ok(Value::Int(bytes.len() as i128)),
                 _ => expr::method(values.whole(Value::Obj(obj))?, name, &[]),
@@ -554,6 +555,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
                 Value::Bytes(bytes) => Ok(numbers(&bytes)),
                 Value::Obj(obj) => match Handle::of(obj) {
                     Handle::Array(_) | Handle::Kept(_) => Ok(value),
+                    Handle::Loose(at) if values.loose_count(at).is_some() => Ok(value),
                     _ => invalid(format!("{} as {ty}", self.show(&value))),
                 },
                 _ => invalid(format!("{} as {ty}", self.show(&value))),
@@ -569,6 +571,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
                 let seen = match value {
                     Value::Obj(obj) => match Handle::of(obj) {
                         Handle::Structure(at) => values.structure(at).ty == found,
+                        Handle::Loose(at) => values.loose_is(at, found)?,
                         _ => false,
                     },
                     _ => false,
@@ -626,6 +629,11 @@ impl<S: Source> Env for Scope<'_, '_, S> {
                 }
                 _ => None,
             },
+            Handle::Loose(loose) => {
+                let len = values.loose_count(loose)?;
+                let within = at.ok().filter(|&at| at < len);
+                Some(within.map_or_else(|| out_of(len), |at| values.loose_element(loose, at)))
+            }
             Handle::Nothing | Handle::Structure(_) | Handle::Stream(_) => None,
         }
     }

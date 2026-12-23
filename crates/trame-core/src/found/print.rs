@@ -5,8 +5,9 @@ use std::fmt;
 use super::{Event, Found, Item, Kind};
 use crate::json::{finite_or_not, hex, named, string};
 
-/// Writes a value after what `out` holds.
-fn print(out: &mut String, item: Item) {
+/// Writes a value after what `out` holds. `from` is the way to it from the
+/// structure that a way in it is then said from.
+pub(crate) fn print(out: &mut String, item: Item, from: &str) {
     // Whether a value came before in what is open.
     let mut after = false;
     // What closes each list and structure that is open.
@@ -44,7 +45,8 @@ fn print(out: &mut String, item: Item) {
                 }
                 Kind::Path(path) => {
                     out.push_str("{\"path\":");
-                    string(out, path);
+                    let names = [from, path].into_iter().filter(|names| !names.is_empty());
+                    string(out, &names.collect::<Vec<_>>().join("/"));
                     out.push('}');
                 }
                 Kind::List(_) => {
@@ -66,7 +68,7 @@ fn print(out: &mut String, item: Item) {
 impl fmt::Display for Found {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut out = String::new();
-        print(&mut out, self.root());
+        print(&mut out, self.root(), "");
         f.write_str(&out)
     }
 }

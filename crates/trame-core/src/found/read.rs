@@ -194,6 +194,11 @@ impl<'f> Item<'f> {
         kind(self.names, &mut { self.value }).unwrap_or(Kind::Null)
     }
 
+    /// Where its first byte is in the memory of the process.
+    pub(super) fn address(self) -> usize {
+        self.value.as_ptr() as usize
+    }
+
     /// The first member of this name, of a structure that has one.
     pub fn member(self, name: &str) -> Option<Item<'f>> {
         match self.kind() {
@@ -223,8 +228,8 @@ impl<'f> Item<'f> {
 
     /// The number that these names lead to, as an expression asks for one:
     /// each is a member of what the one before leads to, or its `size`,
-    /// `length`, `first`, `last` or `to_i` where that means something. It is
-    /// what [`Item::word`] says of it.
+    /// `length`, `first`, `last`, `min`, `max` or `to_i` where that means
+    /// something. It is what [`Item::word`] says of it.
     pub fn number(self, path: &[String]) -> Option<i64> {
         let Some((last, before)) = path.split_last() else {
             return self.word();
@@ -236,6 +241,17 @@ impl<'f> Item<'f> {
             (Kind::Bytes(bytes), "size" | "length") => count(bytes.len()),
             (Kind::Bytes(bytes), "first") => bytes.first().copied().map(i64::from),
             (Kind::Bytes(bytes), "last") => bytes.last().copied().map(i64::from),
+            (Kind::Bytes(bytes), "min") => bytes.iter().min().copied().map(i64::from),
+            (Kind::Bytes(bytes), "max") => bytes.iter().max().copied().map(i64::from),
+            (Kind::List(held), "min" | "max") => {
+                let words: Option<Vec<i64>> = held.elements().map(Item::word).collect();
+                let words = words?.into_iter();
+                if last == "min" {
+                    words.min()
+                } else {
+                    words.max()
+                }
+            }
             (Kind::Text(text), "length") => count(text.chars().count()),
             (Kind::Named { .. } | Kind::Bool(_), "to_i") => on.word(),
             _ => on.part(last)?.word(),
@@ -249,6 +265,12 @@ impl<'f> Item<'f> {
             (Kind::List(held), "last") => held.elements().last(),
             _ => self.member(name),
         }
+    }
+
+    /// Whether it holds the way to a structure ([`Kind::Path`]).
+    pub(crate) fn names_a_place(self) -> bool {
+        let is = |event: Event| matches!(event, Event::Value(Kind::Path(_)));
+        self.events().any(is)
     }
 
     /// Its parts, in order.

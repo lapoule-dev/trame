@@ -23,19 +23,19 @@ seq:
     type: u1
 ";
 
-/// The same, with an instance the parser leaves unread: its type is defined
-/// elsewhere.
+/// The same, with an instance the parser leaves unread: a plan does not say
+/// what decodes it.
 const FAR: &str = "\
 meta:
   id: far
-  ks-opaque-types: true
 seq:
   - id: n
     type: u1
 instances:
   far:
     pos: 0
-    type: elsewhere
+    size: 1
+    process: my_own_cipher([])
 ";
 
 const REFUSED: &str = "\

@@ -50,10 +50,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
+use crate::found::Found;
 use crate::lower::Sizes;
 use crate::model::tree::Tree;
 use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What};
 
+mod loose;
 mod names;
 mod places;
 mod spans;
@@ -99,6 +101,9 @@ pub const FIRST: At = 0;
 pub enum Held {
     /// A structure, and its type when the source knows it.
     Structure(Option<usize>),
+    /// What a function read of a type that the description does not define:
+    /// [`Source::found`] gives it.
+    Opaque,
     /// A value.
     Value,
 }
@@ -135,6 +140,10 @@ pub trait Source {
     /// The bytes at a place that was handed out, when it holds bytes.
     fn bytes(&self, at: At) -> Option<&[u8]>;
 
+    /// What was found at a place that holds a type which the description
+    /// does not define.
+    fn found(&self, at: At) -> Option<Found>;
+
     /// The name that the source gives to the number at a place: `None` when
     /// it gives no names, and the name or its absence otherwise.
     fn label(&self, at: At) -> Option<Option<&str>>;
@@ -157,6 +166,9 @@ const STREAM: u64 = 3;
 /// An array that was worked out, by its place among those that are kept: a
 /// table that every structure looks into is not copied for each.
 const KEPT: u64 = 4;
+/// A part of what was found of a type that the description does not define,
+/// by its place among those that were handed out.
+const LOOSE: u64 = 5;
 
 fn handle(kind: u64, at: At) -> Value {
     Value::Obj(kind << 32 | u64::from(at))
@@ -171,6 +183,7 @@ enum Handle {
     Leaf(At),
     Stream(At),
     Kept(At),
+    Loose(At),
 }
 
 impl Handle {
@@ -182,6 +195,7 @@ impl Handle {
             LEAF => Handle::Leaf(at),
             STREAM => Handle::Stream(at),
             KEPT => Handle::Kept(at),
+            LOOSE => Handle::Loose(at),
             _ => Handle::Nothing,
         }
     }
@@ -297,6 +311,12 @@ pub struct Values<'a, S> {
     items: RefCell<Places<Item, State>>,
     /// The arrays that were worked out.
     kept: RefCell<Vec<Rc<Value>>>,
+    /// What was found of the types that nothing defines, by the field that
+    /// holds each, the parts of it that were handed out, and the place of
+    /// each of these, by its field and where it is there.
+    founds: RefCell<Places<At, Rc<Found>>>,
+    loose: RefCell<Vec<loose::Loose>>,
+    loose_at: RefCell<HashMap<(At, usize), At>>,
     names: RefCell<Vec<Option<Rc<names::Table<'a>>>>>,
     /// The computed instances of the types, for those that were met.
     of_types: RefCell<Places<usize, Rc<[usize]>>>,
@@ -335,7 +355,7 @@ impl<'a, S: Source> Values<'a, S> {
         unread: &'a [String],
         steps: u64,
     ) -> Values<'a, S> {
-        let tree = Tree::new(library);
+        let tree = Tree::with_opaque(library);
         let first = Structure {
             ty: 0,
             held: None,
@@ -351,6 +371,9 @@ impl<'a, S: Source> Values<'a, S> {
             holdings: RefCell::default(),
             items: RefCell::default(),
             kept: RefCell::default(),
+            founds: RefCell::default(),
+            loose: RefCell::default(),
+            loose_at: RefCell::default(),
             of_types: RefCell::default(),
             enums: RefCell::default(),
             choices: RefCell::default(),
@@ -792,12 +815,16 @@ impl<'a, S: Source> Values<'a, S> {
                 self.open(at, held, ty)?;
                 return Ok(handle(STRUCTURE, at));
             }
+            Some(Held::Opaque) => return self.opaque(at, held),
             Some(Held::Value) => &held.attr.what,
             None => match self.case(at, held)? {
                 Some(what @ What::User { path, .. }) => {
                     let Some(ty) = self.tree.find_type(from, path) else {
                         return unsupported(format!("type that is not found: {}", path.join("::")));
                     };
+                    if self.tree.opaque(ty).is_some() {
+                        return self.opaque(at, held);
+                    }
                     self.source.value(at, what)?;
                     self.open(at, held, Some(ty))?;
                     return Ok(handle(STRUCTURE, at));
@@ -1033,6 +1060,7 @@ impl<'a, S: Source> Values<'a, S> {
                 }
                 Handle::Array(_) | Handle::Kept(_) => "an array".into(),
                 Handle::Leaf(_) => "a value".into(),
+                Handle::Loose(at) => self.loose_shown(at).into(),
                 Handle::Stream(_) => "a stream".into(),
             },
         }
@@ -1088,6 +1116,7 @@ impl<'a, S: Source> Values<'a, S> {
                 self.spend(weight(&value))?;
                 self.given_within((*value).clone(), lists)
             }
+            Handle::Loose(at) => self.loose_value(at, lists),
             Handle::Nothing | Handle::Structure(_) | Handle::Stream(_) => Ok(value),
         }
     }

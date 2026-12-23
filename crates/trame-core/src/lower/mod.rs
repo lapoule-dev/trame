@@ -318,6 +318,7 @@ mod made;
 mod names;
 mod numbers;
 mod once;
+mod opaque;
 mod order;
 mod params;
 mod parents;
@@ -354,7 +355,8 @@ pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;
-use crate::model::{Library, Type};
+use crate::model::tree::Tree;
+use crate::model::{Library, Path, Type};
 use crate::plan::build::call_into;
 use crate::plan::{Plan, Rule};
 use crate::prim::Order;
@@ -415,6 +417,15 @@ pub enum Reading {
     Structure,
     /// A repeated field: its elements are the fields found inside it.
     Array,
+    /// What a function read of a type that the description names and does
+    /// not define. It holds one field, [`Reading::Found`]: what it is.
+    Opaque,
+    /// What was found of a type that the description does not define: its
+    /// bytes are those of a [`Found`](crate::found::Found), as
+    /// [`Item::of`](crate::found::Item::of) reads them. It is only in a
+    /// field that is [`Reading::Opaque`], and is no field of the data by
+    /// itself.
+    Found,
     Number(crate::prim::Prim),
     /// Bits of the bytes of the field: `width` of them, after the `taken`
     /// first bits of the first byte, counted from the highest bit down
@@ -658,6 +669,9 @@ struct Lowerer<'a> {
     above: Vec<Option<usize>>,
     /// How many places read each type: see `holders`.
     readers: Vec<usize>,
+    /// The types that stand for those that descriptions name and do not
+    /// define, by the whole name: see `opaque`.
+    opaque: BTreeMap<Path, usize>,
 
     // What is learnt from one pass to the next.
     /// Fields whose number is kept in a slot, as a type and a name.
@@ -773,10 +787,28 @@ impl<'a> Lowerer<'a> {
                 todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
             }
         }
+        // Then the types that nothing defines, in the places that
+        // [`Tree::with_opaque`] gives them.
+        let mut opaque = BTreeMap::new();
+        if library.roots.iter().any(|root| root.opaque_types) {
+            let tree = Tree::with_opaque(library);
+            for at in nodes.len()..tree.nodes().len() {
+                let name = tree.opaque(at).expect("after those that are defined");
+                nodes.push(Node {
+                    ty: tree.nodes()[at].ty,
+                    parent: None,
+                    file: 0,
+                    path: name.join("::"),
+                    children: Vec::new(),
+                });
+                opaque.insert(name.clone(), at);
+            }
+        }
         let mut lowerer = Lowerer {
             library,
             nodes,
             roots,
+            opaque,
             inside: Vec::new(),
             above: Vec::new(),
             readers: Vec::new(),

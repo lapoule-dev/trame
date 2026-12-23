@@ -41,6 +41,8 @@ mod read;
 
 pub use read::{Event, Events, Held, Item, Kind};
 
+pub(crate) use print::print;
+
 use build::Builder;
 
 use crate::plan::MAX_DEPTH;
@@ -130,6 +132,13 @@ impl Found {
         Found::one(|one| one.undecoded(encoding, bytes))
     }
 
+    /// Another structure of what was found, by the way to it from the first:
+    /// the names and the places in lists that lead there, joined by `/`. The
+    /// data says so what an instance is that is computed as a structure.
+    pub fn path(path: &str) -> Found {
+        Found::one(|one| one.path(path))
+    }
+
     /// These, in this order.
     pub fn list(items: impl IntoIterator<Item = Found>) -> Found {
         Found::one(|all| {
@@ -165,6 +174,21 @@ impl Found {
     /// How many bytes [`Found::write`] gives.
     pub fn size(&self) -> usize {
         size_of::<u64>() + self.names.len() + self.value.len()
+    }
+
+    /// The value that these bytes are: a copy of what [`Item::of`] gives.
+    pub fn read(bytes: &[u8]) -> Option<Found> {
+        let item = Item::of(bytes)?;
+        Some(Found::one(|one| one.put(item)))
+    }
+
+    /// Where a part of it is in it, and the part that is there.
+    pub(crate) fn place(&self, item: Item) -> usize {
+        item.address() - self.value.as_ptr() as usize
+    }
+
+    pub(crate) fn part(&self, place: usize) -> Item<'_> {
+        Item::new(&self.names, &self.value[place..])
     }
 
     /// The bytes it is, after those of `out`: see [`Item::of`].
