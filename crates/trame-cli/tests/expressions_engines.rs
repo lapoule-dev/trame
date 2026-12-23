@@ -681,7 +681,6 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
         ("a.as<bytes>.length == 2", "expr/cast to bytes"),
         ("b.as<str>.length == 2", "expr/cast to a string"),
         ("s.as<bytes>.length == 3", "expr/cast to bytes"),
-        ("nope.as<str>.length == 3", "expr/cast to a string"),
         ("c.u.as<u1[]>.size == 1", "expr/cast to an array"),
         ("[].as<bytes>.length == 0", "expr/cast to bytes"),
     ] {

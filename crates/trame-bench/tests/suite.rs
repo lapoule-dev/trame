@@ -496,7 +496,7 @@ seq:
   - {id: s, type: str, size: 1, encoding: ASCII}
 instances:
   number: {value: s.to_i}
-  far: {value: s.to_x}
+  far: {value: _io.size}
 ";
     let said = "asserts:
   - {actual: number, exception: NotANumber}
@@ -511,7 +511,7 @@ instances:
     );
     assert_eq!(row.asserts[0].verdict, Verdict::Holds);
     assert_eq!(found(&row.asserts[1]), "\"x\"");
-    assert_eq!(form(&row.asserts[2]), "evaluator: no `to_x` on str");
+    assert_eq!(form(&row.asserts[2]), "stream (`_io`)");
 }
 
 #[test]

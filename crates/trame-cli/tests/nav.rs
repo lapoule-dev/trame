@@ -145,7 +145,7 @@ types:
       - id: code
         type: u1
       - id: more
-        size: _parent.chunk_size
+        size: _parent.as<t>.chunk_size
         if: code == 1
 ";
 

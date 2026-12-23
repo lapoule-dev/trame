@@ -1020,7 +1020,7 @@ seq:
     type:
       switch-on: kind.to_i
       cases:
-        kind: u1
+        kind.to_i: u1
 instances:
   far:
     pos: 0
@@ -1045,7 +1045,8 @@ not said by a plan yet:
         // An instance that a plan cannot read is left unread, and said to
         // be.
         let source = source
-            .replace("kind: u1", "1: u1")
+            .replace("kind.to_i: u1", "1: u1")
+            .replace("kind.to_i", "kind")
             .replace("type: str", "type: u1");
         let source = source.replace("    size: 1\n    encoding: KOI8-U\n", "");
         let parser = parser(&source, Engine::Reference);

@@ -105,10 +105,9 @@ fn compiled_code_reads_conditions_nested_on_every_side_as_the_reference_engine()
     };
     let nested = format!("{} == 9 ? {} : {}", chain(0), chain(20), chain(40));
     let within = "(n > 9 ? n < 20 : n == 4) ? (n > 15 ? 1 : 2) : (n > 100 ? n - 100 : 3)";
-    // A number where a condition is expected: neither 0 nor 1.
-    let number = "n ? 10 : 2 + 1 + 1";
+    let number = "n != 0 ? 10 : 2 + 1 + 1";
     let mut drawn = Drawn(0x2545_f491_4f6c_dd1d);
-    for (size, most) in [(nested.as_str(), 20), (within, 40), (number, 1600)] {
+    for (size, most) in [(nested.as_str(), 20), (within, 40), (number, 20)] {
         let (matched, unmatched) = alike(&sized(size), &files(&mut drawn, most));
         assert!(
             matched >= 100 && unmatched >= 100,

@@ -23,19 +23,19 @@ seq:
     type: u1
 ";
 
-/// The same, with an instance the parser leaves unread: what it names as
-/// its stream is a number.
+/// The same, with an instance the parser leaves unread: its type is defined
+/// elsewhere.
 const FAR: &str = "\
 meta:
   id: far
+  ks-opaque-types: true
 seq:
   - id: n
     type: u1
 instances:
   far:
-    io: n
     pos: 0
-    type: u1
+    type: elsewhere
 ";
 
 const REFUSED: &str = "\

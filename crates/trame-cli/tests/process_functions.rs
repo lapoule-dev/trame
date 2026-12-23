@@ -511,6 +511,8 @@ trame: this command takes no function: the library `trame-cli` takes them, writt
     .unwrap();
     let (code, _, err) = run_in(&dir, &["parse", "other.ksy", "file.bin"]);
     assert_eq!(code, Some(2));
+    // The name of the directory has the word.
+    let err = err.replace(&dir.display().to_string(), "");
     assert!(!err.contains("function"), "{err}");
     fs::remove_dir_all(dir).unwrap();
 }
