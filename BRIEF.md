@@ -397,8 +397,10 @@ costs little beyond it, and does not change the order of work.
 - **A command on top.** `trame parse format.ksy file...` prints what the
   file holds as JSON: the tree of fields with the data itself, each number,
   string and run of bytes, not only where it is. The JSON is the same
-  whichever engine ran, the reference executor or compiled code. The
-  command adds no logic of its own.
+  whichever engine ran, the reference executor or compiled code. What
+  the description computes from the fields is in it too, and an instance
+  that cannot be worked out is told on standard error (section 14, point
+  86). The command adds no logic of its own.
 - **Standard output only.** The command writes what it has to say to
   standard output and the reasons of what failed to standard error. It
   has no option that names a file to write: the shell does that.
@@ -1633,8 +1635,8 @@ Raised by the decision on what parsing gives (5.9):
     3 contradict trame, and the engines never disagree. As built, to
     confirm:
     - what is judged is the data trame writes, the JSON, walked beside
-      the model. A computed value is not in it: the evaluator of
-      expressions works it out, and the engines are asked by lowering
+      the model. A computed value was not in it then (point 86): the
+      evaluator works it out, and the engines are asked by lowering
       the description again with a field that matches only when the two
       sides are equal, where that can be lowered (120 asserts of 285);
     - an error expected passes when both engines say no match: the
@@ -3549,7 +3551,8 @@ Raised by the decision on what parsing gives (5.9):
 
     **Not in the data, or not whole:**
     - a computed instance (`value:`), whatever its type. Expressions use
-      it and the data does not have it: the gallery has 819 of them;
+      it and the data does not have it: the gallery has 819 of them
+      (done since, point 86);
     - an instance read in the stream of bytes that were decoded, asked
       from outside (`io: a._io` where `a` has a `process`): left unread;
     - a string in an encoding other than the nine that are known: its
@@ -3696,6 +3699,46 @@ Raised by the decision on what parsing gives (5.9):
     Left: a string or bytes handed as a parameter to a type that is not
     the first. It needs a copy of the type for each constant, and no
     description of the two repositories asks for it.
+86. **What a description computes, in the data (5.9, point 81).** A
+    computed instance (`value:`) is a member of its structure in the
+    JSON, among the other instances and in the order they are declared.
+    It is worked out by the evaluator of expressions once the fields are
+    found, in `trame_core::computed`: no engine has a part in it, and the
+    judge of the test suite uses the same code. The judge also holds
+    trame to what is written: an assert fails when the data says
+    something else than the evaluator. `trame check` computes nothing.
+
+    Readings, to confirm:
+    - a structure as a value is written where it is,
+      `{"path":"entries/2"}`, and not a second time. The first structure
+      is `{"path":""}`;
+    - a list written out whose items are numbers that a byte holds is
+      bytes, in hexadecimal; any other list, and `[]`, is an array;
+    - integers are exact, past 64 bits too, where a plan counts on 64
+      bits. A value that is a field of 4 bytes has its digits; any other
+      float has those of 8 bytes;
+    - an instance whose `if` does not hold is not there, and neither is
+      one that is only another name of a field that was not read. One
+      that needs such a field is told;
+    - what cannot be worked out is not in the data and is told, on
+      standard error for the command (`not computed: ...`) and in
+      `Data::uncomputed` for the library: once for each structure when a
+      value of the file is why, such as a division by zero; once for
+      each instance, with how many others are like it, when trame does
+      not know how;
+    - `_io.pos` and `_io.eof` depend on when they are asked, and Kaitai
+      works an instance out when it is first asked for. They are given
+      when that moment is known, and told otherwise. A stream as a value
+      is told;
+    - the steps are bounded: four million, and 256 for each byte and each
+      field. Past that the file has no data and an error says so, rather
+      than data with holes;
+    - a parameter of the first type (point 85) is no field of the file
+      and is not in the data; what is computed from it is.
+
+    To settle: the evaluator is exact where a plan wraps, so that a
+    product of two `u4` past 2^63 is one number in the data and another in
+    a condition. Kaitai leaves both to the language it writes.
 
 ## 15. References
 
