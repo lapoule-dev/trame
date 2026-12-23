@@ -249,7 +249,7 @@ names when it meets one.
 
 | | |
 |---|---|
-| **M0** | Representation: the grammar, a `.ksy` importer, parse and write back real files byte for byte |
+| **M0** | Representation: the grammar, a `.ksy` importer, engines that parse real files; writing them back comes after discovery |
 | **M1** | Benchmark: generated formats with a label on every byte, real formats, a sealed set |
 | **M2** | Judge: hard gates, a cost in bits, held-out records |
 | **M3** | Base engines and greedy assembly |
