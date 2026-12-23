@@ -68,6 +68,9 @@ impl Lowerer<'_> {
             self.refuse(scope, construct);
             return;
         }
+        if !self.spend(&scope.at, 1) {
+            return;
+        }
         if self.wanted.insert((self.first_of(scope.ty), index)) {
             self.changed = true;
         }

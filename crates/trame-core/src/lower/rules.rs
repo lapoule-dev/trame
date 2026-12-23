@@ -68,6 +68,7 @@ impl<'a> Lowerer<'a> {
         let (index, order) = key;
         let ty = self.nodes[index].ty;
         let path = self.nodes[index].path.clone();
+        self.spend(&path, 1);
         let params = ty.params.len() + self.needs.get(&key).map_or(0, Vec::len);
         let mut scope = Scope {
             key,
@@ -198,6 +199,9 @@ impl<'a> Lowerer<'a> {
             };
             scope.at = format!("{path}/{name}");
             scope.read = index;
+            if !self.spend(&scope.at, 1) {
+                break;
+            }
             ops.extend(self.stand(scope, attr, stands[index]));
             scope.release();
             ops.extend(self.piece(scope, attr));

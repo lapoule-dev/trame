@@ -34,6 +34,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn num(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        // One step of the work of the try, and nothing once it has none
+        // left.
+        if !self.spend(&scope.at, 1) {
+            return num(0);
+        }
         if scope.depth >= expr::MAX_DEPTH {
             let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
             return self.bad(scope, construct);
@@ -57,9 +62,10 @@ impl Lowerer<'_> {
             return self.at_home(scope, expr);
         }
         scope.depth += 1;
+        let around = std::mem::take(&mut self.written);
         let value = self.value(scope, expr);
         scope.depth -= 1;
-        value
+        self.weighed(scope, value, around)
     }
 
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
