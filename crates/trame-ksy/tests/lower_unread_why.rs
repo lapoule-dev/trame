@@ -56,7 +56,7 @@ const SPOILED: &str = "
     seq:
       - id: b
         size: 1
-        process: zlib
+        process: mine
 ";
 
 #[test]
@@ -69,8 +69,8 @@ fn an_unread_instance_keeps_the_construct_that_refused_it_and_its_place() {
             "t/far: instance/io that is not the stream of a structure",
         ),
         (
-            "    pos: 0\n    size: 1\n    process: zlib\n",
-            "t/far: process/zlib",
+            "    pos: 0\n    size: 1\n    process: mine\n",
+            "t/far: process/custom",
         ),
         (
             "    pos: nope\n    type: u1\n",
@@ -80,7 +80,7 @@ fn an_unread_instance_keeps_the_construct_that_refused_it_and_its_place() {
         // is found there.
         (
             "    pos: 0\n    type: spoiled\n",
-            "t::spoiled/b: process/zlib",
+            "t::spoiled/b: process/custom",
         ),
     ];
     for (far, refusal) in cases {
@@ -132,11 +132,11 @@ instances:
   both:
     pos: nope
     size: 1
-    process: zlib
+    process: mine
   alpha:
     pos: 0
     size: 1
-    process: zlib
+    process: mine
 types:
   zz:
     seq:
@@ -164,11 +164,11 @@ types:
     assert_eq!(
         unread(&found),
         [
-            "t/alpha <- t/alpha: process/zlib",
+            "t/alpha <- t/alpha: process/custom",
             // Two constructs in the way of one instance: both, sorted.
-            "t/both <- t/both: expr/name not found; t/both: process/zlib",
+            "t/both <- t/both: expr/name not found; t/both: process/custom",
             "t/zed <- t/zed: instance/with no position",
-            "t::aa/far <- t::spoiled/b: process/zlib",
+            "t::aa/far <- t::spoiled/b: process/custom",
             "t::zz/far <- t::zz/far: instance/io that is not the stream of a structure",
         ]
     );
@@ -279,7 +279,7 @@ fn many_unread_instances_each_keep_their_own_refusal() {
         let process = if at % 3 == 0 {
             ""
         } else {
-            "    process: zlib\n"
+            "    process: mine\n"
         };
         source.push_str(&format!("  i{at}:\n    pos: 0\n    size: 1\n{process}"));
     }
@@ -292,7 +292,7 @@ fn many_unread_instances_each_keep_their_own_refusal() {
         .map(|name| {
             vec![Unsupported {
                 at: name.clone(),
-                construct: "process/zlib".into(),
+                construct: "process/custom".into(),
             }]
         })
         .collect();
