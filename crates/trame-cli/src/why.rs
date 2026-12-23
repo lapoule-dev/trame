@@ -197,6 +197,7 @@ mod tests {
             }],
             enums: Vec::new(),
             unread: Vec::new(),
+            why_unread: Vec::new(),
         };
         let said = |why: Reason, at| words(&lowered, &why, at, input);
         let outside = |pos, end, field| Reason::Outside { pos, end, field };
@@ -303,6 +304,7 @@ mod tests {
             plan,
             enums: Vec::new(),
             unread: Vec::new(),
+            why_unread: Vec::new(),
         };
         let explained = |zip: &[u8]| {
             let (answer, stopped) = trame_core::plan::run_explained(&lowered.plan, zip);
