@@ -175,7 +175,10 @@ conditions in 59 %, switches in 48 %. trame's expression parser reads all
 
 The brief then enriches the grammar with what discovery needs. This part is
 in the model, stored and hashed
-([report](reports/2026-12-22-model-enrich.md)); no engine reads it yet:
+([report](reports/2026-12-22-model-enrich.md)). Text and composites are
+read by both engines: JSON and YAML written in the model match the same
+inputs, to the same byte, as the plans written by hand. Layers and
+relations are not read yet.
 
 - **Layers are nodes.** Base64, gzip, JSON or YAML can sit above or below
   any node, and are to be found automatically.

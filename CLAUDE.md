@@ -246,7 +246,8 @@ crates/
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for
                 each concern (numbers, arrays, instances, bit fields,
-                casts, ...), so that two workers seldom meet in one file;
+                casts, text, composites, ...), so that two workers seldom
+                meet in one file;
                 the instances a file was read without (`left_out`)
     expr        expression language: parser, storage form and its
                 reader, evaluator
