@@ -76,6 +76,11 @@ const PLACE_ELSEWHERE: &str = "expr/element of an array that another structure d
 /// them, and no element of those.
 const OF_AN_ELEMENT: &str = "expr/element of an array that an element of an array does not read";
 
+/// Which constant a value is, asked where no constant is said: by a rule
+/// that reads itself ahead to hand the answer later. It is not told which
+/// constants are looked for, and would say that the value is none of them.
+const UNSAID: &str = "expr/a value compared with a constant, handed later than it is asked for";
+
 /// The least or the greatest element of an array.
 #[derive(Clone, Copy)]
 enum Extreme {
@@ -125,7 +130,7 @@ impl Lowerer<'_> {
             let attr = self.attr_at(array.owner, array.field);
             return Some(match (sort(&attr.what), name) {
                 (Some(sort), _) => self.bad(scope, not_kept(asked, sort)),
-                (None, WHICH) => self.unlike(scope, "a number"),
+                (None, WHICH) => self.not_a_constant(scope),
                 (None, _) => self.bad(scope, format!("expr/method: {name}")),
             });
         }
@@ -173,6 +178,29 @@ impl Lowerer<'_> {
         let count = self.part(scope, array.field, "size");
         scope.demand(count.above(0), Vec::new());
         slot(kept)
+    }
+
+    /// A value named through a field that holds one structure, asked of
+    /// that structure: which constant it is, only where it is said which
+    /// constants are looked for. Nothing for a value that is not named so.
+    pub(super) fn held_now(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
+        let which = matches!(written, Expr::Member(_, name) if name == WHICH);
+        let unsaid = which.then(|| self.unsaid(scope)).flatten();
+        unsaid.or_else(|| self.held_by(scope, written))
+    }
+
+    /// The refusal of which constant a value is, where no constant is
+    /// said. Nothing where one is.
+    fn unsaid(&mut self, scope: &Scope) -> Option<Num> {
+        scope.among.is_empty().then(|| self.bad(scope, UNSAID))
+    }
+
+    /// The refusal of which constant a number is.
+    fn not_a_constant(&mut self, scope: &Scope) -> Num {
+        match self.unsaid(scope) {
+            Some(unsaid) => unsaid,
+            None => self.unlike(scope, "a number"),
+        }
     }
 
     /// What keeps the least and the greatest of the array being read, once
@@ -353,7 +381,7 @@ impl Lowerer<'_> {
         }
         match rest {
             [] => {}
-            [WHICH, ..] => return self.unlike(scope, "a number"),
+            [WHICH, ..] => return self.not_a_constant(scope),
             [asked, ..] => return self.bad(scope, format!("expr/method: {asked}")),
         }
         let (kept, one) = (scope.borrow(), scope.borrow());
@@ -377,7 +405,11 @@ impl Lowerer<'_> {
     /// What is asked of a value that is written, by these members of it.
     fn asked_as(&mut self, scope: &mut Scope, value: Expr, rest: &[&str]) -> Num {
         let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
-        self.num(scope, &rest.iter().fold(value, member))
+        let unsaid = (rest.last() == Some(&WHICH)).then(|| self.unsaid(scope));
+        match unsaid.flatten() {
+            Some(unsaid) => unsaid,
+            None => self.num(scope, &rest.iter().fold(value, member)),
+        }
     }
 
     /// Works out the numbers of a list, as Kaitai does before it asks

@@ -279,7 +279,7 @@ impl<'a> Lowerer<'a> {
             }
             _ => {
                 // So may a structure that a field holds.
-                let held = (fixed && handed_whole(base)).then(|| self.held_by(scope, whole));
+                let held = (fixed && handed_whole(base)).then(|| self.held_now(scope, whole));
                 if let Some(value) = held.flatten() {
                     return value;
                 }
@@ -400,7 +400,7 @@ impl<'a> Lowerer<'a> {
 
     /// A value named through a field that holds one structure, asked of
     /// that structure. Nothing for a value that is not named so.
-    fn held_by(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
+    pub(super) fn held_by(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
         let (field, inside) = self.holder(scope, written)?;
         let first = anchor(written);
         let after = self.nodes[scope.ty].ty.seq.len();

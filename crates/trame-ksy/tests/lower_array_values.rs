@@ -954,3 +954,122 @@ fn an_element_asked_of_a_structure_costs_what_it_costs_there() {
     assert_eq!(slots, plain_slots + 1);
     assert_eq!(ops, plain_ops + 8 * 2);
 }
+
+/// Why a value that is compared with a constant is not handed later.
+const UNSAID: &str = "expr/a value compared with a constant, handed later than it is asked for";
+
+/// A structure that is read first, and whose instance `body` is two or
+/// three bytes long by a condition on the structure above: Kaitai reads
+/// it once everything is read. After it, an array of two bytes, a byte, a
+/// structure that reads the same and a number, and these fields. Each
+/// makes lists.
+fn asking_later(asked: &str, more: &str) -> Lowered {
+    lowered(&format!(
+        "meta:
+  id: t
+seq:
+  - id: child
+    type: child
+  - id: a
+    size: 1
+    repeat: expr
+    repeat-expr: 2
+  - id: name
+    size: 1
+  - id: holder
+    type: holder
+{more}instances:
+  pair:
+    value: '[holder.name, holder.name]'
+types:
+  holder:
+    seq:
+      - id: names
+        size: 1
+        repeat: expr
+        repeat-expr: 2
+      - id: name
+        size: 1
+      - id: ints
+        type: u1
+        repeat: expr
+        repeat-expr: 1
+    instances:
+      words:
+        value: '[[1], [2]]'
+      pairs:
+        value: '[name, name]'
+      sizes:
+        value: '[name.size, 2]'
+      nums:
+        value: '[ints[0], 7]'
+      top:
+        value: ints.max
+  child:
+    seq:
+      - id: v
+        type: u1
+    instances:
+      body:
+        pos: 0
+        size: '_parent.{asked} ? 3 : 2'
+"
+    ))
+}
+
+/// The instances that a plan leaves unread, and the constructs that keep
+/// them so.
+fn unread_of(lowered: &Lowered) -> (Vec<String>, Vec<String>) {
+    let why = lowered.why_unread.iter().flatten();
+    let constructs = why.map(|refused| refused.construct.clone()).collect();
+    (lowered.unread.clone(), constructs)
+}
+
+#[test]
+fn what_is_handed_later_is_not_compared_with_a_constant() {
+    // The run ahead that would hand it is not told which constants are
+    // looked for: an element of a list of a structure that is read after,
+    // and one of a list that names what that structure reads, whoever
+    // else compares the element.
+    let other = "  - id: other\n    size: 1\n    if: holder.pairs[0] == [2]\n";
+    for (asked, more) in [
+        ("holder.words[0] == [1]", ""),
+        ("holder.words.first == [1]", ""),
+        ("holder.pairs[1] == [1]", ""),
+        ("pair[0] == [1]", ""),
+        ("pair.last == [1]", ""),
+        ("holder.pairs[0] == [1]", other),
+        // What a list and an array have that is a number is compared with
+        // no constant, and is not said to be none of them either.
+        ("holder.nums.size == [1]", ""),
+        ("holder.nums[0] == [1]", ""),
+        ("holder.nums.max == [1]", ""),
+        ("holder.sizes.min == [1]", ""),
+        ("holder.ints.max == [1]", ""),
+        ("holder.ints.min == [1]", ""),
+        ("holder.top == [1]", ""),
+    ] {
+        let (unread, why) = unread_of(&asking_later(asked, more));
+        assert_eq!(unread, ["t::child/body"], "{asked}");
+        assert!(
+            why.iter().all(|construct| construct == UNSAID),
+            "{asked} {why:?}"
+        );
+        assert!(!why.is_empty(), "{asked}");
+    }
+    // A number is handed later, as it is once everything is read.
+    for (asked, body) in [
+        ("holder.sizes[0] == 1", "090101"),
+        ("holder.sizes[1] == 1", "0901"),
+        ("holder.sizes.max == 2", "090101"),
+        ("holder.nums.min == 5", "090101"),
+        ("holder.ints.max == 5", "090101"),
+        ("holder.ints.min == 6", "0901"),
+    ] {
+        let found = asking_later(asked, "");
+        assert_eq!(unread_of(&found).0, [""; 0], "{asked}");
+        let data = data_of(&found, &[9, 1, 1, 1, 1, 1, 1, 5]);
+        let start = format!(r#"{{"child":{{"v":9,"body":"{body}"}},"a":["01","01"],"#);
+        assert!(data.starts_with(&start), "{asked} {data}");
+    }
+}
