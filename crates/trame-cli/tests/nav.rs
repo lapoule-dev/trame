@@ -106,3 +106,73 @@ fn every_engine_hands_the_outermost_root_to_a_first_type_read_again() {
         unmatched()
     );
 }
+
+/// A tree whose nodes all take the size of their chunk from the tree: a
+/// node hands its own parent down to its children. The last byte is read
+/// by a piece with no parent, which asks its parent for a size when the
+/// byte is 1.
+const TREE: &str = "
+meta:
+  id: t
+seq:
+  - id: chunk_size
+    type: u1
+  - id: node
+    type: node
+  - id: last
+    type: piece
+    parent: false
+types:
+  node:
+    seq:
+      - id: chunk
+        size: _parent.chunk_size
+      - id: has_left
+        type: u1
+      - id: has_right
+        type: u1
+      - id: left
+        type: node
+        parent: _parent
+        if: has_left != 0
+      - id: right
+        type: node
+        parent: _parent
+        if: has_right != 0
+  piece:
+    seq:
+      - id: code
+        type: u1
+      - id: more
+        size: _parent.chunk_size
+        if: code == 1
+";
+
+#[test]
+fn every_engine_hands_the_parent_that_the_parent_key_names() {
+    let parsers = parsers(TREE);
+    let tree = b"\x02ab\x01\x01cd\x00\x00ef\x01\x00gh\x00\x00\x00";
+    let data = concat!(
+        r#"{"chunk_size":2,"node":{"chunk":"6162","has_left":1,"has_right":1,"#,
+        r#""left":{"chunk":"6364","has_left":0,"has_right":0},"#,
+        r#""right":{"chunk":"6566","has_left":1,"has_right":0,"#,
+        r#""left":{"chunk":"6768","has_left":0,"has_right":0}}},"#,
+        r#""last":{"code":0}}"#
+    );
+    assert_eq!(agreed(&parsers, tree).as_deref(), Some(data));
+    assert_eq!(said("parent", TREE, tree), matched(data, 18));
+    // The piece asks a parent it has not for a size: no match, whatever
+    // follows.
+    let asked = b"\x02ab\x00\x00\x01xy";
+    assert_eq!(agreed(&parsers, asked), None);
+    assert_eq!(said("parent-no", TREE, asked), unmatched());
+    // And it is read when it does not ask.
+    let data = concat!(
+        r#"{"chunk_size":2,"node":{"chunk":"6162","has_left":0,"has_right":0},"#,
+        r#""last":{"code":3}}"#
+    );
+    assert_eq!(
+        agreed(&parsers, b"\x02ab\x00\x00\x03").as_deref(),
+        Some(data)
+    );
+}

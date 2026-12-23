@@ -12,6 +12,7 @@ use super::bits::Bits;
 use super::bytes::{cut, measured, text, up_to};
 use super::instances::Away;
 use super::numbers::word;
+use super::parents::otherwise;
 use super::process::decodes;
 use super::scope::{It, Scope};
 use super::{Cut, Field, Lowerer, Reading};
@@ -62,7 +63,7 @@ impl<'a> Lowerer<'a> {
             Some(_) => self.field(scope, attr, Reading::Array),
             None => 0,
         };
-        if attr.parent.is_some() {
+        if attr.parent.is_some() && otherwise(&attr.what) {
             self.refuse(scope, "attr/parent");
         }
         if let Some(relation) = &attr.relation {

@@ -79,7 +79,7 @@ impl Lowerer<'_> {
                     Some(start) => start.clone(),
                     None => self.start(scope),
                 },
-                "_parent" => self.handed(scope, callee, &need, &strip(&need)),
+                "_parent" => self.of_parent(scope, attr, callee, &need),
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.handed(scope, callee, &need, &need),
             };
