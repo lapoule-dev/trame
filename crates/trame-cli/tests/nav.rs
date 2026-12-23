@@ -289,3 +289,66 @@ fn every_engine_orders_bytes_and_strings_the_same() {
     let above = b"\x02P\x01P2\x00";
     assert_eq!(said("ordered-no", ORDERED, above), unmatched());
 }
+
+/// A float of four bytes in a range, then one of eight that is one of two
+/// numbers.
+const FLOATS: &str = "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: foo
+    type: f4
+    valid:
+      min: -0.1
+      max: 0.375
+  - id: bar
+    type: f8
+    valid:
+      any-of: [0, -2.5]
+";
+
+#[test]
+fn every_engine_compares_floats_the_same() {
+    let parsers = parsers(FLOATS);
+    let singles = [
+        0.0_f32,
+        -0.0,
+        0.375,
+        0.37500003,
+        -0.1,
+        -0.10000001,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::MAX,
+        f32::MIN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        -f32::NAN,
+    ];
+    let doubles = [
+        0.0_f64,
+        -0.0,
+        -2.5,
+        2.5,
+        -2.5000000000000004,
+        f64::NAN,
+        f64::MIN,
+    ];
+    for foo in singles {
+        for bar in doubles {
+            let input = [&foo.to_le_bytes()[..], &bar.to_le_bytes()].concat();
+            let within = f64::from(foo) >= -0.1 && f64::from(foo) <= 0.375;
+            let among = bar == 0.0 || bar == -2.5;
+            let found = agreed(&parsers, &input).is_some();
+            assert_eq!(found, within && among, "{foo:e} {bar:e}");
+        }
+    }
+    let data = r#"{"foo":0.375,"bar":-2.5}"#;
+    let input = [&0.375_f32.to_le_bytes()[..], &(-2.5_f64).to_le_bytes()].concat();
+    assert_eq!(agreed(&parsers, &input).as_deref(), Some(data));
+    assert_eq!(said("floats", FLOATS, &input), matched(data, 12));
+    let above = [&0.5_f32.to_le_bytes()[..], &(-2.5_f64).to_le_bytes()].concat();
+    assert_eq!(said("floats-no", FLOATS, &above), unmatched());
+}

@@ -248,6 +248,7 @@ mod composites;
 mod constants;
 mod divisions;
 mod fields;
+mod floats;
 mod instances;
 mod left_out;
 mod names;

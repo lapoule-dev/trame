@@ -560,3 +560,286 @@ instances:
         r#"{"n":2}; first (t/first): the bytes at its position do not match"#
     );
 }
+
+/// A description of one float, `foo`, with what `valid` says of it.
+fn float(ty: &str, valid: &str) -> String {
+    format!("meta:\n  id: t\n  endian: be\nseq:\n  - id: foo\n    type: {ty}\n    valid:\n{valid}")
+}
+
+/// Floats of four bytes around every place where the order could break:
+/// both zeros, the least and the greatest of each sign, neighbours of the
+/// bounds, both infinities and what is not a number.
+fn singles() -> Vec<f32> {
+    let mut all = vec![0.0, -0.0, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY];
+    all.extend([f32::from_bits(1), f32::from_bits(0x007f_ffff)]);
+    for near in [0.1_f32, 0.25, 0.375, 0.5, 1.0, 2.0, 3.0, 16_777_216.0] {
+        let bits = near.to_bits();
+        all.extend([bits - 1, bits, bits + 1].map(f32::from_bits));
+    }
+    let negative: Vec<f32> = all.iter().map(|value| -value).collect();
+    all.extend(negative);
+    all.extend(
+        [
+            0x7fc0_0000,
+            0xffc0_0000,
+            0x7f80_0001,
+            0xff80_0001,
+            0xffff_ffff,
+        ]
+        .map(f32::from_bits),
+    );
+    all
+}
+
+#[test]
+fn a_float_is_held_between_a_least_and_a_greatest_value() {
+    // What the suite of Kaitai asks: 0.5 is above 0.375.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: foo
+    type: f4le
+    valid:
+      min: 0.25
+      max: 0.375
+";
+    assert_eq!(read(source, &0.25_f32.to_le_bytes()), r#"{"foo":0.25}"#);
+    assert_eq!(read(source, &0.3125_f32.to_le_bytes()), r#"{"foo":0.3125}"#);
+    assert_eq!(read(source, &0.375_f32.to_le_bytes()), r#"{"foo":0.375}"#);
+    for out in [0.5_f32, 0.24999999, 0.37500003, -0.3125, 0.0, f32::NAN] {
+        assert_eq!(read(source, &out.to_le_bytes()), "no match", "{out}");
+    }
+    // The same of eight bytes, in the order of bytes of the description.
+    let source = float("f8", "      min: 0.25\n      max: 0.375\n");
+    assert_eq!(
+        read(&source, &0.3125_f64.to_be_bytes()),
+        r#"{"foo":0.3125}"#
+    );
+    assert_eq!(read(&source, &0.375_f64.to_be_bytes()), r#"{"foo":0.375}"#);
+    for out in [0.5_f64, 0.24999999999999997, 0.37500000000000006, -0.3125] {
+        assert_eq!(read(&source, &out.to_be_bytes()), "no match", "{out}");
+    }
+    assert_eq!(read(&source, &0.3125_f64.to_le_bytes()), "no match");
+}
+
+#[test]
+fn the_order_of_floats_is_that_of_the_numbers_they_are() {
+    // Bounds that a float of four bytes is, and that none is: 0.1, and
+    // numbers past the greatest of them.
+    let bounds = [
+        ("0.25", 0.25),
+        ("-0.25", -0.25),
+        ("0.1", 0.1),
+        ("-0.1", -0.1),
+        ("0.0", 0.0),
+        ("-0.0", -0.0),
+        ("0", 0.0),
+        ("1", 1.0),
+        ("-3", -3.0),
+        ("16777217", 16_777_217.0),
+        ("1.0e+39", 1.0e39),
+        ("-1.0e+39", -1.0e39),
+        ("1.0e-46", 1.0e-46),
+        ("3.4028234663852886e+38", 3.4028234663852886e38),
+    ];
+    for (text, bound) in bounds {
+        let least = lowered(&float("f4", &format!("      min: {text}\n")));
+        let most = lowered(&float("f4", &format!("      max: {text}\n")));
+        let same = lowered(&float("f4", &format!("      eq: {text}\n")));
+        let among = lowered(&float("f4", &format!("      any-of: [7.5, {text}]\n")));
+        for value in singles() {
+            let (input, wide) = (value.to_be_bytes(), f64::from(value));
+            assert_eq!(
+                matches(&least, &input),
+                wide >= bound,
+                "{value:e} >= {text}"
+            );
+            assert_eq!(matches(&most, &input), wide <= bound, "{value:e} <= {text}");
+            assert_eq!(matches(&same, &input), wide == bound, "{value:e} == {text}");
+            assert_eq!(
+                matches(&among, &input),
+                wide == bound,
+                "{value:e} among {text}"
+            );
+        }
+        assert!(matches(&among, &7.5_f32.to_be_bytes()));
+        // And of eight bytes, where every bound is a float.
+        let least = lowered(&float("f8", &format!("      min: {text}\n")));
+        let most = lowered(&float("f8", &format!("      max: {text}\n")));
+        let same = lowered(&float("f8", &format!("      eq: {text}\n")));
+        let wides = singles().into_iter().map(f64::from);
+        let nearby = [bound.to_bits().wrapping_sub(1), bound.to_bits() + 1].map(f64::from_bits);
+        let more = [
+            bound,
+            f64::MAX,
+            f64::MIN,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+        ];
+        for value in wides.chain(nearby).chain(more) {
+            let input = value.to_be_bytes();
+            assert_eq!(
+                matches(&least, &input),
+                value >= bound,
+                "{value:e} >= {text}"
+            );
+            assert_eq!(
+                matches(&most, &input),
+                value <= bound,
+                "{value:e} <= {text}"
+            );
+            assert_eq!(
+                matches(&same, &input),
+                value == bound,
+                "{value:e} == {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_is_not_a_number_is_in_no_range_and_infinity_is_in_its_own() {
+    let least = float("f4", "      min: -1.0e+39\n");
+    let most = float("f8", "      max: 1.0e+308\n");
+    for bits in [0x7fc0_0000_u32, 0xffc0_0000, 0x7f80_0001, 0xffff_ffff] {
+        assert_eq!(read(&least, &bits.to_be_bytes()), "no match", "{bits:x}");
+        let bits = f64::from(f32::from_bits(bits)).to_bits() | 1;
+        assert_eq!(read(&most, &bits.to_be_bytes()), "no match", "{bits:x}");
+    }
+    let read = |source: &str, input: &[u8]| read(source, input) != "no match";
+    assert!(read(&least, &f32::INFINITY.to_be_bytes()));
+    assert!(read(&least, &f32::MIN.to_be_bytes()));
+    assert!(!read(&least, &f32::NEG_INFINITY.to_be_bytes()));
+    assert!(read(&most, &f64::NEG_INFINITY.to_be_bytes()));
+    assert!(read(&most, &1.0e308_f64.to_be_bytes()));
+    assert!(!read(&most, &f64::MAX.to_be_bytes()));
+    assert!(!read(&most, &f64::INFINITY.to_be_bytes()));
+}
+
+#[test]
+fn a_float_is_compared_wherever_it_is_read() {
+    // Every round of a repetition, a field that is read or not, and
+    // other fields kept all the while.
+    let source = "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: count
+    type: u1
+  - id: values
+    type: f4
+    repeat: expr
+    repeat-expr: count
+    valid:
+      min: 1
+  - id: last
+    type: f8
+    if: count == 2
+    valid: 0.5
+  - id: after
+    type: u1
+    valid: count
+";
+    let floats = |values: &[f32]| values.iter().flat_map(|one| one.to_le_bytes()).collect();
+    let mut input: Vec<u8> = floats(&[1.0, 2.5]);
+    input.insert(0, 2);
+    input.extend(0.5_f64.to_le_bytes());
+    input.push(2);
+    assert_eq!(
+        read(source, &input),
+        r#"{"count":2,"values":[1,2.5],"last":0.5,"after":2}"#
+    );
+    let mut one: Vec<u8> = floats(&[4.0]);
+    one.insert(0, 1);
+    one.push(1);
+    assert_eq!(read(source, &one), r#"{"count":1,"values":[4],"after":1}"#);
+    // The second round is out, then the last float.
+    let mut second: Vec<u8> = floats(&[1.0, 0.5]);
+    second.insert(0, 2);
+    second.extend(0.5_f64.to_le_bytes());
+    second.push(2);
+    assert_eq!(read(source, &second), "no match");
+    let at = input.len() - 2;
+    input[at] ^= 0x80;
+    assert_eq!(read(source, &input), "no match");
+    // An instance whose float is not what it must be is left out.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u4be
+instances:
+  first:
+    pos: 0
+    type: f4be
+    valid:
+      max: 1.0
+";
+    assert_eq!(
+        read(source, &1.0_f32.to_be_bytes()),
+        r#"{"n":1065353216,"first":1}"#
+    );
+    assert_eq!(
+        read(source, &2.0_f32.to_be_bytes()),
+        r#"{"n":1073741824}; first (t/first): the bytes at its position do not match"#
+    );
+}
+
+#[test]
+fn what_cannot_be_said_of_a_float_is_refused_by_name() {
+    let cases = [
+        (
+            "      min: other\n",
+            "valid/on a float with other than a number written out",
+        ),
+        (
+            "      any-of: [0.5, true]\n",
+            "valid/on a float with other than a number written out",
+        ),
+        (
+            "      eq: 9007199254740993\n",
+            "valid/on a float with an integer of more than 53 bits",
+        ),
+        (
+            "      max: -9007199254740993\n",
+            "valid/on a float with an integer of more than 53 bits",
+        ),
+        ("      in-enum: true\n", "valid/in-enum on a float"),
+        ("      expr: _ > 0.5\n", "expr/a float as a value"),
+    ];
+    for (valid, expected) in cases {
+        let source = float("f8", valid) + "  - id: other\n    type: u1\n";
+        let refusals = refused(&source);
+        assert!(
+            refusals.contains(&format!("t/foo: {expected}")),
+            "{valid}: {refusals:?}"
+        );
+    }
+    // The widest integer that is taken.
+    let source = float("f8", "      eq: -9007199254740992\n");
+    assert!(matches(
+        &lowered(&source),
+        &(-9007199254740992.0_f64).to_be_bytes()
+    ));
+    assert!(!matches(
+        &lowered(&source),
+        &(-9007199254740990.0_f64).to_be_bytes()
+    ));
+    // An expression that does not name the float holds or not.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: foo
+    type: f4be
+    valid:
+      expr: n == 1
+";
+    assert_eq!(read(source, &[1, 0, 0, 0, 0]), r#"{"n":1,"foo":0}"#);
+    assert_eq!(read(source, &[2, 0, 0, 0, 0]), "no match");
+}

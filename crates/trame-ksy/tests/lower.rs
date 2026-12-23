@@ -3376,8 +3376,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    size: 1\n    valid:\n      expr: _.length == 1",
             "expr/bytes: length",
         ),
-        ("    type: f4\n    valid: 1", "valid/on a float"),
-        ("    type: f4be\n    valid: 1", "valid/on a float"),
         ("    type: pair\n    valid: 1", "valid/on a structure"),
         (
             "    type: u1\n    valid:\n      in-enum: true",
