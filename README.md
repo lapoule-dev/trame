@@ -164,7 +164,8 @@ candidate structures over files by the million.
 
 Structures follow the constructs of [Kaitai Struct](https://kaitai.io), a
 widely used language for describing binary formats, modelled from its
-public documentation. trame embeds no Kaitai code, tool or runtime.
+public documentation, its test suite and, where both are silent, what its
+compiler does. trame embeds no Kaitai code, tool or runtime.
 
 A census of the 194 descriptions of its public gallery says which constructs
 a representation cannot do without
