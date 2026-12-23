@@ -12,7 +12,8 @@ use trame_core::hash::Hash;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_GIVEN_DEPTH, MAX_USES, lower};
 use trame_core::model::{
-    Attr, Endian, Extent, Library, Number, Param, Repeat, Size, Switch, Text, Type, What, known,
+    Attr, Endian, Extent, Instance, InstanceBody, Library, Number, Param, Repeat, Size, Switch,
+    Text, Type, What, known,
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan};
 use trame_core::prim::{Kind, Order, Prim};
@@ -1081,4 +1082,91 @@ fn a_library_has_no_more_uses_than_the_bound() {
     for one in &said {
         assert!(one.ends_with(": composite/more than 1024 uses"), "{one}");
     }
+}
+
+// Instances that a file may be without.
+
+/// An instance that reads this at a place of the file.
+fn placed(id: &str, pos: &str, what: What) -> Instance {
+    Instance {
+        id: id.into(),
+        body: InstanceBody::Read {
+            pos: Some(parse(pos).unwrap()),
+            io: None,
+            attr: Box::new(Attr::new(what)),
+        },
+    }
+}
+
+/// The data of an input, then each instance that was left out of it.
+fn told(library: &Library, input: &[u8]) -> String {
+    let lowered = lowered(library);
+    assert_eq!(lowered.unread, Vec::<String>::new());
+    let parsed = plan::run(&lowered.plan, input).unwrap().expect("a match");
+    let mut out = json(&lowered, &parsed, input).unwrap();
+    for left in lowered.left_out(&parsed) {
+        out.push_str(&format!("; {left}"));
+    }
+    out
+}
+
+#[test]
+fn an_instance_of_a_composite_is_read_or_left_out_in_each_use() {
+    // Anything, after a byte that says where one more byte is.
+    let pointed = Type {
+        instances: vec![placed("far", "at", number(1))],
+        ..generic(
+            "pointed",
+            &["one"],
+            vec![named("at", number(1)), named("x", param("one"))],
+        )
+    };
+    let library = using([pointed], |[pointed]| {
+        let seq = vec![
+            named("a", given(pointed, vec![number(2)])),
+            named("b", given(pointed, vec![number(1)])),
+        ];
+        big(ty("t", &[], seq))
+    });
+    // Each use has the instance of its composite, at its own place.
+    assert_eq!(
+        told(&library, b"\x04\0\x07\x01\x09"),
+        r#"{"a":{"at":4,"x":7,"far":9},"b":{"at":1,"x":9,"far":0}}"#
+    );
+    // A use whose place is not in the file is read without it, and that
+    // is told of that use, by its name.
+    assert_eq!(
+        told(&library, b"\x04\0\x07\x06\x09"),
+        concat!(
+            r#"{"a":{"at":4,"x":7,"far":9},"b":{"at":6,"x":9}}"#,
+            "; b/far (pointed<u1>/far): its position is not in its stream",
+        )
+    );
+    assert_eq!(
+        told(&library, b"\x09\0\x07\x06\x09"),
+        concat!(
+            r#"{"a":{"at":9,"x":7},"b":{"at":6,"x":9}}"#,
+            "; a/far (pointed<u2be>/far): its position is not in its stream",
+            "; b/far (pointed<u1>/far): its position is not in its stream",
+        )
+    );
+}
+
+#[test]
+fn a_use_that_only_an_instance_reads_is_made_too() {
+    let library = using([list_after_count()], |[list]| Type {
+        instances: vec![placed("late", "skip", given(list, vec![number(2)]))],
+        ..big(ty("t", &[], vec![named("skip", number(1))]))
+    });
+    let names = rules(&library);
+    assert!(names.iter().any(|name| name == "list_after_count<u2be>"));
+    assert_eq!(
+        told(&library, b"\x02\xff\x02\0\0\x01\x01\0"),
+        r#"{"skip":2,"late":{"count":2,"items":[1,256]}}"#
+    );
+    // The list is not all in the file: it is left out, and told.
+    assert_eq!(
+        told(&library, b"\x02\xff\x02\0\0\x01\x01"),
+        r#"{"skip":2}; late (t/late): the bytes at its position do not match"#
+    );
 }
