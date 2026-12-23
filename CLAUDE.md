@@ -28,6 +28,7 @@ row here. All of these were taken on 2026-12-22.
 | Code is compiled piece by piece: a part already compiled is reused | 5.8 |
 | Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
 | Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
+| The command writes to standard output only: writing a file is the shell's work | 5.9 |
 
 What is still open is in section 14 of the brief: decisions awaiting the
 maintainer, readings of decisions to confirm, and points raised while
@@ -168,6 +169,8 @@ crates/
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
                 census, coverage reports
+  trame-cli     a parser from a description (`Parser`: description, plan,
+                engine, data) and the `trame` command: `parse`, `check`
 reports/        dated Markdown reports, with the command behind every number
 ```
 

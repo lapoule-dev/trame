@@ -1,0 +1,156 @@
+//! `trame`: what files hold, from the description of their format.
+//!
+//! ```sh
+//! trame parse [--engine NAME] [--root DIR] DESCRIPTION FILE...
+//! trame check [--engine NAME] [--root DIR] DESCRIPTION FILE...
+//! ```
+//!
+//! `parse` prints the data of each file as JSON, one line for each file in
+//! the order they are given. A file that is not what the description says
+//! is the line `null`, with the reason on standard error.
+//!
+//! `check` builds no data. It prints one line for each file: how many of
+//! its bytes the description reads, or that it is not what the description
+//! says.
+//!
+//! Both write to standard output and to no file: the shell sends that
+//! where it is wanted. What failed, and why, goes to standard error.
+//!
+//! Both end with 0 when every file is what the description says, with 1
+//! when one is not or could not be read, and with 2 when nothing was run:
+//! arguments that make no command, or a description that gives no parser.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use trame_cli::{Engine, Parser};
+
+const USAGE: &str = "\
+usage: trame parse [--engine NAME] [--root DIR] DESCRIPTION FILE...
+       trame check [--engine NAME] [--root DIR] DESCRIPTION FILE...
+
+parse   prints what each file holds as JSON, one line for each file
+check   says whether each file is what the description says
+
+--engine NAME   tiered (the default), compiled or reference
+--root DIR      where imports that start with / are read from, and what
+                no import may leave (default: where DESCRIPTION is)
+";
+
+struct Args {
+    check: bool,
+    engine: Engine,
+    root: Option<PathBuf>,
+    description: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
+    let command = given.next().ok_or("no command")?;
+    let check = match command.to_str() {
+        Some("parse") => false,
+        Some("check") => true,
+        _ => return Err(format!("unknown command: {}", command.display())),
+    };
+    let (mut engine, mut root, mut paths) = (Engine::Tiered, None, Vec::new());
+    while let Some(arg) = given.next() {
+        match arg.to_str() {
+            Some("--engine") => {
+                let name = given.next().ok_or("--engine: no name")?;
+                let known = name.to_str().and_then(Engine::from_name);
+                engine = known.ok_or(format!("--engine: unknown engine: {}", name.display()))?;
+            }
+            Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
+            // A file whose name starts with a dash is given as `./-name`.
+            Some(option) if option.starts_with('-') => {
+                return Err(format!("unknown option: {option}"));
+            }
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    let mut paths = paths.into_iter();
+    let description = paths.next().ok_or("no description")?;
+    let files: Vec<PathBuf> = paths.collect();
+    if files.is_empty() {
+        return Err("no file".into());
+    }
+    Ok(Args {
+        check,
+        engine,
+        root,
+        description,
+        files,
+    })
+}
+
+/// The line of a file, or why it has none.
+fn line(parser: &Parser, check: bool, file: &Path) -> Result<String, String> {
+    const NOT: &str = "not what the description says";
+    let input = fs::read(file).map_err(|error| error.to_string())?;
+    if check {
+        let read = parser.check(&input).map_err(|error| error.to_string())?;
+        let read = read.ok_or(NOT)?;
+        return Ok(format!(
+            "{}: ok, {read} of {} bytes",
+            file.display(),
+            input.len()
+        ));
+    }
+    let parsed = parser.parse(&input).map_err(|error| error.to_string())?;
+    Ok(parsed.ok_or(NOT)?.1)
+}
+
+fn main() -> ExitCode {
+    let args = match args(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(message) => {
+            eprint!("trame: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let beside = || match args.description.parent() {
+        Some(parent) if parent != Path::new("") => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let root = args.root.clone().unwrap_or_else(beside);
+    let parser = match Parser::load(&args.description, &root, args.engine) {
+        Ok(parser) => parser,
+        Err(error) => {
+            eprintln!("trame: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if !args.check && !parser.unread().is_empty() {
+        let unread = parser.unread().join(", ");
+        eprintln!("trame: instances read at a position are not printed: {unread}");
+    }
+    let size = |file: &PathBuf| fs::metadata(file).map_or(0, |file| file.len());
+    parser.expect(args.files.iter().map(size).sum());
+
+    let mut out = io::stdout().lock();
+    let mut all = true;
+    for file in &args.files {
+        let printed = match line(&parser, args.check, file) {
+            Ok(line) => writeln!(out, "{line}"),
+            Err(why) => {
+                all = false;
+                eprintln!("trame: {}: {why}", file.display());
+                match args.check {
+                    true => writeln!(out, "{}: no", file.display()),
+                    false => writeln!(out, "null"),
+                }
+            }
+        };
+        // Nobody reads any more: nothing is left to say.
+        if printed.is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    match all {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    }
+}

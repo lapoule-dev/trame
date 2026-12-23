@@ -1,0 +1,485 @@
+//! The `trame` command, run as a user runs it, on real files.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const TRAME: &str = env!("CARGO_BIN_EXE_trame");
+
+/// A description of this crate's tests.
+fn description(name: &str) -> String {
+    format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A real file: the samples of `trame-core`.
+fn sample(name: &str) -> String {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
+    format!("{data}/{name}")
+}
+
+/// A directory of its own for a test, with these files.
+fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("trame-cli-{}-{test}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (name, content) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    dir
+}
+
+/// The exit code, standard output and standard error of a run.
+fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
+    let output = Command::new(TRAME)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    run_in(Path::new("."), args)
+}
+
+/// What the PNG holds, as `struct` and `zlib` of Python 3 read it: a
+/// picture of 3 by 2, eight bits deep, in true colour.
+const PNG_DATA: &str = concat!(
+    r#"{"signature":"89504e470d0a1a0a","chunks":["#,
+    r#"{"length":13,"type":{"name":"ihdr","value":1229472850},"#,
+    r#""body":{"width":3,"height":2,"bit_depth":8,"#,
+    r#""color_type":{"name":"truecolor","value":2},"#,
+    r#""compression":0,"filter":0,"interlaced":0},"crc":303493453},"#,
+    r#"{"length":28,"type":{"name":"idat","value":1229209940},"#,
+    r#""body":"78da636060646266616563e760e0e4e2e6e1e5e3171004000401009a","#,
+    r#""crc":4238922739},"#,
+    r#"{"length":0,"type":{"name":"iend","value":1229278788},"body":"","crc":2923585666}"#,
+    "]}\n"
+);
+
+/// What the WAV holds: two chunks of sixteen bytes.
+const WAV_DATA: &str = concat!(
+    r#"{"magic":"52494646","size":52,"body":{"form":"WAVE","chunks":["#,
+    r#"{"id":"fmt ","size":16,"data":"0100020044ac000010b1020004001000","pad":""},"#,
+    r#"{"id":"data","size":16,"data":"0000ffffe80318fcff7f00800c00f4ff","pad":""}"#,
+    "]}}\n"
+);
+
+#[test]
+fn parse_prints_the_data_of_real_files() {
+    let (png, wav) = (sample("tiny.png"), sample("tiny.wav"));
+    let (code, out, err) = run(&["parse", &description("png.ksy"), &png]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), PNG_DATA, ""));
+    let (code, out, err) = run(&["parse", &description("riff.ksy"), &wav]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), WAV_DATA, ""));
+    // One line for each file, in the order they are given.
+    let (code, out, err) = run(&["parse", &description("png.ksy"), &png, &png]);
+    assert_eq!(
+        (code, out, err),
+        (Some(0), PNG_DATA.repeat(2), String::new())
+    );
+}
+
+#[test]
+fn the_data_is_the_same_whichever_engine_ran() {
+    let files = [
+        ("png.ksy", "tiny.png", PNG_DATA),
+        ("riff.ksy", "tiny.wav", WAV_DATA),
+    ];
+    for (format, file, data) in files {
+        for engine in ["tiered", "compiled", "reference"] {
+            let (format, file) = (description(format), sample(file));
+            // Options go anywhere after the command.
+            let (code, out, err) = run(&["parse", &format, "--engine", engine, &file]);
+            assert_eq!(
+                (code, out.as_str(), err.as_str()),
+                (Some(0), data, ""),
+                "{engine}"
+            );
+            let (code, out, _) = run(&["check", "--engine", engine, &format, &file]);
+            assert_eq!(code, Some(0), "{engine}");
+            assert!(out.ends_with(" bytes\n"), "{engine}: {out}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_not_what_the_description_says_is_null_and_an_error() {
+    let (png, wav) = (sample("tiny.png"), sample("tiny.wav"));
+    let missing = "/nowhere/at/all.png";
+    let (code, out, err) = run(&["parse", &description("png.ksy"), &wav, &png, missing]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, format!("null\n{PNG_DATA}null\n"));
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert_eq!(
+        lines[0],
+        format!("trame: {wav}: not what the description says")
+    );
+    assert!(
+        lines[1].starts_with("trame: /nowhere/at/all.png: "),
+        "{err}"
+    );
+    // The last file alone decides nothing: one that fails is enough.
+    let (code, out, _) = run(&["parse", &description("png.ksy"), &wav, &png]);
+    assert_eq!((code, out), (Some(1), format!("null\n{PNG_DATA}")));
+}
+
+#[test]
+fn check_says_how_much_of_each_file_is_read_and_prints_no_data() {
+    let (png, wav) = (sample("tiny.png"), sample("tiny.wav"));
+    let (code, out, err) = run(&["check", &description("png.ksy"), &png]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(out, format!("{png}: ok, 85 of 85 bytes\n"));
+
+    let missing = "/nowhere/at/all.png";
+    let (code, out, err) = run(&["check", &description("riff.ksy"), &wav, &png, missing]);
+    assert_eq!(code, Some(1));
+    let expected = format!("{wav}: ok, 60 of 60 bytes\n{png}: no\n{missing}: no\n");
+    assert_eq!(out, expected);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert_eq!(
+        lines[0],
+        format!("trame: {png}: not what the description says")
+    );
+    assert!(
+        lines[1].starts_with("trame: /nowhere/at/all.png: "),
+        "{err}"
+    );
+
+    // A description that stops before the end of a file says where.
+    let start = "meta:\n  id: start\nseq:\n  - id: signature\n    size: 8\n";
+    let dir = directory("check", &[("start.ksy", start.as_bytes())]);
+    let start = dir.join("start.ksy");
+    let (code, out, err) = run(&["check", start.to_str().unwrap(), &png]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(out, format!("{png}: ok, 8 of 85 bytes\n"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_commands_write_to_standard_output_and_to_no_file() {
+    let byte = "meta:\n  id: byte\nseq:\n  - id: value\n    type: u1\n";
+    let files: [(&str, &[u8]); 2] = [("byte.ksy", byte.as_bytes()), ("file.bin", &[7])];
+    let dir = directory("output", &files);
+    let held = || {
+        let names = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    let before = held();
+    assert_eq!(before, ["byte.ksy", "file.bin"]);
+    for engine in ["tiered", "compiled", "reference"] {
+        let args = [
+            "parse",
+            "--engine",
+            engine,
+            "byte.ksy",
+            "file.bin",
+            "missing.bin",
+        ];
+        let (code, out, _) = run_in(&dir, &args);
+        assert_eq!((code, out.as_str()), (Some(1), "{\"value\":7}\nnull\n"));
+        let args = ["check", "--engine", engine, "byte.ksy", "file.bin"];
+        let (code, out, _) = run_in(&dir, &args);
+        assert_eq!(
+            (code, out.as_str()),
+            (Some(0), "file.bin: ok, 1 of 1 bytes\n")
+        );
+    }
+    // No option names a file to write.
+    for option in ["--output", "-o"] {
+        let args = ["parse", option, "out.json", "byte.ksy", "file.bin"];
+        let (code, out, err) = run_in(&dir, &args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{option}");
+        let start = format!("trame: unknown option: {option}\n");
+        assert!(err.starts_with(&start), "{err}");
+    }
+    // A name that starts with a dash is a file once it is a path.
+    fs::write(dir.join("-.bin"), [8]).unwrap();
+    let (code, out, _) = run_in(&dir, &["parse", "byte.ksy", "./-.bin"]);
+    assert_eq!((code, out.as_str()), (Some(0), "{\"value\":8}\n"));
+    fs::remove_file(dir.join("-.bin")).unwrap();
+    assert_eq!(held(), before);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn arguments_that_make_no_command_are_refused() {
+    let (format, png) = (description("png.ksy"), sample("tiny.png"));
+    let cases: [(&[&str], &str); 11] = [
+        (&[], "no command"),
+        (&["read", &format, &png], "unknown command: read"),
+        (
+            &["--engine", "compiled", "parse", &format, &png],
+            "unknown command: --engine",
+        ),
+        (&["parse"], "no description"),
+        (&["parse", &format], "no file"),
+        (&["check", &format, "--engine", "compiled"], "no file"),
+        (&["parse", &format, &png, "--engine"], "--engine: no name"),
+        (
+            &["parse", "--engine", "fast", &format, &png],
+            "--engine: unknown engine: fast",
+        ),
+        (&["check", &format, &png, "--root"], "--root: no directory"),
+        (
+            &["check", "--verbose", &format, &png],
+            "unknown option: --verbose",
+        ),
+        (&["check", &format, "-", &png], "unknown option: -"),
+    ];
+    for (args, message) in cases {
+        let (code, out, err) = run(args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+        let start = format!("trame: {message}\n\nusage: trame parse ");
+        assert!(err.starts_with(&start), "{args:?}: {err}");
+        assert!(err.ends_with("(default: where DESCRIPTION is)\n"), "{err}");
+    }
+}
+
+#[test]
+fn a_description_that_gives_no_parser_is_refused() {
+    let png = sample("tiny.png");
+    let refused = "\
+meta:
+  id: t
+seq:
+  - id: kind
+    type: str
+    size: 1
+    encoding: ASCII
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        '\"a\"': u1
+";
+    let dir = directory("refused", &[("t.ksy", refused.as_bytes())]);
+    let description = dir.join("t.ksy");
+    for command in ["parse", "check"] {
+        let (code, out, err) = run(&[command, description.to_str().unwrap(), &png]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
+        let expected = "\
+trame: not said by a plan yet:
+  t/body: expr/a string as a value
+  t/body: switch/case that is not an integer
+";
+        assert_eq!(err, expected, "{command}");
+        let (code, out, err) = run(&[command, "/nowhere/at/all.ksy", &png]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
+        // Where it should be is looked at first.
+        assert!(err.starts_with("trame: /nowhere/at: "), "{err}");
+        let missing = dir.join("missing.ksy");
+        let (code, out, err) = run(&[command, missing.to_str().unwrap(), &png]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
+        let start = format!("trame: {}: ", missing.display());
+        assert!(err.starts_with(&start), "{err}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn imports_are_read_beside_the_description_or_from_the_root() {
+    let first = "\
+meta:
+  id: first
+  imports:
+    - /common/byte
+seq:
+  - id: one
+    type: byte
+";
+    let beside = first.replace("/common/byte", "common/byte");
+    let byte = "meta:\n  id: byte\nseq:\n  - id: value\n    type: u1\n";
+    let other = byte.replace("u1", "s1");
+    let files: [(&str, &[u8]); 5] = [
+        ("formats/first.ksy", first.as_bytes()),
+        ("formats/beside.ksy", beside.as_bytes()),
+        ("formats/common/byte.ksy", byte.as_bytes()),
+        ("common/byte.ksy", other.as_bytes()),
+        ("file.bin", &[0xff]),
+    ];
+    let dir = directory("imports", &files);
+    let formats = dir.join("formats");
+    let unsigned = "{\"one\":{\"value\":255}}\n";
+    let signed = "{\"one\":{\"value\":-1}}\n";
+    // Without a root, `/` is where the description is.
+    let args = ["parse", "formats/first.ksy", "file.bin"];
+    assert_eq!(
+        run_in(&dir, &args),
+        (Some(0), unsigned.into(), String::new())
+    );
+    let args = ["parse", "first.ksy", "../file.bin"];
+    assert_eq!(
+        run_in(&formats, &args),
+        (Some(0), unsigned.into(), String::new())
+    );
+    let args = ["parse", "formats/beside.ksy", "file.bin"];
+    assert_eq!(
+        run_in(&dir, &args),
+        (Some(0), unsigned.into(), String::new())
+    );
+    // With one, it is the root, before or after the description.
+    let args = ["parse", "--root", ".", "formats/first.ksy", "file.bin"];
+    assert_eq!(run_in(&dir, &args), (Some(0), signed.into(), String::new()));
+    let args = ["parse", "formats/first.ksy", "file.bin", "--root", "."];
+    assert_eq!(run_in(&dir, &args), (Some(0), signed.into(), String::new()));
+    let args = ["check", "--root", "..", "first.ksy", "../file.bin"];
+    let expected = "../file.bin: ok, 1 of 1 bytes\n";
+    assert_eq!(
+        run_in(&formats, &args),
+        (Some(0), expected.into(), String::new())
+    );
+    // A root that has no such description.
+    let (code, out, err) = run_in(
+        &dir,
+        &["parse", "--root", "common", "formats/first.ksy", "file.bin"],
+    );
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(err.starts_with("trame: "), "{err}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_engine_that_gives_up_is_an_error_for_that_file_only() {
+    let deep = "\
+meta:
+  id: deep
+seq:
+  - id: more
+    type: u1
+  - id: inner
+    type: deep
+    if: more == 1
+";
+    let files: [(&str, &[u8]); 3] = [
+        ("deep.ksy", deep.as_bytes()),
+        ("deep.bin", &[1; 5000]),
+        ("flat.bin", &[1, 0]),
+    ];
+    let dir = directory("deep", &files);
+    for engine in ["tiered", "compiled", "reference"] {
+        let args = [
+            "parse", "--engine", engine, "deep.ksy", "deep.bin", "flat.bin",
+        ];
+        let (code, out, err) = run_in(&dir, &args);
+        assert_eq!(code, Some(1), "{engine}");
+        assert_eq!(
+            out, "null\n{\"more\":1,\"inner\":{\"more\":0}}\n",
+            "{engine}"
+        );
+        assert_eq!(
+            err,
+            "trame: deep.bin: operations nested more than 1024 deep\n"
+        );
+        let args = [
+            "check", "--engine", engine, "deep.ksy", "deep.bin", "flat.bin",
+        ];
+        let (code, out, err) = run_in(&dir, &args);
+        assert_eq!(code, Some(1), "{engine}");
+        assert_eq!(
+            out, "deep.bin: no\nflat.bin: ok, 2 of 2 bytes\n",
+            "{engine}"
+        );
+        assert_eq!(
+            err,
+            "trame: deep.bin: operations nested more than 1024 deep\n"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn parse_says_which_instances_it_does_not_print() {
+    let source = "\
+meta:
+  id: t
+seq:
+  - id: a
+    type: u1
+instances:
+  far:
+    pos: 0
+    type: u1
+  further:
+    pos: 1
+    type: u1
+";
+    let files: [(&str, &[u8]); 2] = [("t.ksy", source.as_bytes()), ("file.bin", &[7, 8])];
+    let dir = directory("unread", &files);
+    let (code, out, err) = run_in(&dir, &["parse", "t.ksy", "file.bin"]);
+    assert_eq!((code, out.as_str()), (Some(0), "{\"a\":7}\n"));
+    let expected = "trame: instances read at a position are not printed: t/far, t/further\n";
+    assert_eq!(err, expected);
+    // Checking prints no data: nothing is missing from it.
+    let (code, out, err) = run_in(&dir, &["check", "t.ksy", "file.bin"]);
+    let expected = "file.bin: ok, 1 of 2 bytes\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Names that are not text are names all the same.
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_text_is_a_file_or_an_error_and_never_a_crash() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let byte = "meta:\n  id: byte\nseq:\n  - id: value\n    type: u1\n";
+    let dir = directory("names", &[("byte.ksy", byte.as_bytes())]);
+    let name = || OsString::from_vec(vec![b'f', 0xff, b'.', b'b']);
+    let nowhere = || OsString::from_vec(vec![b'd', 0xfe]);
+    let text = |part: &str| OsString::from(part);
+    // Some file systems only take names that are text: the file is then
+    // missing, which is an error of that file like any other.
+    let written = fs::write(dir.join(name()), [9]).is_ok();
+    let (code, out, err) = run_in(&dir, &[text("parse"), text("byte.ksy"), name()]);
+    match written {
+        true => assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Some(0), "{\"value\":9}\n", "")
+        ),
+        false => assert_eq!((code, out.as_str()), (Some(1), "null\n"), "{err}"),
+    }
+    for (args, code) in [
+        (vec![name()], 2),
+        (
+            vec![
+                text("parse"),
+                text("--engine"),
+                name(),
+                text("byte.ksy"),
+                name(),
+            ],
+            2,
+        ),
+        (vec![text("parse"), name(), name()], 2),
+        (
+            vec![
+                text("check"),
+                text("--root"),
+                nowhere(),
+                text("byte.ksy"),
+                name(),
+            ],
+            2,
+        ),
+    ] {
+        let (found, out, err) = run_in(&dir, &args);
+        assert_eq!((found, out.as_str()), (Some(code), ""), "{args:?}: {err}");
+        assert!(err.starts_with("trame: "), "{args:?}: {err}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

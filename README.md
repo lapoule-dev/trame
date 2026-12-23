@@ -184,14 +184,41 @@ designed, not built yet:
 
 On the way to discovery, the engine gives something useful by itself: an
 optimised native parser from the `.ksy` description of a known format, with
-no source to generate and build. A library first, then a command:
+no source to generate and build. A library first (`trame_cli::Parser`), then
+a command:
 
 ```sh
-trame parse format.ksy file...   # what the file holds, as JSON: the fields and their data
+trame parse format.ksy file...   # what each file holds, as JSON: the fields and their data
 trame check format.ksy file...   # only whether each file is what the description says
 ```
 
-The commands are not there yet: they are the next thing to land.
+On a real PNG of 3 by 2 pixels, with a description kept in this repository:
+
+```sh
+cargo run -q -p trame-cli -- parse \
+  crates/trame-cli/tests/data/png.ksy crates/trame-core/tests/data/tiny.png
+```
+
+```json
+{"signature":"89504e470d0a1a0a","chunks":[
+  {"length":13,"type":{"name":"ihdr","value":1229472850},
+   "body":{"width":3,"height":2,"bit_depth":8,
+           "color_type":{"name":"truecolor","value":2},
+           "compression":0,"filter":0,"interlaced":0},
+   "crc":303493453},
+  {"length":28,"type":{"name":"idat","value":1229209940},
+   "body":"78da636060646266616563e760e0e4e2e6e1e5e3171004000401009a",
+   "crc":4238922739},
+  {"length":0,"type":{"name":"iend","value":1229278788},"body":"","crc":2923585666}]}
+```
+
+The command prints it on one line, one line for each file. The data is the
+same whichever engine read the file: compiled code once it pays, which is
+the default, the reference engine with `--engine reference`, compiled code
+from the first byte with `--engine compiled`. A test holds them to it.
+
+Not there yet: instances, and the constructs the lowering still refuses,
+which the command names when it meets one.
 
 ## Roadmap
 
