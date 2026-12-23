@@ -287,6 +287,12 @@ interface. A proven crate is the start; an implementation of trame replaces
 it only with the measure that shows it faster, on real data, and the same
 bytes out.
 
+The interface is the crate `trame-codec`: a codec is a number, bytes go in,
+a buffer of the caller comes out with a bound on what it may hold, and an
+error is a kind and a place. The first measure kept a proven crate for each
+codec (report of 2026-12-22 on the codecs; section 14, point 47). No engine
+calls it yet: that is step 4 of 11.1.
+
 ### 5.7 Composite nodes
 
 Above the base grammar, composite nodes can be built: named structures made
@@ -1594,6 +1600,50 @@ Raised by the decision on what parsing gives (5.9):
     computed instance whose `if` does not hold is nothing for Kaitai,
     and a number for trame (point 22). On a number cast to a type that
     cannot hold it (point 42) the suite is silent.
+47. **Codecs (5.6).** Decided (2026-12-22): one interface, trame's own
+    codec where it is measured faster, a proven crate otherwise. As
+    built in `trame-codec`, to confirm:
+    - the crates kept: `base64` (its engine with vector instructions)
+      and `faster-hex` for the texts, `zlib-rs` for deflate, zlib and
+      gzip, `lz4_flex` for the frames of LZ4, `ruzstd` for Zstandard.
+      All are Rust alone, with no C to build; several hold `unsafe` of
+      their own, and `trame-codec` itself forbids it. `base64-simd` and
+      `hex-simd` were often measured faster still: they are not kept,
+      their last release being of December 2022;
+    - base64 and hex written by trame are slower than the crates from
+      256 bytes on, and as fast or faster on 16 and 57 bytes. They stay
+      with the bench and with tests that they give the same bytes. To
+      settle: whether texts that short are worth a second path, which
+      the decision would call for; the measure was made on a busy
+      machine, where a few nanoseconds are not a result;
+    - one call reads one stream: a member of gzip, a frame of LZ4 or of
+      Zstandard. Bytes after its end are not an error: the count of
+      bytes taken is given, and the caller reads on. A frame that says
+      it is to be skipped is taken and gives nothing;
+    - base64 is decoded with its padding whole or absent, and with bits
+      left over that are not zero; line breaks are carriage returns and
+      line feeds, anywhere, and an encoder takes no other end of line,
+      where the model allows any bytes;
+    - no data may come out longer than the bound the caller gives: more
+      is an error found before room is made for it;
+    - two holes of the crates are closed in `trame-codec`: the checksum
+      of Zstandard is compared, and a frame of LZ4 cut between two
+      blocks is truncated.
+
+    What the exact level of the round trip (5.6) can and cannot have.
+    Base64 and hex are written again the same by any encoder once the
+    settings are known. Deflate is written again the same only by the
+    encoder that wrote it: `zlib-rs` gave the bytes of zlib 1.3 at
+    levels 1 to 9 with the strategies 2 and 3 and at level 0, and those
+    of zlib-ng 2.3 at levels 2 to 4 and 7 to 9, on the inputs tried;
+    with the default strategy of zlib it does not. LZ4 and Zstandard
+    are written again only as this version of their crate writes them,
+    and take no setting: the model allows them an effort and a window,
+    which their encoders refuse by name. So most compressed layers of
+    real files will be frozen, until an encoder that writes as zlib
+    does is there. Missing in the model: a line end after the last
+    line, which the `base64` command writes, and the name and the date
+    of a gzip header.
 
 ## 15. References
 

@@ -251,6 +251,9 @@ crates/
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
+  trame-codec   byte codecs behind one interface: base64, hex, deflate,
+                zlib, gzip, LZ4, Zstandard; each a proven crate, next to a
+                bench that measures it against what trame wrote
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
                 and when that pays (tiers), kept on disk for other
                 processes (store), checked against the reference engine;
