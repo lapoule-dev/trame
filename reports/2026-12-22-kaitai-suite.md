@@ -36,7 +36,7 @@ first structure, then one more field, which matches only when the two
 sides are equal. The description that is judged is left as it is, so
 that `_root`, `_parent`, the size of a type and a cast mean there what
 they mean without the question (brief, section 14, point 62). That can
-be asked for 212 of the 331 asserts concerned; for the others the
+be asked for 305 of the 331 asserts concerned; for the others the
 output names the construct that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
@@ -47,17 +47,17 @@ the error expected: the 33 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 304 |
-| refused: the description is not lowered | 9 |
-| not judged: what could be judged holds, an assert could not be | 5 |
+| passes | 309 |
+| refused: the description is not lowered | 6 |
+| not judged: what could be judged holds, an assert could not be | 3 |
 | fails | 0 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 372 asserts on bytes that were read, 1 356 hold. Of the 304 that
-pass, 270 pass on values and 34 on an error expected.
+Of the 1 393 asserts on bytes that were read, 1 383 hold. Of the 309 that
+pass, 275 pass on values and 34 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -109,12 +109,10 @@ type, a stream or an array; `imports_cast_to_imported` and
 `imports_cast_to_imported2`; `imports_params_def_usertype_imported`
 and `imports_params_def_array_usertype_imported`; and `io_local_var`.
 The fourteenth is `enum_to_i_class_border_1`, 3 asserts of 3, where
-one was not judged for an instance left unread. Three of the fourteen
-pass on the evaluator alone: every assert of
+one was not judged for an instance left unread. Three of the fourteen,
 `params_pass_array_int`, `params_pass_array_str` and
-`params_pass_array_struct` is on an element or on the size of an
-array, which no engine works out yet; the engines say only that the
-bytes match.
+`params_pass_array_struct`, passed on the evaluator alone until arrays
+were asked as values (point 76): the engines confirm them since.
 
 Four more pass since what bytes and strings are asked for is a number
 kept where the field is read (point 75): `repeat_until_bytes` and
@@ -126,6 +124,15 @@ And the engines confirm 58 asserts more, 212 where 154: 17 of
 of `combine_bytes`, `str_literals2` and `type_ternary_2nd_falsy`, 2
 each of `expr_3` and `expr_bytes_cmp`, and one each of `expr_0`,
 `expr_1`, `expr_2` and `expr_to_i_trailing`.
+
+Five more pass since bytes and strings that are read are compared with
+each other (point 78). Three were refused: `repeat_until_term_bytes`
+and `repeat_until_term_struct`, 9 asserts of 9 each, and
+`switch_else_only`, 3 of 3. Two were not judged for some of their
+asserts: `expr_bytes_cmp`, 10 of 10, and `expr_str_encodings`, 7 of 7.
+The engines confirm 93 asserts more, in three steps: 249 with arrays as
+values (point 76), 287 with bytes and strings compared, 305 with floats
+(point 80).
 
 ## What fails, by cause
 
@@ -187,12 +194,11 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 22 of the 304 rest in part on the evaluator alone, for a computed value
-  that no engine works out: the output lists them by construct.
-- 16 asserts in 5 specifications are not judged: an instance left
-  unread (7); a text made from a list of numbers, which the evaluator
-  does not do (1); a cast to a type of a choice (3); the order of bytes
-  against a written list (5). Text in IBM437 and in Shift_JIS, which
+- 6 of the 309 rest in part on the evaluator alone, for 16 asserts on a
+  computed value that no engine works out: the output lists them by
+  construct.
+- 10 asserts in 3 specifications are not judged: an instance left
+  unread (7) and a cast to a type of a choice (3). Text in IBM437 and in Shift_JIS, which
   trame gave as bytes, is judged since point 71.
 - The 156 descriptions that a parser must refuse (`formats_err`) are not
   run.

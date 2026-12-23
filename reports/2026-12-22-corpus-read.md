@@ -29,32 +29,31 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 286 of the 303,
-the same answer for each, and the same data, as JSON, for the 242 files
+**The two engines agree on every file they both read**: 289 of the 303,
+the same answer for each, and the same data, as JSON, for the 245 files
 that match their description and are at most 1 MiB. The 12 larger ones
 are checked and not written out. 18 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
-The other 17 files are not read yet. 3 are of one format whose
-description is not lowered, `nix_nar`. 14 are text, of three types that have no
+The other 14 files are not read yet. They are text, of three types that have no
 description and that the model has no structure for: `text/base64`,
 `text/c`, `text/csv`. They are in the corpus for the steps to come. The
 12 files of `text/json`, `text/plain` and `text/yaml` have no
 description either: since the eleventh measure they are read with the
 structures the model holds for those syntaxes.
 
-Sixteen measures were taken, each with the commands above:
+Nineteen measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams | With values handed between structures | With more numbers kept by a rule, and deeper nesting | With a structure, a stream or an array handed to a type | With what bytes and strings are asked for |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 | 126 | 128 | 129 | 137 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 | 114 | 117 | 117 | 117 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 | 26 | 26 | 28 | 30 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 | 21 | 16 | 13 | 3 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 | 14 | 14 | 14 | 14 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams | With values handed between structures | With more numbers kept by a rule, and deeper nesting | With a structure, a stream or an array handed to a type | With what bytes and strings are asked for | With what an array is asked for as a whole | With bytes and strings compared with each other, and with floats |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 | 126 | 128 | 129 | 137 | 137 | 140 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 | 114 | 117 | 117 | 117 | 117 | 117 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 | 26 | 26 | 28 | 30 | 30 | 30 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 | 21 | 16 | 13 | 3 | 3 | 0 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 | 14 | 14 | 14 | 14 | 14 | 14 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -506,6 +505,18 @@ looked for. Read on the bytes, by hand.
 The three files of `nix_nar` stay refused, for an order between the
 names of two entries, alone.
 
+## What arrays, bytes compared and floats bring
+
+No file is read less at any of these three measures, and no file that
+was read says anything else.
+
+At the seventeenth (point 76), the plan of `ttf` leaves no instance
+unread: its file gives 219 521 bytes of 372 120 to a field where it gave
+852. At the eighteenth (point 78), the three files of `nix_nar` are read
+whole, every byte given to a field: 120, 856 and 2 416. At the nineteenth
+(point 80) nothing changes: the corpus has no file of `avantes_roh60`,
+the one description that waited for floats.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -535,14 +546,15 @@ position, -8. They now say "its position is not in its stream".
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 242 files that match and are at most 1 MiB.
+counted for the 245 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 140 of 242 |
-| Bytes given to a field, in those 242 files | 4 888 168 of 7 989 521 |
+| Files of which every byte is given to a field | 143 of 245 |
+| Bytes given to a field, in those 245 files | 5 110 229 of 7 992 913 |
 
-That is 61.2 % of the bytes, where the fifteenth measure had 60.4 % of
+That is 63.9 % of the bytes, where the sixteenth measure had 61.2 % of
+those of 242 files, the fifteenth 60.4 % of
 those of 234 files, the thirteenth 56.9 % of
 those of 229 files and the seventh 60.6 % of those of 203: twelve files
 more were read after the seventh without the
@@ -555,9 +567,11 @@ counted, with 643 244 bytes given of 647 244, nearly all of them in
 one file of `gguf`, and eight give 1 801 more. At the fifteenth one
 file more is counted, with 2 518 bytes given of 2 614, and one gives 5
 more. At the sixteenth eight files more are counted, with 71 790 bytes
-given of 118 814, and the file of `icc_4` gives 60 716 more. The table
+given of 118 814, and the file of `icc_4` gives 60 716 more. At the seventeenth the file
+of `ttf` gives 218 669 more, and at the eighteenth three files more are
+counted, with their 3 392 bytes all given. The table
 of types gives
-both for each type. A file read whole is not always one of the 140: bytes of a sized field that nothing inside reads belong to no
+both for each type. A file read whole is not always one of the 143: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.
@@ -598,5 +612,5 @@ read is beyond it.
   right to be refused; four say what those structures lack: UTF-8 in
   plain text, and the block scalars, the flow style and the several
   documents of YAML (brief, section 14, point 63).
-- The gate of the corpus asks for every byte given to a field: 136 files
-  of the 233 measured are there, and 60.4 % of their bytes.
+- The gate of the corpus asks for every byte given to a field: 143 files
+  of the 245 measured are there, and 63.9 % of all their bytes are given.

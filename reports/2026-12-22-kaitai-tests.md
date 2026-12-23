@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 189 | 257 | 321 |
-| of which nothing is left unread | 186 | 255 | 319 |
+| Lowered to a plan | 191 | 257 | 324 |
+| of which nothing is left unread | 189 | 255 | 322 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,15 +70,13 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 18 of the 339.** All the lines of the output:
+**Of the lowering, 15 of the 339.** All the lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | Parameters on the first type | 7 | 7 |
 | A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 4 |
-| Bytes compared with bytes that are read | 2 | 2 |
-| Bytes as a value | 1 | 1 |
 
 `xor` stood in the way of 16 descriptions, `rol` of 3, `ror` and `zlib`
 of 2 each: twenty descriptions are lowered since bytes are decoded
@@ -100,12 +98,14 @@ the way of 3, their size and one of their elements of one each:
 three descriptions are lowered since what bytes and strings are
 asked for is a number kept where the field is read (point 75),
 `repeat_until_bytes`, `repeat_until_bytes_pad` and
-`valid_fail_contents_inst`. What is left, the two lines above that
-are not constructs aside, is three descriptions: two that compare
-bytes with the bytes of the element before, and `switch_else_only`,
-a choice on bytes whose only case is the one for everything else.
+`valid_fail_contents_inst`. Three more are lowered since bytes that are
+read are compared with each other (point 78): `repeat_until_term_bytes`
+and `repeat_until_term_struct`, which compare an element with the one
+before it, and `switch_else_only`, a choice on bytes whose only case is
+the one for everything else. The two lines above that call code from
+outside aside, only parameters on the first type are left.
 
-Two of the 321 descriptions that are lowered leave instances unread,
+Two of the 324 descriptions that are lowered leave instances unread,
 and the output says what keeps them: decoded bytes read from outside
 the structure that decodes them, five instances in
 `process_repeat_usertype_dynarg_rotate` and two in
