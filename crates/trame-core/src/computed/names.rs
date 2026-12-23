@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::Lowered;
-use crate::model::check::parts;
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Process, Repeat, Size, Type, What,
@@ -290,7 +289,7 @@ pub(super) fn each_name<'e>(expr: &'e Expr, on: &mut impl FnMut(&'e str, bool)) 
             Expr::Member(_, name) | Expr::Call(_, name, _) => on(name, true),
             _ => {}
         }
-        left.extend(parts(expr));
+        left.extend(expr.parts());
     }
 }
 

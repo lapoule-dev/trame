@@ -637,31 +637,13 @@ fn too_deep(entries: &[Vec<Entry>]) -> Vec<Fault> {
 
 // Expressions.
 
-/// What an expression is made of, in the order it is written.
-pub(crate) fn parts(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::Str(_)
-        | Expr::Bool(_)
-        | Expr::Name(_)
-        | Expr::EnumLit { .. }
-        | Expr::SizeOf { .. } => Vec::new(),
-        Expr::Array(items) | Expr::Interp(items) => items.iter().collect(),
-        Expr::Unary(_, inner) | Expr::Member(inner, _) | Expr::Cast(inner, _) => vec![inner],
-        Expr::Binary(_, a, b) | Expr::Index(a, b) => vec![a, b],
-        Expr::Ternary(cond, then, other) => vec![cond, then, other],
-        Expr::Call(base, _, args) => std::iter::once(&**base).chain(args).collect(),
-    }
-}
-
 fn nests_too_deep(expr: &Expr) -> bool {
     let mut left = vec![(expr, 1)];
     while let Some((expr, depth)) = left.pop() {
         if depth > MAX_DEPTH {
             return true;
         }
-        left.extend(parts(expr).into_iter().map(|part| (part, depth + 1)));
+        left.extend(expr.parts().into_iter().map(|part| (part, depth + 1)));
     }
     false
 }
@@ -719,7 +701,7 @@ fn reaches_up(expr: &Expr) -> (usize, usize) {
             Some(Base::Root(up)) => from_first = from_first.max(up),
             None => {}
         }
-        left.extend(parts(expr));
+        left.extend(expr.parts());
     }
     (most, from_first)
 }
@@ -1808,7 +1790,7 @@ impl<'r, 'a> Checker<'r, 'a> {
                 }
                 _ => {}
             }
-            left.extend(parts(expr).into_iter().rev());
+            left.extend(expr.parts().into_iter().rev());
         }
         Ok(())
     }

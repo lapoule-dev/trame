@@ -95,6 +95,55 @@ pub enum Expr {
     Interp(Vec<Expr>),
 }
 
+impl Expr {
+    /// What it is made of, in the order it is written.
+    pub fn parts(&self) -> Vec<&Expr> {
+        match self {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Bool(_)
+            | Expr::Name(_)
+            | Expr::EnumLit { .. }
+            | Expr::SizeOf { .. } => Vec::new(),
+            Expr::Array(items) | Expr::Interp(items) => items.iter().collect(),
+            Expr::Unary(_, inner) | Expr::Member(inner, _) | Expr::Cast(inner, _) => vec![inner],
+            Expr::Binary(_, a, b) | Expr::Index(a, b) => vec![a, b],
+            Expr::Ternary(cond, then, other) => vec![cond, then, other],
+            Expr::Call(base, _, args) => std::iter::once(&**base).chain(args).collect(),
+        }
+    }
+
+    /// Puts what `with` gives in place of each part, or of the whole, that
+    /// it gives something for. What is put there is not looked at again.
+    pub fn put(&mut self, with: &dyn Fn(&Expr) -> Option<Expr>) {
+        let mut todo = vec![self];
+        while let Some(expr) = todo.pop() {
+            if let Some(value) = with(expr) {
+                *expr = value;
+                continue;
+            }
+            match expr {
+                Expr::Int(_)
+                | Expr::Float(_)
+                | Expr::Str(_)
+                | Expr::Bool(_)
+                | Expr::Name(_)
+                | Expr::EnumLit { .. }
+                | Expr::SizeOf { .. } => {}
+                Expr::Unary(_, one) | Expr::Member(one, _) | Expr::Cast(one, _) => todo.push(one),
+                Expr::Binary(_, a, b) | Expr::Index(a, b) => todo.extend([&mut **a, &mut **b]),
+                Expr::Ternary(a, b, c) => todo.extend([&mut **a, &mut **b, &mut **c]),
+                Expr::Call(base, _, args) => {
+                    todo.push(base);
+                    todo.extend(args);
+                }
+                Expr::Array(items) | Expr::Interp(items) => todo.extend(items),
+            }
+        }
+    }
+}
+
 /// Adds text to the parts of a string with values inside it: to the text
 /// they end with, when they end with one.
 pub(super) fn add_text(parts: &mut Vec<Expr>, text: &str) {
