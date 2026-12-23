@@ -193,3 +193,38 @@ instances: {i: {value: \"a::e::seven.to_i\"}}
         r#"{"z":{"x":1},"y":{"v":{"x":2},"w":{"name":"seven","value":7}},"i":7}"#
     );
 }
+
+#[test]
+fn the_size_of_a_type_is_that_of_its_bits_added_up() {
+    // Reading `p` takes three bytes: `y` starts at one.
+    let keys = "types:
+  p: {seq: [{id: x, type: b4}, {id: y, type: u1}, {id: w, type: b4}]}
+  q: {seq: [{id: v, type: p}, {id: u, type: b1}]}
+instances:
+  a: {value: sizeof<p>}
+  b: {value: z._sizeof}
+  c: {value: bitsizeof<p>}
+  d: {value: sizeof<q>}
+  e: {value: bitsizeof<q>}
+";
+    let fields =
+        "  - {id: z, type: p}\n  - {id: n, size: sizeof<p>}\n  - {id: m, size: z._sizeof - 1}\n";
+    assert_eq!(
+        read(&seq(fields, keys), &[0x12, 3, 0x45, 6, 7, 8]),
+        "{\"z\":{\"x\":1,\"y\":3,\"w\":4},\"n\":\"0607\",\"m\":\"08\",\
+         \"a\":2,\"b\":2,\"c\":16,\"d\":3,\"e\":17}"
+    );
+    // An element is found by what reading those before it takes.
+    let keys = "types:
+  p: {seq: [{id: x, type: b4}, {id: y, type: u1}, {id: w, type: b4}, {id: v, type: u1}]}
+";
+    let fields = "  - {id: z, type: p, repeat: expr, repeat-expr: 2}
+  - {id: n, size: 'z[1].y'}
+  - {id: m, size: sizeof<p>}
+";
+    assert_eq!(
+        read(&seq(fields, keys), &[0, 1, 2, 3, 0, 1, 0, 4, 5, 6, 7, 8]),
+        "{\"z\":[{\"x\":0,\"y\":1,\"w\":0,\"v\":3},{\"x\":0,\"y\":1,\"w\":0,\"v\":4}],\
+         \"n\":\"05\",\"m\":\"060708\"}"
+    );
+}

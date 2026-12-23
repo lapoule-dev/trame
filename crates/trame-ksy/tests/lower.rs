@@ -1250,7 +1250,7 @@ seq:
   - id: f
     size: bitsizeof<b3> + bitsizeof<b12le> + bitsizeof<pair> - 38
   - id: g
-    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 25
+    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 20
   - id: h
     size: sizeof<t::head::far> + later._sizeof
   - id: head
