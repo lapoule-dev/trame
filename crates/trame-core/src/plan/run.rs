@@ -5,7 +5,9 @@
 
 use super::explain::{Reason, Step as Named};
 use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
-use super::{Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, Num, Op, Plan, PlanError};
+use super::{
+    Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, PlanError, Rule,
+};
 use std::fmt;
 
 /// The most fields a run holds at once, those of what fails later
@@ -264,9 +266,13 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
             end: input.len(),
         },
     };
-    let step = match plan.rules[0].slots {
-        ..=LEVEL_SLOTS => machine.rule::<false, Few>(0, &mut [0; LEVEL_SLOTS], 0, input.len(), 0),
-        slots => machine.rule::<false, [i64]>(0, &mut vec![0; slots], 0, input.len(), 0),
+    // The first rule is entered without asking how deep it goes: no rule
+    // alone goes deeper than a run may.
+    const { assert!(MAX_SLOTS / LEVEL_SLOTS + MAX_NESTING <= MAX_DEPTH) };
+    let (first, end) = (&plan.rules[0], input.len());
+    let step = match first.slots {
+        ..=LEVEL_SLOTS => machine.rule::<false, Few>(first, &mut [0; LEVEL_SLOTS], 0, end, 0),
+        slots => machine.rule::<false, [i64]>(first, &mut vec![0; slots], 0, end, 0),
     };
     let mut streams = machine.streams.into_list();
     let answer = match step {
@@ -464,22 +470,19 @@ struct Machine<'a, W> {
 // and for one that has more. A plan whose rules all have few runs the first
 // alone.
 impl<W: Watch> Machine<'_, W> {
-    /// Runs a rule whose call stands at depth `depth`. Its slots hold the
-    /// arguments of the call, then zeros: they are made by the call, so that
-    /// the stack holds them once for each rule being run.
+    /// Runs a rule whose call stands at depth `depth`, and found there that
+    /// the rule goes no deeper than a run may. Its slots hold the arguments
+    /// of the call, then zeros: they are made by the call, so that the stack
+    /// holds them once for each rule being run.
     fn rule<const S: bool, F: Slots + ?Sized>(
         &mut self,
-        index: usize,
+        rule: &Rule,
         slots: &mut F,
         pos: usize,
         limit: usize,
         depth: usize,
     ) -> Step {
-        if depth + self.depths[index] > MAX_DEPTH {
-            return Err(Stop::TooDeep);
-        }
         self.step(1)?;
-        let rule = &self.plan.rules[index];
         // The operations of a rule stand below the levels of its slots.
         let at = Place {
             pos,
@@ -871,6 +874,8 @@ impl<W: Watch> Machine<'_, W> {
         }
     }
 
+    /// Calls a rule. The call looks at the rule once, here: for how deep it
+    /// goes, for how many slots it has, and to run it.
     #[inline(never)]
     fn call<const S: bool, F: Slots + ?Sized>(
         &mut self,
@@ -880,21 +885,37 @@ impl<W: Watch> Machine<'_, W> {
         slots: &mut F,
         at: Place,
     ) -> Step {
-        if self.wide(rule) {
+        if at.depth + self.depths[rule] > MAX_DEPTH {
+            return Err(Stop::TooDeep);
+        }
+        let rule = &self.plan.rules[rule];
+        if rule.slots > LEVEL_SLOTS {
             return self.call_wide::<S, F>(rule, args, into, slots, at);
         }
         let mut values = [0; LEVEL_SLOTS];
-        for (value, arg) in values.iter_mut().zip(args) {
-            *value = self.num::<S, F>(arg, slots, at);
+        if !args.is_empty() {
+            self.hand::<S, F>(args, slots, at, &mut values);
         }
         let end = self.rule::<S, Few>(rule, &mut values, at.pos, at.limit, at.depth)?;
         self.keep(into, slots);
         Ok(end)
     }
 
-    /// Whether a rule has more slots than a call keeps on the stack.
-    fn wide(&self, rule: usize) -> bool {
-        self.plan.rules[rule].slots > LEVEL_SLOTS
+    /// Works out the arguments of a call, into the first slots of the rule
+    /// it calls. Out of line, as [`Machine::give`] is: a call that hands
+    /// nothing does not come here, and the frame of a call holds nothing of
+    /// this while the rule runs.
+    #[inline(never)]
+    fn hand<const S: bool, F: Slots + ?Sized>(
+        &self,
+        args: &[Num],
+        slots: &F,
+        at: Place,
+        values: &mut Few,
+    ) {
+        for (value, arg) in values.iter_mut().zip(args) {
+            *value = self.num::<S, F>(arg, slots, at);
+        }
     }
 
     /// Calls a rule that has more slots than a call keeps on the stack: as
@@ -903,13 +924,13 @@ impl<W: Watch> Machine<'_, W> {
     #[inline(never)]
     fn call_wide<const S: bool, F: Slots + ?Sized>(
         &mut self,
-        rule: usize,
+        rule: &Rule,
         args: &[Num],
         into: &[Option<usize>],
         slots: &mut F,
         at: Place,
     ) -> Step {
-        let mut values = vec![0; self.plan.rules[rule].slots];
+        let mut values = vec![0; rule.slots];
         for (value, arg) in values.iter_mut().zip(args) {
             *value = self.num::<S, F>(arg, slots, at);
         }

@@ -137,8 +137,8 @@ pub const MAX_NESTING: usize = 256;
 /// per level of operations, and a number that stands deeper counts for the
 /// levels it takes the stack of. Under the deepest calls, the deepest
 /// numbers that count for nothing were measured to bring what
-/// [`MAX_DEPTH`] says a run needs to 1908 KiB in a debug build (1900 are
-/// not enough) and 463 KiB in a release build.
+/// [`MAX_DEPTH`] says a run needs to 1732 KiB in a debug build (1724 are
+/// not enough) and 367 KiB in a release build.
 pub const SHALLOW: usize = 32;
 
 /// How deep operations may nest at run time, counting through calls.
@@ -148,7 +148,7 @@ pub const SHALLOW: usize = 32;
 ///
 /// The reference engine recurses once per level. What takes the most stack
 /// is a rule that only calls another: at this depth such rules were measured
-/// to need 1884 KiB in a debug build (1876 are not enough) and 455 KiB in a
+/// to need 1708 KiB in a debug build (1700 are not enough) and 359 KiB in a
 /// release build, so the 2 MiB of an ordinary thread are enough. A rule
 /// that keeps many numbers counts for as many levels as it takes the stack
 /// of: the deepest run of such rules was measured to need less.
