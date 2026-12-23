@@ -2651,7 +2651,8 @@ Raised by the decision on what parsing gives (5.9):
     - `Tree::find_type` looks a name up among the types beside it one
       by one, so with n types beside each other the check still grows
       as the square, and `Deps::of` and the lowering pay it too: it
-      wants an index in `model/tree.rs`;
+      wants an index in `model/tree.rs` (point 72 gives it one;
+      the lowering has a lookup of its own, not changed);
     - the lowering of text asks `faults` for `NeverMoves` alone: if
       the check gave up it would see none;
     - `Library::define` with a placeholder first (point 43) was met
@@ -2909,6 +2910,90 @@ Raised by the decision on what parsing gives (5.9):
       evaluator makes no text from a list of numbers, and decodes
       ASCII and UTF-8 only;
     - the judge tells a string with no encoding as "text in null".
+
+72. **A type is found among those beside it by halving (points 61
+    and 67).** As built in `model/tree.rs` and `model/check.rs`, to
+    confirm. It answers the first thing point 67 raised.
+
+    **The lookup.** `Tree::find_type` compared the name it was given
+    with each type nested in a type, one by one, and made the list of
+    the imports again at each call. The tree now keeps, for each
+    type, the types nested in it sorted by name, and for each
+    description the first types of those it imports, sorted the same
+    way: a name is found by halving. The rules are those the lookup
+    had, each held by a test against the lookup as it was, which is
+    kept in the test file: from a type outwards, the nearest wins;
+    the first type of a description is known by its own name in all
+    of the description, after the types nested in it; then come the
+    imports of the description the name is written in, and only
+    those; the further names of a path go inwards only; a type hides
+    those of its name further out, and what they hold with them.
+
+    Chosen by the worker, to confirm:
+    - of two types of one name beside each other, the first written
+      is found and the second cannot be named; of two descriptions
+      imported under one name, the first imported. It is what the
+      lookup did, and a stable sort keeps it. Whether a description
+      can hold two such types at all was not looked into;
+    - sorted lists and halving, not a hash map: the count of
+      comparisons is then exact, and the same at every run;
+    - the work is counted, not timed. `Tree::new_counted` and
+      `Tree::find_type_counted` give the comparisons made: they are
+      public, two more names on the surface of the model, so that a
+      test from outside the crate sees them;
+    - the lists are made for every type when the tree is made,
+      whether a name is looked up or not.
+
+    **The bound.** Among k types beside each other, a lookup compares
+    two names more, at most, than k has bits: tested for k up to
+    100 000, and for up to 20 000 imports. Sorting k names compares
+    no more than 2 k times the bits of k. A lookup still grows with
+    how deep the type is nested, which the stored form bounds at 64,
+    and with the length of the path.
+
+    **What a composite reads as a tree.** For each use of a
+    composite, the check went over every field of the description of
+    that composite to see whether a type parameter is read as the
+    tree of a syntax. It now looks at the fields of every description
+    once, when it starts.
+
+    **Measured** by the worker, a release build, a busy machine, one
+    run each, by measures that are in the test file and are not run
+    with the tests (`cargo test --release -p trame-core --test
+    tree_index -- --ignored --nocapture times_`); "before" is the
+    same measure with the two files as they were. With 25 600 types
+    beside each other, each reading the last: what the types depend
+    on, 6 384 ms before and 17 after; their hashes, 6 466 and 36; the
+    check, 35 572 and 76. The check of 102 400 uses of a composite:
+    23 154 ms and 535. Making the tree of those 25 600 types takes
+    3.5 to 4.7 ms where it took 1.1 to 1.6. Two tests hold a time
+    themselves, 60 s: 60 000 types beside each other, and 120 000
+    uses of a composite; the worker saw each fail on the code as it
+    was.
+
+    **The same answers.** While the work was done, the lookup as it
+    was ran beside the new one, and the two answers were compared:
+    the same on the 533 descriptions of the two repositories (14 945
+    lookups), on every library the tests of the workspace build
+    (3 814 671), and on 200 000 libraries drawn (194 691 618). That
+    probe is not committed; a test draws 1 000 libraries and holds
+    the tree to the lookup as it was. The measures of the reports
+    are the same bytes before and after.
+
+    Raised, not changed:
+    - the lowering has a lookup of its own (`lower/names.rs`), still
+      one by one: lowering 25 600 types that each read the last takes
+      about a minute, before and after. The few lookups counted on
+      the 533 descriptions are for that reason;
+    - the check compares the alternatives of a choice two by two
+      (`reads_first`): one choice of 12 800 alternatives that are
+      types takes 39 s to check. A measure is committed, no change;
+    - the hash of a ring of types writes the whole ring once for
+      each of its members: 24 s for a ring of 25 600;
+    - `Tree::find_enum` goes over the enums of a type one by one, and
+      the check over the fields of a type to find one by its name:
+      3.3 s for 25 600 enums in one type, 9.9 s for 25 600 fields
+      that each name the last.
 
 ## 15. References
 

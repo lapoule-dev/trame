@@ -5,6 +5,23 @@
 //! type does not say (byte order, bit order, encoding) is what the nearest
 //! type around it says. Nothing here recurses over nested types, which nest
 //! as deep as a description says.
+//!
+//! # The work of a lookup
+//!
+//! The types nested in one type are kept sorted by name, and so are the
+//! descriptions that one description imports. A name is found among them
+//! by halving: it is compared with two names more, at most, than their
+//! number has bits, and not with each of them. A lookup does that for each
+//! type on the way outwards, once for the imports, and once for each
+//! further name of the path. So it grows with how deep the type is nested,
+//! which the stored form bounds ([`super::store::MAX_TYPE_DEPTH`]), and
+//! with how long the path is written, and hardly with how many types stand
+//! beside each other.
+//!
+//! Sorting is done once, when the tree is made, by the standard stable
+//! sort: for `n` types beside each other it compares in proportion to
+//! `n log n`. Both counts are given for the tests of the work
+//! ([`Tree::new_counted`], [`Tree::find_type_counted`]).
 
 use super::{Endian, Enum, Library, Type};
 use crate::prim::Order;
@@ -25,14 +42,26 @@ pub struct Node<'a> {
 /// each type before those nested in it.
 #[derive(Clone, Debug)]
 pub struct Tree<'a> {
-    library: &'a Library,
     nodes: Vec<Node<'a>>,
     /// The root type of each description.
     roots: Vec<usize>,
+    /// For each type, the types nested in it, sorted by name. Those of one
+    /// name stay in the order they are written in.
+    nested: Vec<Vec<usize>>,
+    /// For each description, the root types of those it imports, sorted by
+    /// name. Those of one name stay in the order they are imported in.
+    imported: Vec<Vec<usize>>,
 }
 
 impl<'a> Tree<'a> {
     pub fn new(library: &'a Library) -> Tree<'a> {
+        Tree::new_counted(library).0
+    }
+
+    /// The same, and how many times two names were compared to sort the
+    /// types by name: the work of making the tree that grows faster than
+    /// the library, given for the tests of that work.
+    pub fn new_counted(library: &'a Library) -> (Tree<'a>, usize) {
         let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
         for (file, root) in library.roots.iter().enumerate() {
             let mut todo = vec![(root, None::<usize>)];
@@ -52,11 +81,32 @@ impl<'a> Tree<'a> {
                 todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
             }
         }
-        Tree {
-            library,
+        let mut steps = 0;
+        // A stable sort: the first written of one name stays the first.
+        let mut sorted = |mut types: Vec<usize>| {
+            types.sort_by(|&a, &b| {
+                steps += 1;
+                nodes[a].ty.id.cmp(&nodes[b].ty.id)
+            });
+            types
+        };
+        let nested = nodes
+            .iter()
+            .map(|node| sorted(node.children.clone()))
+            .collect();
+        // An import that is no description of the library is passed over.
+        let imports = |file| library.imports.get(file).into_iter().flatten();
+        let root = |&file: &usize| roots.get(file).copied();
+        let imported = (0..roots.len())
+            .map(|file| sorted(imports(file).filter_map(root).collect()))
+            .collect();
+        let tree = Tree {
             nodes,
             roots,
-        }
+            nested,
+            imported,
+        };
+        (tree, steps)
     }
 
     pub fn nodes(&self) -> &[Node<'a>] {
@@ -82,34 +132,61 @@ impl<'a> Tree<'a> {
 
     /// The type a path names, looked up from a type outwards, then among
     /// the descriptions that its own imports.
+    ///
+    /// The first name is that of a type nested in the type it is looked up
+    /// from, or else in the nearest type around that has one of that name.
+    /// The first type of a description is known by its own name in all of
+    /// the description, after the types nested in it. A name that nothing
+    /// around has is that of the first type of a description that the
+    /// description of the type imports. Each further name is that of a
+    /// type nested in the type found so far, and nowhere else. Of two
+    /// types of one name beside each other, it is the first written; of
+    /// two descriptions imported, the first imported.
     pub fn find_type(&self, from: usize, path: &[String]) -> Option<usize> {
+        self.find_type_counted(from, path).0
+    }
+
+    /// The same, and how many times two names were compared to find it:
+    /// the work of the lookup, given for the tests of that work.
+    pub fn find_type_counted(&self, from: usize, path: &[String]) -> (Option<usize>, usize) {
+        let mut steps = 0;
+        let found = self.find(from, path, &mut steps);
+        (found, steps)
+    }
+
+    fn find(&self, from: usize, path: &[String], steps: &mut usize) -> Option<usize> {
         let (first, rest) = path.split_first()?;
-        let named = |nodes: &[usize]| {
-            let is = |&&node: &&usize| self.nodes[node].ty.id == *first;
-            nodes.iter().find(is).copied()
-        };
         let mut found = None;
         let mut at = Some(from);
         while let (None, Some(index)) = (found, at) {
             let node = &self.nodes[index];
+            found = self.named(&self.nested[index], first, steps);
             // A root is known inside itself by its own name.
-            let itself = (node.parent.is_none() && node.ty.id == *first).then_some(index);
-            found = named(&node.children).or(itself);
+            if found.is_none() && node.parent.is_none() {
+                *steps += 1;
+                found = (node.ty.id == *first).then_some(index);
+            }
             at = node.parent;
         }
-        let imported = || {
-            let imports = self.library.imports.get(self.nodes[from].file)?;
-            let roots: Vec<usize> = imports
-                .iter()
-                .filter_map(|&file| self.roots.get(file).copied())
-                .collect();
-            named(&roots)
-        };
-        let start = found.or_else(imported)?;
-        rest.iter().try_fold(start, |ty, part| {
-            let is = |&&nested: &&usize| self.nodes[nested].ty.id == *part;
-            self.nodes[ty].children.iter().find(is).copied()
-        })
+        if found.is_none() {
+            let imported = &self.imported[self.nodes[from].file];
+            found = self.named(imported, first, steps);
+        }
+        rest.iter()
+            .try_fold(found?, |ty, part| self.named(&self.nested[ty], part, steps))
+    }
+
+    /// The first written of the types of a name, among types sorted by
+    /// name as the tree keeps them.
+    fn named(&self, sorted: &[usize], name: &str, steps: &mut usize) -> Option<usize> {
+        let id = |ty: usize| self.nodes[ty].ty.id.as_str();
+        let at = sorted.partition_point(|&ty| {
+            *steps += 1;
+            id(ty) < name
+        });
+        let found = *sorted.get(at)?;
+        *steps += 1;
+        (id(found) == name).then_some(found)
     }
 
     /// The enum a path names: in the type the path leads to, or, with a
