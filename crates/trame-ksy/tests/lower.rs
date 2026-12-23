@@ -3337,7 +3337,10 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type: pair(1)",
             "type/arguments that do not match its parameters",
         ),
-        ("    size: 1\n    process: my.own(1)", "process/custom"),
+        (
+            "    size: 1\n    process: my.own([])",
+            "process/argument that is an empty list",
+        ),
         ("    type: u1\n    enum: missing", "enum/not found"),
         ("    type: u1\n    enum: pair::kinds", "enum/not found"),
         ("    type: u1\n    enum: missing::kinds", "enum/not found"),
@@ -3657,11 +3660,11 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     }
 
     // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw - either.p - raw\n    process: mine");
+    let several = with_field("    size: raw - either.p - raw\n    process: mine([])");
     let expected = [
         "t/x: expr/bytes as a value",
         "t/x: expr/field of a choice of types",
-        "t/x: process/custom",
+        "t/x: process/argument that is an empty list",
     ];
     assert_eq!(refused(&several), expected);
 

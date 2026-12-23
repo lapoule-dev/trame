@@ -44,10 +44,10 @@ meta:
 seq:
   - id: a
     size: 1
-    process: my_own_cipher
+    process: my_own_cipher([])
   - id: b
     size: 1
-    process: my_own_cipher
+    process: my_own_cipher([])
 ";
 
 /// A structure inside itself: a long file goes deeper than a run does.
@@ -325,7 +325,7 @@ fn a_type_with_no_parser_says_why_once() {
     );
     let ran = fixture.read();
     assert_eq!(ran.code, Some(1), "{}", ran.err);
-    let refused = "not run: description refused: process/custom";
+    let refused = "not run: description refused: process/argument that is an empty list";
     let broken = "not run: description unreadable: t/broken.ksy: line 3: \
                   unknown key/type: foo: not known";
     for line in [
@@ -345,7 +345,7 @@ fn a_type_with_no_parser_says_why_once() {
     assert_eq!(ran.err.lines().count(), 3, "{}", ran.err);
     has_line(
         &ran.err,
-        "corpus: t/refused.ksy: description refused: process/custom",
+        "corpus: t/refused.ksy: description refused: process/argument that is an empty list",
     );
 }
 

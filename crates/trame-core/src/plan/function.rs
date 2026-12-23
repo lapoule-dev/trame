@@ -105,6 +105,14 @@ impl Given {
         }
     }
 
+    /// The same, to put another in its place.
+    pub(crate) fn num_mut(&mut self) -> &mut Num {
+        match self {
+            Given::Int(value) | Given::Bool(value) | Given::Float(value) => value,
+            Given::Str { on, .. } | Given::Bytes { on, .. } => on,
+        }
+    }
+
     /// What is handed once that number is worked out. The plan is checked:
     /// there is a constant to choose.
     pub fn arg(&self, value: i64) -> Arg<'_> {

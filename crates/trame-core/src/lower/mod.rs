@@ -164,7 +164,9 @@
 //! A field whose bytes are decoded before they are read (`process`) is
 //! found in a stream of its own, once its bytes are found as those of any
 //! field: the module `process` says how each is decoded, when Kaitai works
-//! out what depends on the position, and what is refused.
+//! out what depends on the position, and what is refused. A function that
+//! the description names and does not define is called by its name: the
+//! module `functions` says what it is handed.
 //!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
@@ -293,6 +295,7 @@ mod constants;
 mod divisions;
 mod fields;
 mod floats;
+mod functions;
 mod given;
 mod holders;
 mod instances;

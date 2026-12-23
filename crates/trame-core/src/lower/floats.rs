@@ -461,9 +461,22 @@ impl Lowerer<'_> {
     }
 
     /// Whether an expression is a float where it is written.
-    fn is_float(&mut self, scope: &Scope, expr: &Expr) -> bool {
+    pub(super) fn is_float(&mut self, scope: &Scope, expr: &Expr) -> bool {
         let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
         self.nature(scope.ty, it, expr, LEVELS) == Nature::Float
+    }
+
+    /// The type of the structure that an expression names from a type, as
+    /// far as the description says it.
+    pub(super) fn structure_named(&mut self, ty: usize, expr: &Expr) -> Option<usize> {
+        // Names are looked up here whether the library has a float or not.
+        let any = self.floats.any.replace(true);
+        let nature = self.nature(ty, None, expr, LEVELS);
+        self.floats.any = any;
+        match nature {
+            Nature::Structure(of) => Some(of),
+            _ => None,
+        }
     }
 
     /// What is written with one float let through: the first expression
@@ -482,7 +495,7 @@ impl Lowerer<'_> {
 
     /// A number that is taken as a float: itself when it is one, and the
     /// nearest float to an integer.
-    fn real(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+    pub(super) fn real(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
         match self.is_float(scope, expr) {
             true => self.opening(scope, |lowerer, scope| lowerer.num(scope, expr)),
             false => worked(NumOp::FromInt, self.num(scope, expr), num(0)),

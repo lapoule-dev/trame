@@ -863,7 +863,7 @@ instances:
   far:
     pos: 0
     size: 1
-    process: mine
+    process: mine([])
 ";
         let library = Library {
             roots: vec![import(source).unwrap()],

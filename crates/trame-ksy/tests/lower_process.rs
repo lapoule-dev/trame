@@ -1005,9 +1005,11 @@ types:
 #[test]
 fn what_a_plan_cannot_decode_is_refused_by_name() {
     let cases: &[(&str, &str)] = &[
-        // A routine the description only names.
-        ("    size: 1\n    process: my.own(1)", "process/custom"),
-        ("    size: 1\n    process: mine", "process/custom"),
+        // A function handed what a plan has no way to hand.
+        (
+            "    size: 1\n    process: my.own([])",
+            "process/argument that is an empty list",
+        ),
         // Kaitai decodes bytes, and the bytes a type is read in.
         (
             "    type: str\n    size: 1\n    process: xor(1)",

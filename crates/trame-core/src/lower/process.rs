@@ -18,12 +18,16 @@
 //! - `rol(n)` and `ror(n)`: each byte rotated by `n` bits to the left or to
 //!   the right.
 //! - `zlib`: one stream, at the start of the bytes.
+//! - Any other name: a function that the description does not define. The
+//!   plan names it, and whoever runs the plan gives it, written in Rust:
+//!   all the bytes in, any bytes out. The module `functions` says what it
+//!   may be handed.
 //!
-//! A key or a count that depends on where the stream is (`_io.pos`) is
-//! worked out past the bytes of the field, and past their terminator when
-//! it is consumed: Kaitai has read them by then. What a type is handed is
-//! worked out where the bytes start, as for a type whose bytes are not
-//! decoded.
+//! A key, a count or an argument that depends on where the stream is
+//! (`_io.pos`) is worked out past the bytes of the field, and past their
+//! terminator when it is consumed: Kaitai has read them by then. What a type
+//! is handed is worked out where the bytes start, as for a type whose bytes
+//! are not decoded.
 //!
 //! Where the documentation of Kaitai says nothing, this is what a plan
 //! does:
@@ -33,6 +37,8 @@
 //! - What follows a zlib stream in the bytes of the field is not read.
 //! - With a key that is bytes that were not read, under a condition that
 //!   did not hold, there is no match.
+//! - Where a function says that it failed there is no match, as where
+//!   compressed bytes are no stream.
 //! - Decoding takes steps of the run, and what all the streams of a run
 //!   hold is bounded: a file that decodes to too much is an error.
 //!
@@ -42,14 +48,14 @@
 //! or an element of an array that is read again across, is refused: left
 //! unread when no expression needs it, as any instance. So is what looks
 //! at bytes before they are read, when they are to be decoded first: a
-//! comparison with a constant, `valid`. A routine that the description
-//! only names is refused, and so is `process` on anything but bytes and
-//! types: a composite, or the type that a use gives, is a type here.
+//! comparison with a constant, `valid`. So is `process` on anything but
+//! bytes and types: a composite, or the type that a use gives, is a type
+//! here.
 
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Instance, InstanceBody, Process, What};
 use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
-use crate::plan::{Codec, Decoder, MAX_KEY, Num, Op};
+use crate::plan::{Codec, Decoder, Given, MAX_ARGS, MAX_KEY, Num, Op};
 
 use super::bytes::{cut, measured, up_to};
 use super::compared::BEGIN;
@@ -59,10 +65,9 @@ use super::paths::{END, PLACE, START, anchor, chain};
 use super::scope::Scope;
 use super::{Cut, Lowerer};
 
-/// Whether a plan decodes the bytes of this attribute: a routine that the
-/// description only names is refused, and its bytes are read as they are.
+/// Whether a plan decodes the bytes of this attribute.
 pub(super) fn decodes(attr: &Attr) -> bool {
-    !matches!(attr.process, None | Some(Process::Custom { .. }))
+    attr.process.is_some()
 }
 
 /// The names under which a rule keeps where the bytes of a key start and
@@ -91,8 +96,13 @@ fn place(value: &Expr) -> bool {
 impl Lowerer<'_> {
     /// Refuses the processing that a plan cannot say, by name.
     pub(super) fn process(&mut self, scope: &Scope, attr: &Attr, process: &Process) {
-        if let Process::Custom { .. } = process {
-            return self.refuse(scope, "process/custom");
+        if let Process::Custom { name, args } = process {
+            if name.is_empty() {
+                self.refuse(scope, "process/function with no name");
+            }
+            if args.len() > MAX_ARGS {
+                self.refuse(scope, "process/more arguments than a plan hands");
+            }
         }
         // Kaitai decodes bytes, and the bytes a type is read in. A piece
         // of text has no bytes of its own to decode: it is not counted.
@@ -233,7 +243,9 @@ impl Lowerer<'_> {
     ) -> Option<Decoder> {
         let key = match attr.process.as_ref()? {
             Process::Zlib => return Some(Decoder::Codec(Codec::Zlib)),
-            Process::Custom { .. } => return None,
+            Process::Custom { name, args } => {
+                return self.function(scope, name, args, passes, before);
+            }
             Process::Xor(key) => match self.bytes_of(scope, key) {
                 Some(decoder) => return decoder,
                 None => key,
@@ -253,6 +265,37 @@ impl Lowerer<'_> {
             Some(Process::Ror(_)) => Decoder::Rotate(num(0) - value),
             _ => Decoder::Rotate(value),
         })
+    }
+
+    /// The function of this name, with what it is handed, or nothing when
+    /// that is refused.
+    fn function(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+        args: &[Expr],
+        passes: Op,
+        before: &mut Vec<Op>,
+    ) -> Option<Decoder> {
+        let args: Vec<_> = args
+            .iter()
+            .map(|arg| self.function_arg(scope, arg))
+            .collect();
+        let mut args: Vec<Given> = args.into_iter().collect::<Option<_>>()?;
+        scope.flush(before);
+        // As a key: worked out once the bytes of the field are read.
+        let mut ops = vec![passes];
+        for value in args.iter_mut().map(Given::num_mut) {
+            if reads_here(value) {
+                let kept = scope.borrow();
+                ops.push(set(kept, std::mem::replace(value, slot(kept))));
+            }
+        }
+        if ops.len() > 1 {
+            before.push(ahead(Op::Seq(ops)));
+        }
+        let name = name.into();
+        Some(Decoder::Function { name, args })
     }
 
     /// The decoder of a key that is bytes: a constant, or a field read

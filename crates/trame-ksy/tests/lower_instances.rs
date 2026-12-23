@@ -780,7 +780,7 @@ instances:
   packed:
     pos: 0
     size: 1
-    process: mine
+    process: mine([])
   nowhere:
     type: u1
   holder:
@@ -811,7 +811,7 @@ types:
     seq:
       - id: b
         size: 1
-        process: mine
+        process: mine([])
 ",
     );
     let found = lowered(&source);
@@ -842,7 +842,7 @@ types:
         needing("holder.inside.b"),
         [
             "t::spoiled: expr/bytes as a value",
-            "t::spoiled/b: process/custom"
+            "t::spoiled/b: process/argument that is an empty list"
         ]
     );
 }
@@ -1034,7 +1034,7 @@ fn what_is_too_much_is_left_out_or_refused_and_does_not_crash() {
         let process = if at % 3 == 0 {
             ""
         } else {
-            "    process: mine\n"
+            "    process: mine([])\n"
         };
         source.push_str(&format!("  i{at}:\n    pos: 0\n    size: 1\n{process}"));
     }

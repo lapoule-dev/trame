@@ -321,7 +321,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let field = |keys: &str| format!("  - id: a\n{keys}");
-        let own = "    size: 1\n    process: mine\n";
+        let own = "    size: 1\n    process: mine([])\n";
         let none = "    size: 1\n    process: xor([])\n";
         let files = [
             ("whole", field("    type: u1\n")),
@@ -365,7 +365,7 @@ mod tests {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/custom` | 3 | 4 | 2 |
+| `process/argument that is an empty list` | 3 | 4 | 2 |
 | `process/key of no byte` | 2 | 2 | 1 |
 
 ## What keeps instances unread
@@ -382,10 +382,10 @@ mod tests {
 |---|---:|---:|---:|---|
 | `whole.ksy` | 1 | 1 | 0 | |
 | `partly.ksy` | 1 | 1 | 1 | `instance/io that is not the stream of a structure` |
-| `masked.ksy` | | | | `process/custom` |
-| `both.ksy` | | | | `process/custom`, `process/key of no byte` |
+| `masked.ksy` | | | | `process/argument that is an empty list` |
+| `both.ksy` | | | | `process/argument that is an empty list`, `process/key of no byte` |
 | `zipped.ksy` | | | | `process/key of no byte` |
-| `one.ksy` | | | | `process/custom` |
+| `one.ksy` | | | | `process/argument that is an empty list` |
 | `tried.ksy` | 2 | 2 | 0 | |
 | `broken.ksy` | | | | not read: unknown key/attribute: sise: not known |
 ";
@@ -425,8 +425,8 @@ mod tests {
 
         let nowhere = "    type: u1\n";
         let elsewhere = "    io: a\n    pos: 0\n    type: u1\n";
-        let own = "    size: 1\n    process: mine\n";
-        let nested = "        size: 1\n        process: mine\n";
+        let own = "    size: 1\n    process: mine([])\n";
+        let nested = "        size: 1\n        process: mine([])\n";
         let inner =
             format!("types:\n  inner:\n    seq:\n      - id: b\n{nested}      - id: c\n{nested}");
         let files = [
@@ -484,7 +484,7 @@ mod tests {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/custom` | 1 | 1 | 1 |
+| `process/argument that is an empty list` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -493,7 +493,7 @@ mod tests {
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | `instance/with no position` | 4 | 6 | 3 |
-| `process/custom` | 2 | 2 | 1 |
+| `process/argument that is an empty list` | 2 | 2 | 1 |
 | `expr/name not found` | 1 | 1 | 0 |
 | `instance/io that is not the stream of a structure` | 1 | 1 | 0 |
 
@@ -505,10 +505,10 @@ mod tests {
 | `nowhere.ksy` | 1 | 1 | 1 | `instance/with no position` |
 | `twice.ksy` | 1 | 1 | 2 | `instance/with no position` |
 | `mixed.ksy` | 1 | 1 | 2 | `instance/io that is not the stream of a structure`, `instance/with no position` |
-| `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/custom` |
-| `inside.ksy` | 1 | 1 | 1 | `process/custom` |
+| `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/argument that is an empty list` |
+| `inside.ksy` | 1 | 1 | 1 | `process/argument that is an empty list` |
 | `needing.ksy` | 1 | 1 | 2 | `instance/with no position` |
-| `zipped.ksy` | | | | `process/custom` |
+| `zipped.ksy` | | | | `process/argument that is an empty list` |
 ";
         assert_eq!(lowering(&outcomes, &[]), expected);
     }

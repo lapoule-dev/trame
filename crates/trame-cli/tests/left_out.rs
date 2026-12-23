@@ -259,7 +259,7 @@ instances:
   packed:
     pos: 0
     size: 1
-    process: mine
+    process: mine([])
 ";
     let files: [(&str, &[u8]); 3] = [
         ("t.ksy", source.as_bytes()),
