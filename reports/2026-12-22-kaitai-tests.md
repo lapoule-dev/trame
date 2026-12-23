@@ -2,9 +2,10 @@
 
 Date: 2026-12-22. Brief, section 11.1, step 2: every definition of Kaitai's
 two public repositories is to be read and lowered. The gallery of formats
-has had its reports since the start. This one is the first measure on the
-other repository, Kaitai's own test suite: 339 small descriptions, each
-written to exercise one construct.
+has had its reports since the start. This one measures the other
+repository, Kaitai's own test suite: 339 small descriptions, each written
+to exercise one construct. It was measured twice: the second time every
+description is read.
 
 Both repositories are git submodules of this one, pinned at a revision:
 nothing of them is copied here. Each has its own licence; the test suite
@@ -17,34 +18,41 @@ git submodule update --init kaitai/tests
 cargo run --release -p trame-ksy --bin ksy-import -- kaitai/tests/formats \
   https://github.com/kaitai-io/kaitai_struct_tests \
   > reports/2026-12-22-kaitai-tests-import-output.md
-cargo run --release -p trame-ksy --bin ksy-store -- kaitai/tests/formats \
+git submodule update --init kaitai/formats
+I="-I kaitai/tests/formats/ks_path -I kaitai/formats"
+cargo run --release -p trame-ksy --bin ksy-store -- $I kaitai/tests/formats \
   https://github.com/kaitai-io/kaitai_struct_tests \
   > reports/2026-12-22-kaitai-tests-stored-output.md
-cargo run --release -p trame-ksy --bin ksy-deps -- kaitai/tests/formats \
+cargo run --release -p trame-ksy --bin ksy-deps -- $I kaitai/tests/formats \
   https://github.com/kaitai-io/kaitai_struct_tests \
   > reports/2026-12-22-kaitai-tests-deps-output.md
-cargo run --release -p trame-ksy --bin ksy-lower -- kaitai/tests/formats \
+cargo run --release -p trame-ksy --bin ksy-lower -- $I kaitai/tests/formats \
   https://github.com/kaitai-io/kaitai_struct_tests \
   > reports/2026-12-22-kaitai-tests-lowering-output.md
 ```
+
+`-I` gives a directory where an import that starts with `/` is looked
+for: the suite keeps such descriptions in its `ks_path`, and one of its
+descriptions imports from the gallery.
 
 The four commands are deterministic and take no seed or budget. Every
 figure below comes from their unedited outputs:
 [import](2026-12-22-kaitai-tests-import-output.md),
 [stored](2026-12-22-kaitai-tests-stored-output.md),
 [dependencies](2026-12-22-kaitai-tests-deps-output.md),
-[lowering](2026-12-22-kaitai-tests-lowering-output.md). The second and the
-third end with 1, since some descriptions are not read.
+[lowering](2026-12-22-kaitai-tests-lowering-output.md). The third ends
+with 1: five names of types name nothing, in the four descriptions that
+use a type no description defines.
 
 ## Result
 
-| | Gallery | Test suite |
-|---|---:|---:|
-| Descriptions | 194 | 339 |
-| Imported into the model | 194 | 337 |
-| Read with what they import, stored and read back the same | 194 | 333 |
-| Lowered to a plan | 173 | 257 |
-| of which nothing is left unread | 145 | 255 |
+| | Gallery | Test suite, first measure | Test suite |
+|---|---:|---:|---:|
+| Descriptions | 194 | 339 | 339 |
+| Imported into the model | 194 | 337 | 339 |
+| Read with what they import, stored and read back the same | 194 | 333 | 339 |
+| Lowered to a plan | 173 | 257 | 263 |
+| of which nothing is left unread | 145 | 255 | 261 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -53,16 +61,16 @@ The column of the gallery is that of its own reports
 
 ## What stands in the way
 
-**Of the import, 2 descriptions.** The expression parser does not read a
-string with values inside it (`f"..."`), nor some escapes of a string in
-double quotes (`\a`, `\e`, a number in octal).
+**Of the import, nothing since the second measure.** At the first, two
+descriptions were refused: the expression parser did not read a string
+with values inside it (`f"..."`), nor some escapes of a string in double
+quotes (`\a`, `\e`, a number in octal). And four were not read with
+their imports: one that starts with `/` was looked for in one directory,
+where the suite looks in its own `ks_path` and in the gallery
+(`/common/vlq_base128_le`). All six are read, stored and lowered, with
+nothing left unread.
 
-**Of reading with imports, 4 more.** An import that starts with `/` is
-looked for in one directory. The suite looks for them in two others: its
-own `ks_path`, and the gallery (`/common/vlq_base128_le`).
-
-**Of the lowering, 76 of the 333 that are read.** The first lines of the
-output:
+**Of the lowering, 76 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
@@ -91,8 +99,13 @@ an open point (brief, section 14, point 44).
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
   the values a parser must find in given bytes: they are compared in
-  [another report](2026-12-22-kaitai-suite.md), where 229 pass.
+  [another report](2026-12-22-kaitai-suite.md), where 231 pass.
 - The suite also holds 156 descriptions that a parser must refuse
-  (`formats_err`). They are not measured here.
+  (`formats_err`). A first look: `ksy-import`, given
+  `kaitai/tests/formats_err`, refuses 43 and accepts 113. By the
+  worker's reading of their comments, 100 of the 113 state an error, most
+  of a kind trame does not look for: the type of an expression (38), a
+  name that names nothing (24), an identifier misspelt or given twice
+  (18).
 - 5 names name nothing in 4 descriptions: the types that no description
   defines, counted above.

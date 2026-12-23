@@ -211,7 +211,7 @@ fn shallow(expr: &Expr) -> bool {
             | Expr::Name(_)
             | Expr::EnumLit { .. }
             | Expr::SizeOf { .. } => {}
-            Expr::Array(items) => items.iter().for_each(below),
+            Expr::Array(items) | Expr::Interp(items) => items.iter().for_each(below),
             Expr::Unary(_, a) | Expr::Member(a, _) | Expr::Cast(a, _) => below(a),
             Expr::Binary(_, a, b) | Expr::Index(a, b) => {
                 below(a);

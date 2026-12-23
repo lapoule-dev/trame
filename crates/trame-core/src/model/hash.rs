@@ -1050,6 +1050,10 @@ impl<'a> Writer<'_, 'a> {
                     }
                 }
             }
+            Expr::Interp(parts) => {
+                self.tag(15);
+                self.list(parts, Self::expr);
+            }
         }
     }
 }

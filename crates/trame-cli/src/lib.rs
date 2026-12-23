@@ -29,7 +29,7 @@ use trame_core::model::Library;
 use trame_core::plan::{self, Parsed, Plan};
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
-use trame_ksy::load::{LoadError, load};
+use trame_ksy::load::{LoadError, load_from};
 
 /// What runs the plan of a description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +147,18 @@ impl Parser {
     /// The parser of the description in this file. What it imports with a
     /// path that starts with `/` is read from `root`.
     pub fn load(description: &Path, root: &Path, engine: Engine) -> Result<Parser, Error> {
-        let library = load(description, root).map_err(Error::Load)?;
+        Parser::load_from(description, &[root], engine)
+    }
+
+    /// The parser of the description in this file. What it imports with a
+    /// path that starts with `/` is looked for in each of these
+    /// directories, in the order given, and no import leaves them.
+    pub fn load_from<D: AsRef<Path>>(
+        description: &Path,
+        dirs: &[D],
+        engine: Engine,
+    ) -> Result<Parser, Error> {
+        let library = load_from(description, dirs).map_err(Error::Load)?;
         Parser::new(&library, engine)
     }
 

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::MAX_DEPTH;
-use super::ast::{BinOp, Expr, UnOp};
+use super::ast::{BinOp, Expr, UnOp, add_text};
 use super::lex::{Tok, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +19,9 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Nesting of parentheses, brackets and prefix operators the parser accepts.
+/// Nesting of parentheses, brackets, prefix operators and strings with
+/// values inside them that the parser accepts: a value of such a string is
+/// one level down, as what parentheses hold is.
 /// This bounds the parser's own recursion; [`MAX_DEPTH`] bounds the tree.
 /// Measured cost of one level: about 24 KB of stack in a debug build, 4 KB
 /// in release.
@@ -363,11 +365,43 @@ impl Parser {
                 let label = path.pop().expect("at least two segments");
                 Ok(leaf(Expr::EnumLit { path, label }))
             }
-            Tok::Op(_) => {
+            Tok::Start => self.interp(),
+            // The text and the end of a string follow its start.
+            Tok::Op(_) | Tok::Text(_) | Tok::End => {
                 self.at -= 1;
                 Err(self.error("unexpected token"))
             }
         }
+    }
+
+    /// A string with values inside it, after its start: its text and its
+    /// values in turn, up to its end.
+    fn interp(&mut self) -> Result<Node, ParseError> {
+        let mut parts = Vec::new();
+        let mut below = 0;
+        loop {
+            if let Some(Tok::Text(text)) = self.peek() {
+                add_text(&mut parts, text);
+                below = below.max(1);
+                self.at += 1;
+            }
+            if !self.eat_op("{") {
+                break;
+            }
+            let value = self.ternary()?;
+            self.expect_op("}")?;
+            below = below.max(value.depth);
+            match value.expr {
+                Expr::Str(text) => add_text(&mut parts, &text),
+                value => parts.push(value),
+            }
+        }
+        match self.peek() {
+            Some(Tok::End) => self.at += 1,
+            // The lexer ends every string it starts.
+            _ => return Err(self.error("unexpected token")),
+        }
+        self.node(below, Expr::Interp(parts))
     }
 }
 
@@ -522,5 +556,33 @@ mod tests {
         ] {
             assert_eq!(parse(&src).unwrap_err().msg, "expression too deep");
         }
+    }
+
+    #[test]
+    fn strings_with_values_inside_nest_as_deep_as_parentheses_and_no_deeper() {
+        // Strings in the values of one another, then parentheses, around 1.
+        let nested = |strings: usize, parens: usize| {
+            let open = "f\"{".repeat(strings) + &"(".repeat(parens);
+            let close = ")".repeat(parens) + &"}\"".repeat(strings);
+            parse(&format!("{open}1{close}"))
+        };
+        let too_deep = |tree: Result<Expr, ParseError>| {
+            assert_eq!(tree.unwrap_err().msg, "expression nested too deeply");
+        };
+        let mut deepest = nested(MAX_NESTING - 1, 0).unwrap();
+        for _ in 0..MAX_NESTING - 1 {
+            let Expr::Interp(mut parts) = deepest else {
+                panic!("{deepest}");
+            };
+            assert_eq!(parts.len(), 1);
+            deepest = parts.remove(0);
+        }
+        assert_eq!(deepest, Expr::Int(1));
+        too_deep(nested(MAX_NESTING, 0));
+        too_deep(nested(100_000, 0));
+        // The two count together.
+        assert!(nested(10, MAX_NESTING - 11).is_ok());
+        too_deep(nested(10, MAX_NESTING - 10));
+        too_deep(nested(MAX_NESTING - 1, 1));
     }
 }

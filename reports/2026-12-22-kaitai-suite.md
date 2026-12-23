@@ -10,8 +10,9 @@ read, and the value it must have, or the error that must come.
 
 ```sh
 git submodule update --init kaitai/tests
-cargo run --release -p trame-bench --bin suite -- kaitai/tests \
-  https://github.com/kaitai-io/kaitai_struct_tests \
+git submodule update --init kaitai/formats
+cargo run --release -p trame-bench --bin suite -- -I kaitai/formats \
+  kaitai/tests https://github.com/kaitai-io/kaitai_struct_tests \
   > reports/2026-12-22-kaitai-suite-output.md
 ```
 
@@ -31,8 +32,8 @@ read by trame's own parser of expressions.
 A computed instance is not in the data. The evaluator of expressions
 works it out, and so that it does not only test itself, the engines are
 asked too: the description is lowered again with one more field, which
-matches only when the two sides are equal. That can be asked for 120 of
-the 285 asserts concerned; for the others the output names the construct
+matches only when the two sides are equal. That can be asked for 121 of
+the 293 asserts concerned; for the others the output names the construct
 that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
@@ -43,8 +44,8 @@ the error expected: the 30 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 229 |
-| refused: the description is not lowered | 69 |
+| passes | 231 |
+| refused: the description is not lowered | 67 |
 | not judged: what could be judged holds, an assert could not be | 11 |
 | fails | 9 |
 | values expected, and the bytes do not match | 1 |
@@ -52,13 +53,17 @@ the error expected: the 30 were read, and each reason fits.
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 150 asserts on bytes that were read, 1 102 hold. Of the 229 that
-pass, 199 pass on values and 30 on an error expected.
+Of the 1 161 asserts on bytes that were read, 1 113 hold. Of the 231 that
+pass, 201 pass on values and 30 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
 not move. Kaitai reads it, and so does trame since a run has a bound on
-its work (brief, section 14, point 48).
+its work (brief, section 14, point 48). Two more pass since every
+description of the suite is read (point 49): `imports_abs`, which
+imports from the gallery, given to the command with `-I`; and
+`expr_fstring_0`, whose seven strings with values inside are worked out
+by the evaluator alone, no engine having them.
 
 ## What fails, by cause
 
@@ -75,7 +80,7 @@ trame, one is a reading that Kaitai does not share, one is not a fault.
 
 ## What stands in the way
 
-69 specifications are refused by the lowering. The first lines, with the
+67 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
@@ -114,7 +119,7 @@ count of those that nothing else stops:
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 23 of the 229 rest in part on the evaluator alone, for a computed value
+- 24 of the 231 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
 - 29 asserts in 11 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the

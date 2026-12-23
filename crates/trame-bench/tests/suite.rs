@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use trame_bench::suite::data::Data;
-use trame_bench::suite::{Engines, Judged, Outcome, Row, Verdict, read, render};
+use trame_bench::suite::{Engines, Judged, Outcome, Row, Verdict, read, read_from, render};
 use trame_core::expr;
 use trame_core::model::Library;
 use trame_ksy::import::import;
@@ -621,6 +621,44 @@ fn a_structure_of_another_description_knows_nothing_of_this_one() {
     assert_eq!(suite.row().outcome, refused);
 }
 
+/// An import that starts with `/` is looked for in the directories given
+/// before those of the suite, the first given first.
+#[test]
+fn an_import_from_the_root_is_looked_for_in_the_directories_given_first() {
+    let suite = Suite::new("given");
+    let far = |name: &str, size: &str| {
+        let path = format!("{name}/far/other.ksy");
+        let other = format!("meta: {{id: other}}\nseq: [{{id: x, type: {size}}}]\n");
+        suite.write(&path, other);
+        suite.0.join(name)
+    };
+    let (first, second) = (far("first", "u1"), far("second", "u2le"));
+    let description = "  imports: [/far/other]\nseq:\n  - {id: o, type: other}\n";
+    suite.add("t", description, &[1, 2], &asserts(&[("o.x", "1")]));
+    let outcome = |dirs: &[&PathBuf]| {
+        let dirs: Vec<PathBuf> = dirs.iter().map(|dir| (*dir).clone()).collect();
+        let [row] = <[Row; 1]>::try_from(read_from(&suite.0, &dirs).unwrap()).unwrap();
+        row.outcome
+    };
+    // Nowhere in the suite: only a directory that is given has it.
+    assert_eq!(
+        outcome(&[]),
+        Outcome::Refused(vec!["import/not found".into()])
+    );
+    assert_eq!(outcome(&[&first]), Outcome::Passes(None));
+    assert_eq!(outcome(&[&first, &second]), Outcome::Passes(None));
+    // One byte is 1, two are 513.
+    assert_eq!(outcome(&[&second, &first]), Outcome::Fails);
+    // What is given comes before what the suite keeps.
+    far("formats", "u2le");
+    far("formats/ks_path", "u2le");
+    assert_eq!(outcome(&[]), Outcome::Fails);
+    assert_eq!(outcome(&[&first]), Outcome::Passes(None));
+    // A directory that is not there is said, and nothing is read.
+    let nowhere = suite.0.join("nowhere");
+    assert!(read_from(&suite.0, &[first, nowhere]).is_err());
+}
+
 /// The data of a file with this JSON, asked for one value.
 fn over(description: &str, json: &str, asked: &str) -> String {
     let library = Library::alone(import(&format!("meta:\n  id: t\n{description}")).unwrap());
@@ -891,9 +929,25 @@ fn the_command_reports_and_ends_as_it_says() {
     assert_eq!(code, Some(0), "{report}");
     assert!(report.contains("\n- Specifications: 4\n"), "{report}");
 
-    for args in [&[][..], &[root, "here", "more"], &["/nowhere/at/all"]] {
+    // A directory for imports is given anywhere, and changes nothing here.
+    for args in [&["-I", root, root][..], &[root, "-I", root]] {
+        let (code, again, _) = run(args);
+        assert_eq!((code, &again), (Some(0), &report), "{args:?}");
+    }
+
+    let nowhere = "/nowhere/at/all";
+    for args in [
+        &[][..],
+        &[root, "here", "more"],
+        &[nowhere],
+        &[root, "-I"],
+        &["-I", root],
+        &["-I", nowhere, root],
+    ] {
         let (code, report, error) = run(args);
         assert_eq!((code, report.as_str()), (Some(2), ""), "{args:?}");
         assert!(!error.is_empty(), "{args:?}");
+        // The directory that is not there is the one named.
+        assert_eq!(error.contains(nowhere), args.contains(&nowhere), "{error}");
     }
 }
