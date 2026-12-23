@@ -758,7 +758,7 @@ fn the_structures_of_text_are_plans() {
 #[test]
 fn json_from_the_model_reads_what_the_plan_by_hand_reads() {
     let mut pair = json();
-    // 46 inputs, of which 16 follow the grammar.
+    // 48 inputs, of which 16 follow the grammar.
     let whole = pair.agree_around(&json_known(), IN_JSON);
     assert_eq!((whole, pair.matched, pair.not), (16, 2_672, 8_404));
 }
@@ -1096,4 +1096,65 @@ fn nothing_read_ahead_is_in_the_data() {
     // The fields of the type that is read ahead are those of its rule:
     // none is of the field that reads it.
     assert_eq!(fields(&library), ["t/all", "t::inner/digits"]);
+}
+
+#[test]
+fn a_type_that_names_one_that_is_not_text_is_not_text() {
+    // The type inside reads a number: the one around it, which reads only
+    // text itself, keeps every piece as a field.
+    let inner = ty("inner", &[], vec![named("n", byte())]);
+    let seq = vec![
+        plain(run(LETTER, 1, None)),
+        named("inner", user("inner", &[])),
+    ];
+    let library = holding(seq, vec![inner]);
+    assert_eq!(
+        data(&library, b"ab\x07"),
+        r#"{"_unnamed0":"ab","inner":{"n":7}}"#
+    );
+    // With text inside, it is text, and the piece without a name is none.
+    let inner = ty("inner", &[], vec![named("n", run(DIGIT, 1, None))]);
+    let seq = vec![
+        plain(run(LETTER, 1, None)),
+        named("inner", user("inner", &[])),
+    ];
+    let library = holding(seq, vec![inner]);
+    assert_eq!(data(&library, b"ab7"), r#"{"inner":{"n":"7"}}"#);
+}
+
+#[test]
+fn an_alternative_that_has_a_name_makes_a_structure() {
+    let word = |id: Option<&str>| {
+        let letters = Attr {
+            id: id.map(str::to_string),
+            ..plain(run(LETTER, 1, None))
+        };
+        let seq = vec![plain(choice([letters, plain(lit(b"-"))]))];
+        holding(
+            vec![named("x", user("word", &[]))],
+            vec![ty("word", &[], seq)],
+        )
+    };
+    assert_eq!(
+        data(&word(Some("letters")), b"ab"),
+        r#"{"x":{"letters":"ab"}}"#
+    );
+    assert_eq!(data(&word(Some("letters")), b"-"), r#"{"x":{}}"#);
+    // Without the name, the type holds none: it is one string.
+    assert_eq!(data(&word(None), b"ab"), r#"{"x":"ab"}"#);
+    assert_eq!(data(&word(None), b"-"), r#"{"x":"-"}"#);
+}
+
+#[test]
+fn fixed_bytes_that_have_a_name_are_a_string_in_text() {
+    let seq = vec![
+        named("open", lit(b"[")),
+        named("word", run(LETTER, 1, None)),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"[ab"), r#"{"open":"[","word":"ab"}"#);
+    // Beside a number they are bytes, as in any structure.
+    let seq = vec![named("open", lit(b"[")), named("n", byte())];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"[\x07"), r#"{"open":"5b","n":7}"#);
 }
