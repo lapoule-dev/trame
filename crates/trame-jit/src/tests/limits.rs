@@ -372,6 +372,7 @@ fn moved(op: &Op, to: &dyn Fn(usize) -> usize) -> Op {
                     len: value(len),
                 },
                 Decoder::XorBytes(_) | Decoder::Codec(_) => decoder.clone(),
+                Decoder::Function { .. } => unreachable!("no plan drawn names one"),
             };
             Op::Decode {
                 decoder,

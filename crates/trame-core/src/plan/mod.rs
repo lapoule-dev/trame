@@ -73,6 +73,14 @@
 //!   more than the streams may still hold: so what a failure costs is in
 //!   proportion to what was written before it. A run that cannot pay for
 //!   a failure gives up.
+//! - **A function that is not in the plan** decodes as a codec does
+//!   ([`Decoder::Function`]), over all the bytes of the view, and costs as
+//!   any decoder does: what it gives is counted once it gave it, against
+//!   the steps left and what the streams may still hold. One that says
+//!   that the bytes are not what it reads fails, and costs what it read.
+//!   One that was not given to the engine, and one that panics, end the
+//!   run with an error, [`Error::Function`]: a choice does not go on past
+//!   it, since it says nothing of the bytes.
 //! - The streams of a run hold so many bytes at most, all together: the
 //!   bound of its caller, or [`most_decoded`]. A stream that would pass it
 //!   ends the run with an error, [`Error::TooMuchDecoded`]. When a stream
@@ -87,6 +95,7 @@
 pub mod build;
 mod check;
 mod explain;
+mod function;
 pub mod known;
 mod moves;
 mod run;
@@ -96,9 +105,11 @@ mod tests;
 mod unit;
 
 pub use check::PlanError;
-pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained};
+pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
+pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
 pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
+    run_with,
 };
 pub use stream::{
     Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,

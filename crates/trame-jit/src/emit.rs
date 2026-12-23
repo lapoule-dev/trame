@@ -24,7 +24,9 @@
 //!
 //! Bytes are decoded by the host, not by generated code: `Op::Decode` calls
 //! the function whose address the context holds, which makes the stream
-//! and says in the context where it is. The code holds no address of it.
+//! and says in the context where it is. The code holds no address of it. A
+//! function that is not in the plan is named, never pointed at: see
+//! `crate::function`.
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -36,7 +38,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{MaybeUninit, offset_of, size_of};
 use trame_core::plan::{
-    ByteSet, Decoder, MAX_DEPTH, MAX_SLOTS, NAN, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
+    ByteSet, Decoder, Given, MAX_ARGS, MAX_DEPTH, MAX_SLOTS, NAN, Num, NumOp, Op, RUN_STEP, Rule,
+    Span, Unit,
 };
 use trame_core::prim::{Kind, Order, Prim};
 
@@ -50,6 +53,8 @@ pub(crate) const SPANS_FULL: i64 = -3;
 pub(crate) const TOO_LONG: i64 = -4;
 /// The streams would hold more bytes than they may.
 pub(crate) const TOO_MUCH: i64 = -5;
+/// A function that decodes ended the run: the host says which and how.
+pub(crate) const BROKEN: i64 = -6;
 
 /// The version of what generated code reads and writes besides its
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
@@ -89,6 +94,10 @@ pub(crate) struct Context {
     /// a rule may give. Nothing is written there before a run: a rule that
     /// matches writes each number it gives, and the call that follows reads
     /// those and no other.
+    ///
+    /// It is also where the numbers handed to a function that decodes are
+    /// left for the host ([`decoding::FUNCTION`]): what a rule gave was
+    /// taken from here before.
     pub given: MaybeUninit<[i64; MAX_SLOTS]>,
 }
 
@@ -115,6 +124,11 @@ pub(crate) mod decoding {
     pub const ROTATE: i64 = 3;
     /// The codec whose number is `a`.
     pub const CODEC: i64 = 4;
+    /// The function that the `b` bytes at the address `a` of the memory of
+    /// the process name: what `crate::function::written` wrote, which stands
+    /// among the tables of the unit. The numbers it is handed are the first
+    /// of `given`, one for each argument.
+    pub const FUNCTION: i64 = 5;
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -180,6 +194,9 @@ const I64: types::Type = types::I64;
 const WIDE: i64 = 16;
 const _: () = assert!(WIDE as u64 == RUN_STEP);
 
+// The numbers that a function is handed have their places in `given`.
+const _: () = assert!(MAX_ARGS <= MAX_SLOTS);
+
 /// The most ranges a vector of bytes is compared with.
 const MAX_RANGES: usize = 4;
 
@@ -221,27 +238,39 @@ pub(crate) fn few_ranges(set: ByteSet) -> Option<(Vec<(u8, u8)>, bool)> {
         .then_some((chosen, inside))
 }
 
-/// The byte sets that are tested through a table, in the order the code
-/// refers to them.
+/// What the code of a unit reads and never writes: a table for each byte set
+/// that is tested through one, and what is constant in each call of a
+/// function that decodes. They stand in the order the code refers to them.
 #[derive(Default)]
 pub(crate) struct Tables {
-    sets: Vec<ByteSet>,
+    /// The sets, each with the place of its table.
+    sets: Vec<(ByteSet, usize)>,
+    bytes: Vec<u8>,
 }
 
 impl Tables {
-    fn index(&mut self, set: ByteSet) -> usize {
-        match self.sets.iter().position(|known| *known == set) {
-            Some(index) => index,
+    /// Where the table of a set is.
+    fn set(&mut self, set: ByteSet) -> usize {
+        match self.sets.iter().find(|(known, _)| *known == set) {
+            Some((_, place)) => *place,
             None => {
-                self.sets.push(set);
-                self.sets.len() - 1
+                let place = self.put(&set.table());
+                self.sets.push((set, place));
+                place
             }
         }
     }
 
-    /// The tables, one after the other.
+    /// Adds these bytes, and gives where they are.
+    fn put(&mut self, bytes: &[u8]) -> usize {
+        let place = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        place
+    }
+
+    /// All of it, one after the other.
     pub(crate) fn bytes(&self) -> Vec<u8> {
-        self.sets.iter().flat_map(|set| set.table()).collect()
+        self.bytes.clone()
     }
 }
 
@@ -753,6 +782,10 @@ impl<'a, 'b> Emit<'a, 'b> {
                         let number = self.b.ins().iconst(I64, i64::from(*codec as u8));
                         (decoding::CODEC, number, zero)
                     }
+                    Decoder::Function { name, args } => {
+                        let (address, len) = self.function(name, args, limit);
+                        (decoding::FUNCTION, address, len)
+                    }
                 };
                 // The stream being read, to come back to.
                 let base = self.b.ins().load(I64, field(), self.context, BASE);
@@ -867,6 +900,22 @@ impl<'a, 'b> Emit<'a, 'b> {
         }
         let address = self.b.ins().stack_addr(I64, slot, 0);
         (address, self.b.ins().iconst(I64, key.len() as i64))
+    }
+
+    /// Leaves the numbers that a function is handed in the context, and
+    /// gives the address and the length of what names it and is constant,
+    /// among the tables of the unit.
+    fn function(&mut self, name: &str, args: &[Given], limit: Value) -> (Value, Value) {
+        // A checked plan hands `MAX_ARGS` arguments at most.
+        for (index, arg) in args.iter().enumerate() {
+            let value = self.num(arg.num(), limit);
+            let place = GIVEN + 8 * index as i32;
+            self.b.ins().store(field(), value, self.context, place);
+        }
+        let written = crate::function::written(name, args);
+        let place = self.tables.put(&written) as i64;
+        let address = self.b.ins().iadd_imm_s(self.table_base, place);
+        (address, self.b.ins().iconst(I64, written.len() as i64))
     }
 
     /// Makes the stream that was read before an `Op::Decode` the one being
@@ -1276,7 +1325,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             };
             return self.b.ins().icmp_imm_u(how, offset, i64::from(hi - lo));
         }
-        let table = self.tables.index(set) as i32 * 256;
+        let table = self.tables.set(set) as i32;
         let entry = self.b.ins().iadd(self.table_base, byte);
         self.b.ins().load(types::I8, field(), entry, table)
     }

@@ -20,6 +20,7 @@ use trame_core::prim::Prim;
 
 mod decode;
 mod floats;
+mod functions;
 mod limits;
 mod store;
 

@@ -1,6 +1,6 @@
 //! What a plan must respect before either engine runs it.
 
-use super::{Decoder, MAX_KEY, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
+use super::{Decoder, Given, MAX_ARGS, MAX_KEY, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
 use std::cell::Cell;
 use std::fmt;
 
@@ -111,13 +111,8 @@ impl Plan {
             }
             Op::Decode { decoder, body } => {
                 decoder.nums().try_for_each(num)?;
-                match decoder {
-                    Decoder::XorBytes(key) if key.is_empty() || key.len() > MAX_KEY => {
-                        let len = key.len();
-                        Err(format!("a key of {len} bytes, from 1 to {MAX_KEY}"))
-                    }
-                    _ => self.op(rule, body, depth + 1, reach),
-                }
+                decodes(decoder)?;
+                self.op(rule, body, depth + 1, reach)
             }
             Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => Ok(()),
             Op::Prim { into, .. } => into.map_or(Ok(()), slot),
@@ -168,6 +163,37 @@ impl Plan {
                 num(value)
             }
         }
+    }
+}
+
+/// Checks what a decoder holds beside its numbers.
+fn decodes(decoder: &Decoder) -> Result<(), String> {
+    match decoder {
+        Decoder::XorBytes(key) if key.is_empty() || key.len() > MAX_KEY => {
+            let len = key.len();
+            Err(format!("a key of {len} bytes, from 1 to {MAX_KEY}"))
+        }
+        Decoder::Function { name, .. } if name.is_empty() => Err("a function with no name".into()),
+        Decoder::Function { name, args } if args.len() > MAX_ARGS => {
+            let given = args.len();
+            Err(format!(
+                "the function `{name}` handed {given} arguments, at most {MAX_ARGS}"
+            ))
+        }
+        Decoder::Function { name, args } => {
+            let none = |arg: &Given| match arg {
+                Given::Str { of, .. } => of.is_empty(),
+                Given::Bytes { of, .. } => of.is_empty(),
+                Given::Int(_) | Given::Bool(_) | Given::Float(_) => false,
+            };
+            match args.iter().position(none) {
+                Some(place) => Err(format!(
+                    "argument {place} of the function `{name}` is one of no constant"
+                )),
+                None => Ok(()),
+            }
+        }
+        _ => Ok(()),
     }
 }
 

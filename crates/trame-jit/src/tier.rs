@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use trame_core::hash::Hash;
-use trame_core::plan::{Error, Parsed, Plan, Span, Stream, Work, most_steps, run_bounded};
+use trame_core::plan::{Error, Functions, Parsed, Plan, Span, Stream, Work, most_steps, run_with};
 
 // The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
 // tables show what they expect next to what was measured: report of
@@ -94,6 +94,8 @@ pub struct Tiered {
     units: Arc<Units>,
     /// The key and the size of each unit of the plan.
     parts: Vec<(Hash, usize)>,
+    /// What the plan calls by name, in either engine.
+    functions: Functions,
     program: OnceLock<Program>,
     /// Raised by the thread that compiles. The others go on in the
     /// reference engine meanwhile.
@@ -124,6 +126,7 @@ impl Tiered {
             plan,
             units,
             parts,
+            functions: Functions::new(),
             program: OnceLock::new(),
             compiling: AtomicBool::new(false),
             cost: AtomicU64::new(0),
@@ -140,6 +143,18 @@ impl Tiered {
             tiered.compile();
         }
         Ok(tiered)
+    }
+
+    /// The same plan, given the functions that it names: see
+    /// [`Program::with_functions`]. What they take is not counted in what
+    /// the reference engine is expected to take.
+    pub fn with_functions(mut self, functions: Functions) -> Tiered {
+        self.functions = functions;
+        if let Some(program) = self.program.take() {
+            let program = program.with_functions(self.functions.clone());
+            self.program = OnceLock::from(program);
+        }
+        self
     }
 
     pub fn plan(&self) -> &Plan {
@@ -192,6 +207,7 @@ impl Tiered {
         // A plan that cannot be compiled here goes on in the reference
         // engine: the flag stays up and nothing tries again.
         if let Ok(program) = self.units.compile(&self.plan) {
+            let program = program.with_functions(self.functions.clone());
             let _ = self.program.set(program);
         }
     }
@@ -254,7 +270,7 @@ impl Tiered {
     }
 
     fn reference(&self, input: &[u8], most: u64) -> Result<Option<Parsed>, Error> {
-        let (answer, work, _) = run_bounded(&self.plan, input, most);
+        let (answer, work, _) = run_with(&self.plan, input, most, &self.functions);
         self.runs.fetch_add(1, Ordering::Relaxed);
         self.ops.fetch_add(work.ops, Ordering::Relaxed);
         self.run_bytes.fetch_add(work.bytes, Ordering::Relaxed);
