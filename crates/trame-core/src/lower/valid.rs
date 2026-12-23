@@ -2,7 +2,8 @@
 //! says of bytes and strings is looked for before, with their constants
 //! and in their order.
 //! Of a structure it says what holds once the structure is read: an
-//! expression that names what the structure gives back (`_.len`).
+//! expression that names what the structure gives back (`_.len`). What it
+//! says of a float is in the module of floats.
 
 use crate::model::{Attr, Valid};
 use crate::plan::build::{case, check, slot, switch};
@@ -81,16 +82,25 @@ impl Lowerer<'_> {
 
     /// What `valid` says of what is not an integer, as checks after the
     /// field: `sort` is what the field reads.
+    /// `bits` is the slot that keeps the bits of a float.
     pub(super) fn valid_of(
         &mut self,
         scope: &mut Scope,
+        attr: &Attr,
         valid: &Valid,
-        sort: &'static str,
+        (sort, bits): (&'static str, Option<usize>),
     ) -> Vec<Op> {
         let mut ops = Vec::new();
         let ranged = valid.min.is_some() || valid.max.is_some();
         let compared = valid.eq.is_some() || !valid.any_of.is_empty();
-        match sort {
+        match (sort, bits) {
+            // A float is compared by its bits.
+            ("a float", Some(bits)) => {
+                ops = self.valid_float(scope, &attr.what, valid, bits);
+                if valid.in_enum {
+                    self.refuse(scope, "valid/in-enum on a float");
+                }
+            }
             // What bytes and strings must be was looked for before them.
             _ if text(Some(sort)).is_some() => {
                 if valid.in_enum {
@@ -99,7 +109,7 @@ impl Lowerer<'_> {
             }
             // A structure is not compared: what holds of it is said by an
             // expression.
-            "a structure" if !(ranged || compared || valid.in_enum) => {}
+            ("a structure", _) if !(ranged || compared || valid.in_enum) => {}
             _ => {
                 self.refuse(scope, format!("valid/on {sort}"));
                 return ops;

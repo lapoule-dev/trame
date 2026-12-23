@@ -134,6 +134,9 @@ impl<'a> Lowerer<'a> {
         let wanted = kept || until || attr.valid.is_some();
         let sort = sort(&attr.what);
         let value = (wanted && sort.is_none()).then(|| scope.hold(name));
+        // The bits of a float are kept for what `valid` says of it alone.
+        let float = attr.valid.is_some() && sort == Some("a float");
+        let bits = float.then(|| scope.borrow());
 
         scope.index = attr.repeat.as_ref().map(|_| counter);
         if in_rounds {
@@ -150,7 +153,7 @@ impl<'a> Lowerer<'a> {
             Some(_) => self.recognised(scope, attr),
             None => Vec::new(),
         };
-        one.extend(self.element(scope, attr, &attr.what, value));
+        one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
@@ -160,7 +163,9 @@ impl<'a> Lowerer<'a> {
                 one.extend(self.valid(scope, attr, valid, value));
                 scope.own = false;
             }
-            (Some(valid), _, Some(sort)) => one.extend(self.valid_of(scope, valid, sort)),
+            (Some(valid), _, Some(sort)) => {
+                one.extend(self.valid_of(scope, attr, valid, (sort, bits)));
+            }
             _ => {}
         }
         let ended = match &attr.repeat {
