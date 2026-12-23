@@ -8,6 +8,7 @@
 //! the data that parsing prints.
 
 use std::fmt::{self, Write};
+use std::ops::Range;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unmade};
@@ -50,15 +51,12 @@ impl Why {
             Some(stream) => Read {
                 bytes: &stream.bytes,
                 start: stream.start as usize,
-                name: match stream.is_made() {
-                    true => "the bytes made",
-                    false => "the decoded bytes",
-                },
+                name: kept(stream.is_made()),
             },
             None => Read {
                 bytes: input,
                 start: 0,
-                name: "the file",
+                name: FILE,
             },
         };
         let at = stopped.at - read.start;
@@ -163,25 +161,46 @@ fn set(set: ByteSet) -> String {
 /// The bytes a run stopped in: the file, or bytes that it decoded or made.
 struct Read<'a> {
     bytes: &'a [u8],
-    /// The address of the first of them.
+    /// The address of the first of them: 0 for the file, and for no other.
     start: usize,
+    /// What they are said to be.
     name: &'a str,
 }
 
-/// What is wrong with a place that is not in the bytes being read.
-fn outside(name: &str, pos: i64, end: i64, read: &Read) -> String {
-    let (size, whole) = (read.bytes.len(), read.name);
+/// What a place is said to be in.
+const FILE: &str = "the file";
+
+/// The same for a stream that the run keeps, which was made or decoded.
+fn kept(made: bool) -> &'static str {
+    match made {
+        true => "the bytes made",
+        false => "the decoded bytes",
+    }
+}
+
+/// What is wrong with a place that is not in the bytes where it is looked
+/// for: `whole`, which starts and ends at these addresses.
+fn outside(name: &str, [pos, end]: [i64; 2], these: Range<u64>, whole: &str) -> String {
+    let Range { start, end: last } = these;
+    let size = last - start;
     // A place is an address: it is told from the first of these bytes.
-    let (pos, end) = (pos - read.start as i64, end - read.start as i64);
+    let from_start = |address: i64| address.saturating_sub(start as i64);
+    let (pos, end) = (from_start(pos), from_start(end));
     if pos < 0 {
         format!("{name} is read at byte {pos}, before the start of {whole}")
-    } else if pos > end && usize::try_from(end) == Ok(size) {
+    } else if pos > end && u64::try_from(end) == Ok(size) {
         format!("{name} is read at byte {pos}, past the end of {whole} at byte {size}")
     } else if pos > end {
         format!("{name} is read at byte {pos}, past byte {end} where its bytes end")
     } else {
         format!("{name} is read up to byte {end}, past the end of {whole} at byte {size}")
     }
+}
+
+/// What is read at a place, by its name when it has one.
+fn named(lowered: &Lowered, field: Option<u32>) -> &str {
+    let field = field.and_then(|field| lowered.fields.get(field as usize));
+    field.map_or("something", |field| &field.name)
 }
 
 /// A reason in plain words, for what stopped at byte `at` of what is read.
@@ -213,9 +232,23 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         Reason::NoCase(number) => format!("{number} is not one of the values allowed"),
         Reason::Stuck => "a repetition does not move: an element takes no byte".into(),
         Reason::Outside { pos, end, field } => {
-            let field = field.and_then(|field| lowered.fields.get(field as usize));
-            let name = field.map_or("something", |field| &field.name);
-            outside(name, *pos, *end, read)
+            let start = read.start as u64;
+            let these = start..start + read.bytes.len() as u64;
+            outside(named(lowered, *field), [*pos, *end], these, read.name)
+        }
+        // The place was looked for in other bytes: it is told in those.
+        Reason::OutsideAnother {
+            pos,
+            end,
+            stream,
+            made,
+            field,
+        } => {
+            let whole = match stream.start {
+                0 => FILE,
+                _ => kept(*made),
+            };
+            outside(named(lowered, *field), [*pos, *end], stream.clone(), whole)
         }
         Reason::Left(left) => format!("{} left where the end should be", bytes(*left)),
         Reason::Excluded => "found what must not be there".into(),
@@ -281,10 +314,30 @@ mod tests {
         let read = Read {
             bytes: input,
             start: 0,
-            name: "the file",
+            name: FILE,
         };
         let said = |why: Reason, at| words(&lowered, &why, at, &read);
         let outside = |pos, end, field| Reason::Outside { pos, end, field };
+        // A place that was looked for in other bytes is told in those.
+        let another = |stream: std::ops::Range<u64>, made| Reason::OutsideAnother {
+            pos: 9,
+            end: 8,
+            stream,
+            made,
+            field: None,
+        };
+        for (stream, made, expected) in [
+            (0..8, false, "9, past the end of the file at byte 8"),
+            (
+                5..8,
+                false,
+                "4, past the end of the decoded bytes at byte 3",
+            ),
+            (5..8, true, "4, past the end of the bytes made at byte 3"),
+        ] {
+            let expected = format!("something is read at byte {expected}");
+            assert_eq!(said(another(stream, made), 0), expected);
+        }
         // What a codec says of bytes it does not read.
         let hex = Plan {
             rules: vec![Rule {
@@ -517,6 +570,26 @@ mod tests {
             told(&far),
             "at byte 0 of what the bytes 1 to 5 decode to: something is read up to byte 5, \
              past the end of the decoded bytes at byte 4"
+        );
+        // One looked for in the other bytes is told in those: the first
+        // byte of the decoded ones is at the address 7, after the file.
+        let mut decoded = plan.clone();
+        decoded.rules[0].body = seq([
+            also(decode(Decoder::Xor(num(0x20)), skip(Num::Left))),
+            skip(3),
+            at(14, 13, lit(b"x")),
+        ]);
+        assert_eq!(
+            told(&decoded),
+            "at byte 3: something is read at byte 7, past the end of the decoded bytes at byte 6"
+        );
+        let mut file = plan.clone();
+        let there = seq([skip(2), at(3, 2, lit(b"x"))]);
+        file.rules[0].body = decode(Decoder::Xor(num(0x20)), there);
+        assert_eq!(
+            told(&file),
+            "at byte 2 of what the bytes 0 to 6 decode to: something is read at byte 3, past \
+             byte 2 where its bytes end"
         );
     }
 

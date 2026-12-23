@@ -17,9 +17,8 @@
 //!   failure: they put the position and the list of spans back as they
 //!   were. Slots are not put back.
 //! - A **view** is the range of bytes an operation may read. [`Op::Sub`]
-//!   narrows it for its body. [`Op::At`] gives its body another one,
-//!   anywhere in the stream being read: it is the one operation that reads
-//!   outside the view it is in.
+//!   narrows it for its body. [`Op::At`] gives its body another one: it is
+//!   the one operation that reads outside the view it is in.
 //! - A **stream** is bytes that stand one after the other: the input, each
 //!   buffer that [`Op::Decode`] fills with the bytes of its view once
 //!   decoded, and each that [`Op::Make`] fills. A position is an
@@ -30,6 +29,14 @@
 //!   and a place of one stream is never taken for a place of another. A run
 //!   keeps every stream it decoded or made, those of what failed later
 //!   included: [`Parsed::streams`].
+//! - **[`Op::At`] reads in any stream of the run**: the input, or one that
+//!   was decoded or made before, whichever is being read where the
+//!   operation stands. Its two addresses say which: the one they are both of, the end
+//!   of the stream included. It fails when there is none, or when they are
+//!   not in order: a view is never of two streams. The stream they are of
+//!   is the one being read in its body, for all that it holds and all that
+//!   it calls, and the run is back where it was once the body matched or
+//!   failed. Going from one stream to another takes no step.
 //! - **Bytes and strings are values as two numbers**: an address and a
 //!   length, whether they were read, decoded or made. [`Op::Make`] makes
 //!   bytes while the run goes on: it joins pieces, which are constant bytes,
@@ -138,7 +145,7 @@ pub use run::{
     run_with,
 };
 pub use stream::{
-    Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,
+    Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,
 };
 pub use unit::Unit;
 
@@ -302,9 +309,10 @@ pub enum Op {
     /// the body found: what follows reads the same bytes again.
     Also(Box<Op>),
     /// Matches where the body matches somewhere else: from `pos`, in a view
-    /// that ends at `end`, both addresses of the stream being read. Does
-    /// not move, and keeps the fields the body found. Fails unless
-    /// `pos <= end` and both are in that stream, its end included.
+    /// that ends at `end`, both addresses of one stream of the run, whether
+    /// or not it is the one being read. Does not move, and keeps the fields
+    /// the body found. Fails unless `pos <= end` and both are in that
+    /// stream, its end included.
     At { pos: Num, end: Num, body: Box<Op> },
     /// The bytes left in the view, decoded, are a stream of their own, and
     /// the body must match exactly that stream: it is its view. Moves to

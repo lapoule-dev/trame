@@ -782,35 +782,77 @@ impl<W: Watch> Machine<'_, W> {
         slots: &mut F,
         at: Place,
     ) -> Step {
-        let place = |value: &Num| usize::try_from(self.num::<S, F>(value, slots, at));
+        let (pos, end) = (
+            self.num::<S, F>(pos, slots, at),
+            self.num::<S, F>(end, slots, at),
+        );
         let (start, last) = match S {
             true => (self.here.start, self.here.end),
             false => (0, self.input.len()),
         };
-        let places = match (place(pos), place(end)) {
-            (Ok(pos), Ok(limit)) if start <= pos && pos <= limit && limit <= last => {
-                Some((pos, limit))
-            }
-            _ => None,
-        };
+        // In the stream being read, as nearly every place is.
+        let place = |value: i64| usize::try_from(value).ok();
+        let near = place(pos).zip(place(end));
+        let near = near.filter(|(pos, limit)| start <= *pos && pos <= limit && *limit <= last);
         let aside = self.watch.leap();
-        let step = match places {
+        let step = match near {
             Some((pos, limit)) => self.op::<S, F>(body, slots, Place { pos, limit, ..at }),
-            None => {
-                let (pos, end) = (
-                    self.num::<S, F>(pos, slots, at),
-                    self.num::<S, F>(end, slots, at),
-                );
-                self.fail(at.pos, || Reason::Outside {
-                    pos,
-                    end,
-                    field: first_field(body),
-                })
-            }
+            None => match self.elsewhere(pos, end) {
+                Ok(there) => {
+                    let outer = std::mem::replace(&mut self.here, there);
+                    let view = Place {
+                        pos: pos as usize,
+                        limit: end as usize,
+                        ..at
+                    };
+                    let step = match there.stream {
+                        None => self.op::<false, F>(body, slots, view),
+                        Some(_) => self.op::<true, F>(body, slots, view),
+                    };
+                    self.here = outer;
+                    step
+                }
+                Err(other) => {
+                    let kept = other.and_then(|other| other.stream);
+                    let made = kept.is_some_and(|index| self.streams.get(index).is_made());
+                    self.fail(at.pos, || {
+                        let field = first_field(body);
+                        match other {
+                            None => Reason::Outside { pos, end, field },
+                            Some(other) => Reason::OutsideAnother {
+                                pos,
+                                end,
+                                stream: other.start as u64..other.end as u64,
+                                made,
+                                field,
+                            },
+                        }
+                    })
+                }
+            },
         };
         self.watch.land(aside, step.is_ok());
         step?;
         Ok(at.pos)
+    }
+
+    /// The stream that two addresses are both of, in this order: any
+    /// stream of the run, the input included. When there is none, the one
+    /// that the second is of, unless it is the one being read. Out of
+    /// line: a plan that decodes nothing asks it only for a place that is
+    /// not one.
+    #[inline(never)]
+    fn elsewhere(&self, pos: i64, end: i64) -> Result<Here, Option<Here>> {
+        let around = |pos: i64| {
+            let around = self.streams.around(self.input, pos, end)?;
+            let start = around.start as usize;
+            Some(Here {
+                stream: around.stream,
+                start,
+                end: start + around.bytes.len(),
+            })
+        };
+        around(pos).ok_or_else(|| around(end).filter(|other| other.stream != self.here.stream))
     }
 
     #[inline(never)]

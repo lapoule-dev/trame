@@ -28,6 +28,13 @@
 //! function that is not in the plan is named, never pointed at: see
 //! `crate::function`. Bytes are made by the host too, for `Op::Make`: see
 //! `crate::make`.
+//!
+//! The host knows where every stream of the run is, and the context holds
+//! the one being read alone. `Op::At` compares its addresses with that one,
+//! and in a plan that neither decodes nor makes bytes that is all. In
+//! another (`Unit::crosses`), when they are not of the stream being read,
+//! the function that decodes is asked for the stream they are of, and says
+//! in the context where it is.
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -113,7 +120,8 @@ pub(crate) struct Context {
 /// `base` of the context to those of that stream, takes the steps the
 /// decoding costs from `steps`, and gives the address the stream starts
 /// at; or one of the negative codes, and then the context is as it was but
-/// for its steps.
+/// for its steps. For [`decoding::VIEW`] it makes no stream and takes no
+/// step: the stream is the one that both addresses are of.
 pub(crate) type Decode = unsafe extern "C" fn(*mut Context, i64, i64, i64, i64, i64) -> i64;
 
 /// The function of the host that works out `NumOp::FRem` of two numbers:
@@ -149,6 +157,10 @@ pub(crate) mod decoding {
     /// among the tables of the unit. The numbers it is handed are the first
     /// of `given`, one for each argument.
     pub const FUNCTION: i64 = 5;
+    /// Nothing is decoded: the stream of the run that the position and the
+    /// limit are both of, its end included, in this order, is wanted.
+    /// [`FAIL`](super::FAIL) when there is none.
+    pub const VIEW: i64 = 7;
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -333,6 +345,9 @@ struct Emit<'a, 'b> {
     fields: HashMap<u32, usize>,
     /// How many counted repetitions were met so far.
     counted: usize,
+    /// Whether an `Op::At` may be of another stream than the one being read:
+    /// `Unit::crosses`.
+    crosses: bool,
     /// The signatures of the rules called so far, by number of arguments.
     signatures: Vec<(usize, SigRef)>,
     tables: &'a mut Tables,
@@ -424,6 +439,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             calls: (unit.calls.iter().copied().zip(0..)).collect(),
             fields: (unit.fields.iter().copied().zip(0..)).collect(),
             counted: 0,
+            crosses: unit.crosses,
             signatures: Vec::new(),
             tables,
             context,
@@ -747,26 +763,14 @@ impl<'a, 'b> Emit<'a, 'b> {
             Op::At { pos, end, body } => {
                 let here = self.pos();
                 let (from, end) = (self.num(pos, limit), self.num(end, limit));
-                // start <= from <= end <= start + length, of the stream
-                // being read: counted from its start, a number below it is
-                // a large one when it is read as unsigned. The body then
-                // reads below `end`, which is in that stream.
-                let base = self.b.ins().load(I64, field(), self.context, BASE);
-                let (from_start, end_start) =
-                    (self.b.ins().isub(from, base), self.b.ins().isub(end, base));
-                let ordered =
-                    self.b
-                        .ins()
-                        .icmp(IntCC::UnsignedLessThanOrEqual, from_start, end_start);
-                self.guard(ordered, fail);
-                let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
-                let within = self
-                    .b
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThanOrEqual, end_start, len);
-                self.guard(within, fail);
-                self.b.def_var(self.pos, from);
-                self.op(body, end, fail, inside);
+                match self.crosses {
+                    true => self.across([from, end], body, fail, inside),
+                    false => {
+                        self.within([from, end], fail);
+                        self.b.def_var(self.pos, from);
+                        self.op(body, end, fail, inside);
+                    }
+                }
                 self.b.def_var(self.pos, here);
             }
             Op::Call { rule, args, into } => {
@@ -816,14 +820,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let base = self.b.ins().load(I64, field(), self.context, BASE);
                 let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
                 let outer = (self.input, base, len);
-                let host = self.b.ins().load(I64, field(), self.context, DECODE);
-                let pos = self.pos();
-                let kind = self.b.ins().iconst(I64, kind);
-                // Six numbers and one back: as a rule with one parameter.
-                let signature = self.signature(1);
-                let values = [self.context, pos, limit, kind, a, b];
-                let call = self.b.ins().call_indirect(signature, host, &values);
-                let start = self.b.inst_results(call)[0];
+                let start = self.host(limit, kind, [a, b]);
                 self.settle(start, fail);
                 // The host has put the new stream in the context: the body
                 // reads it, from its start to its end.
@@ -910,6 +907,78 @@ impl<'a, 'b> Emit<'a, 'b> {
         }
     }
 
+    /// Goes on when two addresses are of the stream being read and in
+    /// order, to `otherwise` when they are not:
+    /// start <= from <= end <= start + length. They are counted from the
+    /// start of the stream: a number below it is a large one when it is read
+    /// as unsigned. What reads from the first to the second then reads that
+    /// stream.
+    fn within(&mut self, [from, end]: [Value; 2], otherwise: Block) {
+        let base = self.b.ins().load(I64, field(), self.context, BASE);
+        let (from_start, end_start) = (self.b.ins().isub(from, base), self.b.ins().isub(end, base));
+        let ordered = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, from_start, end_start);
+        self.guard(ordered, otherwise);
+        let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
+        let within = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end_start, len);
+        self.guard(within, otherwise);
+    }
+
+    /// The body of an `Op::At` in a plan that has streams, between two
+    /// addresses that may be of another stream than the one being read:
+    /// when they are not of this one, the host is asked for the stream that
+    /// they are of, and puts it in the context. The body is there once, and
+    /// reads the stream that is. The one that was being read is read again
+    /// after it, whether it matched or not.
+    fn across(&mut self, [from, end]: [Value; 2], body: &Op, fail: Block, level: i64) {
+        let base = self.b.ins().load(I64, field(), self.context, BASE);
+        let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
+        let outer = (self.input, base, len);
+        let (away, read) = (self.b.create_block(), self.b.create_block());
+        let input = self.b.declare_var(I64);
+        self.b.def_var(input, self.input);
+        self.b.def_var(self.pos, from);
+        self.within([from, end], away);
+        self.b.ins().jump(read, &[]);
+        self.b.switch_to_block(away);
+        let zero = self.b.ins().iconst(I64, 0);
+        let found = self.host(end, decoding::VIEW, [zero, zero]);
+        self.settle(found, fail);
+        let there = self.b.ins().load(I64, field(), self.context, INPUT);
+        self.b.def_var(input, there);
+        self.b.ins().jump(read, &[]);
+        self.b.switch_to_block(read);
+        self.input = self.b.use_var(input);
+        let (undo, done) = (self.b.create_block(), self.b.create_block());
+        self.op(body, end, undo, level);
+        self.back_to(outer);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(undo);
+        self.back_to(outer);
+        self.b.ins().jump(fail, &[]);
+        self.b.switch_to_block(done);
+        self.input = outer.0;
+    }
+
+    /// Calls the host, over the bytes from the position to `limit`: what it
+    /// is asked is one of [`decoding`], which says what the two other
+    /// numbers are.
+    fn host(&mut self, limit: Value, kind: i64, [a, b]: [Value; 2]) -> Value {
+        let host = self.b.ins().load(I64, field(), self.context, DECODE);
+        let pos = self.pos();
+        let kind = self.b.ins().iconst(I64, kind);
+        // Six numbers and one back: as a rule with one parameter.
+        let signature = self.signature(1);
+        let values = [self.context, pos, limit, kind, a, b];
+        let call = self.b.ins().call_indirect(signature, host, &values);
+        self.b.inst_results(call)[0]
+    }
+
     /// Goes on when the result of a call is not negative. A negative one
     /// is a failure, or something that ends the run.
     fn settle(&mut self, result: Value, fail: Block) {
@@ -964,8 +1033,9 @@ impl<'a, 'b> Emit<'a, 'b> {
         }
     }
 
-    /// Makes the stream that was read before an `Op::Decode` the one being
-    /// read: where its bytes are, the address of its first and how many.
+    /// Makes the stream that was read before an operation that went to
+    /// another the one being read: where its bytes are, the address of its
+    /// first and how many.
     fn back_to(&mut self, (input, base, len): (Value, Value, Value)) {
         self.b.ins().store(field(), input, self.context, INPUT);
         self.b.ins().store(field(), base, self.context, BASE);

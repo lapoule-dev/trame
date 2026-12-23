@@ -119,7 +119,7 @@ fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
 /// is known to fit a record.
 fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
     plan.check().map_err(CompileError::Plan)?;
-    let units: Vec<Unit> = plan.rules.iter().map(Rule::unit).collect();
+    let units = plan.units();
     for (rule, (unit, held)) in units.iter().zip(&plan.rules).enumerate() {
         let refused = |count: usize, things: &str| {
             let what = format!("{count} {things}, at most {}", record::MOST);
@@ -526,9 +526,24 @@ struct Bounds {
     decoded: u64,
 }
 
-/// Decodes the bytes of a view for generated code: [`emit::Decode`]. The
-/// decoding itself is that of the reference engine, `Streams::decode`: the
-/// same bytes, the same steps taken, the same place to give up.
+impl Context {
+    /// Makes these bytes the stream being read, the first of them at the
+    /// address `start`, and gives that address.
+    fn read(&mut self, start: u64, bytes: &[u8]) -> i64 {
+        // Not a place of the buffer unless the stream starts at 0, as the
+        // input alone does: it is only ever used with an address of the
+        // stream added to it, by generated code.
+        self.input = bytes.as_ptr().wrapping_sub(start as usize);
+        self.input_len = bytes.len() as u64;
+        self.base = start;
+        start as i64
+    }
+}
+
+/// Decodes the bytes of a view for generated code, or finds the stream a
+/// view is of: [`emit::Decode`]. Both are done by what the reference engine
+/// asks, `Streams::decode` and `Streams::around`: the same bytes, the same
+/// steps taken, the same place to give up.
 ///
 /// # Safety
 ///
@@ -553,6 +568,12 @@ unsafe extern "C" fn decode(
     // SAFETY: `run_within` put there the address of a `Host` that lives
     // as long as the run and that it does not touch until the run is over.
     let host = unsafe { &mut *context.host.cast::<Host<'_>>() };
+    if kind == decoding::VIEW {
+        return match host.streams.around(host.input, pos, limit) {
+            Some(around) => context.read(around.start, around.bytes),
+            None => emit::FAIL,
+        };
+    }
     let (named, args);
     let how = match kind {
         decoding::XOR => How::Xor(a),
@@ -602,13 +623,7 @@ unsafe extern "C" fn decode(
     match decoded {
         Ok(Ok(index)) => {
             let stream = host.streams.get(index);
-            // Not a place of the buffer unless the stream starts at 0, which
-            // none does: it is only ever used with an address of the
-            // stream added to it, by generated code.
-            context.input = stream.bytes.as_ptr().wrapping_sub(stream.start as usize);
-            context.input_len = stream.bytes.len() as u64;
-            context.base = stream.start;
-            stream.start as i64
+            context.read(stream.start, &stream.bytes)
         }
         Ok(Err(_)) => emit::FAIL,
         Err(over) => host.over(over),
@@ -842,7 +857,10 @@ impl Program {
             // `input.len()`, `Op::Sub` only shrinks it, and `Op::At` sets it
             // to a number it has just found to be `base + input_len` of the
             // context at most, and the position to one between `base` and
-            // that limit. Each read, of one byte or of several, comes after
+            // that limit; or, in a plan that has streams, to those for which
+            // `decode` has just put in the context the stream that both are
+            // of, in that order: the input, or a buffer that `host` keeps,
+            // as below. Each read, of one byte or of several, comes after
             // a comparison of what it takes with what is left to the limit.
             // `Op::Decode` calls `context.decode`, which is `decode` above,
             // with the context it was handed, and for a constant key the
@@ -858,8 +876,11 @@ impl Program {
             // first address to the end of the stream as the whole run does
             // over the input, and the three words of the context are put
             // back as they were before what follows the body reads again,
-            // whether it matched or not. Code that returns a result that
-            // ends the run reads nothing more. It writes spans only below
+            // whether it matched or not. The body of an `Op::At` that goes
+            // to another stream runs between two addresses of that one, and
+            // the same three words are put back after it. Code that returns
+            // a result that ends the run reads nothing more. It writes spans
+            // only below
             // `span_cap`, the capacity of `spans` at most, and what a rule
             // gives back only in `given`, at the index of each number: a
             // checked rule gives `MAX_SLOTS` at most. `given` starts with
