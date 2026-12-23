@@ -26,6 +26,16 @@
 use super::{Endian, Enum, Library, Type};
 use crate::prim::Order;
 
+/// The names of a path, and whether they are looked up from the first type
+/// of the description: they are when an empty name stands before them, as in
+/// `::a::b`.
+pub(crate) fn from_top(path: &[String]) -> (bool, &[String]) {
+    match path {
+        [top, names @ ..] if top.is_empty() && !names.is_empty() => (true, names),
+        names => (false, names),
+    }
+}
+
 /// A type in the list.
 #[derive(Clone, Debug)]
 pub struct Node<'a> {
@@ -142,6 +152,9 @@ impl<'a> Tree<'a> {
     /// type nested in the type found so far, and nowhere else. Of two
     /// types of one name beside each other, it is the first written; of
     /// two descriptions imported, the first imported.
+    ///
+    /// A path that starts with an empty name (`::a::b`) is looked up from
+    /// the first type of the description, whichever type writes it.
     pub fn find_type(&self, from: usize, path: &[String]) -> Option<usize> {
         self.find_type_counted(from, path).0
     }
@@ -155,9 +168,13 @@ impl<'a> Tree<'a> {
     }
 
     fn find(&self, from: usize, path: &[String], steps: &mut usize) -> Option<usize> {
+        let (top, path) = from_top(path);
+        let mut at = match top {
+            true => self.roots.get(self.nodes[from].file).copied(),
+            false => Some(from),
+        };
         let (first, rest) = path.split_first()?;
         let mut found = None;
-        let mut at = Some(from);
         while let (None, Some(index)) = (found, at) {
             let node = &self.nodes[index];
             found = self.named(&self.nested[index], first, steps);
@@ -354,6 +371,12 @@ mod tests {
         is("main::a", "other::part", "other::part");
         // What is around comes before what is imported.
         is("main", "b", "main::b");
+        // From the first type of the description, wherever the name is.
+        is("main::a::x", "::twin", "main::twin");
+        is("main::a::x", "::main", "main");
+        is("main::b", "::a::x", "main::a::x");
+        is("main::a", "::other::part", "other::part");
+        is("other::part", "::b", "other::b");
         for (from, name) in [
             ("main", "x"),
             ("main", "part"),
@@ -363,6 +386,9 @@ mod tests {
             // A root is known by its name inside itself only, and only a root.
             ("main::a::x", "nothing"),
             ("main::a", "deep"),
+            ("main::a", "::x"),
+            ("main::a", "::::twin"),
+            ("main::a", ""),
         ] {
             assert_eq!(found(from, name), None, "{from} {name}");
         }
@@ -381,6 +407,7 @@ mod tests {
         };
         same(found("main::a::x", "near"), &a.enums[0]);
         same(found("main::a::x", "far"), &main.enums[0]);
+        same(found("main::b", "::a::near"), &a.enums[0]);
         same(found("main::b", "near"), &main.enums[1]);
         same(found("main", "a::near"), &a.enums[0]);
         assert!(found("main", "a::far").is_none());

@@ -1,274 +1,414 @@
+//! The characters of an expression, taken one word at a time.
+//!
+//! What a character starts depends on what is expected where it stands:
+//! `>>` is a shift between two numbers, and the end of a cast before a
+//! comparison in `x.as<u1>>2`; `.5` is a number where a value is expected
+//! and two things after a value. So nothing is cut into words ahead: each
+//! reader asks here for the word it expects. What is no word of any
+//! expression is refused first, wherever it stands: a string that never
+//! ends is what is wrong, not what is missing after it.
+//!
+//! Between two words stand spaces, ends of line, and a backslash at the end
+//! of a line. Around the whole expression any character up to the space is
+//! passed over, a tab included.
+
+use super::ast::Expr;
 use super::parse::ParseError;
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Tok {
-    Int(i128),
-    Float(f64),
-    Str(String),
-    Ident(String),
-    Op(&'static str),
-    /// `f"`: a string with values inside it starts. What follows is its
-    /// text, where it has some, then its end or `{`, the tokens of a value
-    /// and `}`, after which it goes on in the same way.
-    Start,
-    /// Text of such a string, never empty.
-    Text(String),
-    /// The quote that ends such a string.
-    End,
-}
-
-/// Longest operators first.
-const OPS: [&str; 29] = [
-    "::", "<<", ">>", "<=", ">=", "==", "!=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<",
-    ">", "?", ":", ".", ",", "(", ")", "[", "]", "{", "}", "!",
-];
-
-fn err(pos: usize, msg: impl Into<String>) -> ParseError {
+pub(super) fn err(pos: usize, msg: impl Into<String>) -> ParseError {
     ParseError {
         pos,
         msg: msg.into(),
     }
 }
 
-/// Returns the tokens with the byte offset where each one starts.
-///
-/// A string with values inside it is not one token: its values are
-/// expressions, and their tokens stand between those of its text. Nothing
-/// recurses here, however deep such strings are in one another: the parser
-/// bounds that.
-pub(super) fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
-    let b = src.as_bytes();
-    let mut out = Vec::new();
-    // Where each string started whose value is being read, the innermost
-    // last.
-    let mut open: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let start = i;
-        let c = b[i];
-        if c.is_ascii_whitespace() {
-            i += 1;
-        } else if c == b'\'' {
-            // Raw string: no escapes.
-            let end = src[i + 1..]
-                .find('\'')
-                .ok_or_else(|| err(start, "unterminated string"))?;
-            out.push((start, Tok::Str(src[i + 1..i + 1 + end].to_string())));
-            i += end + 2;
-        } else if c == b'"' {
-            let (s, next) = lex_escaped(src, i + 1)?;
-            out.push((start, Tok::Str(s)));
-            i = next;
-        } else if c.is_ascii_digit() {
-            let (tok, next) = lex_number(src, i)?;
-            out.push((start, tok));
-            i = next;
-        } else if c.is_ascii_alphabetic() || c == b'_' {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
-            }
-            if &src[start..i] == "f" && b.get(i) == Some(&b'"') {
-                out.push((start, Tok::Start));
-                i = lex_text(src, i + 1, start, &mut out, &mut open)?;
-            } else {
-                out.push((start, Tok::Ident(src[start..i].to_string())));
-            }
-        } else if let (b'}', Some(&string)) = (c, open.last()) {
-            // No expression has a brace: this one ends the value, and the
-            // text of its string goes on.
-            open.pop();
-            out.push((start, Tok::Op("}")));
-            i = lex_text(src, i + 1, string, &mut out, &mut open)?;
-        } else {
-            let op = OPS
-                .iter()
-                .find(|op| src[i..].starts_with(**op))
-                .ok_or_else(|| err(start, "unexpected character"))?;
-            out.push((start, Tok::Op(op)));
-            i += op.len();
-        }
-    }
-    match open.last() {
-        Some(&string) => Err(err(string, "unterminated string")),
-        None => Ok(out),
-    }
+/// Where the next word starts in the text of an expression. It never stands
+/// at a space, except inside a string with values.
+#[derive(Clone, Copy)]
+pub(super) struct Words<'a> {
+    src: &'a str,
+    at: usize,
+    /// Where the last word ended, before the spaces after it.
+    ended: usize,
 }
 
-/// Reads the text of a string with values inside it from `i`, as far as
-/// its end or its next value: the tokens of that value are read next.
-/// `string` is where the string started.
-///
-/// The text is that of a string in double quotes, with the same escapes.
-/// A `{` starts a value and a `}` ends one: in the text, a brace is
-/// written as an escape, `\u007b` or `\u007d`.
-fn lex_text(
-    src: &str,
-    mut i: usize,
-    string: usize,
-    out: &mut Vec<(usize, Tok)>,
-    open: &mut Vec<usize>,
-) -> Result<usize, ParseError> {
-    let from = i;
-    let mut text = String::new();
-    while let Some(c) = src[i..].chars().next() {
-        let at = i;
-        i += c.len_utf8();
-        match c {
-            '"' | '{' => {
-                if !text.is_empty() {
-                    out.push((from, Tok::Text(text)));
-                }
-                if c == '{' {
-                    open.push(string);
-                    out.push((at, Tok::Op("{")));
-                } else {
-                    out.push((at, Tok::End));
-                }
-                return Ok(i);
-            }
-            '}' => return Err(err(at, "`}` that ends no value")),
-            '\\' => {
-                let (escaped, next) = escape(src, i, string)?;
-                text.push(escaped);
-                i = next;
-            }
-            c => text.push(c),
-        }
-    }
-    Err(err(string, "unterminated string"))
+fn is_name(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
 }
 
-fn lex_number(src: &str, start: usize) -> Result<(Tok, usize), ParseError> {
-    let b = src.as_bytes();
-    let radix = match (b[start], b.get(start + 1)) {
-        (b'0', Some(b'x' | b'X')) => 16,
-        (b'0', Some(b'b' | b'B')) => 2,
-        (b'0', Some(b'o' | b'O')) => 8,
-        _ => 10,
-    };
-    let mut i = if radix == 10 { start } else { start + 2 };
-    let digits_from = i;
-    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-        // In base 10 an `e` starts an exponent, handled below.
-        if radix == 10 && !(b[i].is_ascii_digit() || b[i] == b'_') {
-            break;
-        }
-        i += 1;
+fn starts_name(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_'
+}
+
+/// The characters of the signs. An `=` is one only beside another, or after
+/// one of the last three.
+const SIGNS: &[u8] = b"+-*/%&|^~?:.,()[]{}<>!";
+
+impl<'a> Words<'a> {
+    /// The words of an expression, when each is one.
+    pub fn new(src: &'a str) -> Result<Words<'a>, ParseError> {
+        let words = Words::all(src);
+        words.check()?;
+        Ok(words)
     }
-    if radix == 10 {
-        let mut float = false;
-        // `1.5` and `1.` are floats; `1.to_s` is a method call on an integer.
-        let names_a_member = |c: &u8| c.is_ascii_alphabetic() || *c == b'_';
-        if b.get(i) == Some(&b'.') && !b.get(i + 1).is_some_and(names_a_member) {
-            float = true;
-            i += 1;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
+
+    fn all(src: &'a str) -> Words<'a> {
+        let end = src.trim_end_matches(|c| c <= ' ').len();
+        let at = end - src[..end].trim_start_matches(|c| c <= ' ').len();
+        Words {
+            src: &src[..end],
+            at,
+            ended: at,
+        }
+    }
+
+    /// Goes over every word, without a thought for what may follow what.
+    /// Nothing recurses, however deep strings are in the values of one
+    /// another: the reader bounds that.
+    fn check(mut self) -> Result<(), ParseError> {
+        // Where each string started whose value is being read, the
+        // innermost last.
+        let mut open = Vec::new();
+        while !self.is_done() {
+            let start = self.at;
+            let mut string = None;
+            if self.is_number() {
+                self.number()?;
+            } else if self.strings()?.is_some() {
+            } else if self.eat_values_string() {
+                string = Some(start);
+            } else if self.next() == Some(b'}') && !open.is_empty() {
+                self.at += 1;
+                string = open.pop();
+            } else if self.eat_name().is_none() && !self.eat_sign() {
+                return Err(err(start, "unexpected character"));
+            }
+            if let Some(string) = string
+                && self.values_text(string, &mut String::new())?
+            {
+                open.push(string);
             }
         }
-        if matches!(b.get(i), Some(b'e' | b'E')) {
-            let mut j = i + 1;
-            if matches!(b.get(j), Some(b'+' | b'-')) {
-                j += 1;
+        match open.last() {
+            Some(&string) => Err(err(string, "unterminated string")),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes a sign, of one character or two, when one comes next.
+    fn eat_sign(&mut self) -> bool {
+        let after = |ahead: usize| self.byte(self.at + ahead) == Some(b'=');
+        let long = match self.next() {
+            Some(b'=') if after(1) => true,
+            // `x.as<u1>==2`: the first ends the cast.
+            Some(b'<' | b'>' | b'!') => after(1) && !after(2),
+            Some(c) if SIGNS.contains(&c) => false,
+            _ => return false,
+        };
+        self.pass(self.at + 1 + usize::from(long));
+        true
+    }
+
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.at == self.src.len()
+    }
+
+    /// Whether the last word and the next have nothing between them.
+    pub fn touch(&self) -> bool {
+        self.ended == self.at
+    }
+
+    fn byte(&self, at: usize) -> Option<u8> {
+        self.src.as_bytes().get(at).copied()
+    }
+
+    /// The next byte.
+    pub fn next(&self) -> Option<u8> {
+        self.byte(self.at)
+    }
+
+    fn follows(&self, text: &str) -> bool {
+        self.src[self.at..].starts_with(text)
+    }
+
+    /// Where the spaces from a place end.
+    fn spaces(&self, mut at: usize) -> usize {
+        loop {
+            at += match (self.byte(at), self.byte(at + 1)) {
+                (Some(b' ' | b'\n'), _) => 1,
+                (Some(b'\\'), Some(b'\n')) => 2,
+                _ => return at,
+            };
+        }
+    }
+
+    /// Goes past a word that ends at a place, and the spaces after it.
+    fn pass(&mut self, end: usize) {
+        self.ended = end;
+        self.at = self.spaces(end);
+    }
+
+    /// Takes this sign when it comes next.
+    pub fn eat(&mut self, sign: &str) -> bool {
+        let found = self.follows(sign);
+        if found {
+            self.pass(self.at + sign.len());
+        }
+        found
+    }
+
+    /// The name that comes next, left where it is.
+    pub fn name(&self) -> Option<&'a str> {
+        self.next().filter(|c| starts_name(*c))?;
+        let rest = &self.src[self.at..];
+        let end = rest.bytes().position(|c| !is_name(c));
+        Some(&rest[..end.unwrap_or(rest.len())])
+    }
+
+    /// Takes the name that comes next.
+    pub fn eat_name(&mut self) -> Option<&'a str> {
+        let name = self.name()?;
+        self.pass(self.at + name.len());
+        Some(name)
+    }
+
+    /// Takes this word when it comes next and is the whole of a name.
+    pub fn eat_word(&mut self, word: &str) -> bool {
+        let found = self.name() == Some(word);
+        if found {
+            self.pass(self.at + word.len());
+        }
+        found
+    }
+
+    /// Whether a number comes next where a value is expected.
+    pub fn is_number(&self) -> bool {
+        let digit = |at| self.byte(at).is_some_and(|c| c.is_ascii_digit());
+        digit(self.at) || (self.next() == Some(b'.') && digit(self.at + 1))
+    }
+
+    /// Takes the number that comes next.
+    ///
+    /// An integer is written in base 10 without a zero before it, or after
+    /// `0x`, `0o` or `0b`, and may have underscores after its first digit,
+    /// or anywhere after such a mark. A float has a dot or an exponent and
+    /// no underscore, and may start or end with its dot; a dot that a name
+    /// follows is that of a member: `1.to_s`, `4.E2`. No letter, digit or
+    /// underscore stands against a number, but those of `and` and `or`.
+    pub fn number(&mut self) -> Result<Expr, ParseError> {
+        let start = self.at;
+        let run = |from: usize, is: fn(u8) -> bool| {
+            let rest = &self.src.as_bytes()[from..];
+            from + rest.iter().take_while(|c| is(**c)).count()
+        };
+        let digits = |from| run(from, |c| c.is_ascii_digit());
+        // The end of an exponent at a place, when one is there.
+        let exponent = |at: usize| {
+            self.byte(at).filter(|c| matches!(c, b'e' | b'E'))?;
+            let sign = matches!(self.byte(at + 1), Some(b'+' | b'-'));
+            let from = at + 1 + usize::from(sign);
+            Some(digits(from)).filter(|end| *end > from)
+        };
+        let whole = digits(start);
+        let member = |dot: usize| {
+            let next = self.byte(self.spaces(dot + 1));
+            next.is_some_and(starts_name)
+        };
+        let float = match self.byte(whole) {
+            Some(b'.') if digits(whole + 1) > whole + 1 => {
+                let end = digits(whole + 1);
+                Some(exponent(end).unwrap_or(end))
             }
-            if b.get(j).is_some_and(u8::is_ascii_digit) {
-                float = true;
-                while j < b.len() && b[j].is_ascii_digit() {
-                    j += 1;
+            Some(b'.') if !member(whole) => Some(whole + 1),
+            _ => exponent(whole),
+        };
+        let (value, end) = match float {
+            Some(end) => {
+                let value: f64 = self.src[start..end].parse().expect("digits and a dot");
+                if !value.is_finite() {
+                    return Err(err(start, "float out of range"));
                 }
-                i = j;
+                (Expr::Float(value), end)
             }
-        }
-        if b.get(i)
-            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-        {
+            None => {
+                let (radix, from, end) = match (self.next(), self.byte(start + 1)) {
+                    (Some(b'0'), Some(b'x' | b'X')) => {
+                        let is = |c: u8| c.is_ascii_hexdigit() || c == b'_';
+                        (16, start + 2, run(start + 2, is))
+                    }
+                    (Some(b'0'), Some(b'o' | b'O')) => {
+                        let is = |c| matches!(c, b'0'..=b'7' | b'_');
+                        (8, start + 2, run(start + 2, is))
+                    }
+                    (Some(b'0'), Some(b'b' | b'B')) => {
+                        let is = |c| matches!(c, b'0' | b'1' | b'_');
+                        (2, start + 2, run(start + 2, is))
+                    }
+                    (Some(b'0'), _) => (10, start, start + 1),
+                    _ => {
+                        let is = |c: u8| c.is_ascii_digit() || c == b'_';
+                        (10, start, run(start, is))
+                    }
+                };
+                let digits = self.src[from..end].replace('_', "");
+                let value = i128::from_str_radix(&digits, radix);
+                let value = value.map_err(|_| err(start, "malformed integer"))?;
+                (Expr::Int(value), end)
+            }
+        };
+        let mut after = *self;
+        after.pass(end);
+        let word = after.touch().then(|| after.name()).flatten();
+        let against = after.touch() && after.next().is_some_and(is_name);
+        if against && !matches!(word, Some("and" | "or")) {
             return Err(err(start, "malformed number"));
         }
-        if float {
-            let text: String = src[start..i].chars().filter(|c| *c != '_').collect();
-            let v: f64 = text.parse().map_err(|_| err(start, "malformed float"))?;
-            if !v.is_finite() {
-                return Err(err(start, "float out of range"));
-            }
-            return Ok((Tok::Float(v), i));
-        }
+        *self = after;
+        Ok(value)
     }
-    let text: String = src[digits_from..i].chars().filter(|c| *c != '_').collect();
-    let v = i128::from_str_radix(&text, radix).map_err(|_| err(start, "malformed integer"))?;
-    Ok((Tok::Int(v), i))
-}
 
-/// Reads a double-quoted string whose opening quote is just before `i`.
-fn lex_escaped(src: &str, mut i: usize) -> Result<(String, usize), ParseError> {
-    let open = i - 1;
-    let mut s = String::new();
-    while let Some(c) = src[i..].chars().next() {
-        i += c.len_utf8();
-        match c {
-            '"' => return Ok((s, i)),
-            '\\' => {
-                let (escaped, next) = escape(src, i, open)?;
-                s.push(escaped);
-                i = next;
+    /// Takes the string that comes next, with those that stand beside it:
+    /// strings side by side are one. `None` when no string comes next.
+    pub fn strings(&mut self) -> Result<Option<String>, ParseError> {
+        let mut whole = None;
+        while let Some(quote @ (b'"' | b'\'')) = self.next() {
+            let text = whole.get_or_insert_with(String::new);
+            let open = self.at;
+            if quote == b'\'' {
+                // As it stands: no escapes.
+                let rest = &self.src[open + 1..];
+                let end = rest
+                    .find('\'')
+                    .ok_or_else(|| err(open, "unterminated string"))?;
+                text.push_str(&rest[..end]);
+                self.pass(open + end + 2);
+                continue;
             }
-            c => s.push(c),
+            self.at += 1;
+            let end = self.text(open, &['"'], text)?;
+            debug_assert_eq!(end, '"');
+            self.pass(self.at);
         }
+        Ok(whole)
     }
-    Err(err(open, "unterminated string"))
-}
 
-/// The highest octal escape: the last character of ASCII.
-const MAX_OCTAL: u32 = 0o177;
+    /// Takes the start of a string with values inside it when one comes
+    /// next: an `f` against a double quote. What follows is its text.
+    pub fn eat_values_string(&mut self) -> bool {
+        let found = self.follows("f\"");
+        if found {
+            // No space is passed over: it is text.
+            self.at += 2;
+        }
+        found
+    }
 
-/// Reads an escape whose backslash is just before `i`, in a string opened
-/// at `open`: the character it stands for, and where it ends.
-///
-/// The escapes are those the user guide of Kaitai Struct gives: `\a` `\b`
-/// `\t` `\n` `\v` `\f` `\r` `\e`, a quote of either kind, a backslash, an
-/// octal number of one to three digits, and `\u` with exactly four
-/// hexadecimal digits. An octal number takes as many digits as it can, up
-/// to three: `\02` is one character, and `\0` is the character zero only
-/// when no octal digit follows.
-///
-/// The guide gives the octal escape for a character of ASCII: a number
-/// above `\177` is refused. A `\u` that names half of a surrogate pair
-/// names no character, and is refused too.
-fn escape(src: &str, i: usize, open: usize) -> Result<(char, usize), ParseError> {
-    let backslash = i - 1;
-    let Some(e) = src[i..].chars().next() else {
-        return Err(err(open, "unterminated string"));
-    };
-    let escaped = match e {
-        'a' => '\x07',
-        'b' => '\x08',
-        't' => '\t',
-        'n' => '\n',
-        'v' => '\x0b',
-        'f' => '\x0c',
-        'r' => '\r',
-        'e' => '\x1b',
-        '\\' | '"' | '\'' => e,
-        '0'..='7' => {
-            let octal = |d: &&u8| (b'0'..=b'7').contains(*d);
-            let digits = src.as_bytes()[i..].iter().take(3).take_while(octal).count();
-            let code = u32::from_str_radix(&src[i..i + digits], 8).expect("octal digits");
-            if code > MAX_OCTAL {
-                return Err(err(backslash, "octal escape above \\177"));
+    /// Takes text of a string with values inside it that started at `open`,
+    /// as far as its next value or its end: whether a value comes next.
+    ///
+    /// The text is that of a string in double quotes, with the same
+    /// escapes. A `{` starts a value: in the text it is written as an
+    /// escape, `\u007b`. A `}` in the text is a character like another.
+    pub fn values_text(&mut self, open: usize, text: &mut String) -> Result<bool, ParseError> {
+        let end = self.text(open, &['"', '{'], text)?;
+        self.pass(self.at);
+        Ok(end == '{')
+    }
+
+    /// Goes back to the text of a string with values inside it once a value
+    /// is read: whether its `}` comes next. No space is passed over.
+    pub fn eat_value_end(&mut self) -> bool {
+        let found = self.next() == Some(b'}');
+        self.at += usize::from(found);
+        found
+    }
+
+    /// Adds the characters from here on to `text`, escapes as what they
+    /// stand for, up to one of the ends, which is taken and returned. The
+    /// string started at `open`.
+    fn text(&mut self, open: usize, ends: &[char], text: &mut String) -> Result<char, ParseError> {
+        while let Some(c) = self.src[self.at..].chars().next() {
+            let at = self.at;
+            self.at += c.len_utf8();
+            if ends.contains(&c) {
+                return Ok(c);
             }
-            let escaped = char::from_u32(code).expect("a character of ASCII");
-            return Ok((escaped, i + digits));
-        }
-        'u' => {
-            let bad = || err(backslash, "bad \\u escape");
-            let hex = src.get(i + 1..i + 5).ok_or_else(bad)?;
-            // A sign is no digit, though a number may be written with one.
-            if !hex.bytes().all(|d| d.is_ascii_hexdigit()) {
-                return Err(bad());
+            match c {
+                '\\' => {
+                    let (escaped, end) = self.escape(at, open)?;
+                    text.push(escaped);
+                    self.at = end;
+                }
+                c => text.push(c),
             }
-            let code = u32::from_str_radix(hex, 16).expect("hexadecimal digits");
-            return Ok((char::from_u32(code).ok_or_else(bad)?, i + 5));
         }
-        _ => return Err(err(backslash, "unknown escape")),
-    };
-    Ok((escaped, i + e.len_utf8()))
+        Err(err(open, "unterminated string"))
+    }
+
+    /// Four hexadecimal digits from a place. A sign is no digit, though a
+    /// number may be written with one.
+    fn four(&self, from: usize) -> Option<u32> {
+        let digits = self.src.get(from..from + 4)?;
+        let all = digits.bytes().all(|d| d.is_ascii_hexdigit());
+        all.then(|| u32::from_str_radix(digits, 16).expect("hexadecimal digits"))
+    }
+
+    /// Reads the escape whose backslash is at a place, in a string that
+    /// started at `open`: the character it stands for, and where it ends.
+    ///
+    /// The escapes are those the user guide of Kaitai Struct gives: `\a`
+    /// `\b` `\t` `\n` `\v` `\f` `\r` `\e`, a quote of either kind, a
+    /// backslash, an octal number of one to three digits, and `\u` with
+    /// exactly four hexadecimal digits. An octal number takes as many
+    /// digits as it can, up to three: `\02` is one character, and `\0` is
+    /// the character zero only when no octal digit follows.
+    ///
+    /// A character that needs two `\u` is written with both halves of its
+    /// surrogate pair. Half of a pair on its own is no character, and is
+    /// refused.
+    fn escape(&self, backslash: usize, open: usize) -> Result<(char, usize), ParseError> {
+        let i = backslash + 1;
+        let Some(e) = self.src[i..].chars().next() else {
+            return Err(err(open, "unterminated string"));
+        };
+        let escaped = match e {
+            'a' => '\x07',
+            'b' => '\x08',
+            't' => '\t',
+            'n' => '\n',
+            'v' => '\x0b',
+            'f' => '\x0c',
+            'r' => '\r',
+            'e' => '\x1b',
+            '\\' | '"' | '\'' => e,
+            '0'..='7' => {
+                let octal = |d: &&u8| (b'0'..=b'7').contains(*d);
+                let digits = self.src.as_bytes()[i..].iter();
+                let end = i + digits.take(3).take_while(octal).count();
+                let code = u32::from_str_radix(&self.src[i..end], 8).expect("octal digits");
+                let escaped = char::from_u32(code).expect("nine bits are a character");
+                return Ok((escaped, end));
+            }
+            'u' => {
+                let bad = || err(backslash, "bad \\u escape");
+                let code = self.four(i + 1).ok_or_else(bad)?;
+                let end = i + 5;
+                if !(0xd800..0xdc00).contains(&code) {
+                    return Ok((char::from_u32(code).ok_or_else(bad)?, end));
+                }
+                let marked = self.src[end..].starts_with("\\u");
+                let low = marked.then(|| self.four(end + 2)).flatten();
+                let low = low.filter(|low| (0xdc00..0xe000).contains(low));
+                let low = low.ok_or_else(bad)?;
+                let code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                return Ok((char::from_u32(code).ok_or_else(bad)?, end + 6));
+            }
+            _ => return Err(err(backslash, "unknown escape")),
+        };
+        Ok((escaped, i + e.len_utf8()))
+    }
 }

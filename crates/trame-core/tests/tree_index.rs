@@ -78,9 +78,16 @@ fn beside(count: usize, read: impl Fn(usize) -> String) -> Library {
 // The lookup as it was.
 
 /// The type a path names, every name compared one by one in the order the
-/// types are written: what the tree did before it kept them sorted.
+/// types are written: what the tree did before it kept them sorted. After
+/// an empty name they are looked up from the first type of the description.
 fn one_by_one(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
     let nodes = tree.nodes();
+    let (from, path) = match path {
+        [top, names @ ..] if top.is_empty() && !names.is_empty() => {
+            (tree.roots()[nodes[from].file], names)
+        }
+        names => (from, names),
+    };
     let (first, rest) = path.split_first()?;
     let named = |among: &[usize], name: &String| {
         let is = |&&node: &&usize| nodes[node].ty.id == *name;
