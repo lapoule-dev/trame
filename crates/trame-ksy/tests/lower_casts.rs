@@ -83,7 +83,9 @@ fn a_number_keeps_its_value_or_does_not_fit() {
             .into_iter()
             .flat_map(|at: i64| [at.wrapping_sub(1), at, at.wrapping_add(1)]);
         for value in around.chain([i64::MIN, i64::MAX]) {
-            let expected = (min <= value && value <= max).then_some(1);
+            // Seen without a sign, a negative number is another one.
+            let same = if ty == "u8" && value < 0 { 2 } else { 1 };
+            let expected = (min <= value && value <= max).then_some(same);
             let input = long(&value.to_le_bytes());
             assert_eq!(shown(&plan, &input), expected, "{value}.as<{ty}>");
         }
@@ -141,7 +143,9 @@ fn a_cast_number_is_a_number_like_another() {
         ("b < 0 or b.as<u1> == 1 ? 6 : 7", Some(6)),
         ("b > 0 and b.as<u1> == 1 ? 6 : 7", Some(7)),
         ("b < 0 and b.as<u1> == 1 ? 6 : 7", None),
-        ("b.as<u8> == b ? 8 : 9", Some(8)),
+        // -2 seen without a sign is 2^64 - 2.
+        ("b.as<u8> == b ? 8 : 9", Some(9)),
+        ("b.as<u8>.as<s8> == b ? 8 : 9", Some(8)),
     ] {
         assert_eq!(shown(&of(value), &input), expected, "{value}");
     }

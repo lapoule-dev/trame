@@ -53,6 +53,7 @@ use crate::model::{Attr, Endian, Number, Type, What};
 use crate::plan::Op;
 use crate::prim::Prim;
 
+use super::numbers::word;
 use super::scope::Scope;
 use super::text::read;
 use super::{Lowerer, Node, Reading};
@@ -75,7 +76,7 @@ enum Given {
     Number(Prim),
     /// A type by its place among the types, with its arguments: a type of
     /// the description that writes the use, or the first type of a use.
-    Type(usize, Vec<i64>),
+    Type(usize, Vec<i128>),
 }
 
 /// The composites of a library and their uses.
@@ -189,7 +190,9 @@ impl<'a> Lowerer<'a> {
     /// What a type gives a composite, as the composite will read it.
     fn settled(&self, from: usize, what: &What, depth: usize) -> Result<Given, Refused> {
         let constants = |args: &[Expr]| {
-            let all: Option<Vec<i64>> = args.iter().map(|arg| self.constant(from, arg)).collect();
+            // One that 64 bits hold, with a sign or without.
+            let held = |arg| self.known(from, arg).filter(|value| word(*value).is_some());
+            let all: Option<Vec<i128>> = args.iter().map(held).collect();
             all.ok_or("composite/type given with an argument that is not a constant")
         };
         match what {
@@ -311,7 +314,7 @@ impl<'a> Lowerer<'a> {
                     return self.fitted(scope, attr, id, Vec::new(), read);
                 }
                 Ok(Given::Type(ty, args)) => {
-                    let args = args.iter().map(|&arg| Expr::Int(arg.into()));
+                    let args = args.iter().map(|&arg| Expr::Int(arg));
                     Ok((ty, args.collect()))
                 }
                 Err(construct) => Err(construct),

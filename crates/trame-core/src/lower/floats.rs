@@ -70,6 +70,7 @@ use super::fields::sort;
 use super::later::IN_THE_END;
 use super::once::either;
 use super::scope::{It, Scope};
+use super::unsigned::{HIGH, Span, held_by, integers};
 
 /// A float where an integer is taken.
 const WANTED: &str = "expr/a float where an integer is wanted";
@@ -85,10 +86,10 @@ const LEVELS: usize = 4 * expr::MAX_DEPTH;
 /// The first float that is too great for an integer of 64 bits: 2^63.
 const PAST: f64 = 9_223_372_036_854_775_808.0;
 
-/// What an expression is, as far as a float may be it or be found
-/// through it.
+/// What an expression is, as far as a float, or a number of eight bytes
+/// without a sign, may be it or be found through it.
 #[derive(Clone, Copy, PartialEq)]
-enum Nature {
+pub(super) enum Nature {
     Float,
     /// An array of floats.
     Floats,
@@ -96,8 +97,13 @@ enum Nature {
     Structure(usize),
     /// An array of structures of this type.
     Structures(usize),
-    /// No float, and nothing a float is named through: an integer, a
-    /// condition, bytes, a string, a stream.
+    /// An integer or a condition, which is one of these.
+    Integer(Span),
+    /// An array of such integers.
+    Integers(Span),
+    /// None of these, and nothing any of them is named through: bytes, a
+    /// string, a stream. An integer that nothing says more of is taken
+    /// for one that has a sign.
     Plain,
     /// It cannot be told: a member of a structure whose type is not
     /// known, or what is nested too deep. It is taken for an integer.
@@ -259,9 +265,15 @@ fn takes_float(param: &Param) -> bool {
         if sort(&What::Number(*number)) == Some("a float"))
 }
 
+/// The number that a string of the description writes.
+fn written_as(text: &str, radix: u32) -> Nature {
+    let known = i128::from_str_radix(text, radix).ok();
+    known.map_or(Nature::Plain, |value| Nature::Integer(Span::one(value)))
+}
+
 /// An operation of a plan on these numbers: worked out here when both
 /// are written out, by the definition that both engines follow.
-fn worked(op: NumOp, a: Num, b: Num) -> Num {
+pub(super) fn worked(op: NumOp, a: Num, b: Num) -> Num {
     match (&a, &b) {
         (Num::Const(a), Num::Const(b)) => num(op.apply(*a, *b)),
         _ => Num::Bin(op, Box::new(a), Box::new(b)),
@@ -280,7 +292,7 @@ pub(super) fn widened(what: &What, kept: Option<usize>) -> Option<Op> {
 impl Lowerer<'_> {
     /// Whether the library has a float at all. In one that has none, only
     /// a number written out with a point is a float, and it is seen where
-    /// it is written: no name is looked up.
+    /// it is written.
     fn any_float(&mut self) -> bool {
         if let Some(any) = self.floats.any {
             return any;
@@ -308,40 +320,81 @@ impl Lowerer<'_> {
         };
         match expr {
             Expr::Float(_) => Nature::Float,
+            Expr::Int(_) | Expr::Bool(_) | Expr::EnumLit { .. } => {
+                let known = self.known(ty, expr).map(Span::one);
+                known.map_or(Nature::Plain, Nature::Integer)
+            }
             Expr::Name(name) => self.named(ty, it, name, left),
             Expr::Array(items) => {
-                let mut items = items.iter();
-                match items.any(|item| self.nature(ty, it, item, left) == Nature::Float) {
-                    true => Nature::Floats,
-                    false => Nature::Plain,
+                let items: Vec<Nature> = (items.iter())
+                    .map(|item| self.nature(ty, it, item, left))
+                    .collect();
+                let spans = items.iter().map(|item| match item {
+                    Nature::Integer(_) | Nature::Plain => Some(item.span()),
+                    _ => None,
+                });
+                let spans: Option<Vec<Span>> = spans.collect();
+                match spans.and_then(|spans| spans.into_iter().reduce(Span::or)) {
+                    _ if items.contains(&Nature::Float) => Nature::Floats,
+                    Some(span) => Nature::Integers(span),
+                    None => Nature::Plain,
                 }
             }
-            Expr::Unary(UnOp::Neg, inner) => match self.nature(ty, it, inner, left) {
-                Nature::Float => Nature::Float,
-                _ => Nature::Plain,
-            },
-            Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
-                let a = self.nature(ty, it, a, left);
-                match a == Nature::Float || self.nature(ty, it, b, left) == Nature::Float {
-                    true => Nature::Float,
-                    false => Nature::Plain,
+            Expr::Unary(op, inner) => {
+                let inner = self.nature(ty, it, inner, left);
+                match (op, inner) {
+                    (UnOp::Neg, Nature::Float) => Nature::Float,
+                    (UnOp::Neg, inner) => Nature::Integer(inner.span().negated()),
+                    (UnOp::BitNot, inner) => Nature::Integer(inner.span().inverted()),
+                    (UnOp::Not, _) => Nature::Integer(Span::CONDITION),
+                }
+            }
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (self.nature(ty, it, a, left), self.nature(ty, it, b, left));
+                let float = matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                );
+                match (a, b) {
+                    _ if float && (a == Nature::Float || b == Nature::Float) => Nature::Float,
+                    // Two strings that are joined, or two integers of
+                    // which nothing is known.
+                    (Nature::Plain, Nature::Plain) => Nature::Plain,
+                    (a, b) => Nature::Integer(Span::of(*op, a.span(), b.span())),
                 }
             }
             // One side is enough: the other is then made a float.
             Expr::Ternary(_, then, other) => {
-                let then = self.nature(ty, it, then, left);
-                match then == Nature::Float || self.nature(ty, it, other, left) == Nature::Float {
-                    true => Nature::Float,
-                    false => Nature::Unknown,
+                let (then, other) = (
+                    self.nature(ty, it, then, left),
+                    self.nature(ty, it, other, left),
+                );
+                match (then, other) {
+                    (Nature::Float, _) | (_, Nature::Float) => Nature::Float,
+                    (Nature::Plain, Nature::Plain) => Nature::Plain,
+                    (Nature::Integer(_) | Nature::Plain, Nature::Integer(_) | Nature::Plain) => {
+                        Nature::Integer(then.span().or(other.span()))
+                    }
+                    _ => Nature::Unknown,
                 }
             }
-            Expr::Cast(_, written) => match self.cast(ty, written) {
+            Expr::Cast(base, written) => match self.cast(ty, written) {
                 Cast::Type(seen) => Nature::Structure(seen),
-                _ => Nature::Plain,
+                Cast::Integer { bits, signed } => {
+                    let base = self.nature(ty, it, base, left);
+                    Nature::Integer(base.span().seen_as(bits, signed))
+                }
+                _ => self.cast_to_many(ty, written),
             },
             Expr::Member(base, name) => {
                 if let Some(seen) = seen(name) {
                     return Nature::Structure(seen);
+                }
+                if name == HIGH {
+                    return Nature::Integer(Span::SIGNED);
+                }
+                if let (Expr::Str(text), "to_i") = (&**base, name.as_str()) {
+                    return written_as(text, 10);
                 }
                 let base = self.nature(ty, it, base, left);
                 match (base, name.as_str()) {
@@ -349,16 +402,76 @@ impl Lowerer<'_> {
                     (Nature::Structure(of), _) => self.named(of, None, name, left),
                     (Nature::Floats, "first" | "last" | "min" | "max") => Nature::Float,
                     (Nature::Structures(of), "first" | "last") => Nature::Structure(of),
-                    (Nature::Unknown, _) => Nature::Unknown,
+                    (Nature::Integers(span), "first" | "last" | "min" | "max") => {
+                        Nature::Integer(span)
+                    }
+                    (Nature::Integer(span), "to_i") => Nature::Integer(span),
+                    (Nature::Unknown, _) => self.somewhere(name, left),
+                    (_, "size" | "length" | "pos" | "_sizeof") => Nature::Integer(Span::COUNT),
                     _ => Nature::Plain,
                 }
             }
             Expr::Index(base, _) => match self.nature(ty, it, base, left) {
                 Nature::Floats => Nature::Float,
                 Nature::Structures(of) => Nature::Structure(of),
+                Nature::Integers(span) => Nature::Integer(span),
                 Nature::Unknown => Nature::Unknown,
                 _ => Nature::Plain,
             },
+            Expr::SizeOf { .. } => Nature::Integer(Span::COUNT),
+            Expr::Call(base, name, args) => match (&**base, name.as_str(), &args[..]) {
+                (Expr::Str(text), "to_i", [Expr::Int(radix @ 2..=36)]) => {
+                    written_as(text, *radix as u32)
+                }
+                _ => Nature::Plain,
+            },
+            _ => Nature::Plain,
+        }
+    }
+
+    /// What a member of this name is, of a structure whose type is not
+    /// known: an integer when it is one in every type that has it, and
+    /// not known otherwise.
+    fn somewhere(&mut self, name: &str, left: usize) -> Nature {
+        if let Some(known) = self.unsigned.named.get(name) {
+            return *known;
+        }
+        // It may be asked of itself.
+        self.unsigned.named.insert(name.into(), Nature::Unknown);
+        let mut all = match name {
+            // What an array, bytes or a string has too.
+            "size" | "length" | "pos" | "_sizeof" => Some(Span::COUNT),
+            _ => None,
+        };
+        let more = matches!(name, "first" | "last" | "min" | "max" | "to_i");
+        let known = !more && !name.starts_with('_') || name == "_sizeof";
+        for ty in 0..self.nodes.len() {
+            let node = self.nodes[ty].ty;
+            let has = node.params.iter().any(|param| param.id == name)
+                || (node.seq.iter()).any(|attr| attr.id.as_deref() == Some(name))
+                || node.instances.iter().any(|instance| instance.id == name);
+            if !known || !has {
+                continue;
+            }
+            let span = match self.named(ty, None, name, left) {
+                one @ (Nature::Integer(_) | Nature::Plain) => one.span(),
+                _ => return Nature::Unknown,
+            };
+            all = Some(all.map_or(span, |all| all.or(span)));
+        }
+        let found = all.map_or(Nature::Unknown, Nature::Integer);
+        self.unsigned.named.insert(name.into(), found);
+        found
+    }
+
+    /// What a cast to bytes or to an array is.
+    fn cast_to_many(&self, ty: usize, written: &str) -> Nature {
+        let of = match written {
+            "bytes" => "u1",
+            written => written.strip_suffix("[]").unwrap_or_default(),
+        };
+        match self.cast(ty, of) {
+            Cast::Integer { bits, signed } => Nature::Integers(Span::ANY.seen_as(bits, signed)),
             _ => Nature::Plain,
         }
     }
@@ -366,9 +479,6 @@ impl Lowerer<'_> {
     /// What a name is in a type: looked up as a name is where it is
     /// written, a parameter before a field, a field before an instance.
     fn named(&mut self, ty: usize, it: Option<usize>, name: &str, left: usize) -> Nature {
-        if !self.any_float() {
-            return Nature::Plain;
-        }
         if let Some(seen) = seen(name) {
             return Nature::Structure(seen);
         }
@@ -379,7 +489,8 @@ impl Lowerer<'_> {
             }
             "_root" => return Nature::Structure(self.top(ty)),
             "_parent" => return self.above[ty].map_or(Nature::Unknown, Nature::Structure),
-            "_index" | "_io" | "_sizeof" => return Nature::Plain,
+            "_index" | "_sizeof" => return Nature::Integer(Span::COUNT),
+            "_io" => return Nature::Plain,
             _ => {}
         }
         let node = self.nodes[ty].ty;
@@ -434,7 +545,11 @@ impl Lowerer<'_> {
             (_, Some(of), true) => Nature::Structures(of),
             // One of several types, or a type that is not found.
             (Some("a structure"), None, _) => Nature::Unknown,
-            _ => Nature::Plain,
+            _ => match (integers(&attr.what), many) {
+                (Some(span), false) => Nature::Integer(span),
+                (Some(span), true) => Nature::Integers(span),
+                (None, _) => Nature::Plain,
+            },
         }
     }
 
@@ -442,6 +557,7 @@ impl Lowerer<'_> {
     fn nature_handed(&self, ty: usize, param: &Param) -> Nature {
         let one = |value: &ValueType| match value {
             ValueType::Number(number) if sort(&What::Number(*number)).is_some() => Nature::Float,
+            ValueType::Number(_) | ValueType::Bits(_) => Nature::Integer(held_by(Some(value))),
             ValueType::User(path) => match self.find_type(ty, path) {
                 Some(of) => Nature::Structure(of),
                 None => Nature::Unknown,
@@ -454,16 +570,27 @@ impl Lowerer<'_> {
             Some(ValueType::Array(inner)) => match one(inner) {
                 Nature::Float => Nature::Floats,
                 Nature::Structure(of) => Nature::Structures(of),
+                Nature::Integer(span) => Nature::Integers(span),
                 other => other,
             },
             Some(value) => one(value),
         }
     }
 
+    /// What an expression is where it is written.
+    pub(super) fn nature_here(&mut self, scope: &Scope, expr: &Expr) -> Nature {
+        let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
+        self.nature(scope.ty, it, expr, LEVELS)
+    }
+
+    /// What a value is as this type writes it.
+    pub(super) fn nature_in(&mut self, ty: usize, value: &Expr) -> Nature {
+        self.nature(ty, None, value, LEVELS)
+    }
+
     /// Whether an expression is a float where it is written.
     pub(super) fn is_float(&mut self, scope: &Scope, expr: &Expr) -> bool {
-        let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
-        self.nature(scope.ty, it, expr, LEVELS) == Nature::Float
+        self.nature_here(scope, expr) == Nature::Float
     }
 
     /// The type of the structure that an expression names from a type, as
@@ -498,7 +625,7 @@ impl Lowerer<'_> {
     pub(super) fn real(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
         match self.is_float(scope, expr) {
             true => self.opening(scope, |lowerer, scope| lowerer.num(scope, expr)),
-            false => worked(NumOp::FromInt, self.num(scope, expr), num(0)),
+            false => self.nearest(scope, expr),
         }
     }
 
@@ -507,7 +634,7 @@ impl Lowerer<'_> {
     pub(super) fn argued(&mut self, scope: &mut Scope, param: &Param, arg: &Expr) -> Num {
         match takes_float(param) {
             true => self.real(scope, arg),
-            false => self.num(scope, arg),
+            false => self.held_in(scope, arg, held_by(param.ty.as_ref())),
         }
     }
 

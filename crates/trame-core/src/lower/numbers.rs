@@ -17,16 +17,22 @@ use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
 use super::streams::spread;
+use super::unsigned::HIGH;
 
 impl Lowerer<'_> {
-    /// A number that is known without reading anything.
+    /// The 64 bits of a number that is known without reading anything.
     pub(super) fn constant(&self, from: usize, expr: &Expr) -> Option<i64> {
+        self.known(from, expr).and_then(word)
+    }
+
+    /// A number that is known without reading anything, as it is written.
+    pub(super) fn known(&self, from: usize, expr: &Expr) -> Option<i128> {
         match expr {
-            Expr::Int(value) => word(*value),
-            Expr::Bool(value) => Some(i64::from(*value)),
+            Expr::Int(value) => Some(*value),
+            Expr::Bool(value) => Some(i128::from(*value)),
             Expr::EnumLit { path, label } => {
                 let values = &self.find_enum(from, path)?.values;
-                word(values.iter().find(|(_, name)| name == label)?.0)
+                Some(values.iter().find(|(_, name)| name == label)?.0)
             }
             _ => None,
         }
@@ -123,6 +129,9 @@ impl Lowerer<'_> {
             },
             Expr::Cast(base, written) => match self.cast(scope.ty, written) {
                 Cast::Integer { bits, signed } => {
+                    if let Some(value) = self.seen_as_integer(scope, base, (bits, signed)) {
+                        return value;
+                    }
                     let value = self.num(scope, base);
                     self.number_as(scope, value, bits, signed)
                 }
@@ -151,6 +160,9 @@ impl Lowerer<'_> {
                 Some(ahead) => Num::Left - ahead,
                 None => Num::Left,
             };
+        }
+        if let Some(value) = self.whole(scope, op, a, b) {
+            return value;
         }
         if matches!(op, BinOp::Div | BinOp::Rem) {
             // Rounded down, as the expression language divides: a shift
@@ -287,6 +299,11 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Num {
+        if name == HIGH
+            && let Some(high) = self.high(scope, base)
+        {
+            return high;
+        }
         if let Some(either) = spread(whole) {
             return self.num(scope, &either);
         }

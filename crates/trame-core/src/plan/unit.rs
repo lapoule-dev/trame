@@ -334,6 +334,13 @@ impl Writing {
                     NumOp::FromInt => 22,
                     NumOp::FromSingle => 23,
                     NumOp::ToInt => 24,
+                    NumOp::ULt => 25,
+                    NumOp::ULe => 26,
+                    NumOp::UDiv => 27,
+                    NumOp::URem => 28,
+                    NumOp::UShr => 29,
+                    NumOp::UMulHigh => 30,
+                    NumOp::FromUnsigned => 31,
                 });
                 self.num(a);
                 self.num(b);

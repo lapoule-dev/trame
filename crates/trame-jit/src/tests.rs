@@ -23,6 +23,7 @@ mod floats;
 mod functions;
 mod limits;
 mod store;
+mod unsigned;
 
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
 const WAV: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.wav");

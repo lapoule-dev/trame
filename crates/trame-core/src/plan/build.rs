@@ -299,6 +299,40 @@ impl Num {
     }
 }
 
+/// The operations that read both sides as numbers without a sign.
+impl Num {
+    pub fn u_below(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::ULt, other)
+    }
+
+    pub fn u_at_most(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::ULe, other)
+    }
+
+    pub fn u_div(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::UDiv, other)
+    }
+
+    pub fn u_rem(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::URem, other)
+    }
+
+    /// The bits moved down, zeros coming in.
+    pub fn u_shr(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::UShr, other)
+    }
+
+    /// What the product has above its 64 low bits.
+    pub fn u_mul_high(self, other: impl Into<Num>) -> Num {
+        self.bin(NumOp::UMulHigh, other)
+    }
+
+    /// The float nearest to this number, read without a sign.
+    pub fn from_unsigned(self) -> Num {
+        self.bin(NumOp::FromUnsigned, 0)
+    }
+}
+
 macro_rules! operators {
     ($($trait:ident, $method:ident, $op:ident;)*) => {$(
         impl<T: Into<Num>> ops::$trait<T> for Num {

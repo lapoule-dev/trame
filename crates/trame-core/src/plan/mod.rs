@@ -526,9 +526,9 @@ pub enum NumOp {
     /// The float nearest to an integer, of two as near the one whose last
     /// bit is 0: every integer up to `2^53` either side of zero is itself.
     ///
-    /// This and the two below take one number. The second is not looked
-    /// at, and a checked plan writes it as the constant 0, so that each
-    /// has one writing.
+    /// This and the two below take one number, as does
+    /// [`NumOp::FromUnsigned`]. The second is not looked at, and a checked
+    /// plan writes it as the constant 0, so that each has one writing.
     FromInt,
     /// A float of four bytes as one of eight: the same number, exactly.
     /// Its bits are the low 32 of the number, as a primitive is read; the
@@ -538,6 +538,28 @@ pub enum NumOp {
     /// toward zero. Beyond what 64 bits hold it is the lowest or the
     /// highest number they hold, and 0 for what is not a number.
     ToInt,
+    /// The operations that see the 64 bits as a number without a sign,
+    /// from 0 to `2^64 - 1`. Nothing in a plan says which numbers are read
+    /// so: the operation does. [`NumOp::Add`], [`NumOp::Sub`],
+    /// [`NumOp::Mul`], [`NumOp::Shl`], the operations on bits and the two
+    /// equalities have none of their own: their 64 bits are the same
+    /// either way.
+    ///
+    /// These two compare, and give 1 or 0.
+    ULt,
+    ULe,
+    /// The quotient, cut. By zero it is 0.
+    UDiv,
+    /// What [`NumOp::UDiv`] leaves. By zero it is 0.
+    URem,
+    /// The shift that brings zeros in, by the low six bits of its right
+    /// operand.
+    UShr,
+    /// The 64 bits that a product has above those of [`NumOp::Mul`].
+    UMulHigh,
+    /// The float nearest to a number without a sign, as
+    /// [`NumOp::FromInt`] for one with a sign. It takes one number.
+    FromUnsigned,
 }
 
 /// The bits of what is not a number, wherever an operation of floats gives
@@ -550,7 +572,10 @@ impl NumOp {
     /// Whether the operation takes one number: its second is the constant
     /// 0 in a checked plan.
     pub const fn takes_one(self) -> bool {
-        matches!(self, NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt)
+        matches!(
+            self,
+            NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt | NumOp::FromUnsigned
+        )
     }
 
     /// The one definition of the arithmetic. Generated code must match it.
@@ -583,6 +608,26 @@ impl NumOp {
             NumOp::FAdd | NumOp::FSub | NumOp::FMul | NumOp::FDiv => self.float(a, b),
             NumOp::FEq | NumOp::FNe | NumOp::FLt | NumOp::FLe => self.float(a, b),
             NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt => self.float(a, b),
+            NumOp::ULt | NumOp::ULe | NumOp::UDiv | NumOp::URem => self.unsigned(a, b),
+            NumOp::UShr | NumOp::UMulHigh | NumOp::FromUnsigned => self.unsigned(a, b),
+        }
+    }
+
+    /// The operations of numbers without a sign. Out of line, as those of
+    /// floats are.
+    #[inline(never)]
+    fn unsigned(self, a: i64, b: i64) -> i64 {
+        let (x, y) = (a as u64, b as u64);
+        match self {
+            NumOp::ULt => i64::from(x < y),
+            NumOp::ULe => i64::from(x <= y),
+            NumOp::UDiv => x.checked_div(y).unwrap_or(0) as i64,
+            NumOp::URem => x.checked_rem(y).unwrap_or(0) as i64,
+            NumOp::UShr => x.wrapping_shr(b as u32) as i64,
+            NumOp::UMulHigh => ((u128::from(x) * u128::from(y)) >> 64) as i64,
+            // Never what is not a number.
+            NumOp::FromUnsigned => (x as f64).to_bits() as i64,
+            _ => unreachable!("an operation of numbers with a sign, or of floats"),
         }
     }
 

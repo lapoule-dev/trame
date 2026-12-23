@@ -267,6 +267,13 @@ fn a_number_seen_as_one_of_several_bytes_keeps_its_value_within_their_bounds() {
         ("0xffff_ffff_ffff_ffff.as<u8>", "0xffff_ffff_ffff_ffff"),
         ("(-0x8000_0000_0000_0000).as<s8>", "-0x8000_0000_0000_0000"),
         ("0x7fff_ffff_ffff_ffff.as<s8>", "0x7fff_ffff_ffff_ffff"),
+        // Eight bytes are the 64 low bits, read one way or the other.
+        ("(-1).as<u8>", "0xffff_ffff_ffff_ffff"),
+        ("(-0x8000_0000_0000_0000).as<u8>", "0x8000_0000_0000_0000"),
+        ("0xffff_ffff_ffff_ffff.as<s8>", "-1"),
+        ("0x8000_0000_0000_0000.as<s8>", "-0x8000_0000_0000_0000"),
+        ("0x1_0000_0000_0000_0005.as<u8>", "5"),
+        ("(-0x8000_0000_0000_0001).as<s8>", "0x7fff_ffff_ffff_ffff"),
     ];
     all_hold(&judged("wide-casts", BYTE, &[1], &said));
     let cases = [
@@ -275,14 +282,6 @@ fn a_number_seen_as_one_of_several_bytes_keeps_its_value_within_their_bounds() {
         ("(-32769).as<s2>", "an error: invalid -32769 as s2"),
         ("0x1_0000_0000.as<u4>", "an error: invalid 4294967296 as u4"),
         ("0x8000_0000.as<s4>", "an error: invalid 2147483648 as s4"),
-        (
-            "0x1_0000_0000_0000_0000.as<u8>",
-            "an error: invalid 18446744073709551616 as u8",
-        ),
-        (
-            "0x8000_0000_0000_0000.as<s8>",
-            "an error: invalid 9223372036854775808 as s8",
-        ),
     ];
     let said: Vec<(&str, &str)> = cases.iter().map(|case| (case.0, "0")).collect();
     let judged = judged("wide-uncast", BYTE, &[1], &said);

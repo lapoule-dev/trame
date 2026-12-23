@@ -170,9 +170,14 @@
 //!
 //! A number seen as another number (`x.as<u4>`) keeps its value, and is no
 //! match when the type cannot hold it, only where Kaitai looks for it. Eight
-//! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` change
-//! nothing, and a negative number seen as `u8` is the number of the same 64
-//! bits.
+//! bytes hold every number of a plan: `.as<u8>` and `.as<s8>` keep the 64
+//! bits and change how they are read, so a negative number seen as `u8` is
+//! the number of the same 64 bits.
+//!
+//! A number of eight bytes without a sign (`u8`, `b64`) is compared,
+//! divided and written as what it is, `2^63` and more included, and so is
+//! what an expression makes of it: the module `unsigned` says how, from
+//! what an expression may be worth.
 //!
 //! A structure seen as one of the types a field chooses from
 //! (`body.as<header>.len`) is asked what a structure of that type is asked.
@@ -230,8 +235,12 @@
 //!
 //! Where the plan and Kaitai differ:
 //!
-//! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
-//!   above `2^63` compares as negative.
+//! - Numbers are 64 bits wide and wrap. What is worked out from a number
+//!   of eight bytes without a sign is looked at in 128 bits, and is no
+//!   match where it is divided, or made a float, and 64 bits do not hold
+//!   it. A result that no such number has a part in is a number with a
+//!   sign: the product of two of four bytes compares as negative from
+//!   `2^63` on.
 //! - Every round of a repetition takes at least one byte: a repeated
 //!   element that is empty fails.
 //! - A division or a remainder by zero is no match, as Kaitai stops there
@@ -321,6 +330,7 @@ mod strings;
 mod structures;
 mod text;
 mod unplaced;
+mod unsigned;
 mod until;
 mod valid;
 mod work;
@@ -701,8 +711,10 @@ struct Lowerer<'a> {
     /// it is read.
     field_ids: HashMap<(usize, usize), Vec<u32>>,
     enums: Vec<Vec<(i64, String)>>,
-    /// Where each enum is in that list, by its address in the library.
-    enum_ids: HashMap<usize, usize>,
+    /// Where each enum is in that list, by its address in the library, and
+    /// by whether the numbers it names are of eight bytes without a sign
+    /// where its names are not the same for these.
+    enum_ids: HashMap<(usize, bool), usize>,
     refused: BTreeSet<Unsupported>,
     /// Instances that are not read.
     aside: Instances,
@@ -719,6 +731,8 @@ struct Lowerer<'a> {
     later: later::Later,
     /// What is known of floats.
     floats: floats::Floats,
+    /// What is known of numbers of eight bytes without a sign.
+    unsigned: unsigned::Unsigned,
 }
 
 impl<'a> Lowerer<'a> {
@@ -790,6 +804,7 @@ impl<'a> Lowerer<'a> {
             composites: composites::Composites::default(),
             later: later::Later::default(),
             floats: floats::Floats::default(),
+            unsigned: unsigned::Unsigned::default(),
         };
         // The types of every use of a composite are types like the others
         // from here on.

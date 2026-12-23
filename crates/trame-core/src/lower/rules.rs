@@ -111,6 +111,7 @@ impl<'a> Lowerer<'a> {
             busy: Vec::new(),
             lasting: Vec::new(),
             spare: Vec::new(),
+            given_back: Vec::new(),
             places: HashMap::new(),
             counts: HashMap::new(),
             added: false,

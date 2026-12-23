@@ -56,6 +56,17 @@ impl Lowerer<'_> {
             return (num(0), whens().map(|_| None).collect());
         }
         if !whens().flatten().any(|when| Fixed::of(when).is_some()) {
+            let known = |when: Option<&Expr>| self.known(scope.ty, when?);
+            let among: Vec<Option<i128>> = whens().map(known).collect();
+            if let Some(on) = self.chosen_wide(scope, &choice.on, &among) {
+                // Made on which of the cases it is.
+                let key = |place: usize| among[place].map(|_| place as i64 + 1);
+                let keys = whens().enumerate();
+                return (
+                    on,
+                    keys.map(|(place, when)| when.map(|_| key(place))).collect(),
+                );
+            }
             let on = self.num(scope, &choice.on);
             let key = |when: Option<&Expr>| when.map(|when| self.constant(scope.ty, when));
             return (on, whens().map(key).collect());
