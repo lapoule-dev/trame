@@ -8,7 +8,7 @@
 use super::{
     Algorithm, Alphabet, Attr, Codec, Endian, Extent, Instance, InstanceBody, Knob, Layer, Level,
     Library, Number, Param, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text, Type,
-    What,
+    ValueType, What,
 };
 use crate::expr::{Expr, parse};
 use crate::hash::Hash;
@@ -34,10 +34,14 @@ fn expr(text: &str) -> Expr {
     parse(text).expect("an expression")
 }
 
+/// A type whose parameters are whole numbers.
 fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
     let param = |id: &&str| Param {
         id: id.to_string(),
-        ty: None,
+        ty: Some(ValueType::Number(Number::Default {
+            kind: Kind::Signed,
+            bytes: 4,
+        })),
         enum_name: None,
     };
     Type {
