@@ -67,6 +67,8 @@ impl Op {
             Op::Field { body, .. } => body.moves(rules),
             // One that never matches: `build::fail`.
             Op::Check(Num::Const(0)) => true,
+            // It moves by what is left of the view, which may be nothing.
+            Op::Decode { .. } => false,
             Op::Ahead(_)
             | Op::Not(_)
             | Op::Also(_)
@@ -104,6 +106,7 @@ impl Op {
             Op::Many { body, .. }
             | Op::Sub { body, .. }
             | Op::At { body, .. }
+            | Op::Decode { body, .. }
             | Op::Field { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)

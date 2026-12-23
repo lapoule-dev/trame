@@ -46,9 +46,14 @@ impl Both {
         let most = most_steps(input.len());
         let (answer, _, steps) = run_bounded(&self.lowered.plan, input, most);
         let reference = (answer, steps);
-        let mut spans = Vec::new();
-        let (end, steps) = self.program.run_bounded(input, &mut spans, most);
-        let compiled = (end.map(|end| end.map(|end| Parsed { end, spans })), steps);
+        let (mut spans, mut streams) = (Vec::new(), Vec::new());
+        let (end, steps) = (self.program).run_bounded(input, &mut spans, &mut streams, most);
+        let parsed = |end| Parsed {
+            end,
+            spans,
+            streams,
+        };
+        let compiled = (end.map(|end| end.map(parsed)), steps);
         assert!(
             compiled == reference,
             "{}\ncompiled:  {compiled:?}\nreference: {reference:?}",

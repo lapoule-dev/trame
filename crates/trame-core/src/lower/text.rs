@@ -128,7 +128,7 @@ fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
         Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(|item| each(item, on)),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => each(body, on),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => each(body, on),
-        Op::Field { body, .. } | Op::At { body, .. } => each(body, on),
+        Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => each(body, on),
         Op::Switch { cases, default, .. } => {
             cases.iter_mut().for_each(|case| each(&mut case.body, on));
             if let Some(default) = default {

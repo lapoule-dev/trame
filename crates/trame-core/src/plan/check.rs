@@ -1,6 +1,6 @@
 //! What a plan must respect before either engine runs it.
 
-use super::{MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
+use super::{Decoder, MAX_KEY, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
 use std::fmt;
 
 /// Why a plan cannot run.
@@ -81,6 +81,16 @@ impl Plan {
                 num(pos)?;
                 num(end)?;
                 self.op(rule, body, depth + 1)
+            }
+            Op::Decode { decoder, body } => {
+                decoder.nums().try_for_each(num)?;
+                match decoder {
+                    Decoder::XorBytes(key) if key.is_empty() || key.len() > MAX_KEY => {
+                        let len = key.len();
+                        Err(format!("a key of {len} bytes, from 1 to {MAX_KEY}"))
+                    }
+                    _ => self.op(rule, body, depth + 1),
+                }
             }
             Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => Ok(()),
             Op::Prim { into, .. } => into.map_or(Ok(()), slot),

@@ -21,17 +21,23 @@
 //! nothing. An operation that fails jumps to the block its caller gave it.
 //! What catches failures puts the position and the number of spans back,
 //! exactly where the reference engine does.
+//!
+//! Bytes are decoded by the host, not by generated code: `Op::Decode` calls
+//! the function whose address the context holds, which makes the stream
+//! and says in the context where it is. The code holds no address of it.
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature,
-    UserFuncName, Value, types,
+    StackSlotData, StackSlotKind, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
-use trame_core::plan::{ByteSet, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit};
+use trame_core::plan::{
+    ByteSet, Decoder, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
+};
 use trame_core::prim::{Kind, Order, Prim};
 
 /// The rule does not match.
@@ -42,32 +48,69 @@ pub(crate) const TOO_DEEP: i64 = -2;
 pub(crate) const SPANS_FULL: i64 = -3;
 /// No step left to take.
 pub(crate) const TOO_LONG: i64 = -4;
+/// The streams would hold more bytes than they may.
+pub(crate) const TOO_MUCH: i64 = -5;
 
 /// The version of what generated code reads and writes besides its
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 3;
+pub(crate) const LAYOUT: u32 = 4;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 3;
+pub(crate) const CODE: u32 = 4;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
 pub(crate) struct Context {
+    /// Where the byte at address 0 would be: the bytes of the stream being
+    /// read are at this plus their address. It is the start of the input
+    /// while the input is read.
     pub input: *const u8,
     pub spans: *mut Span,
     pub span_len: u64,
     pub span_cap: u64,
     /// What the rule that last matched gives back to the one that called it.
     pub given: [i64; MAX_SLOTS],
-    /// How many bytes `input` points to.
+    /// How many bytes the stream being read holds.
     pub input_len: u64,
     /// How many steps the run may still take.
     pub steps: u64,
+    /// The address of the first byte of the stream being read: 0 for the
+    /// input.
+    pub base: u64,
+    /// What `Op::Decode` calls.
+    pub decode: Decode,
+    /// What that function works with. Generated code reads nothing of it.
+    pub host: *mut (),
+}
+
+/// The function of the host that decodes the bytes of a view,
+/// `(context, position, limit, kind, a, b) -> result`. The kind is one of
+/// [`decoding`], and `a` and `b` what it says. It makes a stream of the
+/// bytes from the position to the limit, sets `input`, `input_len` and
+/// `base` of the context to those of that stream, takes the steps the
+/// decoding costs from `steps`, and gives the address the stream starts
+/// at; or one of the negative codes, and then the context is as it was but
+/// for its steps.
+pub(crate) type Decode = unsafe extern "C" fn(*mut Context, i64, i64, i64, i64, i64) -> i64;
+
+/// What generated code asks the host to decode with.
+pub(crate) mod decoding {
+    /// Each byte xored with the low eight bits of `a`.
+    pub const XOR: i64 = 0;
+    /// Each byte xored with the `b` bytes at the address `a` of the memory
+    /// of the process, in turn: a key that the code wrote in its frame.
+    pub const KEY: i64 = 1;
+    /// As `KEY`, with the `b` bytes at the address `a` of the run.
+    pub const KEY_AT: i64 = 2;
+    /// Each byte rotated to the left by `a` bits.
+    pub const ROTATE: i64 = 3;
+    /// The codec whose number is `a`.
+    pub const CODEC: i64 = 4;
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -118,6 +161,8 @@ const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
 const GIVEN: i32 = offset_of!(Context, given) as i32;
 const INPUT_LEN: i32 = offset_of!(Context, input_len) as i32;
 const STEPS: i32 = offset_of!(Context, steps) as i32;
+const BASE: i32 = offset_of!(Context, base) as i32;
+const DECODE: i32 = offset_of!(Context, decode) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -273,7 +318,7 @@ fn records(op: &Op) -> bool {
         Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => records(body),
-        Op::At { body, .. } => records(body),
+        Op::At { body, .. } | Op::Decode { body, .. } => records(body),
         Op::Switch { cases, default, .. } => {
             cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
         }
@@ -641,13 +686,23 @@ impl<'a, 'b> Emit<'a, 'b> {
             Op::At { pos, end, body } => {
                 let here = self.pos();
                 let (from, end) = (self.num(pos, limit), self.num(end, limit));
-                // 0 <= from <= end <= the length of the input: a negative
-                // number is a large one when it is read as unsigned. The
-                // body then reads below `end`, which is in the input.
-                let ordered = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, from, end);
+                // start <= from <= end <= start + length, of the stream
+                // being read: counted from its start, a number below it is
+                // a large one when it is read as unsigned. The body then
+                // reads below `end`, which is in that stream.
+                let base = self.b.ins().load(I64, field(), self.context, BASE);
+                let (from_start, end_start) =
+                    (self.b.ins().isub(from, base), self.b.ins().isub(end, base));
+                let ordered =
+                    self.b
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, from_start, end_start);
                 self.guard(ordered, fail);
                 let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
-                let within = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, len);
+                let within = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, end_start, len);
                 self.guard(within, fail);
                 self.b.def_var(self.pos, from);
                 self.op(body, end, fail, inside);
@@ -664,19 +719,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let signature = self.signature(args.len());
                 let call = self.b.ins().call_indirect(signature, code, &values);
                 let end = self.b.inst_results(call)[0];
-                // A negative result is a failure, or something that ends the run.
-                let matched = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, end, 0);
-                let negative = self.b.create_block();
-                self.b.def_var(self.result, end);
-                let after = self.b.create_block();
-                self.b.ins().brif(matched, after, &[], negative, &[]);
-                self.b.switch_to_block(negative);
-                let failed = self.b.ins().icmp_imm_s(IntCC::Equal, end, FAIL);
-                self.b.ins().brif(failed, fail, &[], self.leave, &[]);
-                self.b.switch_to_block(after);
+                self.settle(end, fail);
                 self.b.def_var(self.pos, end);
                 // What the rule gave back, before anything else is called.
                 for (index, slot) in into.iter().enumerate() {
@@ -686,6 +729,58 @@ impl<'a, 'b> Emit<'a, 'b> {
                         self.b.def_var(self.slots[*slot], given);
                     }
                 }
+            }
+            Op::Decode { decoder, body } => {
+                let zero = self.b.ins().iconst(I64, 0);
+                let (kind, a, b) = match decoder {
+                    Decoder::Xor(key) => (decoding::XOR, self.num(key, limit), zero),
+                    Decoder::XorBytes(key) => {
+                        let (address, len) = self.key(key);
+                        (decoding::KEY, address, len)
+                    }
+                    Decoder::XorAt { pos, len } => {
+                        (decoding::KEY_AT, self.num(pos, limit), self.num(len, limit))
+                    }
+                    Decoder::Rotate(by) => (decoding::ROTATE, self.num(by, limit), zero),
+                    Decoder::Codec(codec) => {
+                        let number = self.b.ins().iconst(I64, i64::from(*codec as u8));
+                        (decoding::CODEC, number, zero)
+                    }
+                };
+                // The stream being read, to come back to.
+                let base = self.b.ins().load(I64, field(), self.context, BASE);
+                let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
+                let outer = (self.input, base, len);
+                let host = self.b.ins().load(I64, field(), self.context, DECODE);
+                let pos = self.pos();
+                let kind = self.b.ins().iconst(I64, kind);
+                // Six numbers and one back: as a rule with one parameter.
+                let signature = self.signature(1);
+                let values = [self.context, pos, limit, kind, a, b];
+                let call = self.b.ins().call_indirect(signature, host, &values);
+                let start = self.b.inst_results(call)[0];
+                self.settle(start, fail);
+                // The host has put the new stream in the context: the body
+                // reads it, from its start to its end.
+                self.input = self.b.ins().load(I64, field(), self.context, INPUT);
+                let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
+                let end = self.b.ins().iadd(start, len);
+                self.b.def_var(self.pos, start);
+                let (undo, done) = (self.b.create_block(), self.b.create_block());
+                self.op(body, end, undo, inside);
+                let pos = self.pos();
+                let used_up = self.b.ins().icmp(IntCC::Equal, pos, end);
+                self.guard(used_up, undo);
+                self.back_to(outer);
+                self.b.ins().jump(done, &[]);
+                // The stream that was being read is read again whether the
+                // body matched or not.
+                self.b.switch_to_block(undo);
+                self.back_to(outer);
+                self.b.ins().jump(fail, &[]);
+                self.b.switch_to_block(done);
+                self.input = outer.0;
+                self.b.def_var(self.pos, limit);
             }
             Op::Field { field: index, body } => {
                 let count = self.span_len();
@@ -733,6 +828,46 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.guard(at_end, fail);
             }
         }
+    }
+
+    /// Goes on when the result of a call is not negative. A negative one
+    /// is a failure, or something that ends the run.
+    fn settle(&mut self, result: Value, fail: Block) {
+        let matched = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, result, 0);
+        let negative = self.b.create_block();
+        self.b.def_var(self.result, result);
+        let after = self.b.create_block();
+        self.b.ins().brif(matched, after, &[], negative, &[]);
+        self.b.switch_to_block(negative);
+        let failed = self.b.ins().icmp_imm_s(IntCC::Equal, result, FAIL);
+        self.b.ins().brif(failed, fail, &[], self.leave, &[]);
+        self.b.switch_to_block(after);
+    }
+
+    /// Writes a constant key in the frame of the function, and gives its
+    /// address there and its length: the host reads it during the call
+    /// that follows, and the code holds no address.
+    fn key(&mut self, key: &[u8]) -> (Value, Value) {
+        // A checked plan has keys of `MAX_KEY` bytes at most.
+        let data = StackSlotData::new(StackSlotKind::ExplicitSlot, key.len() as u32, 0);
+        let slot = self.b.create_sized_stack_slot(data);
+        for (index, byte) in key.iter().enumerate() {
+            let byte = self.b.ins().iconst(types::I8, i64::from(*byte));
+            self.b.ins().stack_store(I64, byte, slot, index as i32);
+        }
+        let address = self.b.ins().stack_addr(I64, slot, 0);
+        (address, self.b.ins().iconst(I64, key.len() as i64))
+    }
+
+    /// Makes the stream that was read before an `Op::Decode` the one being
+    /// read: where its bytes are, the address of its first and how many.
+    fn back_to(&mut self, (input, base, len): (Value, Value, Value)) {
+        self.b.ins().store(field(), input, self.context, INPUT);
+        self.b.ins().store(field(), base, self.context, BASE);
+        self.b.ins().store(field(), len, self.context, INPUT_LEN);
     }
 
     /// A number used as a length: it fails when negative or past the view.

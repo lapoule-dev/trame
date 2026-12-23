@@ -11,7 +11,7 @@
 //! The key of a unit is the hash of a fixed writing of it, below. Changing
 //! that writing changes every key: caches then start again from nothing.
 
-use super::{ByteSet, Num, NumOp, Op, Rule};
+use super::{ByteSet, Decoder, Num, NumOp, Op, Rule};
 use crate::hash::Hash;
 use std::collections::HashMap;
 
@@ -233,6 +233,34 @@ impl Writing {
                 self.num(end);
                 self.op(body);
             }
+            Op::Decode { decoder, body } => {
+                self.tag(22);
+                match decoder {
+                    Decoder::Xor(key) => {
+                        self.tag(0);
+                        self.num(key);
+                    }
+                    Decoder::XorBytes(key) => {
+                        self.tag(1);
+                        self.bytes(key);
+                    }
+                    Decoder::XorAt { pos, len } => {
+                        self.tag(2);
+                        self.num(pos);
+                        self.num(len);
+                    }
+                    Decoder::Rotate(by) => {
+                        self.tag(3);
+                        self.num(by);
+                    }
+                    // A codec is its number, which does not change.
+                    Decoder::Codec(codec) => {
+                        self.tag(4);
+                        self.tag(*codec as u8);
+                    }
+                }
+                self.op(body);
+            }
         }
     }
 
@@ -280,7 +308,7 @@ impl Writing {
 #[cfg(test)]
 mod tests {
     use super::super::build::*;
-    use super::super::{ByteSet, Num, NumOp, Op, Rule, known};
+    use super::super::{ByteSet, Codec, Decoder, Num, NumOp, Op, Rule, known};
     use crate::hash::Hash;
     use crate::prim::Prim;
 
@@ -424,6 +452,22 @@ mod tests {
             at(0, 2, end()),
             at(0, 1, seq([])),
         ]);
+        let coded = |codec| decode(Decoder::Codec(codec), end());
+        bodies.extend([
+            decode(Decoder::Xor(num(1)), end()),
+            decode(Decoder::Xor(num(2)), end()),
+            decode(Decoder::Xor(num(1)), seq([])),
+            decode(Decoder::XorBytes(vec![1]), end()),
+            decode(Decoder::XorBytes(vec![1, 2]), end()),
+            decode(Decoder::Rotate(num(1)), end()),
+            coded(Codec::Zlib),
+            coded(Codec::Gzip),
+        ]);
+        let key = |pos: i64, len: i64| Decoder::XorAt {
+            pos: num(pos),
+            len: num(len),
+        };
+        bodies.extend([decode(key(1, 2), end()), decode(key(2, 1), end())]);
         bodies
     }
 
@@ -479,7 +523,7 @@ mod tests {
         // What was written before an operation was added is written as it
         // was: a new operation only adds keys.
         let mut bodies = different_bodies();
-        let mut added = bodies.split_off(bodies.len() - 12);
+        let mut added = bodies.split_off(bodies.len() - 22);
         let everything = rule(1, 4, seq(bodies.clone()));
         assert_eq!(
             everything.unit().key.to_string(),
@@ -487,7 +531,8 @@ mod tests {
         );
         // With `Op::Also`.
         let mut calls = added.split_off(2);
-        let elsewhere = calls.split_off(6);
+        let mut elsewhere = calls.split_off(6);
+        let decoded = elsewhere.split_off(4);
         bodies.extend(added);
         assert_eq!(
             rule(1, 4, seq(bodies.clone())).unit().key.to_string(),
@@ -506,8 +551,14 @@ mod tests {
         // With `Op::At`.
         bodies.extend(elsewhere);
         assert_eq!(
-            rule(1, 4, seq(bodies)).unit().key.to_string(),
+            rule(1, 4, seq(bodies.clone())).unit().key.to_string(),
             "6814ba08eb5e12af718ebf05afa91837110ff28f1f9598233e151645502cc077"
+        );
+        // With `Op::Decode`.
+        bodies.extend(decoded);
+        assert_eq!(
+            rule(1, 4, seq(bodies)).unit().key.to_string(),
+            "5df3a445c2fcef8238d2034067793057fe3f139504339851642962664544a2fa"
         );
         // With divisions and remainders.
         let divided = seq([check(num(1) / 2), check(num(1) % 2)]);

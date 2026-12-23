@@ -792,7 +792,11 @@ fn marks_that_are_not_those_of_a_run_do_not_crash() {
         span(boxes, u32::MAX),
         span(no_match, 0),
     ];
-    let parsed = Parsed { end: 0, spans };
+    let parsed = Parsed {
+        end: 0,
+        spans,
+        streams: Vec::new(),
+    };
     let left: Vec<_> = lowered
         .left_out(&parsed)
         .iter()
@@ -809,6 +813,7 @@ fn marks_that_are_not_those_of_a_run_do_not_crash() {
     let held = Parsed {
         end: 0,
         spans: vec![span(outside, 1), span(0, 0)],
+        streams: Vec::new(),
     };
     let error = json(&lowered, &held, &[0]).unwrap_err();
     assert_eq!(
@@ -819,7 +824,8 @@ fn marks_that_are_not_those_of_a_run_do_not_crash() {
         lowered
             .left_out(&Parsed {
                 end: 0,
-                spans: Vec::new()
+                spans: Vec::new(),
+                streams: Vec::new(),
             })
             .is_empty()
     );

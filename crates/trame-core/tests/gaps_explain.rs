@@ -127,6 +127,7 @@ fn the_field_read_before_what_was_given_up_is_still_the_one_read_before() {
     let (chunk, length) = (field_of(&png, "chunk"), field_of(&png, "length"));
     let expected = Stopped {
         at: PNG.len(),
+        stream: None,
         tries: vec![
             // A fourth chunk is tried: the fifth field of the file, after
             // its signature and three chunks.
@@ -161,6 +162,7 @@ fn the_fields_after_what_was_given_up_are_counted_from_those_before_it() {
     };
     let expected = Stopped {
         at: LINES.len(),
+        stream: None,
         tries: vec![
             // A fifth line, empty, has no end.
             after(4, Reason::NotBytes(b"\r\n".to_vec())),

@@ -308,8 +308,9 @@ impl<'a> Table<'a> {
             calls: Vec::new(),
         };
         let mut spans: Vec<Span> = Vec::with_capacity(reference.spans.len());
+        let mut streams = Vec::new();
         table.row("**trame, compiled**", "delimits", move || {
-            program.run_into(input, &mut spans).unwrap()
+            program.run_into(input, &mut spans, &mut streams).unwrap()
         });
         let plan = plan.clone();
         table.row("trame, reference engine", "delimits", move || {

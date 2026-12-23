@@ -26,9 +26,13 @@
 //!   nothing of how far the run went. When its body matches, what failed
 //!   in it is forgotten. When it fails, what failed in it is kept before
 //!   anything met elsewhere, however far that was.
+//! - The body of an [`Op::Decode`](super::Op::Decode) reads in a stream of
+//!   its own, and is told as that of an `Op::At` is. Bytes that cannot be
+//!   decoded are a failure where they start. [`Stopped::stream`] is the
+//!   stream the run stopped in.
 
 use super::run::{Bounds, Error, Parsed, Watch, run_watched};
-use super::{ByteSet, Plan};
+use super::{ByteSet, Plan, Stream, Undecoded};
 
 /// The most failures told for one place.
 pub const TRIES: usize = 8;
@@ -76,6 +80,8 @@ pub enum Reason {
     Left(u64),
     /// What must not be there was found.
     Excluded,
+    /// Bytes that could not be decoded.
+    Undecoded(Undecoded),
 }
 
 /// One way the run could not go on.
@@ -91,8 +97,12 @@ pub struct Try {
 /// Where a run stopped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stopped {
-    /// The position in the input.
+    /// The position: an address, in the input or in a stream that the run
+    /// decoded.
     pub at: usize,
+    /// The stream that address is in, when it is not in the input: it
+    /// says where it starts and which bytes it was decoded from.
+    pub stream: Option<Stream>,
     /// What could not go on there, each once, in the order met: at least
     /// one, at most [`TRIES`].
     pub tries: Vec<Try>,
@@ -105,7 +115,16 @@ pub fn run_explained(
     input: &[u8],
 ) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
     let ran = run_watched(plan, input, Bounds::usual(input), Told::new());
-    let stopped = matches!(ran.answer, Ok(None)).then_some(ran.watch.best.stopped);
+    let stopped = matches!(ran.answer, Ok(None)).then(|| {
+        let mut stopped = ran.watch.best.stopped;
+        // Streams stand in the order of their addresses, past the input.
+        let after = (ran.streams).partition_point(|stream| stream.start <= stopped.at as u64);
+        stopped.stream = match stopped.at > input.len() {
+            true => after.checked_sub(1).map(|index| ran.streams[index].clone()),
+            false => None,
+        };
+        stopped
+    });
     (ran.answer, stopped)
 }
 

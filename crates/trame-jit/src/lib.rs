@@ -41,7 +41,7 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, default_libcall_names};
-use emit::{Context, record};
+use emit::{Context, decoding, record};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
@@ -51,7 +51,8 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Error, MAX_FIELDS, MAX_SLOTS, Op, Parsed, Plan, PlanError, Rule, Span, Unit, most_steps,
+    Codec, Error, How, MAX_FIELDS, MAX_SLOTS, Op, Over, Parsed, Plan, PlanError, Rule, Span,
+    Stream, Streams, Unit, most_decoded, most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -481,6 +482,86 @@ impl Units {
 
 type Entry = unsafe extern "C" fn(*mut Context, *const u64, i64, i64, i64) -> i64;
 
+/// What a run decodes with: its input and its streams. Generated code hands
+/// its address on to [`decode`] and reads nothing of it.
+struct Host<'a> {
+    input: &'a [u8],
+    streams: Streams,
+}
+
+/// What a run may not pass.
+#[derive(Clone, Copy)]
+struct Bounds {
+    /// Fields recorded at once.
+    fields: usize,
+    steps: u64,
+    /// Bytes that the streams hold, all together.
+    decoded: u64,
+}
+
+/// Decodes the bytes of a view for generated code: [`emit::Decode`]. The
+/// decoding itself is that of the reference engine, `Streams::decode`: the
+/// same bytes, the same steps taken, the same place to give up.
+///
+/// # Safety
+///
+/// `context` is the context of a run started by [`Program::run_within`],
+/// which no one else reads or writes during the call, and `host` in it is
+/// the [`Host`] of that run. For [`decoding::KEY`], `a` is the address of
+/// `b` bytes that may be read during the call.
+unsafe extern "C" fn decode(
+    context: *mut Context,
+    pos: i64,
+    limit: i64,
+    kind: i64,
+    a: i64,
+    b: i64,
+) -> i64 {
+    // SAFETY: the caller says so. Generated code keeps nothing of the
+    // context in a register over a call: it reads it again after.
+    let context = unsafe { &mut *context };
+    // SAFETY: `run_within` put there the address of a `Host` that lives
+    // as long as the run and that it does not touch until the run is over.
+    let host = unsafe { &mut *context.host.cast::<Host<'_>>() };
+    let how = match kind {
+        decoding::XOR => How::Xor(a),
+        decoding::ROTATE => How::Rotate(a),
+        decoding::KEY_AT => How::KeyAt { pos: a, len: b },
+        // SAFETY: for this kind generated code hands the address of a slot
+        // of its own frame and the size of that slot, in which it has just
+        // written the bytes of a constant key: `Emit::key`. The frame is
+        // there until its function returns, after this call.
+        decoding::KEY => {
+            How::Key(unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) })
+        }
+        // The number of a codec is its place among all of them.
+        _ => match usize::try_from(a)
+            .ok()
+            .and_then(|number| Codec::ALL.get(number))
+        {
+            Some(codec) => How::Codec(*codec),
+            None => return emit::FAIL,
+        },
+    };
+    let (pos, limit) = (pos as u64, limit as u64);
+    let decoded = (host.streams).decode(host.input, how, pos, limit, &mut context.steps);
+    match decoded {
+        Ok(Ok(index)) => {
+            let stream = host.streams.get(index);
+            // Not a place of the buffer unless the stream starts at 0, which
+            // none does: it is only ever used with an address of the
+            // stream added to it, by generated code.
+            context.input = stream.bytes.as_ptr().wrapping_sub(stream.start as usize);
+            context.input_len = stream.bytes.len() as u64;
+            context.base = stream.start;
+            stream.start as i64
+        }
+        Ok(Err(_)) => emit::FAIL,
+        Err(Over::Steps) => emit::TOO_LONG,
+        Err(Over::Bytes) => emit::TOO_MUCH,
+    }
+}
+
 /// A plan compiled to machine code.
 pub struct Program {
     /// The code of each rule. Records point into it and into its tables.
@@ -546,16 +627,28 @@ impl Program {
     /// Runs the program over an input. `Ok(None)` means the input does not
     /// match. The answer is that of `trame_core::plan::run` for the plan.
     pub fn run(&self, input: &[u8]) -> Result<Option<Parsed>, Error> {
-        let mut spans = Vec::new();
-        let end = self.run_into(input, &mut spans)?;
-        Ok(end.map(|end| Parsed { end, spans }))
+        let (mut spans, mut streams) = (Vec::new(), Vec::new());
+        let end = self.run_into(input, &mut spans, &mut streams)?;
+        let parsed = |end| Parsed {
+            end,
+            spans,
+            streams,
+        };
+        Ok(end.map(parsed))
     }
 
-    /// As [`Program::run`], with the spans written into a list the caller
-    /// keeps from one run to the next. The list is emptied first; it holds
-    /// the spans only when the answer is `Ok(Some(end))`.
-    pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
-        self.run_bounded(input, spans, most_steps(input.len())).0
+    /// As [`Program::run`], with the spans and the streams written into
+    /// lists the caller keeps from one run to the next. The lists are
+    /// emptied first; they hold the spans and the streams only when the
+    /// answer is `Ok(Some(end))`.
+    pub fn run_into(
+        &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
+    ) -> Result<Option<usize>, Error> {
+        let most = most_steps(input.len());
+        self.run_bounded(input, spans, streams, most).0
     }
 
     /// As [`Program::run_into`], taking `most` steps at most in place of
@@ -566,20 +659,28 @@ impl Program {
         &self,
         input: &[u8],
         spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
         most: u64,
     ) -> (Result<Option<usize>, Error>, u64) {
-        self.run_within(input, spans, MAX_FIELDS, most)
+        let bounds = Bounds {
+            fields: MAX_FIELDS,
+            steps: most,
+            decoded: most_decoded(input.len()),
+        };
+        self.run_within(input, spans, streams, bounds)
     }
 
-    /// As [`Program::run_bounded`], recording `fields` fields at most.
+    /// As [`Program::run_bounded`], within bounds that are all given.
     fn run_within(
         &self,
         input: &[u8],
         spans: &mut Vec<Span>,
-        fields: usize,
-        steps: u64,
+        streams: &mut Vec<Stream>,
+        bounds: Bounds,
     ) -> (Result<Option<usize>, Error>, u64) {
+        let Bounds { fields, steps, .. } = bounds;
         spans.clear();
+        streams.clear();
         // SAFETY: `start` is the finished code of the first rule, which
         // `emit` built with the signature
         // (context, record, position, limit, depth) -> result, five 64-bit
@@ -589,6 +690,11 @@ impl Program {
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(self.codes[0].start) };
         loop {
             let room = spans.capacity().min(fields);
+            // A run that starts again decodes again from nothing.
+            let mut host = Host {
+                input,
+                streams: Streams::new(input.len(), bounds.decoded),
+            };
             let mut context = Context {
                 input: input.as_ptr(),
                 spans: spans.as_mut_ptr(),
@@ -599,34 +705,51 @@ impl Program {
                 // A run that starts again counts again from nothing: what it
                 // takes is what one with room enough takes.
                 steps,
+                base: 0,
+                decode,
+                host: (&raw mut host).cast(),
             };
             // SAFETY: the code of every rule was generated by `emit` from a
             // checked plan, or is the text `ir` printed for the same unit,
             // or was read from a store, which is trusted to hold what this
             // same program generated for the same unit on the same kind of
-            // machine: the name of an entry covers all of that.
-            // It reads `input` only below a limit that is never more than
-            // `input.len()`: the limit starts there, `Op::Sub` only shrinks
-            // it, and `Op::At` sets it to a number it has just compared
-            // with `input_len`, which is `input.len()`. Each read, of one
-            // byte or of several, comes after a comparison of what it takes
-            // with what is left to that limit, from a position that
-            // `Op::At` sets no further than the limit. It writes spans only below `span_cap`,
-            // the capacity of `spans` at most, and what a rule gives back only in
-            // `given`, at the index of each number: a checked rule gives
-            // `MAX_SLOTS` at most. The steps left are a number of the
-            // context, read and written there alone. Of its record it reads
-            // the words
-            // `link` filled for its unit and no other: the address of its
-            // tables, which it reads only at `256 * index + byte` for the
-            // indices `emit` handed out, all inside them; the code and the
-            // record of each rule it calls, both kept by this program as
-            // long as it lives, the code having the signature the call
-            // gives it since a checked plan passes each rule as many
-            // arguments as it takes; its fields; a number for each of its
-            // counted repetitions, which bounds rounds and no address. It
-            // keeps no pointer after it returns. A slice is never longer
-            // than `isize::MAX`, so the length fits.
+            // machine: the name of an entry covers all of that. It reads
+            // bytes only at `context.input` plus an address, from its
+            // position to a limit, both addresses of the stream being read:
+            // the input at first, whose addresses are its offsets,
+            // `context.input` being its start. The limit starts at
+            // `input.len()`, `Op::Sub` only shrinks it, and `Op::At` sets it
+            // to a number it has just found to be `base + input_len` of the
+            // context at most, and the position to one between `base` and
+            // that limit. Each read, of one byte or of several, comes after
+            // a comparison of what it takes with what is left to the limit.
+            // `Op::Decode` calls `context.decode`, which is `decode` above,
+            // with the context it was handed, and for a constant key the
+            // address and the size of a slot of its frame that it has just
+            // filled. When that call gives a stream, the context says where
+            // its bytes are, the address of the first and how many: a buffer
+            // that `host` keeps, and never changes, until this function has
+            // the answer, so past every read. The body then runs from that
+            // first address to the end of the stream as the whole run does
+            // over the input, and the three words of the context are put
+            // back as they were before what follows the body reads again,
+            // whether it matched or not. Code that returns a result that
+            // ends the run reads nothing more. It writes spans only below
+            // `span_cap`, the capacity of `spans` at most, and what a rule
+            // gives back only in `given`, at the index of each number: a
+            // checked rule gives `MAX_SLOTS` at most. The steps left are a
+            // number of the context, read and written there alone. Of its
+            // record it reads the words `link` filled for its unit and no
+            // other: the address of its tables, which it reads only at
+            // `256 * index + byte` for the indices `emit` handed out, all
+            // inside them; the code and the record of each rule it calls,
+            // both kept by this program as long as it lives, the code
+            // having the signature the call gives it since a checked plan
+            // passes each rule as many arguments as it takes; its fields; a
+            // number for each of its counted repetitions, which bounds
+            // rounds and no address. It keeps no pointer after it returns.
+            // A slice is never longer than `isize::MAX`, so the length
+            // fits.
             let end = unsafe {
                 entry(
                     &mut context,
@@ -649,12 +772,16 @@ impl Program {
                     context.steps = 0;
                     Err(Error::TooManySteps { most: steps })
                 }
+                emit::TOO_MUCH => Err(Error::TooMuchDecoded {
+                    most: bounds.decoded,
+                }),
                 emit::FAIL => Ok(None),
                 end => {
                     // SAFETY: the code wrote the four fields of every span
                     // below `span_len`, which it never raises past
                     // `span_cap`, the capacity of this list at most.
                     unsafe { spans.set_len(context.span_len as usize) };
+                    *streams = host.streams.into_list();
                     Ok(Some(end as usize))
                 }
             };

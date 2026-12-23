@@ -110,11 +110,8 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
         if end > holder.end.min(spans.len()) {
             return Err(malformed("holds more than what holds it"));
         }
-        let bytes = usize::try_from(span.start)
-            .ok()
-            .zip(usize::try_from(span.end).ok())
-            .and_then(|(start, end)| input.get(start..end));
-        let Some(bytes) = bytes else {
+        // In the input, or in the stream the field was found in.
+        let Some(bytes) = parsed.bytes(input, span) else {
             return Err(malformed("not bytes of the input"));
         };
         let mut aside = None;
@@ -411,6 +408,7 @@ mod tests {
         let parsed = Parsed {
             end: input.len(),
             spans: spans.iter().map(span).collect(),
+            streams: Vec::new(),
         };
         json(lowered, &parsed, input)
     }

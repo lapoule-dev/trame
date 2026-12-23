@@ -326,8 +326,9 @@ impl Parser {
     }
 
     /// The last field read by a run that gave these fields
-    /// ([`Parser::fields`]), as a path, and where it ends; see
-    /// [`Parsed::last`]. Nothing when no field was read.
+    /// ([`Parser::fields`]), as a path, and where it ends in the file; see
+    /// [`Parsed::last`] and [`Parsed::end_of`]. Nothing when no field was
+    /// read.
     pub fn last_read(&self, parsed: &Parsed) -> Option<(String, u64)> {
         // The mark of an instance left out is no field of the data. A
         // file that has none is looked at as it is.
@@ -339,7 +340,7 @@ impl Parser {
             false => parsed.last()?,
         };
         let path = why::path(&self.lowered, &parsed.path(last));
-        Some((path, parsed.spans[last].end))
+        Some((path, parsed.end_of(last)))
     }
 
     /// Whether a field found is the mark of an instance left out.
@@ -370,8 +371,14 @@ impl Parser {
             });
             places.push(index);
         }
-        let end = parsed.end;
-        (Parsed { end, spans }, places)
+        // A field found in decoded bytes ends, in the file, where the bytes
+        // they were decoded from end: the streams say where that is.
+        let unmarked = Parsed {
+            end: parsed.end,
+            spans,
+            streams: parsed.streams.clone(),
+        };
+        (unmarked, places)
     }
 
     /// What a file holds: how many of its bytes the description reads and
