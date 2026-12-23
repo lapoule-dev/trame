@@ -1,0 +1,681 @@
+//! What names mean where an expression stands, and what is known of a
+//! library before any file is read.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
+use crate::expr::{self, Env, EvalError, Expr, Value};
+use crate::lower::Lowered;
+use crate::model::check::parts;
+use crate::model::tree::Tree;
+use crate::model::{
+    Attr, Enum, Extent, Instance, InstanceBody, Library, Process, Repeat, Size, Type, What,
+};
+use crate::prim::{Kind, Prim};
+
+/// What is known of the computed instances of a library before any file is
+/// read.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    /// Whether each type has some, as [`Tree`] lists the types.
+    computes: Vec<bool>,
+    /// The names that expressions name. The value of an instance that has
+    /// another name is asked for once, and not kept.
+    named: HashSet<String>,
+    /// Those that reading a sequence may ask for: what its fields name, and
+    /// what the instances of those names do. Whether one is ever that of a
+    /// member of something else.
+    asked: HashMap<String, bool>,
+    /// Those that reading an instance at a position may ask for once its
+    /// stream has moved there, in the same way.
+    moved: HashMap<String, bool>,
+    /// The type that holds each field of the plan, when it is one type.
+    holders: Vec<Option<usize>>,
+    /// What the parameters of the first structure are given.
+    given: Vec<Value>,
+}
+
+impl Known {
+    /// What is known of a library, `lowered` being what reads its files.
+    /// Nothing when none of its types has a computed instance.
+    pub fn of(library: &Library, lowered: &Lowered) -> Option<Known> {
+        let tree = Tree::new(library);
+        let mut known = Known::named_in(&tree);
+        if !known.computes.contains(&true) {
+            return None;
+        }
+        // The plan names each field by the path of its type: two
+        // descriptions of one name leave it unsaid.
+        let mut types: HashMap<String, Option<usize>> = HashMap::new();
+        for ty in 0..tree.nodes().len() {
+            let one = types.entry(tree.path(ty));
+            one.and_modify(|one| *one = None).or_insert(Some(ty));
+        }
+        let holder = |name: &String| *types.get(name.rsplit_once('/')?.0)?;
+        known.holders = lowered.plan.fields.iter().map(holder).collect();
+        Some(known)
+    }
+
+    /// The same, over data that no plan is known to have read.
+    pub fn alone(library: &Library) -> Known {
+        Known::named_in(&Tree::new(library))
+    }
+
+    /// The same, for files whose first type is given these values for its
+    /// parameters, in the order they are declared
+    /// ([`Given::values`](crate::lower::Given::values)). The library stays
+    /// the one that declares them: another structure of the first type has
+    /// what the field that reads it gives.
+    pub fn given(self, values: Vec<Value>) -> Known {
+        Known {
+            given: values,
+            ..self
+        }
+    }
+
+    /// What is given for the parameter of the first structure at this place.
+    pub(super) fn given_for(&self, index: usize) -> Option<&Value> {
+        self.given.get(index)
+    }
+
+    fn named_in(tree: &Tree) -> Known {
+        let mut known = Known::default();
+        let mut instances: HashMap<&str, Vec<&Instance>> = HashMap::new();
+        let (mut asked, mut moved) = (Vec::new(), Vec::new());
+        for node in tree.nodes() {
+            let computed = |one: &Instance| matches!(one.body, InstanceBody::Value { .. });
+            known.computes.push(node.ty.instances.iter().any(computed));
+            asked.extend(node.ty.seq.iter().flat_map(|attr| asked_by(attr).all()));
+            for one in &node.ty.instances {
+                instances.entry(&one.id).or_default().push(one);
+                if let InstanceBody::Read { attr, .. } = &one.body {
+                    moved.extend(asked_by(attr).once_there());
+                }
+            }
+        }
+        known.asked = reached(asked, &instances);
+        known.moved = reached(moved, &instances);
+        known.named = known.asked.keys().cloned().collect();
+        for one in instances.values().flatten() {
+            for expr in asked_by_instance(one) {
+                each_name(expr, &mut |name, _| {
+                    if !known.named.contains(name) {
+                        known.named.insert(name.to_string());
+                    }
+                });
+            }
+        }
+        known
+    }
+
+    pub(super) fn computes(&self, ty: usize) -> bool {
+        self.computes.get(ty).copied().unwrap_or(false)
+    }
+
+    /// Whether an expression names this.
+    pub(super) fn names(&self, name: &str) -> bool {
+        self.named.contains(name)
+    }
+
+    /// Whether reading a sequence may ask for this: `None` when it does
+    /// not, and else whether it may as for a member of something.
+    pub(super) fn asked(&self, name: &str) -> Option<bool> {
+        self.asked.get(name).copied()
+    }
+
+    /// Whether something may ask for this while a stream is not at rest,
+    /// other than a field of the same structure.
+    pub(super) fn asked_midway(&self, name: &str) -> bool {
+        self.asked(name) == Some(true) || self.moved.contains_key(name)
+    }
+
+    /// The type that holds a field of the plan.
+    pub(super) fn holder(&self, field: usize) -> Option<usize> {
+        self.holders.get(field).copied().flatten()
+    }
+}
+
+/// The names that some expressions may ask for, through instances or not, and
+/// whether each is ever that of a member of something else.
+fn reached<'a>(
+    mut left: Vec<&'a Expr>,
+    instances: &HashMap<&str, Vec<&'a Instance>>,
+) -> HashMap<String, bool> {
+    let mut found: HashMap<String, bool> = HashMap::new();
+    while let Some(expr) = left.pop() {
+        each_name(expr, &mut |name, member| match found.get_mut(name) {
+            Some(reached) => *reached |= member,
+            None => {
+                found.insert(name.to_string(), member);
+                let same = instances.get(name).into_iter().flatten();
+                left.extend(same.flat_map(|one| asked_by_instance(one)));
+            }
+        });
+    }
+    found
+}
+
+/// What an instance names, in any of its keys.
+pub(super) fn asked_by_instance(one: &Instance) -> Vec<&Expr> {
+    match &one.body {
+        InstanceBody::Value { value, cond, .. } => [value].into_iter().chain(cond).collect(),
+        InstanceBody::Read { pos, io, attr } => {
+            let mut all = asked_by(attr).all();
+            all.extend(pos.iter().chain(io));
+            all
+        }
+    }
+}
+
+/// The expressions of a field, by when they are worked out.
+#[derive(Default)]
+pub(super) struct Asked<'e> {
+    /// Where the field starts, once.
+    pub once: Vec<&'e Expr>,
+    /// Where each element starts.
+    pub each: Vec<&'e Expr>,
+    /// Once something was read of it, or it is not known when.
+    pub after: Vec<&'e Expr>,
+    /// Whether the first of `once` is the condition.
+    has_cond: bool,
+}
+
+impl<'e> Asked<'e> {
+    fn all(self) -> Vec<&'e Expr> {
+        [self.once, self.each, self.after].concat()
+    }
+
+    /// Those of an instance that are worked out once its stream has moved to
+    /// its position: all but the condition, which comes first.
+    fn once_there(self) -> Vec<&'e Expr> {
+        let first = usize::from(self.has_cond);
+        [&self.once[first..], &self.each, &self.after].concat()
+    }
+}
+
+pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
+    let mut asked = Asked::default();
+    asked.once.extend(&attr.cond);
+    asked.has_cond = attr.cond.is_some();
+    match &attr.repeat {
+        Some(Repeat::Times(count)) => asked.once.push(count),
+        Some(Repeat::Until(ended)) => asked.after.push(ended),
+        Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
+    }
+    if let Some(Extent::Sized {
+        size: Size::Bytes(size),
+        ..
+    }) = &attr.extent
+    {
+        asked.each.push(size);
+    }
+    // A type that is given bytes is handed its arguments once they are
+    // read, as far as the guide says.
+    let args = match attr.extent {
+        Some(_) => &mut asked.after,
+        None => &mut asked.each,
+    };
+    match &attr.what {
+        What::User { args: given, .. } | What::Composite { args: given, .. } => args.extend(given),
+        What::Switch(choice) => {
+            asked.each.push(&choice.on);
+            for (key, what) in &choice.cases {
+                asked.after.extend(key);
+                if let What::User { args, .. } = what {
+                    asked.after.extend(args);
+                }
+            }
+        }
+        _ => {}
+    }
+    match &attr.process {
+        Some(Process::Xor(key) | Process::Rol(key) | Process::Ror(key)) => asked.after.push(key),
+        Some(Process::Custom { args, .. }) => asked.after.extend(args),
+        Some(Process::Zlib) | None => {}
+    }
+    if let Some(valid) = &attr.valid {
+        let one = [&valid.eq, &valid.min, &valid.max, &valid.expr];
+        let all = one.into_iter().flatten().chain(&valid.any_of);
+        asked.after.extend(all);
+    }
+    asked.after.extend(&attr.parent);
+    asked
+}
+
+/// The instances of a library that name each name.
+pub(super) type Naming<'a> = HashMap<&'a str, Vec<&'a Instance>>;
+
+pub(super) fn naming<'a>(tree: &Tree<'a>) -> Naming<'a> {
+    let mut naming: Naming = HashMap::new();
+    for one in tree.nodes().iter().flat_map(|node| &node.ty.instances) {
+        for expr in asked_by_instance(one) {
+            each_name(expr, &mut |name, _| {
+                naming.entry(name).or_default().push(one)
+            });
+        }
+    }
+    naming
+}
+
+/// The names of the instances that may ask for one of this name, itself
+/// included, through others or not, and whether each is one that is read.
+pub(super) fn may_ask<'a>(naming: &Naming<'a>, name: &'a str) -> HashMap<&'a str, bool> {
+    let mut found = HashMap::from([(name, false)]);
+    let mut left = vec![name];
+    while let Some(name) = left.pop() {
+        for one in naming.get(name).into_iter().flatten() {
+            let read = matches!(one.body, InstanceBody::Read { .. });
+            match found.get_mut(one.id.as_str()) {
+                Some(known) => *known |= read,
+                None => {
+                    found.insert(&one.id, read);
+                    left.push(&one.id);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Calls `on` with each name in an expression, and whether it is that of a
+/// member of something else. What a stream is asked for (`_io.size`) is the
+/// name of nothing that a description says.
+pub(super) fn each_name<'e>(expr: &'e Expr, on: &mut impl FnMut(&'e str, bool)) {
+    let mut left = vec![expr];
+    while let Some(expr) = left.pop() {
+        match expr {
+            Expr::Name(name) => on(name, false),
+            Expr::Member(base, _) if of_stream(base) => {}
+            Expr::Member(_, name) | Expr::Call(_, name, _) => on(name, true),
+            _ => {}
+        }
+        left.extend(parts(expr));
+    }
+}
+
+fn of_stream(expr: &Expr) -> bool {
+    matches!(expr, Expr::Name(name) | Expr::Member(_, name) if name == "_io")
+}
+
+/// What a name is in a structure.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Member {
+    Param(usize),
+    /// A field, or an instance that is read, by its place.
+    Field(usize),
+    Value(usize),
+    /// An instance that the parser reads in no file.
+    Unread,
+}
+
+/// The members of a type by their names.
+pub(super) struct Table<'a>(HashMap<&'a str, Member>);
+
+impl<'a> Table<'a> {
+    pub(super) fn new(ty: &'a Type, path: &str, unread: &[String]) -> Table<'a> {
+        let mut names = HashMap::new();
+        // Of two of one name, the first is named.
+        let mut add = |name: &'a String, member| _ = names.entry(name.as_str()).or_insert(member);
+        for (index, param) in ty.params.iter().enumerate() {
+            add(&param.id, Member::Param(index));
+        }
+        for (place, attr) in ty.seq.iter().enumerate() {
+            if let Some(id) = &attr.id {
+                add(id, Member::Field(place));
+            }
+        }
+        for (index, one) in ty.instances.iter().enumerate() {
+            let left = || {
+                let is = |name: &String| name.rsplit_once('/') == Some((path, &one.id));
+                unread.iter().any(is)
+            };
+            let member = match &one.body {
+                InstanceBody::Value { .. } => Member::Value(index),
+                InstanceBody::Read { .. } if left() => Member::Unread,
+                InstanceBody::Read { .. } => Member::Field(ty.seq.len() + index),
+            };
+            add(&one.id, member);
+        }
+        Table(names)
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<Member> {
+        self.0.get(name).copied()
+    }
+}
+
+/// The name of the field at a place of a type, as the data has it.
+pub(super) fn name_of(ty: &Type, place: usize) -> Cow<'_, str> {
+    match ty.seq.get(place) {
+        Some(attr) => match &attr.id {
+            Some(id) => Cow::Borrowed(id),
+            None => Cow::Owned(format!("_unnamed{place}")),
+        },
+        None => {
+            let one = ty.instances.get(place - ty.seq.len());
+            Cow::Borrowed(one.map_or("", |one| &one.id))
+        }
+    }
+}
+
+/// The enums of a library, each by its name from its root.
+#[derive(Default)]
+pub(super) struct Enums<'a> {
+    named: HashMap<String, &'a Enum>,
+    /// The name of each, by its address.
+    names: HashMap<usize, String>,
+}
+
+impl<'a> Enums<'a> {
+    fn fill(&mut self, tree: &Tree<'a>) {
+        if !self.names.is_empty() {
+            return;
+        }
+        for (ty, node) in tree.nodes().iter().enumerate() {
+            for one in &node.ty.enums {
+                let name = format!("{}::{}", tree.path(ty), one.id);
+                self.named.entry(name.clone()).or_insert(one);
+                self.names.insert(std::ptr::from_ref(one) as usize, name);
+            }
+        }
+    }
+
+    pub(super) fn name(&mut self, tree: &Tree<'a>, found: &'a Enum) -> String {
+        self.fill(tree);
+        let address = std::ptr::from_ref(found) as usize;
+        self.names.get(&address).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn named(&mut self, tree: &Tree<'a>, name: &str) -> Option<&'a Enum> {
+        self.fill(tree);
+        self.named.get(name).copied()
+    }
+}
+
+/// What a name means at a place.
+pub(super) struct Scope<'v, 'a, S> {
+    values: &'v Values<'a, S>,
+    at: Place,
+    /// Whether the expression is one of somebody who looks at the data, not
+    /// of the description: it says `null`, and names any description by
+    /// its name.
+    said: bool,
+}
+
+impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
+    pub(super) fn new(values: &'v Values<'a, S>, at: Place) -> Self {
+        let said = false;
+        Scope { values, at, said }
+    }
+
+    pub(super) fn said(values: &'v Values<'a, S>, at: Place) -> Self {
+        let said = true;
+        Scope { values, at, said }
+    }
+
+    /// The type an expression stands in.
+    fn from(&self) -> usize {
+        self.values.structure(self.at.within).ty
+    }
+
+    /// What a name is found to be from the type an expression stands in, or
+    /// from any description for whoever looks at the data.
+    fn found<T>(&self, find: impl Fn(&Tree<'a>, usize) -> Option<T>) -> Option<T> {
+        let tree = &self.values.tree;
+        let anywhere = || tree.roots().iter().find_map(|&root| find(tree, root));
+        find(tree, self.from()).or_else(|| self.said.then(anywhere).flatten())
+    }
+
+    /// A value, as a message names it.
+    fn show(&self, value: &Value) -> String {
+        self.values.show(value)
+    }
+
+    /// A number seen as another keeps its value, as in the lowering: one
+    /// that the type cannot hold is an error.
+    fn cast_number(&self, value: Value, ty: &str, prim: Prim) -> Evaluated {
+        let number = match &value {
+            Value::Int(number) => *number,
+            Value::Float(float) if prim.kind() == Kind::Float => {
+                return Ok(Value::Float(match prim.size() {
+                    4 => f64::from(*float as f32),
+                    _ => *float,
+                }));
+            }
+            Value::Enum { value, .. } => *value,
+            Value::Bool(bit) => i128::from(*bit),
+            _ => return invalid(format!("{} as {ty}", self.show(&value))),
+        };
+        let bits = 8 * prim.size() as u32;
+        let held = match prim.kind() {
+            Kind::Float => return Ok(Value::Float(number as f64)),
+            Kind::Unsigned => (0..1 << bits).contains(&number),
+            Kind::Signed => (-1 << (bits - 1)..1 << (bits - 1)).contains(&number),
+        };
+        match held {
+            true => Ok(Value::Int(number)),
+            false => invalid(format!("{number} as {ty}")),
+        }
+    }
+}
+
+const STREAM_OF: &str = "stream (`_io`)";
+const SIZE_OF: &str = "size of a type";
+
+impl<S: Source> Env for Scope<'_, '_, S> {
+    fn name(&self, name: &str) -> Evaluated {
+        match (name, self.at.index) {
+            ("null", _) if self.said => Ok(Value::Obj(NOTHING)),
+            ("_index", Some(index)) => Ok(Value::Int(index as i128)),
+            ("_io", _) => self.values.stream(self.at.within),
+            ("_sizeof", _) => match self.said {
+                true => unsupported(SIZE_OF),
+                false => self.size(self.values.sizes().of_type(self.from())),
+            },
+            _ => self.values.member_of(self.at.within, name),
+        }
+    }
+
+    fn member(&self, obj: u64, name: &str) -> Evaluated {
+        let values = self.values;
+        match Handle::of(obj) {
+            Handle::Nothing if matches!(name, "_io" | "_sizeof") => self.no_value(name),
+            Handle::Nothing => invalid(format!("`{name}` of what was not read")),
+            Handle::Structure(at) => match name {
+                "_io" => values.stream(at),
+                "_sizeof" => unsupported(SIZE_OF),
+                _ => values.member_of(at, name),
+            },
+            Handle::Stream(at) => values.of_stream(at, name, self.at),
+            Handle::Array(at) => {
+                let count = values.source.count(at);
+                match name {
+                    "size" | "length" => Ok(Value::Int(count as i128)),
+                    "first" | "last" if count > 0 => {
+                        let place = if name == "first" { 0 } else { count - 1 };
+                        values.element_of(at, place)
+                    }
+                    _ => expr::method(values.given(Value::Obj(obj))?, name, &[]),
+                }
+            }
+            Handle::Kept(at) => match (name, &*values.kept(at)) {
+                ("size" | "length", Value::Array(items)) => Ok(Value::Int(items.len() as i128)),
+                ("first", Value::Array(items)) if !items.is_empty() => values.copy(&items[0]),
+                ("last", Value::Array(items)) if !items.is_empty() => {
+                    values.copy(&items[items.len() - 1])
+                }
+                _ => expr::method(values.given(Value::Obj(obj))?, name, &[]),
+            },
+            Handle::Leaf(at) => match (name, values.source.bytes(at)) {
+                ("size" | "length", Some(bytes)) => Ok(Value::Int(bytes.len() as i128)),
+                _ => expr::method(values.whole(Value::Obj(obj))?, name, &[]),
+            },
+        }
+    }
+
+    fn enum_value(&self, path: &[String], label: &str) -> Evaluated {
+        let Some(found) = self.found(|tree, from| tree.find_enum(from, path)) else {
+            return unsupported(format!("enum that is not found: {}", path.join("::")));
+        };
+        match found.values.iter().find(|(_, name)| name == label) {
+            Some((value, _)) => Ok(Value::Enum {
+                ty: self.values.enum_name(found),
+                value: *value,
+            }),
+            None => unsupported(format!("name that no enum gives: {label}")),
+        }
+    }
+
+    fn cast(&self, value: Value, ty: &str) -> Evaluated {
+        let values = self.values;
+        if let Some(prim) = number(ty) {
+            return self.cast_number(values.given(value)?, ty, prim);
+        }
+        if let "struct" | "io" | "any" = ty {
+            return Ok(value);
+        }
+        if ty == "bytes" {
+            return match value {
+                Value::Obj(obj) => match Handle::of(obj) {
+                    // They stay where they are.
+                    Handle::Leaf(at) if values.source.bytes(at).is_some() => Ok(value),
+                    _ => bytes(values.given(value)?),
+                },
+                value => bytes(value),
+            };
+        }
+        if ty.ends_with("[]") {
+            return match value {
+                Value::Array(_) => Ok(value),
+                Value::Bytes(bytes) => Ok(numbers(&bytes)),
+                Value::Obj(obj) => match Handle::of(obj) {
+                    Handle::Array(_) | Handle::Kept(_) => Ok(value),
+                    _ => invalid(format!("{} as {ty}", self.show(&value))),
+                },
+                _ => invalid(format!("{} as {ty}", self.show(&value))),
+            };
+        }
+        match (ty, values.given(value)?) {
+            ("str", value @ Value::Str(_)) | ("bool", value @ Value::Bool(_)) => Ok(value),
+            (_, value) => {
+                let path: Vec<String> = ty.split("::").map(str::to_string).collect();
+                let Some(found) = self.found(|tree, from| tree.find_type(from, &path)) else {
+                    return unsupported(format!("cast to {ty}"));
+                };
+                let seen = match value {
+                    Value::Obj(obj) => match Handle::of(obj) {
+                        Handle::Structure(at) => values.structure(at).ty == found,
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                match seen {
+                    true => Ok(value),
+                    false => invalid(format!("{} as {ty}", self.show(&value))),
+                }
+            }
+        }
+    }
+
+    fn size_of(&self, ty: &str, bits: bool) -> Result<i128, EvalError> {
+        let size = match self.said {
+            true => None,
+            false => self.values.sizes().of_name(self.from(), ty),
+        };
+        match size {
+            Some(size) if bits => Ok(i128::from(size)),
+            Some(size) if size % 8 == 0 => Ok(i128::from(size / 8)),
+            _ => unsupported(format!("size of `{ty}`")),
+        }
+    }
+
+    fn size_of_named(&self, named: &Expr) -> Option<Evaluated> {
+        // Whoever looks at the data asks the size of what was read.
+        let size = || self.size(self.values.sizes().of(self.from(), named));
+        (!self.said).then(size)
+    }
+
+    fn whole(&self, value: Value) -> Evaluated {
+        self.values.whole(value)
+    }
+
+    fn element(&self, obj: u64, index: i128) -> Option<Evaluated> {
+        let values = self.values;
+        let out_of = |len| Err(EvalError::IndexOutOfRange { index, len });
+        let at = usize::try_from(index);
+        match Handle::of(obj) {
+            Handle::Array(array) => {
+                let len = values.source.count(array);
+                let within = at.ok().filter(|&at| at < len);
+                Some(within.map_or_else(|| out_of(len), |at| values.element_of(array, at)))
+            }
+            Handle::Leaf(leaf) => {
+                let bytes = values.source.bytes(leaf)?;
+                let byte = at.ok().and_then(|at| bytes.get(at));
+                let number = |byte: &u8| Ok(Value::Int(i128::from(*byte)));
+                Some(byte.map_or_else(|| out_of(bytes.len()), number))
+            }
+            Handle::Kept(kept) => match &*values.kept(kept) {
+                Value::Array(items) => {
+                    let item = at.ok().and_then(|at| items.get(at));
+                    Some(item.map_or_else(|| out_of(items.len()), |item| values.copy(item)))
+                }
+                _ => None,
+            },
+            Handle::Nothing | Handle::Structure(_) | Handle::Stream(_) => None,
+        }
+    }
+
+    fn lists_are_bytes(&self) -> bool {
+        !self.said
+    }
+}
+
+impl<S: Source> Scope<'_, '_, S> {
+    /// What `_io` and `_sizeof` are of what was not read.
+    fn no_value(&self, name: &str) -> Evaluated {
+        match (name, self.values.source.spans()) {
+            ("_io", None) => unsupported(STREAM_OF),
+            ("_sizeof", _) => unsupported(SIZE_OF),
+            _ => invalid(format!("`{name}` of what was not read")),
+        }
+    }
+
+    /// A size in bytes, which only what has a whole number of them has.
+    fn size(&self, bits: Option<u64>) -> Evaluated {
+        self.values.computed.set(true);
+        match bits.filter(|bits| bits % 8 == 0) {
+            Some(bits) => Ok(Value::Int(i128::from(bits / 8))),
+            None => unsupported(SIZE_OF),
+        }
+    }
+}
+
+/// The type of numbers of this name, whatever its order.
+fn number(name: &str) -> Option<Prim> {
+    Prim::from_name(name).or_else(|| Prim::from_name(&format!("{name}le")))
+}
+
+/// Bytes, from bytes or from a list of numbers that bytes hold.
+pub(super) fn bytes(value: Value) -> Evaluated {
+    let items = match value {
+        Value::Bytes(_) => return Ok(value),
+        Value::Array(items) => items,
+        other => return invalid(format!("{} as bytes", other.kind())),
+    };
+    let byte = |item| match item {
+        Value::Int(number) => u8::try_from(number).ok(),
+        _ => None,
+    };
+    match items.into_iter().map(byte).collect() {
+        Some(bytes) => Ok(Value::Bytes(bytes)),
+        None => invalid("list as bytes"),
+    }
+}
+
+/// The list of the numbers that bytes are.
+pub(super) fn numbers(bytes: &[u8]) -> Value {
+    let number = |byte: &u8| Value::Int(i128::from(*byte));
+    Value::Array(bytes.iter().map(number).collect())
+}

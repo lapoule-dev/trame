@@ -14,17 +14,21 @@
 //!   [`trame_core::expr`], over the data the parser writes as JSON
 //!   ([`data`]), and compared.
 //! - **By the engines**, when the value is a computed one, or one the
-//!   evaluator cannot give. No engine writes a computed instance in the
-//!   data: the lowering writes it out where it is used. So it is used: the
-//!   description is read again with one more field after its first
-//!   structure, of no byte when the two sides are equal and of a negative
-//!   length, which is no match, when they are not ([`asked`]). The field
+//!   evaluator cannot give. No engine finds a computed instance: it is in
+//!   the data by the evaluator, and the lowering writes it out where it is
+//!   used. So it is used: the description is read again with one more field
+//!   after its first structure, of no byte when the two sides are equal and
+//!   of a negative length, which is no match, when they are not
+//!   ([`asked`]). The field
 //!   stands in a description put around the one that is judged, which is
 //!   left as it is. What cannot be lowered so is judged by the evaluator
 //!   alone, and counted as such.
 //!
 //! A few descriptions decode bytes with functions that they name and do not
 //! define: the parsers are given them ([`functions`]).
+//!
+//! A value that the data holds where the assert looks for it is also to be
+//! written there as the evaluator gives it ([`data::Data::written`]).
 //!
 //! When an error is expected, trame passes when it says that the bytes do
 //! not match: it has no other error for bytes that are wrong. Its reason is
@@ -396,6 +400,10 @@ fn judge(library: &Library, data: &Data, assert: &Assert, input: &[u8]) -> Resul
     };
     let compared = found.map(|found| (found, data.eval(&expected)));
     judged.verdict = match compared {
+        Ok((found, _)) if data.written(&actual, &found) == Some(false) => {
+            let found = data.show(&found);
+            Verdict::Fails(format!("{found}, which the data does not say"))
+        }
         Ok((found, Ok(expected))) if data.agrees(&found, &expected) => Verdict::Holds,
         Ok((found, Ok(_))) => Verdict::Fails(data.show(&found)),
         Ok((_, Err(error))) => Verdict::NotJudged(form(&error)),
@@ -514,9 +522,9 @@ bytes are not what the description says. `refused`: the description is not
 lowered. `not judged`: what could be judged holds, and an assert could not
 be evaluated.
 
-A value the data of trame does not hold, a computed one, is worked out by
-the evaluator of expressions, and by the engines when a comparison of it can
-be lowered.
+A value that no engine finds, a computed one, is worked out by the evaluator
+of expressions, as in the data of trame, and by the engines when a comparison
+of it can be lowered.
 ";
 
 /// The report. `source` lines open it and say where the suite came from.
@@ -767,6 +775,26 @@ mod tests {
             report.contains("\n| the engines disagree | 1 |\n"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn a_value_that_the_data_says_otherwise_fails() {
+        let description = "meta: {id: t}\nseq: [{id: a, type: u1}]\n\
+                           instances: {b: {value: a + 1}}\n";
+        let library = Library::alone(trame_ksy::import::import(description).unwrap());
+        let assert = Assert {
+            actual: "b".into(),
+            expected: Expected::Value("3".into()),
+        };
+        let judged = |json: &str| {
+            let read = yaml::load(json).unwrap();
+            let data = Data::new(&library, &read, &[]);
+            judge(&library, &data, &assert, &[2]).unwrap().verdict
+        };
+        assert_eq!(judged(r#"{"a":2,"b":3}"#), Verdict::Holds);
+        assert_eq!(judged(r#"{"a":2}"#), Verdict::Holds);
+        let fails = Verdict::Fails("3, which the data does not say".into());
+        assert_eq!(judged(r#"{"a":2,"b":4}"#), fails);
     }
 
     #[test]

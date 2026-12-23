@@ -42,6 +42,18 @@
 //! trame: FILE: left out: entries/2/body (archive::entry/body): its position is not in its stream
 //! ```
 //!
+//! `parse` prints what the description computes too, among the other
+//! instances. One that cannot be worked out is not in the data, and
+//! standard error says which, where it would be and why:
+//!
+//! ```text
+//! trame: FILE: not computed: entries/2/ratio (archive::entry/ratio): it cannot be worked out: division by zero
+//! ```
+//!
+//! One line for each when a value of the file is why. An instance that
+//! trame does not know how to work out is told once, with how many others
+//! of the same type are like it. `check` computes nothing.
+//!
 //! `check` runs a plan that keeps only the fields that say so, and one
 //! with no field at all where the engine gives up on the first, which is
 //! deeper: the file is checked as deep as it ever was, and the line is
@@ -159,8 +171,8 @@ const NOT: &str = "not what the description says";
 const TAKES_NONE: &str = "this command takes no function: the library `trame-cli` takes them, \
                           written in Rust";
 
-/// The line of a file and what is said of the instances left out of it,
-/// or why it has none: one reason or more.
+/// The line of a file and what is said of the instances that are not in
+/// it, or why it has none: one reason or more.
 fn line(parser: &Parser, check: bool, file: &Path) -> Result<(String, Vec<String>), Vec<String>> {
     let one = |why: String| vec![why];
     let left = |left_out: Vec<LeftOut>| {
@@ -173,7 +185,10 @@ fn line(parser: &Parser, check: bool, file: &Path) -> Result<(String, Vec<String
             .data(&input)
             .map_err(|error| one(error.to_string()))?;
         let data = data.ok_or_else(|| one(NOT.into()))?;
-        return Ok((data.json, left(data.left_out)));
+        let mut told = left(data.left_out);
+        let uncomputed = data.uncomputed.iter();
+        told.extend(uncomputed.map(|one| format!("not computed: {one}")));
+        return Ok((data.json, told));
     }
     let checked = parser
         .check_told(&input)

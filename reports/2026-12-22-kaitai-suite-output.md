@@ -13,9 +13,9 @@ bytes are not what the description says. `refused`: the description is not
 lowered. `not judged`: what could be judged holds, and an assert could not
 be evaluated.
 
-A value the data of trame does not hold, a computed one, is worked out by
-the evaluator of expressions, and by the engines when a comparison of it can
-be lowered.
+A value that no engine finds, a computed one, is worked out by the evaluator
+of expressions, as in the data of trame, and by the engines when a comparison
+of it can be lowered.
 
 | Outcome | Specifications |
 |---|---:|

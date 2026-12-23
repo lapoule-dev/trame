@@ -14,18 +14,46 @@
 //!   is there: it takes none either way.
 
 use crate::expr::Expr;
-use crate::model::{Attr, Extent, Number, Repeat, Size, What};
+use crate::model::{Attr, Extent, Library, Number, Repeat, Size, What};
 use crate::plan::Num;
 use crate::plan::build::num;
 use crate::prim::Prim;
 
-use super::Lowerer;
 use super::casts::seen;
 use super::paths::chain;
 use super::scope::Scope;
+use super::{Lowerer, Source};
 
 /// Through how many types inside one another a size is worked out.
 const SIZED: usize = 64;
+
+/// The sizes, in bits, that the types of a library have before anything is
+/// read, for whoever works a value out without a plan.
+pub(crate) struct Sizes<'a>(Lowerer<'a>);
+
+impl<'a> Sizes<'a> {
+    pub(crate) fn new(library: &'a Library) -> Sizes<'a> {
+        Sizes(Lowerer::new(Source {
+            library,
+            again: None,
+        }))
+    }
+
+    /// That of a type, by its place in [`crate::model::tree::Tree`].
+    pub(crate) fn of_type(&self, ty: usize) -> Option<u64> {
+        self.0.bits_of_type(ty, &mut Vec::new())
+    }
+
+    /// That of what an expression names, from the type it stands in.
+    pub(crate) fn of(&self, from: usize, named: &Expr) -> Option<u64> {
+        self.0.bits_of(from, named)
+    }
+
+    /// That of what `sizeof<name>` names.
+    pub(crate) fn of_name(&self, from: usize, name: &str) -> Option<u64> {
+        self.0.bits_of_name(from, name)
+    }
+}
 
 impl<'a> Lowerer<'a> {
     /// How many bits the sequence of a type takes, when that is known

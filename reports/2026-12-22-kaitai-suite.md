@@ -29,8 +29,9 @@ what the JSON does not: text from bytes, the name of an enum, the type of
 a structure. Both sides of an assert are expressions of Kaitai's language,
 read by trame's own parser of expressions.
 
-A computed instance is not in the data. The evaluator of expressions
-works it out, and so that it does not only test itself, the engines are
+No engine finds a computed instance. The evaluator of expressions works
+it out, for the data as for the judge, which also compares it with what
+the data says. So that it does not only test itself, the engines are
 asked too: a description put around the one that is judged reads its
 first structure, then one more field, which matches only when the two
 sides are equal. The description that is judged is left as it is, so
@@ -178,8 +179,9 @@ causes of the nine others are fixed, and kept in the table.
   sign of the divisor: -9837 / 13 is -757 and -9837 % 13 is 4. Both
   engines give that, by any divisor (brief, point 30).
 - **What is not read.** A computed instance whose `if` does not hold is
-  nothing, and stays nothing when another names it. For trame it is a
-  number (point 22). No data shows it, so those specifications pass.
+  nothing, and stays nothing when another names it. So it is in the
+  data (point 86). In a plan it is a number (point 22), which nothing
+  shows.
 - **Casts of a number to a type that cannot hold it.** The suite is
   silent: the reading of point 42 stays a reading.
 - **Instances.** One whose `if` does not hold is not read, even at a
@@ -198,7 +200,7 @@ causes of the nine others are fixed, and kept in the table.
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
 - 6 of the 312 rest in part on the evaluator alone, for 16 asserts on a
-  computed value that no engine works out: the output lists them by
+  computed value that no engine can be asked for: the output lists them by
   construct.
 - 12 asserts in 4 specifications are not judged: an instance left
   unread (9) and a cast to a type of a choice (3). Text in IBM437 and in Shift_JIS, which

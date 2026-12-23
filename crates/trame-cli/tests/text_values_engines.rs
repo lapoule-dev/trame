@@ -441,7 +441,7 @@ instances:
             b"ab" => 0x0201,
             _ => 0x0403_0201,
         };
-        expected += &format!(",\"body\":{body}}}");
+        expected += &format!(",\"body\":{body},\"kind\":\"{}\"}}", text(raw));
         assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
     }
     assert_eq!(seen, [8, 8, 4, 4]);
@@ -477,7 +477,11 @@ fn the_engines_read_a_png_as_its_description_says() {
         r#""interlace_method":{"name":"none","value":0}},"ihdr_crc":303493453,"#,
         r#""chunks":[{"len":28,"type_raw":"49444154","#,
         r#""body":"78da636060646266616563e760e0e4e2e6e1e5e3171004000401009a","#,
-        r#""crc":4238922739},{"len":0,"type_raw":"49454e44","body":"","crc":2923585666}]}"#,
+        r#""crc":4238922739,"type":"IDAT","is_ancillary":false,"is_private":false,"#,
+        r#""reserved_bit":false,"is_safe_to_copy":false},"#,
+        r#"{"len":0,"type_raw":"49454e44","body":"","crc":2923585666,"#,
+        r#""type":"IEND","is_ancillary":false,"is_private":false,"#,
+        r#""reserved_bit":false,"is_safe_to_copy":false}]}"#,
     );
     assert_eq!(data, expected);
     // The chunks stop at the first IEND: what follows it is not read.
@@ -524,7 +528,11 @@ fn the_engines_read_the_png_files_of_the_corpus_the_same() {
     let data = data.expect("a PNG");
     let chunks = concat!(
         r#""chunks":[{"len":10,"type_raw":"49444154","body":"789c6300010000050001","#,
-        r#""crc":218770868},{"len":0,"type_raw":"49454e44","body":"","crc":2923585666}]}"#,
+        r#""crc":218770868,"type":"IDAT","is_ancillary":false,"is_private":false,"#,
+        r#""reserved_bit":false,"is_safe_to_copy":false},"#,
+        r#"{"len":0,"type_raw":"49454e44","body":"","crc":2923585666,"#,
+        r#""type":"IEND","is_ancillary":false,"is_private":false,"#,
+        r#""reserved_bit":false,"is_safe_to_copy":false}]}"#,
     );
     assert!(data.ends_with(chunks), "{data}");
     // A palette and an attachment, whose name is checked by its first
@@ -597,12 +605,15 @@ fn the_engines_hold_what_the_suite_says_of_made_strings() {
         assert_ne!(source, description);
         agreed(&parsers(&source), &input).expect("a file of the suite")
     };
-    assert_eq!(with(&expected.join(" and ")), r#"{"one":"foo|b","all":""}"#);
+    // What the description computes comes after the field.
+    let held = r#"{"one":"foo|b","all":"","one_len":5,"#;
+    assert!(with(&expected.join(" and ")).starts_with(held));
     // Each of them alone, and none of them once it is said otherwise.
     for one in expected {
-        assert_eq!(with(one), r#"{"one":"foo|b","all":""}"#, "{one}");
+        assert!(with(one).starts_with(held), "{one}");
         let other = one.replace("==", "!=");
-        assert_eq!(with(&other), r#"{"one":"foo|b"}"#, "{other}");
+        let alone = r#"{"one":"foo|b","one_len":5,"#;
+        assert!(with(&other).starts_with(alone), "{other}");
     }
 }
 
@@ -622,12 +633,11 @@ fn the_engines_compare_bytes_with_a_constant_of_the_suite_the_same() {
         assert_ne!(source, description);
         agreed(&parsers(&source), &input).expect("a file of the suite")
     };
-    let both = r#"{"one":"50","two":"41434b","all":""}"#;
-    assert_eq!(with("is_eq and not is_ne"), both);
-    assert_eq!(with("two == ack and ack == two"), both);
-    assert_eq!(with("is_ne"), r#"{"one":"50","two":"41434b"}"#);
-    assert_eq!(
-        with("two == ack2 or two == hi_val"),
-        r#"{"one":"50","two":"41434b"}"#
-    );
+    // What the description computes comes after.
+    let both = r#"{"one":"50","two":"41434b","all":"","ack":"41434b","#;
+    assert!(with("is_eq and not is_ne").starts_with(both));
+    assert!(with("two == ack and ack == two").starts_with(both));
+    let alone = r#"{"one":"50","two":"41434b","ack":"41434b","#;
+    assert!(with("is_ne").starts_with(alone));
+    assert!(with("two == ack2 or two == hi_val").starts_with(alone));
 }

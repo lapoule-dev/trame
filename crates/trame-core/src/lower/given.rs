@@ -141,6 +141,8 @@ pub struct Given<'a> {
     /// The first type as its own description reads it again, with its
     /// parameters, when it has some.
     again: Option<Type>,
+    /// What each parameter was given, in the order they are declared.
+    values: Vec<expr::Value>,
 }
 
 impl<'a> Given<'a> {
@@ -178,6 +180,7 @@ impl<'a> Given<'a> {
             return Ok(Given {
                 library: Cow::Borrowed(library),
                 again: None,
+                values: Vec::new(),
             });
         }
         Ok(written(library, found))
@@ -187,6 +190,13 @@ impl<'a> Given<'a> {
     /// ends with a computed instance for each that it had, of its name.
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    /// What each parameter of the first type was given, in the order they
+    /// are declared, for whoever works values out over the library as it
+    /// was: see [`Known::given`](crate::computed::Known::given).
+    pub fn values(&self) -> &[expr::Value] {
+        &self.values
     }
 
     /// The first type as a field of its own description reads it.
@@ -373,6 +383,7 @@ fn written<'a>(library: &Library, found: Vec<Constant>) -> Given<'a> {
         }
         _ => None,
     };
+    let values = found.iter().map(|one| held(&one.value)).collect();
     let first = &mut library.roots[0];
     let mut todo: Vec<&mut Type> = first.types.iter_mut().collect();
     while let Some(ty) = todo.pop() {
@@ -398,6 +409,25 @@ fn written<'a>(library: &Library, found: Vec<Constant>) -> Given<'a> {
     Given {
         library: Cow::Owned(library),
         again: Some(again),
+        values,
+    }
+}
+
+/// What a constant is worth. An array is one of bytes ([`one`]).
+fn held(constant: &Expr) -> expr::Value {
+    match constant {
+        Expr::Int(value) => expr::Value::Int(*value),
+        Expr::Float(value) => expr::Value::Float(*value),
+        Expr::Bool(value) => expr::Value::Bool(*value),
+        Expr::Str(value) => expr::Value::Str(value.clone()),
+        Expr::Array(items) => {
+            let byte = |item: &Expr| match item {
+                Expr::Int(byte) => *byte as u8,
+                _ => unreachable!("bytes are written as numbers"),
+            };
+            expr::Value::Bytes(items.iter().map(byte).collect())
+        }
+        _ => unreachable!("nothing else is given"),
     }
 }
 

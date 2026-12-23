@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod computed;
 pub mod encoding;
 pub mod expr;
 pub mod hash;

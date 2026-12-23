@@ -246,7 +246,15 @@ A description whose first type has parameters is given their values, one
 `--param` for each. The command says what each takes when one is missing:
 
 ```sh
-trame parse --param num_digits=8 --param bits_per_digit=4 --param is_le=true bcd.ksy file
+trame parse --param num_digits=8 --param bits_per_digit=4 --param is_le=false bcd.ksy file
+```
+
+What a description computes is in the data with what it reads. For a file
+of the four bytes `12 34 56 78`, `bcd.ksy` of Kaitai's gallery gives:
+
+```json
+{"digits":[1,2,3,4,5,6,7,8],"as_int":12345678,"as_int_le":87654321,"last_idx":7,
+ "as_int_be":12345678}
 ```
 
 A description may decode bytes with a function it does not define

@@ -400,15 +400,21 @@ fn every_engine_reads_the_floats_of_the_suite() {
     };
     assert_eq!(
         read("float_to_i").as_deref(),
-        Some(
-            r#"{"single_value":0.5,"double_value":0.25,"single_value_if":0.5,"double_value_if":0.25}"#
-        )
+        Some(concat!(
+            r#"{"single_value":0.5,"double_value":0.25,"single_value_if":0.5,"#,
+            r#""double_value_if":0.25,"calc_float1":1.234,"calc_float2":1.5,"#,
+            r#""calc_float3":1.9,"calc_float4":-2.7,"calc_if":13.9,"single_i":0,"#,
+            r#""double_i":0,"single_if_i":0,"double_if_i":0,"float1_i":1,"float2_i":1,"#,
+            r#""float3_i":1,"float4_i":-2,"calc_if_i":13}"#
+        ))
     );
     assert_eq!(
         read("floating_points").as_deref(),
         Some(concat!(
             r#"{"single_value":0.5,"double_value":0.25,"single_value_be":0.5,"#,
-            r#""double_value_be":0.25,"approximate_value":1.2345}"#
+            r#""double_value_be":0.25,"approximate_value":1.2345,"#,
+            r#""single_value_plus_int":1.5,"single_value_plus_float":1,"#,
+            r#""double_value_plus_float":0.3}"#
         ))
     );
     // The values that the suite expects of that file, each worked out by

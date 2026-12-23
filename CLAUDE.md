@@ -271,6 +271,8 @@ crates/
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
+    computed    what a description computes from the fields that were
+                found (`value`), for the data and for the judge
     encoding    text encodings: what a name means, the text that bytes
                 are, the bytes of a text
   trame-codec   byte codecs behind one interface: base64, hex, deflate,

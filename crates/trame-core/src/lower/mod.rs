@@ -328,12 +328,14 @@ mod work;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+pub(crate) use bytes::{cut, ender_width};
 pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
+pub(crate) use sizes::Sizes;
 pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;

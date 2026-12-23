@@ -387,7 +387,7 @@ types:
     let parsers = parsers(source);
     assert_eq!(
         agreed(&parsers, &[2, 0, 0, 0]).as_deref(),
-        Some(r#"{"n":2,"each":[{},{}]}"#)
+        Some(r#"{"n":2,"each":[{"zero":0},{"zero":0}]}"#)
     );
     // Four thousand million structures in four bytes: an error, under
     // every engine, and no crash.

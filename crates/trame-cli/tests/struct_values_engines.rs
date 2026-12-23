@@ -106,23 +106,26 @@ fn every_engine_reads_the_files_of_the_suite_that_hand_structures_and_streams() 
         (
             "imports_cast_to_imported.ksy",
             "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{}}"#,
+            r#"{"hw":{"one":236},"two":{"hw_one":236}}"#,
         ),
         (
             "imports_cast_to_imported2.ksy",
             "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{}}"#,
+            r#"{"hw":{"one":236},"two":{"hw":{"path":"hw"}}}"#,
         ),
         (
             "imports_params_def_usertype_imported.ksy",
             "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{}}"#,
+            r#"{"hw":{"one":236},"two":{"hw_one":236}}"#,
         ),
         // The first structure, handed to an instance of it.
         (
             "enum_to_i_class_border_1.ksy",
             "enum_0.bin",
-            r#"{"pet_1":{"name":"cat","value":7},"pet_2":{"name":"chicken","value":12},"checker":{}}"#,
+            concat!(
+                r#"{"pet_1":{"name":"cat","value":7},"pet_2":{"name":"chicken","value":12},"#,
+                r#""some_dog":{"name":"dog","value":4},"checker":{"is_dog":true}}"#
+            ),
         ),
     ];
     for (description, file, expected) in cases {
@@ -305,13 +308,13 @@ fn every_engine_asks_a_handed_structure_for_its_fields_and_instances() {
     assert_eq!(
         agreed(&parsers, b"\x02\x02abxy1234cmnzz").as_deref(),
         Some(
-            r#"{"head":{"len":2,"kind":{"name":"long","value":2},"name":"ab"},"body":{"a":"7879","b":"31323334","c":99},"mid":{"x":"6d6e","last":{"z":"7a7a"}}}"#
+            r#"{"head":{"len":2,"kind":{"name":"long","value":2},"name":"ab","double":4},"body":{"a":"7879","b":"31323334","c":99},"mid":{"x":"6d6e","last":{"z":"7a7a"}}}"#
         )
     );
     assert_eq!(
         agreed(&parsers, b"\x01\x07zzxdmxyz").as_deref(),
         Some(
-            r#"{"head":{"len":1,"kind":{"name":"odd","value":7},"name":"zz"},"body":{"a":"78","d":100},"mid":{"x":"6d","last":{"z":"78797a"}}}"#
+            r#"{"head":{"len":1,"kind":{"name":"odd","value":7},"name":"zz","double":2},"body":{"a":"78","d":100},"mid":{"x":"6d","last":{"z":"78797a"}}}"#
         )
     );
     // The last field is as long as the head says, no more.

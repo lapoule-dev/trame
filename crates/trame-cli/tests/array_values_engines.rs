@@ -205,13 +205,13 @@ fn the_engines_hold_what_the_suite_says_of_the_extremes_of_an_array() {
         read.starts_with(r#"{"aint":[7657765,49185,1123362332,16272640],"afloat":["#),
         "{read}"
     );
-    assert!(read.ends_with(r#","all":""}"#), "{read}");
+    assert!(read.contains(r#","all":"","aint_size":4,"#), "{read}");
     for (one, other) in [
         ("aint_min == 49185", "aint_min == 7657765"),
         ("aint_max == 1123362332", "aint_max == 16272640"),
         ("aint.max - aint.min == 1123313147", "aint.max == aint.min"),
     ] {
-        assert!(with(one).ends_with(r#","all":""}"#), "{one}");
+        assert!(with(one).contains(r#","all":"","#), "{one}");
         assert!(!with(other).contains("\"all\""), "{other}");
     }
 }
@@ -316,7 +316,7 @@ types:
         };
         let input = [&word[..], &[0xee; 20]].concat();
         let expected = format!(
-            r#"{{"n":{n},"one":{{"v":{a}}},"two":{{"v":{b}}},"size":{},"first":{},"at":{},"least":{},"greatest":{},"word":"ee","last":{}}}"#,
+            r#"{{"n":{n},"one":{{"v":{a}}},"two":{{"v":{b}}},"size":{},"first":{},"at":{},"least":{},"greatest":{},"word":"ee","last":{},"list":[{n},3,1],"raw":"{a:02x}{b:02x}","words":["aB","Cd"],"both":[{{"path":"one"}},{{"path":"two"}}]}}"#,
             filler(3),
             filler(n),
             filler([n, 3, 1][usize::from(n)]),
@@ -339,13 +339,13 @@ fn the_engines_hold_what_the_suite_says_of_lists_that_expressions_make() {
         return;
     };
     // Each thing the suite expects, alone, and none of them once it is
-    // said otherwise.
+    // said otherwise. What the description computes comes after.
     let held = |name: &str, file: &str, expected: &[&str], data: &str| {
         let with = |cond: &str| of_suite_where(&kaitai, name, file, cond);
-        let all = format!(r#"{data}"all":""}}"#);
-        assert_eq!(with(&expected.join(" and ")), all, "{name}");
+        let all = format!(r#"{data}"all":"""#);
+        assert!(with(&expected.join(" and ")).starts_with(&all), "{name}");
         for one in expected {
-            assert_eq!(with(one), all, "{one}");
+            assert!(with(one).starts_with(&all), "{one}");
             let other = one.replace("==", "!=");
             assert!(!with(&other).contains("\"all\""), "{other}");
         }
@@ -475,7 +475,8 @@ types:
         };
         let input = [&word[..], &[0xee; 12]].concat();
         let expected = format!(
-            r#"{{"ints":[{a},{b}],"one":{{"v":{v}}},"of_read":{{}},"of_made":{{}},"read":{},"made":{},"twice":{},"word":"ee"}}"#,
+            r#"{{"ints":[{a},{b}],"one":{{"v":{v},"twice":[{v},{}],"words":["aB","Cd"]}},"of_read":{{}},"of_made":{{}},"read":{},"made":{},"twice":{},"word":"ee"}}"#,
+            2 * v,
             filler(b),
             filler(v),
             filler(2 * v),
@@ -565,9 +566,9 @@ fn the_engines_hold_what_the_suite_says_of_elements_that_are_strings() {
         ),
     ] {
         let with = |cond: &str| of_suite_where(&kaitai, name, file, cond);
-        assert!(with(&conds.join(" and ")).ends_with(r#","all":""}"#));
+        assert!(with(&conds.join(" and ")).contains(r#","all":"""#));
         for cond in conds {
-            assert!(with(cond).ends_with(r#","all":""}"#), "{cond}");
+            assert!(with(cond).contains(r#","all":"""#), "{cond}");
             let other = cond.replace("==", "!=");
             assert!(!with(&other).contains("\"all\""), "{other}");
         }
