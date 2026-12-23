@@ -442,12 +442,12 @@ fn the_functions_of_the_suite_decode_its_files() {
             "term_strz.bin",
             r#"{"s1":{"value":"464f4f"},"s2":{"value":"424152"},"s3":{"value":"5c42415a20"}}"#,
         ),
-        // `a` is 0x8888a704, then 0x7aaa92d1. The instances that read
-        // across streams stay unread, as in the twin with `xor`.
+        // `a` is 0x8888a704, then 0x7aaa92d1. The two instances of the
+        // structure without a function read in the streams of the others.
         (
             "process_repeat_usertype_dynarg_custom",
             "process_rotate.bin",
-            r#"{"blocks":[{"a":2290657028},{"a":2057999057}],"blocks_b":{"dummy":1}}"#,
+            r#"{"blocks":[{"a":2290657028},{"a":2057999057}],"blocks_b":{"dummy":1,"blocks_0_b":232,"blocks_1_b":58}}"#,
         ),
     ] {
         let input = fs::read(suite.join("src").join(file)).unwrap();

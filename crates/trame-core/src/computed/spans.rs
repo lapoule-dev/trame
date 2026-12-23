@@ -12,7 +12,7 @@ use crate::expr::{EvalError, Value};
 use crate::json::{bits, kept};
 use crate::lower::{Field, Lowered, Reading};
 use crate::model::What;
-use crate::plan::{Parsed, Span};
+use crate::plan::{Parsed, Span, Stream, stream_at};
 use crate::prim::Kind;
 
 /// What an engine found in an input with the plan of a lowering.
@@ -92,6 +92,12 @@ impl<'r> Spans<'r> {
         (!found.is_made()).then(|| found.read.clone())
     }
 
+    /// The place of an address in the stream that `near` is of, when its
+    /// own is a copy of that one ([`in_copy`]).
+    pub(super) fn in_copy(&self, address: u64, near: u64) -> Option<u64> {
+        in_copy(&self.parsed.streams, address, near)
+    }
+
     /// The fields that a structure or an array holds itself.
     fn held_by(&self, at: At) -> impl Iterator<Item = At> {
         let spans = &self.parsed.spans;
@@ -120,6 +126,35 @@ impl<'r> Spans<'r> {
         self.elements.borrow_mut().insert(array, Rc::clone(&found));
         found
     }
+}
+
+/// The place of an address in the stream that `near` is of, when the
+/// stream it is of itself is the same one decoded another time: as many
+/// bytes from the same bytes, or from the same place of two such streams.
+/// An element that is read again, to find a value that an expression names,
+/// is decoded again, and what is then read in its stream stands in that
+/// copy. Each step goes to a stream decoded earlier. Bytes that were made
+/// were decoded from none, so nothing says that they are a copy.
+fn in_copy(streams: &[Stream], address: u64, near: u64) -> Option<u64> {
+    let stream = |address| stream_at(streams, address);
+    let (mut one, mut other) = (stream(address)?, stream(near)?);
+    let place = other.start + (address - one.start);
+    while one.start != other.start {
+        if one.is_made() || other.is_made() || one.bytes.len() != other.bytes.len() {
+            return None;
+        }
+        if one.read == other.read {
+            break;
+        }
+        // Of one place, counted from where each of the two starts.
+        let (from, to) = (stream(one.read.start)?, stream(other.read.start)?);
+        let within = |read: &Range<u64>, of: &Stream| read.start - of.start..read.end - of.start;
+        if within(&one.read, from) != within(&other.read, to) {
+            return None;
+        }
+        (one, other) = (from, to);
+    }
+    Some(place)
 }
 
 impl Source for Spans<'_> {
@@ -289,5 +324,58 @@ mod tests {
         let spans = Spans::new(&lowered, &parsed, b"abcde", known);
         let from = [1, 2, 3].map(|at| spans.decoded_from(at));
         assert_eq!(from, [None, None, Some(2..4)]);
+    }
+
+    #[test]
+    fn a_stream_decoded_again_is_the_same_stream() {
+        // An input of ten bytes. Each stream: how many bytes it has, and
+        // where those it was decoded from start and end.
+        let mut streams: Vec<Stream> = Vec::new();
+        let mut add = |bytes: usize, read: Range<u64>| {
+            let last = streams.last();
+            let start = last.map_or(11, |last| last.start + last.bytes.len() as u64 + 1);
+            let read = match read.is_empty() {
+                true => start..start,
+                false => read,
+            };
+            let bytes = vec![0; bytes];
+            streams.push(Stream { start, bytes, read });
+            start
+        };
+        let one = add(4, 2..6);
+        let again = add(4, 2..6);
+        let beside = add(4, 3..7);
+        let shorter = add(3, 2..6);
+        let deep = add(2, one + 1..one + 3);
+        let deep_again = add(2, again + 1..again + 3);
+        let deep_beside = add(2, again + 2..again + 4);
+        let deep_longer = add(2, again + 1..again + 4);
+        let deep_elsewhere = add(2, beside + 1..beside + 3);
+        let (made, made_again) = (add(4, 0..0), add(4, 0..0));
+        let in_copy = |address, near| in_copy(&streams, address, near);
+        // Every place of a copy, its end included, and either way.
+        for at in 0..=4 {
+            assert_eq!(in_copy(one + at, again), Some(again + at));
+            assert_eq!(in_copy(again + at, one + 4), Some(one + at));
+            assert_eq!(in_copy(one + at, one), Some(one + at));
+        }
+        for at in 0..=2 {
+            assert_eq!(in_copy(deep + at, deep_again), Some(deep_again + at));
+        }
+        // Not of other bytes, nor of another place, nor what decodes to
+        // more, nor the input.
+        for other in [beside, shorter, deep, deep_again] {
+            assert_eq!(in_copy(one, other), None);
+            assert_eq!(in_copy(other, one), None);
+        }
+        for other in [deep_beside, deep_longer, deep_elsewhere] {
+            assert_eq!(in_copy(deep, other), None);
+        }
+        // Bytes that were made are a copy of nothing, whatever they are.
+        assert_eq!(in_copy(made, made_again), None);
+        assert_eq!(in_copy(made_again, one), None);
+        assert_eq!(in_copy(made + 1, made), Some(made + 1));
+        assert_eq!(in_copy(3, one), None);
+        assert_eq!(in_copy(one, 3), None);
     }
 }

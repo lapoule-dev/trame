@@ -553,9 +553,8 @@ fn values_in_bytes_of_a_size_are_compared_where_they_are() {
 }
 
 #[test]
-fn bytes_that_are_decoded_are_compared_only_in_their_own_stream() {
-    // Decoded bytes are in a stream of their own: where they are means
-    // nothing outside it.
+fn bytes_read_in_decoded_bytes_are_compared_with_bytes_of_any_stream() {
+    // Decoded bytes are not where their field is read.
     let decoded = "size: 2\nprocess: xor(1)";
     for cond in ["a == b", "b < a", "b != a"] {
         let source = two("ASCII", "size: 2", decoded, cond);
@@ -574,20 +573,20 @@ fn bytes_that_are_decoded_are_compared_only_in_their_own_stream() {
         described(&rest)
     };
     let inside = source("a < b").replace("body.a == key", "true");
-    let lowered = lowered(&inside);
-    assert_eq!(holds_in(&lowered, b"kkABAC"), Some(true));
-    assert_eq!(holds_in(&lowered, b"kkACAB"), Some(false));
-    assert_eq!(holds_in(&lowered, b"kkABAB"), Some(false));
-    // Not with what is outside them, from inside or from outside.
-    assert_eq!(
-        refused(&source("a < b")),
-        "t/body: process/decoded bytes read from outside"
-    );
-    let above = source("a == _parent.key").replace("body.a == key", "true");
-    assert_eq!(
-        refused(&above),
-        "t/body: process/structure that reads outside its decoded bytes"
-    );
+    let inside = lowered(&inside);
+    assert_eq!(holds_in(&inside, b"kkABAC"), Some(true));
+    assert_eq!(holds_in(&inside, b"kkACAB"), Some(false));
+    assert_eq!(holds_in(&inside, b"kkABAB"), Some(false));
+    // And with what is outside them, from inside and from outside.
+    let above = source("b == _parent.key").replace("body.a == key", "true");
+    let above = lowered(&above);
+    assert_eq!(holds_in(&above, b"ab..AB"), Some(true));
+    assert_eq!(holds_in(&above, b"ab..AC"), Some(false));
+    let outside = source("true").replace("id: outside", "id: same");
+    let outside = outside.replacen("- id: same\n        size", "- id: other\n        size", 1);
+    let outside = lowered(&outside);
+    assert_eq!(holds_in(&outside, b"abAB.."), Some(true));
+    assert_eq!(holds_in(&outside, b"abAC.."), Some(false));
 }
 
 #[test]

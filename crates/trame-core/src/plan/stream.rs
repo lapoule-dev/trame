@@ -152,7 +152,7 @@ pub fn bytes_at<'a>(
 
 /// The stream whose bytes hold an address, its end included; nothing for
 /// an address of the input.
-pub(super) fn stream_at(streams: &[Stream], address: u64) -> Option<&Stream> {
+pub(crate) fn stream_at(streams: &[Stream], address: u64) -> Option<&Stream> {
     // Streams stand in the order of their addresses, after the input.
     let after = streams.partition_point(|stream| stream.start <= address);
     streams.get(after.checked_sub(1)?)

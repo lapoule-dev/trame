@@ -274,9 +274,8 @@ types:
 }
 
 #[test]
-fn a_stream_of_decoded_bytes_is_not_read_from_outside() {
-    // The elements are decoded: their streams are not those of the file,
-    // and nothing is read across decoded streams.
+fn a_stream_of_decoded_bytes_is_read_from_outside() {
+    // The elements are decoded: each is a stream of its own.
     let source = described(
         "
 seq:
@@ -299,8 +298,8 @@ types:
 ",
     );
     assert_eq!(
-        unread(&source),
-        ["t/far <- t/blocks: process/decoded bytes read from outside"]
+        read(&source, b"`b`d"),
+        r#"{"blocks":[{"a":97},{"a":97}],"far":99}"#
     );
 }
 

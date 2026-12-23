@@ -752,7 +752,7 @@ types:
 }
 
 #[test]
-fn what_would_go_from_one_stream_to_another_is_not_read() {
+fn what_is_read_goes_from_one_stream_to_another() {
     // A structure in decoded bytes that reads in the stream of the file.
     let outward = described(
         "
@@ -774,16 +774,19 @@ types:
 ",
     );
     let found = lowered(&outward);
-    assert_eq!(found.unread, ["t::inner/out"]);
-    assert_eq!(spans(&found, b"WA"), "t/body 3..5, t::inner/a 3..4");
-    // One that an expression needs is what stands in the way.
+    assert_eq!(found.unread, [""; 0]);
+    assert_eq!(
+        spans(&found, b"WA"),
+        "t/body 3..5, t::inner/a 3..4, t::inner/out 0..1"
+    );
+    // One that an expression needs: 1 is how many bytes `b` has.
     let needed = outward.replace(
         "    instances:",
-        "      - id: b\n        size: out\n    instances:",
+        "      - id: b\n        size: out - 0x56\n    instances:",
     );
     assert_eq!(
-        refused(&needed),
-        ["t/body: process/structure that reads outside its decoded bytes"]
+        spans(&lowered(&needed), b"WA"),
+        "t/body 3..5, t::inner/a 3..4, t::inner/out 0..1, t::inner/b 4..5"
     );
 
     // What reads in decoded bytes from outside them.
@@ -807,16 +810,18 @@ types:
 ",
     );
     let found = lowered(&inward);
-    assert_eq!(found.unread, ["t/far"]);
-    assert_eq!(spans(&found, b"WA"), "t/body 3..5, t::inner/a 3..4");
-    let needed = inward.replace("instances:", "  - id: b\n    size: far\ninstances:");
+    assert_eq!(found.unread, [""; 0]);
     assert_eq!(
-        refused(&needed),
-        ["t/body: process/decoded bytes read from outside"]
+        spans(&found, b"WA"),
+        "t/body 3..5, t::inner/a 3..4, t/far 4..5"
+    );
+    let needed = inward.replace("instances:", "  - id: b\n    size: far - 0x60\ninstances:");
+    assert_eq!(
+        spans(&lowered(&needed), b"WA!"),
+        "t/body 4..6, t::inner/a 4..5, t/far 5..6, t/b 2..3"
     );
 
-    // A type read in decoded bytes and in bytes as they stand: what reads
-    // in the second from outside does not stop the first.
+    // A type read in decoded bytes and in bytes as they stand.
     let both = described(
         "
 seq:

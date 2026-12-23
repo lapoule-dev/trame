@@ -166,12 +166,15 @@ impl<'a, S: Source> Values<'a, S> {
                 }
             }
         };
-        if !(all.start..=all.end).contains(&stand.at) {
+        // A stream that was decoded more than once is one stream.
+        let within = |at: &u64| (all.start..=all.end).contains(at);
+        let copied = || spans.in_copy(stand.at, all.start).filter(within);
+        let Some(at) = Some(stand.at).filter(within).or_else(copied) else {
             return unknown(name);
-        }
+        };
         Ok(match name {
-            "pos" => Value::Int(i128::from(stand.at - all.start)),
-            _ => Value::Bool(stand.at == all.end && !stand.bits_left),
+            "pos" => Value::Int(i128::from(at - all.start)),
+            _ => Value::Bool(at == all.end && !stand.bits_left),
         })
     }
 

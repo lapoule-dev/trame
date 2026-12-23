@@ -18,9 +18,15 @@
 //!
 //! Anything else is refused by name: it is no stream at all. What `io`
 //! names is looked for when the start of the stream is asked, and what
-//! cannot be found is refused there, as in any expression: a structure
-//! whose bytes are decoded has no place in the file, and is not read from
-//! outside.
+//! cannot be found is refused there, as in any expression.
+//!
+//! The stream of a structure whose bytes are decoded (`process`) is named
+//! as any other, from outside it as from inside. Where it starts is an
+//! address, and no two bytes of a run have the same one, whatever stream
+//! they are in: the two numbers say the stream by themselves, and a plan
+//! reads in any stream of the run (`Op::At`). An element that is read
+//! again to find where its stream starts (`parts[i]._io`) is decoded again:
+//! what is read there is read in that copy.
 //!
 //! Inside an instance that is read in another stream, `_io` is still the
 //! stream of the structure that has the instance, not the one `io` names:

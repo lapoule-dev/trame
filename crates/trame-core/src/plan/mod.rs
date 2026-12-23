@@ -144,6 +144,7 @@ pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
     run_with,
 };
+pub(crate) use stream::stream_at;
 pub use stream::{
     Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,
 };

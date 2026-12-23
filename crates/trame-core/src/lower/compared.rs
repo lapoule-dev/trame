@@ -38,11 +38,12 @@
 //! no order; an order in an encoding where one character is several bytes
 //! that do not say it.
 //!
-//! An address means something in one stream only. Bytes that are decoded
-//! (`process`) are in a stream of their own, which is gone once they are
-//! read: where they are is not kept, and a structure read in decoded
-//! bytes neither takes an address from outside nor gives one back
-//! (`process`).
+//! The two values may be in two streams: what a structure reads in
+//! decoded bytes (`process`) is in a stream of their own. An address says
+//! which stream it is of, and a plan reads in any stream of the run
+//! ([`Op::At`]), so nothing else is kept of a value. The bytes of a field
+//! that is itself decoded are not compared: they are not where the field
+//! is read.
 //!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
