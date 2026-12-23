@@ -409,6 +409,11 @@ impl<'a> Lowerer<'a> {
         last.map_or(Taken::NONE, |bits| bits.after)
     }
 
+    /// Whether the sequence of a type may end inside a byte.
+    pub(super) fn ends_inside_a_byte(&self, ty: usize) -> bool {
+        self.ends_at(ty).inside()
+    }
+
     /// Whether an attribute reads from a whole byte whatever happens: the
     /// field before it may then leave the plan after the byte it ends in.
     fn closes(&self, ty: usize, attr: &Attr) -> bool {
@@ -495,6 +500,11 @@ impl<'a> Lowerer<'a> {
             followed: false,
             kept: false,
         })
+    }
+
+    /// Whether what is read by itself may end inside a byte.
+    pub(super) fn leaves_bits(&self, ty: usize, attr: &Attr) -> bool {
+        self.alone(ty, attr).is_some_and(|bits| bits.after.inside())
     }
 
     /// Refuses to read again, as one element is read, an element that may

@@ -17,10 +17,12 @@
 //! in, or of the one that `io` names: the stream of a structure above
 //! (`_root._io`, `_parent._io`), that of a structure read before it
 //! (`header._io`), or one of two by a condition. In its other keys `_io`
-//! is still the stream of its type. With no position it is read where the
-//! plan stands, when it takes no byte from there. It is a field like
-//! another, that holds what is found there ([`Field::instance`]). Two
-//! fields may cover the same bytes: nothing is checked of that.
+//! is still the stream of its type. With no position it is read where its
+//! stream stands when it is first asked for, and the stream is left at its
+//! end: before the field that asks for it, or after the sequence, when one
+//! of the two is known (see `unplaced`). It is a field like another, that
+//! holds what is found there ([`Field::instance`]). Two fields may cover
+//! the same bytes: nothing is checked of that.
 //!
 //! Kaitai reads an instance when it is asked for. One that an expression
 //! names where the sequence is read, or in an instance that is itself
@@ -739,6 +741,8 @@ struct Lowerer<'a> {
     floats: floats::Floats,
     /// What is known of numbers of eight bytes without a sign.
     unsigned: unsigned::Unsigned,
+    /// What is known of the instances with no position.
+    unplaced: unplaced::Unplaced<'a>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -811,6 +815,7 @@ impl<'a> Lowerer<'a> {
             later: later::Later::default(),
             floats: floats::Floats::default(),
             unsigned: unsigned::Unsigned::default(),
+            unplaced: unplaced::Unplaced::default(),
         };
         // The types of every use of a composite are types like the others
         // from here on.

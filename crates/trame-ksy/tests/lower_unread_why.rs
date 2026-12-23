@@ -63,7 +63,10 @@ const SPOILED: &str = "
 fn an_unread_instance_keeps_the_construct_that_refused_it_and_its_place() {
     // What `far` is, and the refusal kept for it.
     let cases = [
-        ("    type: u1\n", "t/far: instance/with no position"),
+        (
+            "    size: 0\n    repeat: eos\n",
+            "t/far: instance/with no position, repeated to the end of its stream",
+        ),
         (
             "    io: a\n    pos: 0\n    type: u1\n",
             "t/far: instance/io that is not the stream of a structure",
@@ -125,7 +128,8 @@ seq:
     type: aa
 instances:
   zed:
-    type: u1
+    size: 0
+    repeat: eos
   near:
     pos: 0
     type: u1
@@ -167,7 +171,7 @@ types:
             "t/alpha <- t/alpha: process/argument that is an empty list",
             // Two constructs in the way of one instance: both, sorted.
             "t/both <- t/both: expr/name not found; t/both: process/argument that is an empty list",
-            "t/zed <- t/zed: instance/with no position",
+            "t/zed <- t/zed: instance/with no position, repeated to the end of its stream",
             "t::aa/far <- t::spoiled/b: process/argument that is an empty list",
             "t::zz/far <- t::zz/far: instance/io that is not the stream of a structure",
         ]
@@ -196,8 +200,7 @@ instances:
     pos: first
     type: u1
   first:
-{first}    type: u1
-  fourth:
+{first}  fourth:
     pos: twice
     type: u1
   twice:
@@ -208,22 +211,21 @@ instances:
 "
         ))
     };
-    // `first` has no position, so it cannot be written. Nothing is refused
-    // in the others themselves: each is told by the refusal of `first`,
-    // found in `first`.
-    let found = lowered(&chain(""));
+    // `first` cannot be written. Nothing is refused in the others
+    // themselves: each is told by the refusal of `first`, found in `first`.
+    let found = lowered(&chain("    io: a\n    pos: 1\n    type: u1\n"));
     assert_eq!(
         unread(&found),
         [
-            "t/first <- t/first: instance/with no position",
-            "t/fourth <- t/first: instance/with no position",
-            "t/second <- t/first: instance/with no position",
-            "t/third <- t/first: instance/with no position",
+            "t/first <- t/first: instance/io that is not the stream of a structure",
+            "t/fourth <- t/first: instance/io that is not the stream of a structure",
+            "t/second <- t/first: instance/io that is not the stream of a structure",
+            "t/third <- t/first: instance/io that is not the stream of a structure",
         ]
     );
     assert_eq!(data(&found, &[9, 2, 3, 1, 5]), r#"{"a":9,"near":9}"#);
     // Once `first` can be read, all of them are.
-    let found = lowered(&chain("    pos: 1\n"));
+    let found = lowered(&chain("    pos: 1\n    type: u1\n"));
     assert_eq!(unread(&found), Vec::<String>::new());
     assert_eq!(
         data(&found, &[9, 2, 3, 1, 5]),

@@ -1556,17 +1556,18 @@ instances:
     type: u1
 ";
     let Lowered { plan, unread, .. } = lowered(source);
-    assert_eq!(unread, ["t/here"]);
-    // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1.
+    assert_eq!(unread, Vec::<String>::new());
+    // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1. No
+    // byte is left for `here`, which is read after the sequence.
     assert_eq!(
         read(&plan, b"\x03\xffxxxxxxxyyzzzzzzzz"),
-        "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19, t/far 0..1"
+        "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19, t/far 0..1, t/here 19..19"
     );
     assert_eq!(read(&plan, b"\x03\xffxxxxxxxyyzzzzzzz"), "no match");
     // a = 1, b = 1: x is 3 long, y is 1, z is 2 + 0 + 1 + 1 + 0 - 1.
     assert_eq!(
-        read(&plan, b"\x01\x01xxxyzzz"),
-        "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9, t/far 0..1"
+        read(&plan, b"\x01\x01xxxyzzzh"),
+        "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9, t/far 0..1, t/here 9..10"
     );
 
     // A division rounds down and a remainder is never negative, as in the

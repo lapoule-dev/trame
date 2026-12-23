@@ -782,7 +782,8 @@ instances:
     size: 1
     process: mine([])
   nowhere:
-    type: u1
+    size: 0
+    repeat: eos
   holder:
     pos: 0
     type: holder
@@ -836,7 +837,10 @@ types:
         refused(&source.replace("instances:\n  good:", &field))
     };
     assert_eq!(needing("good"), ["lowered"]);
-    assert_eq!(needing("nowhere"), ["t/nowhere: instance/with no position"]);
+    assert_eq!(
+        needing("nowhere.size"),
+        ["t/nowhere: instance/with no position, repeated to the end of its stream"]
+    );
     assert_eq!(needing("holder.fine"), ["lowered"]);
     assert_eq!(
         needing("holder.inside.b"),

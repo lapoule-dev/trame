@@ -23,6 +23,7 @@
 //! condition has such a size when it takes no byte where it is there: it
 //! takes none either way.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use crate::expr::{self, Env, EvalError, Expr, Value};
@@ -34,6 +35,7 @@ use crate::prim::Prim;
 use super::casts::seen;
 use super::paths::chain;
 use super::scope::Scope;
+use super::unplaced::Moved;
 use super::{Lowerer, Source};
 
 /// Through how many types inside one another a size is worked out.
@@ -72,31 +74,42 @@ pub(crate) fn bytes_for(bits: u64) -> u64 {
     bits.div_ceil(8)
 }
 
-/// The sizes, in bits, that the types of a library have before anything is
-/// read, for whoever works a value out without a plan.
-pub(crate) struct Sizes<'a>(Lowerer<'a>);
+/// What is known of the types of a library before anything is read, for
+/// whoever works a value out without a plan: their sizes, in bits, and
+/// whether their streams are moved.
+pub(crate) struct Sizes<'a> {
+    lowerer: Lowerer<'a>,
+    moved: OnceCell<Moved>,
+}
 
 impl<'a> Sizes<'a> {
     pub(crate) fn new(library: &'a Library) -> Sizes<'a> {
-        Sizes(Lowerer::new(Source {
-            library,
-            again: None,
-        }))
+        let again = None;
+        Sizes {
+            lowerer: Lowerer::new(Source { library, again }),
+            moved: OnceCell::new(),
+        }
     }
 
     /// That of a type, by its place in [`crate::model::tree::Tree`].
     pub(crate) fn of_type(&self, ty: usize) -> Option<u64> {
-        self.0.bits_of_type(ty)
+        self.lowerer.bits_of_type(ty)
     }
 
     /// That of what an expression names, from the type it stands in.
     pub(crate) fn of(&self, from: usize, named: &Expr) -> Option<u64> {
-        self.0.bits_of(from, named)
+        self.lowerer.bits_of(from, named)
+    }
+
+    /// Whether an instance with no position may leave the stream that a type
+    /// is read in somewhere else than where the sequence ended.
+    pub(crate) fn is_moved(&self, ty: usize) -> bool {
+        self.moved.get_or_init(|| self.lowerer.moved()).has(ty)
     }
 
     /// That of what `sizeof<name>` names.
     pub(crate) fn of_name(&self, from: usize, name: &str) -> Option<u64> {
-        self.0.bits_of_name(from, name)
+        self.lowerer.bits_of_name(from, name)
     }
 }
 
@@ -132,6 +145,10 @@ impl<'a> Lowerer<'a> {
             return (above + types <= SIZED).then_some((bits, types));
         }
         if above >= SIZED {
+            return None;
+        }
+        // An instance with no position may be read between two fields.
+        if counted == Counted::Taken && self.takes_unplaced(ty) {
             return None;
         }
         through.above += 1;

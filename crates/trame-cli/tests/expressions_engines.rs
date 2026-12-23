@@ -3,7 +3,10 @@
 //! reference engine gives, and that data was worked out by hand from the
 //! bytes.
 
+use std::collections::BTreeSet;
+
 use trame_cli::{Engine, Parser, Value};
+use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -652,5 +655,410 @@ instances: {v: {value: COND}}
             false => r#"{"n":2,"v":false}"#,
         };
         assert_eq!(agreed(&source, &[2, 3]).as_deref(), Some(data), "{cond}");
+    }
+}
+
+#[test]
+fn an_instance_with_no_position_is_read_after_the_sequence() {
+    let source = "
+meta: {id: t, endian: be}
+seq:
+  - {id: n, type: u1}
+  - {id: part, type: part, size: 4}
+instances:
+  far: {pos: 0, size: 1}
+  w: {type: u2}
+types:
+  part:
+    seq: [{id: a, type: u1}]
+    instances:
+      w: {type: u1, if: a == 7}
+      v: {value: w + a}
+";
+    let input = [9, 7, 5, 6, 8, 1, 2, 3];
+    let data = r#"{"n":9,"part":{"a":7,"w":5,"v":12},"far":"09","w":258}"#;
+    assert_eq!(agreed(source, &input).as_deref(), Some(data));
+    // What is read of `part` ends elsewhere, and the sequence of the first
+    // type does not.
+    let input = [9, 6, 5, 6, 8, 1, 2, 3];
+    let found = agreed(source, &input).unwrap();
+    assert!(found.contains(r#""part":{"a":6"#), "{found}");
+    assert!(found.ends_with(r#""w":258}"#), "{found}");
+    // The file does without it where it cannot be read.
+    let input = [9, 7, 5, 6, 8, 1];
+    let data = r#"{"n":9,"part":{"a":7,"w":5,"v":12},"far":"09"}"#;
+    assert_eq!(agreed(source, &input).as_deref(), Some(data));
+}
+
+#[test]
+fn an_instance_with_no_position_may_say_where_another_is() {
+    // `w` is read after `n`, before the stream goes to where it says.
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}]
+instances:
+  far: {pos: w, type: u1, if: w > 1}
+  w: {type: u1}
+";
+    gives(
+        source,
+        &[
+            (&[9, 3, 0, 7], Some(r#"{"n":9,"far":7,"w":3}"#)),
+            (&[9, 1, 0, 7], Some(r#"{"n":9,"w":1}"#)),
+        ],
+    );
+    // Its size is asked for once the stream is there.
+    let there = source.replace("{pos: w, type: u1, if: w > 1}", "{pos: 2, size: w}");
+    let left = read(&there, &[9, 1, 0, 7]).unwrap();
+    assert_eq!(left.as_deref(), Some(r#"{"n":9}"#));
+    // A type around it asks for it once it is read.
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: part, size: 3}
+  - {id: s, size: a.w}
+types:
+  part: {seq: [{id: n, type: u1}], instances: {w: {type: u1}}}
+";
+    let data = r#"{"a":{"n":1,"w":2},"s":"0506"}"#;
+    assert_eq!(agreed(source, &[1, 2, 3, 5, 6]).as_deref(), Some(data));
+}
+
+#[test]
+fn instances_with_no_position_follow_one_another() {
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}]
+instances:
+  one: {size: 2}
+  far: {pos: 0, size: 3}
+  two: {type: u1, if: n > 3}
+  three: {type: rec, repeat: expr, repeat-expr: 2}
+  sum: {value: 'two + three[1].x'}
+types:
+  rec: {seq: [{id: x, type: u1}]}
+";
+    let input = [4, 1, 2, 3, 5, 6, 7];
+    let data = concat!(
+        r#"{"n":4,"one":"0102","far":"040102","two":3,"#,
+        r#""three":[{"x":5},{"x":6}],"sum":9}"#
+    );
+    assert_eq!(agreed(source, &input).as_deref(), Some(data));
+    // One that is not there takes nothing.
+    let input = [3, 1, 2, 5, 6, 7];
+    let found = agreed(source, &input).unwrap();
+    let start = r#"{"n":3,"one":"0102","far":"030102","three":[{"x":5},{"x":6}]"#;
+    assert!(found.starts_with(start), "{found}");
+    // Where the first cannot be read, nothing says where the others are:
+    // the third would fit where the first starts.
+    let source = source.replace("size: 2}", "size: 4}");
+    let data = r#"{"n":3,"far":"030102"}"#;
+    assert_eq!(agreed(&source, &[3, 1, 2, 3]).as_deref(), Some(data));
+}
+
+#[test]
+fn a_field_that_asks_for_an_instance_with_no_position_starts_after_it() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: n, type: u1}
+  - KEYS
+  - {id: z, type: u1}
+instances:
+  w: {type: u1}
+  v: {value: w + 1}
+types:
+  part:
+    params: [{id: k, type: u1}]
+    seq: [{id: x, type: u1, if: k == 2}]
+";
+    let read = |keys: &str, input: &[u8]| agreed(&source.replace("KEYS", keys), input);
+    for (keys, field) in [
+        ("{id: f, type: u1, if: w == 2}", r#""f":3"#),
+        ("{id: f, type: u1, if: w == 2 and n == 9}", r#""f":3"#),
+        (
+            "{id: f, type: u1, if: 'v == 3 ? true : n == 1'}",
+            r#""f":3"#,
+        ),
+        (
+            "{id: f, type: u1, repeat: expr, repeat-expr: w - 1}",
+            r#""f":[3]"#,
+        ),
+        ("{id: f, size: w - 1}", r#""f":"03""#),
+        ("{id: f, type: {switch-on: w, cases: {2: u1}}}", r#""f":3"#),
+        ("{id: f, type: part(w)}", r#""f":{"x":3}"#),
+        // A field before it says what it needs, and the next has it.
+        ("{id: f, type: u1, if: w == 2, valid: w + 1}", r#""f":3"#),
+    ] {
+        let data = format!(r#"{{"n":9,{field},"z":4,"w":2,"v":3}}"#);
+        assert_eq!(read(keys, &[9, 2, 3, 4]), Some(data), "{keys}");
+    }
+    // It is read whether the field that asks is there or not.
+    let keys = "{id: f, type: u1, if: w == 3}";
+    let data = r#"{"n":9,"z":3,"w":2,"v":3}"#;
+    assert_eq!(read(keys, &[9, 2, 3]).as_deref(), Some(data));
+    // It must be there: the file does not match without it.
+    assert_eq!(read(keys, &[9]), None);
+}
+
+/// Why an instance with no position is not read, where it is not known
+/// where Kaitai would read it.
+#[test]
+fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
+    let of = |body: &str| {
+        let source = format!("\nmeta: {{id: t, bit-endian: be}}\n{body}");
+        let library = Library::alone(import(&source).unwrap());
+        let refused = match lower(&library) {
+            Ok(lowered) => lowered.why_unread.concat(),
+            Err(refused) => refused,
+        };
+        let refused: BTreeSet<String> = refused.iter().map(|one| one.to_string()).collect();
+        refused.into_iter().collect::<Vec<_>>().join("; ")
+    };
+    let said = |rest: &str| format!("instance/with no position{rest}");
+    let shared = said(", in a stream that is not that of its structure");
+    let beside = said(", beside another in what is read of its stream");
+    let in_a_byte = said(", before or after part of a byte");
+    let elsewhere = said(", asked for where its stream may be elsewhere");
+    let perhaps = said(", asked for by a field that may not ask");
+    let whose = said(", beside an expression that asks where a stream is");
+    let several = said(", one of several and asked for by an expression");
+    for (body, expected) in [
+        // It is known: nothing is refused.
+        (
+            "seq: [{id: n, type: u1}]\ninstances: {w: {type: u1}}",
+            String::new(),
+        ),
+        // The structure is read in the stream of the first type, which
+        // goes on after it.
+        (
+            "seq: [{id: a, type: s}]\ntypes: {s: {instances: {w: {type: u1}}}}",
+            format!("t::s/w: {shared}"),
+        ),
+        (
+            "instances: {w: {type: u1}, a: {pos: 0, type: s}}\n\
+             types: {s: {instances: {w: {type: u1}}}}",
+            format!("t/w: {beside}; t::s/w: {shared}"),
+        ),
+        (
+            "seq: [{id: n, type: b3}]\ninstances: {w: {type: u1}}",
+            format!("t/w: {in_a_byte}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\ninstances: {w: {type: b3}, x: {type: u1}}",
+            format!("t/w: {in_a_byte}; t/x: {in_a_byte}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\ninstances: {w: {type: u1}, x: {pos: 0, size: w}}",
+            format!("t/w: {elsewhere}"),
+        ),
+        (
+            "seq: [{id: a, type: s}]\ninstances: {w: {type: u1}}\n\
+             types: {s: {instances: {x: {pos: _parent.w, type: u1}}}}",
+            format!("t/w: {elsewhere}"),
+        ),
+        (
+            "seq: [{id: a, type: s, size: 2}]\ninstances: {w: {type: u1}}\n\
+             types: {s: {instances: {x: {io: _parent._io, type: u1}}}}",
+            format!("t/w: {elsewhere}; t::s/x: {}", said("")),
+        ),
+        (
+            "seq: [{id: n, type: u1}, {id: f, type: u1, if: n == 1 and w == 1}]\n\
+             instances: {w: {type: u1}}",
+            format!("t/w: {perhaps}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}, {id: f, type: u1, if: 'n == 1 ? w == 1 : false'}]\n\
+             instances: {w: {type: u1}}",
+            format!("t/w: {perhaps}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}, {id: f, size: w, if: n == 1}]\n\
+             instances: {w: {type: u1}}",
+            format!("t/w: {perhaps}"),
+        ),
+        (
+            "seq: [{id: n, type: u1, valid: w}]\ninstances: {w: {type: u1}}",
+            format!("t/w: {perhaps}"),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: _io.pos == 0 and w == 1}]\n\
+             instances: {w: {type: u1}}",
+            format!("t/w: {perhaps}"),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: w == _io.pos}]\ninstances: {w: {type: u1}}",
+            format!("t/w: {whose}"),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: w == 1}]\ninstances: {w: {type: b3}}",
+            format!("t/w: {in_a_byte}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {w: {type: u1}, x: {pos: _io.pos, type: u1}}",
+            format!("t/w: {whose}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {w: {type: u1}, x: {type: u1}, y: {pos: x, type: u1}}",
+            format!("t/w: {several}; t/x: {several}"),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: w == x}]\n\
+             instances: {w: {type: u1}, x: {type: u1}}",
+            format!("t/w: {several}; t/x: {several}"),
+        ),
+    ] {
+        assert_eq!(of(body), expected, "{body}");
+    }
+}
+
+#[test]
+fn where_a_stream_stands_is_not_told_beside_an_instance_that_moves_it() {
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}, {id: a, type: part, size: 3}]
+instances:
+  w: {type: u1}
+  pos: {value: _io.pos}
+types:
+  part: {seq: [{id: x, type: u1}], instances: {pos: {value: _io.pos}}}
+";
+    let data = agreed(source, &[1, 2, 3, 4, 5]).unwrap();
+    let start = r#"{"n":1,"a":{"x":2,"pos":1},"w":5"#;
+    assert!(
+        data.starts_with(start) && !data.contains(r#""pos":4"#),
+        "{data}"
+    );
+}
+
+#[test]
+fn an_instance_with_no_position_may_say_the_order_of_bytes() {
+    // The order is chosen first: `w` is the first byte, and `a` starts
+    // after it.
+    let source = "
+meta: {id: t}
+seq: [{id: i, type: r}, {id: z, type: u1}]
+types:
+  r:
+    meta: {endian: {switch-on: w, cases: {1: le, 2: be}}}
+    seq: [{id: a, type: u2, if: w == 1}]
+    instances: {w: {type: u1}, x: {pos: 0, type: u2}}
+";
+    gives(
+        source,
+        &[
+            (
+                &[1, 1, 3, 6],
+                Some(r#"{"i":{"a":769,"w":1,"x":257},"z":6}"#),
+            ),
+            (&[2, 1, 3, 6], Some(r#"{"i":{"w":2,"x":513},"z":1}"#)),
+        ],
+    );
+    // Nothing else asks for it, or a field further.
+    let alone = source.replace(", if: w == 1", "");
+    let data = r#"{"i":{"a":259,"w":2,"x":513},"z":6}"#;
+    assert_eq!(agreed(&alone, &[2, 1, 3, 6]).as_deref(), Some(data));
+    let further = source.replace("[{id: a", "[{id: b, type: u1}, {id: a");
+    let data = r#"{"i":{"b":1,"a":1539,"w":1,"x":257},"z":7}"#;
+    assert_eq!(agreed(&further, &[1, 1, 3, 6, 7]).as_deref(), Some(data));
+    // It may not ask: where the instance is read depends on the file.
+    let perhaps = alone.replace("switch-on: w,", "switch-on: '_io.size == 4 ? w : 1',");
+    let why = read(&perhaps, &[2, 1, 3, 6]).unwrap_err();
+    assert!(
+        why.contains("asked for by a field that may not ask"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_instance_with_no_position_may_be_anything_that_is_read() {
+    let source = "
+meta: {id: t, endian: be, bit-endian: be, encoding: ASCII}
+seq: [{id: n, type: u1}]
+instances: {w: KEYS, x: {type: u1}}
+types: {s: {seq: [{id: a, type: u1}]}}
+enums: {e: {1: one}}
+";
+    let read = |keys: &str| agreed(&source.replace("KEYS", keys), &[2, 1, 4, 0, 5, 6]);
+    for (keys, rest) in [
+        (
+            "{type: u1, enum: e}",
+            r#""w":{"name":"one","value":1},"x":4"#,
+        ),
+        (
+            "{type: {switch-on: n, cases: {1: u1, 2: u2}}}",
+            r#""w":260,"x":0"#,
+        ),
+        // No case: nothing is read, and the next starts there.
+        ("{type: {switch-on: n, cases: {1: u1}}}", r#""x":1"#),
+        ("{size: 2, process: xor(1)}", r#""w":"0005","x":0"#),
+        ("{terminator: 4}", r#""w":"01","x":0"#),
+        ("{type: strz}", r#""w":"\u0001\u0004","x":5"#),
+        ("{type: s, size: 3}", r#""w":{"a":1},"x":5"#),
+        ("{type: s, repeat: until, repeat-until: _.a == 0}", {
+            r#""w":[{"a":1},{"a":4},{"a":0}],"x":5"#
+        }),
+        ("{size-eos: true}", r#""w":"0104000506""#),
+    ] {
+        let data = format!(r#"{{"n":2,{rest}}}"#);
+        assert_eq!(read(keys), Some(data), "{keys}");
+    }
+    // The last may end inside a byte.
+    let bits = source.replace("w: KEYS, x: {type: u1}", "w: {type: b12}");
+    let data = r#"{"n":2,"w":16}"#;
+    assert_eq!(agreed(&bits, &[2, 1, 4]).as_deref(), Some(data));
+}
+
+#[test]
+fn an_instance_read_between_two_fields_moves_what_follows() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: all, type: rec, repeat: expr, repeat-expr: 2}
+  - {id: z, size: 'SIZE'}
+types:
+  rec:
+    seq: [{id: a, type: u1}, {id: f, type: u1, if: w == 1}, {id: g, size: w}]
+    instances: {w: {type: u1}}
+";
+    // The first takes four bytes, and the second two: neither is what
+    // the sequence says.
+    let input = [5, 1, 9, 8, 3, 0, 1, 1, 1, 1, 1];
+    let all = r#""all":[{"a":5,"f":9,"g":"08","w":1},{"a":3,"g":"","w":0}]"#;
+    for (size, z) in [
+        ("all[1].a", "010101"),
+        ("all[0].w", "01"),
+        ("_io.pos - 4", "0101"),
+    ] {
+        let data = format!(r#"{{{all},"z":"{z}"}}"#);
+        let found = agreed(&source.replace("SIZE", size), &input);
+        assert_eq!(found, Some(data), "{size}");
+    }
+}
+
+/// Types that each read the next, and each with such an instance: what is
+/// looked at for all of them is counted, and has a bound.
+#[test]
+fn many_types_with_an_instance_that_has_no_position_end_on_the_bound() {
+    let types = |count: usize| {
+        let mut source =
+            String::from("meta: {id: t}\nseq: [{id: a, type: p_0, size: 3}]\ntypes:\n");
+        for one in 0..count {
+            let next = (one + 1) % count;
+            source += &format!(
+                "  p_{one}:\n    seq:\n      - {{id: n, type: u1}}\n      \
+                 - {{id: c, type: p_{next}, size: 1, if: n == 99}}\n    \
+                 instances: {{w: {{type: u1}}}}\n"
+            );
+        }
+        lower(&Library::alone(import(&source).unwrap())).unwrap()
+    };
+    assert_eq!(types(50).unread, Vec::<String>::new());
+    let many = types(1500);
+    assert!(!many.unread.is_empty());
+    for why in many.why_unread.concat() {
+        assert!(why.construct.contains("steps"), "{why}");
     }
 }
