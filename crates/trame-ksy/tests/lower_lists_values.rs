@@ -478,3 +478,173 @@ fn a_case_may_be_a_string_or_bytes_that_are_read() {
     assert_eq!(z(b"--xyxy", "b", BYTES), "513");
     assert_eq!(z(b"--xyab", "b", BYTES), "1");
 }
+
+/// A number of a choice is read from the stream of the field, whatever the
+/// field says of its bytes: Kaitai looks at neither.
+#[test]
+fn a_number_of_a_choice_is_read_as_if_its_field_had_no_size() {
+    let source = |said: &str, more: &str| {
+        format!(
+            "meta: {{id: t, endian: le, bit-endian: be}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: z, {said}, type: {{switch-on: n, cases: {{1: u1, 2: s2, 3: b4, 4: f4, 5: pair}}}}}}
+  - {{id: after, type: u1}}
+{more}types:
+  pair: {{seq: [{{id: a, type: u1}}]}}
+"
+        )
+    };
+    let of = |said: &str, input: &[u8]| read(&source(said, ""), input);
+    let some = |text: &str| Some(text.to_string());
+    let sized = "size: 3";
+    // The byte after it is the next field.
+    assert_eq!(of(sized, &[1, 7, 8]), some(r#"{"n":1,"z":7,"after":8}"#));
+    assert_eq!(
+        of(sized, &[2, 255, 255, 8]),
+        some(r#"{"n":2,"z":-1,"after":8}"#)
+    );
+    assert_eq!(of(sized, &[3, 0x7f, 8]), some(r#"{"n":3,"z":7,"after":8}"#));
+    // More bytes than the size says, or a size that is no number.
+    let float = [4, 0, 0, 0x80, 0x3f, 8];
+    for said in ["size: 1", "size: 9", "size: 6 / (n - 4)", "size-eos: true"] {
+        let data = of(said, &float).unwrap();
+        assert!(data.ends_with(r#""after":8}"#), "{said}: {data}");
+    }
+    // A structure and what no case names have the size.
+    assert_eq!(
+        of(sized, &[5, 7, 1, 1, 8]),
+        some(r#"{"n":5,"z":{"a":7},"after":8}"#)
+    );
+    assert_eq!(
+        of(sized, &[6, 7, 1, 1, 8]),
+        some(r#"{"n":6,"z":"070101","after":8}"#)
+    );
+    assert_eq!(of("size: 6 / (n - 5)", &[5, 7, 8]), None);
+    // Neither decoded, nor ended by a byte.
+    let decoded = "size: 1, process: xor(0xff)";
+    assert_eq!(of(decoded, &[1, 7, 8]), some(r#"{"n":1,"z":7,"after":8}"#));
+    assert_eq!(
+        of(decoded, &[5, 7, 8]),
+        some(r#"{"n":5,"z":{"a":248},"after":8}"#)
+    );
+    assert_eq!(
+        of("terminator: 8", &[1, 7, 8]),
+        some(r#"{"n":1,"z":7,"after":8}"#)
+    );
+}
+
+/// Where such an array has its elements, and where the stream stands
+/// after one, is found as they are read.
+#[test]
+fn the_elements_of_such_a_choice_are_where_they_were_read() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: z, size: 2, type: {switch-on: '_index', cases: {0: u1, 1: pair}}, repeat: expr, repeat-expr: n}
+  - {id: at, size: 0, if: '_io.pos == 6 and z[1].as<pair>.a == 7'}
+  - {id: after, type: u1}
+types:
+  pair: {seq: [{id: a, type: u1}]}
+";
+    assert_eq!(
+        read(source, &[3, 1, 7, 2, 3, 4, 5]),
+        Some(r#"{"n":3,"z":[1,{"a":7},"0304"],"at":"","after":5}"#.into())
+    );
+}
+
+#[test]
+fn bits_of_a_choice_are_repeated_as_if_their_field_had_no_size() {
+    let source = |repeat: &str| {
+        format!(
+            "meta: {{id: t, bit-endian: be}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: z, size: 1, type: {{switch-on: n, cases: {{1: b4, 2: pair}}}}, {repeat}}}
+types:
+  pair: {{seq: [{{id: a, type: b4}}, {{id: b, type: b4}}]}}
+"
+        )
+    };
+    let times = source("repeat: expr, repeat-expr: 3");
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        read(&times, &[1, 0x12, 0x34]),
+        some(r#"{"n":1,"z":[1,2,3]}"#)
+    );
+    assert_eq!(
+        read(&times, &[2, 0x12, 0x34, 0x56]),
+        some(r#"{"n":2,"z":[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]}"#)
+    );
+    // What no case names is bytes, as many as the size says.
+    assert_eq!(
+        read(&times, &[9, 0x12, 0x34, 0x56]),
+        some(r#"{"n":9,"z":["12","34","56"]}"#)
+    );
+    let to_end = source("repeat: eos");
+    assert_eq!(
+        read(&to_end, &[1, 0x12, 0x34]),
+        some(r#"{"n":1,"z":[1,2,3,4]}"#)
+    );
+    assert_eq!(
+        read(&to_end, &[9, 0x12, 0x34]),
+        some(r#"{"n":9,"z":["12","34"]}"#)
+    );
+}
+
+/// Such a choice has no size of its own: a number may be of another.
+#[test]
+fn a_choice_that_may_be_a_number_has_no_size() {
+    let source = |cases: &str| {
+        format!(
+            "meta: {{id: t, endian: le}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: z, size: 2, type: {{switch-on: n, cases: {{{cases}}}}}}}
+  - {{id: there, size: 0, if: z._sizeof == 2}}
+types:
+  pair: {{seq: [{{id: a, type: u1}}]}}
+"
+        )
+    };
+    assert_eq!(
+        read(&source("1: pair"), &[1, 7, 8]),
+        Some(r#"{"n":1,"z":{"a":7},"there":""}"#.into())
+    );
+    assert_eq!(
+        refused(&source("1: pair, 2: u1")),
+        ["t/there: expr/_sizeof of what has no fixed size"]
+    );
+}
+
+/// An instance with no position is read where the stream stands: what a
+/// choice takes there is a number, whatever size the instance has, and the
+/// size of a choice is not asked for by a number.
+#[test]
+fn such_a_choice_moves_the_stream_by_its_number() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+instances:
+  x: {size: 0, type: {switch-on: n, cases: {1: u1, 2: u2}}}
+  y: {type: u1}
+";
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(read(source, &[1, 7, 8]), some(r#"{"n":1,"x":7,"y":8}"#));
+    assert_eq!(
+        read(source, &[2, 7, 8, 9]),
+        some(r#"{"n":2,"x":2055,"y":9}"#)
+    );
+    assert_eq!(read(source, &[3, 7, 8]), some(r#"{"n":3,"x":"","y":7}"#));
+    let asked = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: z, size: len, type: {switch-on: n, cases: {1: u1}}}
+instances:
+  len: {type: u1}
+";
+    assert_eq!(
+        refused(asked),
+        ["t/len: instance/with no position, asked for by a field that may not ask"]
+    );
+}

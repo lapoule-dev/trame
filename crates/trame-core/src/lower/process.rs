@@ -107,7 +107,12 @@ impl Lowerer<'_> {
                 What::Str { .. } => Some("a string"),
                 What::Number(_) | What::Bits { .. } => Some("a number"),
                 What::Text(_) => Some("text"),
-                What::Switch(choice) => choice.cases.iter().find_map(|(_, what)| other(what)),
+                // A number of a choice is not of the bytes decoded.
+                What::Switch(choice) => {
+                    let cases = choice.cases.iter().map(|(_, what)| what);
+                    let number = |what: &&What| matches!(what, What::Number(_) | What::Bits { .. });
+                    cases.filter(|what| !number(what)).find_map(other)
+                }
                 _ => None,
             }
         }

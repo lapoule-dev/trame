@@ -53,6 +53,7 @@ use crate::model::{
 use crate::plan::Num;
 use crate::plan::build::{check, set, slot};
 
+use super::cases::may_stand;
 use super::instances::Away;
 use super::scope::Scope;
 use super::{Lowerer, Node};
@@ -188,7 +189,11 @@ fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
         ..
     }) = &attr.extent
     {
-        all.push((Said::Size, size));
+        // A choice asks for it in some of its cases.
+        all.push(match may_stand(attr) {
+            true => (Said::Later, size),
+            false => (Said::Size, size),
+        });
     }
     let same = attr.extent.is_none();
     let mut left = vec![(&attr.what, same)];
@@ -421,6 +426,7 @@ impl<'a> Lowerer<'a> {
             _ => false,
         };
         let nothing = match (&attr.extent, &attr.what) {
+            (Some(_), What::Switch(_)) if may_stand(attr) => false,
             (Some(Extent::Sized { size, .. }), _) => matches!(size, Size::Bytes(Expr::Int(0))),
             (Some(Extent::Terminated(_)), _) => false,
             // With no case for the value nothing is read.

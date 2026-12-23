@@ -1355,6 +1355,22 @@ const WHOLES: &[Whole] = &[
         given: ("z2", "121"),
     },
     Whole {
+        name: "switch number beside a process",
+        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: u1, _: sub}}}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch number beside a terminator",
+        seq: "  - {id: z, terminator: 1, type: {switch-on: n, cases: {2: u1, _: sub}}}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z2", "121"),
+    },
+    Whole {
         name: "switch else raw",
         seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {3: sub}}}",
         types: "",
@@ -1734,7 +1750,6 @@ const GAPS: &[&str] = &[
     "plan: (s + d).length == 8",
     r#"plan: strs.min == "Ab""#,
     "plan: strs.max.length == 2",
-    "read: switch number beside a size",
     "read: valid string other field",
     "read: valid bytes other field",
     "read: param string",

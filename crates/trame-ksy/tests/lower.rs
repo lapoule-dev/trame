@@ -521,7 +521,7 @@ enums:
     // No case and no default: nothing is read, or the bytes counted.
     assert_eq!(
         read(&plan, b"\x01\0\x7fxy"),
-        "5: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..5"
+        "4: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..4"
     );
     assert_eq!(
         read(&plan, b"\x02\x01ab1234xyz"),

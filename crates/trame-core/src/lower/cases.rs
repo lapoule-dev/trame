@@ -13,8 +13,15 @@
 //! A choice made on a float, or with a case that is one, compares floats:
 //! a case written `2` is `2.0`, the two zeros are one, and what is not a
 //! number is no case.
+//!
+//! What a field says of its bytes, a size, a terminator or a `process`, is
+//! for the cases that are bytes, a string or a structure. Kaitai reads a
+//! number or bits from the stream of the field, as if the field said
+//! nothing: what follows is right after the number, and the size is not
+//! even worked out.
 
 use crate::expr::{BinOp, Expr, UnOp};
+use crate::model::{Attr, What};
 use crate::plan::build::{float as float_of, set, slot};
 use crate::plan::{Num, NumOp};
 
@@ -130,6 +137,21 @@ impl Lowerer<'_> {
                 self.num(scope, &Expr::Binary(BinOp::Eq, on, when))
             }
         }
+    }
+}
+
+/// Whether a case of a choice is read as if its field said nothing of its
+/// bytes: a number or bits.
+pub(super) fn as_it_stands(attr: &Attr, case: &What) -> bool {
+    let number = matches!(case, What::Number(_) | What::Bits { .. });
+    number && matches!(attr.what, What::Switch(_))
+}
+
+/// Whether a field is a choice with such a case.
+pub(super) fn may_stand(attr: &Attr) -> bool {
+    match &attr.what {
+        What::Switch(choice) => (choice.cases.iter()).any(|(_, case)| as_it_stands(attr, case)),
+        _ => false,
     }
 }
 

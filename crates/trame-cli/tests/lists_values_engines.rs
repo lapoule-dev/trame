@@ -208,3 +208,34 @@ fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
         assert_eq!(none, never, "{on} {cases:?}: {seen:?}, no match {lost}");
     }
 }
+
+/// The data says where the stream stands after a number of a choice: right
+/// after it, whatever its field says of its bytes.
+#[test]
+fn the_data_says_where_a_number_of_a_choice_ends() {
+    for said in ["size: 3", "terminator: 7", "size: 1, process: xor(1)"] {
+        let source = format!(
+            "meta: {{id: t, endian: le, bit-endian: le}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: z, {said}, type: {{switch-on: n, cases: {{1: u1, 2: b8, 3: u2, 4: one}}}}}}
+  - {{id: there, size: 0, if: at > 0}}
+types:
+  one: {{seq: [{{id: a, type: u1}}]}}
+instances:
+  at: {{value: _io.pos}}
+"
+        );
+        let parsers = parsers(&source);
+        let at = |n: u8| {
+            let data = agreed(&parsers, &[n, 6, 7, 7, 7]).unwrap();
+            data[data.find(r#""at":"#).unwrap() + 5..].to_string()
+        };
+        assert_eq!(at(1), "2}", "{said}");
+        assert_eq!(at(2), "2}", "{said}");
+        assert_eq!(at(3), "3}", "{said}");
+        let one = if said == "size: 3" { "4}" } else { "3}" };
+        let one = if said.contains("process") { "2}" } else { one };
+        assert_eq!(at(4), one, "{said}");
+    }
+}
