@@ -267,6 +267,8 @@ impl Writing {
                     NumOp::Ne => 9,
                     NumOp::Lt => 10,
                     NumOp::Le => 11,
+                    NumOp::Div => 12,
+                    NumOp::Rem => 13,
                 });
                 self.num(a);
                 self.num(b);
@@ -432,6 +434,8 @@ mod tests {
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
+        let of = |value: Num| rule(0, 4, check(value));
+        rules.extend([of(num(1) / 2), of(num(1) % 2), of(num(2) / 1)]);
         // What a rule gives back is part of it.
         let giving = |gives: &[Num]| Rule {
             gives: gives.to_vec(),
@@ -504,6 +508,12 @@ mod tests {
         assert_eq!(
             rule(1, 4, seq(bodies)).unit().key.to_string(),
             "6814ba08eb5e12af718ebf05afa91837110ff28f1f9598233e151645502cc077"
+        );
+        // With divisions and remainders.
+        let divided = seq([check(num(1) / 2), check(num(1) % 2)]);
+        assert_eq!(
+            rule(0, 0, divided).unit().key.to_string(),
+            "8ccb4f8708c166b9c54f3b5c8e6c0e7ccb6b6fa8c7ec13bbcae602ed6cca538d"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

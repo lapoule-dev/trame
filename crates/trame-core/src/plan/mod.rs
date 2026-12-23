@@ -286,6 +286,14 @@ pub enum NumOp {
     Ne,
     Lt,
     Le,
+    /// The quotient rounded down, as the expression language divides:
+    /// `-7 / 2` is -4. By zero it is 0; the lowest number by -1 wraps to
+    /// itself.
+    Div,
+    /// What [`NumOp::Div`] leaves: 0 or of the sign of the divisor, so that
+    /// `a` is the quotient times `b` and this. By zero it is 0, and so is
+    /// the lowest number by -1.
+    Rem,
 }
 
 impl NumOp {
@@ -304,6 +312,18 @@ impl NumOp {
             NumOp::Ne => i64::from(a != b),
             NumOp::Lt => i64::from(a < b),
             NumOp::Le => i64::from(a <= b),
+            NumOp::Div | NumOp::Rem if b == 0 => 0,
+            NumOp::Div | NumOp::Rem => {
+                // Cut toward zero first, then moved down when what is left
+                // has not the sign of the divisor.
+                let (q, r) = (a.wrapping_div(b), a.wrapping_rem(b));
+                let down = r != 0 && (r < 0) != (b < 0);
+                match self {
+                    NumOp::Div => q - i64::from(down),
+                    _ if down => r + b,
+                    _ => r,
+                }
+            }
         }
     }
 }
