@@ -212,9 +212,10 @@ crates/
     expr        expression language: parser, storage form and its
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
-    plan        parsing programs: operations, check, reference engine,
-                units (a rule as its code sees it, and its key), plans
-                written by hand for known layouts and syntaxes
+    plan        parsing programs: operations, check, reference engine
+                and where one of its runs stopped and why, units (a rule
+                as its code sees it, and its key), plans written by hand
+                for known layouts and syntaxes
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
@@ -227,10 +228,13 @@ crates/
                 census, coverage reports, the round trip through the
                 store, what the types of descriptions depend on
   trame-cli     a parser from a description (`Parser`: description, plan,
-                engine, data) and the `trame` command: `parse`, `check`
+                engine, data; where and why a file does not match) and
+                the `trame` command: `parse`, `check`
   trame-bench   the benchmark; for now the corpus only: its manifest, and
                 the `corpus` command that fetches the files into a store,
-                checks it, and reads each file with both engines
+                checks it, and reads each file with both engines: where
+                those that do not match stop, how many bytes are given
+                to a field
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 reports/        dated Markdown reports, with the command behind every number
 ```

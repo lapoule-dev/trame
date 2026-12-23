@@ -222,8 +222,16 @@ same whichever engine read the file: compiled code once it pays, which is
 the default, the reference engine with `--engine reference`, compiled code
 from the first byte with `--engine compiled`. A test holds them to it.
 
-Not there yet: instances, and the constructs the lowering still refuses,
-which the command names when it meets one.
+When a file is not what the description says, `check` tells on standard
+error how far it was read and what stopped it. For the same PNG cut after
+40 bytes:
+
+```
+at byte 37, in chunks/1/type: the end comes too soon: 4 bytes wanted, 3 left
+```
+
+Not there yet: the constructs the lowering still refuses, which the command
+names when it meets one.
 
 ## Roadmap
 

@@ -1098,3 +1098,477 @@ fn the_deepest_plan_runs_in_the_stack_of_an_ordinary_thread() {
         .unwrap();
     assert_eq!(result.unwrap().map(|parsed| parsed.end), Some(0));
 }
+
+// Where a run stopped.
+
+/// Where a run that does not match stopped.
+fn stopped(plan: &Plan, input: &[u8]) -> Stopped {
+    let (answer, stopped) = run_explained(plan, input);
+    assert_eq!(answer, Ok(None), "{input:?}");
+    stopped.expect("no place told")
+}
+
+/// The one failure told, as its place and itself.
+fn told(plan: &Plan, input: &[u8]) -> (usize, Try) {
+    let mut stopped = stopped(plan, input);
+    assert_eq!(stopped.tries.len(), 1, "{:?}", stopped.tries);
+    (stopped.at, stopped.tries.remove(0))
+}
+
+/// The place and the reason of the one failure told.
+fn why(plan: &Plan, input: &[u8]) -> (usize, Reason) {
+    let (at, one) = told(plan, input);
+    (at, one.why)
+}
+
+fn short(wanted: u64, left: u64) -> Reason {
+    Reason::Short { wanted, left }
+}
+
+fn outside(pos: i64, end: i64, field: Option<u32>) -> Reason {
+    Reason::Outside { pos, end, field }
+}
+
+fn step(field: u32, nth: usize) -> Step {
+    Step { field, nth }
+}
+
+#[test]
+fn each_reason_is_told_where_the_operation_stands() {
+    let after = |op: Op| one(seq([lit(b"."), op]));
+    let not_bytes = |bytes: &[u8]| Reason::NotBytes(bytes.to_vec());
+    let digits = |min| after(Op::Run { set: digit(), min });
+    let cases: [(Plan, &[u8], usize, Reason); 22] = [
+        (after(lit(b"ab")), b".ax", 1, not_bytes(b"ab")),
+        (after(lit(b"ab")), b".x", 1, not_bytes(b"ab")),
+        // What there is of the constant is right: the input ends.
+        (after(lit(b"ab")), b".a", 1, short(2, 1)),
+        (after(byte(digit())), b".x", 1, Reason::NotInSet(digit())),
+        (after(byte(digit())), b".", 1, short(1, 0)),
+        // A run is stopped by a byte, told where it is, or by the end.
+        (digits(3), b".12x", 3, Reason::NotInSet(digit())),
+        (digits(3), b".12", 1, short(3, 2)),
+        (after(prim(Prim::U32Le)), b".123", 1, short(4, 3)),
+        (after(skip(3)), b".12", 1, short(3, 2)),
+        (after(skip(-1)), b".12", 1, Reason::BadLength(-1)),
+        (
+            after(times(3, lit(b"1"))),
+            b".11",
+            1,
+            Reason::Rounds { rounds: 3, left: 2 },
+        ),
+        (after(sub(2, lit(b"1"))), b".1", 1, short(2, 1)),
+        // A view that is not used up: where the body stopped.
+        (after(sub(3, lit(b"1"))), b".1xx", 2, Reason::Left(2)),
+        (after(end()), b".xy", 1, Reason::Left(2)),
+        (after(check(0)), b".x", 1, Reason::Check),
+        (after(choice([])), b".x", 1, Reason::Check),
+        (
+            after(switch(7, [case(1, seq([]))])),
+            b".x",
+            1,
+            Reason::NoCase(7),
+        ),
+        (after(times(1, seq([]))), b".x", 1, Reason::Stuck),
+        (after(at(3, 9, seq([]))), b".12", 1, outside(3, 9, None)),
+        (after(at(-1, 2, seq([]))), b".12", 1, outside(-1, 2, None)),
+        (after(at(2, 1, seq([]))), b".12", 1, outside(2, 1, None)),
+        (after(not(lit(b"x"))), b".x", 1, Reason::Excluded),
+    ];
+    for (plan, input, at, reason) in cases {
+        assert_eq!(why(&plan, input), (at, reason), "{plan:?} on {input:?}");
+    }
+}
+
+#[test]
+fn what_is_outside_the_input_is_named_by_the_first_field_read_there() {
+    let named = |body: Op| why(&one(at(5, 6, body)), b"a").1;
+    let cases = [
+        (field(B, skip(1)), Some(B)),
+        (
+            seq([set(0, 1), field(B, skip(1)), field(A, skip(1))]),
+            Some(B),
+        ),
+        (seq([seq([]), seq([field(A, skip(1))])]), Some(A)),
+        (also(field(B, skip(1))), Some(B)),
+        // A field that may not be read is not named.
+        (choice([field(B, skip(1))]), None),
+        (skip(1), None),
+    ];
+    for (body, field) in cases {
+        assert_eq!(named(body.clone()), outside(5, 6, field), "{body:?}");
+    }
+}
+
+#[test]
+fn a_run_that_matches_or_gives_up_has_no_place_to_tell() {
+    let plan = one(lit(b"a"));
+    let (answer, stopped) = run_explained(&plan, b"ab");
+    assert_eq!(answer.unwrap().unwrap().end, 1);
+    assert_eq!(stopped, None);
+    for plan in [one(call(0, [])), one(call(3, []))] {
+        let (answer, stopped) = run_explained(&plan, b"a");
+        assert_eq!(answer, run(&plan, b"a"));
+        assert!(answer.is_err());
+        assert_eq!(stopped, None);
+    }
+}
+
+#[test]
+fn the_furthest_of_the_failures_met_is_told() {
+    let abc = one(choice([
+        seq([lit(b"a"), lit(b"x")]),
+        seq([lit(b"ab"), lit(b"y")]),
+        lit(b"z"),
+    ]));
+    assert_eq!(why(&abc, b"abq"), (2, Reason::NotBytes(b"y".to_vec())));
+    // All those at the same place, each once, in the order met.
+    let same = one(choice([lit(b"x"), lit(b"y"), lit(b"x")]));
+    let stopped_at = stopped(&same, b"q");
+    let reasons: Vec<_> = stopped_at.tries.iter().map(|one| &one.why).collect();
+    assert_eq!(stopped_at.at, 0);
+    assert_eq!(
+        reasons,
+        [
+            &Reason::NotBytes(b"x".to_vec()),
+            &Reason::NotBytes(b"y".to_vec())
+        ]
+    );
+    // A bounded number of them.
+    let many_ways = |count: u8| {
+        let ways: Vec<Op> = (0..count).map(|byte| lit(&[byte])).collect();
+        stopped(&one(choice(ways)), b"q").tries.len()
+    };
+    assert_eq!(many_ways(TRIES as u8), TRIES);
+    assert_eq!(many_ways(TRIES as u8 + 3), TRIES);
+    // One further on takes the place of all of them.
+    let mut ways: Vec<Op> = (0..12).map(|byte| lit(&[byte])).collect();
+    ways.push(seq([lit(b"q"), lit(b"r")]));
+    assert_eq!(why(&one(choice(ways)), b"qq").0, 1);
+    // What failed in a repetition that went on is told when nothing went
+    // further.
+    let repeated = one(seq([many(seq([lit(b"ab"), lit(b"c")])), end()]));
+    assert_eq!(
+        why(&repeated, b"abcabx"),
+        (5, Reason::NotBytes(b"c".to_vec()))
+    );
+}
+
+#[test]
+fn a_repetition_that_does_not_move_is_said_to() {
+    let plan = one(seq([lit(b"a"), many(seq([])), end()]));
+    let stopped = stopped(&plan, b"abc");
+    let reasons: Vec<_> = stopped.tries.iter().map(|one| one.why.clone()).collect();
+    assert_eq!(stopped.at, 1);
+    assert_eq!(reasons, [Reason::Stuck, Reason::Left(2)]);
+    // One that matches nothing and fails is not stuck.
+    let plan = one(seq([many(lit(b"a")), end()]));
+    assert_eq!(
+        stopped_reasons(&plan, b"ab"),
+        [Reason::NotBytes(b"a".to_vec()), Reason::Left(1)]
+    );
+}
+
+fn stopped_reasons(plan: &Plan, input: &[u8]) -> Vec<Reason> {
+    let tries = stopped(plan, input).tries;
+    tries.into_iter().map(|one| one.why).collect()
+}
+
+#[test]
+fn what_fails_under_not_does_not_count_and_under_ahead_does() {
+    // Not matches because its body fails far on: that is not a failure.
+    let plan = one(seq([
+        not(seq([lit(b"aaa"), lit(b"b")])),
+        lit(b"a"),
+        lit(b"x"),
+    ]));
+    assert_eq!(why(&plan, b"aaaa"), (1, Reason::NotBytes(b"x".to_vec())));
+    // Nor what is under a Not inside it.
+    let plan = one(seq([not(not(seq([lit(b"aa"), lit(b"b")]))), end()]));
+    assert_eq!(why(&plan, b"aaaa"), (0, Reason::Excluded));
+    // What fails under Ahead and Also counts where it is.
+    for looking in [ahead, also] {
+        let looked = looking(seq([lit(b"aaa"), lit(b"b")]));
+        let plan = one(choice([looked, lit(b"x")]));
+        assert_eq!(why(&plan, b"aaaa"), (3, Reason::NotBytes(b"b".to_vec())));
+    }
+}
+
+#[test]
+fn what_fails_where_an_at_reads_is_told_for_what_it_is() {
+    let not_bytes = |bytes: &[u8]| Reason::NotBytes(bytes.to_vec());
+    // An At that fails, near the start: told though the run went further.
+    let plan = one(seq([
+        choice([seq([lit(b"abc"), lit(b"x")]), lit(b"abc")]),
+        at(1, 6, lit(b"q")),
+    ]));
+    assert_eq!(why(&plan, b"abcdef"), (1, not_bytes(b"q")));
+    // And nothing met after it takes its place, however far.
+    let plan = one(seq([
+        choice([at(1, 6, lit(b"q")), lit(b"abcd")]),
+        lit(b"z"),
+    ]));
+    assert_eq!(why(&plan, b"abcdef"), (1, not_bytes(b"q")));
+    // Two that fail: the further of the two, and both at one place.
+    let both = |second: i64| one(choice([at(2, 6, lit(b"q")), at(second, 6, lit(b"r"))]));
+    assert_eq!(why(&both(4), b"abcdef"), (4, not_bytes(b"r")));
+    assert_eq!(why(&both(1), b"abcdef"), (2, not_bytes(b"q")));
+    assert_eq!(stopped_reasons(&both(2), b"abcdef").len(), 2);
+    // What was caught in an At that matched is forgotten, however far.
+    let far = choice([lit(b"q"), seq([])]);
+    let plan = one(seq([at(5, 6, far), lit(b"z")]));
+    assert_eq!(why(&plan, b"abcdef"), (0, not_bytes(b"z")));
+    // At in At.
+    let plan = one(at(3, 6, seq([at(1, 6, lit(b"q")), lit(b"d")])));
+    assert_eq!(why(&plan, b"abcdef"), (1, not_bytes(b"q")));
+}
+
+#[test]
+fn the_fields_being_read_are_told_outermost_first() {
+    // A field holding a repeated field of pairs.
+    let pair = field(2, seq([field(0, lit(b"k")), field(1, byte(digit()))]));
+    let body = field(
+        3,
+        seq([field(0, lit(b"[")), field(4, seq([many(pair), end()]))]),
+    );
+    let mut plan = one(body);
+    plan.fields = ["kind", "value", "pair", "top", "pairs"]
+        .map(String::from)
+        .to_vec();
+    let (at, one_try) = told(&plan, b"[k1k2kx");
+    assert_eq!(at, 6);
+    assert_eq!(
+        one_try,
+        Try {
+            fields: vec![step(3, 0), step(4, 1), step(2, 2), step(1, 1)],
+            after: None,
+            why: Reason::NotInSet(digit()),
+        }
+    );
+    // Between two fields: the one read before.
+    let checked = one(field(
+        0,
+        seq([field(1, lit(b"a")), field(1, lit(b"b")), check(0)]),
+    ));
+    let (at, one_try) = told(&checked, b"ab");
+    assert_eq!(at, 2);
+    assert_eq!(one_try.fields, [step(0, 0)]);
+    assert_eq!(one_try.after, Some(step(1, 1)));
+    // A field of what was given up, or only looked at, is not counted.
+    let given_up = [
+        choice([seq([field(1, lit(b"a")), lit(b"x")]), seq([])]),
+        ahead(field(1, lit(b"a"))),
+        many(seq([field(1, lit(b"a")), lit(b"x")])),
+        many(field(1, seq([]))),
+        choice([not(field(1, lit(b"a"))), seq([])]),
+        not(seq([field(1, lit(b"a")), lit(b"x")])),
+    ];
+    for tried in given_up {
+        let plan = one(seq([tried.clone(), check(0)]));
+        let stopped = stopped(&plan, b"a");
+        let checks = stopped.tries.iter().filter(|one| one.why == Reason::Check);
+        let afters: Vec<_> = checks.map(|one| one.after).collect();
+        // Told unless something went further on.
+        assert!(afters.iter().all(Option::is_none), "{tried:?}: {afters:?}");
+    }
+    let plan = one(seq([ahead(field(1, lit(b"a"))), field(0, check(0))]));
+    assert_eq!(told(&plan, b"a").1.fields, [step(0, 0)]);
+}
+
+#[test]
+fn what_a_run_gives_says_the_way_to_a_field_and_which_was_last() {
+    let pair = field(2, seq([field(0, lit(b"k")), field(1, byte(digit()))]));
+    let mut plan = one(seq([field(4, many(pair)), at(0, 9, field(1, skip(2)))]));
+    plan.fields = vec!["f".into(); 5];
+    let parsed = run(&plan, b"k1k2.....").unwrap().unwrap();
+    assert_eq!(parsed.end, 4);
+    assert_eq!(parsed.path(0), [step(4, 0)]);
+    assert_eq!(parsed.path(3), [step(4, 0), step(2, 0), step(1, 1)]);
+    assert_eq!(parsed.path(4), [step(4, 0), step(2, 1)]);
+    assert_eq!(parsed.path(6), [step(4, 0), step(2, 1), step(1, 1)]);
+    assert_eq!(parsed.path(7), [step(1, 1)]);
+    assert_eq!(parsed.path(8), []);
+    assert_eq!(parsed.last(), Some(6));
+    // What is read further on by position does not count, what ends at the
+    // same place does, the last in the list first.
+    let far = one(seq([field(0, lit(b"ab")), at(4, 6, field(1, skip(2)))]));
+    assert_eq!(run(&far, b"abcdef").unwrap().unwrap().last(), Some(0));
+    let near = one(seq([field(0, lit(b"ab")), at(0, 2, field(1, skip(2)))]));
+    assert_eq!(run(&near, b"ab").unwrap().unwrap().last(), Some(1));
+    // The furthest end, not the last in the list.
+    assert_eq!(
+        run(
+            &one(seq([field(0, lit(b"ab")), at(0, 2, field(1, skip(1)))])),
+            b"ab"
+        )
+        .unwrap()
+        .unwrap()
+        .last(),
+        Some(0)
+    );
+    assert_eq!(run(&one(seq([])), b"").unwrap().unwrap().last(), None);
+}
+
+#[test]
+fn the_deepest_plan_is_explained_in_the_stack_of_an_ordinary_thread() {
+    let per_call = MAX_NESTING - 2;
+    let calls = ((MAX_DEPTH - 1 - per_call) / per_call) as i64;
+    let plan = deepest_plan(calls);
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    let (answer, _) = thread
+        .spawn(move || run_explained(&plan, b""))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(answer.unwrap().map(|parsed| parsed.end), Some(0));
+}
+
+/// The explaining run answers as the plain one, and tells a place exactly
+/// when the input does not match.
+fn agrees(plan: &Plan, input: &[u8]) -> Option<usize> {
+    let plain = run(plan, input);
+    let (answer, stopped) = run_explained(plan, input);
+    assert_eq!(answer, plain, "{plan:?} on {input:?}");
+    assert_eq!(
+        stopped.is_some(),
+        plain == Ok(None),
+        "{plan:?} on {input:?}"
+    );
+    let stopped = stopped?;
+    assert!(stopped.at <= input.len(), "{plan:?} on {input:?}");
+    let count = stopped.tries.len();
+    assert!((1..=TRIES).contains(&count), "{plan:?} on {input:?}");
+    for one in &stopped.tries {
+        let mut steps = one.fields.iter().chain(&one.after);
+        assert!(steps.all(|step| (step.field as usize) < plan.fields.len()));
+    }
+    Some(stopped.at)
+}
+
+#[test]
+fn the_explaining_run_answers_as_the_plain_one_on_known_plans() {
+    let sample = |name: &str| {
+        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let plans = [
+        known::png(),
+        known::riff(),
+        known::jpeg(),
+        known::base64(),
+        known::json(),
+        known::yaml(),
+        known::zip(),
+        known::ascii_lines(),
+    ];
+    let samples = [
+        "tiny.png",
+        "tiny.wav",
+        "tiny.jpg",
+        "tiny.png.b64",
+        "sample.json",
+        "compact.json",
+        "sample.yaml",
+        "tiny.zip",
+    ];
+    let mut told = 0;
+    for name in samples {
+        let input = sample(name);
+        for plan in &plans {
+            told += usize::from(agrees(plan, &input).is_some());
+            // The file cut short, and with one byte changed, here and there.
+            for place in (0..input.len()).step_by(input.len() / 40 + 1) {
+                told += usize::from(agrees(plan, &input[..place]).is_some());
+                let mut changed = input.clone();
+                changed[place] ^= 0x55;
+                told += usize::from(agrees(plan, &changed).is_some());
+            }
+        }
+    }
+    assert!(told > 1000, "{told}");
+}
+
+/// xorshift64*, from a fixed seed: the plans drawn are the same every time.
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) % bound
+    }
+
+    fn number(&mut self) -> Num {
+        match self.below(6) {
+            0 => slot(self.below(2) as usize),
+            1 => num(self.below(3) as i64) - num(self.below(2) as i64),
+            2 => peek(0) - num(i64::from(b'a')),
+            3 => Num::Left,
+            4 => Num::Pos,
+            _ => num(self.below(4) as i64),
+        }
+    }
+
+    /// An operation of rule `rule` of `rules`: it calls later rules only,
+    /// so a run ends.
+    fn op(&mut self, depth: usize, rule: usize, rules: usize) -> Op {
+        let kinds = if depth == 0 { 9 } else { 22 };
+        let next = |draw: &mut Draw| draw.op(depth - 1, rule, rules);
+        match self.below(kinds) {
+            0 => lit([&b"a"[..], b"b", b"ab", b"aa"][self.below(4) as usize]),
+            1 => byte(ByteSet::of(b"a0")),
+            2 => Op::Run {
+                set: ByteSet::of(b"a"),
+                min: self.below(3) as u32,
+            },
+            3 => keep(Prim::U8, self.below(2) as usize),
+            4 => skip(self.number()),
+            5 => set(self.below(2) as usize, self.number()),
+            6 => check(self.number()),
+            7 => end(),
+            8 => prim(Prim::U16Le),
+            9 => seq([next(self), next(self), next(self)]),
+            10 => seq([next(self), next(self)]),
+            11 => choice([next(self), next(self)]),
+            12 => many(next(self)),
+            13 => times(self.number(), next(self)),
+            14 => sub(self.number(), next(self)),
+            15 => switch(self.number(), [case(0, next(self)), case(1, next(self))]),
+            16 => ahead(next(self)),
+            17 => not(next(self)),
+            18 => also(next(self)),
+            19 => at(self.number(), self.number(), next(self)),
+            20 => field(self.below(2) as u32, next(self)),
+            _ if rule + 1 < rules => {
+                let to = rule + 1 + self.below((rules - rule - 1) as u64) as usize;
+                call(to, [])
+            }
+            _ => opt(next(self)),
+        }
+    }
+}
+
+#[test]
+fn the_explaining_run_answers_as_the_plain_one_on_plans_drawn_at_random() {
+    let mut draw = Draw(0x0074_7261_6d65);
+    let (mut matched, mut missed) = (0, 0);
+    for _ in 0..4000 {
+        let count = 1 + draw.below(3) as usize;
+        let plan = rules(
+            (0..count)
+                .map(|rule| (0, 2, draw.op(3, rule, count)))
+                .collect(),
+        );
+        assert_eq!(plan.check(), Ok(()));
+        for _ in 0..8 {
+            let input: Vec<u8> = (0..draw.below(7))
+                .map(|_| b"aab0\x01"[draw.below(5) as usize])
+                .collect();
+            match agrees(&plan, &input) {
+                Some(_) => missed += 1,
+                None => matched += 1,
+            }
+        }
+    }
+    assert!(matched > 3000 && missed > 3000, "{matched} {missed}");
+}
