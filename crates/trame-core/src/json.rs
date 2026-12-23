@@ -25,7 +25,9 @@
 //! after the fields of its sequence, in the order instances are declared,
 //! wherever it was read. The list of fields is the tree of the structure:
 //! nothing asks that the bytes of a field be among those of what holds it.
-//! An instance that a plan does not read ([`Lowered::unread`]) is not there.
+//! An instance that a plan does not read ([`Lowered::unread`]) is not there,
+//! and neither is one that was left out of this file, whose field says so
+//! and covers no byte ([`Lowered::left_out`]).
 
 use std::fmt::{self, Write};
 
@@ -85,6 +87,13 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
         let Some(field) = lowered.fields.get(span.field as usize) else {
             return Err(malformed("not a field of the plan"));
         };
+        // An instance that was left out left a mark, and no data.
+        if let Reading::LeftOut(_) = field.reading {
+            match span.inside {
+                0 => continue,
+                _ => return Err(malformed("holds fields and is not a structure")),
+            }
+        }
         let end = (index + 1).saturating_add(span.inside as usize);
         if end > holder.end.min(spans.len()) {
             return Err(malformed("holds more than what holds it"));
@@ -222,6 +231,7 @@ fn value(
             }
         }
         Reading::Structure | Reading::Array => return Err("holds fields"),
+        Reading::LeftOut(_) => return Err("was left out"),
     }
     Ok(())
 }

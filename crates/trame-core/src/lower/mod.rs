@@ -20,10 +20,25 @@
 //! there ([`Field::instance`]). Two fields may cover the same bytes: nothing
 //! is checked of that.
 //!
-//! An instance that cannot be written as a plan is left out when no
-//! expression needs it, and [`Lowered::unread`] lists it. Which ones can is
-//! found by trying: the plan is written with none but those that are
-//! needed, then again with more of them as long as it can be written.
+//! Kaitai reads an instance when it is asked for. One that an expression
+//! names where the sequence is read, or in an instance that is itself
+//! asked for, must be there: a file in which it cannot be read does not
+//! match. Any other is tried: a file in which it cannot be read is without
+//! it and matches all the same. The plan then finds, where the instance
+//! would be, a field that covers no byte ([`Reading::LeftOut`]), which
+//! says why as far as a plan can tell: what says where the instance is
+//! could not be worked out, its position is not in its stream, or what is
+//! there could not be read. [`Lowered::left_out`] lists them for a file.
+//! An instance is left out whole, with all that was read of it. Whoever
+//! names an instance that was left out is not there either: another
+//! instance is left out too, and a field of the sequence is no match. A
+//! rule keeps whether an instance was read only where something asks.
+//!
+//! An instance that cannot be written as a plan is left out of every file
+//! when no expression needs it, and [`Lowered::unread`] lists it. Which
+//! ones can is found by trying: the plan is written with none but those
+//! that are needed, then again with more of them as long as it can be
+//! written.
 //!
 //! A plan says where each field is, not what it is. [`Lowered::fields`] says
 //! that for each field of the plan: a structure, an array, or bytes read
@@ -147,9 +162,16 @@
 //!   where it is named, and so is anything of a structure that was not read.
 //!   Bytes or a string that were not read are equal to no constant. An
 //!   array that was not read has no elements.
-//! - Kaitai reads an instance when it is asked for, and a plan reads them
-//!   all: a file in which an instance that nobody asks for cannot be read
-//!   does not match. One under an `if` that does not hold is not read.
+//! - Kaitai reads an instance when it is asked for, and a plan tries them
+//!   all: a file is read no further for it, and what cannot be read is
+//!   left out. One under an `if` that does not hold is not read.
+//! - A repeated instance whose size, place or elements an expression names
+//!   is read as one that is asked for, whoever names it: a file in which
+//!   it cannot be read does not match, where Kaitai would fail only if the
+//!   one that names it were asked for.
+//! - A value handed to a structure, or given back by one, is worked out
+//!   whether it is used or not. Where it names an instance that was left
+//!   out, it is whoever uses it that is not there.
 //! - A structure read from the stream of the one that holds it starts and
 //!   ends with a whole byte. Kaitai would go on with the bits left of a
 //!   byte, from one structure into the other: where that always happens the
@@ -169,7 +191,8 @@
 //!   unfinished there, the description is refused.
 //! - Structures that instances put inside one another without end, as a
 //!   list whose last element points back at its first, go as deep as an
-//!   engine goes, which is an error.
+//!   engine goes, which is an error: an instance that reads itself is not
+//!   one that cannot be read, and is not left out.
 
 mod arrays;
 mod bits;
@@ -180,6 +203,7 @@ mod constants;
 mod divisions;
 mod fields;
 mod instances;
+mod left_out;
 mod names;
 mod numbers;
 mod paths;
@@ -201,6 +225,8 @@ use crate::prim::Order;
 
 use constants::Fixed;
 
+pub use left_out::LeftOut;
+
 /// How many times everything is written again before giving up. Each time
 /// brings at least one more value to keep or to pass on.
 const PASSES: usize = 64;
@@ -215,7 +241,9 @@ pub struct Lowered {
     /// enum, with the name of each.
     pub enums: Vec<Vec<(i64, String)>>,
     /// Instances read at a position that the plan does not read,
-    /// `type/instance`, sorted: they cannot be written as a plan yet.
+    /// `type/instance`, sorted: they cannot be written as a plan yet. They
+    /// are in the data of no file. Those that one file is without are
+    /// another thing: see [`Lowered::left_out`].
     pub unread: Vec<String>,
 }
 
@@ -256,6 +284,24 @@ pub enum Reading {
         encoding: Option<String>,
         cut: Cut,
     },
+    /// No bytes: the mark that an instance read at a position was left
+    /// out of this file, and why. It holds nothing and is not in the data.
+    LeftOut(Missing),
+}
+
+/// Why an instance read at a position is not in the data of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Where it is, or whether it is read, could not be worked out: what
+    /// says so needs something that is not there.
+    Unplaced,
+    /// Its position is not in its stream.
+    Outside,
+    /// Its position is in its stream, and what is there could not be read
+    /// as the description says: bytes that are not those it must be, a
+    /// length past the end, a structure that does not match, or a length
+    /// that could not be worked out.
+    NoMatch,
 }
 
 /// What is taken off the end of the bytes of a field to get its value. The
@@ -409,6 +455,9 @@ struct Lowerer<'a> {
     /// Instances that are read: those asked for from the start, and those
     /// that an expression needs.
     wanted: Instances,
+    /// Instances that a file may be without, and of which something asks
+    /// whether they were read: a slot says so.
+    flagged: Instances,
     /// Arrays whose first place is kept, as a type and the place of the
     /// field in it, and those whose elements are counted.
     placed: BTreeSet<(usize, usize)>,
@@ -484,6 +533,7 @@ impl<'a> Lowerer<'a> {
             compared: HashMap::new(),
             among: HashMap::new(),
             wanted: Instances::new(),
+            flagged: Instances::new(),
             placed: BTreeSet::new(),
             counted: BTreeSet::new(),
             doubtful: BTreeSet::new(),

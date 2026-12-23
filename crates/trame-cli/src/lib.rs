@@ -375,9 +375,10 @@ mod tests {
                     "or at byte 0, in all: 1 byte left where the end should be",
                 ],
             ),
+            // An instance that the sequence asks for.
             (
-                "seq:\n  - id: a\n    type: u1\n\
-                 instances:\n  far:\n    pos: a\n    size: 1\n",
+                "seq:\n  - id: a\n    type: u1\n  - id: x\n    size: far\n\
+                 instances:\n  far:\n    pos: a\n    type: u1\n",
                 b"\x09",
                 &["at byte 1, after a: far is read at byte 9, past the end of the file at byte 1"],
             ),
@@ -394,9 +395,10 @@ mod tests {
             ),
             // Where an instance is read, and in what.
             (
-                "seq:\n  - id: a\n    type: u1\n\
+                "seq:\n  - id: a\n    type: u1\n  - id: x\n    size: far.n\n\
                  instances:\n  far:\n    pos: 1\n    type: pair\n\
-                 types:\n  pair:\n    seq:\n      - id: m\n        contents: z\n",
+                 types:\n  pair:\n    seq:\n      - id: m\n        contents: z\n\
+                 \x20     - id: n\n        type: u1\n",
                 b"abc",
                 &["at byte 1, in far/m: expected the bytes 7a (\"z\"), found 62 (\"b\")"],
             ),
@@ -585,11 +587,14 @@ types:
             let data = parser.parse(&input).unwrap();
             assert_eq!(data, Some((9, expected.to_string())), "{engine:?}");
             assert_eq!(parser.check(&input), Ok(Some(9)), "{engine:?}");
-            // A body past the end of the file.
+            // A body past the end of the file: nothing asks for it, and
+            // the file is without it.
             let mut past = input;
             past[1] = 9;
-            assert_eq!(parser.parse(&past), Ok(None), "{engine:?}");
-            assert_eq!(parser.check(&past), Ok(None), "{engine:?}");
+            let with = r#"{"at":5,"len":3,"body":"616263","#;
+            let without = expected.replace(with, r#"{"at":9,"len":3,"#);
+            assert_eq!(parser.parse(&past), Ok(Some((9, without))), "{engine:?}");
+            assert_eq!(parser.check(&past), Ok(Some(9)), "{engine:?}");
         }
     }
 
