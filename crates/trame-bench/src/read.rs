@@ -32,6 +32,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, LeftOut, Parser};
+use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::{Library, known};
 use trame_core::plan;
 
@@ -408,6 +409,8 @@ fn refusal(descriptions: &Path, error: Error) -> NotRun {
                 constructs.into_iter().map(|one| one.construct).collect();
             NotRun::Refused(constructs.into_iter().collect())
         }
+        // The manifest gives no value to the first type.
+        Error::Params { .. } => NotRun::Refused(vec![NEEDS_VALUES.to_string()]),
         Error::Compile(error) => NotRun::NotCompiled(error.to_string()),
     }
 }
