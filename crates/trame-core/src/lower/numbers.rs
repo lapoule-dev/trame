@@ -7,6 +7,7 @@ use crate::plan::Num;
 use crate::plan::build::{num, slot};
 
 use super::Lowerer;
+use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::under;
 use super::fields::{integer, sort};
@@ -128,7 +129,11 @@ impl Lowerer<'_> {
         // What is left of the stream, said in two parts.
         let own = scope.stream.is_none();
         if own && op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
-            return Num::Left;
+            // Kaitai is past a byte that is not finished.
+            return match scope.ahead_by() {
+                Some(ahead) => Num::Left - ahead,
+                None => Num::Left,
+            };
         }
         if matches!(op, BinOp::Div | BinOp::Rem) {
             // Rounded down, as the expression language divides: a shift
@@ -187,11 +192,11 @@ impl Lowerer<'_> {
                 It::Nothing => self.bad(scope, "expr/_ where nothing was just read"),
             },
             "_index" => match scope.index {
-                Some(Some(counter)) => slot(counter),
+                Some(Some(counter)) => scope.round(counter),
                 Some(None) => {
                     let counter = scope.borrow_for_long();
                     scope.index = Some(Some(counter));
-                    slot(counter)
+                    scope.round(counter)
                 }
                 None => self.bad(scope, "expr/_index outside a repetition"),
             },
@@ -296,8 +301,12 @@ impl Lowerer<'_> {
             }
             return match name {
                 START => self.start(scope),
-                "eof" => Num::Left.is(0),
-                "pos" => Num::Pos - self.start(scope),
+                TAKEN => scope.taken.clone(),
+                "eof" => scope.at_end(),
+                "pos" => match scope.ahead_by() {
+                    Some(ahead) => Num::Pos + ahead - self.start(scope),
+                    None => Num::Pos - self.start(scope),
+                },
                 "size" => Num::Pos + Num::Left - self.start(scope),
                 END => Num::Pos + Num::Left,
                 _ if seen(name).is_some() => self.bad(scope, NEVER),

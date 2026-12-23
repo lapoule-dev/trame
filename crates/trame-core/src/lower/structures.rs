@@ -3,10 +3,9 @@
 
 use crate::expr::Expr;
 use crate::model::{Attr, What};
-use crate::plan::build::{call_into, num, set, slot};
+use crate::plan::build::{call_into, check, num, set, slot};
 use crate::plan::{Num, Op};
 
-use super::bits::ends_inside_a_byte;
 use super::casts::seen;
 use super::divisions::{divides, guard};
 use super::fields::sort;
@@ -37,11 +36,12 @@ impl Lowerer<'_> {
         let rule = self.rule(key);
         // The call runs in the view of the field when the field has one.
         let narrowed = attr.extent.is_some();
-        // Whoever reads next from the same stream would start from the
-        // middle of a byte.
-        if !narrowed && ends_inside_a_byte(&self.nodes[callee].ty.seq) {
-            self.refuse(scope, "bits/that end inside a byte of a shared stream");
-        }
+        // Whoever reads next from the same stream would go on from the
+        // middle of a byte: the rule says how many bits it left taken.
+        let left = match narrowed {
+            true => None,
+            false => self.left_by(scope, attr, callee),
+        };
         let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
         if let Some((_, home)) = &scope.home {
             let reader = self.index[&scope.key];
@@ -90,7 +90,9 @@ impl Lowerer<'_> {
                 _ => wanted(&give).then(|| scope.member(scope.place(), &give)),
             })
             .collect();
-        self.fitted(scope, attr, id, before, call_into(rule, given, into))
+        let mut ops = self.fitted(scope, attr, id, before, call_into(rule, given, into));
+        ops.extend(left.map(|left| check(slot(left).is(0))));
+        ops
     }
 
     /// What a value asked of the structure of a field is asked of: the type

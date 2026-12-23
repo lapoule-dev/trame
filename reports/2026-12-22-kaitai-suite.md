@@ -44,8 +44,8 @@ the error expected: the 30 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 247 |
-| refused: the description is not lowered | 59 |
+| passes | 253 |
+| refused: the description is not lowered | 53 |
 | not judged: what could be judged holds, an assert could not be | 11 |
 | fails | 1 |
 | values expected, and the bytes do not match | 1 |
@@ -53,8 +53,8 @@ the error expected: the 30 were read, and each reason fits.
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 193 asserts on bytes that were read, 1 163 hold. Of the 247 that
-pass, 217 pass on values and 30 on an error expected.
+Of the 1 230 asserts on bytes that were read, 1 200 hold. Of the 253 that
+pass, 223 pass on values and 30 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -66,7 +66,9 @@ imports from the gallery, given to the command with `-I`; and
 by the evaluator alone, no engine having them. Sixteen more pass since
 terminators and padding are read as the suite says (point 50): eight
 that failed, and eight that were refused, a structure being read up to
-a terminator or in bytes that a terminator or padding cuts.
+a terminator or in bytes that a terminator or padding cuts. Six more
+pass since a bit field is lowered wherever it stands (point 51): under
+a condition, repeated, and over nine bytes.
 
 ## What fails, by cause
 
@@ -85,7 +87,7 @@ fixed, and kept in the table.
 
 ## What stands in the way
 
-59 specifications are refused by the lowering. The first lines, with the
+53 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
@@ -95,17 +97,17 @@ count of those that nothing else stops:
 | An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
 | `parent` set on a field | 3 | 1 |
-| Bit fields under a condition, repeated, or over more than eight bytes | 6 | 6 |
+| A method of an array, the length of bytes, `rol` | 3 each | 1 each |
 
 ## What the suite says of readings taken without proof
 
-- **Bit fields.** Where they are lowered, everything agrees: both bit
-  orders, enums, the alignment to the next byte, the end of the bytes (19
-  specifications). A bit field is never signed. For those still refused
-  the values wait: in the middle of a byte `_io.pos` counts the byte
-  begun; `_io.eof` does not hold while bits of the last byte are left;
-  repeated bit fields are packed with no alignment between them; 64 bits
-  that start inside a byte span nine.
+- **Bit fields.** Everything agrees: both bit orders, enums, the
+  alignment to the next byte, the end of the bytes (19 specifications
+  at the first measure). A bit field is never signed. The six that were
+  refused pass, and say what the lowering now does: in the middle of a
+  byte `_io.pos` counts the byte begun; `_io.eof` does not hold while
+  bits of the last byte are left; repeated bit fields are packed with no
+  alignment between them; 64 bits that start inside a byte span nine.
 - **Division.** The quotient is rounded down and the remainder has the
   sign of the divisor: -9837 / 13 is -757 and -9837 % 13 is 4. Both
   engines give that, by any divisor (brief, point 30).
@@ -122,7 +124,7 @@ count of those that nothing else stops:
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 24 of the 247 rest in part on the evaluator alone, for a computed value
+- 24 of the 253 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
 - 29 asserts in 11 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the

@@ -3,7 +3,7 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1193, of which 1163 hold
+- Asserts judged on bytes that were read: 1230, of which 1200 hold
 - Asserts that the data alone does not settle: 293, of which the engines confirm 121
 
 `passes`: the two engines agree and every assert holds, or an error is
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 59 |
+| refused | 53 |
 | not judged | 11 |
-| passes | 247 |
+| passes | 253 |
 
 ## What stands in the way
 
@@ -43,9 +43,6 @@ be lowered.
 | `expr/array` | 3 | 1 |
 | `expr/bytes: length` | 3 | 1 |
 | `process/rol` | 3 | 1 |
-| `bits/over more than eight bytes` | 2 | 2 |
-| `bits/repeated` | 2 | 2 |
-| `bits/under a condition` | 2 | 2 |
 | `expr/bytes as a value` | 2 | 1 |
 | `expr/element of a parameter` | 2 | 0 |
 | `expr/member of a parameter` | 2 | 0 |
@@ -213,8 +210,8 @@ that the engines do not confirm, for the constructs named after.
 | `bits_simple_le` | passes | 14 of 14 | 0 |  |
 | `bits_unaligned_b32_be` | passes | 3 of 3 | 0 |  |
 | `bits_unaligned_b32_le` | passes | 3 of 3 | 0 |  |
-| `bits_unaligned_b64_be` | refused | - | 0 | `bits/over more than eight bytes` |
-| `bits_unaligned_b64_le` | refused | - | 0 | `bits/over more than eight bytes` |
+| `bits_unaligned_b64_be` | passes | 3 of 3 | 0 |  |
+| `bits_unaligned_b64_le` | passes | 3 of 3 | 0 |  |
 | `buffered_struct` | passes | 7 of 7 | 0 |  |
 | `bytes_eos_pad_term` | passes | 4 of 4 | 0 |  |
 | `bytes_pad_term` | passes | 4 of 4 | 0 |  |
@@ -289,9 +286,9 @@ that the engines do not confirm, for the constructs named after.
 | `expr_if_int_ops` | refused | - | 0 | `process/xor` |
 | `expr_int_div` | passes | 6 of 6 | 0 |  |
 | `expr_io_eof` | passes | 4 of 4 | 0 |  |
-| `expr_io_eof_bits` | refused | - | 0 | `bits/under a condition` |
+| `expr_io_eof_bits` | passes | 5 of 5 | 0 |  |
 | `expr_io_pos` | passes | 6 of 6 | 0 |  |
-| `expr_io_pos_bits` | refused | - | 0 | `bits/under a condition` |
+| `expr_io_pos_bits` | passes | 4 of 4 | 0 |  |
 | `expr_io_ternary` | not judged | 0 of 3 | 0 | stream (`_io`) |
 | `expr_mod` | passes | 6 of 6 | 0 |  |
 | `expr_ops_parens` | passes | 9 of 9 | 6 | `expr/float`, `expr/method: length`, `expr/method: reverse`, `expr/method: substring`, `expr/method: to_s`, `expr/string` |
@@ -400,8 +397,8 @@ that the engines do not confirm, for the constructs named after.
 | `process_xor_const` | refused | - | 0 | `process/xor` |
 | `process_xor_value` | refused | - | 0 | `process/xor` |
 | `recursive_one` | passes | 4 of 4 | 0 |  |
-| `repeat_eos_bits_b1` | refused | - | 0 | `bits/repeated` |
-| `repeat_eos_bits_b4` | refused | - | 0 | `bits/repeated` |
+| `repeat_eos_bits_b1` | passes | 17 of 17 | 0 |  |
+| `repeat_eos_bits_b4` | passes | 5 of 5 | 0 |  |
 | `repeat_eos_bytes` | passes | 4 of 4 | 0 |  |
 | `repeat_eos_bytes_pad` | passes | 4 of 4 | 0 |  |
 | `repeat_eos_bytes_pad_term` | passes | 4 of 4 | 0 |  |

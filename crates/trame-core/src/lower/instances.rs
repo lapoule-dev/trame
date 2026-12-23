@@ -4,12 +4,11 @@
 use std::collections::BTreeSet;
 
 use crate::expr::Expr;
-use crate::model::{Instance, InstanceBody, What};
+use crate::model::{Instance, InstanceBody};
 use crate::plan::build::{check, set, slot};
 use crate::plan::{Num, NumOp, Op};
 
 use super::Lowerer;
-use super::bits::Bits;
 use super::divisions::{divides, under};
 use super::paths::{START, chain};
 use super::scope::{It, Scope};
@@ -42,16 +41,15 @@ impl Lowerer<'_> {
         if self.wanted.insert((scope.ty, index)) {
             self.changed = true;
         }
+        // Kaitai goes to where an instance is when an expression first
+        // names it, and a stream that moves forgets the byte it had not
+        // finished: when that happens cannot be said here.
+        if scope.bits.is_some_and(|bits| bits.before.inside()) {
+            self.refuse(scope, "bits/before an instance that an expression needs");
+        }
+        // An instance starts at a whole byte, and nothing goes on after it.
+        let bits = self.alone(scope.ty, attr);
         let path = &self.nodes[scope.ty].path;
-        let bits = match attr.what {
-            What::Bits { order, .. } => Some(Bits {
-                taken: 0,
-                order: order.unwrap_or_else(|| self.bit_order(scope.ty)),
-                turned: false,
-                followed: false,
-            }),
-            _ => None,
-        };
         // The instance is written from the same rule, and as if nothing
         // else was being written.
         let inner = Scope {
@@ -73,8 +71,12 @@ impl Lowerer<'_> {
             stream: None,
             own: false,
             bits,
+            shared: scope.shared,
+            taken: Num::Const(0),
+            past: false,
             it: It::Nothing,
             index: None,
+            step: 0,
             at: format!("{path}/{}", instance.id),
             depth: scope.depth,
             expanding: std::mem::take(&mut scope.expanding),
@@ -102,6 +104,7 @@ impl Lowerer<'_> {
         scope.release();
         let inner = std::mem::replace(scope, outer);
         scope.slots = inner.slots;
+        scope.shared = inner.shared;
         scope.held = inner.held;
         scope.members = inner.members;
         scope.kinds = inner.kinds;
