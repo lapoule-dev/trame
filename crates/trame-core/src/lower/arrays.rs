@@ -603,6 +603,7 @@ impl<'a> Lowerer<'a> {
             (None, ..) => self.num(scope, &of_io(None, END)),
             (Some(of), ..) => self.num(scope, &of_io(Some(of.clone()), END)),
         };
+        let certain = self.always_there(&array, attr, &index);
         let there = num(0).at_most(index.clone()) & index.clone().below(count);
         let read = match size {
             Some(size) => {
@@ -623,7 +624,10 @@ impl<'a> Lowerer<'a> {
         // before it was read as.
         scope.before.extend(kind.map(|(kind, _)| set(kind, 0)));
         // Its fields were recorded when the array was read.
-        scope.demand(there, vec![ahead(read)]);
+        match certain {
+            true => scope.before.push(ahead(read)),
+            false => scope.demand(there, vec![ahead(read)]),
+        }
         if let Some((kind, code)) = kind {
             self.casts += 1;
             scope.demand(slot(kind).is(code), Vec::new());
@@ -632,6 +636,22 @@ impl<'a> Lowerer<'a> {
             scope.demand(slot(sure), Vec::new());
         }
         slot(value)
+    }
+
+    /// Whether the description says by itself that an element is there: an
+    /// array of this structure with no condition, a number of elements that
+    /// is a constant, and a place below it. Nothing keeps then whether the
+    /// element is there: a rule has few slots. While the array is being
+    /// read, no element is named by a constant.
+    fn always_there(&self, array: &Array, attr: &Attr, index: &Num) -> bool {
+        let said = match (&attr.repeat, &attr.cond, &array.of) {
+            (Some(Repeat::Times(said)), None, None) => self.constant(array.owner, said),
+            _ => None,
+        };
+        match (index, said) {
+            (Num::Const(index), Some(said)) => (0..said).contains(index),
+            _ => false,
+        }
     }
 
     /// What reads one element again, the slot that counts the elements when

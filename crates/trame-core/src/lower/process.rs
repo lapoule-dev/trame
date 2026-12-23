@@ -142,6 +142,7 @@ impl Lowerer<'_> {
             Op::Prim { .. } => return vec![self.no(scope, "process/on a number")],
             read => read,
         };
+        let since = scope.busy.len();
         // The bytes of the field, what passes over them, and what follows
         // the value they hold.
         let (bytes, passes, after) = match &attr.extent {
@@ -181,6 +182,9 @@ impl Lowerer<'_> {
             Bytes::Ended(value) => sub(value, inside),
         });
         before.extend(after);
+        // A key and where the bytes end are only for this: a rule has few
+        // slots.
+        scope.give_back(since, &[]);
         before
     }
 

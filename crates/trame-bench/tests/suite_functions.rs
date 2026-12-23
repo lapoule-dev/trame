@@ -145,5 +145,6 @@ fn the_specifications_of_the_suite_that_call_functions_are_judged() {
         let row = row(name);
         assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
         assert_eq!(row.asserts.len(), asserts, "{name}");
+        assert_eq!(row.unread, [""; 0], "{name}");
     }
 }

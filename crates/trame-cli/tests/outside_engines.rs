@@ -449,6 +449,71 @@ seq:
 }
 
 #[test]
+fn an_element_that_is_always_there_is_asked_as_any_other() {
+    // How many there are and the place are constants. One that is past
+    // the end is not there, whatever the bytes are, and neither is one of
+    // an array that was not read.
+    let source = |index: u8, cond: &str| {
+        format!(
+            "
+meta: {{id: t}}
+seq:
+  - {{id: flag, type: u1}}
+  - {{id: parts, type: part, size: 1, process: xor(1), repeat: expr, repeat-expr: 2{cond}}}
+  - {{id: v, size: 'parts[{index}].a'}}
+types:
+  part: {{seq: [{{id: a, type: u1}}]}}
+"
+        )
+    };
+    let parts = "\"parts\":[{\"a\":1},{\"a\":2}]";
+    for (index, size) in [(0, 1), (1, 2)] {
+        let v = "ee".repeat(size);
+        let expected = format!("{{\"flag\":0,{parts},\"v\":\"{v}\"}}");
+        let parsers = parsers(&source(index, ""));
+        assert_eq!(data(&parsers, b"\0\0\x03\xee\xee\xee"), Some(expected));
+    }
+    assert_eq!(
+        data(&parsers(&source(2, "")), b"\0\0\x03\xee\xee\xee"),
+        None
+    );
+    let parsers = parsers(&source(1, ", if: flag == 1"));
+    let expected = format!("{{\"flag\":1,{parts},\"v\":\"eeee\"}}");
+    assert_eq!(data(&parsers, b"\x01\0\x03\xee\xee\xee"), Some(expected));
+    assert_eq!(data(&parsers, b"\0\0\x03\xee\xee\xee"), None);
+    // An array of a structure that was not read, or of an element that is
+    // not there.
+    let source = |named: &str| {
+        format!(
+            "
+meta: {{id: t}}
+seq:
+  - {{id: flag, type: u1}}
+  - {{id: holds, type: hold, repeat: expr, repeat-expr: 2}}
+  - {{id: v, size: '{named}.parts[1].a'}}
+types:
+  hold: {{seq: [{{id: maybe, type: some, if: _root.flag == 1}}, {{id: some, type: some}}]}}
+  some: {{seq: [{{id: parts, type: part, size: 1, process: xor(1), repeat: expr, repeat-expr: 2}}]}}
+  part: {{seq: [{{id: a, type: u1}}]}}
+"
+        )
+    };
+    let read = |named: &str, flag: u8| {
+        let file = [&[flag][..], &[2, 0, 2, 3, 2, 3, 2, 3], b"------"].concat();
+        let found = data(&self::parsers(&source(named)), &file)?;
+        let (_, v) = found.split_once(",\"v\":").unwrap();
+        Some(v.len() / 2 - 1)
+    };
+    assert_eq!(read("holds[0].some", 0), Some(1));
+    assert_eq!(read("holds[1].some", 0), Some(2));
+    assert_eq!(read("holds[2].some", 0), None);
+    assert_eq!(read("holds[1].maybe", 1), Some(2));
+    assert_eq!(read("holds[1].maybe", 0), None);
+    assert_eq!(read("holds[flag].maybe", 1), Some(2));
+    assert_eq!(read("holds[flag + 1].some", 1), None);
+}
+
+#[test]
 fn what_stops_across_streams_is_told_where_it_was_looked_for() {
     let parsers = parsers(
         "
