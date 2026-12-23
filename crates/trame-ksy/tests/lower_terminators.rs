@@ -9,18 +9,6 @@ use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
 
-/// What is refused of a description, or `lowered`.
-fn refused(source: &str) -> Vec<String> {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    match lower(&library) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(ToString::to_string).collect(),
-    }
-}
-
 fn lowered(source: &str) -> Lowered {
     let library = Library {
         roots: vec![import(source).unwrap()],
@@ -1000,16 +988,28 @@ fn a_structure_and_bytes_are_cut_alike_whatever_the_bytes() {
 }
 
 #[test]
-fn a_terminator_kept_and_not_consumed_is_refused() {
-    // Kaitai's documentation says what each key does, and its test suite
-    // never sets both: nothing says what the next field would read.
-    for keys in ["", "    type: run\n", "    type: strz\n"] {
-        let source = described(&format!(
-            "seq:\n  - id: s\n{keys}    terminator: 0\n    include: true\n    consume: false{TYPES}"
-        ));
-        let expected = ["t/s: attr/terminator kept and not consumed"];
-        assert_eq!(refused(&source), expected, "{keys}");
+fn a_terminator_kept_and_not_consumed_is_read_again() {
+    // What a `terminator` of zero ends has it, and what follows starts at
+    // it: bytes, a structure, and a string, whose zero may be wide.
+    for (keys, value) in [
+        ("", "\"6100\""),
+        ("type: run\n", "{\"all\":\"6100\"}"),
+        ("type: strz\n", "\"a\\u0000\""),
+    ] {
+        let source = ended(&format!(
+            "{keys}terminator: 0\ninclude: true\nconsume: false"
+        )) + TYPES;
+        let found = lowered(&source);
+        let expected = format!("{{\"s\":{value},\"rest\":\"0062\"}}");
+        assert_eq!(data_of(&found, &[0x61, 0, 0x62]), expected, "{keys}");
+        let read = spans(&found, &[0x61, 0, 0x62]);
+        assert!(read.starts_with("t/s 0..2"), "{keys}: {read}");
+        assert!(read.ends_with("t/rest 1..3"), "{keys}: {read}");
+        assert_eq!(data_of(&found, &[0x61, 0x62]), "no match", "{keys}");
     }
+    let wide = ended("type: strz\nencoding: UTF-16LE\ninclude: true\nconsume: false");
+    let input = [0x61, 0, 0, 2, 0, 0, 7];
+    assert_eq!(spans(&lowered(&wide), &input), "t/s 0..6, t/rest 4..7");
 }
 
 #[test]

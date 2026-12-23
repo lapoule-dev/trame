@@ -511,6 +511,23 @@ const WHOLES: &[Whole] = &[
         given: ("z", r#""7a7978""#),
     },
     Whole {
+        name: "terminator kept and left",
+        seq: r"  - {id: z, terminator: 0x78, include: true, consume: false}
+",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "after a terminator kept and left",
+        seq: r"  - {id: x, terminator: 0x78, include: true, consume: false}
+  - {id: z, type: u1}
+",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
         name: "terminator eos-error false",
         seq: "  - {id: z, terminator: 0x01, eos-error: false}",
         types: "",

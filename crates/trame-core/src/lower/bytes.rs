@@ -4,7 +4,9 @@
 use crate::encoding::Encoding;
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Terminator};
-use crate::plan::build::{ahead, byte, bytes, choice, end, field, lit, many, not, seq, set, skip};
+use crate::plan::build::{
+    ahead, also, byte, bytes, choice, end, field, lit, many, not, seq, set, skip,
+};
 use crate::plan::{ByteSet, Num, Op};
 
 use super::constants::Fixed;
@@ -64,12 +66,9 @@ impl Lowerer<'_> {
         };
         // The field stops where its value does.
         let id = self.field(scope, attr, reading(Cut::default()));
-        let Some((value, found)) = up_to(ender, width(ender.byte, unit)) else {
-            return vec![self.no(scope, "attr/terminator kept and not consumed")];
-        };
-        let mut ops = self.ended_bytes(scope, field(id, value));
-        ops.extend(found);
-        ops
+        let bytes = up_to(ender, width(ender.byte, unit));
+        let read = self.ended_bytes(scope, field(id, bytes.value.clone()));
+        bytes.around(read)
     }
 
     /// `bytes` or `a string` when an expression is known to be that: a
@@ -120,10 +119,37 @@ pub(crate) fn ender_width(byte: u8, encoding: Option<&str>) -> u8 {
     width(byte, unit(encoding))
 }
 
-/// What reads a value up to its terminator, and what follows the value when
-/// the terminator is not part of it. Nothing for a terminator that is part
-/// of the value and left for the next field.
-pub(super) fn up_to(ender: Terminator, width: u8) -> Option<(Op, Option<Op>)> {
+/// What reads a value up to its terminator.
+pub(super) struct UpTo {
+    /// What passes over the bytes of the value.
+    pub(super) value: Op,
+    /// What follows the value: the terminator when it is not part of it. Or
+    /// what passes over the value but for the terminator, from its start,
+    /// when what follows reads the terminator again.
+    rest: Option<Op>,
+    again: bool,
+}
+
+impl UpTo {
+    /// What passes over the value, and over its terminator when that is not
+    /// left for what follows.
+    pub(super) fn passes(&self) -> Op {
+        let value = (!self.again).then_some(&self.value);
+        Op::Seq(value.into_iter().chain(&self.rest).cloned().collect())
+    }
+
+    /// What reads a field whose bytes are the value, and what follows it.
+    pub(super) fn around(self, mut read: Vec<Op>) -> Vec<Op> {
+        if self.again {
+            read = vec![also(Op::Seq(read))];
+        }
+        read.extend(self.rest);
+        read
+    }
+}
+
+/// What reads a value up to a terminator that is so many bytes.
+pub(super) fn up_to(ender: Terminator, width: u8) -> UpTo {
     let wide = width > 1;
     let (mut run, one) = before_one(ender.byte, width);
     // A stream that ends inside a code unit ends the value there: what is
@@ -131,18 +157,22 @@ pub(super) fn up_to(ender: Terminator, width: u8) -> Option<(Op, Option<Op>)> {
     if wide && !ender.eos_error {
         run = seq([run, choice([ahead(one.clone()), skip(Num::Left)])]);
     }
-    let mut found = match ender.consume {
+    let mut found = match ender.consume || ender.include {
         true => one,
         false => ahead(one),
     };
     if !ender.eos_error {
         found = choice([found, end()]);
     }
-    match (ender.include, ender.consume) {
-        (false, _) => Some((run, Some(found))),
-        (true, true) => Some((Op::Seq(vec![run, found]), None)),
-        (true, false) => None,
-    }
+    let again = ender.include && !ender.consume;
+    let (value, rest) = match ender.include {
+        false => (run, Some(found)),
+        true => {
+            let rest = again.then_some(run.clone());
+            (Op::Seq(vec![run, found]), rest)
+        }
+    };
+    UpTo { value, rest, again }
 }
 
 /// What passes over the bytes before a terminator, and the terminator.

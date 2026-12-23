@@ -409,7 +409,7 @@ impl<'a> Lowerer<'a> {
         }
         // A structure need not fill the bytes it is given.
         let within = |len: Num, read: Op| sub(len, Op::Seq(vec![read, skip(Num::Left)]));
-        let mut after = None;
+        let mut bytes = None;
         let inside = match &attr.extent {
             None => read,
             Some(extent @ Extent::Sized { size, .. }) => {
@@ -429,18 +429,20 @@ impl<'a> Lowerer<'a> {
             }
             // The field is the value, as for bytes: where it ends is found
             // first, and a terminator that is not part of it comes after.
-            Some(Extent::Terminated(ender)) => match up_to(*ender, 1) {
-                Some((value, found)) => {
-                    let end = scope.borrow();
-                    before.push(ahead(Op::Seq(vec![value, set(end, Num::Pos)])));
-                    after = found;
-                    within(slot(end) - Num::Pos, read)
-                }
-                None => self.no(scope, "attr/terminator kept and not consumed"),
-            },
+            Some(Extent::Terminated(ender)) => {
+                let end = scope.borrow();
+                let found = up_to(*ender, 1);
+                let value = found.value.clone();
+                before.push(ahead(Op::Seq(vec![value, set(end, Num::Pos)])));
+                bytes = Some(found);
+                within(slot(end) - Num::Pos, read)
+            }
         };
-        before.push(field(id, inside));
-        before.extend(after);
+        let read = vec![field(id, inside)];
+        before.extend(match bytes {
+            Some(bytes) => bytes.around(read),
+            None => read,
+        });
         before
     }
 

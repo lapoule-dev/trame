@@ -1067,11 +1067,6 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
             "    size: 1\n    process: xor(later)",
             "process/key that is bytes not read before",
         ),
-        // A terminator that is part of the value and left for what follows.
-        (
-            "    terminator: 0\n    include: true\n    consume: false\n    process: xor(1)",
-            "attr/terminator kept and not consumed",
-        ),
         // What would look at the bytes before they are decoded.
         (
             "    size: 1\n    process: xor(1)\n    valid: '[1]'",

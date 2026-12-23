@@ -151,9 +151,9 @@ impl Lowerer<'_> {
             read => read,
         };
         let since = scope.busy.len();
-        // The bytes of the field, what passes over them, and what follows
-        // the value they hold.
-        let (bytes, passes, after) = match &attr.extent {
+        // The bytes of the field, what passes over them, and what they are
+        // found by when that is a terminator.
+        let (bytes, passes, ended) = match &attr.extent {
             None => return vec![self.no(scope, "process/with no size")],
             Some(extent @ Extent::Sized { size, .. }) => {
                 let len = self.size(scope, size);
@@ -169,27 +169,31 @@ impl Lowerer<'_> {
                 };
                 (bytes, skip(len), None)
             }
-            Some(Extent::Terminated(ender)) => match up_to(*ender, 1) {
-                Some((value, found)) => {
-                    let end = scope.borrow();
-                    let passes: Vec<Op> =
-                        [value.clone()].into_iter().chain(found.clone()).collect();
-                    before.push(ahead(Op::Seq(vec![value, set(end, Num::Pos)])));
-                    (Bytes::Ended(slot(end) - Num::Pos), Op::Seq(passes), found)
-                }
-                None => return vec![self.no(scope, "attr/terminator kept and not consumed")],
-            },
+            Some(Extent::Terminated(ender)) => {
+                let end = scope.borrow();
+                let found = up_to(*ender, 1);
+                let value = found.value.clone();
+                before.push(ahead(Op::Seq(vec![value, set(end, Num::Pos)])));
+                (
+                    Bytes::Ended(slot(end) - Num::Pos),
+                    found.passes(),
+                    Some(found),
+                )
+            }
         };
         let Some(decoder) = self.decoder(scope, attr, passes, &mut before) else {
             return before;
         };
         let inside = decode(decoder, field(id, read));
-        before.push(match bytes {
+        let read = vec![match bytes {
             Bytes::Counted(len) => sub(len, inside),
             Bytes::Cut(len, value) => sub(len, Op::Seq(vec![sub(value, inside), skip(Num::Left)])),
             Bytes::Ended(value) => sub(value, inside),
+        }];
+        before.extend(match ended {
+            Some(bytes) => bytes.around(read),
+            None => read,
         });
-        before.extend(after);
         // A key and where the bytes end are only for this: a rule has few
         // slots.
         scope.give_back(since, &[]);

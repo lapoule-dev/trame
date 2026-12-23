@@ -444,8 +444,9 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where a stream stands once a field is read from it, that is no
     /// structure which shares it.
     fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
-        let end = taken_from(spans, at, held.attr).map(|from| from.end);
-        let (Some(mut end), Some(field)) = (end, spans.field(at)) else {
+        let range = taken_from(spans, at, held.attr);
+        let (Some(std::ops::Range { start, mut end }), Some(field)) = (range, spans.field(at))
+        else {
             return Err(asked_when("pos"));
         };
         let bits_left = match field.reading {
@@ -466,12 +467,25 @@ impl<'a, S: Source> Values<'a, S> {
             (None, Some(What::Str { zero_ended, .. })) if *zero_ended => Some(Terminator::new(0)),
             _ => None,
         };
-        if let Some(ender) = ender.filter(|ender| ender.consume && !ender.include) {
-            let after = end + u64::from(ender_width(ender.byte, text));
-            let found = spans.between(end, after);
-            if found.is_some_and(|found| found.iter().all(|byte| *byte == ender.byte)) {
-                end = after;
+        let Some(ender) = ender.filter(|ender| ender.consume != ender.include) else {
+            return Ok(Stand { at: end, bits_left });
+        };
+        let width = u64::from(ender_width(ender.byte, text));
+        let ends = |from: Option<u64>, to: u64| {
+            let found = from.and_then(|from| spans.between(from, to));
+            found.is_some_and(|found| found.iter().all(|byte| *byte == ender.byte))
+        };
+        if ender.consume {
+            if ends(Some(end), end + width) {
+                end += width;
             }
+            return Ok(Stand { at: end, bits_left });
+        }
+        // One that is part of the value and left for what follows: the
+        // stream stands where it starts.
+        let long = end - start;
+        if long >= width && long.is_multiple_of(width) && ends(end.checked_sub(width), end) {
+            end -= width;
         }
         Ok(Stand { at: end, bits_left })
     }

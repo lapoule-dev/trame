@@ -26,6 +26,97 @@ fn seq(fields: &str, keys: &str) -> String {
     format!("meta: {{id: t, endian: le, bit-endian: be, encoding: ASCII}}\nseq:\n{fields}{keys}")
 }
 
+/// A field `z` with these keys, then the bytes left.
+fn then_rest(keys: &str) -> String {
+    seq(
+        &format!("  - {{id: z, {keys}}}\n  - {{id: rest, size-eos: true}}\n"),
+        "",
+    )
+}
+
+#[test]
+fn a_terminator_that_is_kept_and_left_is_read_again() {
+    let left = "include: true, consume: false";
+    let bytes = then_rest(&format!("terminator: 0x2c, {left}"));
+    assert_eq!(read(&bytes, b"ab,d"), r#"{"z":"61622c","rest":"2c64"}"#);
+    assert_eq!(read(&bytes, b",d"), r#"{"z":"2c","rest":"2c64"}"#);
+    // There has to be one, unless it is said that it may be missing.
+    assert_eq!(read(&bytes, b"abd"), "no match");
+    let open = then_rest(&format!("terminator: 0x2c, {left}, eos-error: false"));
+    assert_eq!(read(&open, b"abd"), r#"{"z":"616264","rest":""}"#);
+    assert_eq!(read(&open, b"a,d"), r#"{"z":"612c","rest":"2c64"}"#);
+
+    // Strings, up to one byte and up to a zero of two.
+    let text = then_rest(&format!("type: str, terminator: 0x2c, {left}"));
+    assert_eq!(read(&text, b"ab,d"), r#"{"z":"ab,","rest":"2c64"}"#);
+    let wide = then_rest(&format!("type: strz, encoding: UTF-16LE, {left}"));
+    let input = [0x61, 0, 0, 2, 0, 0, 7];
+    assert_eq!(
+        read(&wide, &input),
+        "{\"z\":\"a\u{200}\\u0000\",\"rest\":\"000007\"}"
+    );
+
+    // A structure is read in the bytes of the value, its terminator too.
+    let pair = "types:\n  p: {seq: [{id: a, type: u1}], instances: {n: {value: _io.size}}}\n";
+    let held = seq(
+        &format!("  - {{id: z, type: p, terminator: 0x2c, {left}}}\n  - {{id: c, type: u1}}\n"),
+        pair,
+    );
+    assert_eq!(read(&held, b"ab,d"), r#"{"z":{"a":97,"n":3},"c":44}"#);
+
+    // Bytes that are decoded: `,` is found before they are.
+    let decoded = then_rest(&format!("terminator: 0x2c, {left}, process: xor(1)"));
+    assert_eq!(read(&decoded, b"ab,d"), r#"{"z":"60632d","rest":"2c64"}"#);
+}
+
+#[test]
+fn fields_up_to_a_terminator_that_is_left_are_repeated() {
+    // Each but the first starts at the terminator, and is the terminator.
+    let keys = "terminator: 0x2c, include: true, consume: false";
+    let three = then_rest(&format!("{keys}, repeat: expr, repeat-expr: 3"));
+    assert_eq!(
+        read(&three, b"ab,d"),
+        r#"{"z":["61622c","2c","2c"],"rest":"2c64"}"#
+    );
+    // Kaitai repeats it for ever: no end is reached, so there is no match.
+    let all = seq(&format!("  - {{id: z, {keys}, repeat: eos}}\n"), "");
+    assert_eq!(read(&all, b"ab,"), "no match");
+}
+
+#[test]
+fn a_stream_stands_at_the_terminator_that_is_left() {
+    // Where the stream stands after `z`: what a plan decides with, and what
+    // the data works out.
+    let types = "types:\n  at: {params: [{id: p, type: u4}], instances: {got: {value: p}}}\n";
+    let after = |keys: &str| {
+        let fields = format!(
+            "  - {{id: z, {keys}}}\n  - {{id: here, type: at(_io.pos)}}\n  \
+             - {{id: two, type: u1, if: _io.pos == 2}}\n"
+        );
+        seq(&fields, types)
+    };
+    let left = "terminator: 0x2c, include: true, consume: false";
+    assert_eq!(
+        read(&after(left), b"ab,"),
+        r#"{"z":"61622c","here":{"got":2},"two":44}"#
+    );
+    // It is not one of the characters, whatever they end with.
+    let open = "type: strz, encoding: UTF-16LE, include: true, consume: false, eos-error: false";
+    let here = |bytes: &[u8]| {
+        let data = read(&after(open), bytes);
+        let (_, here) = data
+            .split_once("\"got\":")
+            .unwrap_or_else(|| panic!("{data}"));
+        here.split_once('}').unwrap().0.to_string()
+    };
+    assert_eq!(here(&[0x61, 0, 0, 0]), "2");
+    assert_eq!(here(&[0x61, 0, 0]), "3");
+    assert_eq!(here(&[0x61, 0x61, 0, 0, 0]), "2");
+    assert_eq!(here(&[0x61, 0x61, 0x61, 0, 0]), "5");
+    assert_eq!(here(&[0, 0]), "0");
+    assert_eq!(here(&[]), "0");
+}
+
 #[test]
 fn each_name_of_a_path_of_types_is_looked_for_outwards() {
     // `a` has neither `c` nor `e`: they are those around it.
