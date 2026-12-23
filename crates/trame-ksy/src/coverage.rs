@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use trame_core::lower::{Lowered, Unsupported};
+use trame_core::lower::{Field, Lowered, Reading, Unsupported};
 use trame_core::model::Type;
 
 use crate::import::ImportError;
@@ -131,8 +131,16 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
     out.push_str("|---|---:|---:|---:|---|\n");
     for (name, outcome) in outcomes {
         match outcome {
-            Ok(Ok(Lowered { plan, unread, .. })) => {
-                let (rules, fields) = (plan.rules.len(), plan.fields.len());
+            Ok(Ok(Lowered {
+                plan,
+                fields,
+                unread,
+                ..
+            })) => {
+                // What says that an instance was left out of a file is a
+                // field of the plan and holds no data: it is not counted.
+                let data = |field: &&Field| !matches!(field.reading, Reading::LeftOut(_));
+                let (rules, fields) = (plan.rules.len(), fields.iter().filter(data).count());
                 writeln!(
                     out,
                     "| `{name}` | {rules} | {fields} | {} | |",
@@ -246,6 +254,12 @@ mod tests {
             ("both", field(&format!("{xor}  - id: b\n{zlib}"))),
             ("zipped", field(zlib)),
             ("one", field(xor)),
+            // An instance that a file may be without: the fields that say
+            // so are not counted.
+            (
+                "tried",
+                field("    type: u1\ninstances:\n  far:\n    pos: 9\n    type: u1\n"),
+            ),
             ("broken", "  - id: a\n    sise: 1 | 2\n".to_string()),
         ];
         let mut outcomes = Vec::new();
@@ -260,9 +274,9 @@ mod tests {
 # Descriptions lowered to plans
 
 - Source: somewhere
-- Descriptions read: 7
-- Lowered: 2 (28.6 %)
-- Lowered with nothing left unread: 1 (14.3 %)
+- Descriptions read: 8
+- Lowered: 3 (37.5 %)
+- Lowered with nothing left unread: 2 (25.0 %)
 - Refused: 4
 - Not read: 1
 
@@ -285,6 +299,7 @@ mod tests {
 | `both.ksy` | | | | `process/xor`, `process/zlib` |
 | `zipped.ksy` | | | | `process/zlib` |
 | `one.ksy` | | | | `process/xor` |
+| `tried.ksy` | 2 | 2 | 0 | |
 | `broken.ksy` | | | | not read: unknown key/attribute: sise: not known |
 ";
         let source = ["Source: somewhere".to_string()];
