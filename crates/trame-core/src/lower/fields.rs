@@ -229,7 +229,9 @@ impl<'a> Lowerer<'a> {
                 ops.push(field(id, many(Op::Seq(round))));
                 ops.push(check(slot(flag).is_not(0)));
             }
-            Some(Repeat::Many { .. }) => ops = vec![self.no(scope, "enrich/text")],
+            Some(Repeat::Many { min }) => {
+                ops.extend(self.many(scope, (id, *min), one, (next, value)));
+            }
         }
         ops.append(&mut after);
         self.placed_or_not(scope, attr, stands, (away, cond), (placed, first, ops))
@@ -358,8 +360,8 @@ impl<'a> Lowerer<'a> {
                 ops
             }
             What::Opaque => vec![self.no(scope, "enrich/opaque")],
-            What::Text(_) => vec![self.no(scope, "enrich/text")],
-            What::Composite { .. } | What::TypeParam(_) => vec![self.no(scope, "enrich/composite")],
+            What::Text(text) => self.text(scope, attr, text),
+            What::Composite { .. } | What::TypeParam(_) => self.of_use(scope, attr, what, None),
         }
     }
 

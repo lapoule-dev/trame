@@ -1060,18 +1060,22 @@ fn types_given_too_deep_are_a_fault_and_not_a_crash() {
 // The lowering.
 
 #[test]
-fn the_lowering_refuses_a_type_parameter_as_it_does_a_composite() {
+fn the_lowering_reads_a_composite_and_refuses_by_name_what_it_cannot() {
     let refused = |library: &Library| -> Vec<String> {
         let all = lower(library).expect_err("refused");
         all.iter().map(|one| one.to_string()).collect()
     };
+    // Read as it stands, a composite is given nothing.
     let body = Library::alone(generic("c", &["a"], vec![attr(param("a"))]));
-    assert_eq!(refused(&body), ["c/_unnamed0: enrich/composite"]);
     assert_eq!(
-        refused(&list_of(number("u1"))),
-        ["t/_unnamed0: enrich/composite"]
+        refused(&body),
+        ["c/_unnamed0: composite/type parameter that nothing gives"]
     );
-    refused(&holding(vec![attr(deep(2_000, number("u1")))]));
+    assert!(lower(&list_of(number("u1"))).is_ok());
+    assert_eq!(
+        refused(&holding(vec![attr(deep(2_000, number("u1")))])),
+        ["t/_unnamed0: composite/not found"]
+    );
     // Nor is its size known.
     let mut sizes = generic("c", &["a"], vec![attr(user("inner"))]);
     sizes.types = vec![ty("inner", vec![attr(param("a"))])];

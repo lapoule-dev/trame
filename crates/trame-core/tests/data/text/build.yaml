@@ -1,0 +1,33 @@
+# a build, written for the tests
+---
+name: build and test
+on: push
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings   # every warning is an error
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout
+    - name: format
+      run: cargo fmt --all --check
+    - name: lint
+      run: cargo clippy --all-targets
+    - name: test
+      run: cargo test
+      with:
+        retries: 2
+        shell: 'bash -e {0}'
+  matrix:
+  - - stable
+    - beta
+  - - nightly
+  notes:
+    - "said \"go\""
+    - 'it''s done'
+    -
+      deeper: yes
+    -

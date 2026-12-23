@@ -190,7 +190,7 @@ impl<'a> Lowerer<'a> {
             scope.read = index;
             ops.extend(self.stand(scope, attr, stands[index]));
             scope.release();
-            ops.extend(self.attr(scope, attr));
+            ops.extend(self.piece(scope, attr));
         }
         // How many bits the last field left taken stays said: a caller
         // may ask.

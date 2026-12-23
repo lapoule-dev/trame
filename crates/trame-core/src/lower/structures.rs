@@ -28,6 +28,19 @@ impl Lowerer<'_> {
         let Some(callee) = self.find_type(scope.ty, path) else {
             return vec![self.no(scope, "type/not found")];
         };
+        self.called(scope, attr, id, callee, args)
+    }
+
+    /// A type that is found: a call to its rule, with its arguments and
+    /// then the values it needs from outside.
+    pub(super) fn called(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        id: u32,
+        callee: usize,
+        args: &[Expr],
+    ) -> Vec<Op> {
         if args.len() != self.nodes[callee].ty.params.len() {
             let construct = "type/arguments that do not match its parameters";
             return vec![self.no(scope, construct)];

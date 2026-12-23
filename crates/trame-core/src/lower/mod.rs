@@ -146,6 +146,44 @@
 //! What `valid` says bytes or a string must be is looked for in the bytes
 //! ahead too, and no number is kept for it.
 //!
+//! Text is what Kaitai cannot say (`text`): the longest run of a class of
+//! bytes, the first alternative that reads, what is read ahead or must not
+//! be there, and as many of a field as read. Each is an operation of a
+//! plan. What fails leaves the position and the fields as they were, and
+//! the next alternative or the end of the rounds follows. A round that
+//! reads and does not move forward ends the rounds as one that fails does,
+//! and is not counted: what is known of the last element is what the last
+//! round that counts left. An alternative that has a name is a field of
+//! that name, inside the field of its choice. Nothing read ahead is a
+//! field. The length of a run (`spaces.length`) is a number, and so is a
+//! value of a structure that is read ahead (`next.spaces.length`).
+//!
+//! In a type that is text, a piece without a name is no field of the plan,
+//! and what it holds that has a name is a field of the structure around
+//! it. A type is text when its sequence reads nothing but text, fixed
+//! bytes and types that are text, and text is found in it or in a type it
+//! names: nothing that Kaitai's grammar says is one. A field that holds no
+//! name at all is read as text, not as a structure ([`Reading::Text`]).
+//!
+//! A composite is a description used by its hash, which may be given
+//! types as well as values (`composite`). Each distinct list of types that
+//! a composite is given is a use: its types are written again as types of
+//! their own, named after the composite and what it is given
+//! (`list<u4be>`), with their rules and their fields. The same composite
+//! given the same types is one use wherever it is written, and its rules
+//! are called again. What is given is settled where the use is written,
+//! before anything is read: a number with the byte order of the type that
+//! writes the use, a type by what its name means there, with arguments
+//! that are constants, another composite as the use it is, a type
+//! parameter as what the use around was itself given. A composite takes
+//! nothing else from the structure around it: `_parent` is refused in its
+//! first type, and it starts at a whole byte. In a type that is given,
+//! `_parent` is the use that reads it. Every use is found before the
+//! first rule is written: composites are given to one another no more
+//! than [`MAX_GIVEN_DEPTH`] deep in a field, a library has no more than
+//! [`MAX_USES`] uses, and what is past either is refused by name. No
+//! expression names what a composite holds yet, nor its size.
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -199,6 +237,7 @@ mod bits;
 mod bytes;
 mod casts;
 mod choices;
+mod composites;
 mod constants;
 mod divisions;
 mod fields;
@@ -212,10 +251,13 @@ mod rules;
 mod scope;
 mod sizes;
 mod structures;
+mod text;
 mod valid;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+
+pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 
 use crate::expr::Expr;
 use crate::model::{Library, Type};
@@ -491,6 +533,10 @@ struct Lowerer<'a> {
     again: BTreeSet<(usize, usize, String)>,
     /// How many casts were written that may be no match.
     casts: usize,
+    /// What is kept while text is written.
+    texts: text::Texts,
+    /// The composites of the library, and their uses.
+    composites: composites::Composites,
 }
 
 impl<'a> Lowerer<'a> {
@@ -551,8 +597,14 @@ impl<'a> Lowerer<'a> {
             aside: Instances::new(),
             again: BTreeSet::new(),
             casts: 0,
+            texts: text::Texts::default(),
+            composites: composites::Composites::default(),
         };
+        // The types of every use of a composite are types like the others
+        // from here on.
+        lowerer.find_uses();
         lowerer.above = lowerer.parents();
+        lowerer.read_otherwise();
         lowerer
     }
 
@@ -569,6 +621,7 @@ impl<'a> Lowerer<'a> {
         self.refused.clear();
         self.aside.clear();
         self.again.clear();
+        self.written_again();
         // Nobody calls the first type: nothing can be handed to it.
         if !self.nodes[root].ty.params.is_empty() {
             let at = self.nodes[root].path.clone();
@@ -603,6 +656,7 @@ impl<'a> Lowerer<'a> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
+        self.settle_text();
         let rules = self.rules.into_iter().flatten().collect();
         let fields = self.fields;
         let plan = Plan { rules, fields };

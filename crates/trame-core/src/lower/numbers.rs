@@ -362,6 +362,9 @@ impl Lowerer<'_> {
         {
             return self.part(scope, array.field, name);
         }
+        if let Some(value) = self.of_text(scope, whole) {
+            return value;
+        }
         let construct = self.member_of(scope, base, name);
         self.bad(scope, construct)
     }

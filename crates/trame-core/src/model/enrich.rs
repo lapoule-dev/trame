@@ -1,7 +1,8 @@
 //! What the model says that Kaitai's grammar cannot (brief, section 5.2).
 //!
-//! Nothing here is read or written yet: the lowering refuses each of these
-//! by name.
+//! Text is read, and so is a composite: the lowering writes each as a
+//! plan. Nothing else here is read or written yet: the lowering refuses
+//! each of the others by name.
 
 use super::{Attr, What};
 use crate::expr::{BinOp, Expr};
