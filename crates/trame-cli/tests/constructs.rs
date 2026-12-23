@@ -1587,9 +1587,6 @@ const ENCODINGS: &[(&str, &str, &str)] = &[
 ];
 /// What does not work yet.
 const GAPS: &[&str] = &[
-    "data: sb._io.pos",
-    "data: sb._io.eof",
-    "data: sb._io.pos == 1",
     r#"plan: s.to_b("UTF-8")"#,
     r#"plan: s.to_b("UTF-16LE")"#,
     "plan: (s + d).length",

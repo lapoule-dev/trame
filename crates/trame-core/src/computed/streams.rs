@@ -10,6 +10,12 @@
 //! asked. Kaitai works a computed instance out when something first names
 //! it. That is told here when it is certain, and refused by name otherwise:
 //!
+//! - the stream of a structure that has one of its own, asked for from
+//!   outside that structure (`part._io.pos`), stands where the sequence of
+//!   the structure ended: a parser that reads each structure whole hands it
+//!   over once it is read. What is read at a position puts the stream back.
+//!   Asked for from inside, by an instance that nothing asks for while
+//!   anything is read, it stands there too;
 //! - the arguments of a type that is read where its field is, and what a
 //!   choice looks at, are worked out where the field starts;
 //! - an instance that a field of its own structure asks for, in its `if`,
@@ -30,7 +36,7 @@
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::{
-    At, Evaluated, Handle, Holding, Item, Place, STREAM, Source, Stop, Values, When, handle,
+    At, Evaluated, Handle, Held, Holding, Item, Place, STREAM, Source, Stop, Values, When, handle,
     unsupported,
 };
 use crate::expr::{EvalError, Expr, Value};
@@ -152,10 +158,16 @@ impl<'a, S: Source> Values<'a, S> {
                 });
             }
         }
-        if self.owner(from.within)? != owner {
-            return unknown(name);
-        }
         let stand = match from.when {
+            _ if self.owner(from.within)? != owner => {
+                if !self.is_read(owner, from)? {
+                    return unknown(name);
+                }
+                match self.beside(Item::Rest(owner), || self.rest(owner))? {
+                    Value::Int(told) => Stand::of(told),
+                    _ => return unknown(name),
+                }
+            }
             When::Unknown => return unknown(name),
             When::Read(stand) => stand,
             When::Asked(index) => {
@@ -176,6 +188,104 @@ impl<'a, S: Source> Values<'a, S> {
             "pos" => Value::Int(i128::from(at - all.start)),
             _ => Value::Bool(at == all.end && !stand.bits_left),
         })
+    }
+
+    /// Whether a structure was read whole when an expression is worked out
+    /// in another stream than its own.
+    fn is_read(&self, owner: At, from: Place) -> Result<bool, EvalError> {
+        let mut at = from.within;
+        while at != owner {
+            self.spend(1)?;
+            match self.structure(at).held {
+                Some(held) => at = held.by,
+                None => return Ok(true),
+            }
+        }
+        // What asks stands in it: it is read once everything is.
+        let When::Asked(index) = from.when else {
+            return Ok(false);
+        };
+        let ty = self.ty(self.structure(from.within).ty);
+        let naming = self.naming(&ty.instances[index].id);
+        let mut names = naming.keys();
+        Ok(!names.any(|name| self.known.asked(name).is_some() || self.known.asked_midway(name)))
+    }
+
+    /// Where the stream of a structure stands once it is read
+    /// ([`Stand::told`]).
+    pub(super) fn rest(&self, at: At) -> Evaluated {
+        match self.source.spans() {
+            Some(spans) => self.last_read(spans, at)?.told(),
+            None => unknown("pos"),
+        }
+    }
+
+    /// Where the stream that a structure is read from stood once its
+    /// sequence was read: after the last thing that was read of it.
+    fn last_read(&self, spans: &Spans, at: At) -> Result<Stand, EvalError> {
+        // From the end: what is left to look at of each structure and each
+        // array, the innermost last. Structures nest as deep as a file says.
+        let fields = |at: At| Part::Sequence(at, self.ty(self.structure(at).ty).seq.len());
+        let mut left = vec![fields(at)];
+        while let Some(part) = left.last_mut() {
+            self.spend(1)?;
+            let (found, held) = match part {
+                Part::Sequence(_, 0) | Part::Elements(_, 0, _) => {
+                    left.pop();
+                    continue;
+                }
+                Part::Sequence(by, count) => {
+                    *count -= 1;
+                    let (by, place) = (*by, *count);
+                    let ty = self.ty(self.structure(by).ty);
+                    let attr = &ty.seq[place];
+                    let Some(found) = self.source.member(by, &name_of(ty, place), None)? else {
+                        continue;
+                    };
+                    let index = None;
+                    let held = Holding {
+                        by,
+                        attr,
+                        place,
+                        index,
+                    };
+                    if attr.repeat.is_some() {
+                        left.push(Part::Elements(found, self.source.count(found), held));
+                        continue;
+                    }
+                    (found, held)
+                }
+                Part::Elements(array, count, held) => {
+                    *count -= 1;
+                    let index = Some(*count);
+                    let Some(found) = self.source.element(*array, *count) else {
+                        return Err(asked_when("pos"));
+                    };
+                    (found, Holding { index, ..*held })
+                }
+            };
+            match self.shares(found, held)? {
+                true => left.push(fields(found)),
+                false => return self.past(spans, found, held),
+            }
+        }
+        Ok(Stand {
+            at: spans.range(at).start,
+            bits_left: false,
+        })
+    }
+
+    /// Whether what was read at a place is a structure that has no stream of
+    /// its own.
+    fn shares(&self, at: At, held: Holding<'a>) -> Result<bool, EvalError> {
+        if held.attr.extent.is_some() || held.attr.process.is_some() {
+            return Ok(false);
+        }
+        let Some(Held::Structure(ty)) = self.source.held(at) else {
+            return Ok(false);
+        };
+        self.open(at, held, ty)?;
+        Ok(true)
     }
 
     /// The addresses of the stream of a structure that has one of its own.
@@ -281,9 +391,9 @@ impl<'a, S: Source> Values<'a, S> {
                 let Some(element) = past else {
                     return unknown("pos");
                 };
-                stand = match self.past(spans, element, held)? {
-                    Some(past) => past,
-                    None => return unknown("pos"),
+                stand = match self.shares(element, held)? {
+                    true => self.last_read(spans, element)?,
+                    false => self.past(spans, element, held)?,
                 };
             }
             // From here on, it may have been asked for in the middle.
@@ -320,14 +430,15 @@ impl<'a, S: Source> Values<'a, S> {
         Ok(false)
     }
 
-    /// Where a stream stands once a field is read from it.
-    fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Option<Stand>, EvalError> {
+    /// Where a stream stands once a field is read from it, that is no
+    /// structure which shares it.
+    fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
         let end = match held.attr.process {
             Some(_) => spans.decoded_from(at).map(|from| from.end),
             None => Some(spans.range(at).end),
         };
         let (Some(mut end), Some(field)) = (end, spans.field(at)) else {
-            return Ok(None);
+            return Err(asked_when("pos"));
         };
         let bits_left = match field.reading {
             Reading::Bits { taken, width, .. } => !(taken + width).is_multiple_of(8),
@@ -339,7 +450,7 @@ impl<'a, S: Source> Values<'a, S> {
             (Reading::Text { encoding, .. }, _) => encoding.as_deref(),
             (_, Some(Extent::Terminated(_))) => None,
             _ => {
-                return Ok(Some(Stand { at: end, bits_left }));
+                return Ok(Stand { at: end, bits_left });
             }
         };
         let ender = match (&held.attr.extent, self.case(at, held)?) {
@@ -354,7 +465,7 @@ impl<'a, S: Source> Values<'a, S> {
                 end = after;
             }
         }
-        Ok(Some(Stand { at: end, bits_left }))
+        Ok(Stand { at: end, bits_left })
     }
 
     /// The handle of the stream that a structure is read in.
@@ -387,8 +498,20 @@ impl Look {
     }
 }
 
+fn asked_when(name: &str) -> EvalError {
+    EvalError::Unsupported(format!("`_io.{name}` that depends on when it is asked"))
+}
+
 fn unknown(name: &str) -> Evaluated {
-    unsupported(format!("`_io.{name}` that depends on when it is asked"))
+    Err(asked_when(name))
+}
+
+/// What is left to look at, from the end, of what was read from a stream.
+enum Part<'a> {
+    /// So many fields of the sequence of a structure.
+    Sequence(At, usize),
+    /// So many elements of an array, and what holds them.
+    Elements(At, usize, Holding<'a>),
 }
 
 /// The address where a field starts, in the stream it is read from.

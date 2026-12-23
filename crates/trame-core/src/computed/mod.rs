@@ -257,6 +257,8 @@ enum Item {
     /// Where the stream of a structure was when an instance of it was first
     /// asked for.
     Position(At, usize),
+    /// Where the stream of a structure stands once that is read.
+    Rest(At),
 }
 
 enum State {
@@ -456,6 +458,7 @@ impl<'a, S: Source> Values<'a, S> {
             Item::Parent(at) => self.parent(at),
             Item::Io(at) => self.named_stream(at),
             Item::Position(at, index) => self.position(at, index),
+            Item::Rest(at) => self.rest(at),
         }
     }
 
