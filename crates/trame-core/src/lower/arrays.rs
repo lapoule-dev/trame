@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, Endian, InstanceBody, Repeat, What};
 use crate::plan::build::{ahead, at, num, set, slot, times};
-use crate::plan::{MAX_SLOTS, Num, Op};
+use crate::plan::{Num, Op};
 
 use super::bits::in_bits;
 use super::casts::seen;
@@ -22,6 +22,7 @@ use super::paths::{
     strip, there,
 };
 use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
+use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::{Asked, Lowerer, unsupported};
 
@@ -382,7 +383,7 @@ impl<'a> Lowerer<'a> {
             scope.before.push(set(kept, index));
             index = slot(kept);
         }
-        let value = match scope.slots > MAX_SLOTS {
+        let value = match scope.slots > MAX_KEPT {
             // Refused where the rule ends: nothing more is worth writing.
             true => num(0),
             false => self.fetch(scope, array, [place, count, index], member, &among),

@@ -2,6 +2,7 @@ use super::build::*;
 use super::*;
 
 mod decode;
+mod limits;
 use crate::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use crate::prim::Prim;
 
@@ -1178,8 +1179,8 @@ fn a_plan_that_points_nowhere_is_refused() {
         "rule 0: the first rule takes no argument"
     );
     assert_eq!(
-        refused(rules(vec![(0, 17, seq([]))])),
-        "rule 0: 17 slots, at most 16"
+        refused(rules(vec![(0, MAX_SLOTS + 1, seq([]))])),
+        "rule 0: 257 slots, at most 256"
     );
     let full = rules(vec![(0, MAX_SLOTS, set(MAX_SLOTS - 1, 7))]);
     assert_eq!(stop(&full, b""), Some(0));
@@ -1212,7 +1213,7 @@ fn a_plan_that_points_nowhere_is_refused() {
             vec![num(1); MAX_SLOTS + 1],
             vec![None; MAX_SLOTS + 1]
         )),
-        "rule 1: gives 17 numbers, at most 16"
+        "rule 1: gives 257 numbers, at most 256"
     );
     assert_eq!(
         refused(giving(vec![num(1)], vec![])),

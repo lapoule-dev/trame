@@ -43,7 +43,9 @@
 //!   it has a slot for.
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
-//!   would let its rule go deeper is an error, not a failure.
+//!   would let its rule go deeper is an error, not a failure. A rule that
+//!   keeps many numbers counts for deeper than its operations nest:
+//!   [`Rule::depth`].
 //! - A run takes **steps**, and gives up with an error when it is to take
 //!   more than its bound: that of its caller, or [`most_steps`]. One step
 //!   is a rule entered, the first one included; a round of [`Op::Many`] or
@@ -101,21 +103,35 @@ pub use unit::Unit;
 use crate::prim::Prim;
 use std::fmt;
 
-/// Slots a rule may use, parameters included.
-pub const MAX_SLOTS: usize = 16;
+/// Slots a rule may use, parameters included, and numbers it may give back.
+///
+/// A rule is run with as many slots as it says ([`Rule::slots`]), by both
+/// engines, so what this bound lets through costs nothing to a rule that
+/// keeps little. A rule that keeps many counts for deeper ([`Rule::depth`]):
+/// what a run holds stays bounded by its depth, whatever its rules keep.
+pub const MAX_SLOTS: usize = 256;
+
+/// The slots that one level of depth pays for: a rule that keeps more
+/// counts one level deeper for each this many more ([`Rule::depth`]).
+///
+/// It is also how many slots the reference engine keeps on its stack for
+/// a rule: one with more has them outside it.
+pub const LEVEL_SLOTS: usize = 16;
 
 /// How deep operations and numbers may nest inside one rule.
 pub const MAX_NESTING: usize = 32;
 
 /// How deep operations may nest at run time, counting through calls.
 ///
-/// A call is refused when the deepest operation of the rule it calls would
-/// pass this bound, whether or not the input leads there.
+/// A call is refused when the rule it calls would pass this bound at its
+/// deepest ([`Rule::depth`]), whether or not the input leads there.
 ///
 /// The reference engine recurses once per level. What takes the most stack
 /// is a rule that only calls another: at this depth such rules were measured
-/// to need 1776 KiB in a debug build (1760 are not enough) and 448 KiB in a
-/// release build, so the 2 MiB of an ordinary thread are enough.
+/// to need 1884 KiB in a debug build (1876 are not enough) and 455 KiB in a
+/// release build, so the 2 MiB of an ordinary thread are enough. A rule
+/// that keeps many numbers counts for as many levels as it takes the stack
+/// of: the deepest run of such rules was measured to need less.
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
@@ -132,12 +148,43 @@ pub struct Rule {
     pub name: String,
     /// The first `params` slots receive the arguments of a call.
     pub params: usize,
-    /// Number of slots, parameters included. The others start at zero.
+    /// Number of slots, parameters included: [`MAX_SLOTS`] at most. The
+    /// others start at zero.
     pub slots: usize,
     pub body: Op,
     /// What the rule gives back when it matches, worked out where it ends:
     /// [`MAX_SLOTS`] numbers at most.
     pub gives: Vec<Num>,
+}
+
+impl Rule {
+    /// How many levels of depth the slots of this rule count for: one for
+    /// each [`LEVEL_SLOTS`] of them past the first [`LEVEL_SLOTS`].
+    pub fn levels(&self) -> usize {
+        levels(self.slots)
+    }
+
+    /// How deep this rule goes at run time, for [`MAX_DEPTH`]: the levels
+    /// its slots count for, then as deep as its operations nest.
+    ///
+    /// A level of depth is what a run holds for it. An engine keeps the
+    /// slots of every rule being run: a rule with many holds what several
+    /// levels of rules with few do, and counts as they would. Its
+    /// operations stand below those levels, so what it calls is deeper by
+    /// as many.
+    ///
+    /// A rule with [`LEVEL_SLOTS`] slots at most goes as deep as its
+    /// operations nest.
+    ///
+    /// Call it on checked plans only, as [`Op::nesting`].
+    pub fn depth(&self) -> usize {
+        self.levels() + self.body.nesting()
+    }
+}
+
+/// The levels of depth that so many slots count for: [`Rule::levels`].
+fn levels(slots: usize) -> usize {
+    slots.saturating_sub(1) / LEVEL_SLOTS
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

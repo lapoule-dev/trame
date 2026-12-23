@@ -2,7 +2,7 @@
 //! descriptions is read wrongly, or refused, or no longer refused, when one
 //! rule is broken.
 
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan::{self, Plan};
 use trame_ksy::import::import;
@@ -991,13 +991,14 @@ types:
 
 #[test]
 fn what_is_asked_of_a_structure_that_is_not_read_keeps_no_number() {
-    // Sixteen values of `header` are asked for, and the rule keeps `n`.
-    let values: String = (0..16)
+    // As many values of `header` as a rule may keep are asked for, and the
+    // rule keeps `n`.
+    let values: String = (0..MAX_KEPT)
         .map(|at| format!("      - id: v{at}\n        type: u1\n"))
         .collect();
     let types = format!("types:\n  header:\n    seq:\n{values}");
     let of = |header: &str, repeat: &str| {
-        let asked: String = (0..16)
+        let asked: String = (0..MAX_KEPT)
             .map(|at| format!("  - id: y{at}\n    size: header.v{at} + n\n{repeat}"))
             .collect();
         let fields =
@@ -1006,7 +1007,7 @@ fn what_is_asked_of_a_structure_that_is_not_read_keeps_no_number() {
     };
     let twice = "    repeat: expr\n    repeat-expr: 2\n";
     // Read, each value is kept: that is one number too many.
-    let full = ["t: type/more than 16 values kept"];
+    let full = ["t: type/more than 32 values kept"];
     assert_eq!(of("header", ""), full);
     assert_eq!(of("header", twice), full);
     // Given an argument that it does not take, `header` is not read. That

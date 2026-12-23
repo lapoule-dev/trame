@@ -2,7 +2,7 @@
 //! bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan::build::{ahead, at, call, field, prim as number, slot};
 use trame_core::plan::{self, Num, Op};
@@ -1005,24 +1005,28 @@ fn what_is_too_much_is_left_out_or_refused_and_does_not_crash() {
     // is left out, or stands in the way when it is needed.
     let kept = |last: &str| {
         let mut source = String::from("seq:\n");
-        for at in 0..16 {
+        for at in 0..MAX_KEPT {
             source.push_str(&format!("  - id: f{at}\n    type: u1\n"));
         }
         source.push_str(last);
         source.push_str("instances:\n");
-        for at in 0..16 {
+        for at in 0..MAX_KEPT {
             source.push_str(&format!("  i{at}:\n    pos: f{at}\n    type: u1\n"));
         }
         described(&source)
     };
     // One is taken by the start of the stream.
     let found = lowered(&kept(""));
-    assert_eq!(found.unread, ["t/i15"]);
-    assert_eq!(found.plan.rules[1].slots, 16);
-    let sum = "(f0 + f1 + f2 + f3) + (f4 + f5 + f6 + f7)";
-    let more = "(f8 + f9 + f10 + f11) + (f12 + f13 + f14 + f15)";
-    let last = format!("  - id: x\n    size: ({sum}) + ({more}) + i0\n");
-    assert_eq!(refused(&kept(&last)), ["t: type/more than 16 values kept"]);
+    assert_eq!(found.unread, [format!("t/i{}", MAX_KEPT - 1)]);
+    assert_eq!(found.plan.rules[1].slots, MAX_KEPT);
+    // Every field, added four by four so that the sum itself is not deep.
+    let mut sum: Vec<String> = (0..MAX_KEPT).map(|at| format!("f{at}")).collect();
+    while sum.len() > 1 {
+        let fours = sum.chunks(4).map(|part| format!("({})", part.join(" + ")));
+        sum = fours.collect();
+    }
+    let last = format!("  - id: x\n    size: {} + i0\n", sum[0]);
+    assert_eq!(refused(&kept(&last)), ["t: type/more than 32 values kept"]);
 
     // Many that cannot be read are each tried once.
     let mut source = String::from("instances:\n");

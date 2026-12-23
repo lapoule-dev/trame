@@ -6,6 +6,20 @@ use std::collections::{BTreeSet, HashMap};
 use crate::model::{Endian, InstanceBody, Type};
 use crate::plan::build::case;
 use crate::plan::{MAX_SLOTS, Num, Op, Rule};
+
+/// Numbers a rule that the lowering writes may keep, parameters included,
+/// and numbers it may give back.
+///
+/// A plan may say more ([`MAX_SLOTS`]), and both engines run it. The
+/// lowering stops here because an instance that is left out for the numbers
+/// it needs is worked on until the bound is met, and that work grows fast
+/// with the bound: with the bound of a plan, the descriptions of Kaitai's
+/// gallery took 378 s to lower where they take half a second, `elf` alone
+/// 277 s, and as many were lowered. It goes up when that work has a bound
+/// of its own.
+pub const MAX_KEPT: usize = 32;
+
+const _: () = assert!(MAX_KEPT <= MAX_SLOTS);
 use crate::prim::Order;
 
 use super::divisions::guard;
@@ -149,12 +163,12 @@ impl<'a> Lowerer<'a> {
         }
         body = self.ahead_first(&mut scope, params, body);
         guard(&mut body);
-        if gives.len() > MAX_SLOTS {
-            let construct = format!("type/more than {MAX_SLOTS} values given back");
+        if gives.len() > MAX_KEPT {
+            let construct = format!("type/more than {MAX_KEPT} values given back");
             self.refuse(&scope, construct);
         }
-        if scope.slots > MAX_SLOTS {
-            self.refuse(&scope, format!("type/more than {MAX_SLOTS} values kept"));
+        if scope.slots > MAX_KEPT {
+            self.refuse(&scope, format!("type/more than {MAX_KEPT} values kept"));
         }
         let decided = matches!(self.endian(index), Some((_, Endian::Switch(_))));
         let name = match order.filter(|_| decided) {

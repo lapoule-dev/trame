@@ -19,6 +19,7 @@ use trame_core::plan::{
 use trame_core::prim::Prim;
 
 mod decode;
+mod limits;
 mod store;
 
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
@@ -281,12 +282,25 @@ fn nesting_too_deep_is_the_same_error_at_the_same_depth() {
     }
 }
 
+/// The sum of these numbers, added two by two so that it does not nest as
+/// deep as there are numbers.
+fn total(mut terms: Vec<Num>) -> Num {
+    while terms.len() > 1 {
+        let pairs = terms.chunks(2).map(|pair| match pair {
+            [a, b] => a.clone() + b.clone(),
+            _ => pair[0].clone(),
+        });
+        terms = pairs.collect();
+    }
+    terms.pop().unwrap_or(num(0))
+}
+
 /// A rule with every slot in use on both sides of a call to itself, called
 /// as deep as the bound allows: the largest frames, the most of them.
 fn deepest_recursion() -> Plan {
     let slots = trame_core::plan::MAX_SLOTS;
     let args: Vec<Num> = (0..slots).map(|index| slot(index) + 1).collect();
-    let sum = (1..slots).fold(slot(0), |sum, index| sum + slot(index));
+    let sum = total((0..slots).map(slot).collect());
     let body = seq([call(1, args), check(sum.above(0))]);
     let start: Vec<Num> = (0..slots).map(|index| num(index as i64)).collect();
     rules(vec![(0, 0, call(1, start)), (slots, slots, body)])
@@ -1436,9 +1450,16 @@ fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
         .map(|index| num(100 + index))
         .collect();
     let into: Vec<Option<usize>> = (0..MAX_SLOTS).rev().map(Some).collect();
-    let sum = (0..MAX_SLOTS).fold(num(0), |sum, index| sum + slot(index) * (index as i64 + 1));
-    // Slot i holds 100 + (15 - i).
-    let expected: i64 = (0..16).map(|index| (115 - index) * (index + 1)).sum();
+    let sum = total(
+        (0..MAX_SLOTS)
+            .map(|index| slot(index) * (index as i64 + 1))
+            .collect(),
+    );
+    // Slot i holds what was given last but i.
+    let last = 100 + MAX_SLOTS as i64 - 1;
+    let expected: i64 = (0..MAX_SLOTS as i64)
+        .map(|index| (last - index) * (index + 1))
+        .sum();
     let first = seq([call_into(1, [], into), check(sum.is(expected))]);
     let plan = gives(rules(vec![(0, MAX_SLOTS, first), (0, 0, seq([]))]), 1, all);
     assert_eq!(stop(&plan, b""), Some(0));

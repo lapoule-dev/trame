@@ -34,7 +34,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
-use std::mem::{offset_of, size_of};
+use std::mem::{MaybeUninit, offset_of, size_of};
 use trame_core::plan::{
     ByteSet, Decoder, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
 };
@@ -55,13 +55,13 @@ pub(crate) const TOO_MUCH: i64 = -5;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 4;
+pub(crate) const LAYOUT: u32 = 5;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 4;
+pub(crate) const CODE: u32 = 5;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -73,8 +73,6 @@ pub(crate) struct Context {
     pub spans: *mut Span,
     pub span_len: u64,
     pub span_cap: u64,
-    /// What the rule that last matched gives back to the one that called it.
-    pub given: [i64; MAX_SLOTS],
     /// How many bytes the stream being read holds.
     pub input_len: u64,
     /// How many steps the run may still take.
@@ -86,6 +84,12 @@ pub(crate) struct Context {
     pub decode: Decode,
     /// What that function works with. Generated code reads nothing of it.
     pub host: *mut (),
+    /// What the rule that last matched gives back to the one that called
+    /// it. It comes last, so that no other place depends on how many numbers
+    /// a rule may give. Nothing is written there before a run: a rule that
+    /// matches writes each number it gives, and the call that follows reads
+    /// those and no other.
+    pub given: MaybeUninit<[i64; MAX_SLOTS]>,
 }
 
 /// The function of the host that decodes the bytes of a view,
@@ -283,7 +287,10 @@ struct Emit<'a, 'b> {
     input: Value,
     spans: Value,
     table_base: Value,
+    /// How deep the rule was called.
     depth: Value,
+    /// The levels its slots count for: its operations stand below them.
+    levels: i64,
     pos: Variable,
     slots: Vec<Variable>,
     /// Holds a negative result on its way out of the function.
@@ -368,6 +375,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             context,
             record,
             depth,
+            levels: rule.levels() as i64,
             pos,
             slots,
             result,
@@ -375,8 +383,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             too_long,
         };
         // A rule is refused for the depth it could reach, as in the reference engine.
-        let nesting = rule.body.nesting();
-        let deepest = emit.b.ins().iadd_imm_s(depth, nesting as i64);
+        let deepest = emit.b.ins().iadd_imm_s(depth, rule.depth() as i64);
         let shallow =
             emit.b
                 .ins()
@@ -713,7 +720,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let code = record::code(self.calls[rule]);
                 let (code, theirs) = (self.word(code), self.word(code + 1));
                 let pos = self.pos();
-                let depth = self.b.ins().iadd_imm_s(self.depth, level);
+                let depth = self.b.ins().iadd_imm_s(self.depth, self.levels + level);
                 let mut values = vec![self.context, theirs, pos, limit, depth];
                 values.extend(args.iter().map(|arg| self.num(arg, limit)));
                 let signature = self.signature(args.len());

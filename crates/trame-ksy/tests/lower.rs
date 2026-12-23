@@ -4,7 +4,7 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
-use trame_core::lower::{Cut, Ender, Field, Lowered, Reading, Unsupported, lower};
+use trame_core::lower::{Cut, Ender, Field, Lowered, MAX_KEPT, Reading, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
 use trame_core::plan::build::{
     also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
@@ -3848,37 +3848,41 @@ types:
 
 #[test]
 fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
-    // A rule keeps sixteen numbers at most.
+    // Added two by two, so that the sum itself is not deep.
+    fn total(mut terms: Vec<String>) -> String {
+        while terms.len() > 1 {
+            let pairs = terms
+                .chunks(2)
+                .map(|pair| format!("({})", pair.join(" + ")));
+            terms = pairs.collect();
+        }
+        terms.remove(0)
+    }
+    // A rule keeps so many numbers at most.
     let kept = |count: usize| {
         let mut source = String::from("meta:\n  id: t\nseq:\n");
         for at in 0..count {
             source.push_str(&format!("  - id: f{at}\n    type: u1\n"));
         }
-        let sum: Vec<String> = (0..count).map(|at| format!("f{at}")).collect();
-        // Added two by two, so that the sum itself is not deep.
-        let halves = sum.chunks(2).map(|pair| format!("({})", pair.join(" + ")));
-        let halves: Vec<String> = halves.collect();
-        let quarters = halves
-            .chunks(2)
-            .map(|pair| format!("({})", pair.join(" + ")));
-        let quarters: Vec<String> = quarters.collect();
-        format!("{source}  - id: all\n    size: {}\n", quarters.join(" + "))
+        let sum = total((0..count).map(|at| format!("f{at}")).collect());
+        format!("{source}  - id: all\n    size: {sum}\n")
     };
-    let sixteen = lowered(&kept(16)).plan;
-    assert_eq!(sixteen.rules[0].slots, 16);
-    let input: Vec<u8> = [1u8; 16].into_iter().chain([0; 16]).collect();
-    assert!(read(&sixteen, &input).starts_with("32: "));
-    assert_eq!(refused(&kept(17)), ["t: type/more than 16 values kept"]);
+    let most = lowered(&kept(MAX_KEPT)).plan;
+    assert_eq!(most.rules[0].slots, MAX_KEPT);
+    let input = [vec![1u8; MAX_KEPT], vec![0; MAX_KEPT]].concat();
+    let whole = format!("{}: ", 2 * MAX_KEPT);
+    assert!(read(&most, &input).starts_with(&whole));
+    assert_eq!(
+        refused(&kept(MAX_KEPT + 1)),
+        ["t: type/more than 32 values kept"]
+    );
 
-    // And gives sixteen back at most, to all its callers together.
+    // And gives as many back at most, to all its callers together.
     let given = |count: usize| {
         let asking = |name: &str, values: std::ops::Range<usize>| {
-            let sum: Vec<String> = values.map(|at| format!("(big.i{at} & 1)")).collect();
-            let halves = sum.chunks(3).map(|part| format!("({})", part.join(" + ")));
-            let halves: Vec<String> = halves.collect();
+            let sum = total(values.map(|at| format!("(big.i{at} & 1)")).collect());
             format!(
-                "  {name}:\n    seq:\n      - id: big\n        type: big\n      - id: all\n        size: {}\n",
-                halves.join(" + ")
+                "  {name}:\n    seq:\n      - id: big\n        type: big\n      - id: all\n        size: {sum}\n"
             )
         };
         let mut source = String::from(
@@ -3892,18 +3896,24 @@ fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
         }
         source
     };
-    let sixteen = lowered(&given(16)).plan;
-    let gives: Vec<usize> = sixteen.rules.iter().map(|rule| rule.gives.len()).collect();
-    assert_eq!(gives, [0, 0, 0, 16]);
-    // 1 gives five odd numbers among nine, then three among seven.
+    let most = lowered(&given(MAX_KEPT)).plan;
+    let gives: Vec<usize> = most.rules.iter().map(|rule| rule.gives.len()).collect();
+    assert_eq!(gives, [0, 0, 0, MAX_KEPT]);
+    // 1 gives five odd numbers among nine, then one for each even place
+    // among the others.
+    let odd = MAX_KEPT / 2 - 5;
+    let input = [&b"\x0112345\x01"[..], &vec![b'x'; odd]].concat();
+    let end = 7 + odd;
     assert_eq!(
-        read(&sixteen, b"\x0112345\x01123"),
-        "10: t/one 0..6, t::one/big 0..1, t::big/n 0..1, t::one/all 1..6, \
-         t/two 6..10, t::two/big 6..7, t::big/n 6..7, t::two/all 7..10"
+        read(&most, &input),
+        format!(
+            "{end}: t/one 0..6, t::one/big 0..1, t::big/n 0..1, t::one/all 1..6, \
+             t/two 6..{end}, t::two/big 6..7, t::big/n 6..7, t::two/all 7..{end}"
+        )
     );
     assert_eq!(
-        refused(&given(17)),
-        ["t::big: type/more than 16 values given back"]
+        refused(&given(MAX_KEPT + 1)),
+        ["t::big: type/more than 32 values given back"]
     );
 
     // An expression a plan cannot nest that deep.
