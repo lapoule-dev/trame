@@ -144,6 +144,19 @@ fn a_substream_that_is_not_copied_reads_the_same() {
 }
 
 #[test]
+fn every_word_of_yaml_for_true_and_false_says_the_same() {
+    let with = |value: &str| field(&format!("terminator: 0, consume: {value}"));
+    let [yes, no] = ["true", "false"].map(|value| read(&with(value)));
+    assert_ne!(yes, no);
+    for value in ["True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"] {
+        assert_eq!(read(&with(value)), yes, "{value}");
+    }
+    for value in ["False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"] {
+        assert_eq!(read(&with(value)), no, "{value}");
+    }
+}
+
+#[test]
 fn a_nested_type_and_an_instance_have_their_names_from_their_keys() {
     let source = "
 meta: {id: t}
@@ -291,6 +304,15 @@ fn the_value_switched_on_takes_so_many_bytes_in_the_cases_and_no_more() {
     };
     read(&both(most / 2));
     assert_eq!(refused(&both(most / 2 + 1)), ("switch/_on".into(), 3));
+    // In one expression.
+    let listed = |times: usize| {
+        let items = vec!["_on"; times].join(", ");
+        field(&format!(
+            "type: {{switch-on: '{on}', cases: {{1: 'u([{items}])'}}}}"
+        ))
+    };
+    read(&listed(most));
+    assert_eq!(refused(&listed(most + 1)), ("switch/_on".into(), 3));
 }
 
 #[test]
