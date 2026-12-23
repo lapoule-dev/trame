@@ -39,6 +39,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
 | The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
 | The reading of Kaitai is finished first, speed after it (2026-12-23) | 11.3 |
+| `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
 | A composite takes types as parameters, in the model before the engines read composites | 5.7 |
@@ -134,9 +135,8 @@ keeps the stack in order.
   reports what it read there, and what it chose where nothing settles a
   behaviour.
 - The integrator reads every diff, rebases the branch on the top of the
-  stack, writes the documents and opens the PR. A PR that touches an engine
-  is a draft until its mutation run is in (see Tests); the integrator makes
-  those runs, one at a time.
+  stack, writes the documents and opens the PR. The integrator makes the
+  mutation runs, one at a time and once every ten PRs (see Tests).
 - What a worker had to decide is reported, and goes to section 14 of the
   brief as a reading to confirm.
 - Each worker has a worktree of its own, and each worktree a build
@@ -167,9 +167,12 @@ cargo test
   test fail; say in the PR which behaviours were checked this way.
 - For the two engines, `cargo-mutants` does the breaking: the files of
   `trame-core/src/plan/` and of `trame-jit/src/`, and no others (decision of
-  the maintainer, 2026-12-23). In those a PR touches, every break it makes
-  is caught by a test or stopped as a hang, or the PR says why not. All
-  other code is broken by hand, as above.
+  the maintainer, 2026-12-23). **It runs once every ten PRs**, not for each
+  (decision of the maintainer, 2026-12-23), over what they changed in those
+  files since the last run. Every break it makes is caught by a test or
+  stopped as a hang, or said why not: that is a PR of its own. No PR waits
+  for a run. All other code is broken by hand, as above, and so is that of
+  the engines in the PR that changes it.
 
   ```sh
   cargo install cargo-mutants --locked   # once
