@@ -2620,6 +2620,8 @@ fn refused(source: &str) -> Vec<String> {
 
 const SIZE: &str = "expr/_sizeof of what has no fixed size";
 
+const NO_CONSTANT: &str = "expr/a string compared with no constant";
+
 /// A description that has one of each thing an expression may name, and a
 /// field `x` written from these lines.
 fn with_field(lines: &str) -> String {
@@ -2661,6 +2663,10 @@ seq:
     type: u1
   - id: after
     type: pair
+  - id: end
+    type: str
+    size: 1
+    encoding: ASCII
 instances:
   far:
     pos: 0
@@ -2682,11 +2688,653 @@ types:
     seq:
       - id: p
         type: u1
+      - id: name
+        type: str
+        size: 1
+        encoding: ASCII
 enums:
   kinds:
     1: one
 "
     )
+}
+
+#[test]
+fn a_chunk_is_of_the_type_its_four_characters_choose() {
+    let source = r#"
+meta:
+  id: riff
+  endian: le
+seq:
+  - id: magic
+    contents: RIFF
+  - id: chunks
+    type: chunk
+    repeat: eos
+types:
+  chunk:
+    seq:
+      - id: id
+        type: str
+        size: 4
+        encoding: ASCII
+      - id: size
+        type: u4
+      - id: data
+        size: size
+        type:
+          switch-on: id
+          cases:
+            '"fmt "': format
+            '"LIST"': list
+            '"LISP"': format
+            '"LIST"': format
+            _: other
+  format:
+    seq:
+      - id: tag
+        type: u2
+  list:
+    seq:
+      - id: kind
+        size: 4
+  other:
+    seq:
+      - id: all
+        size-eos: true
+"#;
+    // A mapping has each key once: the case written twice is taken out.
+    let source = source.replacen("            '\"LIST\"': format\n", "", 1);
+    let plan = lowered(&source).plan;
+    let chunk = |id: &str, field: &str, len: usize| {
+        let input = [&b"RIFF"[..], id.as_bytes(), &[4, 0, 0, 0], b"abcd"].concat();
+        let expected = format!(
+            "16: riff/magic 0..4, riff/chunks 4..16, riff/chunks 4..16, riff::chunk/id 4..8, \
+             riff::chunk/size 8..12, riff::chunk/data 12..16, riff::{field} 12..{}",
+            12 + len
+        );
+        assert_eq!(read(&plan, &input), expected, "{id}");
+    };
+    chunk("fmt ", "format/tag", 2);
+    chunk("LIST", "list/kind", 4);
+    chunk("LISP", "format/tag", 2);
+    for other in ["list", "fmt\0", "    ", "xmt ", "LISt"] {
+        chunk(other, "other/all", 4);
+    }
+    // One number is kept for the string, whatever the number of cases.
+    let chunk = plan.rules.iter().find(|rule| rule.name == "riff::chunk");
+    assert_eq!(chunk.unwrap().slots, 2);
+
+    // With no default, bytes that have a size stay bytes.
+    let plain = lowered(&source.replace("            _: other\n", "")).plan;
+    let input = b"RIFFjunk\x01\0\0\0x";
+    assert!(read(&plain, input).ends_with("riff::chunk/data 12..13"));
+    // Four characters that are cut short are no string at all.
+    assert_eq!(read(&plan, b"RIFFfmt"), "no match");
+}
+
+/// The value of bytes as Kaitai takes it: their padding is taken off, then
+/// what follows their terminator.
+fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8> {
+    let mut value = bytes.to_vec();
+    while pad.is_some() && value.last().copied() == pad {
+        value.pop();
+    }
+    if let Some((ender, included)) = ender
+        && let Some(at) = value.iter().position(|byte| *byte == ender)
+    {
+        value.truncate(at + usize::from(included));
+    }
+    value
+}
+
+/// Every word over these letters, up to a length, the short ones first.
+fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
+    let mut all = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..longest {
+        let until = all.len();
+        for at in from..until {
+            for letter in letters {
+                all.push([&all[at][..], &[*letter]].concat());
+            }
+        }
+        from = until;
+    }
+    all
+}
+
+#[test]
+fn a_constant_is_compared_with_the_value_without_padding_and_terminator() {
+    let letters = [b'a', 0, b' '];
+    // Whatever comes first of a constant and of one it starts with.
+    let shortest_first = words(&letters, 3)[1..].to_vec();
+    let longest_first: Vec<_> = shortest_first.iter().rev().cloned().collect();
+    let inputs = words(&letters, 4);
+    for constants in [shortest_first, longest_first] {
+        assert_eq!((constants.len(), inputs.len()), (39, 121));
+        compared_with_each(&constants, &inputs);
+    }
+}
+
+/// Compares bytes of every kind of padding and terminator with these
+/// constants, all at once.
+fn compared_with_each(constants: &[Vec<u8>], inputs: &[Vec<u8>]) {
+    for pad in [None, Some(0), Some(b' ')] {
+        for ender in [None, Some((0, false)), Some((0, true)), Some((b' ', true))] {
+            let mut source = String::from(
+                "meta:\n  id: t\nseq:\n  - id: len\n    type: u1\n  - id: raw\n    size: len\n",
+            );
+            if let Some(pad) = pad {
+                source.push_str(&format!("    pad-right: {pad}\n"));
+            }
+            if let Some((ender, include)) = ender {
+                source.push_str(&format!(
+                    "    terminator: {ender}\n    include: {include}\n"
+                ));
+            }
+            source.push_str("  - id: out\n    type:\n      switch-on: raw\n      cases:\n");
+            for (at, constant) in constants.iter().enumerate() {
+                source.push_str(&format!("        '{constant:?}': c{at}\n"));
+            }
+            source.push_str("types:\n");
+            for at in 0..constants.len() {
+                source.push_str(&format!(
+                    "  c{at}:\n    seq:\n      - id: z\n        size: 0\n"
+                ));
+            }
+            let plan = lowered(&source).plan;
+            for input in inputs {
+                let value = value_of(input, pad, ender);
+                let is = constants.iter().position(|constant| *constant == value);
+                let bytes = [&[input.len() as u8], &input[..], b"rest"].concat();
+                let end = input.len() + 1;
+                let mut expected = format!("{end}: t/len 0..1, t/raw 1..{end}");
+                if let Some(at) = is {
+                    expected.push_str(&format!(", t/out {end}..{end}, t::c{at}/z {end}..{end}"));
+                }
+                let found = read(&plan, &bytes);
+                assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
+            }
+        }
+    }
+}
+
+/// Descriptions that read `x` from these lines, then nothing more if this
+/// holds and one byte `no` if not.
+fn holds(lines: &str, condition: &str) -> Plan {
+    let source = format!(
+        "
+meta:
+  id: t
+  encoding: UTF-8
+seq:
+  - id: x
+{lines}
+  - id: no
+    size: 1
+    if: not ({condition})
+"
+    );
+    lowered(&source).plan
+}
+
+/// Whether the byte `no` of [`holds`] is not read.
+fn held(plan: &Plan, input: &[u8]) -> bool {
+    let input = [input, b"!!!!"].concat();
+    let found = read(plan, &input);
+    assert_ne!(found, "no match", "{input:?}");
+    !found.contains("t/no")
+}
+
+#[test]
+fn bytes_and_strings_are_compared_with_constants() {
+    // Padded, ended by a terminator, by its zero or by the end.
+    let padded = "    type: str\n    size: 4\n    pad-right: 0x20";
+    let is = holds(padded, "x == \"ab\"");
+    let is_not = holds(padded, "\"ab\" != x");
+    for (input, same) in [
+        (b"ab  ", true),
+        (b"abc ", false),
+        (b" ab ", false),
+        (b"ab\0 ", false),
+        (b"a   ", false),
+    ] {
+        assert_eq!(held(&is, input), same, "{input:?}");
+        assert_eq!(held(&is_not, input), !same, "{input:?}");
+    }
+    // The padding is not part of the value: no value ends with it.
+    assert!(!held(&holds(padded, "x == \"ab \""), b"ab  "));
+    assert!(held(&holds(padded, "x == \"\""), b"    "));
+
+    let zero = holds("    type: strz", "x == \"ab\"");
+    assert!(held(&zero, b"ab\0"));
+    assert!(!held(&zero, b"abc\0"));
+    assert!(!held(&zero, b"a\0b\0"));
+    let zero = holds("    type: strz\n    size: 4", "x == \"ab\"");
+    assert!(held(&zero, b"ab\0x"));
+    assert!(!held(&zero, b"abx\0"));
+    let line = "    type: str\n    terminator: 0x0a\n    eos-error: false";
+    let line = holds(line, "x == \"ab\"");
+    assert!(held(&line, b"ab\n"));
+    assert_eq!(read(&line, b"ab"), "2: t/x 0..2");
+    assert_eq!(read(&line, b"b"), "no match");
+    let kept = "    type: str\n    terminator: 0x0a\n    include: true";
+    assert!(held(&holds(kept, "x == \"ab\\n\""), b"ab\n"));
+    assert!(!held(&holds(kept, "x == \"ab\""), b"ab\n"));
+
+    // Up to the end, and bytes that a description fixes.
+    let end = holds("    type: str\n    size-eos: true", "x == \"ab\"");
+    assert_eq!(read(&end, b"ab"), "2: t/x 0..2");
+    assert_eq!(read(&end, b"abc"), "no match");
+    assert!(held(&holds("    contents: ab", "x == [97, 98]"), b"ab"));
+    assert!(!held(&holds("    contents: ab", "x == [97]"), b"ab"));
+    // A list of numbers that are bytes is bytes up to 255.
+    assert!(held(&holds("    size: 2", "x == [0, 0xff]"), b"\0\xff"));
+
+    // The same field in several comparisons keeps one number.
+    let several = holds(
+        "    size: 1",
+        "x == [1] or x == [2] or (x != [3] and x != [4] and x != [1])",
+    );
+    let held: Vec<bool> = (1..6).map(|byte| held(&several, &[byte])).collect();
+    assert_eq!(held, [true, true, false, false, true]);
+    assert_eq!(several.rules[0].slots, 1);
+}
+
+#[test]
+fn a_constant_string_is_compared_in_the_encoding_of_the_field() {
+    let of = |encoding: &str, size: usize, constant: &str| {
+        let lines = format!("    type: str\n    size: {size}\n    encoding: {encoding}");
+        holds(&lines, &format!("x == \"{constant}\""))
+    };
+    for name in ["ASCII", "us-ascii"] {
+        assert!(held(&of(name, 2, "ab"), b"ab"), "{name}");
+    }
+    for name in ["UTF-8", "utf8"] {
+        assert!(held(&of(name, 3, "\u{e9}a"), b"\xc3\xa9a"), "{name}");
+    }
+    let wide = "a\u{1f600}";
+    let (big, little) = (b"\0a\xd8\x3d\xde\x00", b"a\0\x3d\xd8\x00\xde");
+    assert!(held(&of("UTF-16BE", 6, wide), big));
+    assert!(!held(&of("UTF-16BE", 6, wide), little));
+    assert!(held(&of("UTF-16LE", 6, wide), little));
+    assert!(!held(&of("UTF-16LE", 6, wide), big));
+
+    // What is not known to be the same comparison is refused, where the
+    // string is read.
+    let refused_for = |field: &str, constant: &str| {
+        refused(&format!(
+            "
+meta:
+  id: t
+seq:
+  - id: x
+    type: {field}
+  - id: y
+    size: 'x == \"{constant}\" ? 1 : 2'
+"
+        ))
+    };
+    let cases = [
+        (
+            "str\n    size: 1",
+            "a",
+            "none for a string that is compared",
+        ),
+        (
+            "str\n    size: 1\n    encoding: Shift_JIS",
+            "a",
+            "Shift_JIS",
+        ),
+        (
+            "str\n    size: 1\n    encoding: ASCII",
+            "\u{e9}",
+            "cannot write a constant",
+        ),
+        (
+            "str\n    size: 3\n    encoding: UTF-8",
+            "\u{fffd}",
+            "cannot write a constant",
+        ),
+        (
+            "strz\n    encoding: UTF-16LE",
+            "a",
+            "UTF-16LE up to a terminator",
+        ),
+        (
+            "str\n    size: 4\n    terminator: 0\n    encoding: utf-16be",
+            "a",
+            "utf-16be up to a terminator",
+        ),
+    ];
+    for (field, constant, expected) in cases {
+        let expected = format!("t/x: encoding/{expected}");
+        assert_eq!(refused_for(field, constant), [expected], "{field}");
+    }
+}
+
+#[test]
+fn bytes_and_strings_are_checked_where_they_are_read() {
+    let of = |lines: &str| {
+        let source = format!("meta:\n  id: t\n  encoding: ASCII\nseq:\n  - id: x\n{lines}\n");
+        lowered(&source).plan
+    };
+    let yes = |plan: &Plan, inputs: &[&[u8]]| {
+        for input in inputs {
+            let found = read(plan, input);
+            assert!(found.contains(": t/x 0.."), "{input:?}: {found}");
+        }
+    };
+    let no = |plan: &Plan, inputs: &[&[u8]]| {
+        for input in inputs {
+            assert_eq!(read(plan, input), "no match", "{input:?}");
+        }
+    };
+    let eq = of("    size: 2\n    valid: '[1, 2]'");
+    yes(&eq, &[b"\x01\x02", b"\x01\x02\x03"]);
+    no(&eq, &[b"\x01\x03", b"\x02\x02", b"\x01", b""]);
+    // Nothing is kept for it.
+    assert_eq!(eq.rules[0].slots, 0);
+    let any = of("    size: 2\n    valid:\n      any-of:\n        - '[1, 2]'\n        - '[2, 1]'");
+    yes(&any, &[b"\x01\x02", b"\x02\x01"]);
+    no(&any, &[b"\x01\x01", b"\x02\x02"]);
+    let eq = of("    type: str\n    size: 2\n    valid:\n      eq: '\"MZ\"'");
+    yes(&eq, &[b"MZ"]);
+    no(&eq, &[b"ZM"]);
+    let any = of("    type: strz\n    valid:\n      any-of: ['\"MZ\"', '\"ZM\"']");
+    yes(&any, &[b"MZ\0", b"ZM\0"]);
+    no(&any, &[b"MZ", b"MM\0", b"MZM\0", b"M\0"]);
+    // Both, when both are written.
+    let both = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[1]', '[2]']");
+    yes(&both, &[b"\x01"]);
+    no(&both, &[b"\x02"]);
+    let neither = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[2]']");
+    no(&neither, &[b"\x01", b"\x02"]);
+    // The value is checked, not the bytes it stands in.
+    let padded = of("    type: str\n    size: 3\n    pad-right: 0\n    valid: '\"a\"'");
+    yes(&padded, &[b"a\0\0"]);
+    no(&padded, &[b"a\0a", b"ab\0"]);
+    // A value that padding never leaves is never read.
+    let never = of("    size: 1\n    pad-right: 0\n    valid: '[0]'");
+    no(&never, &[b"\0", b"a"]);
+
+    // An expression over the value, and over the field by its name.
+    let expr = of("    type: strz\n    valid:\n      expr: _ != \"\" and x != \"none\"");
+    yes(&expr, &[b"sha1\0", b"non\0"]);
+    no(&expr, &[b"\0", b"none\0"]);
+    // Each element of a repeated field is checked.
+    let each = of("    size: 1\n    valid: '[1]'\n    repeat: expr\n    repeat-expr: 2");
+    yes(&each, &[b"\x01\x01"]);
+    no(&each, &[b"\x01\x02", b"\x02\x01"]);
+    // What the element before was is not remembered.
+    let each =
+        of("    size: 1\n    valid:\n      expr: _ == [1]\n    repeat: expr\n    repeat-expr: 2");
+    yes(&each, &[b"\x01\x01"]);
+    no(&each, &[b"\x01\x02", b"\x02\x01"]);
+    // A field with no name is checked too.
+    let unnamed = "meta:\n  id: t\nseq:\n  - size: 1\n    valid:\n      expr: _ == [1]\n";
+    assert_eq!(reads(unnamed, b"\x01"), "1: t/_unnamed0 0..1");
+    assert_eq!(reads(unnamed, b"\x02"), "no match");
+}
+
+#[test]
+fn a_string_is_compared_from_where_it_is_not_read() {
+    let source = r#"
+meta:
+  id: t
+  encoding: ASCII
+seq:
+  - id: header
+    type: header
+  - id: wide
+    size: 1
+    if: header.magic == "AB" and not is_other
+  - id: body
+    type: body
+  - id: last
+    size: 1
+    if: header.magic != "CD"
+instances:
+  name:
+    value: header.magic
+  alias:
+    value: name
+  is_other:
+    value: alias == "EF"
+types:
+  header:
+    seq:
+      - id: magic
+        type: str
+        size: 2
+      - id: own
+        size: 1
+        if: magic == "CD" or is_ef
+    instances:
+      is_ef:
+        value: magic == "EF"
+  body:
+    seq:
+      - id: inner
+        type: inner
+      - id: b
+        size: 1
+        if: _root.alias == "EF"
+    types:
+      inner:
+        seq:
+          - id: a
+            type:
+              switch-on: _parent._parent.header.magic
+              cases:
+                '"AB"': one
+                '"GH"': two
+      one:
+        seq:
+          - id: o
+            size: 1
+      two:
+        seq:
+          - id: o
+            size: 2
+"#;
+    let plan = lowered(source).plan;
+    let after = |magic: &str| {
+        let found = read(&plan, format!("{magic}0123456789").as_bytes());
+        let head = "t/header 0..";
+        assert!(found.contains(head), "{found}");
+        let names = [
+            "t::header/own",
+            "t/wide",
+            "t::body::one/o",
+            "t::body::two/o",
+            "t::body/b",
+            "t/last",
+        ];
+        let there = names.map(|name| found.contains(&format!("{name} ")));
+        let end: usize = found.split(':').next().unwrap().parse().unwrap();
+        (there, end)
+    };
+    let (yes, no) = (true, false);
+    assert_eq!(after("AB"), ([no, yes, yes, no, no, yes], 5));
+    assert_eq!(after("CD"), ([yes, no, no, no, no, no], 3));
+    assert_eq!(after("EF"), ([yes, no, no, no, yes, yes], 5));
+    assert_eq!(after("GH"), ([no, no, no, yes, no, yes], 5));
+    assert_eq!(after("IJ"), ([no, no, no, no, no, yes], 3));
+
+    // The last element a repetition read, and a member of it.
+    let until = "
+meta:
+  id: t
+  encoding: ASCII
+seq:
+  - id: words
+    type: strz
+    repeat: until
+    repeat-until: _ == \"end\" or _ == \"\"
+  - id: pairs
+    type: pair
+    repeat: until
+    repeat-until: _.name != \"a\"
+types:
+  pair:
+    seq:
+      - id: name
+        type: str
+        size: 1
+      - id: n
+        type: u1
+";
+    let plan = lowered(until).plan;
+    let ends = |input: &[u8]| {
+        let found = read(&plan, input);
+        found.split(':').next().unwrap().to_string()
+    };
+    assert_eq!(ends(b"x\0end\0a1a2b3a4"), "12");
+    assert_eq!(ends(b"\0a1b2b3"), "5");
+    assert_eq!(ends(b"x\0end\0a1a2"), "no match");
+    assert_eq!(ends(b"x\0en\0"), "no match");
+
+    // A string that was not read is no constant, not even the empty one.
+    let absent = "
+meta:
+  id: t
+  encoding: ASCII
+seq:
+  - id: n
+    type: u1
+  - id: s
+    type: strz
+    if: n == 1
+  - id: empty
+    size: 1
+    if: s == \"\"
+  - id: other
+    size: 1
+    if: s != \"a\"
+";
+    assert_eq!(
+        reads(absent, b"\x01\0xy"),
+        "4: t/n 0..1, t/s 1..1, t/empty 2..3, t/other 3..4"
+    );
+    assert_eq!(reads(absent, b"\0xy"), "2: t/n 0..1, t/other 1..2");
+    // In a rule called again, what is kept is of the last string read.
+    let twice = "
+meta:
+  id: t
+  encoding: ASCII
+seq:
+  - id: items
+    type: item
+    repeat: eos
+types:
+  item:
+    seq:
+      - id: k
+        type: str
+        size: 1
+      - id: a
+        size: 1
+        if: k == \"a\"
+";
+    assert_eq!(
+        reads(twice, b"a1ba2"),
+        "5: t/items 0..5, t/items 0..2, t::item/k 0..1, t::item/a 1..2, \
+         t/items 2..3, t::item/k 2..3, t/items 3..5, t::item/k 3..4, t::item/a 4..5"
+    );
+}
+
+#[test]
+fn a_string_compared_outside_is_refused_where_it_cannot_be() {
+    let source = |condition: &str| {
+        format!(
+            "
+meta:
+  id: t
+  encoding: ASCII
+seq:
+  - id: head
+    type: head
+  - id: inner
+    type: inner(1)
+types:
+  head:
+    seq:
+      - id: s
+        type: str
+        size: 1
+      - id: n
+        type: u1
+  inner:
+    params:
+      - id: k
+        type: str
+    seq:
+      - id: x
+        size: 1
+        if: {condition}
+"
+        )
+    };
+    for (condition, expected) in [
+        ("_parent.head.s == \"a\"", "lowered"),
+        (
+            "_parent.head.n == \"a\"",
+            "t::head: expr/a number compared with a string",
+        ),
+        (
+            "_parent.head.s == [1]",
+            "t::head: expr/a string compared with bytes",
+        ),
+        ("_root.head.s.to_i == 1", "t/inner: expr/string: to_i"),
+        ("_parent.head.nope == \"a\"", "t::head: expr/name not found"),
+        (
+            "_parent == \"a\"",
+            "t::inner/x: expr/a structure as a value",
+        ),
+        (
+            "_index == \"a\"",
+            "t::inner/x: expr/a number compared with a string",
+        ),
+        (
+            "k == \"a\"",
+            "t::inner/x: expr/a parameter compared with a string",
+        ),
+    ] {
+        assert_eq!(refused(&source(condition)), [expected], "{condition}");
+    }
+}
+
+#[test]
+fn a_byte_order_is_chosen_by_bytes() {
+    let source = "
+meta:
+  id: t
+seq:
+  - id: signature
+    size: 2
+  - id: body
+    type: body
+types:
+  body:
+    meta:
+      endian:
+        switch-on: _root.signature
+        cases:
+          '[0x49, 0x49]': le
+          '[0x4d, 0x4d]': be
+    seq:
+      - id: n
+        type: u2
+        valid: 1
+";
+    let expected = "4: t/signature 0..2, t/body 2..4, t::body/n 2..4";
+    assert_eq!(reads(source, b"II\x01\0"), expected);
+    assert_eq!(reads(source, b"MM\0\x01"), expected);
+    for input in [b"II\0\x01", b"MM\x01\0", b"MI\x01\0"] {
+        assert_eq!(reads(source, input), "no match");
+    }
 }
 
 #[test]
@@ -2720,9 +3368,38 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    type: u1\n    enum: missing::kinds", "enum/not found"),
         ("    size: kinds::two", "enum/value not found"),
         ("    size: missing::one", "enum/value not found"),
-        ("    size: 1\n    valid: 1", "valid/on bytes"),
-        ("    contents: a\n    valid: 1", "valid/on bytes"),
-        ("    type: strz\n    valid: 1", "valid/on a string"),
+        (
+            "    size: 1\n    valid: 1",
+            "valid/on bytes with other than a constant",
+        ),
+        (
+            "    contents: a\n    valid: '\"a\"'",
+            "valid/on bytes with other than a constant",
+        ),
+        (
+            "    type: strz\n    encoding: ASCII\n    valid: '[97]'",
+            "valid/on a string with other than a constant",
+        ),
+        (
+            "    type: strz\n    encoding: ASCII\n    valid:\n      any-of: ['\"a\"', text]",
+            "valid/on a string with other than a constant",
+        ),
+        (
+            "    size: 1\n    valid:\n      min: '[1]'",
+            "valid/min or max on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      max: '[1]'",
+            "valid/min or max on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      in-enum: true",
+            "valid/in-enum on bytes",
+        ),
+        (
+            "    size: 1\n    valid:\n      expr: _.length == 1",
+            "expr/bytes: length",
+        ),
         ("    type: f4\n    valid: 1", "valid/on a float"),
         ("    type: f4be\n    valid: 1", "valid/on a float"),
         ("    type: pair\n    valid: 1", "valid/on a structure"),
@@ -2732,11 +3409,19 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         (
             "    type:\n      switch-on: n\n      cases:\n        '\"a\"': u1",
-            "switch/case that is not an integer",
+            "expr/a number compared with a string",
         ),
         (
             "    type:\n      switch-on: n\n      cases:\n        n: u1",
-            "switch/case that is not an integer",
+            "switch/case that is not a constant",
+        ),
+        (
+            "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        text: u1",
+            "switch/case that is not a constant",
+        ),
+        (
+            "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        1: u1",
+            "switch/case that is not a constant",
         ),
         (
             "    type:\n      switch-on: n\n      cases:\n        1: str",
@@ -2761,6 +3446,125 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: 1.5", "expr/float"),
         ("    size: '\"a\"'", "expr/string"),
         ("    size: '[1, 2]'", "expr/array"),
+        // Bytes and strings are compared with constants of their own sort,
+        // and that is all that is done with them.
+        ("    size: 'text == text ? 1 : 2'", NO_CONSTANT),
+        ("    size: 'text != pair.name ? 1 : 2'", NO_CONSTANT),
+        ("    size: 'pair.name == pair.name ? 1 : 2'", NO_CONSTANT),
+        (
+            "    size: 'raw == raw ? 1 : 2'",
+            "expr/bytes compared with no constant",
+        ),
+        ("    size: 'text == 1 ? 1 : 2'", NO_CONSTANT),
+        ("    size: '\"a\" == \"a\" ? 1 : 2'", "expr/string"),
+        ("    size: 'text < \"a\" ? 1 : 2'", "expr/order of a string"),
+        (
+            "    size: 'text <= \"a\" ? 1 : 2'",
+            "expr/order of a string",
+        ),
+        ("    size: '\"a\" > text ? 1 : 2'", "expr/order of a string"),
+        ("    size: 'raw >= raw ? 1 : 2'", "expr/order of bytes"),
+        ("    size: text + text", "expr/a string joined to another"),
+        ("    size: n + '\"a\"'", "expr/a string joined to another"),
+        ("    size: '\"a\" * 2'", "expr/string"),
+        (
+            "    size: 'text + \"a\" == \"ab\" ? 1 : 2'",
+            "expr/a computed value compared with a string",
+        ),
+        ("    size: text.to_i", "expr/string: to_i"),
+        ("    size: raw.to_i", "expr/bytes: to_i"),
+        ("    size: text.to_i(16)", "expr/method: to_i"),
+        ("    size: text.reverse", "expr/string: reverse"),
+        ("    size: text.substring(0, 1)", "expr/method: substring"),
+        (
+            "    size: 'text.substring(0, 1) == \"a\" ? 1 : 2'",
+            "expr/method: substring",
+        ),
+        (
+            "    size: 'text.reverse == \"a\" ? 1 : 2'",
+            "expr/string: reverse",
+        ),
+        (
+            "    size: 'text == [97] ? 1 : 2'",
+            "expr/a string compared with bytes",
+        ),
+        (
+            "    size: 'raw == \"a\" ? 1 : 2'",
+            "expr/bytes compared with a string",
+        ),
+        (
+            "    size: 'n == \"a\" ? 1 : 2'",
+            "expr/a number compared with a string",
+        ),
+        (
+            "    size: '_sizeof == \"a\" ? 1 : 2'",
+            "expr/a number compared with a string",
+        ),
+        (
+            "    size: 'real == \"a\" ? 1 : 2'",
+            "expr/a float compared with a string",
+        ),
+        (
+            "    size: 'many == [1] ? 1 : 2'",
+            "expr/an array compared with bytes",
+        ),
+        (
+            "    size: 'pair == [1] ? 1 : 2'",
+            "expr/a structure compared with bytes",
+        ),
+        (
+            "    type: strz\n    encoding: ASCII\n    repeat: expr\n    repeat-expr: 'x == x ? 1 : 2'",
+            "expr/an array as a value",
+        ),
+        // Neither is a list of bytes.
+        ("    size: 'n == [256] ? 1 : 2'", "expr/array"),
+        ("    size: 'n == [] ? 1 : 2'", "expr/array"),
+        (
+            "    size: '_ == \"a\" ? 1 : 2'",
+            "expr/_ where nothing was just read",
+        ),
+        (
+            "    size: '_root == \"a\" ? 1 : 2'",
+            "expr/a structure as a value",
+        ),
+        (
+            "    size: '_io == \"a\" ? 1 : 2'",
+            "expr/a stream as a value",
+        ),
+        (
+            "    size: 'far == \"a\" ? 1 : 2'",
+            "expr/instance read at a position",
+        ),
+        ("    size: 'nope == \"a\" ? 1 : 2'", "expr/name not found"),
+        (
+            "    size: 'loop_c == \"a\" ? 1 : 2'",
+            "instance/defined by itself",
+        ),
+        (
+            "    size: 'many[0] == \"a\" ? 1 : 2'",
+            "expr/element of an array",
+        ),
+        ("    size: 'n.as<u1> == \"a\" ? 1 : 2'", "expr/cast"),
+        (
+            "    size: 'end == \"a\" ? 1 : 2'",
+            "expr/field that is not read yet",
+        ),
+        (
+            "    size: 1\n    if: x == [1]",
+            "expr/field that is not read yet",
+        ),
+        (
+            "    type: f4\n    repeat: until\n    repeat-until: _ == [1]",
+            "expr/a float compared with bytes",
+        ),
+        (
+            "    type: u1\n    repeat: until\n    repeat-until: _ == [1]",
+            "expr/a number compared with bytes",
+        ),
+        (
+            "    size: 1\n    repeat: until\n    repeat-until: _ == _",
+            "expr/bytes compared with no constant",
+        ),
         (
             "    size: 0x1_0000_0000_0000_0000",
             "expr/integer wider than 64 bits",
@@ -2897,7 +3701,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     }
 
     // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw + far + raw\n    process: zlib");
+    let several = with_field("    size: raw - far - raw\n    process: zlib");
     let expected = [
         "t/x: expr/bytes as a value",
         "t/x: expr/instance read at a position",

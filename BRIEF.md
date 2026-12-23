@@ -1021,6 +1021,18 @@ Raised by the decision on what parsing gives (5.9):
     nothing fails there. A divisor that may be zero, in a value given
     back by a structure or handed to one from above, is refused: Kaitai
     works such a value out only if it is used.
+31. **Bytes and strings compared.** A plan keeps numbers: every constant
+    of a description has a number, and a field that is compared keeps the
+    number of the constant it is, or 0. Readings to confirm: the padding
+    is taken off before the terminator is looked for, as the data does;
+    bytes or a string that were not read, their `if` not holding, are
+    equal to no constant, not even the empty one; an empty list `[]` is
+    not taken as bytes; a constant that holds the character U+FFFD is
+    refused, since a decoder gives it for bytes that are no text.
+    Raised while implementing, and not corrected: a string in UTF-16
+    ended by a terminator is ended at the first zero byte, where Kaitai
+    (0.11) ends it at a zero of two bytes. Such a field is read wrongly;
+    comparing one is refused.
 
 ## 15. References
 
