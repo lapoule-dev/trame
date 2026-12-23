@@ -1,6 +1,47 @@
-//! What `valid` says of a float, with the integers of a plan.
+//! Floats: the expressions that are floats, and what `valid` says of one.
 //!
-//! A plan has no float: one travels as its bits. Their order is that of
+//! A plan has no type for a float: one is the 64 bits of a float of eight
+//! bytes, in a slot like any number, and nothing in the slot says so. The
+//! lowering does: before an expression is written it is asked what it is
+//! ([`Nature`]), from the description alone. A number written with a
+//! point is a float, and so are a field that reads one, a parameter of
+//! that type, what is worked out from a float by `+ - * /` or `-`, the
+//! side of a `?:` when either side is one, and what a computed instance
+//! or a member of a structure is when its own value is one.
+//!
+//! An integer that meets a float becomes the nearest float, and the
+//! operation is that of floats; comparing a float gives a condition.
+//! `to_i` cuts a float toward zero. A float that no integer of 64 bits
+//! holds, or that is no number, has none: there is no match, only where
+//! Kaitai looks for it, as for a division by zero. Dividing a float by
+//! zero is no error: it gives an infinity, or what is no number.
+//!
+//! A float of four bytes is kept as the same float of eight: where a
+//! field that an expression names is read, and where an element is read
+//! again. So every float in a slot, handed to a rule or given back by
+//! one is of eight bytes, whatever was read.
+//!
+//! What takes an integer refuses a float, by name: a size, a count, a
+//! condition, a place, a parameter that is an integer. An expression is
+//! written as a float only when whoever takes it was told that it is one
+//! ([`Floats`]), so a float never passes for an integer: what the
+//! lowering cannot tell is taken for an integer, and the float inside it
+//! is then refused where it is read.
+//!
+//! A value that a rule hands another, or gives back to it, is a float
+//! when the rule that works it out writes it as one. It is handed to
+//! what takes it for the same alone: a float where an integer is taken,
+//! or an integer where a float is, is refused each time it is handed.
+//!
+//! Refused as well: the remainder of a float, a float in an operation on
+//! bits or on conditions, a float seen as another type, any method of a
+//! float but `to_i`, an element of a list of floats written out, and
+//! `_` for a float that has no name.
+//!
+//! # What `valid` says of a float
+//!
+//! It is said with the integers of a plan, from the bits as they were
+//! read. Their order is that of
 //! the floats all the same once the sign is set apart, because the other
 //! bits grow with the size of the number. So a float has a place on a
 //! line of integers: its bits without the sign, counted downwards below
@@ -15,14 +56,69 @@
 //! between two of them, and nothing is equal to it.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
-use crate::expr::Expr;
-use crate::model::{Number, Valid, What};
-use crate::plan::build::{check, num, set, slot};
-use crate::plan::{Num, Op};
+use crate::expr::{self, BinOp, Expr, UnOp};
+use crate::model::{Attr, Instance, InstanceBody, Number, Param, Valid, ValueType, What};
+use crate::plan::build::{check, float as float_of, num, set, slot};
+use crate::plan::{Num, NumOp, Op};
 
 use super::Lowerer;
-use super::scope::Scope;
+use super::casts::{Cast, seen};
+use super::divisions::under;
+use super::fields::sort;
+use super::later::IN_THE_END;
+use super::once::either;
+use super::scope::{It, Scope};
+
+/// A float where an integer is taken.
+const WANTED: &str = "expr/a float where an integer is wanted";
+
+/// A float in an operation that integers and conditions have alone.
+const BITS: &str = "expr/bits or logic on a float";
+
+/// How many expressions inside one another are looked through to tell
+/// what one is, computed instances and members included. Past that it is
+/// not known, and what is not known to be a float is not taken for one.
+const LEVELS: usize = 4 * expr::MAX_DEPTH;
+
+/// The first float that is too great for an integer of 64 bits: 2^63.
+const PAST: f64 = 9_223_372_036_854_775_808.0;
+
+/// What an expression is, as far as a float may be it or be found
+/// through it.
+#[derive(Clone, Copy, PartialEq)]
+enum Nature {
+    Float,
+    /// An array of floats.
+    Floats,
+    /// A structure of this type.
+    Structure(usize),
+    /// An array of structures of this type.
+    Structures(usize),
+    /// No float, and nothing a float is named through: an integer, a
+    /// condition, bytes, a string, a stream.
+    Plain,
+    /// It cannot be told: a member of a structure whose type is not
+    /// known, or what is nested too deep. It is taken for an integer.
+    Unknown,
+}
+
+/// What the lowering keeps of floats.
+#[derive(Default)]
+pub(super) struct Floats {
+    /// Whether the library has a float at all: a field or a parameter
+    /// that is one, or one written out in a computed instance. Looked
+    /// for once.
+    any: Option<bool>,
+    /// What each computed instance is, as a type and the place of the
+    /// instance in it. Nothing while it is being looked for.
+    values: HashMap<(usize, usize), Option<Nature>>,
+    /// How deep the expression is that may be a float: whoever takes it
+    /// knows that it is one. The first float written at that depth is the
+    /// one, and none below it.
+    open: Option<usize>,
+}
 
 /// The place of a float of eight bytes.
 fn place(value: f64) -> i64 {
@@ -134,5 +230,487 @@ impl Lowerer<'_> {
             ops.push(check(any));
         }
         ops
+    }
+}
+
+/// Whether what an attribute reads is a float. One of the types that a
+/// field chooses from is none that an expression can name.
+fn reads_float(what: &What) -> bool {
+    sort(what) == Some("a float")
+}
+
+/// Whether a float is written out in an expression.
+fn writes_float(expr: &Expr) -> bool {
+    let any = |items: &[Expr]| items.iter().any(writes_float);
+    match expr {
+        Expr::Float(_) => true,
+        Expr::Member(base, _) | Expr::Cast(base, _) | Expr::Unary(_, base) => writes_float(base),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => writes_float(a) || writes_float(b),
+        Expr::Ternary(a, b, c) => [a, b, c].into_iter().any(|one| writes_float(one)),
+        Expr::Call(base, _, args) => writes_float(base) || any(args),
+        Expr::Array(items) | Expr::Interp(items) => any(items),
+        _ => false,
+    }
+}
+
+/// Whether a parameter is a float.
+fn takes_float(param: &Param) -> bool {
+    matches!(&param.ty, Some(ValueType::Number(number))
+        if sort(&What::Number(*number)) == Some("a float"))
+}
+
+/// An operation of a plan on these numbers: worked out here when both
+/// are written out, by the definition that both engines follow.
+fn worked(op: NumOp, a: Num, b: Num) -> Num {
+    match (&a, &b) {
+        (Num::Const(a), Num::Const(b)) => num(op.apply(*a, *b)),
+        _ => Num::Bin(op, Box::new(a), Box::new(b)),
+    }
+}
+
+/// What makes the bits of a float of four bytes, kept in a slot as they
+/// were read, those of the same float of eight bytes. Nothing for
+/// anything else that is read.
+pub(super) fn widened(what: &What, kept: Option<usize>) -> Option<Op> {
+    let narrow = sort(what) == Some("a float") && !wide(what);
+    let kept = kept.filter(|_| narrow)?;
+    Some(set(kept, worked(NumOp::FromSingle, slot(kept), num(0))))
+}
+
+impl Lowerer<'_> {
+    /// Whether the library has a float at all. In one that has none, only
+    /// a number written out with a point is a float, and it is seen where
+    /// it is written: no name is looked up.
+    fn any_float(&mut self) -> bool {
+        if let Some(any) = self.floats.any {
+            return any;
+        }
+        let read = |instance: &Instance| match &instance.body {
+            InstanceBody::Read { attr, .. } => reads_float(&attr.what),
+            InstanceBody::Value { value, .. } => writes_float(value),
+        };
+        let any = self.nodes.iter().any(|node| {
+            let ty = node.ty;
+            ty.params.iter().any(takes_float)
+                || ty.seq.iter().any(|attr| reads_float(&attr.what))
+                || ty.instances.iter().any(read)
+        });
+        self.floats.any = Some(any);
+        any
+    }
+
+    /// What an expression is, as a type writes it. `it` is the place of
+    /// the field that `_` stands for, and `left` how many levels may still
+    /// be looked through.
+    fn nature(&mut self, ty: usize, it: Option<usize>, expr: &Expr, left: usize) -> Nature {
+        let Some(left) = left.checked_sub(1) else {
+            return Nature::Unknown;
+        };
+        match expr {
+            Expr::Float(_) => Nature::Float,
+            Expr::Name(name) => self.named(ty, it, name, left),
+            Expr::Array(items) => {
+                let mut items = items.iter();
+                match items.any(|item| self.nature(ty, it, item, left) == Nature::Float) {
+                    true => Nature::Floats,
+                    false => Nature::Plain,
+                }
+            }
+            Expr::Unary(UnOp::Neg, inner) => match self.nature(ty, it, inner, left) {
+                Nature::Float => Nature::Float,
+                _ => Nature::Plain,
+            },
+            Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
+                let a = self.nature(ty, it, a, left);
+                match a == Nature::Float || self.nature(ty, it, b, left) == Nature::Float {
+                    true => Nature::Float,
+                    false => Nature::Plain,
+                }
+            }
+            // One side is enough: the other is then made a float.
+            Expr::Ternary(_, then, other) => {
+                let then = self.nature(ty, it, then, left);
+                match then == Nature::Float || self.nature(ty, it, other, left) == Nature::Float {
+                    true => Nature::Float,
+                    false => Nature::Unknown,
+                }
+            }
+            Expr::Cast(_, written) => match self.cast(ty, written) {
+                Cast::Type(seen) => Nature::Structure(seen),
+                _ => Nature::Plain,
+            },
+            Expr::Member(base, name) => {
+                if let Some(seen) = seen(name) {
+                    return Nature::Structure(seen);
+                }
+                let base = self.nature(ty, it, base, left);
+                match (base, name.as_str()) {
+                    (base, IN_THE_END) => base,
+                    (Nature::Structure(of), _) => self.named(of, None, name, left),
+                    (Nature::Floats, "first" | "last" | "min" | "max") => Nature::Float,
+                    (Nature::Structures(of), "first" | "last") => Nature::Structure(of),
+                    (Nature::Unknown, _) => Nature::Unknown,
+                    _ => Nature::Plain,
+                }
+            }
+            Expr::Index(base, _) => match self.nature(ty, it, base, left) {
+                Nature::Floats => Nature::Float,
+                Nature::Structures(of) => Nature::Structure(of),
+                Nature::Unknown => Nature::Unknown,
+                _ => Nature::Plain,
+            },
+            _ => Nature::Plain,
+        }
+    }
+
+    /// What a name is in a type: looked up as a name is where it is
+    /// written, a parameter before a field, a field before an instance.
+    fn named(&mut self, ty: usize, it: Option<usize>, name: &str, left: usize) -> Nature {
+        if !self.any_float() {
+            return Nature::Plain;
+        }
+        if let Some(seen) = seen(name) {
+            return Nature::Structure(seen);
+        }
+        match name {
+            "_" => {
+                let read = it.and_then(|place| self.read_at_place(ty, place));
+                return read.map_or(Nature::Plain, |attr| self.nature_read(ty, attr, true));
+            }
+            "_root" => return Nature::Structure(self.top(ty)),
+            "_parent" => return self.above[ty].map_or(Nature::Unknown, Nature::Structure),
+            "_index" | "_io" | "_sizeof" => return Nature::Plain,
+            _ => {}
+        }
+        let node = self.nodes[ty].ty;
+        if let Some(param) = node.params.iter().find(|param| param.id == name) {
+            return self.nature_handed(ty, param);
+        }
+        let is = |attr: &&Attr| attr.id.as_deref() == Some(name);
+        if let Some(attr) = node.seq.iter().find(is) {
+            return self.nature_read(ty, attr, false);
+        }
+        let Some(index) = node.instances.iter().position(|one| one.id == name) else {
+            return Nature::Plain;
+        };
+        let value = match &node.instances[index].body {
+            InstanceBody::Read { attr, .. } => return self.nature_read(ty, attr, false),
+            InstanceBody::Value { value, .. } => value,
+        };
+        match self.floats.values.get(&(ty, index)) {
+            Some(Some(known)) => return *known,
+            // It is worked out from itself.
+            Some(None) => return Nature::Unknown,
+            None => {}
+        }
+        self.floats.values.insert((ty, index), None);
+        let found = self.nature(ty, None, value, left);
+        // Kept even when it is not known, so that an instance is the same
+        // thing to whoever hands it and to whoever takes it.
+        self.floats.values.insert((ty, index), Some(found));
+        found
+    }
+
+    /// The attribute that is read at a place of a type, if one is.
+    fn read_at_place(&self, ty: usize, place: usize) -> Option<&Attr> {
+        let ty = self.nodes[ty].ty;
+        match (ty.seq.get(place), place.checked_sub(ty.seq.len())) {
+            (Some(attr), _) => Some(attr),
+            (None, Some(index)) => match &ty.instances.get(index)?.body {
+                InstanceBody::Read { attr, .. } => Some(attr),
+                InstanceBody::Value { .. } => None,
+            },
+            (None, None) => None,
+        }
+    }
+
+    /// What a field of a type reads: `one` for a single element of it.
+    fn nature_read(&self, ty: usize, attr: &Attr, one: bool) -> Nature {
+        let many = attr.repeat.is_some() && !one;
+        match (sort(&attr.what), self.type_of(ty, &attr.what), many) {
+            (Some("a float"), _, false) => Nature::Float,
+            (Some("a float"), _, true) => Nature::Floats,
+            (_, Some(of), false) => Nature::Structure(of),
+            (_, Some(of), true) => Nature::Structures(of),
+            // One of several types, or a type that is not found.
+            (Some("a structure"), None, _) => Nature::Unknown,
+            _ => Nature::Plain,
+        }
+    }
+
+    /// What a parameter of a type is, by the type it is given.
+    fn nature_handed(&self, ty: usize, param: &Param) -> Nature {
+        let one = |value: &ValueType| match value {
+            ValueType::Number(number) if sort(&What::Number(*number)).is_some() => Nature::Float,
+            ValueType::User(path) => match self.find_type(ty, path) {
+                Some(of) => Nature::Structure(of),
+                None => Nature::Unknown,
+            },
+            ValueType::Struct | ValueType::Any => Nature::Unknown,
+            _ => Nature::Plain,
+        };
+        match &param.ty {
+            None => Nature::Plain,
+            Some(ValueType::Array(inner)) => match one(inner) {
+                Nature::Float => Nature::Floats,
+                Nature::Structure(of) => Nature::Structures(of),
+                other => other,
+            },
+            Some(value) => one(value),
+        }
+    }
+
+    /// Whether an expression is a float where it is written.
+    fn is_float(&mut self, scope: &Scope, expr: &Expr) -> bool {
+        let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
+        self.nature(scope.ty, it, expr, LEVELS) == Nature::Float
+    }
+
+    /// What is written with one float let through: the first expression
+    /// that is a float, one level down from here. An integer written there
+    /// before it leaves it to the float, and what is deeper is not asked.
+    fn opening(
+        &mut self,
+        scope: &mut Scope,
+        write: impl FnOnce(&mut Self, &mut Scope) -> Num,
+    ) -> Num {
+        let around = self.floats.open.replace(scope.depth + 1);
+        let value = write(self, scope);
+        self.floats.open = around;
+        value
+    }
+
+    /// A number that is taken as a float: itself when it is one, and the
+    /// nearest float to an integer.
+    fn real(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        match self.is_float(scope, expr) {
+            true => self.opening(scope, |lowerer, scope| lowerer.num(scope, expr)),
+            false => worked(NumOp::FromInt, self.num(scope, expr), num(0)),
+        }
+    }
+
+    /// What a call hands for a parameter that is a number: a float for one
+    /// that is a float, and an integer for any other.
+    pub(super) fn argued(&mut self, scope: &mut Scope, param: &Param, arg: &Expr) -> Num {
+        match takes_float(param) {
+            true => self.real(scope, arg),
+            false => self.num(scope, arg),
+        }
+    }
+
+    /// Refuses a value that is handed as what whoever takes it does not
+    /// take it for. `key` is the value for the type `ty`, which takes a
+    /// float when the key is one there, and `written` is the same as the
+    /// rule being written writes it. It is asked each time a value is
+    /// handed: one that was worked out for another key is handed as it
+    /// was written then.
+    pub(super) fn handed_as(&mut self, scope: &Scope, (ty, key): (usize, &Expr), written: &Expr) {
+        if !self.any_float() {
+            return;
+        }
+        let wanted = self.nature(ty, None, key, LEVELS) == Nature::Float;
+        let written = self.written(written);
+        match (wanted, self.is_float(scope, written)) {
+            (true, false) => self.refuse(scope, "expr/an integer handed where a float is taken"),
+            (false, true) => self.refuse(scope, WANTED),
+            _ => {}
+        }
+    }
+
+    /// A value that a type gives back or is handed, worked out where it
+    /// is handed: a float when it is written as one, whoever takes it.
+    pub(super) fn handed_out(&mut self, scope: &mut Scope, written: &Expr) -> Num {
+        match self.any_float() && self.is_float(scope, written) {
+            true => self.opening(scope, |lowerer, scope| lowerer.worked_out(scope, written)),
+            false => self.worked_out(scope, written),
+        }
+    }
+
+    /// Whether a float is let through for the expression being written
+    /// here: what it names may be one.
+    fn taking(&self, scope: &Scope) -> bool {
+        self.floats.open == Some(scope.depth + 1)
+    }
+
+    /// What an attribute reads when no slot keeps it for the expression
+    /// being written: neither an integer, nor a float where one is let
+    /// through.
+    pub(super) fn not_kept(&self, scope: &Scope, what: &What) -> Option<&'static str> {
+        sort(what).filter(|sort| *sort != "a float" || !self.taking(scope))
+    }
+
+    /// An expression that floats decide: an operation on a float, a float
+    /// where none may be, or a float that is named. Nothing for an
+    /// expression that is written as any other: every one that is no
+    /// float and has none to work on.
+    pub(super) fn float(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Num> {
+        // In a library without a float, only a number written with a point
+        // is one.
+        if !self.any_float() && !writes_float(expr) {
+            return None;
+        }
+        let float = self.is_float(scope, expr);
+        let open = float && self.floats.open == Some(scope.depth);
+        if open {
+            self.floats.open = None;
+        }
+        let value = match expr {
+            Expr::Unary(op, inner) if self.is_float(scope, inner) => match op {
+                UnOp::Neg if open => {
+                    let inner = self.real(scope, inner);
+                    worked(NumOp::FSub, float_of(-0.0), inner)
+                }
+                UnOp::Neg => self.bad(scope, WANTED),
+                UnOp::BitNot | UnOp::Not => self.bad(scope, BITS),
+            },
+            // Bytes and strings come first, as they do for integers.
+            Expr::Binary(op, a, b) if self.is_float(scope, a) || self.is_float(scope, b) => {
+                match self.on_texts(scope, *op, a, b) {
+                    Some(said) => said,
+                    None => self.mixed(scope, open, *op, a, b),
+                }
+            }
+            // A condition that is a float is refused where it is written.
+            Expr::Ternary(cond, then, other) if float => match open {
+                true => self.one_of_two(scope, cond, then, other),
+                false => self.bad(scope, WANTED),
+            },
+            // A member that no description writes is asked of the value
+            // itself.
+            Expr::Member(base, name) if !name.contains(' ') && self.is_float(scope, base) => {
+                match name.as_str() {
+                    "to_i" => self.cut(scope, base),
+                    _ => self.bad(scope, format!("expr/method: {name}")),
+                }
+            }
+            Expr::Cast(base, _) if self.is_float(scope, base) => {
+                self.bad(scope, "expr/cast of a float")
+            }
+            // Which element, at any place of what is written.
+            _ if self.float_inside(scope, expr) => self.bad(scope, WANTED),
+            _ if !float => return None,
+            _ if !open => self.bad(scope, WANTED),
+            Expr::Index(base, _) | Expr::Member(base, _) if matches!(**base, Expr::Array(_)) => {
+                self.bad(scope, "expr/element of a list of floats written out")
+            }
+            Expr::Name(name) => self.named_float(scope, name),
+            // Written another way, it is the same float.
+            Expr::Member(base, name) => self.opening(scope, |lowerer, scope| {
+                lowerer.member(scope, expr, base, name)
+            }),
+            // The rule keeps the element as it does an integer.
+            Expr::Index(..) => {
+                self.opening(scope, |lowerer, scope| lowerer.element_of(scope, expr))
+            }
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// Whether an element is asked for at a place that is a float, in
+    /// what a member or an element is taken of.
+    fn float_inside(&mut self, scope: &Scope, mut expr: &Expr) -> bool {
+        loop {
+            expr = match expr {
+                Expr::Index(_, at) if self.is_float(scope, at) => return true,
+                Expr::Index(base, _) | Expr::Member(base, _) | Expr::Cast(base, _) => base,
+                _ => return false,
+            };
+        }
+    }
+
+    /// A name that is a float, where one may be.
+    fn named_float(&mut self, scope: &mut Scope, name: &str) -> Num {
+        if name == "_" {
+            // The float just read is kept under the name of its field,
+            // once something asks for it as a number: an instance that
+            // has the name of a field cannot be named.
+            let place = scope.place();
+            let kept = self.name_at(scope.ty, place);
+            let fields = self.nodes[scope.ty].ty.seq.len();
+            let named = place < fields || self.instance_at(scope.ty, kept) == Some(place);
+            return match scope.held.get(kept) {
+                _ if kept.is_empty() || !named => {
+                    self.bad(scope, "expr/a float that has no name as a value")
+                }
+                Some(&held) => slot(held),
+                None if self.kept.insert((scope.ty, kept.to_string())) => {
+                    self.changed = true;
+                    num(0)
+                }
+                None => self.bad(scope, "expr/a float as a value"),
+            };
+        }
+        // The value of a computed instance is written next: it is a float
+        // as the instance is.
+        self.opening(scope, |lowerer, scope| lowerer.name(scope, name))
+    }
+
+    /// An operation of two numbers one of which is a float.
+    fn mixed(&mut self, scope: &mut Scope, open: bool, op: BinOp, a: &Expr, b: &Expr) -> Num {
+        let (with, gives_float) = match op {
+            BinOp::Add => (NumOp::FAdd, true),
+            BinOp::Sub => (NumOp::FSub, true),
+            BinOp::Mul => (NumOp::FMul, true),
+            BinOp::Div => (NumOp::FDiv, true),
+            BinOp::Eq => (NumOp::FEq, false),
+            BinOp::Ne => (NumOp::FNe, false),
+            BinOp::Lt | BinOp::Gt => (NumOp::FLt, false),
+            BinOp::Le | BinOp::Ge => (NumOp::FLe, false),
+            BinOp::Rem => return self.bad(scope, "expr/remainder of a float"),
+            _ => return self.bad(scope, BITS),
+        };
+        if gives_float && !open {
+            return self.bad(scope, WANTED);
+        }
+        let a = self.real(scope, a);
+        let b = self.real(scope, b);
+        match op {
+            BinOp::Gt | BinOp::Ge => worked(with, b, a),
+            _ => worked(with, a, b),
+        }
+    }
+
+    /// One float or another, by a condition: written as it is for
+    /// integers, the bits of the one that is chosen being kept as they
+    /// are.
+    fn one_of_two(&mut self, scope: &mut Scope, cond: &Expr, then: &Expr, other: &Expr) -> Num {
+        let cond = self.num(scope, cond);
+        let refused = cond.clone().is(0);
+        let mark = scope.mark();
+        let then = self.real(scope, then);
+        scope.only(mark, &cond);
+        let mark = scope.mark();
+        let other = self.real(scope, other);
+        scope.only(mark, &refused);
+        let then = under(then, &cond);
+        let other = under(other, &refused);
+        either(cond, then, other)
+    }
+
+    /// A float cut toward zero to the integer it holds. One that no
+    /// integer of 64 bits holds, or that is no number, is no match.
+    fn cut(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
+        let value = match self.real(scope, whole) {
+            Num::Const(bits) => {
+                let value = f64::from_bits(bits as u64);
+                if !(-PAST..PAST).contains(&value) {
+                    scope.demand(num(0), Vec::new());
+                }
+                return num(NumOp::ToInt.apply(bits, 0));
+            }
+            // Written three times below: once is enough for what is not
+            // a slot already.
+            Num::Slot(kept) => slot(kept),
+            heavy => {
+                let kept = scope.borrow();
+                scope.before.push(set(kept, heavy));
+                slot(kept)
+            }
+        };
+        let least = worked(NumOp::FLe, float_of(-PAST), value.clone());
+        let most = worked(NumOp::FLt, value.clone(), float_of(PAST));
+        scope.demand(least & most, Vec::new());
+        worked(NumOp::ToInt, value, num(0))
     }
 }

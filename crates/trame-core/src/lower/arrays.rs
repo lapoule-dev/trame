@@ -14,6 +14,7 @@ use crate::plan::{Num, Op};
 use super::bits::in_bits;
 use super::casts::seen;
 use super::fields::sort;
+use super::floats::widened;
 use super::names::Found;
 use super::numbers::reads_here;
 use super::paths::{
@@ -295,7 +296,7 @@ impl<'a> Lowerer<'a> {
         }
         let asked = &rest[usize::from(cast.is_some())..];
         let one = cast.is_some() || matches!(attr.what, What::User { .. });
-        match (sort(&attr.what), one, asked) {
+        match (self.not_kept(scope, &attr.what), one, asked) {
             (None, _, [] | ["to_i"]) => {}
             (None, _, [WHICH]) => return self.unlike(scope, "a number"),
             (None, _, [name, ..]) => return self.bad(scope, format!("expr/method: {name}")),
@@ -444,7 +445,7 @@ impl<'a> Lowerer<'a> {
     fn latest(&mut self, scope: &mut Scope, array: &Array, rest: &[&str]) -> Num {
         let attr = self.attr_at(array.owner, array.field);
         let name = self.name_at(array.owner, array.field);
-        let value = match sort(&attr.what) {
+        let value = match self.not_kept(scope, &attr.what) {
             None => {
                 self.changed |= self.kept.insert((scope.ty, name.to_string()));
                 scope.held.get(name).map_or(num(0), |held| slot(*held))
@@ -569,6 +570,7 @@ impl<'a> Lowerer<'a> {
             .as_ref()
             .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
         let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
+        one.extend(widened(&attr.what, number));
         let single = Attr {
             repeat: None,
             cond: None,

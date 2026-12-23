@@ -352,7 +352,12 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
             "expr/array: max of strings",
         ),
         ("size: 2", "a.min", "expr/array: min of bytes"),
-        ("type: f4", "a.max", "expr/array: max of floats"),
+        (
+            "type: f4",
+            "a.max",
+            "expr/a float where an integer is wanted",
+        ),
+        ("type: f4", "a.max.to_i", "expr/array: max of floats"),
         ("type: piece", "a.min", "expr/array: min of structures"),
         // What an array has no method for.
         ("type: u1", "a.sum", "expr/array: sum"),
@@ -664,11 +669,15 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("n.as<u1[]>.size", "expr/cast to an array"),
         // Nor is an element that is no number.
         ("words[0]", "expr/string"),
-        ("reals.first", "expr/float"),
+        ("reals.first", "expr/a float where an integer is wanted"),
         ("both.last", "expr/a structure as a value"),
         // The order of strings, and floats, are not worked out.
         ("words.max", "expr/array: max of strings"),
-        ("reals.min", "expr/array: min of floats"),
+        ("reals.min", "expr/a float where an integer is wanted"),
+        (
+            "reals.min.to_i",
+            "expr/element of a list of floats written out",
+        ),
         ("both.min", "expr/array: min of structures"),
         ("[[1], [2000]].max", "expr/array: max of arrays"),
         ("[n, \"a\"].min", "expr/array: min of strings"),

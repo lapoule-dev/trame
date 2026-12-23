@@ -1258,7 +1258,7 @@ types:
     };
     for (value, expected) in [
         ("strings.min", "expr/array: min of strings"),
-        ("reals.max", "expr/array: max of floats"),
+        ("reals.max", "expr/a float where an integer is wanted"),
         ("a.length", "expr/array: length"),
         ("a", "expr/an array as a value"),
         ("a[0].foo", "expr/method: foo"),
@@ -1276,7 +1276,7 @@ types:
             "strings[n] == \"a\" ? 1 : 2",
             "expr/element that is a string at a place that is not a constant",
         ),
-        ("reals.last", "expr/element that is a float"),
+        ("reals.last", "expr/a float where an integer is wanted"),
         ("text[0]", "expr/element of a string"),
         ("n[0]", "expr/element of an array"),
         ("far.sum", "expr/array: sum"),

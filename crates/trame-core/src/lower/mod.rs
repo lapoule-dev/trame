@@ -680,6 +680,8 @@ struct Lowerer<'a> {
     composites: composites::Composites,
     /// What is asked for later than it is handed.
     later: later::Later,
+    /// What is known of floats.
+    floats: floats::Floats,
 }
 
 impl<'a> Lowerer<'a> {
@@ -749,6 +751,7 @@ impl<'a> Lowerer<'a> {
             texts: text::Texts::default(),
             composites: composites::Composites::default(),
             later: later::Later::default(),
+            floats: floats::Floats::default(),
         };
         // The types of every use of a composite are types like the others
         // from here on.

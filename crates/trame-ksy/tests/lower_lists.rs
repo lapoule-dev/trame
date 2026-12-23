@@ -166,7 +166,7 @@ types:
 fn what_a_list_cannot_give_is_refused_by_name() {
     let cases = [
         (r#"["a", "b"]"#, "expr/string"),
-        ("[1.5, 2.5]", "expr/float"),
+        ("[1.5, 2.5]", "expr/a float where an integer is wanted"),
         ("[[1], [2]]", "expr/array"),
     ];
     for (list, expected) in cases {

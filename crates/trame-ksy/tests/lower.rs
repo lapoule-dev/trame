@@ -3403,7 +3403,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    terminator: 0\n    include: true\n    consume: false",
             "attr/terminator kept and not consumed",
         ),
-        ("    size: 1.5", "expr/float"),
+        ("    size: 1.5", "expr/a float where an integer is wanted"),
         ("    size: '\"a\"'", "expr/string"),
         ("    size: '[1, 2]'", "expr/array"),
         // Bytes and strings are compared with their own sort, and that is
@@ -3575,7 +3575,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: many", "expr/an array as a value"),
         ("    size: raw", "expr/bytes as a value"),
         ("    size: text", "expr/a string as a value"),
-        ("    size: real", "expr/a float as a value"),
+        ("    size: real", "expr/a float where an integer is wanted"),
         ("    size: pair", "expr/a structure as a value"),
         ("    size: later", "expr/field that is not read yet"),
         (
@@ -3735,7 +3735,7 @@ types:
         (
             "        size: f",
             given,
-            "t::inner/y: expr/parameter that is not an integer",
+            "t::inner/y: expr/a float where an integer is wanted",
         ),
         (
             "        size: s.length",
