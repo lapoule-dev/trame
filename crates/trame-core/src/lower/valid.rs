@@ -1,6 +1,8 @@
 //! What `valid` says a number must be, as checks after the field. What it
-//! says of bytes and strings is looked for before, with their constants
-//! and in their order.
+//! says of bytes and strings with a constant is looked for before, with
+//! their constants and in their order; with anything else, it is checked
+//! after them, as a comparison of two values.
+//!
 //! Of a structure it says what holds once the structure is read: an
 //! expression that names what the structure gives back (`_.len`). What it
 //! says of a float is in the module of floats.
@@ -12,11 +14,14 @@ use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::bytes::text;
+use super::constants::all_fixed;
 use super::divisions::under;
 use super::fields::nothing;
 use super::numbers::word;
+use super::order::bound_of;
 use super::scope::{It, Scope};
 use super::unsigned::{may_read, signs_apart};
+use super::values::said;
 
 impl Lowerer<'_> {
     /// What a number must be, as checks after it.
@@ -106,6 +111,68 @@ impl Lowerer<'_> {
         }
     }
 
+    /// What `valid` says of bytes or of a string that is not looked for
+    /// ahead of them, as checks after the field: each compares the value
+    /// that was just read with another.
+    fn valid_beside(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        valid: &Valid,
+        sort: &'static str,
+    ) -> Vec<Op> {
+        let encoding = match &attr.what {
+            What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(scope.ty)),
+            _ => None,
+        };
+        let beside = |op, with: &Expr| {
+            let read = Expr::Name("_".into());
+            Expr::Binary(op, Box::new(read), Box::new(with.clone()))
+        };
+        // Another value of the same sort, to compare them.
+        let alike = |with: &&Expr| self.is_value(scope, with).as_ref().map(said) == Some(sort);
+        let said = [&valid.eq, &valid.min, &valid.max].into_iter().flatten();
+        let all: Vec<&Expr> = said.chain(&valid.any_of).collect();
+        if !all.iter().all(alike) {
+            self.refuse(scope, format!("valid/on {sort} with other than a constant"));
+            return Vec::new();
+        }
+        let mut said = Vec::new();
+        if let Some(eq) = &valid.eq
+            && all_fixed(sort, std::slice::from_ref(eq)).is_none()
+        {
+            said.push(beside(BinOp::Eq, eq));
+        }
+        for (op, bound) in [(BinOp::Ge, &valid.min), (BinOp::Le, &valid.max)] {
+            if let Some(bound) = bound
+                && bound_of(bound, (sort, encoding.as_deref())) == Ok(None)
+            {
+                said.push(beside(op, bound));
+            }
+        }
+        if all_fixed(sort, &valid.any_of).is_none() {
+            // Kaitai stops at the first that is the value. Two by two, for
+            // an expression that is no deeper than it has to be.
+            let same = valid.any_of.iter().map(|one| beside(BinOp::Eq, one));
+            let mut any: Vec<Expr> = same.collect();
+            while any.len() > 1 {
+                let or = |a, b| Expr::Binary(BinOp::Or, Box::new(a), Box::new(b));
+                let pair = |pair: &[Expr]| pair.iter().cloned().reduce(or);
+                any = any.chunks(2).filter_map(pair).collect();
+            }
+            said.extend(any);
+        }
+        let mut ops = Vec::new();
+        for said in said {
+            (scope.own, scope.it) = (true, It::Other(sort));
+            let holds = self.num(scope, &said);
+            scope.flush(&mut ops);
+            ops.push(check(holds));
+            (scope.own, scope.it) = (false, It::Nothing);
+        }
+        ops
+    }
+
     /// What `valid` says of what is not an integer, as checks after the
     /// field: `sort` is what the field reads.
     /// `bits` is the slot that keeps the bits of a float.
@@ -127,8 +194,10 @@ impl Lowerer<'_> {
                     self.refuse(scope, "valid/in-enum on a float");
                 }
             }
-            // What bytes and strings must be was looked for before them.
+            // What bytes and strings must be was looked for before them,
+            // when a constant says it.
             _ if text(Some(sort)).is_some() => {
+                ops = self.valid_beside(scope, attr, valid, sort);
                 if valid.in_enum {
                     self.refuse(scope, format!("valid/in-enum on {sort}"));
                 }

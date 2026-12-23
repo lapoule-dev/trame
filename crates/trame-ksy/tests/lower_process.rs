@@ -246,8 +246,9 @@ fn a_key_is_a_constant_a_number_read_before_or_bytes() {
     ]);
     assert_eq!(found.plan.rules[0].body, expected);
 
-    // Bytes read before in the same structure: where they start and end
-    // is kept, and they are found there.
+    // Bytes read before in the same structure: where they start and how
+    // many they are is kept, as for any that are asked, and they are found
+    // there.
     let bytes = described(
         "
 seq:
@@ -260,13 +261,12 @@ seq:
     );
     let found = lowered(&bytes);
     let key = Decoder::XorAt {
-        pos: slot(0),
-        len: slot(1) - slot(0),
+        pos: slot(1) - 1,
+        len: slot(0),
     };
+    let read = vec![set(0, Num::Left), set(1, Num::Pos + 1), skip(Num::Left)];
     let expected = Op::Seq(vec![
-        set(0, Num::Pos),
-        field(0, skip(3)),
-        set(1, Num::Pos),
+        field(0, sub(3, Op::Seq(read))),
         sub(Num::Left, decode(key, field(1, skip(Num::Left)))),
     ]);
     assert_eq!(found.plan.rules[0].body, expected);
@@ -308,6 +308,52 @@ seq:
     let expected = format!(r#"{{"has":1,"key":"5a","buf":"{TEXT_HEX}"}}"#);
     assert_eq!(data(&maybe, &stored), expected);
     assert_eq!(data(&maybe, &[&[0], XORED].concat()), "no match");
+}
+
+#[test]
+fn a_key_is_found_where_its_bytes_are_or_made() {
+    let cases: &[(&str, &str, &str, &[u8])] = &[
+        // Without their terminator, and without their padding.
+        ("terminator: 0", "", "f", b"\x10\x20\x30\0"),
+        ("size: 5\n    pad-right: 0", "", "f", b"\x10\x20\x30\0\0"),
+        // Bytes that were decoded themselves, where they were decoded to.
+        ("size: 3\n    process: xor(1)", "", "f", b"\x11\x21\x31"),
+        // Those of another structure.
+        ("type: pair", "", "f.key", b"\x10\x20\x30\x07"),
+        // Those that an instance names.
+        (
+            "size: 3",
+            "instances:\n  k:\n    value: f\n",
+            "k",
+            b"\x10\x20\x30",
+        ),
+        // Made, once the bytes that are decoded are read: 1 and 13 of them.
+        (
+            "type: u1",
+            "",
+            "(_io.pos + f).to_s.to_b(\"ASCII\")",
+            &[0x5a],
+        ),
+    ];
+    for (field, more, with, before) in cases {
+        let source = described(&format!(
+            "seq:\n  - id: f\n    {field}\n  - id: buf\n    size: 13\n    process: 'xor({with})'\n\
+             {more}types:\n  pair:\n    seq:\n      - id: key\n        size: 3\n      \
+             - id: more\n        type: u1\n"
+        ));
+        let stored = match *before {
+            // The digits of 14 + 90.
+            [_] => TEXT
+                .iter()
+                .zip(b"104".iter().cycle())
+                .map(|(a, b)| a ^ b)
+                .collect(),
+            _ => XORED_BY_THREE.to_vec(),
+        };
+        let found = data(&source, &[before, &stored[..]].concat());
+        let buf = format!(r#""buf":"{TEXT_HEX}""#);
+        assert!(found.contains(&buf), "{with} of {field}: {found}");
+    }
 }
 
 #[test]
@@ -1048,29 +1094,12 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
             "process/key that is a string",
         ),
         (
-            "    size: 1\n    process: xor(ended)",
-            "process/key that is not bytes as they stand",
-        ),
-        (
-            "    size: 1\n    process: xor(masked)",
-            "process/key that is not bytes as they stand",
-        ),
-        (
-            "    size: 1\n    process: xor(pair.key)",
-            "process/key that is bytes of another structure",
-        ),
-        (
             "    size: 1\n    process: xor(many)",
             "expr/an array as a value",
         ),
         (
             "    size: 1\n    process: xor(later)",
-            "process/key that is bytes not read before",
-        ),
-        // What would look at the bytes before they are decoded.
-        (
-            "    size: 1\n    process: xor(1)\n    valid: '[1]'",
-            "process/bytes with valid",
+            "expr/field that is not read yet",
         ),
     ];
     let with_field = |lines: &str| {
@@ -1139,23 +1168,6 @@ types:
     assert_eq!(
         refused(&long(257)),
         ["t/buf: process/key of more bytes than a plan holds"]
-    );
-
-    // Decoded bytes that are compared with a constant.
-    let compared = described(
-        "
-seq:
-  - id: buf
-    size: 2
-    process: xor(0x20)
-  - id: n
-    type: u1
-    if: buf == [0x77, 0x61]
-",
-    );
-    assert_eq!(
-        refused(&compared),
-        ["t/buf: process/bytes compared with a constant"]
     );
 }
 

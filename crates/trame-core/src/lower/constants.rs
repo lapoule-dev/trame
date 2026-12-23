@@ -174,17 +174,23 @@ impl Lowerer<'_> {
         Some(self.bad(scope, construct))
     }
 
-    /// What is looked for in the bytes ahead of a field of bytes or a
-    /// string: what it must be, then which constant it is.
-    pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
-        let compared = self.compared.get(&(scope.ty, scope.place())).cloned();
+    /// Whether something is looked for in the bytes ahead of a field of
+    /// bytes or a string.
+    fn looks_ahead(&self, scope: &Scope, attr: &Attr) -> bool {
         let ranged = |valid: &Valid| valid.min.is_some() || valid.max.is_some();
         let checked = |valid: &Valid| valid.eq.is_some() || !valid.any_of.is_empty();
         let checked = |valid: &Valid| checked(valid) || ranged(valid);
-        if compared.is_none() && !attr.valid.as_ref().is_some_and(checked) {
+        self.compared.contains_key(&(scope.ty, scope.place()))
+            || attr.valid.as_ref().is_some_and(checked)
+    }
+
+    /// What is looked for in the bytes ahead of a field of bytes or a
+    /// string: what it must be, then which constant it is. What it must be
+    /// that no constant says is looked for after it ([`Lowerer::valid_of`]).
+    pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        if !self.looks_ahead(scope, attr) {
             return Vec::new();
         }
-        let sort = sort(&attr.what).unwrap_or_default();
         let zero_ended = matches!(
             attr.what,
             What::Str {
@@ -211,26 +217,44 @@ impl Lowerer<'_> {
                 (Num::Left, cut(&ender, zero_ended, unit))
             }
         };
-        let encoding = encoding.as_deref();
+        self.recognised_in(scope, attr, encoding.as_deref(), (len, cut))
+    }
+
+    /// The same of bytes that are decoded before they are read, looked for
+    /// in the stream that they are.
+    pub(super) fn recognised_decoded(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        match self.looks_ahead(scope, attr) {
+            true => self.recognised_in(scope, attr, None, (Num::Left, Cut::default())),
+            false => Vec::new(),
+        }
+    }
+
+    /// The same of what the next `len` bytes hold, once `cut` is taken off
+    /// their end, a string being in this encoding.
+    fn recognised_in(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        encoding: Option<&str>,
+        (len, cut): (Num, Cut),
+    ) -> Vec<Op> {
+        let sort = sort(&attr.what).unwrap_or_default();
         let mut ops = Vec::new();
         scope.flush(&mut ops);
         if let Some(valid) = &attr.valid {
             let any = Some(&valid.any_of[..]).filter(|any| !any.is_empty());
-            for allowed in [valid.eq.as_ref().map(std::slice::from_ref), any] {
-                let mut found = Vec::new();
-                for expr in allowed.unwrap_or_default() {
-                    match Fixed::of(expr).filter(|fixed| fixed.sort() == sort) {
-                        Some(fixed) => found.extend(self.is_fixed(scope, encoding, &cut, &fixed)),
-                        None => {
-                            let construct = format!("valid/on {sort} with other than a constant");
-                            self.refuse(scope, construct);
-                        }
-                    }
-                }
-                ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
+            let eq = valid.eq.as_ref().map(std::slice::from_ref);
+            for allowed in [eq, any].into_iter().flatten() {
+                let Some(fixed) = all_fixed(sort, allowed) else {
+                    continue;
+                };
+                let is = |fixed: &Fixed| self.is_fixed(scope, encoding, &cut, fixed);
+                let found: Vec<Op> = fixed.iter().filter_map(is).collect();
+                ops.push(ahead(sub(len.clone(), choice(found))));
             }
             ops.extend(self.within(scope, valid, (sort, encoding), &len, &cut));
         }
+        let compared = self.compared.get(&(scope.ty, scope.place())).cloned();
         if let Some(compared) = compared {
             let next = scope.which.get(&scope.place()).copied();
             let kept = next.unwrap_or_else(|| scope.take());
@@ -276,6 +300,13 @@ impl Lowerer<'_> {
             _ => Some(choice(ways)),
         }
     }
+}
+
+/// The constants that these expressions are, when all of them are
+/// constants of this sort.
+pub(super) fn all_fixed(sort: &str, exprs: &[Expr]) -> Option<Vec<Fixed>> {
+    let fixed = |expr| Fixed::of(expr).filter(|fixed| fixed.sort() == sort);
+    exprs.iter().map(fixed).collect()
 }
 
 /// Matches a view that holds the bytes of a field when its value, once

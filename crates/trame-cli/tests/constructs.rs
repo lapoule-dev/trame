@@ -1806,9 +1806,5 @@ const GAPS: &[&str] = &[
     r#"plan: strs[n-1] == "cA""#,
     r#"plan: strs.min == "Ab""#,
     "plan: strs.max.length == 2",
-    "read: valid string other field",
-    "read: valid bytes other field",
     "read: param array bytes",
-    "read: param bytes as key",
-    "read: param bytes as valid",
 ];

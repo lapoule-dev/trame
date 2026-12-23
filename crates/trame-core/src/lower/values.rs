@@ -703,20 +703,40 @@ impl Lowerer<'_> {
         match self.sort_here(scope, expr) {
             Sort::Bytes => self.recipe(scope, expr),
             sort => match self.listed(scope, expr) {
-                Some(items) if items.len() <= MAX_PIECES => {
-                    let byte = |item: &Expr| Piece::Byte(self.num(scope, item));
-                    Recipe {
-                        pieces: items.iter().map(byte).collect(),
-                        ..Recipe::default()
-                    }
-                }
-                Some(_) => self.none(
-                    scope,
-                    format!("expr/bytes made of a list of more than {MAX_PIECES} numbers"),
-                ),
+                Some(items) => self.numbered(scope, &items).unwrap_or_else(|| {
+                    let list = "expr/bytes made of a list of more than";
+                    self.none(scope, format!("{list} {MAX_PIECES} pieces"))
+                }),
                 None => self.none(scope, format!("expr/{} where bytes are taken", said(&sort))),
             },
         }
+    }
+
+    /// What makes bytes of numbers that are each one of them. Nothing when
+    /// that is in more pieces than a plan makes a value of.
+    fn numbered(&mut self, scope: &mut Scope, items: &[Expr]) -> Option<Recipe> {
+        let mut pieces = Vec::new();
+        for item in items {
+            match (self.num(scope, item), pieces.last_mut()) {
+                (Num::Const(byte @ 0..=255), Some(Piece::Const(bytes))) => bytes.push(byte as u8),
+                (Num::Const(byte @ 0..=255), _) => pieces.push(Piece::Const(vec![byte as u8])),
+                (item, _) => pieces.push(Piece::Byte(item)),
+            }
+            if pieces.len() > MAX_PIECES {
+                return None;
+            }
+        }
+        Some(Recipe {
+            pieces,
+            ..Recipe::default()
+        })
+    }
+
+    /// Makes bytes of numbers that are each one of them, and says where they
+    /// are.
+    pub(super) fn bytes_among(&mut self, scope: &mut Scope, items: &[Expr]) -> Option<Place> {
+        let recipe = self.numbered(scope, items)?;
+        Some(self.made(scope, recipe))
     }
 
     /// A number as `to_s` writes it.

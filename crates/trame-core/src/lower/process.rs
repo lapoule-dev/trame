@@ -12,10 +12,9 @@
 //! starts at a whole byte, as any that is not bits, and bit fields of a
 //! structure read in decoded bytes start at their first bit.
 //!
-//! - `xor(key)`: a number is one byte. A list of constant bytes, or bytes
-//!   read before in the same structure, are used in turn and again from
-//!   the first. So are a list of bytes one of which is worked out, and
-//!   the one of two keys that a condition takes: `keys` says how.
+//! - `xor(key)`: a number is one byte. Bytes are used in turn and again
+//!   from the first, whether they are written, read, handed or made:
+//!   `keys` says how.
 //! - `rol(n)` and `ror(n)`: each byte rotated by `n` bits to the left or to
 //!   the right.
 //! - `zlib`: one stream, at the start of the bytes.
@@ -37,7 +36,8 @@
 //!   taken modulo 8, and a negative one rotates to the other side.
 //! - What follows a zlib stream in the bytes of the field is not read.
 //! - With a key that is bytes that were not read, under a condition that
-//!   did not hold, there is no match.
+//!   did not hold, there is no match, and neither is there with a key of
+//!   no byte.
 //! - Where a function says that it failed there is no match, as where
 //!   compressed bytes are no stream.
 //! - Decoding takes steps of the run, and what all the streams of a run
@@ -51,33 +51,27 @@
 //! one are compared with bytes of the other. What decoded bytes are asked,
 //! how many they are or one of them, is asked of what they decode to.
 //!
-//! What looks at bytes before they are read is refused when they are to be
-//! decoded first: a comparison with a constant, `valid`. So is `process` on
-//! anything but bytes and types: a composite, or the type that a use gives,
-//! is a type here.
+//! What looks at bytes before they are read (a comparison with a constant,
+//! `valid`) looks at the decoded bytes, once they are. `process` is refused
+//! on anything but bytes and types: a composite, or the type that a use
+//! gives, is a type here.
 
 use crate::expr::Expr;
-use crate::model::{Attr, Extent, Instance, InstanceBody, Process, What};
+use crate::model::{Attr, Extent, Process, What};
 use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
-use crate::plan::{Codec, Decoder, Given, MAX_ARGS, MAX_KEY, Num, Op};
+use crate::plan::{Codec, Decoder, Given, MAX_ARGS, Num, Op};
 
 use super::bytes::{cut, measured, up_to};
-use super::constants::Fixed;
+use super::instances::moved;
 use super::numbers::reads_here;
 use super::opaque::reads_outside;
-use super::paths::{anchor, chain};
+use super::paths::anchor;
 use super::scope::Scope;
 use super::{Cut, Lowerer};
 
 /// Whether a plan decodes the bytes of this attribute.
 pub(super) fn decodes(attr: &Attr) -> bool {
     attr.process.is_some()
-}
-
-/// The names under which a rule keeps where the bytes of a key start and
-/// where they end. No field has such a name.
-fn marks(id: &str) -> [String; 2] {
-    [format!("{id} starts"), format!("{id} ends")]
 }
 
 /// The bytes that are decoded: how many are counted, how many of those are
@@ -119,14 +113,6 @@ impl Lowerer<'_> {
         }
         if let Some(on) = other(&attr.what) {
             self.refuse(scope, format!("process/on {on}"));
-        }
-        // What looks at the bytes ahead would look at them undecoded.
-        let bytes = matches!(attr.what, What::Bytes);
-        if bytes && self.compared.contains_key(&(scope.ty, scope.place())) {
-            self.refuse(scope, "process/bytes compared with a constant");
-        }
-        if bytes && attr.valid.is_some() {
-            self.refuse(scope, "process/bytes with valid");
         }
     }
 
@@ -238,30 +224,28 @@ impl Lowerer<'_> {
         passes: Op,
         before: &mut Vec<Op>,
     ) -> Option<Decoder> {
+        // What was put before the field for something else stays there.
+        scope.flush(before);
         let key = match attr.process.as_ref()? {
             Process::Zlib => return Some(Decoder::Codec(Codec::Zlib)),
             Process::Custom { name, args } => {
                 return self.function(scope, name, args, passes, before);
             }
-            Process::Xor(key) => {
-                if let Some(decoder) = self.made_key(scope, key, &passes, before) {
+            Process::Xor(key) => match self.bytes_of(scope, key) {
+                Some(mut decoder) => {
+                    let place = match &mut decoder {
+                        Some(Decoder::XorAt { pos, len }) => vec![pos, len],
+                        _ => Vec::new(),
+                    };
+                    past_the_bytes(scope, passes, place, before);
                     return decoder;
                 }
-                match self.bytes_of(scope, key) {
-                    Some(decoder) => return decoder,
-                    None => key,
-                }
-            }
+                None => key,
+            },
             Process::Rol(by) | Process::Ror(by) => by,
         };
         let mut value = self.num(scope, key);
-        scope.flush(before);
-        // Kaitai works it out once it has read the bytes of the field.
-        if reads_here(&value) {
-            let kept = scope.borrow();
-            before.push(ahead(Op::Seq(vec![passes, set(kept, value)])));
-            value = slot(kept);
-        }
+        past_the_bytes(scope, passes, vec![&mut value], before);
         Some(match attr.process {
             Some(Process::Xor(_)) => Decoder::Xor(value),
             Some(Process::Ror(_)) => Decoder::Rotate(num(0) - value),
@@ -284,95 +268,29 @@ impl Lowerer<'_> {
             .map(|arg| self.function_arg(scope, arg, "process"))
             .collect();
         let mut args: Vec<Given> = args.into_iter().collect::<Option<_>>()?;
-        scope.flush(before);
-        // As a key: worked out once the bytes of the field are read.
-        let mut ops = vec![passes];
-        for value in args.iter_mut().map(Given::num_mut) {
-            if reads_here(value) {
-                let kept = scope.borrow();
-                ops.push(set(kept, std::mem::replace(value, slot(kept))));
-            }
-        }
-        if ops.len() > 1 {
-            before.push(ahead(Op::Seq(ops)));
-        }
+        let values = args.iter_mut().map(Given::num_mut).collect();
+        past_the_bytes(scope, passes, values, before);
         let name = name.into();
         Some(Decoder::Function { name, args })
     }
+}
 
-    /// The decoder of a key that is bytes: a constant, or a field read
-    /// before. Nothing for a key that is a number; nothing inside for one
-    /// that is refused.
-    fn bytes_of(&mut self, scope: &mut Scope, key: &Expr) -> Option<Option<Decoder>> {
-        let no = |this: &mut Self, construct: &str| {
-            this.refuse(scope, format!("process/{construct}"));
-            Some(None)
-        };
-        match Fixed::of(key) {
-            Some(Fixed::Bytes(bytes)) if bytes.len() <= MAX_KEY => {
-                return Some(Some(Decoder::XorBytes(bytes)));
-            }
-            Some(Fixed::Bytes(_)) => return no(self, "key of more bytes than a plan holds"),
-            Some(Fixed::Text(_)) | None => {}
-        }
-        match key {
-            Expr::Array(items) if items.is_empty() => return no(self, "key of no byte"),
-            Expr::Array(_) => return no(self, "key that is a list of other than bytes"),
-            _ => {}
-        }
-        match self.text_of(scope, key)? {
-            "bytes" => {}
-            _ => return no(self, "key that is a string"),
-        }
-        // A field of this structure, read as it stands before this one:
-        // where its bytes start and end was kept when it was read.
-        let names = chain(key).unwrap_or_default();
-        let found = match names[..] {
-            [name] => self.field_named(scope.ty, &[name]),
-            _ => None,
-        };
-        let Some((_, attr)) = found else {
-            return no(self, "key that is bytes of another structure");
-        };
-        let whole = match &attr.extent {
-            Some(extent @ Extent::Sized { .. }) => cut(extent, false, 1) == Cut::default(),
-            _ => false,
-        };
-        if !whole || attr.process.is_some() {
-            return no(self, "key that is not bytes as they stand");
-        }
-        let [start, end] = marks(names[0]).map(|mark| scope.held.get(&mark).copied());
-        let (Some(start), Some(end)) = (start, end) else {
-            return no(self, "key that is bytes not read before");
-        };
-        Some(Some(Decoder::XorAt {
-            pos: slot(start),
-            len: slot(end) - slot(start),
-        }))
+/// Puts before a field what works out the key, the count or the arguments
+/// that its bytes are decoded with. Kaitai works them out once it has read
+/// these bytes: past them, when that depends on where the stream is.
+fn past_the_bytes(scope: &mut Scope, passes: Op, values: Vec<&mut Num>, before: &mut Vec<Op>) {
+    let mut ops = std::mem::take(&mut scope.before);
+    let late = ops.iter().any(moved) || values.iter().any(|value| reads_here(value));
+    if !late {
+        before.append(&mut ops);
+        return;
     }
-
-    /// What reads an attribute, keeping where its bytes start and end when
-    /// they are the key of a `process` of the same structure.
-    pub(super) fn marked(&mut self, scope: &mut Scope, attr: &Attr, read: Vec<Op>) -> Vec<Op> {
-        let ty = self.nodes[scope.ty].ty;
-        let names = |other: &Attr| match (&other.process, &attr.id) {
-            (Some(Process::Xor(key)), Some(id)) => chain(key).is_some_and(|names| names == [id]),
-            _ => false,
-        };
-        let named = |one: &Instance| match &one.body {
-            InstanceBody::Read { attr, .. } => names(attr),
-            InstanceBody::Value { .. } => false,
-        };
-        let key = matches!(attr.what, What::Bytes)
-            && ty.seq.iter().any(|one| std::ptr::eq(one, attr))
-            && (ty.seq.iter().any(names) || ty.instances.iter().any(named));
-        let Some(id) = attr.id.as_ref().filter(|_| key) else {
-            return read;
-        };
-        let [start, end] = marks(id).map(|mark| scope.hold(Some(&mark)));
-        let mut ops = vec![set(start, Num::Pos)];
-        ops.extend(read);
-        ops.push(set(end, Num::Pos));
-        ops
+    ops.insert(0, passes);
+    for value in values {
+        if reads_here(value) {
+            let kept = scope.borrow();
+            ops.push(set(kept, std::mem::replace(value, slot(kept))));
+        }
     }
+    before.push(ahead(Op::Seq(ops)));
 }

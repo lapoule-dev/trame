@@ -196,7 +196,8 @@
 //! asked of it is not there.
 //!
 //! What `valid` says bytes or a string must be is looked for in the bytes
-//! ahead too, and no number is kept for it.
+//! ahead too, and no number is kept for it. What it says with a value that
+//! is no constant is compared with the field once that is read.
 //!
 //! Nobody hands the first type its parameters: a description whose first
 //! type has some is refused, by that name ([`NEEDS_VALUES`]), until each is

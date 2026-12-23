@@ -1204,7 +1204,7 @@ fn a_key_that_no_plan_makes_is_refused_by_name() {
         ("n == 2 ? salt : 5", "key that is bytes or something else"),
         (
             "n == 2 ? [300, n] : salt",
-            "key that is bytes or something else",
+            "key that is a list of other than bytes",
         ),
         (&format!("[{long}]"), "key of more bytes than a plan makes"),
     ] {

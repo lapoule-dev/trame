@@ -180,8 +180,8 @@ impl<'a> Lowerer<'a> {
         }
         // One element, with what is checked of it.
         let mut one = match text(sort) {
-            Some(_) => self.recognised(scope, attr),
-            None => Vec::new(),
+            Some(_) if !decodes(attr) => self.recognised(scope, attr),
+            _ => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
         // A float that is kept is one of eight bytes, whatever was read.
@@ -326,8 +326,7 @@ impl<'a> Lowerer<'a> {
         // What is read from whole bytes passes the byte that bit fields
         // left unfinished.
         let mut ops = self.on_a_byte(scope, attr, what);
-        let read = self.read_as(scope, attr, what, value);
-        ops.extend(self.marked(scope, attr, read));
+        ops.extend(self.read_as(scope, attr, what, value));
         ops
     }
 
@@ -427,8 +426,15 @@ impl<'a> Lowerer<'a> {
         let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
         // What is asked of them is asked of the decoded bytes: all of the
         // stream they are.
-        let read = self.counted_bytes(scope, Num::Left, &Cut::default());
-        self.fitted(scope, attr, id, Vec::new(), read)
+        let mut before = Vec::new();
+        scope.flush(&mut before);
+        let mut read = self.recognised_decoded(scope, attr);
+        read.push(self.counted_bytes(scope, Num::Left, &Cut::default()));
+        let read = match read.len() {
+            1 => read.remove(0),
+            _ => Op::Seq(read),
+        };
+        self.fitted(scope, attr, id, before, read)
     }
 
     /// What a choice reads when it has no case for the value: all the bytes

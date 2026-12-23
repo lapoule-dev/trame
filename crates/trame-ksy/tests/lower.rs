@@ -3364,7 +3364,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "valid/on a string with other than a constant",
         ),
         (
-            "    type: strz\n    encoding: ASCII\n    valid:\n      any-of: ['\"a\"', text]",
+            "    type: strz\n    encoding: ASCII\n    valid:\n      any-of: ['\"a\"', '[97]']",
             "valid/on a string with other than a constant",
         ),
         (

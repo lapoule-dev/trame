@@ -14,7 +14,9 @@
 //! A string is ordered by its characters, and how is for each language
 //! Kaitai writes a parser in. Every one of them puts an ASCII character
 //! before any other and orders ASCII as its bytes are, so a string is
-//! ordered here against ASCII alone, and any other bound is refused. In
+//! ordered here against ASCII alone. Any other bound, one of more than
+//! [`LONGEST`] bytes and one that is no constant are compared with the
+//! value once it is read, as two values are (`compared`). In
 //! UTF-16 and in UTF-32 a character of ASCII is its byte among zeros
 //! ([`zeros`]), and is looked at whole. In any other encoding it is its
 //! byte, and other characters start with a byte from 0x80 on.
@@ -27,12 +29,13 @@ use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::measured;
 use super::characters::{by_mark, zeros};
-use super::constants::{Fixed, NOT_WRITTEN, writings};
+use super::constants::Fixed;
 use super::scope::Scope;
+use super::values::read_in;
 use super::{Cut, Lowerer};
 
-/// How many bytes or characters a bound may have: a plan writes each of
-/// them once for each one before it.
+/// How many bytes or characters a bound that is looked for ahead may have:
+/// a plan writes each of them once for each one before it.
 const LONGEST: usize = 64;
 
 impl Lowerer<'_> {
@@ -48,10 +51,14 @@ impl Lowerer<'_> {
         len: &Num,
         cut: &Cut,
     ) -> Vec<Op> {
-        let least = valid.min.as_ref();
-        let most = valid.max.as_ref();
-        let least = least.and_then(|least| self.bound(scope, (sort, encoding), least));
-        let most = most.and_then(|most| self.bound(scope, (sort, encoding), most));
+        let mut bound = |bound: &Expr| match bound_of(bound, (sort, encoding)) {
+            Ok(bound) => bound,
+            Err(construct) => {
+                self.refuse(scope, construct);
+                None
+            }
+        };
+        let [least, most] = [&valid.min, &valid.max].map(|one| one.as_ref().and_then(&mut bound));
         // Bytes are looked at as the characters of an encoding of one byte.
         let encoding = encoding.and_then(Encoding::named);
         let encoding = encoding.unwrap_or(Encoding::Latin1);
@@ -76,33 +83,28 @@ impl Lowerer<'_> {
         let found = ahead(sub(len.clone(), measured(cut, end)));
         vec![found, ahead(sub(slot(end) - Num::Pos, seq(held)))]
     }
+}
 
-    /// The bytes of a bound, those of a string in ASCII, or nothing for one
-    /// that is refused.
-    fn bound(
-        &mut self,
-        scope: &Scope,
-        (sort, encoding): (&str, Option<&str>),
-        bound: &Expr,
-    ) -> Option<Vec<u8>> {
-        let bytes = match Fixed::of(bound).filter(|fixed| fixed.sort() == sort) {
-            Some(Fixed::Bytes(bytes)) => Ok(bytes),
-            Some(Fixed::Text(text)) => match writings(&text, encoding) {
-                Ok(written) if written.is_empty() => Err(NOT_WRITTEN.to_string()),
-                Ok(_) if text.is_ascii() => Ok(text.into_bytes()),
-                Ok(_) => Err("valid/min or max on a string that is not ASCII".to_string()),
-                Err(construct) => Err(construct),
-            },
-            None => Err(format!("valid/on {sort} with other than a constant")),
-        };
-        let bytes = bytes.and_then(|bytes| match bytes.len() > LONGEST {
-            true => Err(format!("valid/min or max of more than {LONGEST} bytes")),
-            false => Ok(bytes),
-        });
-        bytes
-            .map_err(|construct| self.refuse(scope, construct))
-            .ok()
-    }
+/// The bytes of a bound, those of a string in ASCII, or why it is refused.
+/// Nothing for one that is not looked for ahead: it is no constant, or a
+/// long one, or a string that is not ASCII.
+pub(super) fn bound_of(
+    bound: &Expr,
+    (sort, encoding): (&str, Option<&str>),
+) -> Result<Option<Vec<u8>>, String> {
+    let bytes = match Fixed::of(bound).filter(|fixed| fixed.sort() == sort) {
+        Some(Fixed::Bytes(bytes)) => Some(bytes),
+        Some(Fixed::Text(text)) => {
+            // Refused for the encoding of the string, and not for what the
+            // encoding cannot write.
+            read_in(encoding)?;
+            Some(text)
+                .filter(|text| text.is_ascii())
+                .map(String::into_bytes)
+        }
+        None => None,
+    };
+    Ok(bytes.filter(|bytes| bytes.len() <= LONGEST))
 }
 
 /// The bytes of a bound, each with so many zeros before it and after it.
