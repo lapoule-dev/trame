@@ -13,7 +13,6 @@ use crate::plan::{Num, Op};
 
 use super::bits::in_bits;
 use super::casts::seen;
-use super::constants::Fixed;
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::reads_here;
@@ -45,7 +44,7 @@ pub(super) enum Pick<'e> {
 
 /// Where the elements of an array are, seen from an expression.
 #[derive(Clone, Copy, PartialEq)]
-enum Stage {
+pub(super) enum Stage {
     /// They are being read again: those before this one are known.
     Again,
     /// They are being read, and this one is not read yet.
@@ -161,7 +160,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where the elements of an array are at this point of the writing.
-    fn stage(&self, scope: &Scope, array: &Array) -> Option<Stage> {
+    pub(super) fn stage(&self, scope: &Scope, array: &Array) -> Option<Stage> {
         if let Some(again) = &scope.again
             && (again.owner, again.field) == (array.owner, array.field)
             && again.of == array.of
@@ -187,7 +186,7 @@ impl<'a> Lowerer<'a> {
 
     /// The same, once an instance that is not read yet is read before the
     /// field being written.
-    fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
+    pub(super) fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
         let after = self.nodes[scope.ty].ty.seq.len();
         if let (None, Some(instance)) = (self.stage(scope, array), array.field.checked_sub(after)) {
             self.reach(scope, instance);
@@ -263,12 +262,9 @@ impl<'a> Lowerer<'a> {
         let Some((base, pick, rest)) = self.pick(scope, whole) else {
             unreachable!("an element of an array");
         };
-        // A list written out is no array that is read. One of bytes is
-        // bytes, of which no element is taken yet.
-        if let (Expr::Array(items), Pick::At(at), []) = (base, &pick, &rest[..])
-            && Fixed::of(base).is_none()
-        {
-            return self.written_out(scope, items, at);
+        // A list that an expression makes is no array that is read.
+        if let Some(items) = self.listed(scope, base) {
+            return self.element_listed(scope, &items, &pick, &rest);
         }
         let fixed = matches!(pick, Pick::First | Pick::Last)
             || matches!(pick, Pick::At(index) if matches!(index, Expr::Int(_)));
@@ -282,6 +278,11 @@ impl<'a> Lowerer<'a> {
                 return self.of_parameter(scope, whole);
             }
             _ => {
+                // So may a structure that a field holds.
+                let held = (fixed && handed_whole(base)).then(|| self.held_now(scope, whole));
+                if let Some(value) = held.flatten() {
+                    return value;
+                }
                 let construct = self.no_element(scope, base);
                 return self.bad(scope, construct);
             }
@@ -308,6 +309,9 @@ impl<'a> Lowerer<'a> {
             (_, true, _) => {}
             (Some("a structure"), ..) => {
                 return self.bad(scope, "expr/field of a choice of types");
+            }
+            (Some("bytes" | "a string"), _, [WHICH]) => {
+                return self.which_element(scope, &array, &pick);
             }
             (Some(sort), ..) => return self.bad(scope, format!("expr/element that is {sort}")),
         }
@@ -338,36 +342,10 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
-        // An element that is always the same is handed as any value of the
-        // structure that has the array.
-        let named = self.array_as(&array);
-        if fixed && array.of.is_some() && handed_whole(&named) {
-            let element = match pick {
-                Pick::At(index) => Expr::Index(Box::new(named.clone()), Box::new(index.clone())),
-                Pick::First => Expr::Index(Box::new(named.clone()), Box::new(Expr::Int(0))),
-                Pick::Last => named_in(Some(named.clone()), "last"),
-            };
-            let written = rest
-                .iter()
-                .fold(element, |base, name| named_in(Some(base), name));
-            let first = anchor(&written).to_string();
-            if let "_parent" | "_root" = first.as_str() {
-                return self.outside(scope, &written);
-            }
-            let inside = strip(&written);
-            if let Some(field) = self.structure(scope, &first, anchor(&inside)) {
-                let after = self.nodes[scope.ty].ty.seq.len();
-                if first != "_" && field >= after {
-                    self.reach(scope, field - after);
-                } else if first != "_" && field >= scope.read {
-                    return match self.later(scope) {
-                        Some(later) => later,
-                        None => self.bad(scope, NOT_YET),
-                    };
-                }
-                return self.given_as(scope, field, inside);
-            }
+        if let Some(value) = self.handed_element(scope, &array, &pick, &rest) {
+            return value;
         }
+        let named = self.array_as(&array);
         let index = match pick {
             Pick::At(index) => index.clone(),
             Pick::First => Expr::Int(0),
@@ -393,6 +371,69 @@ impl<'a> Lowerer<'a> {
         };
         scope.among = among;
         value
+    }
+
+    /// An element that is always the same, of the array of another
+    /// structure, and what is asked of it: it is handed as any value of the
+    /// structure that has the array. Nothing for an element that is not
+    /// named so.
+    pub(super) fn handed_element(
+        &mut self,
+        scope: &mut Scope,
+        array: &Array,
+        pick: &Pick,
+        rest: &[&str],
+    ) -> Option<Num> {
+        // The elements of an array of this type are not named for another.
+        array.of.as_ref()?;
+        let named = self.array_as(array);
+        let element = match pick {
+            Pick::At(index) => Expr::Index(Box::new(named), Box::new((*index).clone())),
+            Pick::First => Expr::Index(Box::new(named), Box::new(Expr::Int(0))),
+            Pick::Last => named_in(Some(named), "last"),
+        };
+        // One at a place that is written, of an array named by names and
+        // such places alone.
+        if !handed_whole(&element) {
+            return None;
+        }
+        let written = rest
+            .iter()
+            .fold(element, |base, name| named_in(Some(base), name));
+        if let "_parent" | "_root" = anchor(&written) {
+            return Some(self.outside(scope, &written));
+        }
+        self.held_by(scope, &written)
+    }
+
+    /// The field that holds one structure, for a value named through such
+    /// a field, and the value as that structure writes it. Nothing for a
+    /// value that is not named so.
+    pub(super) fn holder(&self, scope: &Scope, written: &Expr) -> Option<(usize, Expr)> {
+        let inside = strip(written);
+        // A name alone is no structure that anything is asked of.
+        if inside == *written {
+            return None;
+        }
+        let field = self.structure(scope, anchor(written), anchor(&inside))?;
+        Some((field, inside))
+    }
+
+    /// A value named through a field that holds one structure, asked of
+    /// that structure. Nothing for a value that is not named so.
+    pub(super) fn held_by(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
+        let (field, inside) = self.holder(scope, written)?;
+        let first = anchor(written);
+        let after = self.nodes[scope.ty].ty.seq.len();
+        if first != "_" && field >= after {
+            self.reach(scope, field - after);
+        } else if first != "_" && field >= scope.read {
+            return Some(match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            });
+        }
+        Some(self.given_as(scope, field, inside))
     }
 
     /// The number of the last element that was read, or of the one before

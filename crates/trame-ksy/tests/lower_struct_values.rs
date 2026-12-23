@@ -322,19 +322,13 @@ fn a_list_written_out_is_handed_as_what_is_written_there() {
         ),
         r#"{"count":2,"heads":[{"len":1},{"len":3}],"bodies":[{"a":"61"},{"a":"626364"}],"pair":{"n":"7a7a","f":"313131","l":"32","g":"51515151"}}"#
     );
-    // A list of one has no second element: what is asked at a place it
-    // does not have is asked of the list as it is written.
-    let short = refused(&arrays("[heads[0]]"));
-    assert_eq!(short, ["t/pair: expr/element of a list written out"]);
-    // An empty list has no first element and no last either.
-    assert_eq!(
-        refused(&arrays("[]")),
-        [
-            "t/pair: expr/element of a list written out",
-            "t/pair: expr/method: first",
-            "t/pair: expr/method: last"
-        ]
-    );
+    // A list of one has no second element, and an empty list no first
+    // and no last either: no match where one is looked for.
+    for list in ["[heads[0]]", "[]"] {
+        assert_eq!(refused(&arrays(list)), ["lowered"], "{list}");
+        let found = read(&arrays(list), b"\x02\x01\x03abcdzz1112QQQQ");
+        assert_eq!(found, "no match", "{list}");
+    }
 }
 
 #[test]

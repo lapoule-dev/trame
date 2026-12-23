@@ -3373,6 +3373,41 @@ Raised by the decision on what parsing gives (5.9):
     - `strings.rs` has a sum of its own that `lists.rs` has too;
     - the evaluator of the suite does not order bytes against a
       list: 5 asserts of `expr_bytes_cmp` stay not judged.
+76. **What an array is asked for as a whole (5.2, points 63, 73 and
+    75).** As built in `lower/array_values.rs`, to confirm.
+
+    **Lowered.** The least and the greatest element of an array of
+    integers (`min`, `max`), kept in a slot as the array is read. A list
+    that an expression writes out, or a computed instance that is one,
+    asked how many elements it has, for its first, its last, its least,
+    its greatest or the one at a written place, seen as it stands or as
+    an array of a type or as bytes. An element that is bytes or a string,
+    at a written place of an array that is read, compared with constants:
+    which constant it is is kept in one slot for each such place. An
+    element of the array of a structure that a field holds.
+
+    **Refused by name**: the least or the greatest of strings, of bytes,
+    of floats and of structures (`expr/array: min of strings`); an array
+    as a number; the last element of an array of strings, in what says
+    how an element of it is read.
+
+    Chosen by the worker where the user guide and the suite are silent,
+    to confirm:
+    - an array with no element has no least, no greatest, no first and
+      no last: no match, only where one is looked for;
+    - while the array is read, the least and the greatest are those of
+      the elements read so far, the one just read included in
+      `repeat-until` and in `valid`;
+    - numbers are compared as signed, 64 bits wide (point 22);
+    - a list seen as an array of a type has each element cast to it;
+    - every number of a list is worked out whatever is asked of it, and
+      one that cannot be is no match.
+
+    Two commits of this change hold a panic that the third one after
+    them takes out: they are not to be used alone.
+
+    Raised, not changed: `params.rs` works out what is asked of a list
+    that is handed to a type without working out its other elements.
 
 ## 15. References
 
