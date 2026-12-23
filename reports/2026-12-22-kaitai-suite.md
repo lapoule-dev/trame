@@ -32,8 +32,8 @@ read by trame's own parser of expressions.
 A computed instance is not in the data. The evaluator of expressions
 works it out, and so that it does not only test itself, the engines are
 asked too: the description is lowered again with one more field, which
-matches only when the two sides are equal. That can be asked for 121 of
-the 293 asserts concerned; for the others the output names the construct
+matches only when the two sides are equal. That can be asked for 122 of
+the 310 asserts concerned; for the others the output names the construct
 that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
@@ -44,17 +44,17 @@ the error expected: the 30 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 253 |
-| refused: the description is not lowered | 53 |
-| not judged: what could be judged holds, an assert could not be | 11 |
+| passes | 271 |
+| refused: the description is not lowered | 33 |
+| not judged: what could be judged holds, an assert could not be | 13 |
 | fails | 1 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 230 asserts on bytes that were read, 1 200 hold. Of the 253 that
-pass, 223 pass on values and 30 on an error expected.
+Of the 1 294 asserts on bytes that were read, 1 257 hold. Of the 271 that
+pass, 241 pass on values and 30 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -68,7 +68,13 @@ terminators and padding are read as the suite says (point 50): eight
 that failed, and eight that were refused, a structure being read up to
 a terminator or in bytes that a terminator or padding cuts. Six more
 pass since a bit field is lowered wherever it stands (point 51): under
-a condition, repeated, and over nine bytes.
+a condition, repeated, and over nine bytes. Eighteen more pass since
+bytes are decoded before they are read (point 57): the sixteen of
+`process` that name `xor`, `rol`, `ror` or `zlib`, and two that a
+`process` in their description alone stopped, `expr_if_int_ops` and
+`type_ternary`. Two more of `process` are judged in part and all that
+is judged holds, 9 asserts of 16: the rest read an instance in the
+stream of another structure, which a plan does not do.
 
 ## What fails, by cause
 
@@ -87,17 +93,18 @@ fixed, and kept in the table.
 
 ## What stands in the way
 
-53 specifications are refused by the lowering. The first lines, with the
+33 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `process: xor` | 16 | 15 |
 | A structure as a value | 5 | 3 |
 | An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
 | `parent` set on a field | 3 | 1 |
-| A method of an array, the length of bytes, `rol` | 3 each | 1 each |
+| A method of an array, the length of bytes | 3 each | 1 each |
+
+No `process` that Kaitai defines is refused any more.
 
 ## What the suite says of readings taken without proof
 
@@ -119,14 +126,21 @@ count of those that nothing else stops:
 - **Instances.** One whose `if` does not hold is not read, even at a
   place that does not exist; one that an expression asks for and that
   fails its `valid` is an error. trame agrees on both.
+- **`process`.** Terminator and padding are looked for in the bytes as
+  they stand, and what is left is decoded; each element of a repeated
+  field is decoded; a key that depends on the position is worked out
+  once the bytes are read. trame agrees on the three. The suite is
+  silent on a key of more than eight bits given as a number, on a
+  rotation by more than seven or below zero, and on bytes after a
+  `zlib` stream: the readings of point 57 stay readings.
 
 ## What this does not say
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 24 of the 253 rest in part on the evaluator alone, for a computed value
+- 30 of the 271 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
-- 29 asserts in 11 specifications are not judged: text in IBM437 and in
+- 36 asserts in 13 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the
   order of bytes against a written list; the stream of a choice.
 - The 156 descriptions that a parser must refuse (`formats_err`) are not
