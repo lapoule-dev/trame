@@ -668,6 +668,7 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
         ("ps.as<pair[]>[1].x == 7", true),
         ("[1, 2].as<bytes> == b", true),
         ("[1, 2].as<bytes>.as<bytes>.length == 3", false),
+        ("[].as<bytes>.length == 0", true),
     ] {
         let source = CAST.replace("COND", &format!("{cond:?}"));
         let last = if holds { r#","w":8"# } else { "" };
@@ -682,7 +683,6 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
         ("b.as<str>.length == 2", "expr/cast to a string"),
         ("s.as<bytes>.length == 3", "expr/cast to bytes"),
         ("c.u.as<u1[]>.size == 1", "expr/cast to an array"),
-        ("[].as<bytes>.length == 0", "expr/cast to bytes"),
     ] {
         let source = CAST.replace("COND", &format!("{cond:?}"));
         let why = read(&source, CASTS).expect_err(cond);

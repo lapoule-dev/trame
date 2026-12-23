@@ -425,7 +425,8 @@ impl Lowerer<'_> {
         let name = rest.pop()?;
         rest.reverse();
         match name {
-            "size" => {
+            // Bytes have a length too, and any other list has none.
+            "size" | "length" if name == "size" || self.list_of_bytes(scope, first).is_some() => {
                 self.build(scope, &items, None);
                 Some(self.asked_as(scope, Expr::Int(items.len() as i128), &rest))
             }

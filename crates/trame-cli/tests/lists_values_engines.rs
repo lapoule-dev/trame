@@ -161,6 +161,21 @@ fn lists_are_compared_as_the_data_says() {
     );
 }
 
+#[test]
+fn a_byte_is_where_the_data_says() {
+    decided(
+        &[
+            "b.index_of(2) == 1",
+            "b.index_of(n) >= 0",
+            "b.index_of(s) < m",
+            "b.index_of(b.last) == 2",
+            "[n, m, 2].index_of(many) > 0",
+            "[b[1], n].index_of(b[0]) == -1",
+        ],
+        400,
+    );
+}
+
 /// A description with a choice between types that each say which they
 /// are, and that says itself which of the cases comes first that is what
 /// the choice is made on.

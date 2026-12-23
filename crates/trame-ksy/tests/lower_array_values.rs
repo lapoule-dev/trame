@@ -687,7 +687,8 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
             "expr/a number compared with a string",
         ),
         // What a list has no method for.
-        ("list.length", "expr/method: length"),
+        ("[1, 1000].length", "expr/method: length"),
+        ("seen.length", "expr/cast to an array"),
         ("[1, 1000].foo", "expr/method: foo"),
         ("list.size.foo", "expr/method: foo"),
         // An element at a place that is read, asked for more than the

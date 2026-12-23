@@ -96,6 +96,7 @@ impl Span {
     /// A size, a place or a count.
     pub(super) const COUNT: Span = Span::new(0, HALF - 1);
     pub(super) const CONDITION: Span = Span::new(0, 1);
+    pub(super) const BYTE: Span = Span::new(0, 255);
     /// Whatever 128 bits hold: nothing is known.
     pub(super) const ANY: Span = Span::new(i128::MIN, i128::MAX);
 

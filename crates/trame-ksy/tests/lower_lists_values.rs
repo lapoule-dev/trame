@@ -775,3 +775,101 @@ fn lists_of_other_than_numbers_are_compared_as_what_they_are() {
         ["t/yes: expr/a string compared with no constant"]
     );
 }
+
+#[test]
+fn the_place_of_a_byte_is_looked_for_in_bytes() {
+    let fields = "  - {id: n, type: u1}
+  - {id: b, size: 5}
+  - {id: none, size: 0}
+  - {id: q, type: held}
+  - {id: marked, contents: [7, 8]}
+  - {id: gone, size: 1, if: n == 9}
+  - {id: some, size: 2, repeat: expr, repeat-expr: 2}
+  - {id: s, type: str, size: 1, encoding: ASCII}
+";
+    let more = "types:
+  held: {seq: [{id: b, size: 2}, {id: k, type: u1}]}
+instances:
+  named: {value: b}
+  apart: {pos: 1, size: 3}
+";
+    let input = [2, 5, 2, 255, 2, 0, 4, 6, 6, 7, 8, 1, 2, 3, 4, b'a'];
+    let conds = [
+        ("b.index_of(5) == 0", Some(true)),
+        // The first of two.
+        ("b.index_of(2) == 1", Some(true)),
+        ("b.index_of(255) == 2", Some(true)),
+        ("b.index_of(0) == 4", Some(true)),
+        ("b.index_of(77) == -1", Some(true)),
+        ("b.index_of(77) == 0", Some(false)),
+        // What no byte holds is nowhere.
+        ("b.index_of(-1) == -1", Some(true)),
+        ("b.index_of(258) == -1", Some(true)),
+        ("none.index_of(5) == -1", Some(true)),
+        // A number that is read, and one that is worked out.
+        ("b.index_of(n) == 1", Some(true)),
+        ("b.index_of(n * 2 + 1) == 0", Some(true)),
+        ("b.index_of(b[3]) + b.index_of(b.last) == 5", Some(true)),
+        ("named.index_of(0) == 4", Some(true)),
+        ("apart.index_of(255) == 2", Some(true)),
+        // In the bytes of another structure.
+        ("q.b.index_of(6) == 1", Some(true)),
+        ("q.b.index_of(q.k) == 1", Some(true)),
+        ("q.b.index_of(5) == -1", Some(true)),
+        ("marked.index_of(8) == 1", Some(true)),
+        ("marked.index_of(n) == -1", Some(true)),
+        ("some.last.index_of(4) == 1", Some(true)),
+        // Bytes that were not read are asked nothing, only where they are.
+        ("n == 9 and gone.index_of(1) == 0", Some(false)),
+        ("gone.index_of(1) == -1", None),
+        // Bytes that a list is.
+        ("[7, 9, 9].index_of(9) == 1", Some(true)),
+        ("[7, 9].index_of(n) == -1", Some(true)),
+        ("[7, n, 2].index_of(2) == 1", Some(true)),
+        ("[7, n, 2].index_of(n - 2) == -1", Some(true)),
+        ("[7, n].index_of(1 / (n - 2)) == -1", None),
+        (
+            "[b[0], q.b[1], some.last.first].index_of(6) == 1",
+            Some(true),
+        ),
+        ("[].as<bytes>.index_of(1) == -1", Some(true)),
+        ("[].as<bytes>.length == 0", Some(true)),
+        ("[].as<bytes>.size == 0", Some(true)),
+        ("[7, n].length == 2", Some(true)),
+    ];
+    all_hold(fields, more, &input, &conds);
+    // Nothing else is asked for a place.
+    for asked in [
+        "s.index_of(1)",
+        "some.index_of(1)",
+        "[300, n].index_of(1)",
+        "[n + 1, 2].index_of(1)",
+        "n.index_of(1)",
+        "[].index_of(1)",
+        "[n, 2].as<u1[]>.index_of(1)",
+        "b.index_of(1, 2)",
+    ] {
+        let why = refused(&asking(fields, more, &format!("{asked} == 0")));
+        assert_eq!(why, ["t/yes: expr/method: index_of"], "{asked}");
+    }
+}
+
+/// The byte is looked for in the bytes as they are once decoded, and in a
+/// stream of their own.
+#[test]
+fn a_byte_is_looked_for_in_bytes_that_are_decoded() {
+    let fields = "  - {id: b, size: 3, process: xor(1)}
+  - {id: q, size: 3, type: held, process: xor(2)}
+";
+    let more = "types:
+  held: {seq: [{id: a, type: u1}, {id: b, size-eos: true}]}
+";
+    let conds = [
+        ("b.index_of(6) == 2", Some(true)),
+        ("b.index_of(7) == 1", Some(true)),
+        ("b.index_of(5) == -1", Some(true)),
+        ("q.b.index_of(12) == 1", Some(true)),
+        ("q.b.index_of(9) == -1", Some(true)),
+    ];
+    all_hold(fields, more, &[5, 6, 7, 8, 9, 14], &conds);
+}

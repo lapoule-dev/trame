@@ -124,10 +124,13 @@ impl Lowerer<'_> {
                 either(cond, then, other)
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
-            Expr::Call(base, name, args) => match self.call_on_text(scope, base, name, args) {
-                Some(value) => value,
-                None => self.bad(scope, format!("expr/method: {name}")),
-            },
+            Expr::Call(base, name, args) => {
+                let value = match (name.as_str(), &args[..]) {
+                    ("index_of", [wanted]) => self.index_of(scope, base, wanted),
+                    _ => self.call_on_text(scope, base, name, args),
+                };
+                value.unwrap_or_else(|| self.bad(scope, format!("expr/method: {name}")))
+            }
             Expr::Index(base, index) => match self.byte_of(scope, base, index) {
                 Some(value) => value,
                 None => self.element_of(scope, expr),

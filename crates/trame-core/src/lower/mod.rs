@@ -312,6 +312,7 @@ mod floats;
 mod functions;
 mod given;
 mod holders;
+mod index_of;
 mod instances;
 mod later;
 mod left_out;

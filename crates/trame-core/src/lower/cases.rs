@@ -157,7 +157,7 @@ pub(super) fn may_stand(attr: &Attr) -> bool {
 
 /// A number that is written several times: kept in a slot, unless it is one
 /// or a constant.
-fn once(scope: &mut Scope, value: Num) -> Num {
+pub(super) fn once(scope: &mut Scope, value: Num) -> Num {
     if let Num::Const(_) | Num::Slot(_) = value {
         return value;
     }
