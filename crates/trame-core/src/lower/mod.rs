@@ -17,9 +17,10 @@
 //! in, or of the one that `io` names: the stream of a structure above
 //! (`_root._io`, `_parent._io`), that of a structure read before it
 //! (`header._io`), or one of two by a condition. In its other keys `_io`
-//! is still the stream of its type. It is a field like another, that holds
-//! what is found there ([`Field::instance`]). Two fields may cover the same
-//! bytes: nothing is checked of that.
+//! is still the stream of its type. With no position it is read where the
+//! plan stands, when it takes no byte from there. It is a field like
+//! another, that holds what is found there ([`Field::instance`]). Two
+//! fields may cover the same bytes: nothing is checked of that.
 //!
 //! Kaitai reads an instance when it is asked for. One that an expression
 //! names where the sequence is read, or in an instance that is itself
@@ -273,6 +274,7 @@ mod sizes;
 mod streams;
 mod structures;
 mod text;
+mod unplaced;
 mod valid;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
