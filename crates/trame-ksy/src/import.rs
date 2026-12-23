@@ -21,7 +21,8 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
-use crate::yaml::{self, Yaml, YamlError};
+use crate::scalar::{self, Plain};
+use crate::yaml::{self, Scalar, Yaml, YamlError};
 
 /// Why a description was not imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,11 +120,7 @@ pub(crate) fn yaml_boolean(value: &Yaml) -> Option<bool> {
     match scalar.text.as_str() {
         "true" => Some(true),
         "false" => Some(false),
-        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" if scalar.plain => Some(true),
-        "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" if scalar.plain => {
-            Some(false)
-        }
-        _ => None,
+        other => scalar::boolean(other).filter(|_| scalar.plain),
     }
 }
 
@@ -139,31 +136,14 @@ fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
     }
 }
 
-/// An expression written as a scalar.
+/// An expression written as a scalar. A number is the one that YAML reads,
+/// which has more ways to write one than an expression: `010` is eight.
 fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
     let source = text(value, construct)?;
     let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-    match yaml_octal(source).filter(|_| plain) {
+    match scalar::whole(source).filter(|_| plain) {
         Some(number) => Ok(Expr::Int(number)),
         None => parsed(value, source, construct),
-    }
-}
-
-/// The number that YAML 1.1 reads in a plain scalar that starts with a zero,
-/// where an expression has none: `010` is eight.
-pub(crate) fn yaml_octal(written: &str) -> Option<i128> {
-    let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
-    let octal = |digit| matches!(digit, b'0'..=b'7' | b'_');
-    let [b'0', rest @ ..] = digits.as_bytes() else {
-        return None;
-    };
-    if rest.is_empty() || !rest.iter().all(|digit| octal(*digit)) {
-        return None;
-    }
-    let number = i128::from_str_radix(&digits.replace('_', ""), 8).ok()?;
-    match written.starts_with('-') {
-        true => Some(-number),
-        false => Some(number),
     }
 }
 
@@ -536,29 +516,62 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
 }
 
 /// `contents`: a string, or a sequence of bytes and strings. A byte below
-/// zero is the one that a signed byte of that value is.
+/// zero is the one that a signed byte of that value is. In a sequence, a
+/// string that is a number and nothing else is that byte, quotes or not:
+/// `"65"` is `A`, and so is `"0x41"`.
 fn contents(value: &Yaml) -> Res<Vec<u8>> {
+    let byte = |item: &Yaml, number: i128| match number {
+        -128..=255 => Ok(number as u8),
+        _ => refuse(item, "attr/contents", format!("{number} is not a byte")),
+    };
     let piece = |item: &Yaml, out: &mut Vec<u8>| -> Res<()> {
-        let Some(scalar) = item.scalar() else {
-            return refuse(item, "attr/contents", "a byte or a string is expected");
-        };
-        let number = integer(item, "attr/contents").ok();
-        match number.filter(|_| scalar.plain) {
-            Some(byte @ -128..=255) => out.push(byte as u8),
-            Some(other) => {
-                return refuse(item, "attr/contents", format!("{other} is not a byte"));
-            }
-            None => out.extend_from_slice(scalar.text.as_bytes()),
+        match item.scalar().map(kind) {
+            Some((Plain::Int(number), _)) => out.push(byte(item, number)?),
+            Some((Plain::Text, text)) => match number_in_text(text) {
+                Some(number) => out.push(byte(item, number)?),
+                None => out.extend_from_slice(text.as_bytes()),
+            },
+            _ => return refuse(item, "attr/contents", "a byte or a string is expected"),
         }
         Ok(())
     };
     let mut out = Vec::new();
     match value {
-        Yaml::Scalar(scalar) => out.extend_from_slice(scalar.text.as_bytes()),
         Yaml::Seq(items) => items.iter().try_for_each(|item| piece(item, &mut out))?,
-        Yaml::Map(_) => return refuse(value, "attr/contents", "bytes are expected"),
+        _ => match value.scalar().map(kind) {
+            Some((Plain::Text, text)) => out.extend_from_slice(text.as_bytes()),
+            _ => return refuse(value, "attr/contents", "a string or a sequence is expected"),
+        },
     }
     Ok(out)
+}
+
+/// What a scalar is, and its text: what stands between quotes is a text.
+fn kind(scalar: &Scalar) -> (Plain, &str) {
+    let kind = match scalar.plain {
+        true => scalar::plain(&scalar.text),
+        false => Plain::Text,
+    };
+    (kind, &scalar.text)
+}
+
+/// The number that a string of `contents` is: digits in base ten with a
+/// minus or not, or in base sixteen after `0x`, and nothing else. One too
+/// large to be told is the largest there is.
+fn number_in_text(text: &str) -> Option<i128> {
+    let (radix, digits) = match text.strip_prefix("0x") {
+        Some(digits) => (16, digits),
+        None => (10, text.strip_prefix('-').unwrap_or(text)),
+    };
+    let is_one = !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix));
+    let number = i128::from_str_radix(digits, radix).unwrap_or(i128::MAX);
+    is_one.then(|| {
+        if text.starts_with('-') {
+            -number
+        } else {
+            number
+        }
+    })
 }
 
 fn valid(value: &Yaml) -> Res<Valid> {
@@ -1096,8 +1109,11 @@ enums:
             ..attr
         };
         let is = |id: &str, attr: Attr| assert_eq!(*field(&root, id), with_id(id, attr), "{id}");
-        // A quoted digit is text, and so is a plain word that is no number.
-        is("magic", plain(What::Magic(b"\x89TRM\x0d7plain".to_vec())));
+        // A quoted digit is a byte as a plain one is.
+        is(
+            "magic",
+            plain(What::Magic(b"\x89TRM\x0d\x07plain".to_vec())),
+        );
         is("text_magic", plain(What::Magic(b"abc".to_vec())));
         is(
             "version",

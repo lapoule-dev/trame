@@ -18,7 +18,8 @@ use std::fmt::Write;
 use trame_core::expr::{self, Expr};
 use trame_core::typing::{Wrong, is_name};
 
-use crate::import::{yaml_boolean, yaml_octal};
+use crate::import::yaml_boolean;
+use crate::scalar;
 use crate::yaml::Yaml;
 
 /// The last version of the language that trame follows.
@@ -127,10 +128,7 @@ enum Key<'y> {
 
 /// A whole number, as YAML or an expression writes it.
 fn whole(text: &str) -> Option<i128> {
-    if let Some(value) = yaml_octal(text) {
-        return Some(value);
-    }
-    if let Ok(value) = text.parse() {
+    if let Some(value) = scalar::whole(text) {
         return Some(value);
     }
     let digit = |c: char| c == '-' || c == '+' || c.is_ascii_digit();
@@ -282,7 +280,7 @@ impl<'y> Shape<'y> {
     fn expression(&mut self, value: &'y Yaml) {
         let plain = value.scalar().is_some_and(|scalar| scalar.plain);
         if let Some(text) = self.text("an expression", value)
-            && !(plain && yaml_octal(text).is_some())
+            && !(plain && scalar::whole(text).is_some())
         {
             self.parsed(text);
         }

@@ -234,9 +234,9 @@ fn an_item_of_fixed_bytes_is_a_byte_when_it_is_a_number() {
     };
     assert_eq!(bytes("[65, 0x42, C]"), b"ABC");
     assert_eq!(bytes("[-1, -128, 255, 010]"), [255, 128, 255, 8]);
-    // Between quotes it is a text, and so is all that is written alone.
-    assert_eq!(bytes("['65', '-1', '0x42']"), b"65-10x42");
-    assert_eq!(bytes("65"), b"65");
+    // Between quotes it is the byte that it writes, in a sequence alone.
+    assert_eq!(bytes("['65', '-1', '0x42']"), [65, 255, 0x42]);
+    assert_eq!(bytes("'65'"), b"65");
     for written in ["[256]", "[-129]", "[0x100]", "[99999999999]"] {
         let field = field(&format!("contents: {written}"));
         assert_eq!(refused(&field), ("attr/contents".into(), 3), "{written}");
