@@ -75,9 +75,9 @@ fn long(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn a_byte_order_that_is_computed_is_one_operation_deeper_and_no_more() {
     // The size of `x` adds `levels` numbers, each sum inside the one before:
-    // a plan nests so deep and no deeper.
+    // deep enough to count in how deep the rule goes.
     let of = |order: &str, levels: usize| {
-        let sum = (1..levels).fold("n".to_string(), |sum, _| format!("n + ({sum})"));
+        let sum = (1..levels).fold("n".to_string(), |sum, _| format!("{sum} + n"));
         format!(
             "meta:\n  id: t\nseq:\n  - id: order\n    type: u1\n  - id: body\n    type: body\n\
              types:\n  body:\n    meta:\n      endian:{order}\n    seq:\n      - id: n\n        \
@@ -86,18 +86,20 @@ fn a_byte_order_that_is_computed_is_one_operation_deeper_and_no_more() {
     };
     let computed =
         "\n        switch-on: _root.order\n        cases:\n          1: le\n          _: be";
-    let deepest = |order: &str| {
-        let lowers = |levels: &usize| refused(&of(order, *levels)) == ["lowered"];
-        (1..40).take_while(lowers).last().expect("none is lowered")
+    // How deep the operations of `body` nest, and how deep its rule goes
+    // with the numbers of that size.
+    let chosen = 50;
+    let deep = |order: &str| {
+        let rule = &lowered(&of(order, chosen)).plan.rules[1];
+        assert_eq!(rule.name, "t::body");
+        (rule.body.nesting(), rule.depth())
     };
     // The choice of the order is the rule itself: one operation around the
     // sequence, which is the one level that a fixed order does not have.
-    let (fixed, chosen) = (deepest(" le"), deepest(computed));
-    assert_eq!(chosen + 1, fixed);
-    assert_eq!(
-        refused(&of(computed, chosen + 1)),
-        ["t::body: plan/nested more than 32 deep"]
-    );
+    let (fixed, computed_order) = (deep(" le"), deep(computed));
+    assert_eq!(computed_order.0, fixed.0 + 1);
+    assert_eq!(computed_order.1, fixed.1 + 1);
+    assert!(fixed.1 > fixed.0, "{fixed:?}");
     let plan = lowered(&of(computed, chosen)).plan;
     let end = 3 + chosen;
     let expected =

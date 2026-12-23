@@ -232,16 +232,18 @@ pub(super) struct Ran<W> {
 /// The one run of a plan, watched or not: a run that is watched does what
 /// the plain one does and no other thing, so both give the same answer.
 pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, watch: W) -> Ran<W> {
-    if let Err(error) = plan.check() {
-        return Ran {
-            answer: Err(Error::Plan(error)),
-            work: Work::default(),
-            steps: 0,
-            watch,
-            streams: Vec::new(),
-        };
-    }
-    let depths = plan.rules.iter().map(|rule| rule.depth()).collect();
+    let depths = match plan.depths() {
+        Ok(depths) => depths,
+        Err(error) => {
+            return Ran {
+                answer: Err(Error::Plan(error)),
+                work: Work::default(),
+                steps: 0,
+                watch,
+                streams: Vec::new(),
+            };
+        }
+    };
     // Room for what the rule that gives the most gives back.
     let most_given = plan.rules.iter().map(|rule| rule.gives.len()).max();
     let mut machine = Machine {

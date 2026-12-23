@@ -3916,13 +3916,15 @@ fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
         ["t::big: type/more than 32 values given back"]
     );
 
-    // An expression a plan cannot nest that deep.
+    // An expression nests in a plan as deep as it is written: none is
+    // refused for what its plan nests.
     let deep = |depth: usize| {
         let sum = format!("n{}", " + 1".repeat(depth));
         format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: x\n    size: {sum}\n")
     };
     assert_eq!(refused(&deep(20)), ["lowered"]);
-    assert_eq!(refused(&deep(40)), ["t: plan/nested more than 32 deep"]);
+    assert_eq!(refused(&deep(60)), ["lowered"]);
+    assert_eq!(reads(&deep(60), &[2; 63]), "63: t/n 0..1, t/x 1..63");
 
     // Computed instances defined by one another, deeper than an
     // expression may be.

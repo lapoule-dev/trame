@@ -1266,7 +1266,7 @@ fn nesting_has_a_bound() {
     let nested = |depth: usize| (1..depth).fold(seq([]), |op, _| seq([op]));
     assert!(one(nested(MAX_NESTING)).check().is_ok());
     let error = one(nested(MAX_NESTING + 1)).check().unwrap_err();
-    assert_eq!(error.to_string(), "rule 0: nested more than 32 deep");
+    assert_eq!(error.to_string(), "rule 0: nested more than 256 deep");
     // The bound holds through every operation that contains another.
     type Wrap = fn(Op) -> Op;
     let wrappers: [(&str, Wrap); 12] = [

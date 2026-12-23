@@ -661,16 +661,16 @@ fn deep(depth: usize) -> Library {
 
 #[test]
 fn text_nested_too_deep_is_refused_and_does_not_crash() {
-    // What a plan nests is met before what the model does: each text is
-    // an operation, or two, inside the one before.
-    let most = (1..=MAX_TEXT_DEPTH)
-        .take_while(|depth| lower(&deep(*depth)).is_ok())
-        .count();
-    assert!((16..MAX_TEXT_DEPTH).contains(&most), "{most}");
-    assert_eq!(
-        refused(&deep(most + 1)),
-        ["t: plan/nested more than 32 deep"]
-    );
+    // What the model nests is met before what a plan does: each text is
+    // an operation, or two, inside the one before, and a plan nests deeper
+    // than twice what the model stores.
+    for depth in 1..=MAX_TEXT_DEPTH {
+        let plan = lower(&deep(depth)).unwrap_or_else(|refused| panic!("{depth}: {refused:?}"));
+        assert!(plan::run(&plan.plan, b"x").is_ok(), "{depth}");
+    }
+    let deepest = &lower(&deep(MAX_TEXT_DEPTH)).unwrap().plan;
+    let nesting = deepest.rules.iter().map(|rule| rule.body.nesting()).max();
+    assert!((MAX_TEXT_DEPTH..=2 * MAX_TEXT_DEPTH + 4).contains(&nesting.unwrap()));
     // Beyond what the model stores, nothing is followed any further.
     for depth in DEPTHS {
         let library = deep(depth);

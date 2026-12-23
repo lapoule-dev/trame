@@ -1,11 +1,12 @@
-//! The numbers a rule keeps, in machine code against the reference engine.
+//! The two limits of a rule in machine code, against the reference engine:
+//! the numbers a rule keeps and how deep it nests.
 //!
 //! A rule has as many slots as it says in both engines, and one that has
-//! many is too deep at the same depth in both.
+//! many, or whose numbers nest deep, is too deep at the same depth in both.
 
 use super::store::Dir;
 use super::*;
-use trame_core::plan::{LEVEL_SLOTS, MAX_SLOTS};
+use trame_core::plan::{LEVEL_SLOTS, MAX_NESTING, MAX_SLOTS, SHALLOW};
 
 /// Runs `work` in the stack of an ordinary thread: 2 MiB is what Rust gives
 /// one by default. `TRAME_TEST_STACK`, in bytes, is there to measure how
@@ -165,6 +166,53 @@ fn a_rule_with_many_slots_is_too_deep_at_the_same_depth() {
     }
 }
 
+/// A sum nested `depth` deep, to the left or to the right.
+fn sum(depth: usize, left: bool) -> Num {
+    (1..depth).fold(num(1), |value, _| match left {
+        true => value + 1,
+        false => num(1) + value,
+    })
+}
+
+/// `calls` rules, each of which only calls the next. The last works out a
+/// number whose deepest part stands `level` deep, as the check counts.
+fn number_under(calls: usize, level: usize, left: bool) -> Plan {
+    // The check is one level and the comparison another.
+    let height = level - 2;
+    let calling = (1..=calls).map(|next| (0, 0, call(next, [])));
+    let last = (0, 0, check(sum(height, left).is(height as i64)));
+    rules(calling.chain([last]).collect())
+}
+
+#[test]
+fn a_number_that_nests_deep_is_too_deep_at_the_same_depth() {
+    // Compiled code works out a number without going any deeper, and still
+    // refuses the rule where the reference engine does.
+    for left in [true, false] {
+        for level in [SHALLOW, SHALLOW + 1, 100, MAX_NESTING] {
+            let depth = level - (SHALLOW - 1);
+            let most = number_under(MAX_DEPTH - depth, level, left);
+            assert_eq!(most.rules[MAX_DEPTH - depth].depth(), depth);
+            let more = number_under(MAX_DEPTH - depth + 1, level, left);
+            let answers = in_a_thread(move || (stop(&most, b""), stop(&more, b"")));
+            assert_eq!(answers, (Ok(Some(0)), Err(Error::TooDeep)), "{level}");
+        }
+    }
+    // A number given back counts as one that an operation holds.
+    let giving = |calls: usize| {
+        let calling = (1..calls).map(|next| (0, 0, call(next, [])));
+        let last = [(0, 0, call_into(calls, [], [None])), (0, 0, seq([]))];
+        let plan = rules(calling.chain(last).collect());
+        gives(plan, calls, [sum(100, true)])
+    };
+    // It stands 101 deep, so its rule goes 70 deep.
+    let most = giving(MAX_DEPTH - 70);
+    assert_eq!(most.rules[MAX_DEPTH - 70].depth(), 70);
+    let more = giving(MAX_DEPTH - 69);
+    let answers = in_a_thread(move || (stop(&most, b""), stop(&more, b"")));
+    assert_eq!(answers, (Ok(Some(0)), Err(Error::TooDeep)));
+}
+
 /// A rule with every slot in use on both sides of a call to itself, called
 /// until it is too deep: the largest frames, the most of them.
 fn recursion(slots: usize) -> Plan {
@@ -203,14 +251,69 @@ fn the_deepest_recursion_runs_in_the_stack_of_an_ordinary_thread_whatever_a_rule
     }
 }
 
+/// Operations nested as deep as the check allows, through every operation
+/// that holds another and that goes into what it holds whatever the input.
+/// The first operation holds a number that nests as deep as the check
+/// allows, to the left and to the right.
+fn deepest_rule() -> Plan {
+    type Wrap = fn(Op) -> Op;
+    let wrappers: [Wrap; 13] = [
+        |op| seq([op]),
+        |op| choice([op]),
+        many,
+        |op| times(num(1), op),
+        |op| sub(num(0), op),
+        |op| switch(num(0), [case(0, op)]),
+        |op| switch_or(num(1), [case(0, fail())], op),
+        ahead,
+        also,
+        |op| at(Num::Pos, Num::Pos, op),
+        |op| field(0, op),
+        |op| not(not(op)),
+        |op| decode(Decoder::Xor(num(1)), op),
+    ];
+    // One level is kept for the sequence around it all.
+    let mut op = seq([]);
+    for wrap in wrappers.iter().cycle() {
+        let wrapped = wrap(op.clone());
+        if wrapped.nesting() + 1 > MAX_NESTING {
+            break;
+        }
+        op = wrapped;
+    }
+    while op.nesting() + 1 < MAX_NESTING {
+        op = seq([op]);
+    }
+    // The sequence is one level, the check another.
+    let height = MAX_NESTING - 2;
+    let numbers = [check(sum(height, true)), check(sum(height, false))];
+    one(1, seq([numbers[0].clone(), numbers[1].clone(), op]))
+}
+
 #[test]
-fn a_rule_with_more_slots_than_the_bound_is_not_compiled() {
+fn the_deepest_rule_is_compiled_in_the_stack_of_an_ordinary_thread() {
+    let plan = deepest_rule();
+    assert_eq!(plan.rules[0].body.nesting(), MAX_NESTING);
+    assert_eq!(plan.check(), Ok(()));
+    let answer = in_a_thread(move || {
+        let texts = ir(&plan).unwrap();
+        assert_eq!(texts.len(), 1);
+        stop(&plan, b"")
+    });
+    assert_eq!(answer, Ok(Some(0)));
+    // One level more is refused, and not compiled.
+    let mut deeper = deepest_rule();
+    deeper.rules[0].body = seq([deeper.rules[0].body.clone()]);
+    let Err(CompileError::Plan(error)) = Program::compile(&deeper) else {
+        panic!("compiled");
+    };
+    assert_eq!(error.to_string(), "rule 0: nested more than 256 deep");
+    // As are more slots than a rule may have, and more numbers given back.
     let wide = one(MAX_SLOTS + 1, seq([]));
     let Err(CompileError::Plan(error)) = Program::compile(&wide) else {
         panic!("compiled");
     };
     assert_eq!(error.to_string(), "rule 0: 257 slots, at most 256");
-    // Nor is one that gives more numbers back.
     let giving = rules(vec![
         (0, 0, call_into(1, [], vec![None; MAX_SLOTS + 1])),
         (0, 0, seq([])),
