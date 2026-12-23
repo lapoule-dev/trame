@@ -27,25 +27,12 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use trame_bench::args::given;
 use trame_bench::suite::{Row, read_from, render};
 use trame_ksy::gallery;
 
 const USAGE: &str =
     "usage: suite [-I <directory>]... <directory of the suite> [where it came from]";
-
-/// The directories given with `-I`, then the other arguments; nothing when
-/// `-I` is the last of them.
-fn given(args: impl IntoIterator<Item = String>) -> Option<(Vec<PathBuf>, Vec<String>)> {
-    let mut args = args.into_iter();
-    let (mut dirs, mut others) = (Vec::new(), Vec::new());
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-I" => dirs.push(PathBuf::from(args.next()?)),
-            _ => others.push(arg),
-        }
-    }
-    Some((dirs, others))
-}
 
 fn main() -> ExitCode {
     let (dirs, root, origin) = match given(std::env::args().skip(1)) {

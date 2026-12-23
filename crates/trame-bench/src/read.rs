@@ -7,6 +7,9 @@
 //! read from. A description is lowered and compiled once per type, when the
 //! first file of the type is there to be read.
 //!
+//! Other directories may be given, where those imports are looked for
+//! first ([`read_from`]): they are those a command takes with `-I`.
+//!
 //! A type that has no description there may be one that the model knows as
 //! text ([`text`]): its files are then read with the structure the model
 //! holds for that syntax, lowered and compiled as a description is, and
@@ -26,7 +29,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, LeftOut, Parser};
 use trame_core::model::{Library, known};
@@ -339,11 +342,22 @@ pub fn of_the_model(entries: &[Entry], descriptions: &Path) -> Option<String> {
 }
 
 /// The parser of a type with one engine. A description says what its type
-/// is; without one, the model does for the text it knows.
-fn parser(descriptions: &Path, kind: &str, engine: Engine) -> Result<Parser, NotRun> {
+/// is; without one, the model does for the text it knows. What a
+/// description imports with a path that starts with `/` is looked for in
+/// `dirs`, in their order, then in the directory of the descriptions.
+fn parser(
+    descriptions: &Path,
+    dirs: &[PathBuf],
+    kind: &str,
+    engine: Engine,
+) -> Result<Parser, NotRun> {
     let file = descriptions.join(kind);
     let parser = match described(descriptions, kind) {
-        true => Parser::load(&file, descriptions, engine),
+        true => {
+            let mut from: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            from.push(descriptions);
+            Parser::load_from(&file, &from, engine)
+        }
         false => match text(kind) {
             Some((_, library)) => Parser::new(&library, engine),
             None => return Err(NotRun::NoDescription),
@@ -362,14 +376,22 @@ impl Parsers {
     /// Those of the type of this name, with the descriptions of a
     /// directory.
     pub fn new(descriptions: &Path, kind: &str) -> Parsers {
+        Parsers::from(descriptions, &[], kind)
+    }
+
+    /// As [`Parsers::new`], with directories where an import that starts
+    /// with `/` is looked for before the directory of the descriptions, in
+    /// the order given.
+    pub fn from(descriptions: &Path, dirs: &[PathBuf], kind: &str) -> Parsers {
         Parsers {
-            reference: parser(descriptions, kind, Engine::Reference),
-            compiled: parser(descriptions, kind, Engine::Compiled),
+            reference: parser(descriptions, dirs, kind, Engine::Reference),
+            compiled: parser(descriptions, dirs, kind, Engine::Compiled),
         }
     }
 }
 
 /// Why a description gives no parser, without the place of the directory.
+/// A file of another directory is named without the directories it is in.
 fn refusal(descriptions: &Path, error: Error) -> NotRun {
     match error {
         Error::Load(error) => {
@@ -485,6 +507,18 @@ pub fn read(
     descriptions: &Path,
     failed: &mut dyn FnMut(&str),
 ) -> Vec<Row> {
+    read_from(entries, store, descriptions, &[], failed)
+}
+
+/// As [`read`], with directories where an import that starts with `/` is
+/// looked for before the directory of the descriptions, in the order given.
+pub fn read_from(
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    dirs: &[PathBuf],
+    failed: &mut dyn FnMut(&str),
+) -> Vec<Row> {
     let mut types: HashMap<&str, Parsers> = HashMap::new();
     let mut rows = Vec::new();
     for entry in entries {
@@ -512,7 +546,7 @@ pub fn read(
             }
         };
         let parsers = types.entry(&entry.kind).or_insert_with(|| {
-            let parsers = Parsers::new(descriptions, &entry.kind);
+            let parsers = Parsers::from(descriptions, dirs, &entry.kind);
             let one = parsers.reference.as_ref().err();
             let other = parsers.compiled.as_ref().err();
             if let Some(why) = one.or(other) {
