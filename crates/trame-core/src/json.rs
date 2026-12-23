@@ -16,9 +16,11 @@
 //! - An integer whose value has a name in an enum is an object with that
 //!   `name` and its `value`. A value with no name stays a number.
 //! - Bytes are a string of hexadecimal digits, two for each byte.
-//! - Text is a string, decoded as its encoding says: ASCII, UTF-8, UTF-16
-//!   in either order, ISO-8859-1. Text in another encoding, in none, or
-//!   that is not valid in its own is an object with its `encoding` and its
+//! - Text is a string, decoded as its encoding says, for the encodings that
+//!   [`crate::encoding`] knows: ASCII, UTF-8, UTF-16 in either order,
+//!   ISO-8859-1, the code pages 437, 1251 and 1252, Shift_JIS. Text in
+//!   another encoding, in none, or that is not text in its own is an object
+//!   with its `encoding`, named as the description names it, and its
 //!   `bytes` in hexadecimal: nothing is guessed and nothing is lost.
 //!
 //! What follows a syntax is written with the same rules, and what has a
@@ -43,6 +45,7 @@
 
 use std::fmt::{self, Write};
 
+use crate::encoding::Encoding;
 use crate::lower::{Cut, Field, Lowered, Reading};
 use crate::plan::{MAX_DEPTH, Parsed};
 use crate::prim::{Kind, Order, Prim};
@@ -225,7 +228,8 @@ fn value(
         Reading::Bytes(cut) => hex(out, kept(bytes, cut)),
         Reading::Text { encoding, cut } => {
             let bytes = kept(bytes, cut);
-            match encoding.as_deref().and_then(|name| decoded(name, bytes)) {
+            let known = encoding.as_deref().and_then(Encoding::named);
+            match known.and_then(|known| known.decode(bytes)) {
                 Some(text) => string(out, &text),
                 None => {
                     out.push_str("{\"encoding\":");
@@ -308,29 +312,6 @@ fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
     }
     let padding = |pad: u8| bytes.iter().rev().take_while(|byte| **byte == pad).count();
     &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
-}
-
-/// Text in a known encoding, or nothing when the encoding is not known or
-/// the bytes are not text in it.
-fn decoded(encoding: &str, bytes: &[u8]) -> Option<String> {
-    let units = |order: fn([u8; 2]) -> u16| {
-        let (pairs, rest) = bytes.as_chunks::<2>();
-        let units = pairs.iter().map(|pair| order(*pair));
-        let text = char::decode_utf16(units).collect::<Result<String, _>>();
-        text.ok().filter(|_| rest.is_empty())
-    };
-    match encoding.to_ascii_uppercase().as_str() {
-        "ASCII" | "US-ASCII" => bytes
-            .is_ascii()
-            .then(|| bytes.iter().map(|byte| char::from(*byte)).collect()),
-        "UTF-8" | "UTF8" => std::str::from_utf8(bytes).ok().map(str::to_string),
-        "UTF-16LE" => units(u16::from_le_bytes),
-        "UTF-16BE" => units(u16::from_be_bytes),
-        "ISO-8859-1" | "ISO8859-1" | "LATIN1" => {
-            Some(bytes.iter().map(|byte| char::from(*byte)).collect())
-        }
-        _ => None,
-    }
 }
 
 fn hex(out: &mut String, bytes: &[u8]) {
@@ -775,7 +756,7 @@ mod tests {
             text(Some("UTF-16BE"), &[0xd8, 0x3d]),
             raw("\"UTF-16BE\"", "d83d")
         );
-        assert_eq!(text(Some("SJIS"), b"ab"), raw("\"SJIS\"", "6162"));
+        assert_eq!(text(Some("KOI8-R"), b"ab"), raw("\"KOI8-R\"", "6162"));
         assert_eq!(text(None, b"ab"), raw("null", "6162"));
         // The value is cut before it is decoded.
         let cut = Cut {

@@ -15,6 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use trame_core::encoding::Encoding;
 use trame_core::expr::{self, Env, EvalError, Expr, Value};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
@@ -34,20 +35,6 @@ const NESTED: usize = 32;
 /// How much stack working a value out may take: each of the [`NESTED`]
 /// levels walks an expression as deep as the parser reads.
 pub const STACK: usize = 64 << 20;
-
-/// The encodings whose text the data holds as text, when it is text in it
-/// ([`trame_core::json`]).
-const DECODED: [&str; 9] = [
-    "ASCII",
-    "US-ASCII",
-    "UTF-8",
-    "UTF8",
-    "UTF-16LE",
-    "UTF-16BE",
-    "ISO-8859-1",
-    "ISO8859-1",
-    "LATIN1",
-];
 
 type Evaluated = Result<Value, EvalError>;
 
@@ -320,9 +307,10 @@ impl<'a> Data<'a> {
             },
             What::Str { .. } => match read.get("encoding").and_then(Yaml::text) {
                 None => Ok(Value::Str(text.to_string())),
-                // The bytes are not text in their encoding: they are what
-                // was found.
-                Some(encoding) if DECODED.contains(&encoding.to_ascii_uppercase().as_str()) => {
+                // An encoding whose text the data holds as text
+                // ([`trame_core::json`]): the bytes are not text in it, and
+                // they are what was found.
+                Some(encoding) if Encoding::named(encoding).is_some() => {
                     self.value(attr, &What::Bytes, read.get("bytes").unwrap_or(read), at)
                 }
                 Some(encoding) => {

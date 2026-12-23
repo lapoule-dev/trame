@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, Extent, Terminator, Valid, What};
 use crate::plan::build::{ahead, bytes, choice, end, lit, not, num, seq, set, skip, slot, sub};
@@ -303,6 +304,10 @@ impl Lowerer<'_> {
 /// The bytes of a constant string in the encoding of a field, or why it is
 /// not compared: a decoder must give the constant for these bytes and for
 /// no others.
+///
+/// In the code pages 437, 1251, 1252 and 932 the bytes are those that
+/// [`Encoding::encode`] gives. A constant that code page 932 writes in
+/// more than one way is not written: the field could be any of them.
 pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is compared".into());
@@ -313,7 +318,15 @@ pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, Str
         "UTF-8" | "UTF8" => Some(text.into()),
         "UTF-16LE" => Some(units(u16::to_le_bytes)),
         "UTF-16BE" => Some(units(u16::to_be_bytes)),
-        _ => return Err(format!("encoding/{name}")),
+        _ => match Encoding::named(name) {
+            Some(
+                page @ (Encoding::Ibm437
+                | Encoding::Windows1251
+                | Encoding::Windows1252
+                | Encoding::ShiftJis),
+            ) => page.encode(text),
+            _ => return Err(format!("encoding/{name}")),
+        },
     };
     // Bytes that are not text may be read as the replacement character.
     let bytes = bytes.filter(|_| !text.contains(char::REPLACEMENT_CHARACTER));

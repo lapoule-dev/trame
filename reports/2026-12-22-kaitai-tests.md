@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 183 | 257 | 304 |
-| of which nothing is left unread | 175 | 255 | 301 |
+| Lowered to a plan | 183 | 257 | 305 |
+| of which nothing is left unread | 175 | 255 | 302 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,7 +70,7 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 35 of the 339.** The first lines of the output:
+**Of the lowering, 34 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
@@ -87,9 +87,12 @@ that Kaitai defines is refused any more. The `parent` key stood in the
 way of 3, and `min` or `max` on bytes, on a string and on a float of
 one each: the six are lowered (brief, section 14, point 58). The
 stream of an instance taken by a condition stood alone in the way of
-`instance_io_user_earlier`, which is lowered (point 65).
+`instance_io_user_earlier`, which is lowered (point 65). A constant
+in IBM437 and one in Shift_JIS stood alone in the way of
+`valid_eq_str_encodings`, which is lowered since a constant is written
+in those code pages (point 71).
 
-Three of the 304 descriptions that are lowered leave instances unread,
+Three of the 305 descriptions that are lowered leave instances unread,
 and the output says what keeps them: a structure as a value in
 `enum_to_i_class_border_1`, one instance; and decoded bytes read from
 outside the structure that decodes them, five instances in

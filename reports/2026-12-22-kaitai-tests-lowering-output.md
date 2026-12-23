@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 304 (89.7 %)
-- Lowered with nothing left unread: 301 (88.8 %)
-- Refused: 35
+- Lowered: 305 (90.0 %)
+- Lowered with nothing left unread: 302 (89.1 %)
+- Refused: 34
 - Not read: 0
 
 ## What stands in the way
@@ -25,8 +25,6 @@
 | `expr/element of a parameter` | 2 | 3 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 2 | 1 |
-| `encoding/IBM437` | 1 | 1 | 0 |
-| `encoding/SJIS` | 1 | 1 | 0 |
 | `expr/a stream as a value` | 1 | 1 | 0 |
 | `expr/bytes compared with no constant` | 1 | 1 | 0 |
 | `expr/bytes: size` | 1 | 1 | 1 |
@@ -355,7 +353,7 @@
 | `type_ternary_2nd_falsy.ksy` | 2 | 7 | 0 | |
 | `type_ternary_opaque.ksy` | | | | `type/not found` |
 | `user_type.ksy` | 2 | 3 | 0 | |
-| `valid_eq_str_encodings.ksy` | | | | `encoding/IBM437`, `encoding/SJIS` |
+| `valid_eq_str_encodings.ksy` | 1 | 8 | 0 | |
 | `valid_fail_anyof_int.ksy` | 1 | 1 | 0 | |
 | `valid_fail_contents.ksy` | 1 | 1 | 0 | |
 | `valid_fail_contents_inst.ksy` | | | | `expr/bytes: size` |

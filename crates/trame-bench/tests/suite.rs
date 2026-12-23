@@ -223,13 +223,16 @@ fn text_that_is_not_text_in_its_encoding_is_bytes_and_in_another_is_not_judged()
     let description = "
 seq:
   - {id: a, type: str, size: 1, encoding: ascii}
-  - {id: b, type: str, size: 1, encoding: SJIS}
+  - {id: b, type: str, size: 1, encoding: KOI8-R}
   - {id: c, type: str, size: 1, encoding: UTF-16LE}
 ";
     let said = [("a", "\"x\""), ("b", "\"x\""), ("c", "\"x\"")];
     let judged = judged("encodings", description, &[0xff, b'x', b'x'], &said);
     assert_eq!(found(&judged[0]), "bytes [0xff]");
-    assert_eq!(form(&judged[1]), "text in SJIS, which trame gives as bytes");
+    assert_eq!(
+        form(&judged[1]),
+        "text in KOI8-R, which trame gives as bytes"
+    );
     assert_eq!(found(&judged[2]), "bytes [0x78]");
 }
 
