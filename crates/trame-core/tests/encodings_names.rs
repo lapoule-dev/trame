@@ -24,6 +24,8 @@ const NAMES: &[&[&str]] = &[
         "unicode-1-1-utf-8",
         "unicode-2-0-utf-8",
     ],
+    &["UTF-16", "UTF16", "UTF_16", "csUTF16"],
+    &["UTF-32", "UTF32", "UTF_32", "csUTF32"],
     &["windows-1250", "cp1250", "cswindows1250"],
     &["windows-1251", "cp1251", "cswindows1251"],
     &["windows-1252", "cp1252", "cswindows1252"],
@@ -48,14 +50,11 @@ const NAMES: &[&[&str]] = &[
     ],
 ];
 
-/// The names of an encoding whose units have an order: `@` stands for the
-/// order, `LE` or `BE`.
-const WIDE: &[(&str, [&str; 8])] = &[(
-    "UTF-16",
-    [
-        "UTF-16@", "UTF16@", "UTF-16-@", "UTF16-@", "UTF_16@", "UTF_16_@", "UTF16_@", "csUTF16@",
-    ],
-)];
+/// The names of an encoding whose units have an order: `#` stands for 16 or
+/// 32, `@` for the order, `LE` or `BE`.
+const WIDE: [&str; 8] = [
+    "UTF-#@", "UTF#@", "UTF_#@", "UTF-#-@", "UTF#-@", "UTF_#_@", "UTF#_@", "csUTF#@",
+];
 
 /// The parts of ISO 8859: the number of each, the number of its Latin
 /// alphabet, and its names that say neither.
@@ -135,14 +134,10 @@ fn every_name() -> Vec<Vec<String>> {
             .iter()
             .map(|names| names.iter().map(|name| name.to_string()).collect()),
     );
-    for (_, written) in WIDE {
+    for bits in ["16", "32"] {
         for order in ["LE", "BE"] {
-            every.push(
-                written
-                    .iter()
-                    .map(|name| name.replace('@', order))
-                    .collect(),
-            );
+            let name = |name: &&str| name.replace('#', bits).replace('@', order);
+            every.push(WIDE.iter().map(name).collect());
         }
     }
     for (number, latin, others) in PARTS {
@@ -190,7 +185,7 @@ fn every_name_of_an_encoding_is_known_whatever_its_capitals() {
         }
         assert!(encodings.insert(first), "{} is there twice", one[0]);
     }
-    assert_eq!(encodings.len(), NAMES.len() + 2 * WIDE.len() + PARTS.len());
+    assert_eq!(encodings.len(), NAMES.len() + 4 + PARTS.len());
 }
 
 #[test]

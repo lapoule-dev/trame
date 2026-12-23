@@ -995,14 +995,13 @@ fn counted(encoding: Option<&str>) -> Result<Counted, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is measured".into());
     };
-    let upper = name.to_ascii_uppercase();
     Ok(match Encoding::named(name) {
         Some(Encoding::Utf8) => Counted::Wide(Wide::Utf8),
         Some(Encoding::Utf16Le) => Counted::Wide(Wide::Utf16Le),
         Some(Encoding::Utf16Be) => Counted::Wide(Wide::Utf16Be),
+        Some(Encoding::Utf32Le | Encoding::Utf32Be) => Counted::Four,
         // One byte for each character, and ASCII as it is.
         Some(encoding) if encoding.is_of_one_byte() => Counted::Bytes,
-        _ if matches!(upper.as_str(), "UTF-32LE" | "UTF-32BE") => Counted::Four,
         _ => return Err(format!("encoding/{name} for a string that is measured")),
     })
 }

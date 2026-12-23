@@ -51,3 +51,37 @@ fn a_text_has_a_writing_for_each_place_of_each_character() {
     // A text of any length ends at the bound.
     assert_eq!(writings("SJIS", &"ⅰ".repeat(100_000), 64), None);
 }
+
+#[test]
+fn a_text_has_a_writing_for_each_order_where_the_name_says_none() {
+    let marks = |name: &str, text: &str| {
+        let all = writings(name, text, 3).unwrap();
+        assert_eq!(writings(name, text, all.len() - 1), None, "{name} {text}");
+        for written in &all {
+            let encoding = Encoding::named(name).unwrap();
+            assert_eq!(encoding.decode(written).as_deref(), Some(text), "{name}");
+        }
+        all
+    };
+    let expected: [&[u8]; 3] = [
+        &[0xff, 0xfe, 0x61, 0, 0xac, 0x20],
+        &[0xfe, 0xff, 0, 0x61, 0x20, 0xac],
+        &[0, 0x61, 0x20, 0xac],
+    ];
+    assert_eq!(marks("UTF-16", "a€"), expected);
+    let expected: [&[u8]; 3] = [
+        &[0xff, 0xfe, 0, 0, 0x61, 0, 0, 0],
+        &[0, 0, 0xfe, 0xff, 0, 0, 0, 0x61],
+        &[0, 0, 0, 0x61],
+    ];
+    assert_eq!(marks("UTF-32", "a"), expected);
+    // No text: a mark alone, or nothing.
+    let expected: [&[u8]; 3] = [&[0xff, 0xfe], &[0xfe, 0xff], &[]];
+    assert_eq!(marks("UTF-16", ""), expected);
+    // A text that starts as a mark does is read as one without it, unless
+    // there is one before it: U+FEFF in either order, U+FFFE in the other.
+    let expected: [&[u8]; 2] = [&[0xff, 0xfe, 0xff, 0xfe], &[0xfe, 0xff, 0xfe, 0xff]];
+    assert_eq!(marks("UTF-16", "\u{feff}"), expected);
+    let expected: [&[u8]; 2] = [&[0xff, 0xfe, 0xfe, 0xff], &[0xfe, 0xff, 0xff, 0xfe]];
+    assert_eq!(marks("UTF-16", "\u{fffe}"), expected);
+}

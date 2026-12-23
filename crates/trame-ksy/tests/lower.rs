@@ -2985,13 +2985,12 @@ seq:
             "\u{fffd}",
             "cannot write a constant",
         ),
-        // UTF-16 is compared whatever ends the string: UTF-32 is not
-        // written yet.
-        ("strz\n    encoding: UTF-32LE", "a", "UTF-32LE"),
+        // A name that is not known, whatever ends the string.
+        ("strz\n    encoding: UTF-7", "a", "UTF-7"),
         (
-            "str\n    size: 4\n    terminator: 0\n    encoding: utf-32be",
+            "str\n    size: 4\n    terminator: 0\n    encoding: utf-7",
             "a",
-            "utf-32be",
+            "utf-7",
         ),
     ];
     for (field, constant, expected) in cases {

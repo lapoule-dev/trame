@@ -8,15 +8,19 @@
 //! |---|---|
 //! | ASCII | a byte from 0x80 on |
 //! | UTF-8 | what RFC 3629 does not allow: a byte that starts or continues nothing, a character cut short or written longer than it needs, a surrogate, a number above U+10FFFF |
-//! | UTF-16LE, UTF-16BE | an odd number of bytes; a surrogate without its other half |
+//! | UTF-16LE, UTF-16BE, UTF-16 | an odd number of bytes; a surrogate without its other half |
+//! | UTF-32LE, UTF-32BE, UTF-32 | bytes that are not four by four; a surrogate, a number above U+10FFFF |
 //! | ISO-8859-1 to ISO-8859-16, but ISO-8859-12 | a byte that the table has no character for: none in most of them |
 //! | Windows-1250 to Windows-1258 | the same: 0x98 in Windows-1251; 0x81, 0x8D, 0x8F, 0x90 and 0x9D in Windows-1252 |
 //! | Code pages 437 and 866, KOI8-R | none |
 //! | Shift_JIS | 0x80, 0xA0, 0xFD, 0xFE, 0xFF; a first byte of two (0x81 to 0x9F, 0xE0 to 0xFC) that nothing follows, or that a byte outside 0x40 to 0x7E and 0x80 to 0xFC follows; a pair to which the table gives no character, those that start with 0xF0 to 0xF9 among them |
 //!
-//! UTF-16 is read in the order its name says, and a mark of order at its
-//! start is a character as any other. `UTF-16` with no order is not known:
-//! nothing says which order it is in.
+//! UTF-16 and UTF-32 are read in the order that the name says, and a mark
+//! of order at the start is then a character as any other (U+FEFF). When
+//! the name says no order, a mark at the start does and is not part of the
+//! text: one mark, what follows it is text. Without a mark the high byte
+//! comes first, as RFC 2781 has it and as Java and Perl read it; Python and
+//! the C library of GNU take the order of the machine they run on.
 //!
 //! The encodings of one byte are in one table, in the module `pages`: what
 //! Python and Java give for each byte, which is what the standards of ISO
@@ -42,8 +46,10 @@
 //! comparison of text is a comparison of bytes. That is every text an
 //! encoding has, except in code page 932, where 396 characters stand at
 //! two places of the table or at three: a text that holds one of them is
-//! not written. All that it can be is then asked for ([`Encoding::writings`]):
-//! bytes are the text when they are one of these.
+//! not written. Neither is any text in an encoding that says no order: it
+//! may have the mark of one order before it, that of the other, or none.
+//! All that a text can be is then asked for ([`Encoding::writings`]): bytes
+//! are the text when they are one of these.
 
 mod names;
 mod pages;
@@ -60,6 +66,12 @@ pub enum Encoding {
     Utf8,
     Utf16Le,
     Utf16Be,
+    /// UTF-16 in the order that the text says at its start.
+    Utf16,
+    Utf32Le,
+    Utf32Be,
+    /// UTF-32 in the order that the text says at its start.
+    Utf32,
     /// ISO-8859-1.
     Latin1,
     Iso8859_2,
@@ -106,6 +118,10 @@ impl Encoding {
             Encoding::Utf8 => Form::Utf8,
             Encoding::Utf16Le => Form::Utf16(Order::Little),
             Encoding::Utf16Be => Form::Utf16(Order::Big),
+            Encoding::Utf32Le => Form::Utf32(Order::Little),
+            Encoding::Utf32Be => Form::Utf32(Order::Big),
+            Encoding::Utf16 => Form::Marked(&UTF_16),
+            Encoding::Utf32 => Form::Marked(&UTF_32),
             Encoding::ShiftJis => Form::ShiftJis,
             _ => Form::Page(pages::page(self)),
         }
@@ -116,6 +132,12 @@ impl Encoding {
         matches!(self.form(), Form::Page(_))
     }
 
+    /// Whether no text has two writings in it: two strings are then the
+    /// same when their bytes are, and only then.
+    pub(crate) fn writes_once(self) -> bool {
+        !matches!(self.form(), Form::Marked(_) | Form::ShiftJis)
+    }
+
     /// The text that these bytes are, or nothing when they are not text in
     /// this encoding.
     pub fn decode(self, bytes: &[u8]) -> Option<String> {
@@ -123,6 +145,13 @@ impl Encoding {
             Form::Page(high) => bytes.iter().map(|byte| char_of(high, *byte)).collect(),
             Form::Utf8 => std::str::from_utf8(bytes).ok().map(str::to_string),
             Form::Utf16(order) => utf16(bytes, order),
+            Form::Utf32(order) => utf32(bytes, order),
+            Form::Marked(ways) => {
+                let mut ways = ways.iter();
+                let (rest, order) =
+                    ways.find_map(|(mark, order)| Some((bytes.strip_prefix(*mark)?, order)))?;
+                order.decode(rest)
+            }
             Form::ShiftJis => shift_jis(bytes),
         }
     }
@@ -131,13 +160,22 @@ impl Encoding {
     /// encoding. Nothing when the encoding cannot write the text, or can
     /// write it in more than one way.
     ///
-    /// Only code page 932 writes a character in more than one way: 396 of
-    /// its characters stand at two places of its table, or at three.
+    /// Code page 932 writes 396 characters in more than one way, and an
+    /// encoding that says no order every text.
     pub fn encode(self, text: &str) -> Option<Vec<u8>> {
         match self.form() {
             Form::Page(high) => text.chars().map(|c| byte_of(high, c)).collect(),
             Form::Utf8 => Some(text.into()),
-            Form::Utf16(order) => Some(text.encode_utf16().flat_map(|u| order.write(u)).collect()),
+            Form::Utf16(order) => {
+                let units = text.encode_utf16();
+                Some(units.flat_map(|unit| order.of_two(unit)).collect())
+            }
+            Form::Utf32(order) => {
+                let characters = text.chars().map(u32::from);
+                Some(characters.flat_map(|c| order.of_four(c)).collect())
+            }
+            // With the mark of an order, that of the other, or none.
+            Form::Marked(_) => None,
             Form::ShiftJis => {
                 let mut bytes = Vec::new();
                 for c in text.chars() {
@@ -155,10 +193,23 @@ impl Encoding {
     /// it. Nothing when there are more than `most`: a text of `n`
     /// characters that each stand at two places has 2 to the `n`.
     pub fn writings(self, text: &str, most: usize) -> Option<Vec<Vec<u8>>> {
-        let Form::ShiftJis = self.form() else {
-            let only: Vec<_> = self.encode(text).into_iter().collect();
-            return Some(only).filter(|only| only.len() <= most);
-        };
+        match self.form() {
+            Form::ShiftJis => {}
+            Form::Marked(ways) => {
+                let way = |(mark, order): &(&[u8], Encoding)| {
+                    let written = [mark, &order.encode(text)?[..]].concat();
+                    // A text that starts with a mark needs one before it.
+                    let is = self.decode(&written).as_deref() == Some(text);
+                    is.then_some(written)
+                };
+                let writings: Vec<_> = ways.iter().filter_map(way).collect();
+                return Some(writings).filter(|writings| writings.len() <= most);
+            }
+            _ => {
+                let only: Vec<_> = self.encode(text).into_iter().collect();
+                return Some(only).filter(|only| only.len() <= most);
+            }
+        }
         let units = |c: char| shift_jis_units().get(&c);
         if text.chars().any(|c| units(c).is_none()) {
             return Some(Vec::new());
@@ -185,8 +236,28 @@ enum Form {
     Utf8,
     /// Units of two bytes, one or two for a character.
     Utf16(Order),
+    /// Four bytes for each character.
+    Utf32(Order),
+    /// In an order that a mark at the start says: each mark, with the
+    /// encoding of what follows it, the first that is there being taken.
+    Marked(&'static Marks),
     ShiftJis,
 }
+
+/// The marks of order of an encoding, then no mark.
+type Marks = [(&'static [u8], Encoding); 3];
+
+const UTF_16: Marks = [
+    (&[0xff, 0xfe], Encoding::Utf16Le),
+    (&[0xfe, 0xff], Encoding::Utf16Be),
+    (&[], Encoding::Utf16Be),
+];
+
+const UTF_32: Marks = [
+    (&[0xff, 0xfe, 0, 0], Encoding::Utf32Le),
+    (&[0, 0, 0xfe, 0xff], Encoding::Utf32Be),
+    (&[], Encoding::Utf32Be),
+];
 
 /// Which byte of a unit comes first.
 #[derive(Clone, Copy)]
@@ -196,14 +267,28 @@ enum Order {
 }
 
 impl Order {
-    fn read(self, unit: [u8; 2]) -> u16 {
+    fn two(self, unit: [u8; 2]) -> u16 {
         match self {
             Order::Little => u16::from_le_bytes(unit),
             Order::Big => u16::from_be_bytes(unit),
         }
     }
 
-    fn write(self, unit: u16) -> [u8; 2] {
+    fn of_two(self, unit: u16) -> [u8; 2] {
+        match self {
+            Order::Little => unit.to_le_bytes(),
+            Order::Big => unit.to_be_bytes(),
+        }
+    }
+
+    fn four(self, unit: [u8; 4]) -> u32 {
+        match self {
+            Order::Little => u32::from_le_bytes(unit),
+            Order::Big => u32::from_be_bytes(unit),
+        }
+    }
+
+    fn of_four(self, unit: u32) -> [u8; 4] {
         match self {
             Order::Little => unit.to_le_bytes(),
             Order::Big => unit.to_be_bytes(),
@@ -214,9 +299,17 @@ impl Order {
 /// Pairs of bytes as the units of UTF-16, in an order.
 fn utf16(bytes: &[u8], order: Order) -> Option<String> {
     let (pairs, rest) = bytes.as_chunks::<2>();
-    let units = pairs.iter().map(|pair| order.read(*pair));
+    let units = pairs.iter().map(|pair| order.two(*pair));
     let text = char::decode_utf16(units).collect::<Result<String, _>>();
     text.ok().filter(|_| rest.is_empty())
+}
+
+/// Four bytes for each character, in an order.
+fn utf32(bytes: &[u8], order: Order) -> Option<String> {
+    let (units, rest) = bytes.as_chunks::<4>();
+    let characters = units.iter().map(|unit| char::from_u32(order.four(*unit)));
+    let text: Option<String> = characters.collect();
+    text.filter(|_| rest.is_empty())
 }
 
 /// The text of bytes in code page 932.

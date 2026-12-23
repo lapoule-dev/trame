@@ -28,14 +28,15 @@
 //! Strings are compared by their bytes, so only where the bytes say what
 //! the characters do. Two strings are the same when their bytes are, in
 //! one encoding that writes a text in one way. They are in the order of
-//! their bytes in ASCII, in UTF-8 and in ISO-8859-1, where a character
-//! that comes after another is written with bytes that do. In any other
-//! encoding where a byte is a character, they are in the order of the
-//! characters of the first bytes that differ, which a table gives. A
-//! string that is written is compared as its bytes in the encoding of what
-//! is read. Anything else is refused by name: strings in two encodings, an
-//! order in an encoding where one character is several bytes that do not
-//! say it.
+//! their bytes in ASCII, in UTF-8, in ISO-8859-1 and in UTF-32BE, where a
+//! character that comes after another is written with bytes that do. In
+//! any other encoding where a byte is a character, they are in the order
+//! of the characters of the first bytes that differ, which a table gives.
+//! A string that is written is compared as its bytes in the encoding of
+//! what is read. Anything else is refused by name: strings in two
+//! encodings, or in one that writes a character in two ways or that says
+//! no order; an order in an encoding where one character is several bytes
+//! that do not say it.
 //!
 //! An address means something in one stream only. Bytes that are decoded
 //! (`process`) are in a stream of their own, which is gone once they are
@@ -370,14 +371,13 @@ fn by_bytes(encoding: Option<&str>, ordered: bool) -> Result<Option<Encoding>, S
         return Err(format!("encoding/{name}"));
     };
     match (encoding, ordered) {
-        (Encoding::Ascii | Encoding::Utf8 | Encoding::Latin1, _) => Ok(None),
+        (Encoding::Ascii | Encoding::Utf8 | Encoding::Latin1 | Encoding::Utf32Be, _) => Ok(None),
         (page, _) if page.is_of_one_byte() => Ok(ordered.then_some(page)),
         (_, true) => Err(format!("encoding/{name} for strings put in order")),
-        // Code page 932 writes some characters in more than one way.
-        (Encoding::ShiftJis, false) => Err(format!(
+        (once, false) if once.writes_once() => Ok(None),
+        (_, false) => Err(format!(
             "encoding/{name} for strings compared with each other"
         )),
-        (_, false) => Ok(None),
     }
 }
 

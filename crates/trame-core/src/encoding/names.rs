@@ -10,7 +10,7 @@ use super::Encoding;
 
 /// The names of each encoding, in capitals: those of the parts of ISO 8859
 /// that are written with its number are read by [`part`].
-const NAMES: [(Encoding, &[&str]); 32] = [
+const NAMES: [(Encoding, &[&str]); 36] = [
     (
         Encoding::Ascii,
         &[
@@ -57,6 +57,34 @@ const NAMES: [(Encoding, &[&str]); 32] = [
             "CSUTF16BE",
         ],
     ),
+    (Encoding::Utf16, &["UTF-16", "UTF16", "UTF_16", "CSUTF16"]),
+    (
+        Encoding::Utf32Le,
+        &[
+            "UTF-32LE",
+            "UTF32LE",
+            "UTF_32LE",
+            "UTF-32-LE",
+            "UTF32-LE",
+            "UTF_32_LE",
+            "UTF32_LE",
+            "CSUTF32LE",
+        ],
+    ),
+    (
+        Encoding::Utf32Be,
+        &[
+            "UTF-32BE",
+            "UTF32BE",
+            "UTF_32BE",
+            "UTF-32-BE",
+            "UTF32-BE",
+            "UTF_32_BE",
+            "UTF32_BE",
+            "CSUTF32BE",
+        ],
+    ),
+    (Encoding::Utf32, &["UTF-32", "UTF32", "UTF_32", "CSUTF32"]),
     (
         Encoding::Latin1,
         &[

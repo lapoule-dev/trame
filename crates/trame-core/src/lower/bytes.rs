@@ -97,16 +97,11 @@ pub(super) fn text(sort: Option<&'static str>) -> Option<&'static str> {
 /// How many bytes the zero that ends a string is in this encoding: those of
 /// one code unit.
 pub(super) fn unit(encoding: Option<&str>) -> u8 {
-    let Some(name) = encoding else {
-        return 1;
-    };
-    match Encoding::named(name) {
+    match encoding.and_then(Encoding::named) {
         Some(Encoding::Utf16Le | Encoding::Utf16Be) => 2,
-        None if ["UTF-32LE", "UTF-32BE"].map(|wide| wide.eq_ignore_ascii_case(name))
-            != [false; 2] =>
-        {
-            4
-        }
+        Some(Encoding::Utf32Le | Encoding::Utf32Be) => 4,
+        // Kaitai ends a string with one zero byte when the name of its
+        // encoding says no order.
         _ => 1,
     }
 }

@@ -64,34 +64,58 @@ fn string(id: &str, encoding: &str, size: usize, keys: &str) -> String {
     format!("  - id: {id}\n    type: str\n    encoding: {encoding}\n    size: {size}\n{keys}")
 }
 
-/// What is asked of a string `s` that is this text, and whether it holds:
-/// which text it is, how long, reversed, its parts, and joined to another.
-fn of_text(text: &str) -> Vec<(String, bool)> {
-    let characters: Vec<char> = text.chars().collect();
-    let count = characters.len();
-    let part = |from: usize, to: usize| characters[from..to].iter().collect::<String>();
-    let reversed: String = characters.iter().rev().collect();
-    let mut asked = vec![
+/// Which constant a string `s` that is this text is, as it stands, reversed
+/// and joined to another: what is asked, and whether it holds.
+fn constants(text: &str) -> Vec<(String, bool)> {
+    let mut shorter = text.to_string();
+    shorter.pop();
+    let reversed: String = text.chars().rev().collect();
+    vec![
         (format!("s == \"{text}\""), true),
         (format!("s != \"{text}\""), false),
-        (format!("s == \"{}\"", part(0, count - 1)), false),
+        (format!("s == \"{shorter}\""), false),
         (format!("s == \"{text}a\""), false),
-        (format!("s == \"{}a\"", part(0, count - 1)), false),
-        (format!("s.length == {count}"), true),
-        (format!("s.length == {}", count + 1), false),
+        (format!("s == \"{shorter}z\""), false),
         (format!("s.reverse == \"{reversed}\""), true),
         (format!("s.reverse == \"{text}\""), reversed == text),
         (format!("(\"<\" + s) == \"<{text}\""), true),
         (format!("(s + \">\") == \"{text}\""), false),
+    ]
+}
+
+/// How long a string `s` that is this text is, and what its parts are.
+fn measures(text: &str) -> Vec<(String, bool)> {
+    let characters: Vec<char> = text.chars().collect();
+    let count = characters.len();
+    let mut asked = vec![
+        (format!("s.length == {count}"), true),
+        (format!("s.length == {}", count + 1), false),
     ];
     for from in 0..count {
         for to in from..=count {
-            let part = part(from, to);
+            let part: String = characters[from..to].iter().collect();
             asked.push((format!("s.substring({from}, {to}) == \"{part}\""), true));
             asked.push((format!("s.substring({from}, {to}) == \"{part}a\""), false));
         }
     }
     asked
+}
+
+/// Holds a string to be a constant, and bytes to be it once read as text.
+fn hold(name: &str, bytes: &[u8], text: &str) {
+    let raw = format!("  - id: raw\n    size: {}\n", bytes.len());
+    let asked = [
+        (format!("raw.to_s(\"{name}\") == \"{text}\""), true),
+        (format!("raw.to_s(\"{name}\") == \"{text}a\""), false),
+    ];
+    ask(&raw, bytes, &asked);
+    let held = |constant: &str| {
+        let keys = format!("    valid: '\"{constant}\"'\n");
+        let field = string("s", name, bytes.len(), &keys);
+        data(&format!("meta:\n  id: t\nseq:\n{field}"), bytes)
+    };
+    assert!(held(text).is_some(), "{name} {text}");
+    assert_eq!(held(&format!("a{text}")), None, "{name} {text}");
 }
 
 /// The encodings of one byte: a name of each, bytes, and their text.
@@ -126,31 +150,113 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("koi8-r", "f0d2c9d7c5d4", "Привет"),
 ];
 
+/// The encodings of two bytes to a unit, or four, by a name of each: those
+/// that say an order, then those that a mark says, or nothing.
+const WIDE: &[(&str, &str, &str)] = &[
+    ("UTF-16LE", "e9003dd800de6100ac20", "é😀a€"),
+    ("UTF_16BE", "00e9d83dde00006120ac", "é😀a€"),
+    ("UTF-32-LE", "e900000000f6010061000000ac200000", "é😀a€"),
+    ("utf32be", "000000e90001f60000000061000020ac", "é😀a€"),
+    ("UTF-16", "fffee9003dd800de6100ac20", "é😀a€"),
+    ("utf16", "feff00e9d83dde00006120ac", "é😀a€"),
+    ("UTF_16", "00e9d83dde00006120ac", "é😀a€"),
+    (
+        "UTF-32",
+        "fffe0000e900000000f6010061000000ac200000",
+        "é😀a€",
+    ),
+    ("utf32", "0000feff000000e90001f60000000061000020ac", "é😀a€"),
+    ("UTF_32", "000000e90001f60000000061000020ac", "é😀a€"),
+    ("UTF-16", "fffefffe6100", "\u{feff}a"),
+];
+
 #[test]
 fn what_a_plan_asks_of_a_string_in_an_encoding_of_one_byte_is_true_of_its_text() {
     for (name, digits, text) in PAGES {
         let bytes = hex(digits);
-        ask(&string("s", name, bytes.len(), ""), &bytes, &of_text(text));
-        // Bytes read as text, and a string held to be a constant.
-        let raw = format!("  - id: raw\n    size: {}\n", bytes.len());
-        let asked = [
-            (format!("raw.to_s(\"{name}\") == \"{text}\""), true),
-            (format!("raw.to_s(\"{name}\") == \"{text}a\""), false),
-        ];
-        ask(&raw, &bytes, &asked);
-        let held = string(
-            "s",
-            name,
-            bytes.len(),
-            &format!("    valid: '\"{text}\"'\n"),
-        );
-        ask(&held, &bytes, &[]);
-        let source = |keys: &str| {
-            let fields = string("s", name, bytes.len(), keys);
-            format!("meta:\n  id: t\nseq:\n{fields}")
+        let asked = [constants(text), measures(text)].concat();
+        ask(&string("s", name, bytes.len(), ""), &bytes, &asked);
+        hold(name, &bytes, text);
+    }
+}
+
+#[test]
+fn a_string_in_an_encoding_of_wide_units_is_compared_with_constants() {
+    for (name, digits, text) in WIDE {
+        let bytes = hex(digits);
+        let field = string("s", name, bytes.len(), "");
+        ask(&field, &bytes, &constants(text));
+        hold(name, &bytes, text);
+        // One byte that is another one is no longer the text.
+        let keys = format!("    valid: '\"{text}\"'\n");
+        let source = string("s", name, bytes.len(), &keys);
+        let source = format!("meta:\n  id: t\nseq:\n{source}");
+        for at in 0..bytes.len() {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            assert_eq!(data(&source, &other), None, "{name} {other:02x?}");
+        }
+    }
+}
+
+#[test]
+fn a_string_of_wide_units_ends_at_a_zero_as_wide_whatever_its_name() {
+    for (name, digits, text) in WIDE {
+        let bytes = hex(digits);
+        // Kaitai looks for one zero byte where the name says no order.
+        let width = match name.to_uppercase() {
+            name if !name.ends_with('E') => continue,
+            name if name.contains("16") => 2,
+            _ => 4,
         };
-        let other = source(&format!("    valid: '\"a{text}\"'\n"));
-        assert_eq!(data(&other, &bytes), None, "{name}");
+        let input = [&bytes[..], &vec![0; width], &[7]].concat();
+        let ended = format!("  - id: s\n    type: strz\n    encoding: {name}\n");
+        let rest = "  - id: rest\n    size-eos: true\n";
+        let mut asked = constants(text);
+        asked.push(("rest.size == 1".to_string(), true));
+        ask(&format!("{ended}{rest}"), &input, &asked);
+        let last = asked.last_mut().unwrap();
+        *last = (format!("rest.size == {}", width + 1), true);
+        ask(
+            &format!("{ended}    consume: false\n{rest}"),
+            &input,
+            &asked,
+        );
+        // The zero is part of the text, and comes after it.
+        let kept = format!("{ended}    include: true\n{rest}");
+        let asked = [(format!("s == \"{text}\\u0000\""), true)];
+        ask(&kept, &input, &asked);
+        // The stream ends first: an error, or the end of the text.
+        let source = format!("meta:\n  id: t\nseq:\n{ended}");
+        assert_eq!(data(&source, &bytes), None, "{name}");
+        let open = format!("{ended}    eos-error: false\n");
+        ask(&open, &bytes, &constants(text));
+        // In counted bytes, whatever follows the zero.
+        let sized = format!("{ended}    size: {}\n", input.len());
+        ask(&sized, &input, &constants(text));
+    }
+}
+
+#[test]
+fn two_strings_of_wide_units_are_the_same_when_their_bytes_are() {
+    for (name, digits, text) in WIDE.iter().filter(|(name, ..)| name.ends_with(['E', 'e'])) {
+        let bytes = hex(digits);
+        let fields = ["s", "t"]
+            .map(|id| string(id, name, bytes.len(), ""))
+            .concat();
+        for at in 0..=bytes.len() {
+            // The last byte of a unit or the first: still text, or not.
+            let mut other = bytes.clone();
+            if let Some(byte) = other.get_mut(at) {
+                *byte ^= 1;
+            }
+            let source = format!(
+                "meta:\n  id: t\nseq:\n{fields}  - id: same\n    size: 0\n    if: s == t\n"
+            );
+            let input = [&bytes[..], &other].concat();
+            let found = data(&source, &input).unwrap();
+            assert_eq!(found.contains("same"), at == bytes.len(), "{name} {text}");
+        }
     }
 }
 

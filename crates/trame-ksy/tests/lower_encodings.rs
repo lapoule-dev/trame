@@ -407,8 +407,8 @@ fn a_constant_written_in_too_many_ways_is_refused() {
 
 #[test]
 fn a_constant_in_another_encoding_is_still_refused_by_the_name_of_the_encoding() {
-    // No order of UTF-16; a name that is not known.
-    for name in ["UTF-16", "KOI8-U", "CP932", "IBM4370"] {
+    // Names that are not known.
+    for name in ["KOI8-U", "CP932", "IBM4370"] {
         let expected = [format!("t/x: encoding/{name}")];
         assert_eq!(refused(&equal(1, name, "a")), expected, "{name}");
         let ordered = held(1, name, "      min: '\"a\"'");
@@ -440,5 +440,41 @@ fn the_description_of_the_suite_with_constants_in_sjis_and_ibm437_is_lowered() {
         let mut other = input.clone();
         other[at] ^= 1;
         assert_eq!(read(&source, &other), "no match", "byte {at}");
+    }
+}
+
+#[test]
+fn two_strings_are_not_compared_where_a_text_has_two_writings() {
+    let refused = |name: &str, op: &str| {
+        let field =
+            |id: &str| format!("  - id: {id}\n    type: str\n    size: 4\n    encoding: {name}\n");
+        let fields = [field("a"), field("b")].concat();
+        let same = format!("  - id: same\n    size: 0\n    if: a {op} b\n");
+        refused(&format!("meta:\n  id: t\nseq:\n{fields}{same}"))
+    };
+    // The same text in either order; one character at two places.
+    for name in ["UTF-16", "utf32", "SJIS"] {
+        let same = [format!(
+            "t/same: encoding/{name} for strings compared with each other"
+        )];
+        assert_eq!(refused(name, "=="), same);
+        assert_eq!(refused(name, "!="), same);
+        let order = format!("t/same: encoding/{name} for strings put in order");
+        assert_eq!(refused(name, "<"), [order]);
+    }
+    // Where the low byte comes first, bytes are not in the order of
+    // characters; nor are they in UTF-16, past U+FFFF.
+    for (name, expected) in [
+        ("UTF-16LE", Some("UTF-16LE")),
+        ("UTF-16BE", Some("UTF-16BE")),
+        ("UTF-32LE", Some("UTF-32LE")),
+        ("UTF-32BE", None),
+    ] {
+        assert_eq!(refused(name, "=="), ["lowered"]);
+        let expected = match expected {
+            Some(name) => format!("t/same: encoding/{name} for strings put in order"),
+            None => "lowered".to_string(),
+        };
+        assert_eq!(refused(name, ">="), [expected]);
     }
 }

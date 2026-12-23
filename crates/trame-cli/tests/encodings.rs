@@ -234,9 +234,9 @@ fn every_engine_gives_the_bytes_of_what_is_not_text_in_its_code_page() {
 }
 
 #[test]
-fn every_engine_gives_bytes_for_utf_16_in_no_order() {
-    // Nothing says in which order `UTF-16` is: the bytes are given with
-    // the name, whether or not a mark of order starts them.
+fn every_engine_reads_utf_16_in_the_order_that_its_mark_says() {
+    // The name `UTF-16` says no order: the mark at the start does, and is
+    // not part of the text.
     let source = "
 meta:
   id: t
@@ -253,7 +253,7 @@ seq:
     let parsers = parsers(source);
     assert_eq!(
         agreed(&parsers, &[0xff, 0xfe, 0x61, 0, 0x62, 0]).as_deref(),
-        Some(r#"{"marked":{"encoding":"UTF-16","bytes":"fffe6100"},"ordered":"b"}"#)
+        Some(r#"{"marked":"a","ordered":"b"}"#)
     );
 }
 
