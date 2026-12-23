@@ -1,7 +1,7 @@
 //! Fields: what the plan says of each, an attribute with its condition and
 //! its repetition, and one element of it.
 
-use crate::model::{Attr, Extent, Number, Process, Repeat, Size, What};
+use crate::model::{Attr, Extent, Number, Repeat, Size, What};
 use crate::plan::build::{
     ahead, at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
 };
@@ -12,6 +12,7 @@ use super::bits::Bits;
 use super::bytes::{cut, measured, text, up_to};
 use super::instances::Away;
 use super::numbers::word;
+use super::process::decodes;
 use super::scope::{It, Scope};
 use super::{Cut, Field, Lowerer, Reading};
 
@@ -75,14 +76,7 @@ impl<'a> Lowerer<'a> {
             self.refuse(scope, "enrich/layer");
         }
         if let Some(process) = &attr.process {
-            let name = match process {
-                Process::Xor(_) => "xor",
-                Process::Rol(_) => "rol",
-                Process::Ror(_) => "ror",
-                Process::Zlib => "zlib",
-                Process::Custom { .. } => "custom",
-            };
-            self.refuse(scope, format!("process/{name}"));
+            self.process(scope, attr, process);
         }
         if let Some(path) = &attr.enum_name
             && self.find_enum(scope.ty, path).is_none()
@@ -280,7 +274,8 @@ impl<'a> Lowerer<'a> {
         // What is read from whole bytes passes the byte that bit fields
         // left unfinished.
         let mut ops = self.on_a_byte(scope, attr, what);
-        ops.extend(self.read_as(scope, attr, what, value));
+        let read = self.read_as(scope, attr, what, value);
+        ops.extend(self.marked(scope, attr, read));
         ops
     }
 
@@ -304,6 +299,10 @@ impl<'a> Lowerer<'a> {
                 };
                 let id = self.field(scope, attr, Reading::Number(prim));
                 self.fitted(scope, attr, id, Vec::new(), Op::Prim { prim, into: value })
+            }
+            What::Bytes if decodes(attr) => {
+                let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+                self.fitted(scope, attr, id, Vec::new(), skip(Num::Left))
             }
             What::Bytes => self.raw(scope, attr, None),
             What::Str {
@@ -374,6 +373,9 @@ impl<'a> Lowerer<'a> {
         mut before: Vec<Op>,
         read: Op,
     ) -> Vec<Op> {
+        if decodes(attr) {
+            return self.decoded(scope, attr, id, before, read);
+        }
         // A structure need not fill the bytes it is given.
         let within = |len: Num, read: Op| sub(len, Op::Seq(vec![read, skip(Num::Left)]));
         let mut after = None;

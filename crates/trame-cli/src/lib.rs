@@ -818,7 +818,7 @@ instances:
   far:
     pos: 0
     size: 1
-    process: zlib
+    process: mine
 ";
         let library = Library {
             roots: vec![import(source).unwrap()],

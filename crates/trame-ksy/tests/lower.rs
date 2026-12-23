@@ -3347,10 +3347,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "type/arguments that do not match its parameters",
         ),
         ("    type: pair\n    parent: _root", "attr/parent"),
-        ("    size: 1\n    process: xor(1)", "process/xor"),
-        ("    size: 1\n    process: rol(1)", "process/rol"),
-        ("    size: 1\n    process: ror(1)", "process/ror"),
-        ("    size: 1\n    process: zlib", "process/zlib"),
         ("    size: 1\n    process: my.own(1)", "process/custom"),
         ("    type: u1\n    enum: missing", "enum/not found"),
         ("    type: u1\n    enum: pair::kinds", "enum/not found"),
@@ -3688,11 +3684,11 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     }
 
     // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw - either.p - raw\n    process: zlib");
+    let several = with_field("    size: raw - either.p - raw\n    process: mine");
     let expected = [
         "t/x: expr/bytes as a value",
         "t/x: expr/field of a choice of types",
-        "t/x: process/zlib",
+        "t/x: process/custom",
     ];
     assert_eq!(refused(&several), expected);
 

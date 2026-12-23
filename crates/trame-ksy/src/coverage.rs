@@ -288,18 +288,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let field = |keys: &str| format!("  - id: a\n{keys}");
-        let xor = "    size: 1\n    process: xor(1)\n";
-        let zlib = "    size: 1\n    process: zlib\n";
+        let own = "    size: 1\n    process: mine\n";
+        let none = "    size: 1\n    process: xor([])\n";
         let files = [
             ("whole", field("    type: u1\n")),
             (
                 "partly",
                 field("    type: u1\ninstances:\n  far:\n    io: a\n    pos: 0\n    type: u1\n"),
             ),
-            ("masked", field(&format!("{xor}  - id: b\n{xor}"))),
-            ("both", field(&format!("{xor}  - id: b\n{zlib}"))),
-            ("zipped", field(zlib)),
-            ("one", field(xor)),
+            ("masked", field(&format!("{own}  - id: b\n{own}"))),
+            ("both", field(&format!("{own}  - id: b\n{none}"))),
+            ("zipped", field(none)),
+            ("one", field(own)),
             // An instance that a file may be without: the fields that say
             // so are not counted.
             (
@@ -332,8 +332,8 @@ mod tests {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/xor` | 3 | 4 | 2 |
-| `process/zlib` | 2 | 2 | 1 |
+| `process/custom` | 3 | 4 | 2 |
+| `process/key of no byte` | 2 | 2 | 1 |
 
 ## What keeps instances unread
 
@@ -349,10 +349,10 @@ mod tests {
 |---|---:|---:|---:|---|
 | `whole.ksy` | 1 | 1 | 0 | |
 | `partly.ksy` | 1 | 1 | 1 | `instance/io that is not the stream of a structure` |
-| `masked.ksy` | | | | `process/xor` |
-| `both.ksy` | | | | `process/xor`, `process/zlib` |
-| `zipped.ksy` | | | | `process/zlib` |
-| `one.ksy` | | | | `process/xor` |
+| `masked.ksy` | | | | `process/custom` |
+| `both.ksy` | | | | `process/custom`, `process/key of no byte` |
+| `zipped.ksy` | | | | `process/key of no byte` |
+| `one.ksy` | | | | `process/custom` |
 | `tried.ksy` | 2 | 2 | 0 | |
 | `broken.ksy` | | | | not read: unknown key/attribute: sise: not known |
 ";
@@ -392,10 +392,10 @@ mod tests {
 
         let nowhere = "    type: u1\n";
         let elsewhere = "    io: a\n    pos: 0\n    type: u1\n";
-        let zlib = "    size: 1\n    process: zlib\n";
-        let packed = "        size: 1\n        process: zlib\n";
+        let own = "    size: 1\n    process: mine\n";
+        let nested = "        size: 1\n        process: mine\n";
         let inner =
-            format!("types:\n  inner:\n    seq:\n      - id: b\n{packed}      - id: c\n{packed}");
+            format!("types:\n  inner:\n    seq:\n      - id: b\n{nested}      - id: c\n{nested}");
         let files = [
             ("whole", String::new()),
             ("nowhere", format!("instances:\n  far:\n{nowhere}")),
@@ -412,7 +412,7 @@ mod tests {
             // One instance that two constructs keep.
             (
                 "double",
-                format!("instances:\n  far:\n    pos: nope\n{zlib}"),
+                format!("instances:\n  far:\n    pos: nope\n{own}"),
             ),
             // One instance that one construct keeps, found at two places.
             (
@@ -425,7 +425,7 @@ mod tests {
                 format!("instances:\n  far:\n{nowhere}  near:\n    pos: far\n    type: u1\n"),
             ),
             // What stops a description keeps no instance unread.
-            ("zipped", format!("  - id: b\n{zlib}")),
+            ("zipped", format!("  - id: b\n{own}")),
         ];
         let lowered = |(name, rest): &(&str, String)| {
             let source = format!("meta:\n  id: {name}\nseq:\n  - id: a\n    type: u1\n{rest}");
@@ -451,7 +451,7 @@ mod tests {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/zlib` | 1 | 1 | 1 |
+| `process/custom` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -460,7 +460,7 @@ mod tests {
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | `instance/with no position` | 4 | 6 | 3 |
-| `process/zlib` | 2 | 2 | 1 |
+| `process/custom` | 2 | 2 | 1 |
 | `expr/name not found` | 1 | 1 | 0 |
 | `instance/io that is not the stream of a structure` | 1 | 1 | 0 |
 
@@ -472,10 +472,10 @@ mod tests {
 | `nowhere.ksy` | 1 | 1 | 1 | `instance/with no position` |
 | `twice.ksy` | 1 | 1 | 2 | `instance/with no position` |
 | `mixed.ksy` | 1 | 1 | 2 | `instance/io that is not the stream of a structure`, `instance/with no position` |
-| `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/zlib` |
-| `inside.ksy` | 1 | 1 | 1 | `process/zlib` |
+| `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/custom` |
+| `inside.ksy` | 1 | 1 | 1 | `process/custom` |
 | `needing.ksy` | 1 | 1 | 2 | `instance/with no position` |
-| `zipped.ksy` | | | | `process/zlib` |
+| `zipped.ksy` | | | | `process/custom` |
 ";
         assert_eq!(lowering(&outcomes, &[]), expected);
     }
