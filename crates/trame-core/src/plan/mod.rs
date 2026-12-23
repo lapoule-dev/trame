@@ -100,6 +100,19 @@
 //!   One that was not given to the engine, and one that panics, end the
 //!   run with an error, [`Error::Function`]: a choice does not go on past
 //!   it, since it says nothing of the bytes.
+//! - **A type that is not in the plan** is read by a function as well
+//!   ([`Decoder::Type`]). It is shown the bytes of the view and says how
+//!   many it read: the operation moves past those, and the stream is what
+//!   it found. That costs a step, one for each [`RUN_STEP`] whole bytes it
+//!   read and one for each it found, and as many again for each name that
+//!   the plan asks for. What it looks at and does not read is its own
+//!   affair, as the time it takes is: one that takes longer than its bytes
+//!   say takes the steps for it itself ([`Reader::read_within`]). What it
+//!   found is held among the streams, and counts there. One that fails, one
+//!   that was not given and one that panics are as those that decode. One
+//!   that gives up, or that found what nests more than
+//!   [`MAX_NESTED`](crate::found::MAX_NESTED) deep, ends the run with an
+//!   error too.
 //! - **Making bytes costs steps as decoding does**: one for the stream,
 //!   one for each [`RUN_STEP`] whole bytes that are joined, all pieces
 //!   together, and one for each [`RUN_STEP`] whole bytes that each change
@@ -130,6 +143,7 @@ mod function;
 pub mod known;
 mod make;
 mod moves;
+mod reader;
 mod run;
 mod stream;
 #[cfg(test)]
@@ -140,13 +154,15 @@ pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
 pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
+pub use reader::{Left, NotRead, Reader};
 pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
     run_with,
 };
 pub(crate) use stream::stream_at;
 pub use stream::{
-    Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Undecoded, bytes_at, most_decoded,
+    Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Typed, Undecoded, bytes_at,
+    most_decoded,
 };
 pub use unit::Unit;
 
@@ -317,7 +333,9 @@ pub enum Op {
     At { pos: Num, end: Num, body: Box<Op> },
     /// The bytes left in the view, decoded, are a stream of their own, and
     /// the body must match exactly that stream: it is its view. Moves to
-    /// the end of the view. Fails when the bytes cannot be decoded.
+    /// the end of the view, or past the bytes that were read when it is a
+    /// type that they hold ([`Decoder::Type`]). Fails when the bytes cannot
+    /// be decoded.
     Decode { decoder: Decoder, body: Box<Op> },
     /// Makes bytes, which are a stream of their own, and sets two slots:
     /// `pos` to the address of the first, then `len` to how many there are.

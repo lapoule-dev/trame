@@ -112,6 +112,60 @@ fn a_whole_number_or_a_boolean_is_64_bits() {
 }
 
 #[test]
+fn a_number_is_asked_for_by_names() {
+    let found = Found::structure([
+        ("a", Found::structure([("b", Found::int(5))])),
+        (
+            "one",
+            Found::list([Found::int(1), Found::structure([("x", Found::int(2))])]),
+        ),
+        ("size", Found::int(-9)),
+        ("text", Found::text("éa")),
+        ("bytes", Found::bytes(b"\xf0\x01")),
+        ("kind", Found::named("k", 7)),
+        ("on", Found::bool(true)),
+        ("empty", Found::list([])),
+        ("none", Found::bytes(b"")),
+    ]);
+    let number = |names: &str| {
+        let path: Vec<String> = names.split_terminator('.').map(str::to_string).collect();
+        found.root().number(&path)
+    };
+    for (names, expected) in [
+        ("a.b", Some(5)),
+        ("one.first", Some(1)),
+        ("one.last.x", Some(2)),
+        ("one.size", Some(2)),
+        ("one.length", Some(2)),
+        // A structure has members, whatever they are called.
+        ("size", Some(-9)),
+        ("a.size", None),
+        ("text.length", Some(2)),
+        ("text.size", None),
+        ("bytes.length", Some(2)),
+        ("bytes.size", Some(2)),
+        ("bytes.first", Some(0xf0)),
+        ("bytes.last", Some(1)),
+        ("kind", Some(7)),
+        ("kind.to_i", Some(7)),
+        ("on.to_i", Some(1)),
+        ("size.to_i", None),
+        ("empty.first", None),
+        ("empty.last", None),
+        ("empty.size", Some(0)),
+        ("none.first", None),
+        ("none.last", None),
+        ("", None),
+        ("a", None),
+        ("a.b.c", None),
+        ("one.x", None),
+        ("one.last", None),
+    ] {
+        assert_eq!(number(names), expected, "{names}");
+    }
+}
+
+#[test]
 fn the_parts_of_a_value_come_in_order() {
     let found = Found::structure([("a", Found::list([Found::int(1)])), ("b", Found::null())]);
     let kinds: Vec<String> = (found.root().events())

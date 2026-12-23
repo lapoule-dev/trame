@@ -221,6 +221,36 @@ impl<'f> Item<'f> {
         }
     }
 
+    /// The number that these names lead to, as an expression asks for one:
+    /// each is a member of what the one before leads to, or its `size`,
+    /// `length`, `first`, `last` or `to_i` where that means something. It is
+    /// what [`Item::word`] says of it.
+    pub fn number(self, path: &[String]) -> Option<i64> {
+        let Some((last, before)) = path.split_last() else {
+            return self.word();
+        };
+        let on = (before.iter()).try_fold(self, |item, name| item.part(name))?;
+        let count = |count: usize| i64::try_from(count).ok();
+        match (on.kind(), last.as_str()) {
+            (Kind::List(held), "size" | "length") => count(held.elements().count()),
+            (Kind::Bytes(bytes), "size" | "length") => count(bytes.len()),
+            (Kind::Bytes(bytes), "first") => bytes.first().copied().map(i64::from),
+            (Kind::Bytes(bytes), "last") => bytes.last().copied().map(i64::from),
+            (Kind::Text(text), "length") => count(text.chars().count()),
+            (Kind::Named { .. } | Kind::Bool(_), "to_i") => on.word(),
+            _ => on.part(last)?.word(),
+        }
+    }
+
+    /// The value that a name leads to in it: a member, or an end of a list.
+    fn part(self, name: &str) -> Option<Item<'f>> {
+        match (self.kind(), name) {
+            (Kind::List(held), "first") => held.elements().next(),
+            (Kind::List(held), "last") => held.elements().last(),
+            _ => self.member(name),
+        }
+    }
+
     /// Its parts, in order.
     pub fn events(self) -> Events<'f> {
         Events {

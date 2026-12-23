@@ -263,6 +263,9 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         Reason::Undecoded(Undecoded::Function { name, why }) => {
             format!("the function `{name}` does not decode what follows: {why}")
         }
+        Reason::Undecoded(Undecoded::Type { name, why }) => {
+            format!("what follows is not read as the type `{name}`: {why}")
+        }
         // A piece may stand in any bytes of the run: its place is told as
         // the run knows it.
         Reason::Unmade(Unmade::Piece { pos, len }) => {
@@ -445,6 +448,14 @@ mod tests {
                 0,
                 "the function `nested.custom_fx` does not decode what follows: \
                  an odd count of bytes",
+            ),
+            (
+                Reason::Undecoded(Undecoded::Type {
+                    name: "other::point".into(),
+                    why: "1 bytes hold no point".into(),
+                }),
+                0,
+                "what follows is not read as the type `other::point`: 1 bytes hold no point",
             ),
             (
                 Reason::Unmade(Unmade::Piece { pos: -1, len: 3 }),

@@ -5,7 +5,7 @@
 
 use super::explain::{Reason, Step as Named};
 use super::function::{Broken, Functions};
-use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
+use super::stream::{How, Over, Stream, Streams, Typed, bytes_at, most_decoded, stream_at};
 use super::{
     Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Make, Num, Op, Plan, PlanError,
     Rule,
@@ -867,7 +867,12 @@ impl<W: Watch> Machine<'_, W> {
         let (pos, limit) = (at.pos as u64, at.limit as u64);
         let stream = self.streams.get(index);
         let (start, len) = (stream.start as usize, stream.bytes.len());
-        self.work.bytes += (limit - pos) + len as u64;
+        // What follows a type is read after what the type read.
+        let after = match decoder {
+            Decoder::Type { .. } => stream.read.end,
+            _ => limit,
+        };
+        self.work.bytes += (after - pos) + len as u64;
         let inner = Here {
             stream: Some(index),
             start,
@@ -891,7 +896,7 @@ impl<W: Watch> Machine<'_, W> {
         self.watch.land(aside, step.is_ok());
         self.here = outer;
         step?;
-        Ok(at.limit)
+        Ok(after as usize)
     }
 
     /// Decodes a view into a new stream and gives its place in the list.
@@ -922,6 +927,20 @@ impl<W: Watch> Machine<'_, W> {
                     name,
                     args: &args,
                 }
+            }
+            Decoder::Type {
+                name,
+                args: given,
+                asked,
+            } => {
+                args = given.iter().map(|arg| arg.arg(num(arg.num()))).collect();
+                How::Type(Typed {
+                    functions: self.functions,
+                    name,
+                    args: &args,
+                    asked,
+                    levels: MAX_DEPTH.saturating_sub(at.depth),
+                })
             }
         };
         let (pos, limit) = (at.pos as u64, at.limit as u64);
