@@ -1953,6 +1953,26 @@ Raised by the decision on what parsing gives (5.9):
     nearly three times the fields. `corpus read` does not read the three
     text types yet: it takes descriptions, not the structures of
     `model::known`.
+54. **Rules of arrays that tests now hold (point 22).** The mutation run
+    over the lowering of arrays left 49 breaks that no test caught.
+    Made again by hand where the code now stands: 42 fail a new test, 3
+    fail a test written since, and 4 change nothing that can be seen,
+    each with the reason and what was tried. No fault was found. Four
+    readings follow from what was built and are now stated by a test,
+    to confirm:
+    - the `if` of a computed instance is not worked out when its value
+      neither divides nor takes an element. Kaitai would stop on an
+      `if` that takes an element past the end of an array; trame reads
+      the file;
+    - an element of an array of another structure (`header.a[n]`),
+      where that structure computes its byte order, is refused by name;
+      the size of the array (`header.a.size`) is lowered;
+    - a type read by one type directly and by another through a choice
+      has no one type above it: an element of an array of `_parent` is
+      refused there;
+    - an element written out in an element written out
+      (`_parent.rows[1].cells[0]`) is handed down by each type above;
+      one whose place is worked out (`rows[1].cells[1 - 1]`) is refused.
 
 ## 15. References
 
