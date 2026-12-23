@@ -29,6 +29,7 @@ row here. All of these were taken on 2026-12-22.
 | Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
 | Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
 | The command writes to standard output only: writing a file is the shell's work | 5.9 |
+| Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
 
 What is still open is in section 14 of the brief: decisions awaiting the
 maintainer, readings of decisions to confirm, and points raised while
@@ -103,6 +104,21 @@ GitHub's Stacks API.
 A PR title follows the commit convention. Its body says what changed, why,
 and how it was checked.
 
+### Work in parallel
+
+Work that touches different files may be done at the same time by several
+workers, each on its own branch from the top of the stack. One integrator
+keeps the stack in order.
+
+- A worker gets a written brief: the goal, the files it may touch, the
+  decisions already taken, the tests expected. It does not push, open a PR,
+  or edit `BRIEF.md`, `CLAUDE.md`, `README.md` and `reports/`.
+- The integrator reads every diff, runs `cargo-mutants` alone (on a busy
+  machine a mutant that only ran out of time counts as caught), rebases the
+  branch on the top of the stack, writes the documents and opens the PR.
+- What a worker had to decide is reported, and goes to section 14 of the
+  brief as a reading to confirm.
+
 ### Checks before every commit
 
 ```sh
@@ -174,7 +190,8 @@ crates/
 reports/        dated Markdown reports, with the command behind every number
 ```
 
-Milestone in progress: M0 (representation).
+Milestone in progress: M0 (representation), carried to the end as phase 1
+of two (brief, section 11.1).
 
 ## Keeping this file current
 
