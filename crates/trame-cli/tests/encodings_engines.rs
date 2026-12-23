@@ -80,6 +80,8 @@ fn constants(text: &str) -> Vec<(String, bool)> {
         (format!("s.reverse == \"{text}\""), reversed == text),
         (format!("(\"<\" + s) == \"<{text}\""), true),
         (format!("(s + \">\") == \"{text}\""), false),
+        (format!("(s + s) == \"{text}{text}\""), true),
+        (format!("(s + s) == \"{text}a{text}\""), false),
     ]
 }
 
@@ -402,7 +404,8 @@ fn a_constant_at_two_places_of_a_table_is_found_at_each() {
     ] {
         for place in places {
             let bytes = hex(place);
-            ask(&string("s", name, 2, ""), &bytes, &constants(constant));
+            let asked = [constants(constant), measures(constant)].concat();
+            ask(&string("s", name, 2, ""), &bytes, &asked);
             hold(name, &bytes, constant);
         }
     }
@@ -427,5 +430,120 @@ fn two_strings_of_several_bytes_are_the_same_when_their_bytes_are() {
             let found = data(&source, &[&bytes[..], second].concat()).unwrap();
             assert_eq!(found.contains("same"), is, "{name}");
         }
+    }
+}
+
+#[test]
+fn a_string_of_more_than_a_byte_to_a_character_is_measured_in_characters() {
+    for (name, digits, text) in WIDE.iter().chain(SEVERAL) {
+        let bytes = hex(digits);
+        let field = string("s", name, bytes.len(), "");
+        ask(&field, &bytes, &measures(text));
+        // A part that goes past the end has no answer: no match.
+        let count = text.chars().count();
+        for (from, to, answers) in [
+            (0, count, true),
+            (0, count + 1, false),
+            (count + 1, count + 1, false),
+        ] {
+            let asked =
+                format!("  - id: x\n    size: 0\n    if: s.substring({from}, {to}) == \"a\"\n");
+            let source = format!("meta:\n  id: t\nseq:\n{field}{asked}");
+            assert_eq!(
+                data(&source, &bytes).is_some(),
+                answers,
+                "{name} {from} {to}"
+            );
+        }
+    }
+}
+
+/// A text in each encoding whose units are several bytes: UTF-16 and
+/// UTF-32 in either order, and with each mark or none where the name says
+/// no order.
+fn wide(text: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let two = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect::<Vec<_>>();
+    let four = |order: fn(u32) -> [u8; 4]| {
+        let numbers = text.chars().map(u32::from);
+        numbers.flat_map(order).collect::<Vec<_>>()
+    };
+    let [le, be] = [two(u16::to_le_bytes), two(u16::to_be_bytes)];
+    let [le4, be4] = [four(u32::to_le_bytes), four(u32::to_be_bytes)];
+    vec![
+        ("UTF-16", [&[0xff, 0xfe], &le[..]].concat()),
+        ("UTF-16", [&[0xfe, 0xff], &be[..]].concat()),
+        ("UTF-16", be.clone()),
+        ("UTF-32", [&[0xff, 0xfe, 0, 0], &le4[..]].concat()),
+        ("UTF-32", [&[0, 0, 0xfe, 0xff], &be4[..]].concat()),
+        ("UTF-32", be4.clone()),
+        ("UTF-16LE", le),
+        ("UTF-16BE", be),
+        ("UTF-32LE", le4),
+        ("UTF-32BE", be4),
+    ]
+}
+
+#[test]
+fn a_number_is_read_from_a_string_of_more_than_a_byte_to_a_character() {
+    for (text, radix, number) in [
+        ("0", 10, Some(0)),
+        ("-129", 10, Some(-129)),
+        ("+7f", 16, Some(127)),
+        ("7F0a", 16, Some(0x7f0a)),
+        ("zZ9", 36, Some(35 * 36 * 36 + 35 * 36 + 9)),
+        // No number: no digit, one of another radix, what is no digit at
+        // the start, inside or at the end.
+        ("", 10, None),
+        ("-", 10, None),
+        ("+-1", 10, None),
+        ("12", 2, None),
+        ("a1", 10, None),
+        ("1é2", 10, None),
+        ("12 ", 10, None),
+        ("1\u{130}", 10, None),
+        ("1\u{3100}", 10, None),
+    ] {
+        let several = SEVERAL
+            .iter()
+            .map(|(name, ..)| (*name, text.as_bytes().to_vec()));
+        let several = several.filter(|_| text.is_ascii());
+        for (name, bytes) in wide(text).into_iter().chain(several) {
+            let field = string("s", name, bytes.len(), "");
+            match number {
+                Some(number) => {
+                    let asked = [
+                        (format!("s.to_i({radix}) == {number}"), true),
+                        (format!("s.to_i({radix}) == {}", number + 1), false),
+                    ];
+                    ask(&field, &bytes, &asked);
+                }
+                None => {
+                    let asked = format!("  - id: x\n    size: 0\n    if: s.to_i({radix}) == 1\n");
+                    let source = format!("meta:\n  id: t\nseq:\n{field}{asked}");
+                    assert_eq!(data(&source, &bytes), None, "{name} {text:?}");
+                }
+            }
+        }
+    }
+    // Zeros around a digit that are not all there, or not zeros.
+    for (name, digits) in [
+        ("UTF-16LE", "310032"),
+        ("UTF-16BE", "003100"),
+        ("UTF-16LE", "31003201"),
+        ("UTF-16BE", "00310132"),
+        ("UTF-32LE", "310000003200"),
+        ("UTF-32BE", "0000003100000100"),
+        ("UTF-16LE", "0031"),
+        ("UTF-16", "3100"),
+        ("UTF-16", "fffe0031"),
+        ("UTF-16", "feff3100"),
+        ("UTF-16", "fefffeff0031"),
+        ("UTF-32", "31000000"),
+    ] {
+        let bytes = hex(digits);
+        let field = string("s", name, bytes.len(), "");
+        let source =
+            format!("meta:\n  id: t\nseq:\n{field}  - id: x\n    size: 0\n    if: s.to_i != 1\n");
+        assert_eq!(data(&source, &bytes), None, "{name} {digits}");
     }
 }

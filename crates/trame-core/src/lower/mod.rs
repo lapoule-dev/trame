@@ -296,6 +296,7 @@ mod bits;
 mod bytes;
 mod carried;
 mod casts;
+mod characters;
 mod choices;
 mod compared;
 mod composites;

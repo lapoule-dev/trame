@@ -362,7 +362,7 @@ seq:
   - id: kind
     type: str
     size: 1
-    encoding: UTF-16LE
+    encoding: KOI8-U
   - id: body
     type:
       switch-on: kind.to_i
@@ -376,7 +376,7 @@ seq:
         assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
         let expected = "\
 trame: not said by a plan yet:
-  t/body: expr/string: to_i in UTF-16LE
+  t/body: encoding/KOI8-U for a string that is measured
   t/body: switch/case that is not a constant
 ";
         assert_eq!(err, expected, "{command}");

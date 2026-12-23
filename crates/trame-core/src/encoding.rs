@@ -149,6 +149,22 @@ impl Encoding {
         matches!(self.form(), Form::Page(_))
     }
 
+    /// The marks of order that a text may start with, and none, each with
+    /// the encoding of what follows it: when the name says no order.
+    pub(crate) fn marks(self) -> Option<&'static Marks> {
+        match self.form() {
+            Form::Marked(ways) => Some(ways),
+            _ => None,
+        }
+    }
+
+    /// How many bytes the character that starts with these bytes is, where
+    /// one is a byte or several by a table: the second byte matters in
+    /// GB18030 alone.
+    pub(crate) fn width(self, first: u8, second: Option<u8>) -> usize {
+        several::length(self, first, second)
+    }
+
     /// Whether no text has two writings in it: two strings are then the
     /// same when their bytes are, and only then.
     pub(crate) fn writes_once(self) -> bool {
@@ -271,7 +287,7 @@ enum Form {
 }
 
 /// The marks of order of an encoding, then no mark.
-type Marks = [(&'static [u8], Encoding); 3];
+pub(crate) type Marks = [(&'static [u8], Encoding); 3];
 
 const UTF_16: Marks = [
     (&[0xff, 0xfe], Encoding::Utf16Le),

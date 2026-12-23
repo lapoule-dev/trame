@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use trame_core::encoding::Encoding;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_WRITINGS, Unsupported, lower};
 use trame_core::model::Library;
@@ -479,5 +480,141 @@ fn two_strings_are_not_compared_where_a_text_has_two_writings() {
             None => "lowered".to_string(),
         };
         assert_eq!(refused(name, ">="), [expected]);
+    }
+}
+
+/// Every string of so many bytes over these.
+fn words(letters: &[u8], len: u32) -> Vec<Vec<u8>> {
+    let letter = |number: usize, at: u32| letters[number / letters.len().pow(at) % letters.len()];
+    let word = |number: usize| (0..len).map(|at| letter(number, at)).collect();
+    (0..letters.len().pow(len)).map(word).collect()
+}
+
+#[test]
+fn the_characters_of_bytes_that_are_text_are_those_of_the_text() {
+    // Bytes that start characters, that end them, that do both.
+    let several = [0x30, 0x39, 0x41, 0x81, 0x8e, 0x8f, 0xa1, 0xb0, 0xfe];
+    let sixteen = [0x00, 0x41, 0xd8, 0xdc];
+    let thirty_two = [0x00, 0x01, 0x41];
+    for (name, letters, len) in [
+        ("SJIS", &several[..], 4),
+        ("EUC-JP", &several, 4),
+        ("EUC-KR", &several, 4),
+        ("Big5", &several, 4),
+        ("GB2312", &several, 4),
+        ("GBK", &several, 4),
+        ("GB18030", &several, 4),
+        ("UTF-8", &[0x41, 0xc3, 0xa9, 0xe2, 0x82, 0xac], 4),
+        ("UTF-16LE", &sixteen, 6),
+        ("UTF-16BE", &sixteen, 6),
+        ("UTF-16", &sixteen, 6),
+        ("UTF-16", &[0x00, 0x41, 0xff, 0xfe], 6),
+        ("UTF-32LE", &thirty_two, 8),
+        ("UTF-32BE", &thirty_two, 8),
+        ("UTF-32", &[0x00, 0xff, 0xfe], 8),
+    ] {
+        let encoding = Encoding::named(name).unwrap();
+        let field = format!(
+            "meta:\n  id: t\nseq:\n  - id: x\n    type: str\n    size: {len}\n    encoding: {name}\n"
+        );
+        let count = lowered(&format!("{field}  - id: n\n    size: x.length\n"));
+        let part = lowered(&format!(
+            "{field}  - id: is\n    size: 1\n    if: 'x.substring(1, 2) == \"A\"'\n"
+        ));
+        // Where a plan stops once the string is read.
+        let stop = |lowered: &Lowered, input: &[u8]| {
+            let found = plan::run(&lowered.plan, input).unwrap();
+            found.map(|found| found.end - len as usize)
+        };
+        let mut texts = 0;
+        for word in words(letters, len) {
+            let input = [&word[..], &[7; 8]].concat();
+            let counted = stop(&count, &input).unwrap();
+            let part = stop(&part, &input);
+            let Some(text) = encoding.decode(&word) else {
+                // Whatever is counted, there is an end to it.
+                assert!(counted <= word.len(), "{name} {word:02x?}");
+                continue;
+            };
+            texts += 1;
+            assert_eq!(counted, text.chars().count(), "{name} {word:02x?}");
+            // 1 when it is there and is the constant, 0 when it is not.
+            let expected = text.chars().nth(1).map(|c| usize::from(c == 'A'));
+            assert_eq!(part, expected, "{name} {word:02x?}");
+        }
+        assert!(texts > 0, "{name}");
+    }
+}
+
+#[test]
+fn a_long_string_is_measured_within_what_a_run_may_take() {
+    let len = 300_000;
+    for (name, unit) in [
+        ("SJIS", &[0x88, 0x9f][..]),
+        ("EUC-JP", &[0x8f, 0xb0, 0xa1]),
+        ("GB18030", &[0x90, 0x30, 0x81, 0x30]),
+        ("GB18030", b"a"),
+        ("UTF-16", &[0xd8, 0x3d, 0xde, 0x00]),
+        ("UTF-32", &[0, 0, 0, 0x61]),
+    ] {
+        let count = len / unit.len();
+        let last = count - 1;
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: x
+    type: str
+    size: {len}
+    encoding: {name}
+  - id: is
+    size: 1
+    if: 'x.length == {count} and x.substring({last}, {count}) != \"a\"'
+"
+        );
+        let input = [unit.repeat(count), vec![0]].concat();
+        let found = plan::run(&lowered(&source).plan, &input).unwrap();
+        let end = len + usize::from(unit != b"a" && unit != [0, 0, 0, 0x61]);
+        assert_eq!(found.map(|found| found.end), Some(end), "{name}");
+        // Past the end, there is no part.
+        let past = u32::MAX;
+        let source = source.replace(&format!("({last}, {count})"), &format!("({past}, {past})"));
+        let found = plan::run(&lowered(&source).plan, &input).unwrap();
+        assert!(found.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_character_has_all_that_continues_it_even_where_that_is_not_text() {
+    // "A", then what continues a character and not this one: the part is
+    // not "A" alone. After it, "A" is.
+    for (name, input) in [
+        ("UTF-8", &[0x41, 0x80, 0x41][..]),
+        ("UTF-16LE", &[0x41, 0, 0, 0xdc, 0x41, 0]),
+        ("UTF-16BE", &[0, 0x41, 0xdc, 0, 0, 0x41]),
+        ("UTF-16", &[0xff, 0xfe, 0x41, 0, 0, 0xdc, 0x41, 0]),
+    ] {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: x
+    type: str
+    size: {}
+    encoding: {name}
+  - id: first
+    size: 0
+    if: 'x.substring(0, 1) == \"A\"'
+  - id: second
+    size: 0
+    if: 'x.substring(1, 2) == \"A\"'
+",
+            input.len()
+        );
+        let found = read(&source, input);
+        assert!(!found.contains("\"first\""), "{name}: {found}");
+        assert!(found.contains("\"second\""), "{name}: {found}");
     }
 }
