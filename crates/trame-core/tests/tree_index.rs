@@ -7,20 +7,26 @@
 //! are drawn.
 //!
 //! The work is counted, not timed: the tree says how many times it compared
-//! two names. One test holds a time, for the check of the model over the
-//! tree, which counts nothing. The times themselves are printed by a
-//! measure that is not run with the tests.
+//! two names. Two tests hold a time, for the check of the model, which
+//! counts nothing. The times themselves are printed by measures that are
+//! not run with the tests.
+//!
+//! And what the check knows of each composite before it looks at the uses:
+//! which of its type parameters it reads as the tree of a syntax.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use trame_core::expr::Expr;
+use trame_core::hash::Hash;
 use trame_core::lower::lower;
-use trame_core::model::check::{Fault, faults};
-use trame_core::model::deps::Deps;
+use trame_core::model::check::{Fault, Step, Wrong, faults};
+use trame_core::model::deps::{Deps, Place};
 use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Library, Type, What};
+use trame_core::model::{Attr, Codec, Extent, Layer, Level, Library, Number, Size, Type, What};
+use trame_core::prim::Prim;
 
 // Structures.
 
@@ -802,6 +808,132 @@ fn a_lookup_compares_a_few_names_for_each_type_around() {
     assert!((depth..=most).contains(&steps), "{steps}");
 }
 
+// What a composite reads as a tree.
+
+/// A byte.
+fn byte() -> What {
+    What::Number(Number::Exact(Prim::from_name("u1").unwrap()))
+}
+
+/// A field that holds what a use gives for a type parameter.
+fn held(name: &str) -> Attr {
+    Attr::new(What::TypeParam(name.into()))
+}
+
+/// The same, read in what a codec gives of four bytes.
+fn under(codec: Codec, level: Level, name: &str) -> Attr {
+    let extent = Extent::Sized {
+        size: Size::Bytes(Expr::Int(4)),
+        terminator: None,
+        pad_right: None,
+    };
+    Attr {
+        extent: Some(extent),
+        layers: vec![Layer::new(codec, level)],
+        ..held(name)
+    }
+}
+
+/// A use of a composite that is given these.
+fn given(hash: Hash, types: Vec<What>) -> Attr {
+    let args = Vec::new();
+    Attr::new(What::Composite { hash, args, types })
+}
+
+#[test]
+fn what_is_given_is_held_to_what_its_own_composite_reads_as_a_tree() {
+    let generic = |id: &str, seq: Vec<Attr>, types: Vec<Type>| Type {
+        type_params: vec!["a".into(), "b".into()],
+        seq,
+        ..named(id, types)
+    };
+    let inner = Type {
+        seq: vec![under(Codec::Yaml, Level::Tree, "b")],
+        ..named("inner", vec![])
+    };
+    let composites = vec![
+        // The first parameter under a syntax, in the composite itself.
+        generic(
+            "first",
+            vec![under(Codec::Json, Level::Tree, "a"), held("b")],
+            vec![],
+        ),
+        // The second, in a type nested in the composite.
+        generic("second", vec![held("a"), user("inner")], vec![inner]),
+        // Both in what a codec gives as bytes.
+        generic(
+            "bytes",
+            vec![
+                under(Codec::Hex, Level::Frozen, "a"),
+                under(Codec::Hex, Level::Frozen, "b"),
+            ],
+            vec![],
+        ),
+        // Both as they stand.
+        generic("plain", vec![held("a"), held("b")], vec![]),
+    ];
+    let as_a_tree = [(0, 0), (1, 1)];
+    let mut library = Library::alone(Type::default());
+    let hashes: Vec<Hash> = composites
+        .into_iter()
+        .map(|one| library.define(one))
+        .collect();
+    // Each composite is given, for each of its parameters in turn, a
+    // number, a type that reads a byte and a type that reads nothing; and
+    // for the other, a type that reads nothing.
+    let nothing = || user("empty").what;
+    let (mut seq, mut expected) = (Vec::new(), Vec::new());
+    for (composite, &hash) in hashes.iter().enumerate() {
+        for index in 0..2 {
+            for (what, reads) in [
+                (byte(), true),
+                (user("full").what, true),
+                (nothing(), false),
+            ] {
+                if reads && as_a_tree.contains(&(composite, index)) {
+                    expected.push(Fault {
+                        ty: 0,
+                        place: Some(Place::Seq(seq.len())),
+                        inside: vec![Step::Given(index)],
+                        wrong: Wrong::BytesOfTree,
+                    });
+                }
+                let mut types = vec![nothing(), nothing()];
+                types[index] = what;
+                seq.push(given(hash, types));
+            }
+        }
+    }
+    let full = Type {
+        seq: vec![Attr::new(byte())],
+        ..named("full", vec![])
+    };
+    library.roots[0] = Type {
+        seq,
+        ..named("t", vec![named("empty", vec![]), full])
+    };
+    assert_eq!(expected.len(), 4);
+    assert_eq!(faults(&Tree::new(&library)), expected);
+}
+
+/// So many types beside each other, each of which gives a byte to a
+/// composite that reads it.
+fn giving(count: usize) -> Library {
+    let composite = Type {
+        type_params: vec!["item".into()],
+        seq: vec![held("item")],
+        ..named("one", vec![])
+    };
+    let mut library = Library::alone(Type::default());
+    let hash = library.define(composite);
+    let one = |at: usize| Type {
+        seq: vec![given(hash, vec![byte()])],
+        ..named(&name(at), vec![])
+    };
+    library.roots[0] = named("r", (0..count).map(one).collect());
+    library
+}
+
 // In time.
 
 /// How long the check of many types beside each other may take before it is
@@ -832,7 +964,17 @@ fn types_beside_each_other_are_checked_in_time() {
     assert_eq!(in_time(beside(MANY, |_| "nowhere".into())), []);
 }
 
-// A measure.
+/// How many uses of a composite that is given a type are checked in time.
+/// When the types of the library were gone over for each use, so many took
+/// minutes.
+const GIVEN: usize = 120_000;
+
+#[test]
+fn types_given_to_a_composite_are_checked_in_time() {
+    assert_eq!(in_time(giving(GIVEN)), []);
+}
+
+// Measures.
 
 /// What something gives, and how long it took to give it.
 fn timed<T>(run: impl FnOnce() -> T) -> (T, String) {
@@ -875,5 +1017,21 @@ fn times_on_types_beside_each_other() {
             let (_, lowering) = timed(|| lower(&library).is_ok());
             println!("| {count} | {shape} | {built} | {deps} | {hashes} | {check} | {lowering} |");
         }
+    }
+}
+
+/// Prints how long the check takes on many uses of a composite that is
+/// given a type. It checks nothing: `cargo test --release -p trame-core
+/// --test tree_index -- --ignored --nocapture times_of_the_check_on_types`.
+#[test]
+#[ignore = "a measure: it prints times and checks nothing"]
+fn times_of_the_check_on_types_given() {
+    println!("| Types that each give a byte to a composite | Check |");
+    println!("|---:|---:|");
+    for count in sizes() {
+        let library = giving(count);
+        let tree = Tree::new(&library);
+        let (_, check) = timed(|| faults(&tree));
+        println!("| {count} | {check} |");
     }
 }

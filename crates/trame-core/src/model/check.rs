@@ -1185,6 +1185,10 @@ struct Checker<'r, 'a> {
     reading: Vec<Vec<usize>>,
     /// Where in `uses` each type is read.
     read_by: Vec<Vec<usize>>,
+    /// The type parameters that a description reads as the tree of a
+    /// syntax, in a field of its own: the description, by its index in the
+    /// library, and the index of the type parameter.
+    under_a_tree: HashSet<(usize, usize)>,
     /// What each composite met so far takes.
     taken: HashMap<usize, Vec<Taken>>,
     /// The type looked at.
@@ -1225,9 +1229,16 @@ impl<'r, 'a> Checker<'r, 'a> {
         let mut uses = Vec::new();
         let mut reading = vec![Vec::new(); entries.len()];
         let mut read_by = vec![Vec::new(); entries.len()];
+        let mut under_a_tree = HashSet::new();
         for (by, entries) in entries.iter().enumerate() {
             for entry in entries {
                 for piece in &entry.pieces {
+                    if let What::TypeParam(name) = piece.what
+                        && piece.of_tree
+                        && let Some(index) = tree.type_param(by, name)
+                    {
+                        under_a_tree.insert((tree.nodes()[by].file, index));
+                    }
                     let Some(to) = reads.target(by, piece.what) else {
                         continue;
                     };
@@ -1249,6 +1260,7 @@ impl<'r, 'a> Checker<'r, 'a> {
             uses,
             reading,
             read_by,
+            under_a_tree,
             taken: HashMap::new(),
             ty: 0,
             faults: Vec::new(),
@@ -1485,22 +1497,12 @@ impl<'r, 'a> Checker<'r, 'a> {
     }
 
     /// Whether a composite reads its type parameter at an index as the tree
-    /// of a syntax, in a field of its own.
+    /// of a syntax, in a field of its own. The fields of every description
+    /// were looked at once for it, when the check started.
     fn puts_under_a_tree(&self, composite: Hash, index: usize) -> bool {
-        let Some(&root) = self.reads.composites.get(&composite) else {
-            return false;
-        };
-        let file = self.tree.nodes()[root].file;
-        let nodes = self.tree.nodes().iter().enumerate();
-        let inside = nodes.filter(|(_, node)| node.file == file);
-        let mut pieces = inside.flat_map(|(ty, _)| {
-            let pieces = self.entries[ty].iter().flat_map(|entry| &entry.pieces);
-            pieces.map(move |piece| (ty, piece))
-        });
-        pieces.any(|(ty, piece)| match piece.what {
-            What::TypeParam(name) => piece.of_tree && self.tree.type_param(ty, name) == Some(index),
-            _ => false,
-        })
+        let root = self.reads.composites.get(&composite);
+        let file = root.map(|&root| self.tree.nodes()[root].file);
+        file.is_some_and(|file| self.under_a_tree.contains(&(file, index)))
     }
 
     /// Adds what a type takes from around its uses.
