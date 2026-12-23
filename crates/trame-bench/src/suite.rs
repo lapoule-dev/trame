@@ -16,10 +16,12 @@
 //! - **By the engines**, when the value is a computed one, or one the
 //!   evaluator cannot give. No engine writes a computed instance in the
 //!   data: the lowering writes it out where it is used. So it is used: the
-//!   description is lowered again with one more field at its end, of no
-//!   byte when the two sides are equal and of a negative length, which is
-//!   no match, when they are not. What cannot be lowered so is judged by
-//!   the evaluator alone, and counted as such.
+//!   description is read again with one more field after its first
+//!   structure, of no byte when the two sides are equal and of a negative
+//!   length, which is no match, when they are not ([`asked`]). The field
+//!   stands in a description put around the one that is judged, which is
+//!   left as it is. What cannot be lowered so is judged by the evaluator
+//!   alone, and counted as such.
 //!
 //! When an error is expected, trame passes when it says that the bytes do
 //! not match: it has no other error for bytes that are wrong. Its reason is
@@ -35,13 +37,12 @@ use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, Parser};
 use trame_core::expr::{self, EvalError, Expr};
-use trame_core::model::deps::Deps;
-use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Extent, Library, Size, What};
+use trame_core::model::Library;
 use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
 use trame_ksy::load::{LoadError, load_from};
 use trame_ksy::yaml;
 
+pub mod asked;
 pub mod data;
 
 use data::Data;
@@ -430,46 +431,31 @@ fn form(error: &EvalError) -> String {
 }
 
 /// Whether the engines find the two sides equal once the bytes are read.
+/// The question is asked the first way that the lowering takes
+/// ([`asked::ways`]); when it takes none, what stood in the way of the last
+/// is what is said.
 fn by_engines(
     library: &Library,
     actual: Expr,
     expected: Expr,
     input: &[u8],
 ) -> Result<Engines, Outcome> {
-    let equal = Expr::Binary(expr::BinOp::Eq, Box::new(actual), Box::new(expected));
-    let (yes, no) = (Expr::Int(0), Expr::Int(-1));
-    let size = Expr::Ternary(Box::new(equal), Box::new(yes), Box::new(no));
-    let mut asked = library.clone();
-    // The question is for the first structure alone. When its type is read
-    // again inside it, that one stays as it is, and the first gets a type
-    // of its own.
-    if Deps::of(&Tree::new(library)).reachable(0).contains(&0) {
-        let kept = asked.roots.len();
-        asked.roots.push(library.roots[0].clone());
-        asked.imports.push(library.imports[0].clone());
-        let known = asked.imports.iter_mut().flatten();
-        known
-            .filter(|root| **root == 0)
-            .for_each(|root| *root = kept);
-        asked.imports[0].push(kept);
-        asked.roots[0].id.push_str(", asked");
+    let mut refused = Vec::new();
+    for asked in asked::ways(library, actual, expected) {
+        let engines = match Both::new(&asked) {
+            Ok(engines) => engines,
+            Err(Outcome::Refused(constructs)) => {
+                refused = constructs;
+                continue;
+            }
+            Err(outcome) => return Err(outcome),
+        };
+        return Ok(match engines.parse(input)? {
+            Some(_) => Engines::Hold,
+            None => Engines::Deny,
+        });
     }
-    let mut field = Attr::new(What::Bytes);
-    field.extent = Some(Extent::Sized {
-        size: Size::Bytes(size),
-        terminator: None,
-        pad_right: None,
-    });
-    asked.roots[0].seq.push(field);
-    let engines = match Both::new(&asked) {
-        Ok(engines) => engines,
-        Err(Outcome::Refused(constructs)) => return Ok(Engines::Refuse(constructs)),
-        Err(outcome) => return Err(outcome),
-    };
-    Ok(match engines.parse(input)? {
-        Some(_) => Engines::Hold,
-        None => Engines::Deny,
-    })
+    Ok(Engines::Refuse(refused))
 }
 
 /// Text for a table cell.

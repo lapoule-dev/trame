@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1303, of which 1266 hold
-- Asserts that the data alone does not settle: 310, of which the engines confirm 122
+- Asserts judged on bytes that were read: 1303, of which 1269 hold
+- Asserts that the data alone does not settle: 310, of which the engines confirm 126
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -20,14 +20,14 @@ be lowered.
 | Outcome | Specifications |
 |---|---:|
 | the engines disagree | 0 |
-| fails | 1 |
+| fails | 0 |
 | does not match | 1 |
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
 | refused | 27 |
-| not judged | 13 |
-| passes | 277 |
+| not judged | 11 |
+| passes | 280 |
 
 ## What stands in the way
 
@@ -61,9 +61,7 @@ None.
 
 ## Failures
 
-| Specification | Value | Found | Expected | Engines |
-|---|---|---|---|---|
-| `nav_root_recursive` | `next.root_value` | `the value expected by the evaluator, another by the engines` | `0xff` | another value |
+None.
 
 ## Values expected, and none read
 
@@ -119,7 +117,6 @@ None.
 | `instance that the parser leaves unread` | 4 | 11 |
 | `text in IBM437, which trame gives as bytes` | 3 | 5 |
 | `text in SJIS, which trame gives as bytes` | 3 | 4 |
-| `size of a type` | 2 | 2 |
 | `` evaluator: no `to_s` on array `` | 1 | 3 |
 | `` stream (`_io`) `` | 1 | 3 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
@@ -154,7 +151,6 @@ None.
 | `expr/method: first` | 2 | 4 |
 | `expr/method: last` | 2 | 4 |
 | `expr/method: min` | 2 | 4 |
-| `expr/_sizeof of what has no fixed size` | 2 | 2 |
 | `expr/element of bytes` | 2 | 2 |
 | `expr/method: reverse` | 2 | 2 |
 | `expr/order of bytes` | 1 | 6 |
@@ -169,7 +165,6 @@ None.
 | `expr/bytes: max` | 1 | 2 |
 | `expr/element that is a float` | 1 | 2 |
 | `expr/element that is a string` | 1 | 2 |
-| `expr/_parent of a root` | 1 | 1 |
 | `expr/a string compared with no constant` | 1 | 1 |
 | `expr/a structure as a value` | 1 | 1 |
 | `expr/array` | 1 | 1 |
@@ -291,8 +286,8 @@ that the engines do not confirm, for the constructs named after.
 | `expr_ops_parens` | passes | 9 of 9 | 6 | `expr/float`, `expr/method: length`, `expr/method: reverse`, `expr/method: substring`, `expr/method: to_s`, `expr/string` |
 | `expr_sizeof_type_0` | passes | 1 of 1 | 0 |  |
 | `expr_sizeof_type_1` | passes | 2 of 2 | 0 |  |
-| `expr_sizeof_value_0` | not judged | 4 of 5 | 0 | size of a type |
-| `expr_sizeof_value_sized` | not judged | 4 of 5 | 0 | size of a type |
+| `expr_sizeof_value_0` | passes | 5 of 5 | 0 |  |
+| `expr_sizeof_value_sized` | passes | 5 of 5 | 0 |  |
 | `expr_str_encodings` | not judged | 2 of 7 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
 | `expr_str_ops` | passes | 18 of 18 | 17 | `expr/a computed value compared with a string`, `expr/method: length`, `expr/method: reverse`, `expr/method: substring`, `expr/method: to_i`, `expr/string: length`, `expr/string: reverse`, `expr/string: to_i` |
 | `expr_to_i_trailing` | passes | 3 of 3 | 1 | `expr/method: to_i` |
@@ -342,12 +337,12 @@ that the engines do not confirm, for the constructs named after.
 | `nav_parent_false` | passes | 5 of 5 | 0 |  |
 | `nav_parent_false2` | passes | 1 of 1 | 0 |  |
 | `nav_parent_override` | passes | 3 of 3 | 0 |  |
-| `nav_parent_recursive` | passes | 4 of 4 | 1 | `expr/_parent of a root` |
+| `nav_parent_recursive` | passes | 4 of 4 | 0 |  |
 | `nav_parent_switch` | passes | 3 of 3 | 0 |  |
 | `nav_parent_switch_cast` | passes | 3 of 3 | 0 |  |
 | `nav_parent_vs_value_inst` | passes | 1 of 1 | 0 |  |
 | `nav_root` | passes | 5 of 5 | 0 |  |
-| `nav_root_recursive` | fails | 3 of 4 | 0 |  |
+| `nav_root_recursive` | passes | 4 of 4 | 0 |  |
 | `nested_same_name` | passes | 2 of 2 | 0 |  |
 | `nested_same_name2` | passes | 5 of 5 | 0 |  |
 | `nested_type_param` | passes | 2 of 2 | 0 |  |
