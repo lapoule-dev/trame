@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 178 | 257 | 277 |
-| of which nothing is left unread | 149 | 255 | 275 |
+| Lowered to a plan | 180 | 257 | 297 |
+| of which nothing is left unread | 152 | 255 | 293 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,25 +70,30 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 62 of the 339.** The first lines of the output:
+**Of the lowering, 42 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| `process: xor` | 16 | 15 |
 | Parameters on the first type | 7 | 7 |
 | A structure as a value | 5 | 3 |
 | An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
-| A type that no description defines | 4 | 3 |
+| A type that no description defines | 4 | 4 |
 | `parent` set on a field | 3 | 1 |
 
-Then `rol` (3 descriptions) and `ror` (2), `zlib` (2), and constructs
-that stop one description each.
+`xor` stood in the way of 16 descriptions, `rol` of 3, `ror` and `zlib`
+of 2 each: twenty descriptions are lowered since bytes are decoded
+before they are read (brief, section 14, point 57), and no `process`
+that Kaitai defines is refused any more.
 
-Two of the 277 descriptions that are lowered leave an instance unread,
-one each, and the output now says what keeps it: a structure as a value
-in `enum_to_i_class_border_1`, a field that is not read yet in
-`instance_io_user`.
+Four of the 297 descriptions that are lowered leave instances unread,
+and the output says what keeps them: a structure as a value in
+`enum_to_i_class_border_1`, a field that is not read yet in
+`instance_io_user`, one instance each; and an instance read in the
+stream of another structure, five in
+`process_repeat_usertype_dynarg_rotate` and two in
+`process_repeat_usertype_dynarg_xor`, where that stream is decoded
+bytes.
 
 Bit fields under a condition, repeated, or over more than eight bytes
 stood in the way of 2 descriptions each: all six are lowered, and no bit

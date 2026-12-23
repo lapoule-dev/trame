@@ -246,8 +246,8 @@ crates/
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for
                 each concern (numbers, arrays, instances, bit fields,
-                casts, text, composites, ...), so that two workers seldom
-                meet in one file;
+                casts, text, composites, `process`, ...), so that two
+                workers seldom meet in one file;
                 the instances a file was read without (`left_out`), and
                 why an instance that no plan reads is not read
     expr        expression language: parser, storage form and its
@@ -255,9 +255,11 @@ crates/
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine
                 and where one of its runs stopped and why, the steps a
-                run may take before it gives up, units (a rule as its
-                code sees it, and its key), plans written by hand for
-                known layouts and syntaxes
+                run may take before it gives up, the bytes a run
+                decodes into streams of their own and the one place
+                that decodes them for both engines (`stream`), units (a
+                rule as its code sees it, and its key), plans written
+                by hand for known layouts and syntaxes
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is

@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 277 (81.7 %)
-- Lowered with nothing left unread: 275 (81.1 %)
-- Refused: 62
+- Lowered: 297 (87.6 %)
+- Lowered with nothing left unread: 293 (86.4 %)
+- Refused: 42
 - Not read: 0
 
 ## What stands in the way
@@ -14,23 +14,19 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/xor` | 16 | 22 | 15 |
 | `type/parameters on the first type` | 7 | 7 | 7 |
 | `expr/a structure as a value` | 5 | 5 | 3 |
 | `expr/an array as a value` | 4 | 4 | 1 |
 | `process/custom` | 4 | 8 | 4 |
-| `type/not found` | 4 | 5 | 3 |
+| `type/not found` | 4 | 5 | 4 |
 | `attr/parent` | 3 | 3 | 1 |
 | `expr/array` | 3 | 3 | 1 |
 | `expr/bytes: length` | 3 | 3 | 1 |
-| `process/rol` | 3 | 4 | 1 |
 | `expr/bytes as a value` | 2 | 2 | 1 |
 | `expr/element of a parameter` | 2 | 3 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/name not found` | 2 | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 2 | 1 |
-| `process/ror` | 2 | 2 | 0 |
-| `process/zlib` | 2 | 2 | 2 |
 | `encoding/IBM437` | 1 | 1 | 0 |
 | `encoding/SJIS` | 1 | 1 | 0 |
 | `expr/a stream as a value` | 1 | 1 | 0 |
@@ -50,6 +46,7 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
+| `instance/io that is not the stream of a structure` | 2 | 7 | 2 |
 | `expr/a structure as a value` | 1 | 1 | 1 |
 | `expr/field that is not read yet` | 1 | 1 | 1 |
 
@@ -150,7 +147,7 @@
 | `expr_enum.ksy` | 1 | 1 | 0 | |
 | `expr_fstring_0.ksy` | 1 | 2 | 0 | |
 | `expr_if_int_eq.ksy` | 1 | 3 | 0 | |
-| `expr_if_int_ops.ksy` | | | | `process/xor` |
+| `expr_if_int_ops.ksy` | 1 | 5 | 0 | |
 | `expr_int_div.ksy` | 1 | 2 | 0 | |
 | `expr_io_eof.ksy` | 2 | 4 | 0 | |
 | `expr_io_eof_bits.ksy` | 1 | 6 | 0 | |
@@ -256,26 +253,26 @@
 | `position_abs.ksy` | 3 | 3 | 0 | |
 | `position_in_seq.ksy` | 3 | 4 | 0 | |
 | `position_to_end.ksy` | 3 | 3 | 0 | |
-| `process_bytes_pad_term.ksy` | | | | `process/xor` |
-| `process_coerce_bytes.ksy` | | | | `process/xor` |
-| `process_coerce_switch.ksy` | | | | `process/xor` |
-| `process_coerce_usertype1.ksy` | | | | `process/xor` |
-| `process_coerce_usertype2.ksy` | | | | `process/xor` |
+| `process_bytes_pad_term.ksy` | 1 | 4 | 0 | |
+| `process_coerce_bytes.ksy` | 2 | 5 | 0 | |
+| `process_coerce_switch.ksy` | 2 | 7 | 0 | |
+| `process_coerce_usertype1.ksy` | 3 | 6 | 0 | |
+| `process_coerce_usertype2.ksy` | 3 | 6 | 0 | |
 | `process_custom.ksy` | | | | `process/custom` |
 | `process_custom_no_args.ksy` | | | | `process/custom` |
-| `process_repeat_bytes.ksy` | | | | `process/xor` |
-| `process_repeat_usertype.ksy` | | | | `process/xor` |
+| `process_repeat_bytes.ksy` | 1 | 2 | 0 | |
+| `process_repeat_usertype.ksy` | 2 | 4 | 0 | |
 | `process_repeat_usertype_dynarg_custom.ksy` | | | | `process/custom` |
-| `process_repeat_usertype_dynarg_rotate.ksy` | | | | `process/rol`, `process/ror` |
-| `process_repeat_usertype_dynarg_xor.ksy` | | | | `process/xor` |
-| `process_rotate.ksy` | | | | `process/rol`, `process/ror` |
-| `process_struct_pad_term.ksy` | | | | `process/xor` |
+| `process_repeat_usertype_dynarg_rotate.ksy` | 4 | 7 | 5 | `instance/io that is not the stream of a structure` |
+| `process_repeat_usertype_dynarg_xor.ksy` | 4 | 5 | 2 | `instance/io that is not the stream of a structure` |
+| `process_rotate.ksy` | 1 | 4 | 0 | |
+| `process_struct_pad_term.ksy` | 2 | 5 | 0 | |
 | `process_term_struct.ksy` | | | | `process/custom` |
-| `process_to_user.ksy` | | | | `process/rol` |
-| `process_xor4_const.ksy` | | | | `process/xor` |
-| `process_xor4_value.ksy` | | | | `process/xor` |
-| `process_xor_const.ksy` | | | | `process/xor` |
-| `process_xor_value.ksy` | | | | `process/xor` |
+| `process_to_user.ksy` | 2 | 2 | 0 | |
+| `process_xor4_const.ksy` | 1 | 2 | 0 | |
+| `process_xor4_value.ksy` | 1 | 2 | 0 | |
+| `process_xor_const.ksy` | 1 | 2 | 0 | |
+| `process_xor_value.ksy` | 1 | 2 | 0 | |
 | `recursive_one.ksy` | 2 | 3 | 0 | |
 | `repeat_eos_bits_b1.ksy` | 1 | 9 | 0 | |
 | `repeat_eos_bits_b4.ksy` | 1 | 3 | 0 | |
@@ -361,9 +358,9 @@
 | `to_string_custom.ksy` | 1 | 2 | 0 | |
 | `ts_packet_header.ksy` | 1 | 9 | 0 | |
 | `type_int_unary_op.ksy` | 1 | 2 | 0 | |
-| `type_ternary.ksy` | | | | `process/xor` |
+| `type_ternary.ksy` | 2 | 3 | 0 | |
 | `type_ternary_2nd_falsy.ksy` | 2 | 7 | 0 | |
-| `type_ternary_opaque.ksy` | | | | `process/xor`, `type/not found` |
+| `type_ternary_opaque.ksy` | | | | `type/not found` |
 | `user_type.ksy` | 2 | 3 | 0 | |
 | `valid_eq_str_encodings.ksy` | | | | `encoding/IBM437`, `encoding/SJIS` |
 | `valid_fail_anyof_int.ksy` | 1 | 1 | 0 | |
@@ -394,5 +391,5 @@
 | `valid_short.ksy` | 1 | 11 | 0 | |
 | `valid_switch.ksy` | 1 | 3 | 0 | |
 | `yaml_ints.ksy` | 1 | 0 | 0 | |
-| `zlib_surrounded.ksy` | | | | `process/zlib` |
-| `zlib_with_header_78.ksy` | | | | `process/zlib` |
+| `zlib_surrounded.ksy` | 2 | 4 | 0 | |
+| `zlib_with_header_78.ksy` | 1 | 1 | 0 | |

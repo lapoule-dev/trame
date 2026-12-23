@@ -32,31 +32,33 @@ not the instances of "Unread", which the parser reads in no file.
 
 "Given" is how many bytes of a file are given to a field: those covered
 by at least one field that holds no other, each counted once, wherever it
-was read. It is counted for a file that matches and is at most 1 MiB, `-`
-otherwise. A file is explained whole when every byte is given to a field,
-whatever `check` says of the end reached. "Bytes given" is the sum over
-those files, of the sum of their sizes.
+was read. Bytes that are decoded before they are read are given when every
+byte they decode to is, and not at all otherwise. It is counted for a file
+that matches and is at most 1 MiB, `-` otherwise. A file is explained whole
+when every byte is given to a field, whatever `check` says of the end
+reached. "Bytes given" is the sum over those files, of the sum of their
+sizes.
 
 ## Totals
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 116 | 116 |
-| Read in part | 110 | 110 |
+| Read whole | 120 | 120 |
+| Read in part | 112 | 112 |
 | Does not match | 19 | 19 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
-| Not run: description refused | 30 | 30 |
+| Not run: description refused | 24 | 24 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 247 of 247 files both ran on
-- Read whole by both: 116 with no instance left out, 0 with instances left out
-- Read in part by both: 95 with no instance left out, 14 with instances left out
+- Engines agree: 253 of 253 files both ran on
+- Read whole by both: 120 with no instance left out, 0 with instances left out
+- Read in part by both: 97 with no instance left out, 14 with instances left out
 - Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
-- Data: 215 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 123 of 215 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4091261 of 7205993
+- Data: 221 same, 0 differ, 0 not written, 11 over 1 MiB
+- Explained whole: 127 of 221 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4093161 of 7207945
 
 ## Types
 
@@ -72,7 +74,7 @@ those files, of the sum of their sizes.
 | `archive/nix_nar.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `archive/rar.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 53 of 53 |
 | `archive/rpm.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
-| `archive/xar.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `archive/xar.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1080 of 1132 |
 | `archive/zchunk.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `archive/zip.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 434 of 434 |
 | `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 5756 of 5756 |
@@ -90,7 +92,7 @@ those files, of the sum of their sizes.
 | `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 156222 of 537387 |
 | `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 274660 of 276423 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 398 of 688 |
-| `executable/swf.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `executable/swf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 820 of 820 |
 | `filesystem/amlogic_emmc_partitions.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 690 of 1304 |
 | `filesystem/apm_partition_table.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/cramfs.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 4096 of 4096 |
@@ -217,9 +219,9 @@ those files, of the sum of their sizes.
 | `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v4.rpm` | 7829 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
 | `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v6.rpm` | 7492 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
 | `archive/rpm.ksy` | `tests/data/RPMS/hello-1.0-1.x86_64.rpm-v3` | 4374 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
-| `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
-| `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
-| `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
+| `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | part: 338 | part: 338 | yes | same | 338 |
+| `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | whole | whole | yes | same | 299 |
+| `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | part: 443 | part: 443 | yes | same | 443 |
 | `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
 | `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
 | `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
@@ -266,9 +268,9 @@ those files, of the sum of their sizes.
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/01_dead_code.pyc` | 275 | whole | whole | yes | same | 275 |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/02_complex.pyc` | 144 | part: 58 | part: 58 | yes | same | 58 |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/05_24_float.pyc` | 269 | part: 65 | part: 65 | yes | same | 65 |
-| `executable/swf.ksy` | `flash.swf` | 140 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
-| `executable/swf.ksy` | `ext/standard/tests/image/test4pix.swf` | 609 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
-| `executable/swf.ksy` | `ext/standard/tests/image/200x100.swf` | 71 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
+| `executable/swf.ksy` | `flash.swf` | 140 | whole | whole | yes | same | 140 |
+| `executable/swf.ksy` | `ext/standard/tests/image/test4pix.swf` | 609 | whole | whole | yes | same | 609 |
+| `executable/swf.ksy` | `ext/standard/tests/image/200x100.swf` | 71 | whole | whole | yes | same | 71 |
 | `filesystem/amlogic_emmc_partitions.ksy` | `filesystem/amlogic_emmc_partitions/amlogic-s905y2.bin` | 1304 | part: 744 | part: 744 | yes | same | 690 |
 | `filesystem/apm_partition_table.ksy` | `test_data/apm.dmg` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB | - |
 | `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | 4096 | part: 76 | part: 76 | yes | same | 4096 |
@@ -356,9 +358,9 @@ those files, of the sum of their sizes.
 | `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | part: 28 | part: 28 | yes | same | 48 |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | part: 28 | part: 28 | yes | same | 156 |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB332_rle.pif` | 60 | part: 28 | part: 28 | yes | same | 60 |
-| `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
-| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
-| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length, process/zlib | - | - | - |
+| `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
+| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
+| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
 | `image/psx_tim.ksy` | `examples/graphics/balls/ball16c.tim` | 192 | whole | whole | yes | same | 192 |
 | `image/psx_tim.ksy` | `examples/graphics/gte/texture.tim` | 16928 | part: 800 | part: 800 | yes | same | 800 |
 | `image/psx_tim.ksy` | `libpsn00b/psxgpu/dbugfont.tim` | 2112 | part: 80 | part: 80 | yes | same | 80 |
