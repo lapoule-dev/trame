@@ -842,6 +842,82 @@ fn a_choice_with_no_case_but_the_default_is_made_on_anything() {
     assert_eq!(refused(&structure), "t/ut: expr/a structure as a value");
 }
 
+/// Whether a condition holds of a field `x` with these keys, in these
+/// bytes: nothing where they do not match.
+fn of_x(keys: &str, cond: &str, input: &[u8]) -> Option<bool> {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    let rest = format!("seq:\n  - id: x\n{keys}  - id: same\n    size: 0\n    if: '{cond}'\n");
+    holds_in(&lowered(&described(&rest)), input)
+}
+
+#[test]
+fn a_number_written_as_text_is_the_constant_that_writes_it() {
+    let is = |cond: &str, input: &[u8]| of_x("type: s1", cond, input);
+    assert_eq!(is(r#"x.to_s == "5""#, &[5]), Some(true));
+    assert_eq!(is(r#"x.to_s == "5""#, &[6]), Some(false));
+    assert_eq!(is(r#"x.to_s != "5""#, &[6]), Some(true));
+    assert_eq!(is(r#"x.to_s != "5""#, &[5]), Some(false));
+    assert_eq!(is(r#""-5" == x.to_s"#, &[0xfb]), Some(true));
+    assert_eq!(is(r#""-5" == x.to_s"#, &[5]), Some(false));
+    assert_eq!(is(r#"(x * 51).to_s == "255""#, &[5]), Some(true));
+    assert_eq!(is(r#"x.to_s == "0""#, &[0]), Some(true));
+    // Only as `to_s` writes it: no zero before it, no sign above zero.
+    assert_eq!(is(r#"x.to_s == "05""#, &[5]), Some(false));
+    assert_eq!(is(r#"x.to_s == "+5""#, &[5]), Some(false));
+    assert_eq!(is(r#"x.to_s == "-0""#, &[0]), Some(false));
+    assert_eq!(is(r#"x.to_s == "five""#, &[5]), Some(false));
+    assert_eq!(is(r#"x.to_s == """#, &[0]), Some(false));
+    // What is asked of bytes is a number, written the same way.
+    let last = |cond: &str, input: &[u8]| of_x("size: 3", cond, input);
+    assert_eq!(last(r#"x.last.to_s == "255""#, b"\x01\x42\xff"), Some(true));
+    assert_eq!(last(r#"x.max.to_s == "255""#, b"\x01\xff\x42"), Some(true));
+    assert_eq!(last(r#"x[1].to_s == "255""#, b"\x01\x42\xff"), Some(false));
+    assert_eq!(last(r#"x.size.to_s == "3""#, b"\x01\x42\xff"), Some(true));
+    assert_eq!(last(r#"[65, 255].max.to_s == "255""#, b"abc"), Some(true));
+    // And through an instance that names the number.
+    let named = "seq:\n  - id: raw\n    size: 2\n  - id: same\n    size: 0\n    if: 'last.to_s == \"53\"'\ninstances:\n  last:\n    value: raw.last\n";
+    let named = lowered(&described(named));
+    assert_eq!(holds_in(&named, b"a5"), Some(true));
+    assert_eq!(holds_in(&named, b"5a"), Some(false));
+    let text = |cond: &str, input: &[u8]| of_x("type: str\nsize: 2", cond, input);
+    assert_eq!(text(r#"x.length.to_s == "2""#, b"ab"), Some(true));
+    assert_eq!(text(r#"x.to_i(16).to_s == "171""#, b"ab"), Some(true));
+    // The number that a string writes, written again.
+    let again = |input: &[u8]| of_x("type: str\nsize: 3", r#"x.to_i.to_s == "12""#, input);
+    assert_eq!(again(b"012"), Some(true));
+    assert_eq!(again(b"+12"), Some(true));
+    assert_eq!(again(b"120"), Some(false));
+    assert_eq!(again(b"1 2"), None);
+    // A choice of types is made on it, and the number is worked out once.
+    let rest = r#"
+seq:
+  - id: x
+    type: u1
+  - id: body
+    type:
+      switch-on: (x + 1).to_s
+      cases:
+        '"1"': u1
+        '"2"': u2
+        '"256"': u4
+"#;
+    let lowered = lowered(&described(rest));
+    let read = |input: &[u8]| data_of(&lowered, input);
+    assert_eq!(read(&[0, 7]), r#"{"x":0,"body":7}"#);
+    assert_eq!(read(&[1, 7, 7]), r#"{"x":1,"body":1799}"#);
+    assert_eq!(read(&[255, 7, 0, 0, 0]), r#"{"x":255,"body":7}"#);
+    assert_eq!(read(&[2, 7]), r#"{"x":2}"#);
+    // The number read, and the sum that is compared three times.
+    assert_eq!(lowered.plan.rules[0].slots, 2);
+    // It is a string: not compared with bytes, and not a number.
+    let bytes =
+        "seq:\n  - id: x\n    type: u1\n  - id: same\n    size: 0\n    if: x.to_s == [53]\n";
+    assert_eq!(
+        refused(&described(bytes)),
+        "t/same: expr/a string compared with bytes"
+    );
+}
+
 /// The directory of Kaitai's test suite, when it is there.
 fn suite() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");

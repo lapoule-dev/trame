@@ -320,9 +320,18 @@ impl Lowerer<'_> {
                 let from = |made: &str| Ok(Some(Fixed::Text(made.chars().rev().collect())));
                 Some(self.which_from(scope, of, from))
             }
-            // What is asked of bytes or of a string is a number, and a
-            // number written as text (`to_s`) is compared with nothing
-            // yet: said here, or what is asked would be named for it.
+            // Of what is neither bytes, a string nor a structure, it is
+            // the number written as text.
+            Expr::Member(of, name)
+                if name == "to_s"
+                    && self.text_held(scope, of).is_none()
+                    && self.find(scope, of).is_none() =>
+            {
+                Some(self.which_number(scope, of))
+            }
+            // Anything else that is asked of bytes or of a string is a
+            // number, not a string: said here, or what is asked would be
+            // named for it.
             Expr::Member(of, name) if self.asks_text(scope, of) => {
                 Some(self.bad(scope, format!("expr/method: {name}")))
             }
@@ -343,6 +352,35 @@ impl Lowerer<'_> {
             },
             _ => None,
         }
+    }
+
+    /// Which constant a number written as text is: the one that writes
+    /// that number as `to_s` does, in decimal, with a `-` before a
+    /// negative one and nothing else.
+    fn which_number(&mut self, scope: &mut Scope, of: &Expr) -> Num {
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != "a string";
+        if scope.among.iter().any(unlike) {
+            return self.unlike(scope, "a string");
+        }
+        let among = std::mem::take(&mut scope.among);
+        let written = |number: &i64| match &self.constants[*number as usize - 1] {
+            Fixed::Text(text) => {
+                let value = text.parse::<i64>().ok()?;
+                (value.to_string() == *text).then_some((value, *number))
+            }
+            Fixed::Bytes(_) => None,
+        };
+        let written: Vec<(i64, i64)> = among.iter().filter_map(written).collect();
+        let mut value = self.num(scope, of);
+        scope.among = among;
+        // The number is worked out once, whatever it is compared with.
+        if written.len() > 1 && !matches!(value, Num::Slot(_) | Num::Const(_)) {
+            let kept = scope.borrow();
+            scope.before.push(set(kept, value));
+            value = slot(kept);
+        }
+        let is = |(written, number): (i64, i64)| value.clone().is(written) * number;
+        sum(written.into_iter().map(is).collect())
     }
 
     /// Whether an expression is a string: one that is read, written or

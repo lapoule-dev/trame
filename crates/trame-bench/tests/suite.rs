@@ -301,7 +301,7 @@ fn a_computed_value_is_known_as_one_each_time_it_is_named() {
 seq:
   - {id: n, type: u1}
 instances:
-  text: {value: 'n.to_s + \"!\"'}
+  text: {value: 'n.to_s.substring(0, 1) + \"!\"'}
 ";
     let said = [("text", "\"5!\""), ("text", "\"5!\"")];
     let judged = judged("again", description, &[5], &said);
@@ -891,7 +891,8 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
 
     // A value that only the evaluator works out is counted, with why.
     let suite = Suite::new("alone");
-    let description = format!("{BYTE}instances:\n  text: {{value: 'x.to_s + \"!\"'}}\n");
+    let description =
+        format!("{BYTE}instances:\n  text: {{value: 'x.to_s.substring(0, 1) + \"!\"'}}\n");
     suite.add("text", &description, &[1], &asserts(&[("text", "\"1!\"")]));
     let report = render(&suite.rows(), &[]);
     let start = "| `text` | passes | 1 of 1 | 1 | `expr/";

@@ -235,6 +235,26 @@ types:
     assert_eq!(agreed(&parsers, b"key\0a\0\x02xy\0\x02xz"), None);
 }
 
+#[test]
+fn the_engines_write_a_number_as_text_the_same() {
+    // A signed byte, and a field of no byte for each text that it is
+    // when it is written: every byte, against what Rust writes.
+    let texts = ["0", "5", "-5", "127", "-128", "05", "+5", "-0", "12", ""];
+    let fields: String = (texts.iter().zip(0..))
+        .map(|(text, at)| format!("  - id: t{at}\n    size: 0\n    if: x.to_s == \"{text}\"\n"))
+        .collect();
+    let source = described_in("ASCII", &format!("seq:\n  - id: x\n    type: s1\n{fields}"));
+    let parsers = parsers(&source);
+    for byte in 0..=255_u8 {
+        let written = (byte as i8).to_string();
+        let data = agreed(&parsers, &[byte]).expect("a byte");
+        for (text, at) in texts.iter().zip(0..) {
+            let found = data.contains(&format!("\"t{at}\":"));
+            assert_eq!(found, written == *text, "{byte} {text:?}: {data}");
+        }
+    }
+}
+
 /// The directory of the submodules of Kaitai Struct, when both are there.
 fn kaitai() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
