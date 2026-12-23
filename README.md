@@ -15,7 +15,7 @@ is worth. Then the search. The first of the three works today.
 |---|---|
 | An engine that compiles a structure to machine code | **works, measured below** |
 | A language for structures, on the grammar of Kaitai Struct | in progress: the model holds all 194 descriptions of Kaitai's gallery, and all 339 of its test suite |
-| A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 324 of the 339; of the 320 specifications of Kaitai's test suite, 309 pass |
+| A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 328 of the 339; of the 320 specifications of Kaitai's test suite, 312 pass |
 | A judge that prices a structure in bits | planned |
 | Search: greedy assembly, tree search, evolution | planned |
 
@@ -247,6 +247,20 @@ A description whose first type has parameters is given their values, one
 
 ```sh
 trame parse --param num_digits=8 --param bits_per_digit=4 --param is_le=true bcd.ksy file
+```
+
+A description may decode bytes with a function it does not define
+(`process: my.shift(key)`). It is written in Rust and given to the library
+under that name:
+
+```rust
+let functions = Functions::new().with("my.shift", |args| match *args {
+    [Arg::Int(by)] => Ok(Box::new(move |bytes: &[u8]| {
+        Ok(bytes.iter().map(|byte| byte.wrapping_add(by as u8)).collect())
+    })),
+    _ => Err("it takes a number".into()),
+});
+let parser = Parser::load_with(description, &dirs, &[], Engine::Tiered, &functions)?;
 ```
 
 Not there yet: the constructs the lowering still refuses, which the command

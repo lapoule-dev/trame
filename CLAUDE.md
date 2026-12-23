@@ -264,9 +264,10 @@ crates/
                 and where one of its runs stopped and why, the steps a
                 run may take before it gives up, the bytes a run
                 decodes into streams of their own and the one place
-                that decodes them for both engines (`stream`), units (a
-                rule as its code sees it, and its key), plans written
-                by hand for known layouts and syntaxes
+                that decodes them for both engines (`stream`), the
+                functions a plan names and a program gives (`function`),
+                units (a rule as its code sees it, and its key), plans
+                written by hand for known layouts and syntaxes
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
@@ -285,11 +286,11 @@ crates/
                 census, coverage reports, the round trip through the
                 store, what the types of descriptions depend on, and the
                 specifications of Kaitai's test suite (`kst`)
-  trame-cli     a parser from a description (`Parser`: description, plan,
-                engine, data; where and why a file does not match; the
-                instances left out of a file, which checking keeps the
-                fields of: `marks`) and the `trame` command: `parse`,
-                `check`
+  trame-cli     a parser from a description (`Parser`: description, the
+                values and the functions it is given, plan, engine, data;
+                where and why a file does not match; the instances left
+                out of a file, which checking keeps the fields of:
+                `marks`) and the `trame` command: `parse`, `check`
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where

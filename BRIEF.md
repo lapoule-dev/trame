@@ -2113,8 +2113,8 @@ Raised by the decision on what parsing gives (5.9):
     - `process` on a piece of text is refused; a composite and the type
       a use gives are read in decoded bytes as any type is; in text, an
       alternative with a `process` stays refused;
-    - a routine of the description's own stays refused,
-      `process/custom` (point 44).
+    - a routine that Kaitai does not define was refused here, as
+      `process/custom`: it is a function given in Rust since (point 84).
 
     Where Kaitai's guide and its suite are both silent, what was
     chosen, each with its test. Its code would settle them, if it is
@@ -3560,8 +3560,8 @@ Raised by the decision on what parsing gives (5.9):
     **Refused:**
     - `params` on the first type: nothing gives them a value (done since,
       point 85);
-    - a `process` that calls code outside the description (decided
-      since, point 84), and an opaque type (`ks-opaque-types`);
+    - a `process` that calls code outside the description (done since,
+      point 84), and an opaque type (`ks-opaque-types`);
     - a string or bytes handed to a type as a parameter;
     - `valid` on a string or on bytes, with other than a constant;
     - a question asked of a value that is made: `(a + b).length`,
@@ -3613,18 +3613,43 @@ Raised by the decision on what parsing gives (5.9):
     as many or not (user guide, "Custom processing routines"). Its test
     suite has the functions of four specifications in Rust.
 
+    As built: `Parser::new_with` and `Parser::load_with` take functions,
+    each a value under the name that the description uses. A plan names a
+    function and never holds it, and compiled code holds the name and no
+    address, so that the key of a unit, the cache and what is exchanged
+    are those of any plan. Both engines call it in the one place where
+    they call a codec. trame starts no program and loads no code.
+
     Readings, to confirm:
-    - the function is given to the library, as a value, under the name
-      that the description uses. trame starts no program and loads no
-      code: a description only names a function;
-    - a function that is missing is told by name before anything is read;
-    - a function that fails is no match with its reason, as for a codec,
-      and what it gives counts in the bounds of a run;
-    - both engines call it the same way they call a codec.
+    - a function that is missing is told by name, with every field that
+      uses it, before anything is read; one that only an instance calls
+      is missing too;
+    - a function that says it failed, or that refuses its arguments, is
+      no match with its reason, as for a codec, and what it gives counts
+      in the bounds of a run;
+    - a function that panics ends the run with an error that names it, in
+      both engines: no choice goes on past it, and an instance is not
+      left out for it;
+    - it is made and called anew for each field, and may be called again
+      for the same bytes. The time and the memory it uses inside are not
+      bounded, nor counted;
+    - it is handed integers of 64 bits with a sign, floats, booleans,
+      and strings or bytes that the description writes. An enum is its
+      number. Bytes or a string of the file, a structure and an array are
+      refused by name (`process/argument that is ...`), as are more than
+      16 arguments;
+    - `_io.pos` in an argument is the position after the bytes of the
+      field, as for a key;
+    - on a piece of text, a function is refused as any `process` is.
+
+    Of the four specifications, three pass and the fourth holds as far as
+    it is judged: it asks for an instance read in decoded bytes from
+    outside (point 81).
 
     Open: how the command `trame parse` is given such a function, since
-    it takes no code; and opaque types, which are the same idea for a type
-    that reads the stream itself.
+    it takes no code: it says which are missing and that the library takes
+    them; and opaque types, which are the same idea for a type that reads
+    the stream itself.
 85. **Values for the parameters of the first type (11.2, points 81 and
     83).** A type with parameters cannot be read from a file directly:
     something must supply them (user guide, 7.10). For the first type it

@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 191 | 257 | 324 |
-| of which nothing is left unread | 189 | 255 | 322 |
+| Lowered to a plan | 191 | 257 | 328 |
+| of which nothing is left unread | 189 | 255 | 325 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,11 +70,10 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 8 of the 339.** All the lines of the output:
+**Of the lowering, 4 of the 339.** All the lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 4 |
 
 `xor` stood in the way of 16 descriptions, `rol` of 3, `ror` and `zlib`
@@ -101,8 +100,10 @@ asked for is a number kept where the field is read (point 75),
 read are compared with each other (point 78): `repeat_until_term_bytes`
 and `repeat_until_term_struct`, which compare an element with the one
 before it, and `switch_else_only`, a choice on bytes whose only case is
-the one for everything else. Only the two lines above that call code from
-outside are left.
+the one for everything else. A `process` written outside the description
+stood alone in the way of 4: they are lowered since a plan names such a
+function (point 84), which a parser is then given in Rust. Only the types
+that no description defines are left.
 
 Seven more descriptions are neither lowered nor refused: their first
 type has parameters, and a report has no value to give them. Given values,
@@ -110,11 +111,12 @@ type has parameters, and a report has no value to give them. Given values,
 has no field to read; the five others take a structure or an array, which
 nothing outside a file can give (brief, section 14, point 85).
 
-Two of the 324 descriptions that are lowered leave instances unread,
+Three of the 328 descriptions that are lowered leave instances unread,
 and the output says what keeps them: decoded bytes read from outside
 the structure that decodes them, five instances in
-`process_repeat_usertype_dynarg_rotate` and two in
-`process_repeat_usertype_dynarg_xor`. The one of
+`process_repeat_usertype_dynarg_rotate`, two in
+`process_repeat_usertype_dynarg_xor` and two in
+`process_repeat_usertype_dynarg_custom`. The one of
 `enum_to_i_class_border_1`, which hands a structure to a type, is
 read (point 73). The one of `instance_io_user`,
 which asks for a field read after the structure it is in, is read
@@ -129,18 +131,17 @@ lowered (brief, section 14, point 50). Eight more descriptions are
 lowered for it; the three others wait for a `process` or for bytes as a
 value.
 
-Two of these lines are not constructs to lower like the others. A
-`process` written outside the description names code that Kaitai's users
-write in the language they generate; a type that no description defines
-is the same for a type (`ks-opaque-types`). What trame does with them is
-an open point (brief, section 14, point 44).
+A type that no description defines (`ks-opaque-types`) is not a construct
+to lower like the others: it names code that Kaitai's users write in the
+language they generate. What trame does with it is an open point (brief,
+section 14, points 44 and 84).
 
 ## What this does not say
 
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
   the values a parser must find in given bytes: they are compared in
-  [another report](2026-12-22-kaitai-suite.md), where 309 pass.
+  [another report](2026-12-22-kaitai-suite.md), where 312 pass.
 - The suite also holds 156 descriptions that a parser must refuse
   (`formats_err`). A first look: `ksy-import`, given
   `kaitai/tests/formats_err`, refuses 43 and accepts 113. By the

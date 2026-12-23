@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 324 (95.6 %)
-- Lowered with nothing left unread: 322 (95.0 %)
-- Refused: 8
+- Lowered: 328 (96.8 %)
+- Lowered with nothing left unread: 325 (95.9 %)
+- Refused: 4
 - Needing values for the parameters of their first type: 7
 - Not read: 0
 
@@ -15,7 +15,6 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
 
 ## What keeps instances unread
@@ -24,7 +23,7 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `process/decoded bytes read from outside` | 2 | 7 | 2 |
+| `process/decoded bytes read from outside` | 3 | 9 | 3 |
 
 ## Descriptions
 
@@ -234,16 +233,16 @@
 | `process_coerce_switch.ksy` | 2 | 7 | 0 | |
 | `process_coerce_usertype1.ksy` | 3 | 6 | 0 | |
 | `process_coerce_usertype2.ksy` | 3 | 6 | 0 | |
-| `process_custom.ksy` | | | | `process/custom` |
-| `process_custom_no_args.ksy` | | | | `process/custom` |
+| `process_custom.ksy` | 1 | 4 | 0 | |
+| `process_custom_no_args.ksy` | 1 | 1 | 0 | |
 | `process_repeat_bytes.ksy` | 1 | 2 | 0 | |
 | `process_repeat_usertype.ksy` | 2 | 4 | 0 | |
-| `process_repeat_usertype_dynarg_custom.ksy` | | | | `process/custom` |
+| `process_repeat_usertype_dynarg_custom.ksy` | 4 | 5 | 2 | `process/decoded bytes read from outside` |
 | `process_repeat_usertype_dynarg_rotate.ksy` | 4 | 7 | 5 | `process/decoded bytes read from outside` |
 | `process_repeat_usertype_dynarg_xor.ksy` | 4 | 5 | 2 | `process/decoded bytes read from outside` |
 | `process_rotate.ksy` | 1 | 4 | 0 | |
 | `process_struct_pad_term.ksy` | 2 | 5 | 0 | |
-| `process_term_struct.ksy` | | | | `process/custom` |
+| `process_term_struct.ksy` | 2 | 4 | 0 | |
 | `process_to_user.ksy` | 2 | 2 | 0 | |
 | `process_xor4_const.ksy` | 1 | 2 | 0 | |
 | `process_xor4_value.ksy` | 1 | 2 | 0 | |
