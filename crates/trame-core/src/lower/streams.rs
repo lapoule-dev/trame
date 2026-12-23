@@ -12,13 +12,15 @@
 //! - one of two streams, by a condition (`big ? _root._io : _io`), each
 //!   of them written in any of these ways: its start and its size are those
 //!   of the one the condition takes;
-//! - a computed instance, which stands for its value.
+//! - a computed instance, which stands for its value;
+//! - a parameter that is a stream: whoever hands it says where it starts
+//!   and how many bytes it has (`params`).
 //!
-//! Anything else is refused by name: a parameter that is a stream, which
-//! nothing hands yet, or what is no stream at all. What `io` names is
-//! looked for when the start of the stream is asked, and what cannot be
-//! found is refused there, as in any expression: a structure whose bytes
-//! are decoded has no place in the file, and is not read from outside.
+//! Anything else is refused by name: it is no stream at all. What `io`
+//! names is looked for when the start of the stream is asked, and what
+//! cannot be found is refused there, as in any expression: a structure
+//! whose bytes are decoded has no place in the file, and is not read from
+//! outside.
 //!
 //! Inside an instance that is read in another stream, `_io` is still the
 //! stream of the structure that has the instance, not the one `io` names:
@@ -46,8 +48,6 @@ use super::paths::START;
 use super::scope::Scope;
 
 pub(super) const NOT_A_STREAM: &str = "instance/io that is not the stream of a structure";
-
-pub(super) const HANDED_STREAM: &str = "instance/io that is a parameter";
 
 pub(super) const ELSEWHERE: &str = "expr/_io in what is read in another stream";
 
@@ -86,8 +86,7 @@ impl Lowerer<'_> {
                 self.is_stream(ty, other)
             }
             Expr::Member(_, name) | Expr::Name(name) if name == "_io" => Ok(()),
-            Expr::Name(name) if handed(name) => Err(HANDED_STREAM),
-            Expr::Name(name) if stands(name) => Ok(()),
+            Expr::Name(name) if handed(name) || stands(name) => Ok(()),
             _ => Err(NOT_A_STREAM),
         }
     }

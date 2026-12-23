@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 183 | 257 | 305 |
-| of which nothing is left unread | 175 | 255 | 302 |
+| Lowered to a plan | 184 | 257 | 318 |
+| of which nothing is left unread | 178 | 255 | 316 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -70,15 +70,15 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 34 of the 339.** The first lines of the output:
+**Of the lowering, 21 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | Parameters on the first type | 7 | 7 |
-| A structure as a value | 5 | 3 |
-| An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 4 |
+| The length of bytes | 3 | 1 |
+| Bytes as a value | 2 | 1 |
 
 `xor` stood in the way of 16 descriptions, `rol` of 3, `ror` and `zlib`
 of 2 each: twenty descriptions are lowered since bytes are decoded
@@ -90,14 +90,21 @@ stream of an instance taken by a condition stood alone in the way of
 `instance_io_user_earlier`, which is lowered (point 65). A constant
 in IBM437 and one in Shift_JIS stood alone in the way of
 `valid_eq_str_encodings`, which is lowered since a constant is written
-in those code pages (point 71).
+in those code pages (point 71). A structure as a value stood in the
+way of 5, an array as a value of 4, a list written out of 3, an
+element or a member of a parameter and the stream of a structure of 2
+each: thirteen descriptions are lowered since a structure, a stream
+or an array is handed whole to a type (point 73), and no description
+is refused for any of these any more. What is left, the two lines
+above that are not constructs aside, is bytes as a value.
 
-Three of the 305 descriptions that are lowered leave instances unread,
-and the output says what keeps them: a structure as a value in
-`enum_to_i_class_border_1`, one instance; and decoded bytes read from
-outside the structure that decodes them, five instances in
+Two of the 318 descriptions that are lowered leave instances unread,
+and the output says what keeps them: decoded bytes read from outside
+the structure that decodes them, five instances in
 `process_repeat_usertype_dynarg_rotate` and two in
-`process_repeat_usertype_dynarg_xor`. The one of `instance_io_user`,
+`process_repeat_usertype_dynarg_xor`. The one of
+`enum_to_i_class_border_1`, which hands a structure to a type, is
+read (point 73). The one of `instance_io_user`,
 which asks for a field read after the structure it is in, is read
 (point 66).
 

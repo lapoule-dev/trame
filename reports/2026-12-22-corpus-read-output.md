@@ -49,22 +49,22 @@ sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 128 | 128 |
+| Read whole | 129 | 129 |
 | Read in part | 117 | 117 |
-| Does not match | 26 | 26 |
+| Does not match | 28 | 28 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 14 | 14 |
-| Not run: description refused | 16 | 16 |
+| Not run: description refused | 13 | 13 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 273 of 273 files both ran on
-- Read whole by both: 128 with no instance left out, 0 with instances left out
-- Read in part by both: 100 with no instance left out, 16 with instances left out
-- Instances left out: 624 in 16 files; not told in 1 files; the runs differ in 0 files
-- Data: 233 same, 0 differ, 0 not written, 12 over 1 MiB
-- Explained whole: 136 of 233 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4753139 of 7868093
+- Engines agree: 276 of 276 files both ran on
+- Read whole by both: 129 with no instance left out, 0 with instances left out
+- Read in part by both: 98 with no instance left out, 18 with instances left out
+- Instances left out: 630 in 18 files; not told in 1 files; the runs differ in 0 files
+- Data: 234 same, 0 differ, 0 not written, 12 over 1 MiB
+- Explained whole: 136 of 234 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4755662 of 7870707
 
 ## Types
 
@@ -88,7 +88,7 @@ sizes.
 | `common/utf8_string.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 2193 of 2193 |
 | `database/dbf.ksy` | 3 | 2 | 1 | 0 | 0 | 0 | 0 | 2 | 1827 of 1828 |
 | `database/gettext_mo.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 1 | 942 of 964 |
-| `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 342 of 1034240 |
+| `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 347 of 1034240 |
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
 | `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 2376 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
@@ -160,7 +160,7 @@ sizes.
 | `media/ogg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 5396 of 5396 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 32997 of 32997 |
 | `media/standard_midi_file.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 30 of 30 |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 0 | 2518 of 2614 |
 | `media/tracker_modules/s3m.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 197163 of 214976 |
 | `media/vp8_duck_ivf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 51474 of 51474 |
 | `media/stl.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 168852 of 168852 |
@@ -250,7 +250,7 @@ sizes.
 | `database/gettext_mo.ksy` | `ext/gettext/tests/locale/en_US.UTF-8/LC_MESSAGES/messages.mo` | 201 | part: 28 | part: 28 | yes | same | 197 |
 | `database/sqlite3.ksy` | `autotest/ogr/data/sqlite/first_geometry_null.db` | 24576 | part: 118 | part: 118 | yes | same | 118 |
 | `database/sqlite3.ksy` | `test_data/firefox/downloads.sqlite` | 2048 | part: 110 | part: 110 | yes | same | 110 |
-| `database/sqlite3.ksy` | `ChinookDatabase/DataSources/Chinook_Sqlite.sqlite` | 1007616 | part: 114 | part: 114 | yes | same | 114 |
+| `database/sqlite3.ksy` | `ChinookDatabase/DataSources/Chinook_Sqlite.sqlite` | 1007616 | part: 114 | part: 114 | yes | same | 119 |
 | `executable/android_nanoapp_header.ksy` | `executable/android_nanoapp_header/imu_cal.napp_header` | 40 | whole | whole | yes | same | 40 |
 | `executable/dex.ksy` | `tests/data/APK/FieldsTest.dex` | 940 | part: 112 | part: 112 | yes | same | 940 |
 | `executable/dex.ksy` | `tests/data/APK/FillArrays.dex` | 884 | part: 112 | part: 112 | yes | same | 884 |
@@ -414,9 +414,9 @@ sizes.
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | 29 | no match | no match | yes | - | - |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/sysex-message.mid` | 30 | whole | whole | yes | same | 30 |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | 29 | no match | no match | yes | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | no match | no match | yes | - | - |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | whole | whole | yes | same | 2518 |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | no match | no match | yes | - | - |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | part: 236 | part: 236 | yes | same | 156579 |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | part: 216 | part: 216 | yes | same | 40283 |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/format_s3m_schism.s3m` | 320 | part: 134 | part: 134 | yes | same | 301 |
@@ -511,6 +511,8 @@ is not told.
 
 | Type | File | Reference | Compiled | Left out |
 |---|---|---|---|---:|
+| `database/sqlite3.ksy` | `autotest/ogr/data/sqlite/first_geometry_null.db` | part: 118 | part: 118 | 5 |
+| `database/sqlite3.ksy` | `test_data/firefox/downloads.sqlite` | part: 110 | part: 110 | 1 |
 | `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | part: 1456 | part: 1456 | 1 |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | part: 48 | part: 48 | 1 |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | part: 48 | part: 48 | 1 |
@@ -557,6 +559,8 @@ and why it could not go on.
 | `media/id3v2_4.ksy` | `ext/fileinfo/tests/resources/test.mp3` | at byte 98, in tag/frames, after tag/frames/1: a check does not hold; or at byte 98, in tag/padding/padding: a length or a count of -10 |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | at byte 80, in header/pattern_order_table: 256 elements are asked for and 1 byte is left |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | at byte 80, in header/pattern_order_table: 256 elements are asked for and 1 byte is left |
 | `text/json` | `autotest/ogr/data/geojson/stac_item.json` | at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/object: expected the bytes 7b ("{"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/array: expected the bytes 5b ("["), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/string: expected the bytes 22 ("""), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: expected the bytes 2d ("-"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: expected the bytes 30 ("0"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: the byte 5d is not one of [31-39]; or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/literal: expected the bytes 74 72 75 65 ("true"), found 5d 2c 0a 20; or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/literal: expected the bytes 66 61 6c 73 65 ("false"), found 5d 2c 0a 20 20 |
 | `text/json` | `src/cmd/internal/test2json/testdata/ascii.json` | at byte 19, after value: found what must not be there |
 | `text/plain` | `images/README` | at byte 864, in lines/22, after lines/22/line: expected the bytes 0d 0a, found c3 a4; or at byte 864, in lines/22, after lines/22/line: expected the bytes 0a, found c3; or at byte 864, after line: found what must not be there |

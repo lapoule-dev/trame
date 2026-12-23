@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **183** | **94.3 %** |
-| of which nothing is left unread | 175 | 90.2 % |
-| Refused | 11 | 5.7 % |
+| **Lowered to a plan** | **184** | **94.8 %** |
+| of which nothing is left unread | 178 | 91.8 % |
+| Refused | 10 | 5.2 % |
 
-Fifteen measures were taken, each with the command above:
+Sixteen measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -53,6 +53,7 @@ Fifteen measures were taken, each with the command above:
 | With instances that have no position, and more of their streams | 181 (93.3 %) | 160 |
 | With values handed between structures | 181 (93.3 %) | 169 |
 | With more numbers kept by a rule, and deeper nesting | 183 (94.3 %) | 175 |
+| With a structure, a stream or an array handed to a type | 184 (94.8 %) | 178 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -89,7 +90,11 @@ instance reads and an element read again inside itself kept instances
 of 11 descriptions unread (point 66). At the fifteenth two more are
 lowered, `rpm` and `gguf`, and six more leave nothing unread: a rule
 keeps 32 numbers where it kept 16, and nests 256 deep where it nested
-32 (point 70).
+32 (point 70). At the sixteenth one more is lowered,
+`fasttracker_xm_module`, and three leave nothing unread that were
+refused or left some: it, `sqlite3` and `mifare_classic`. A structure
+is handed to a type as a parameter, and what the type asks of it is
+worked out by whoever hands it (point 73).
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -103,8 +108,8 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 8 of the 183 plans leave
-some unread, 13 instances in all. What keeps each of them out is told
+expression needs it, and the plan says which: 6 of the 184 plans leave
+some unread, 10 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
@@ -113,15 +118,16 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| Parameters on the first type | 3 | 2 |
+| Parameters on the first type | 3 | 3 |
 | An element of bytes | 2 | 1 |
 | A string turned into a number | 2 | 1 |
 
 The three descriptions that take parameters on their first type are
 written to be used by another description, and nobody calls them here.
-Then come, with 2 descriptions each and alone in the way of none: a
-member of a parameter, a part of a string. No bit field is refused any
-more. A rule had 16 slots for the numbers it keeps, and that stood in
+Then comes, with 2 descriptions and alone in the way of none: a part
+of a string. A member of a parameter stood in the way of 2 and a
+structure as a value of 1, until the sixteenth measure. No bit field
+is refused any more. A rule had 16 slots for the numbers it keeps, and that stood in
 the way of three descriptions until the fifteenth measure: `rpm`, which
 needs 18, and `gguf` are lowered, and `zchunk` is left with an element
 of bytes alone.
@@ -130,19 +136,20 @@ of bytes alone.
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 8
-descriptions and their 13 instances:
+are read. The second table of the output counts it, for the 6
+descriptions and their 10 instances:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| A structure as a value | 2 | 3 | 1 |
 | More than 32 numbers kept by a rule | 2 | 6 | 1 |
 | The greatest of an array, an element of an array, the length of a string, a string turned into a number | 1 each | 1 each | 1 each |
-| A field that is not read yet, a member of a parameter | 1 each | 1 each | 0 |
+| A field that is not read yet | 1 | 1 | 0 |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 6 of the 8. An instance kept by two
-constructs counts under both: the column sums to 15. At the twelfth
+that construct and no other: 5 of the 6. An instance kept by two
+constructs counts under both: the column sums to 11. A structure as a
+value kept 3 instances of 2 descriptions, and a member of a parameter
+1, until the sixteenth measure. At the twelfth
 measure there were 27 descriptions and 46 instances, and the first
 line was an instance with no position, 10 instances in 6 descriptions;
 at the thirteenth, 21 descriptions and 31 instances; at the
@@ -240,6 +247,25 @@ Since the fourteenth measure (brief, section 14, point 66):
 rules and 237 fields where it had 23 and 137, and the six instances it
 leaves each need a seventeenth number in their rule. `gguf`, which
 stays refused, is now refused for that limit alone.
+
+## What a type is handed whole
+
+Since the sixteenth measure (brief, section 14, point 73), a parameter
+that is a structure, a stream or an array is handed whole: the rule of
+the type keeps no number for it, and takes one number for each thing
+it asks of it, which whoever reads the type works out with the argument
+in place of the name of the parameter.
+
+| Description | Before | After |
+|---|---|---|
+| `media/tracker_modules/fasttracker_xm_module` | refused: a structure as a value, a member of a parameter | lowered, 15 rules, 84 fields, nothing unread |
+| `database/sqlite3` | 3 rules, 33 fields, 1 instance unread | 14 rules, 64 fields, nothing unread |
+| `hardware/mifare/mifare_classic` | 13 rules, 36 fields, 2 instances unread | 15 rules, 39 fields, nothing unread |
+| `macos/resource_compression/dcmp_2` | refused: a member of a parameter, parameters on the first type | refused: parameters on the first type, alone |
+
+The command takes as long as it did: by the worker, three runs of each
+binary, one after the other, a release build, 0.44, 0.43 and 0.40 s
+before and 0.42, 0.41 and 0.44 s after.
 
 ## The limits of a plan
 
@@ -545,7 +571,7 @@ These are stated in `trame_core::lower` and tested:
   that were run. None made the command stop otherwise than with an answer
   or a refusal. The tool that makes them is not in the repository: this
   is a check that was made, not a measure that can be made again.
-- The plans of 112 formats are run on real files by both engines, which
+- The plans of 113 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was

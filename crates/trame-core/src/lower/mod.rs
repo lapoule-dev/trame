@@ -59,7 +59,9 @@
 //! stream starts) reach its rule as arguments, after its parameters: each
 //! caller passes its own. Which values a rule needs is only known once its
 //! body and the bodies it calls are written, so everything is written again
-//! until nothing more is asked for.
+//! until nothing more is asked for. What a type asks of a parameter that
+//! is a structure, a stream or an array is taken the same way: see
+//! `params`.
 //!
 //! A value of a structure that a field holds (`header.len`) is worked out
 //! by the rule of that structure where it ends, and given back to the call
@@ -275,6 +277,7 @@ mod lists;
 mod names;
 mod numbers;
 mod order;
+mod params;
 mod parents;
 mod paths;
 mod process;
@@ -293,6 +296,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
+pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
 
 use crate::expr::Expr;

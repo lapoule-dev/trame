@@ -1101,7 +1101,7 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("body.as<one>.nope", "expr/name not found"),
         (
             "body.as<one>._io.pos",
-            "expr/stream of a structure, other than its size",
+            "expr/stream of one type of a choice, with no bytes of its own",
         ),
         (
             "items[0].as<one>._io.pos",
@@ -1156,7 +1156,7 @@ fn a_name_of_the_language_is_no_type_of_the_description() {
 }
 
 #[test]
-fn a_cast_of_a_parameter_is_refused() {
+fn a_cast_of_a_parameter_sees_the_structure_that_was_handed() {
     let source = "meta:
   id: t
 seq:
@@ -1174,13 +1174,16 @@ types:
       - id: p
         type: pair
     seq:
-      - size: p.as<pair>.a
+      - id: x
+        size: p.as<pair>.a
 ";
-    let found = refused(source);
-    assert!(
-        found.contains(&"t::sub/_unnamed0: expr/member of a parameter".to_string()),
-        "{found:?}"
-    );
+    // `x` is as long as the byte of the pair says.
+    let plan = lowered(source).plan;
+    assert_eq!(shown(&plan, &long(&[3])), Some(3));
+    assert_eq!(shown(&plan, &[3, 0]), None);
+    // Seen as a type that the pair is not.
+    let never = source.replace("p.as<pair>.a", "p.as<sub>.x");
+    assert_eq!(refused(&never), [format!("t/sub: {NEVER}")]);
 }
 
 #[test]

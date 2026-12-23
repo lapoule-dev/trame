@@ -1536,7 +1536,9 @@ Raised by the decision on what parsing gives (5.9):
       eighth: 169 of the gallery leave nothing unread, and 283
       specifications pass (point 66). The ninth: 183 of the gallery
       are lowered, of which 175 leave nothing unread (point 70). The
-      tenth: 305 lowered, and 286 specifications pass (point 71);
+      tenth: 305 lowered, and 286 specifications pass (point 71). The
+      eleventh: 184 of the gallery and 318 lowered, and 300
+      specifications pass (point 73);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2994,6 +2996,106 @@ Raised by the decision on what parsing gives (5.9):
       the check over the fields of a type to find one by its name:
       3.3 s for 25 600 enums in one type, 9.9 s for 25 600 fields
       that each name the last.
+
+73. **A structure, a stream or an array handed to a type (5.2, points
+    38, 65, 66 and 70).** As built in `lower/params.rs`, to confirm.
+
+    **What is handed.** A rule takes numbers and keeps numbers:
+    nothing of it holds a structure. A parameter that is a user type,
+    `struct`, `io` or an array is handed whole: its slot holds
+    nothing, and the argument is worked out nowhere. What its type
+    asks of it (`header.len`, `stream.size`, `blocks[0].foo`) is a
+    number that the rule takes after its parameters, as it takes what
+    it asks of the structures above it (point 66), and whoever reads
+    the type works that number out with the argument in place of the
+    name of the parameter. So a parameter handed on to a third type,
+    a member that is a structure, an instance or a cast, and
+    `_io.size` are what they are of the argument. A stream that is
+    handed is where it starts and how many bytes it has, and an
+    instance may be read in it (`io: stream`). An array is its size
+    and those of its elements that are named by a place written out;
+    of a list written out, the element is the one written there.
+
+    **Where a stream stands** (`x._io.pos`, `x._io.eof`) is told in
+    two cases: of a structure read in bytes of its own, it is what
+    its rule gives back when its sequence ends; of a structure with
+    no bytes of its own, asked where the one that holds it is read,
+    it is the place there.
+
+    **What it costs.** One slot for the parameter, one for each
+    number asked of it, one more for a number that may fail to be
+    worked out. A member of a parameter is asked through 32 names at
+    most (`lower::MAX_NAMES`, which is `MAX_KEPT`): a type that hands
+    itself a member of its own parameter asks for one name more each
+    time everything is written. Beyond, it is refused by name, with
+    a test.
+
+    Chosen by the worker where the user guide and the suite are
+    silent, to confirm:
+    - the argument of a parameter handed whole is worked out nowhere:
+      a fault in it is seen only if something is asked of it;
+    - what a parameter declares is not compared with what it is
+      handed;
+    - a parameter of type `any` is not taken as a structure, and
+      stays refused;
+    - where a stream stands that the structure which hands it, or
+      one above, still reads, is refused to the type that is handed
+      it, and not told as it stood at the call (`expr/place in a
+      stream that is still read, asked from another structure`);
+    - a structure with no bytes of its own asked for `_io.pos` from
+      another structure is refused too, even where its holder has
+      bytes of its own and the answer would be exact;
+    - one type of a choice with no bytes of its own is refused
+      (`expr/stream of one type of a choice, with no bytes of its
+      own`): nothing it gives back says which type was read;
+    - a cast of a structure that is handed, to a type it never is,
+      is `expr/cast to a type that is never read there`;
+    - the bound of 32 names.
+
+    **Not done.** `expr/a float as a value`, one description of the
+    gallery (`avantes_roh60`, `f4.to_i`): it wants the bits of a
+    float kept where the field is read, and a reading of what is no
+    number, of the infinities and of what does not fit. An element
+    of an array of streams as the `io` of an instance; an index that
+    is worked out on an array that is handed; a parameter of type
+    `any`.
+
+    **Measured** by the integrator at the head of the code: the
+    gallery, 184 lowered and 178 with nothing left unread, where 183
+    and 175; Kaitai's tests, 318 and 316, where 305 and 302; the
+    suite, 300 specifications pass where 286 did, 1 345 asserts of
+    1 364 hold, and no specification that passed stops passing; the
+    corpus, the engines agree on 276 files of 276, where 273. Three
+    of the fourteen specifications pass on the evaluator alone:
+    every assert of `params_pass_array_int`, `_str` and `_struct` is
+    on an element or on the size of an array, which no engine works
+    out yet. Two lines of the corpus move the wrong way and are
+    explained in its report: two files of `fasttracker_xm_module`
+    that were not run do not match, for a table the description
+    reads at a size the file does not have; two files of `sqlite3`
+    have instances left out, of an instance that was not read
+    before. Lowering the gallery takes what it took.
+
+    Tests that existed were changed where they counted on a refusal
+    that is lifted: three cases taken out of a list of refusals in
+    `lower.rs`, two in `lower_instances_streams.rs`; in
+    `lower_casts.rs` one refusal has its narrower name, and the test
+    that a cast of a parameter is refused now holds that it is read.
+
+    Raised by the worker in what was there, not changed:
+    - `_parent._io.pos` is told as the stream of the parent stood
+      when the child was called;
+    - an argument such as `child(_io.pos)`, on a field that has a
+      size, is worked out before the bytes of that size are taken;
+      the sample of the guide suggests after, and the suite does not
+      settle it;
+    - a computed instance `value: _io.pos` of a structure with no
+      bytes of its own, asked from another structure, is worked out
+      where the rule of that structure ends: a probe gave 4 where
+      Kaitai, which works it out when it is first asked, would give
+      6. It is not in the list of where a plan and Kaitai differ;
+    - a parameter with no type is bytes in the guide, and an integer
+      for the lowering.
 
 ## 15. References
 
