@@ -180,6 +180,9 @@ fn num(rule: &Rule, value: &Num, depth: usize, reach: &Reach) -> Result<(), Stri
         Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) => Ok(()),
         Num::Slot(index) if *index < rule.slots => Ok(()),
         Num::Slot(index) => Err(format!("slot {index} of {}", rule.slots)),
+        Num::Bin(op, _, b) if op.takes_one() && **b != Num::Const(0) => {
+            Err(format!("{op:?} of two numbers, it takes one"))
+        }
         Num::Bin(_, a, b) => {
             num(rule, a, depth + 1, reach)?;
             num(rule, b, depth + 1, reach)

@@ -26,7 +26,7 @@
 //! the function whose address the context holds, which makes the stream
 //! and says in the context where it is. The code holds no address of it.
 
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature,
     StackSlotData, StackSlotKind, UserFuncName, Value, types,
@@ -36,7 +36,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{MaybeUninit, offset_of, size_of};
 use trame_core::plan::{
-    ByteSet, Decoder, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
+    ByteSet, Decoder, MAX_DEPTH, MAX_SLOTS, NAN, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
 };
 use trame_core::prim::{Kind, Order, Prim};
 
@@ -943,7 +943,8 @@ impl<'a, 'b> Emit<'a, 'b> {
                 };
                 // The same results as `NumOp::apply`: wrapping, shifts by the
                 // low six bits, comparisons signed and worth 0 or 1,
-                // divisions rounded down and total.
+                // divisions rounded down and total, floats rounded to the
+                // nearest with one writing of what is not a number.
                 match op {
                     NumOp::Add => self.b.ins().iadd(a, b),
                     NumOp::Sub => self.b.ins().isub(a, b),
@@ -958,6 +959,29 @@ impl<'a, 'b> Emit<'a, 'b> {
                     NumOp::Lt => compare(self, IntCC::SignedLessThan),
                     NumOp::Le => compare(self, IntCC::SignedLessThanOrEqual),
                     NumOp::Div | NumOp::Rem => self.divide(*op, a, b),
+                    NumOp::FAdd | NumOp::FSub | NumOp::FMul | NumOp::FDiv => self.float(*op, a, b),
+                    NumOp::FEq => self.compare_floats(FloatCC::Equal, a, b),
+                    NumOp::FNe => self.compare_floats(FloatCC::NotEqual, a, b),
+                    NumOp::FLt => self.compare_floats(FloatCC::LessThan, a, b),
+                    NumOp::FLe => self.compare_floats(FloatCC::LessThanOrEqual, a, b),
+                    NumOp::FromInt => {
+                        // Nearest, as the machine rounds: never what is
+                        // not a number.
+                        let float = self.b.ins().fcvt_from_sint(types::F64, a);
+                        self.b.ins().bitcast(I64, MemFlagsData::new(), float)
+                    }
+                    NumOp::FromSingle => {
+                        let low = self.b.ins().ireduce(types::I32, a);
+                        let single = self.b.ins().bitcast(types::F32, MemFlagsData::new(), low);
+                        let float = self.b.ins().fpromote(types::F64, single);
+                        self.float_bits(float)
+                    }
+                    NumOp::ToInt => {
+                        // Toward zero, held within 64 bits, 0 for what is
+                        // not a number: this instruction never traps.
+                        let float = self.as_float(a);
+                        self.b.ins().fcvt_to_sint_sat(I64, float)
+                    }
                 }
             }
         }
@@ -991,6 +1015,44 @@ impl<'a, 'b> Emit<'a, 'b> {
         let floored = self.b.ins().isub(quotient, down);
         let none = self.b.ins().iconst(I64, 0);
         self.b.ins().select(zero, none, floored)
+    }
+
+    /// The float whose bits a number is.
+    fn as_float(&mut self, bits: Value) -> Value {
+        self.b.ins().bitcast(types::F64, MemFlagsData::new(), bits)
+    }
+
+    /// The number that holds a float an operation gave: its bits, or those
+    /// of `NAN` for what is not a number, as `NumOp::apply` writes it. The
+    /// machine has a writing of its own, and so has what works constants
+    /// out when the code is compiled: neither is kept.
+    fn float_bits(&mut self, float: Value) -> Value {
+        let bits = self.b.ins().bitcast(I64, MemFlagsData::new(), float);
+        // Only what is not a number differs from itself.
+        let none = self.b.ins().fcmp(FloatCC::Unordered, float, float);
+        let one = self.b.ins().iconst(I64, NAN);
+        self.b.ins().select(none, one, bits)
+    }
+
+    /// `NumOp::FAdd`, `FSub`, `FMul` or `FDiv`: the instruction of the
+    /// machine, which rounds as `NumOp::apply` does and never traps.
+    fn float(&mut self, op: NumOp, a: Value, b: Value) -> Value {
+        let (a, b) = (self.as_float(a), self.as_float(b));
+        let result = match op {
+            NumOp::FAdd => self.b.ins().fadd(a, b),
+            NumOp::FSub => self.b.ins().fsub(a, b),
+            NumOp::FMul => self.b.ins().fmul(a, b),
+            _ => self.b.ins().fdiv(a, b),
+        };
+        self.float_bits(result)
+    }
+
+    /// A comparison of floats, worth 0 or 1. What is not a number is
+    /// unordered: equal to nothing, below nothing, and not equal to all.
+    fn compare_floats(&mut self, how: FloatCC, a: Value, b: Value) -> Value {
+        let (a, b) = (self.as_float(a), self.as_float(b));
+        let flag = self.b.ins().fcmp(how, a, b);
+        self.b.ins().uextend(I64, flag)
     }
 
     /// The word of a primitive at the position, which is known to hold it.
