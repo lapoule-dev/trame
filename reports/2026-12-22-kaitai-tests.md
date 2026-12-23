@@ -4,8 +4,8 @@ Date: 2026-12-22. Brief, section 11.1, step 2: every definition of Kaitai's
 two public repositories is to be read and lowered. The gallery of formats
 has had its reports since the start. This one measures the other
 repository, Kaitai's own test suite: 339 small descriptions, each written
-to exercise one construct. It was measured twice: the second time every
-description is read.
+to exercise one construct. It is measured again as constructs are
+added: the first measure is kept beside the last.
 
 Both repositories are git submodules of this one, pinned at a revision:
 nothing of them is copied here. Each has its own licence; the test suite
@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 173 | 257 | 263 |
-| of which nothing is left unread | 145 | 255 | 261 |
+| Lowered to a plan | 173 | 257 | 271 |
+| of which nothing is left unread | 145 | 255 | 269 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -61,7 +61,7 @@ The column of the gallery is that of its own reports
 
 ## What stands in the way
 
-**Of the import, nothing since the second measure.** At the first, two
+**Of the import, nothing.** At the first measure, two
 descriptions were refused: the expression parser did not read a string
 with values inside it (`f"..."`), nor some escapes of a string in double
 quotes (`\a`, `\e`, a number in octal). And four were not read with
@@ -70,23 +70,27 @@ where the suite looks in its own `ks_path` and in the gallery
 (`/common/vlq_base128_le`). All six are read, stored and lowered, with
 nothing left unread.
 
-**Of the lowering, 76 of the 339.** The first lines of the output:
+**Of the lowering, 68 of the 339.** The first lines of the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| `process: xor` | 16 | 14 |
-| A structure read up to a terminator | 8 | 6 |
+| `process: xor` | 16 | 15 |
 | Parameters on the first type | 7 | 7 |
 | A structure as a value | 5 | 3 |
 | An array as a value | 4 | 1 |
-| A `process` written outside the description | 4 | 3 |
+| A `process` written outside the description | 4 | 4 |
 | A type that no description defines | 4 | 3 |
 | `parent` set on a field | 3 | 1 |
-| A terminator or padding around a structure | 3 | 2 |
 
 Then `rol` (3 descriptions) and `ror` (2), bit fields under a condition,
 repeated, or over more than eight bytes (2 each), `zlib` (2), and
 constructs that stop one description each.
+
+A structure read up to a terminator stood in the way of 8 descriptions,
+and one read in bytes that a terminator or padding cuts of 3: they are
+lowered (brief, section 14, point 50). Eight more descriptions are
+lowered for it; the three others wait for a `process` or for bytes as a
+value.
 
 Two of these lines are not constructs to lower like the others. A
 `process` written outside the description names code that Kaitai's users
@@ -99,7 +103,7 @@ an open point (brief, section 14, point 44).
 - That a description is lowered says a plan was written, not that it
   reads what Kaitai reads. The suite has 320 specifications that state
   the values a parser must find in given bytes: they are compared in
-  [another report](2026-12-22-kaitai-suite.md), where 231 pass.
+  [another report](2026-12-22-kaitai-suite.md), where 247 pass.
 - The suite also holds 156 descriptions that a parser must refuse
   (`formats_err`). A first look: `ksy-import`, given
   `kaitai/tests/formats_err`, refuses 43 and accepts 113. By the

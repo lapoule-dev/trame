@@ -4,7 +4,7 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
-use trame_core::lower::{Cut, Field, Lowered, Reading, Unsupported, lower};
+use trame_core::lower::{Cut, Ender, Field, Lowered, Reading, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
 use trame_core::plan::build::{
     also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
@@ -1074,12 +1074,16 @@ enums:
         ("t/flag", bits(0, 1), None),
         ("t/mode", bits(1, 3), Some(1)),
         ("t/low", bits(4, 4), None),
-        // The padding goes first, then what follows the terminator.
+        // The terminator is looked for first, then the padding.
         (
             "t/name",
             text(Cut {
                 pad: Some(0x20),
-                terminator: Some((0x2e, false)),
+                terminator: Some(Ender {
+                    byte: 0x2e,
+                    width: 1,
+                    included: false,
+                }),
             }),
             None,
         ),
@@ -1097,7 +1101,11 @@ enums:
             "t/fixed",
             text(Cut {
                 pad: None,
-                terminator: Some((0, false)),
+                terminator: Some(Ender {
+                    byte: 0,
+                    width: 1,
+                    included: false,
+                }),
             }),
             None,
         ),
@@ -2774,17 +2782,18 @@ types:
     assert_eq!(read(&plan, b"RIFFfmt"), "no match");
 }
 
-/// The value of bytes as Kaitai takes it: their padding is taken off, then
-/// what follows their terminator.
+/// The value of bytes as Kaitai takes it: what follows their terminator is
+/// taken off, or their padding when no terminator is found.
 fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8> {
     let mut value = bytes.to_vec();
-    while pad.is_some() && value.last().copied() == pad {
-        value.pop();
-    }
     if let Some((ender, included)) = ender
         && let Some(at) = value.iter().position(|byte| *byte == ender)
     {
         value.truncate(at + usize::from(included));
+        return value;
+    }
+    while pad.is_some() && value.last().copied() == pad {
+        value.pop();
     }
     value
 }
@@ -2806,7 +2815,7 @@ fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn a_constant_is_compared_with_the_value_without_padding_and_terminator() {
+fn a_constant_is_compared_with_the_value_up_to_a_terminator_or_without_padding() {
     let letters = [b'a', 0, b' '];
     // Whatever comes first of a constant and of one it starts with.
     let shortest_first = words(&letters, 3)[1..].to_vec();
@@ -2998,15 +3007,13 @@ seq:
             "\u{fffd}",
             "cannot write a constant",
         ),
+        // UTF-16 is compared whatever ends the string: UTF-32 is not
+        // written yet.
+        ("strz\n    encoding: UTF-32LE", "a", "UTF-32LE"),
         (
-            "strz\n    encoding: UTF-16LE",
+            "str\n    size: 4\n    terminator: 0\n    encoding: utf-32be",
             "a",
-            "UTF-16LE up to a terminator",
-        ),
-        (
-            "str\n    size: 4\n    terminator: 0\n    encoding: utf-16be",
-            "a",
-            "utf-16be up to a terminator",
+            "utf-32be",
         ),
     ];
     for (field, constant, expected) in cases {
@@ -3428,17 +3435,12 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type:\n      switch-on: n\n      cases:\n        1: str",
             "attr/bytes with no size",
         ),
+        // A structure up to a terminator, or in bytes that a terminator
+        // or padding cuts, is lowered: what is refused of a terminator is
+        // refused of it too.
         (
-            "    type: pair\n    size: 2\n    terminator: 0",
-            "attr/terminator or padding around a structure",
-        ),
-        (
-            "    type: pair\n    size: 2\n    pad-right: 0",
-            "attr/terminator or padding around a structure",
-        ),
-        (
-            "    type: pair\n    terminator: 0",
-            "attr/structure up to a terminator",
+            "    type: pair\n    terminator: 0\n    include: true\n    consume: false",
+            "attr/terminator kept and not consumed",
         ),
         (
             "    terminator: 0\n    include: true\n    consume: false",
