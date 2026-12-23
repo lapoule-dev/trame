@@ -19,6 +19,9 @@
 //!   the one around that. When several types read the type, the name must
 //!   mean something in each;
 //! - `_root.data`: the same in the first type of the description;
+//! - `_root._parent.data`: the same in the type around that first type, as
+//!   `_parent.data` is when the first type writes it. The first type of the
+//!   library has none around it;
 //! - `header.size`: a field of the type another field reads, when that is
 //!   one type or one composite, and not a list.
 //!
@@ -129,7 +132,8 @@ pub enum Wrong {
     /// A field is named in a way that is not followed.
     NotFollowed,
     /// `_parent` in a type that is read with nothing around it: the first
-    /// of the library, or one that no type reads.
+    /// of the library, or one that no type reads. `_root._parent` is that
+    /// of the first type of the description, wherever it is written.
     NoParent,
     /// What is measured is a parameter or a computed instance, which takes
     /// no bytes.
@@ -218,7 +222,8 @@ pub enum Wrong {
 /// What a composite takes from around a use, and must not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// `_parent`, past the composite itself.
+    /// `_parent`, past the composite itself: `_root._parent` in its
+    /// description is.
     Parent,
     /// The byte order of a number, which nothing in the composite says.
     ByteOrder,
@@ -684,11 +689,12 @@ fn whole_constant(expr: &Expr) -> Option<i128> {
 enum Base {
     /// So many types outwards: 0 is the type itself.
     Up(usize),
-    /// `_root`.
-    Root,
+    /// So many types outwards from the first type of the description: 0 is
+    /// `_root`, 1 is `_root._parent`.
+    Root(usize),
 }
 
-/// `_parent`, `_parent._parent`, `_root` and the like.
+/// `_parent`, `_parent._parent`, `_root`, `_root._parent` and the like.
 fn base(expr: &Expr) -> Option<Base> {
     let (from, name) = match expr {
         Expr::Name(name) => (Base::Up(0), name),
@@ -696,22 +702,26 @@ fn base(expr: &Expr) -> Option<Base> {
         _ => return None,
     };
     match (name.as_str(), from) {
-        ("_root", _) => Some(Base::Root),
+        ("_root", _) => Some(Base::Root(0)),
         ("_parent", Base::Up(up)) => Some(Base::Up(up + 1)),
+        ("_parent", Base::Root(up)) => Some(Base::Root(up + 1)),
         _ => None,
     }
 }
 
-/// How many types outwards an expression goes at most.
-fn reaches_up(expr: &Expr) -> usize {
-    let (mut most, mut left) = (0, vec![expr]);
+/// How many types outwards an expression goes at most: from the type that
+/// writes it, and from the first type of its description.
+fn reaches_up(expr: &Expr) -> (usize, usize) {
+    let (mut most, mut from_first, mut left) = (0, 0, vec![expr]);
     while let Some(expr) = left.pop() {
-        if let Some(Base::Up(up)) = base(expr) {
-            most = most.max(up);
+        match base(expr) {
+            Some(Base::Up(up)) => most = most.max(up),
+            Some(Base::Root(up)) => from_first = from_first.max(up),
+            None => {}
         }
         left.extend(parts(expr));
     }
-    most
+    (most, from_first)
 }
 
 /// A name of the language, which no field has.
@@ -1506,16 +1516,23 @@ impl<'r, 'a> Checker<'r, 'a> {
     /// its own type, and those it reads. The composites it uses are looked at where it uses them.
     fn takes(&self, root: usize) -> Vec<Taken> {
         let (mut parent, mut order, mut encoding) = (false, false, false);
-        let mut seen = HashSet::from([root]);
         // How many types stand between each and what is around the root, at
         // the least: the nearest come first.
+        let mut seen = HashMap::from([(root, 0)]);
         let mut left = VecDeque::from([(root, 0)]);
+        // The first types of descriptions that `_root._parent` goes outwards
+        // from, and how many types.
+        let mut from_first = Vec::new();
         while let Some((ty, inside)) = left.pop_front() {
             let entries = &self.entries[ty];
             let loose = entries.iter().flat_map(|entry| entry.exprs.iter().copied());
             let pieces = || entries.iter().flat_map(|entry| &entry.pieces);
             let held = pieces().flat_map(|piece| piece.exprs());
-            parent |= loose.chain(held).any(|expr| reaches_up(expr) > inside);
+            for expr in loose.chain(held) {
+                let (up, of_first) = reaches_up(expr);
+                parent |= up > inside;
+                from_first.push((self.first_of(ty), of_first));
+            }
             for piece in pieces() {
                 match piece.what {
                     What::Number(Number::Default { bytes, .. }) if *bytes > 1 => {
@@ -1526,7 +1543,8 @@ impl<'r, 'a> Checker<'r, 'a> {
                     }
                     What::User { .. } => {
                         let target = self.reads.target(ty, piece.what);
-                        if let Some(target) = target.filter(|&target| seen.insert(target)) {
+                        if let Some(target) = target.filter(|target| !seen.contains_key(target)) {
+                            seen.insert(target, inside + 1);
                             left.push_back((target, inside + 1));
                         }
                     }
@@ -1534,6 +1552,10 @@ impl<'r, 'a> Checker<'r, 'a> {
                 }
             }
         }
+        // `_root._parent` is `_parent` as the first type of the description
+        // writes it: past the root when that type is not so deep.
+        let past = |(first, up): &(usize, usize)| seen.get(first).is_some_and(|inside| up > inside);
+        parent |= from_first.iter().any(past);
         let all = [
             (parent, Taken::Parent),
             (order, Taken::ByteOrder),
@@ -1627,16 +1649,18 @@ impl<'r, 'a> Checker<'r, 'a> {
         Ok(())
     }
 
+    /// The first type of the description a type stands in.
+    fn first_of(&self, ty: usize) -> usize {
+        self.tree.roots()[self.tree.nodes()[ty].file]
+    }
+
     /// The types a name is looked up from.
     fn tops(&self, base: Base) -> Result<BTreeSet<usize>, Wrong> {
-        let up = match base {
-            Base::Root => {
-                let file = self.tree.nodes()[self.ty].file;
-                return Ok(BTreeSet::from([self.tree.roots()[file]]));
-            }
-            Base::Up(up) => up,
+        let (from, up) = match base {
+            Base::Root(up) => (self.first_of(self.ty), up),
+            Base::Up(up) => (self.ty, up),
         };
-        let mut tops = BTreeSet::from([self.ty]);
+        let mut tops = BTreeSet::from([from]);
         for _ in 0..up {
             let mut around = BTreeSet::new();
             for ty in tops {
@@ -1709,7 +1733,7 @@ impl<'r, 'a> Checker<'r, 'a> {
     fn holds(&self, here: Here, base: Base, first: &[Spot], last: &[Spot]) -> bool {
         let depth = match base {
             Base::Up(up) => Some(up),
-            Base::Root => None,
+            Base::Root(_) => None,
         };
         // A type, how deep it is read, and whether it is the one that the
         // way to each end goes through there: if not, it is past the start,
@@ -1749,7 +1773,7 @@ impl<'r, 'a> Checker<'r, 'a> {
 
     /// The first fault of an expression. `measured` is how many things are
     /// measured, in the value of a relation. The names looked up are those
-    /// of the type and those after `_parent` and `_root`.
+    /// of the type and those after `_parent`, `_root` and `_root._parent`.
     fn expression(
         &self,
         here: Here<'a>,
