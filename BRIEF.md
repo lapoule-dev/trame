@@ -1524,7 +1524,8 @@ Raised by the decision on what parsing gives (5.9):
       lowered (point 51), and 178 of the 194 of the gallery; and of the
       320 specifications of the suite 253 pass (point 46). The fifth:
       297 lowered, 180 of the gallery, and 271 specifications pass
-      (point 57);
+      (point 57). The sixth: 303 lowered, 181 of the gallery, and 277
+      specifications pass (point 58);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2110,6 +2111,78 @@ Raised by the decision on what parsing gives (5.9):
     more are read, three XAR archives whose table of contents is
     compressed and three SWF files, and both engines give the same
     data for the 221 files that match.
+58. **Navigation, the parent key, more of `valid`, and two refusals less
+    (5.2, step 2 of 11.1).** As built, to confirm. Kaitai's guide says
+    little of these, and its suite less: each reading below is trame's
+    unless said, and Kaitai's code would settle several if it is read
+    for more than bit fields, which is an open question to the
+    maintainer. The first one to confirm is the fourth.
+    - **`_root` in a first type that reads itself.** The guide says
+      `_root` is "the very top-level type". A first type that a field
+      reads again, from its own description, has the outermost
+      structure as its root, not itself: it is lowered twice, the
+      second time as a rule named `t@again`. A first type read from
+      another description is a root of its own, as before;
+    - **the `parent` key** is read: an expression names the structure
+      that is the parent of what the field reads, and `parent: false`
+      says there is none. A structure that has no parent is read as
+      long as it asks nothing of it; what it would ask is refused by
+      name. The array or the fields of a parent are named only when
+      every parent is of one known type. In text and in a composite
+      the key stays refused;
+    - **`valid` on a structure** holds its `expr` form only, with `_`
+      as the structure: the field the check is on can be named in it.
+      A structure compared as a whole (`eq`, `min`, `max`, `any-of`,
+      `in-enum`) stays refused, `valid/on a structure`;
+    - **a structure named through the field that holds it, while it is
+      read** (`_root.tag.header.size` inside what `tag` reads). The
+      guide is silent, and a parser that sets a field once its
+      structure is read whole has nothing there yet. trame gives what
+      is read so far, and only when one field, of one sequence, reads
+      the type, once. One description of the gallery asks for it,
+      `id3v2_4`, which is lowered for it; in the one file of the corpus
+      that has padding the size it works out is -10, by the
+      description's own sum, and the file does not match. To confirm
+      before anything is built on it;
+    - **`min` and `max` on bytes and strings.** The order is that of
+      the first byte that differs, and what starts another is less
+      than it: the suite agrees ("PA" is at least "P", and fails a
+      `max` of "P1"). What is ordered is the value without its
+      terminator and its padding. A string is ordered against
+      constants written in ASCII, in an encoding that writes ASCII as
+      itself (ASCII, UTF-8): any other is refused, `valid/min or max
+      on a string that is not ASCII`. A bound holds 64 bytes at most,
+      refused beyond, `valid/min or max of more than 64 bytes`;
+    - **`valid` on a float**, all its forms but `in-enum`: a float that
+      is not a number is in no range and equal to nothing; the two
+      zeros are equal; a float of 4 bytes is compared as the number it
+      is, so a bound that no such float is stands between two of them;
+      bounds are numbers written out, and a whole number beyond 2^53
+      is refused by name;
+    - **an element of a list written out** (`[a, b, c][i]`): every
+      element is worked out, so a division by zero in any of them is
+      no match; a place below zero or past the end is no match where
+      the element is used. A list of bytes written out stays
+      `expr/element of bytes`;
+    - left refused, by name: a division handed to another structure
+      (`expr/division handed to another structure`), which needs the
+      divisor checked where the structure is read;
+    - **the judge of the suite copies the first type as another
+      description** to ask the engines for a computed value, which
+      makes that copy a root of its own: the lowering gives the
+      outermost root, its tests hold it, and `nav_root_recursive`
+      still fails in the suite's table. With the copy nested in the
+      first type instead, tried and not kept, it passes and
+      `nav_parent_recursive` fails on a cast. The judge needs another
+      way; it is not changed here.
+
+    Measured (reports of 2026-12-22 on the suite, the descriptions and
+    the corpus): 303 of the 339 descriptions of the suite are lowered,
+    where 297 were, and 277 specifications pass, where 271 did; 181 of
+    the 194 of the gallery, where 180 were, 154 with nothing left
+    unread, where 152 were; in the corpus the three files of
+    `id3v2_4` are read, two in part and one that does not match, and
+    both engines give the same data for the 223 files that match.
 
 ## 15. References
 

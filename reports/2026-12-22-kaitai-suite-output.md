@@ -3,7 +3,7 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1294, of which 1257 hold
+- Asserts judged on bytes that were read: 1303, of which 1266 hold
 - Asserts that the data alone does not settle: 310, of which the engines confirm 122
 
 `passes`: the two engines agree and every assert holds, or an error is
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 33 |
+| refused | 27 |
 | not judged | 13 |
-| passes | 271 |
+| passes | 277 |
 
 ## What stands in the way
 
@@ -38,13 +38,11 @@ be lowered.
 | `expr/a structure as a value` | 5 | 3 |
 | `expr/an array as a value` | 4 | 1 |
 | `process/custom` | 4 | 4 |
-| `attr/parent` | 3 | 1 |
 | `expr/array` | 3 | 1 |
 | `expr/bytes: length` | 3 | 1 |
 | `expr/bytes as a value` | 2 | 1 |
 | `expr/element of a parameter` | 2 | 0 |
 | `expr/member of a parameter` | 2 | 0 |
-| `expr/name not found` | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 1 |
 | `type/not found` | 2 | 2 |
 | `encoding/IBM437` | 1 | 0 |
@@ -56,9 +54,6 @@ be lowered.
 | `expr/element of bytes` | 1 | 1 |
 | `expr/parameter that is not an integer` | 1 | 0 |
 | `instance/io that is not the stream of a structure` | 1 | 1 |
-| `valid/min or max on a string` | 1 | 1 |
-| `valid/min or max on bytes` | 1 | 1 |
-| `valid/on a float` | 1 | 1 |
 
 ## The engines disagree
 
@@ -105,7 +100,10 @@ None.
 | `valid_fail_inst` | `ValidationNotEqualError<u1>` | at byte 6, after inst: a check does not hold |
 | `valid_fail_max_int` | `ValidationGreaterThanError<u1>` | at byte 1, after foo: a check does not hold |
 | `valid_fail_min_int` | `ValidationLessThanError<u1>` | at byte 1, after foo: a check does not hold |
+| `valid_fail_range_bytes` | `ValidationGreaterThanError<bytes>` | at byte 1: 1 byte left where the end should be; or at byte 1: the byte 41 is not one of [00-30] |
+| `valid_fail_range_float` | `ValidationGreaterThanError<f4>` | at byte 4, after foo: a check does not hold |
 | `valid_fail_range_int` | `ValidationGreaterThanError<u1>` | at byte 1, after foo: a check does not hold |
+| `valid_fail_range_str` | `ValidationGreaterThanError<str>` | at byte 1: 1 byte left where the end should be; or at byte 1: the byte 41 is not one of [00-30] |
 | `valid_fail_repeat_anyof_int` | `ValidationNotAnyOfError<u1>` | at byte 7, in foo, after foo/6: a check does not hold |
 | `valid_fail_repeat_contents` | `ValidationNotEqualError<bytes>` | at byte 8, in foo/2: expected the bytes 12 34 56 78, found 00 12 34 56; or at byte 8, in foo, after foo/1: 4 bytes left where the end should be |
 | `valid_fail_repeat_eq_int` | `ValidationNotEqualError<u4>` | at byte 12, in foo, after foo/2: a check does not hold |
@@ -341,9 +339,9 @@ that the engines do not confirm, for the constructs named after.
 | `nav_parent` | passes | 5 of 5 | 0 |  |
 | `nav_parent2` | passes | 10 of 10 | 0 |  |
 | `nav_parent3` | passes | 10 of 10 | 0 |  |
-| `nav_parent_false` | refused | - | 0 | `attr/parent`, `expr/name not found` |
-| `nav_parent_false2` | refused | - | 0 | `attr/parent` |
-| `nav_parent_override` | refused | - | 0 | `attr/parent`, `expr/name not found` |
+| `nav_parent_false` | passes | 5 of 5 | 0 |  |
+| `nav_parent_false2` | passes | 1 of 1 | 0 |  |
+| `nav_parent_override` | passes | 3 of 3 | 0 |  |
 | `nav_parent_recursive` | passes | 4 of 4 | 1 | `expr/_parent of a root` |
 | `nav_parent_switch` | passes | 3 of 3 | 0 |  |
 | `nav_parent_switch_cast` | passes | 3 of 3 | 0 |  |
@@ -493,10 +491,10 @@ that the engines do not confirm, for the constructs named after.
 | `valid_fail_inst` | passes | - | 0 |  |
 | `valid_fail_max_int` | passes | - | 0 |  |
 | `valid_fail_min_int` | passes | - | 0 |  |
-| `valid_fail_range_bytes` | refused | - | 0 | `valid/min or max on bytes` |
-| `valid_fail_range_float` | refused | - | 0 | `valid/on a float` |
+| `valid_fail_range_bytes` | passes | - | 0 |  |
+| `valid_fail_range_float` | passes | - | 0 |  |
 | `valid_fail_range_int` | passes | - | 0 |  |
-| `valid_fail_range_str` | refused | - | 0 | `valid/min or max on a string` |
+| `valid_fail_range_str` | passes | - | 0 |  |
 | `valid_fail_repeat_anyof_int` | passes | - | 0 |  |
 | `valid_fail_repeat_contents` | passes | - | 0 |  |
 | `valid_fail_repeat_eq_int` | passes | - | 0 |  |
