@@ -156,7 +156,7 @@ impl<'a> Lowerer<'a> {
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
         self.kept_as_read(scope, value, &mut one);
-        self.carry(scope, &mut one);
+        let carried = self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
@@ -171,7 +171,7 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
-        let read = one.len();
+        let read = carried..one.len();
         let ended = match &attr.repeat {
             Some(Repeat::Until(ended)) => {
                 scope.it = match (sort, value) {

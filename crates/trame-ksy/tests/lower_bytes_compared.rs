@@ -1911,6 +1911,31 @@ fn a_last_element_of_no_byte_is_read_as_its_round_read_it() {
 }
 
 #[test]
+fn a_last_element_of_no_byte_that_is_read_again_keeps_the_one_before_it() {
+    // The element is read twice, and is not the one before itself: what
+    // `valid` says of the two holds the second time as it did the first.
+    let ordered = |valid: &str| {
+        lowered(&described(&format!(
+            "seq:\n  - id: entries\n    type: entry\n    repeat: until\n    repeat-until: _.name.length == 0\n    valid:\n      expr: '_index == 0 or {valid}'\n  - id: next\n    type: u1\ntypes:\n  entry:\n    seq:\n      - id: name\n        type: str\n        terminator: 0x2e\n        consume: false\n"
+        )))
+    };
+    let read = r#"{"entries":[{"name":"ab"},{"name":""}],"next":46}"#;
+    for valid in [
+        "_.name != entries[_index - 1].name",
+        "_.name < entries[_index - 1].name",
+    ] {
+        assert_eq!(data_of(&ordered(valid), b"ab."), read, "{valid}");
+    }
+    // What does not hold of them is refused, as for any element.
+    for valid in [
+        "_.name == entries[_index - 1].name",
+        "_.name > entries[_index - 1].name",
+    ] {
+        assert_eq!(data_of(&ordered(valid), b"ab."), "no match", "{valid}");
+    }
+}
+
+#[test]
 fn a_round_of_no_byte_that_is_not_the_last_is_no_match() {
     let keys = "terminator: 0x2e\nconsume: false";
     // Kaitai would read the empty element for ever, or as often as its

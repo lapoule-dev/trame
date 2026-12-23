@@ -80,18 +80,22 @@ impl Lowerer<'_> {
 
     /// Keeps what is asked of the element before the one that `one`
     /// reads, before it is read: what the slots still hold of the last
-    /// element.
-    pub(super) fn carry(&mut self, scope: &mut Scope, one: &mut Vec<Op>) {
+    /// element. Says how many operations do it, the first ones of `one`:
+    /// they are not to be done twice for one element, which would then be
+    /// the one before itself.
+    pub(super) fn carry(&mut self, scope: &mut Scope, one: &mut Vec<Op>) -> usize {
         let place = scope.place();
         let Some(carried) = self.measures.carried.get(&(scope.ty, place)) else {
-            return;
+            return 0;
         };
         let keep = |asked: &Asked| {
             let kept = scope.hold(Some(&carried_as(place, asked)));
             set(kept, slot(scope.member(place, asked)))
         };
         let kept: Vec<Op> = carried.iter().map(keep).collect();
+        let carried = kept.len();
         one.splice(0..0, kept);
+        carried
     }
 }
 

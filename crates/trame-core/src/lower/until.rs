@@ -24,19 +24,23 @@
 //! same element again: for ever when nothing but the place says what the
 //! element is, or until `_index` makes the condition hold.
 
+use std::ops::Range;
+
 use crate::plan::build::{case, check, field, many, num, set, slot, switch_or};
 use crate::plan::{Num, Op};
 
 use super::fields::nothing;
 
 /// Reads the elements of the field `id` until one makes `ended` hold.
-/// `one` reads an element and works out what `ended` needs, its first
-/// `read` operations being those that read the element; `counter` counts
-/// the elements read, and `state` is a slot for how the rounds stand.
+/// `one` reads an element and works out what `ended` needs, `read` being
+/// the operations that read the element: those before them keep what the
+/// element before it was, which reading it once more must not change.
+/// `counter` counts the elements read, and `state` is a slot for how the
+/// rounds stand.
 pub(super) fn rounds_until(
     state: usize,
     id: u32,
-    (one, read): (Vec<Op>, usize),
+    (one, read): (Vec<Op>, Range<usize>),
     ended: Num,
     counter: Option<usize>,
 ) -> Vec<Op> {
@@ -44,7 +48,7 @@ pub(super) fn rounds_until(
     let began = || slot(state) - 1;
     let moved = |by: i64| counter.map(|counter| set(counter, slot(counter) + by));
     let mut again: Vec<Op> = moved(-1).into_iter().collect();
-    again.extend(one[..read].iter().cloned());
+    again.extend(one[read].iter().cloned());
     again.extend(moved(1));
     again.push(check(Num::Pos.is(began())));
     let last = switch_or(Num::Pos.is(began()), [case(0, nothing())], Op::Seq(again));
