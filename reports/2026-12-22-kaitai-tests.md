@@ -51,8 +51,8 @@ use a type no description defines.
 | Descriptions | 194 | 339 | 339 |
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
-| Lowered to a plan | 181 | 257 | 304 |
-| of which nothing is left unread | 169 | 255 | 301 |
+| Lowered to a plan | 183 | 257 | 304 |
+| of which nothing is left unread | 175 | 255 | 301 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
