@@ -4,7 +4,7 @@
 //! corpus fetch MANIFEST STORE
 //! corpus check MANIFEST STORE
 //! corpus list MANIFEST
-//! corpus read MANIFEST STORE DESCRIPTIONS
+//! corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -16,14 +16,18 @@
 //! type, the file of that name under DESCRIPTIONS, with the reference engine
 //! and with compiled code, and writes a report in Markdown (see
 //! [`trame_bench::read`]). A type that has no description there and that
-//! the model knows as text is read with the structure of the model.
+//! the model knows as text is read with the structure of the model. A
+//! directory given with `-I` is one where an import that starts with `/`
+//! is looked for before DESCRIPTIONS, as for the commands of `trame-ksy`
+//! and for `suite` ([`trame_bench::args`]).
 //!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
 //! right; for `read`, both engines read every file and agree, whether or not
 //! it matches its description), with 1 when a file did not, and with 2 when
 //! nothing was run: arguments that make no command, a manifest that cannot
-//! be read, or for `read` a DESCRIPTIONS that is not a directory.
+//! be read, or for `read` a DESCRIPTIONS that is not a directory or a
+//! directory given with `-I` that cannot be listed.
 
 #![forbid(unsafe_code)]
 
@@ -43,14 +47,15 @@ const USAGE: &str = "\
 usage: corpus fetch MANIFEST STORE
        corpus check MANIFEST STORE
        corpus list MANIFEST
-       corpus read MANIFEST STORE DESCRIPTIONS
+       corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
 list    the types of MANIFEST with their number of files
 read    reads each file of STORE with the description of its type, found
         under DESCRIPTIONS, with both engines, and reports in Markdown;
-        text that the model knows needs no description
+        text that the model knows needs no description; an import that
+        starts with / is looked for in each DIRECTORY, then in DESCRIPTIONS
 ";
 
 enum Command {
@@ -60,25 +65,33 @@ enum Command {
     Read {
         store: PathBuf,
         descriptions: PathBuf,
+        /// The directories given with `-I`.
+        dirs: Vec<PathBuf>,
     },
 }
 
 fn args(given: &[OsString]) -> Option<(Command, &Path)> {
-    let (command, rest) = given.split_first()?;
+    let (dirs, others) = trame_bench::args::given(given)?;
+    let (command, rest) = others.split_first()?;
     let (command, manifest) = match (command.to_str()?, rest) {
-        ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
-        ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
-        ("list", [manifest]) => (Command::List, manifest),
         ("read", [manifest, store, descriptions]) => {
             let (store, descriptions) = (store.into(), descriptions.into());
             let command = Command::Read {
                 store,
                 descriptions,
+                dirs,
             };
             (command, manifest)
         }
+        // No other command reads a description.
+        _ if !dirs.is_empty() => return None,
+        ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
+        ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
+        ("list", [manifest]) => (Command::List, manifest),
         _ => return None,
     };
+    // The argument itself, which outlives the list made of the others.
+    let manifest: &OsString = manifest;
     Some((command, Path::new(manifest)))
 }
 
@@ -113,10 +126,11 @@ fn report(
     entries: &[Entry],
     store: &Path,
     descriptions: &Path,
+    dirs: &[PathBuf],
     out: &mut impl Write,
 ) -> io::Result<bool> {
     let mut failed = |why: &str| eprintln!("corpus: {why}");
-    let rows = read::read(entries, store, descriptions, &mut failed);
+    let rows = read::read_from(entries, store, descriptions, dirs, &mut failed);
     // The name only: the report holds no path of this machine.
     let name = manifest.file_name().unwrap_or_default();
     let mut source = vec![format!("Manifest: `{}`", name.display())];
@@ -172,12 +186,18 @@ fn main() -> ExitCode {
         Command::Read {
             store,
             descriptions,
+            dirs,
         } => {
             if !descriptions.is_dir() {
                 eprintln!("corpus: {}: not a directory", descriptions.display());
                 return ExitCode::from(2);
             }
-            report(manifest, &entries, store, descriptions, out)
+            let not_listed = |dir| Some((dir, fs::read_dir(dir).err()?));
+            if let Some((dir, error)) = dirs.iter().find_map(not_listed) {
+                eprintln!("corpus: {}: {error}", dir.display());
+                return ExitCode::from(2);
+            }
+            report(manifest, &entries, store, descriptions, dirs, out)
         }
         _ => run(&command, &entries, out),
     };

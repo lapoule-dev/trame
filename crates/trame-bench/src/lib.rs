@@ -1,10 +1,12 @@
 //! The benchmark. For now it holds two things. The corpus: the [`manifest`]
 //! git keeps, the [`store`] outside git that holds the files it names, and
 //! what [`read`]ing them with the description of their type gives. And the
-//! test [`suite`] of Kaitai Struct, read by trame and judged.
+//! test [`suite`] of Kaitai Struct, read by trame and judged. Both commands
+//! take the directories of imports the same way ([`args`]).
 
 #![forbid(unsafe_code)]
 
+pub mod args;
 pub mod manifest;
 pub mod read;
 pub mod store;
