@@ -63,8 +63,8 @@ impl Lowerer<'_> {
             }
             return;
         }
-        if scope.expanding.contains(&instance.id) {
-            self.refuse(scope, "instance/defined by itself");
+        if let Some(construct) = circular(&scope.expanding, &instance.id) {
+            self.refuse(scope, construct);
             return;
         }
         if self.wanted.insert((self.first_of(scope.ty), index)) {
@@ -345,8 +345,8 @@ impl Lowerer<'_> {
         {
             return slot(*kept);
         }
-        if scope.expanding.contains(&instance.id) {
-            return self.bad(scope, "instance/defined by itself");
+        if let Some(construct) = circular(&scope.expanding, &instance.id) {
+            return self.bad(scope, construct);
         }
         scope.expanding.push(instance.id.clone());
         let (mark, casts) = (scope.mark(), self.casts);
@@ -382,6 +382,28 @@ impl Lowerer<'_> {
         }
         value
     }
+}
+
+/// What stands in [`Scope::expanding`] while a structure that is read is
+/// handed the values it asks for from outside: no instance has this name.
+pub(super) const INSIDE: &str = "what is read in it";
+
+/// Why an instance that is being written cannot be asked for, when it is.
+///
+/// Kaitai works an instance out when it is asked for. One whose own keys
+/// ask for it, straight or through other instances, never ends: it is
+/// defined by itself. One that a structure read in it asks for is another
+/// matter: where the one that asks is an instance of that structure,
+/// Kaitai works it out later, when the outer one is read whole. A plan
+/// reads the instances of a structure with the structure, so it would need
+/// the outer one while it reads it: refused too, by a name of its own.
+pub(super) fn circular(expanding: &[String], id: &str) -> Option<&'static str> {
+    let at = expanding.iter().position(|one| one == id)?;
+    let inside = expanding[at..].iter().any(|one| one == INSIDE);
+    Some(match inside {
+        true => "instance/asked for by what is read in it",
+        false => "instance/defined by itself",
+    })
 }
 
 /// Whether a number changes as the plan reads on in the same view: it

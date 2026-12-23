@@ -11,6 +11,7 @@ use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::under;
 use super::fields::{integer, sort};
+use super::instances::circular;
 use super::names::Found;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::NEVER;
@@ -352,8 +353,8 @@ impl Lowerer<'_> {
             if let (false, Some(instance)) = (shadowed, instance)
                 && let InstanceBody::Value { value, .. } = &instance.body
             {
-                if scope.expanding.iter().any(|id| named(id)) {
-                    return self.bad(scope, "instance/defined by itself");
+                if let Some(construct) = circular(&scope.expanding, first) {
+                    return self.bad(scope, construct);
                 }
                 let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
                 let written = rest.iter().fold(value.clone(), member);

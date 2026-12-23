@@ -17,7 +17,9 @@
 //! It holds when the structure named can only be this one: one field
 //! reads the type, in the sequence of one type, once. A type that anything
 //! else reads may be named while another structure of it is read, and
-//! stays what it was.
+//! stays what it was. An instance read at a position holds a structure as
+//! a field does: asked of the type that has the instance, it would be an
+//! instance that is being read.
 
 use crate::expr::Expr;
 use crate::model::{Attr, What};
@@ -41,7 +43,9 @@ impl Lowerer<'_> {
             _ => return None,
         };
         let named = |attr: &&Attr| attr.id.as_deref() == Some(*field);
-        let attr = self.nodes[holder].ty.seq.iter().find(named)?;
+        let in_seq = self.nodes[holder].ty.seq.iter().find(named);
+        let placed = || Some(self.attr_at(holder, self.instance_at(holder, field)?));
+        let attr = in_seq.or_else(placed)?;
         let What::User { path, .. } = &attr.what else {
             return None;
         };

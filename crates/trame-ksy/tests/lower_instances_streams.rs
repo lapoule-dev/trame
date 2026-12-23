@@ -1,6 +1,7 @@
 //! The streams that `io` names, the stream of a type inside an instance
-//! read in another, and instances with no position: lowered to plans, and
-//! the plans run on bytes by the reference engine.
+//! read in another, instances with no position, and instances asked for
+//! from inside what they read: lowered to plans, and the plans run on
+//! bytes by the reference engine.
 
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
@@ -818,5 +819,233 @@ types:
             Err(plan::Error::TooManySteps { .. } | plan::Error::TooManyFields)
         ),
         "{gave_up:?}"
+    );
+}
+
+#[test]
+fn a_structure_is_named_through_the_instance_that_reads_it() {
+    // `map` is an instance of the first type: inside what it reads,
+    // `_root.map.names` is the `names` of the map being read.
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+instances:
+  map:
+    pos: 1
+    type: map
+types:
+  raw:
+    seq:
+      - id: data
+        size-eos: true
+  map:
+    seq:
+      - id: n
+        type: u1
+      - id: list
+        type: list
+    instances:
+      names:
+        pos: 5
+        size: 3
+        type: raw
+  list:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      name:
+        io: _root.map.names._io
+        pos: at
+        size: _root.map.n
+      again:
+        io: _parent.names._io
+        pos: 0
+        size: _parent.n
+",
+    );
+    assert_eq!(unread(&source), Vec::<String>::new());
+    assert_eq!(
+        read(&source, &[9, 2, 1, 12, 13, 14, 15, 16]),
+        concat!(
+            r#"{"lead":9,"map":{"n":2,"list":{"at":1,"name":"0f10","again":"0e0f"},"#,
+            r#""names":{"data":"0e0f10"}}}"#
+        )
+    );
+    // Two instances read the type: which map is named is not known, and
+    // the first type is asked, while it reads the map.
+    let twice = source.replace(
+        "types:\n  raw:",
+        "  other:\n    pos: 1\n    type: map\ntypes:\n  raw:",
+    );
+    let found = unread(&twice);
+    assert!(
+        found.contains(
+            &"t::list/name <- t/map: instance/asked for by what is read in it".to_string()
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_instance_that_its_own_keys_ask_for_is_defined_by_itself() {
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+instances:
+  a:
+    pos: a
+    type: u1
+  b:
+    pos: c
+    type: u1
+  c:
+    value: b + 1
+  d:
+    pos: 0
+    size: e
+  e:
+    pos: 0
+    type: u1
+    if: d == [9]
+  f:
+    value: g
+  g:
+    value: f
+  h:
+    pos: f
+    type: u1
+",
+    );
+    let itself = "instance/defined by itself";
+    assert_eq!(
+        unread(&source),
+        [
+            format!("t/a <- t/a: {itself}"),
+            format!("t/b <- t/b: {itself}"),
+            format!("t/d <- t/e: {itself}"),
+            format!("t/e <- t/e: {itself}"),
+            format!("t/h <- t/h: {itself}"),
+        ]
+    );
+    // It is so whoever asks: here a structure that the sequence reads.
+    let asked = described(
+        "
+seq:
+  - id: kid
+    type: kid
+instances:
+  a:
+    pos: a
+    type: u1
+types:
+  kid:
+    seq:
+      - id: v
+        size: _parent.a
+",
+    );
+    assert_eq!(refused(&asked), [format!("t/a: {itself}")]);
+}
+
+#[test]
+fn an_instance_asked_for_by_what_is_read_in_it_is_refused_by_a_name_of_its_own() {
+    // `name` is read with the header, which is read by `hdr`: the stream
+    // it names is at a position that the header says. Kaitai reads `name`
+    // when it is asked for, once the header is whole; a plan reads it
+    // with the header.
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+instances:
+  hdr:
+    pos: 1
+    type: hdr
+  names:
+    pos: hdr.at
+    size: 2
+    type: raw
+types:
+  raw:
+    seq:
+      - id: data
+        size-eos: true
+  hdr:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      name:
+        io: _parent.names._io
+        pos: 0
+        size: 1
+",
+    );
+    let inside = "instance/asked for by what is read in it";
+    assert_eq!(
+        unread(&source),
+        [format!("t::hdr/name <- t/names: {inside}")]
+    );
+    // The rest is read.
+    assert_eq!(
+        found_in(&source, &[9, 2, 12, 13]),
+        r#"{"lead":9,"hdr":{"at":2},"names":{"data":"0c0d"}}"#
+    );
+    // The same through a computed instance that stands for the header.
+    let through = source
+        .replace("    pos: hdr.at\n", "    pos: it.at\n")
+        .replace("types:\n", "  it:\n    value: hdr\ntypes:\n");
+    assert_eq!(
+        unread(&through),
+        [format!("t::hdr/name <- t/names: {inside}")]
+    );
+    // A computed instance that stands for the header is asked for first,
+    // and then again by what the header reads.
+    let standing = described(
+        "
+seq:
+  - id: lead
+    type: u1
+  - id: x
+    size: it.at
+instances:
+  hdr:
+    pos: 1
+    type: hdr
+  it:
+    value: hdr
+types:
+  hdr:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      name:
+        pos: _parent.it.at
+        type: u1
+",
+    );
+    assert_eq!(
+        unread(&standing),
+        [format!("t::hdr/name <- t/hdr: {inside}")]
+    );
+    // And when the sequence of the header asks, which Kaitai cannot read
+    // either: the header is not read at all.
+    let eager = source.replace(
+        "    instances:\n      name:",
+        "      - id: x\n        size: 'name == [1] ? 1 : 0'\n    instances:\n      name:",
+    );
+    assert_eq!(
+        unread(&eager),
+        [
+            format!("t/hdr <- t/names: {inside}"),
+            format!("t/names <- t/names: {inside}"),
+        ]
     );
 }

@@ -9,6 +9,7 @@ use crate::plan::{Num, Op};
 use super::casts::seen;
 use super::divisions::{divides, guard};
 use super::fields::sort;
+use super::instances::INSIDE;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
 use super::refusals::{HANDED, NEVER};
 use super::scope::{It, Scope};
@@ -69,6 +70,7 @@ impl Lowerer<'_> {
             scope.flush(&mut before);
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
+        scope.expanding.push(INSIDE.into());
         for need in self.needs.get(&key).cloned().unwrap_or_default() {
             scope.among = self.among_of(callee, &need);
             let value = match anchor(&need) {
@@ -90,6 +92,7 @@ impl Lowerer<'_> {
             }
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
+        scope.expanding.pop();
         scope.handed = handed;
         // What the rule gives back, and what this field is asked for of it.
         let asked = self.asked.get(&(scope.ty, scope.place()));
