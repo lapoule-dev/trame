@@ -179,11 +179,13 @@ crates/
   trame-core    structure language; later views, parse, serialize
     model       the grammar of Kaitai Struct as typed Rust: types, fields,
                 instances, parameters, enums; the types of a library in
-                one list with what each name means there (`tree`), and
-                the content hash of each (`hash`)
+                one list with what each name means there (`tree`), the
+                content hash of each (`hash`), and the stored form of a
+                library, versioned (`store`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name
-    expr        expression language: parser, storage form, evaluator
+    expr        expression language: parser, storage form and its
+                reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
     plan        parsing programs: operations, check, reference engine,
                 units (a rule as its code sees it, and its key), plans
@@ -196,7 +198,7 @@ crates/
                 engine; the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
-                census, coverage reports
+                census, coverage reports, the round trip through the store
   trame-cli     a parser from a description (`Parser`: description, plan,
                 engine, data) and the `trame` command: `parse`, `check`
   trame-bench   the benchmark; for now the corpus only: its manifest, and

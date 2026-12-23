@@ -1070,6 +1070,26 @@ Raised by the decision on what parsing gives (5.9):
     lowered when they were gathered: up to three a format, the small
     ones first. Formats with no file that may be fetched this way stay
     out until one is found (point 29).
+34. **The stored form of the model (11.1).** As built, to confirm. A
+    library is stored whole, in the order of the model, with what the hash
+    leaves out: after a version line, one byte says what comes, counts and
+    lengths are 8 bytes, the values of an enum 16, little endian. A
+    library has one writing, and only that writing is read. An expression
+    is stored as the text of its storage form, which has a reader of its
+    own: that text writes one pair of parentheses for each operation, more
+    than the parser of expressions goes through, so a long sum that was
+    read once could not be read again. The form now puts a negative number
+    in parentheses when something is applied to it. A float is kept to the
+    bit by its text; one that is not finite has no text, and neither the
+    parser nor the importer gives one. Writing never fails: a model built
+    by hand that could not be read back (types nested more than 64 deep,
+    arrays of arrays more than 32, a switch as a case of a switch, an
+    expression that reads as another tree) is written to bytes that are
+    refused, never read as something else. The bytes read are not
+    trusted: no room is made from a length they give. The gate of step 1
+    holds on the gallery (report of 2026-12-22 on the model stored); a
+    list of what each node depends on is still to give. The enrichments of
+    5.2 will change the writing, and its version line with it.
 
 ## 15. References
 
