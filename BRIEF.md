@@ -2526,7 +2526,8 @@ Raised by the decision on what parsing gives (5.9):
 
     Left, with what each would take: decoded bytes read from outside
     the structure that decodes them (a plan that goes to a place in
-    another stream of the run, in both engines); an instance asked for
+    another stream of the run, in both engines: done, point 92); an
+    instance asked for
     by what is read in it (instances read after the structure that
     holds them is whole: done, point 66); an instance with no position
     that takes
@@ -2648,8 +2649,9 @@ Raised by the decision on what parsing gives (5.9):
       36), which this change meets again.
 
     Left, with what each would take: decoded bytes read from outside
-    the structure that decodes them, an instance with no position that
-    takes bytes and a stream as a parameter, as in point 65; a
+    the structure that decodes them (done since, point 92), an instance
+    with no position that takes bytes and a stream as a parameter, as in
+    point 65; a
     sequence that asks for what is read later, which no reading order
     gives.
 
@@ -3680,7 +3682,7 @@ Raised by the decision on what parsing gives (5.9):
 
     Of the four specifications, three pass and the fourth holds as far as
     it is judged: it asks for an instance read in decoded bytes from
-    outside (point 81).
+    outside (point 81; read since, point 92).
 
     An opaque type (`ks-opaque-types`), a type that a description names
     and does not define, is given in the same way: a function in Rust that
@@ -3845,7 +3847,8 @@ Raised by the decision on what parsing gives (5.9):
       strings side by side,
       `.5`, `_on`, `ks-zero-copy-substream`;
     - **the stream of another structure**: an instance that reads bytes
-      decoded for it, `_io.pos` and `_io.eof` in the data.
+      decoded for it (done since, point 92), `_io.pos` and `_io.eof` in
+      the data.
 
     What these cases do not show, known from the test suite and the
     gallery: an instance read when it is asked for (point 36), opaque
@@ -3951,6 +3954,46 @@ Raised by the decision on what parsing gives (5.9):
       code: that name does not change.
 
     The lowering does not use it yet: that is the next step.
+92. **Reading from one stream to another (5.2, points 48, 65, 66 and
+    88).** As built, to confirm. An address says its stream, since no two
+    bytes of a run have the same one: `Op::At` reads in the stream that
+    its two addresses are of, the input, bytes that were decoded or bytes
+    that were made, whichever is being read, and the run is back where it
+    was after it. So an instance is read in decoded bytes from outside them
+    (`io: body._io`) and in what holds them from inside (`io: _root._io`),
+    a stream is handed across, and decoded bytes are asked what any bytes
+    are: how many, one of them, the least, the greatest, equal to others.
+
+    A plan whose rules neither decode nor make bytes has the code it had.
+    In the others, a rule that holds an `Op::At` is another unit, with
+    another key, which asks the host for the stream when the addresses are
+    not of the one being read.
+
+    Chosen by the worker, to confirm:
+    - going from one stream to another takes no step of the budget;
+    - an element that an index chooses is decoded again, and what is read
+      there is told as being in the one stream: `_io.pos` counts in the
+      copy. Bytes that were made are a copy of nothing;
+    - `Reason::OutsideAnother` tells a place in the stream where it was
+      looked for;
+    - a rule keeps no number for an element that is always there, by the
+      description alone, and lends again the slots of a key: it is what
+      `process_repeat_usertype_dynarg_rotate` needed to stay within 32.
+
+    **Measured by the worker**: 315 of the 320 specifications of the suite
+    pass, where 312 did (the three `process_repeat_usertype_dynarg`), and
+    1 is not judged; 328 of Kaitai's test descriptions have nothing unread,
+    where 325 had. The gallery and the corpus are read as before. The
+    lowering of Kaitai's tests takes 12 914 steps, where it took 18 329.
+    `compare` in eight pairs of runs shows no line slower by more than 4 %,
+    on a machine shared with others.
+
+    Still refused by name: a comparison with a constant and `valid` on
+    bytes to be decoded, which look before the bytes are;
+    `_io.pos` and `_io.eof` of an element that an index chooses. Raised: an
+    instance that an expression names is read even where the expression
+    would not reach it (`flag == 1 and far.a == 2`): Kaitai reads the file
+    when `far` is outside it and `flag` is 0, trame does not.
 
 ## 15. References
 
