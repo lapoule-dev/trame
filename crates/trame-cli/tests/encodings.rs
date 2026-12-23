@@ -1,6 +1,7 @@
 //! Text in the code pages 437, 1251 and 1252 and in Shift_JIS, read by
 //! every engine: the library and the `trame` command give it as text, the
-//! same whichever ran, and as its bytes when it is not text.
+//! same whichever ran, and as its bytes when it is not text. A string in
+//! one of them is compared with a constant by every engine alike.
 //!
 //! The descriptions and the bytes of Kaitai's test suite are read from its
 //! submodule when it is there. The other descriptions and bytes are
@@ -247,4 +248,134 @@ seq:
         agreed(&parsers, &[0xff, 0xfe, 0x61, 0, 0x62, 0]).as_deref(),
         Some(r#"{"marked":{"encoding":"UTF-16","bytes":"fffe6100"},"ordered":"b"}"#)
     );
+}
+
+/// A string in each code page held to a constant, one that chooses what
+/// follows, and one that is ordered.
+const HELD: &str = "
+meta:
+  id: t
+seq:
+  - id: dos
+    type: str
+    size: 3
+    encoding: IBM437
+    valid: '\"░▒▓\"'
+  - id: cyrillic
+    type: strz
+    encoding: cp1251
+    valid:
+      any-of: ['\"да\"', '\"нет\"']
+  - id: western
+    type: str
+    size: 4
+    pad-right: 0x20
+    encoding: windows-1252
+    valid: '\"€5\"'
+  - id: kind
+    type: str
+    size: 2
+    encoding: SJIS
+  - id: flag
+    type: u1
+    if: kind == \"あ\"
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        '\"あ\"': one
+        '\"ｱa\"': two
+types:
+  one:
+    seq:
+      - id: byte
+        type: u1
+  two:
+    seq:
+      - id: word
+        type: str
+        size: 2
+        encoding: Shift_JIS
+        valid:
+          min: '\"b\"'
+          max: '\"y\"'
+";
+
+#[test]
+fn every_engine_compares_a_string_in_a_code_page_with_its_constant() {
+    let parsers = parsers(HELD);
+    let start = [
+        &[0xb0, 0xb1, 0xb2][..],
+        &[0xe4, 0xe0, 0],
+        &[0x80, 0x35, 0x20, 0x20],
+    ]
+    .concat();
+    let with = |rest: &[u8]| [&start[..], rest].concat();
+    let found = r#"{"dos":"░▒▓","cyrillic":"да","western":"€5","#;
+    assert_eq!(
+        agreed(&parsers, &with(&[0x82, 0xa0, 7, 9])),
+        Some(format!(
+            r#"{found}"kind":"あ","flag":7,"body":{{"byte":9}}}}"#
+        ))
+    );
+    assert_eq!(
+        agreed(&parsers, &with(&[0xb1, 0x61, 0x63, 0xb1])),
+        Some(format!(r#"{found}"kind":"ｱa","body":{{"word":"cｱ"}}}}"#))
+    );
+    // Neither constant: nothing is chosen.
+    assert_eq!(
+        agreed(&parsers, &with(&[0x82, 0xa1])),
+        Some(format!(r#"{found}"kind":"ぃ"}}"#))
+    );
+    // The other word of the two.
+    let other = [&[0xb0, 0xb1, 0xb2][..], &[0xed, 0xe5, 0xf2, 0], &start[6..]].concat();
+    assert_eq!(
+        agreed(&parsers, &[&other[..], &[0x82, 0xa1]].concat()),
+        Some(r#"{"dos":"░▒▓","cyrillic":"нет","western":"€5","kind":"ぃ"}"#.into())
+    );
+    // A word above the greatest, which starts with the first byte of two.
+    assert_eq!(agreed(&parsers, &with(&[0xb1, 0x61, 0x82, 0xa0])), None);
+    assert_eq!(agreed(&parsers, &with(&[0xb1, 0x61, 0x61, 0x7a])), None);
+    // Each constant: one byte of it that is another, and no engine reads
+    // the file.
+    for at in [0, 1, 2, 3, 4, 6, 7, 8, 9] {
+        let mut input = with(&[0x82, 0xa0, 7, 9]);
+        input[at] ^= 0x10;
+        assert_eq!(agreed(&parsers, &input), None, "byte {at}");
+    }
+}
+
+#[test]
+fn every_engine_holds_the_strings_of_the_suite_to_their_constants() {
+    let Some(suite) = kaitai() else {
+        return;
+    };
+    // `valid_eq_str_encodings.ksy`: the four strings, each held to what
+    // `str_encodings.kst` expects of it, in its own encoding.
+    let description = "valid_eq_str_encodings.ksy";
+    let file = "str_encodings.bin";
+    let expected = concat!(
+        r#"{"len_of_1":10,"str1":"Some ASCII","len_of_2":15,"str2":"こんにちは","#,
+        r#""len_of_3":10,"str3":"こんにちは","len_of_4":3,"str4":"░▒▓"}"#
+    );
+    assert_eq!(of_the_suite(&suite, description, file), expected);
+    let description = suite.join("formats").join(description);
+    let file = suite.join("src").join(file);
+    assert_eq!(
+        printed(&description, &file),
+        (Some(0), format!("{expected}\n"))
+    );
+    // A byte of the string in SJIS, then one of the string in IBM437, is
+    // another: no engine reads the file.
+    let input = fs::read(&file).unwrap();
+    let parsers = Engine::ALL.map(|engine| {
+        let dirs = [suite.join("formats")];
+        Parser::load_from(&description, &dirs, engine).unwrap_or_else(|error| panic!("{error}"))
+    });
+    assert_eq!(agreed(&parsers, &input).as_deref(), Some(expected));
+    for at in (31..41).chain(43..46) {
+        let mut other = input.clone();
+        other[at] ^= 1;
+        assert_eq!(agreed(&parsers, &other), None, "byte {at}");
+    }
 }

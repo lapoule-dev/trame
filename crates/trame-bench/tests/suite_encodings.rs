@@ -265,6 +265,20 @@ fn the_specifications_of_the_suite_on_text_in_sjis_and_ibm437_are_judged() {
         "str4_gt_str_from_bytes: evaluator: no `to_s` on array",
     ];
     assert_eq!(verdicts, expected);
+    // The engines work out the two comparisons with a constant in SJIS
+    // and in IBM437 as well, and find what the evaluator finds.
+    let engines = |actual: &str| {
+        let one = row.asserts.iter().find(|one| one.actual == actual);
+        &one.expect(actual).engines
+    };
+    assert_eq!(*engines("str3_eq"), Engines::Hold);
+    assert_eq!(*engines("str4_eq"), Engines::Hold);
+    // The description that holds each string to a constant is read: it
+    // has no asserts, and passes.
+    let held = rows.iter().find(|row| row.name == "valid_eq_str_encodings");
+    let held = held.expect("valid_eq_str_encodings");
+    assert_eq!(held.outcome, Outcome::Passes(None), "{held:?}");
+    assert_eq!(held.error, None, "{held:?}");
     // No text is left as bytes anywhere in the suite for an encoding that
     // trame knows.
     for row in &rows {
