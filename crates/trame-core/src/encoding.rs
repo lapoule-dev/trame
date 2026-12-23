@@ -1,5 +1,5 @@
-//! Text encodings: what the names that a description gives them mean, and
-//! the text that bytes are.
+//! Text encodings: what the names that a description gives them mean, the
+//! text that bytes are, and the bytes of a text.
 //!
 //! A name is matched whatever the case of its letters. These are known, and
 //! no others:
@@ -37,6 +37,16 @@
 //!
 //! Decoding takes a time that grows as the number of bytes, and nothing in
 //! it calls itself: the text of `n` bytes is at most `3 n` bytes of UTF-8.
+//!
+//! A text is written back as bytes only when no other bytes are this text:
+//! then bytes are the text exactly when they are those bytes, and a
+//! comparison of text is a comparison of bytes. That is every text an
+//! encoding has, except in code page 932, where 396 characters stand at
+//! two places of the table or at three: a text that holds one of them is
+//! not written.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// An encoding of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -143,6 +153,33 @@ impl Encoding {
             Encoding::ShiftJis => shift_jis(bytes),
         }
     }
+
+    /// The bytes of a text: the only ones that are this text in this
+    /// encoding. Nothing when the encoding cannot write the text, or can
+    /// write it in more than one way.
+    ///
+    /// Only code page 932 writes a character in more than one way: 396 of
+    /// its characters stand at two places of its table, or at three.
+    pub fn encode(self, text: &str) -> Option<Vec<u8>> {
+        let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
+        match self {
+            Encoding::Ascii => Some(text).filter(|text| text.is_ascii()).map(Into::into),
+            Encoding::Utf8 => Some(text.into()),
+            Encoding::Utf16Le => Some(units(u16::to_le_bytes)),
+            Encoding::Utf16Be => Some(units(u16::to_be_bytes)),
+            Encoding::Latin1 => text.chars().map(|c| u8::try_from(c).ok()).collect(),
+            Encoding::Ibm437 => text.chars().map(|c| byte_of(&IBM437, c)).collect(),
+            Encoding::Windows1251 => text.chars().map(|c| byte_of(&WINDOWS_1251, c)).collect(),
+            Encoding::Windows1252 => text.chars().map(|c| byte_of(&WINDOWS_1252, c)).collect(),
+            Encoding::ShiftJis => {
+                let mut bytes = Vec::new();
+                for c in text.chars() {
+                    bytes.extend(shift_jis_units().get(&c)?.as_ref()?);
+                }
+                Some(bytes)
+            }
+        }
+    }
 }
 
 /// Each byte as the character of its number.
@@ -170,6 +207,15 @@ fn char_of(high: &High, byte: u8) -> Option<char> {
     }
 }
 
+/// The byte of a character in a code page of one byte. No character stands
+/// twice in a table.
+fn byte_of(high: &High, c: char) -> Option<u8> {
+    if c.is_ascii() {
+        return u8::try_from(c).ok();
+    }
+    (0x80..=u8::MAX).find(|byte| char_of(high, *byte) == Some(c))
+}
+
 /// The text of bytes in a code page of one byte.
 fn page(high: &High, bytes: &[u8]) -> Option<String> {
     bytes.iter().map(|byte| char_of(high, *byte)).collect()
@@ -183,4 +229,26 @@ fn shift_jis(bytes: &[u8]) -> Option<String> {
     // private characters.
     let made_up = |c: char| c == '\u{80}' || ('\u{e000}'..='\u{e757}').contains(&c);
     Some(text.into_owned()).filter(|text| !text.contains(made_up))
+}
+
+/// The bytes of each character of code page 932, one or two; none for a
+/// character that stands at several places of the table. It is found by
+/// decoding every byte and every pair, once.
+fn shift_jis_units() -> &'static BTreeMap<char, Option<Vec<u8>>> {
+    static UNITS: OnceLock<BTreeMap<char, Option<Vec<u8>>>> = OnceLock::new();
+    UNITS.get_or_init(|| {
+        let mut units = BTreeMap::new();
+        let all = || 0..=u8::MAX;
+        let pairs = all().flat_map(|first| all().map(move |second| vec![first, second]));
+        for unit in all().map(|byte| vec![byte]).chain(pairs) {
+            let text = shift_jis(&unit).unwrap_or_default();
+            let mut chars = text.chars();
+            // Two bytes that are two characters are no pair.
+            if let (Some(c), None) = (chars.next(), chars.next()) {
+                let twice = |known: &mut Option<Vec<u8>>| *known = None;
+                units.entry(c).and_modify(twice).or_insert(Some(unit));
+            }
+        }
+        units
+    })
 }

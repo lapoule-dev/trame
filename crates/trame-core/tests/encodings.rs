@@ -1,5 +1,5 @@
 //! Text encodings: the names that are known, the bytes that are text in
-//! each, and the text they are.
+//! each, the text they are, and the bytes of a text.
 //!
 //! The code pages of one byte are checked byte by byte against the
 //! characters of the tables that Microsoft registered with Unicode
@@ -26,6 +26,12 @@ use trame_core::plan::{Parsed, Plan, Span};
 fn text(name: &str, bytes: &[u8]) -> Option<String> {
     let encoding = Encoding::named(name).unwrap_or_else(|| panic!("{name} is not known"));
     encoding.decode(bytes)
+}
+
+/// The bytes of a text in the encoding of this name.
+fn bytes_of(name: &str, text: &str) -> Option<Vec<u8>> {
+    let encoding = Encoding::named(name).unwrap_or_else(|| panic!("{name} is not known"));
+    encoding.encode(text)
 }
 
 /// The characters of the bytes from 0x80 on, sixteen to a row; `\0` for a
@@ -514,6 +520,214 @@ fn many_bytes_are_decoded_and_one_that_is_not_text_at_their_end_is_found() {
     assert_eq!(text("SJIS", &cut), None);
 }
 
+/// One name of each encoding.
+const EACH: [&str; 9] = [
+    "ASCII",
+    "UTF-8",
+    "UTF-16LE",
+    "UTF-16BE",
+    "ISO-8859-1",
+    "IBM437",
+    "windows-1251",
+    "windows-1252",
+    "SJIS",
+];
+
+#[test]
+fn a_text_is_written_in_ascii_utf_8_utf_16_and_iso_8859_1() {
+    assert_eq!(
+        bytes_of("ASCII", "a~\0\u{7f}"),
+        Some(vec![0x61, 0x7e, 0, 0x7f])
+    );
+    assert_eq!(bytes_of("ASCII", "a\u{80}"), None);
+    assert_eq!(bytes_of("ASCII", "é"), None);
+    let all = "a\u{80}é€\u{fffd}😀";
+    assert_eq!(bytes_of("UTF-8", all), Some(all.as_bytes().to_vec()));
+    assert_eq!(
+        bytes_of("ISO-8859-1", "a\u{80}é\u{ff}"),
+        Some(vec![0x61, 0x80, 0xe9, 0xff])
+    );
+    assert_eq!(bytes_of("ISO-8859-1", "\u{100}"), None);
+    assert_eq!(bytes_of("ISO-8859-1", "a€"), None);
+    // A unit of sixteen bits in the order said, and two for a character
+    // above U+FFFF.
+    assert_eq!(
+        bytes_of("UTF-16LE", "a€😀"),
+        Some(vec![0x61, 0x00, 0xac, 0x20, 0x3d, 0xd8, 0x00, 0xde])
+    );
+    assert_eq!(
+        bytes_of("UTF-16BE", "a€😀"),
+        Some(vec![0x00, 0x61, 0x20, 0xac, 0xd8, 0x3d, 0xde, 0x00])
+    );
+    for name in EACH {
+        assert_eq!(bytes_of(name, ""), Some(Vec::new()), "{name}");
+        // What is ASCII is written in each, and read back.
+        let written = bytes_of(name, "a z").unwrap();
+        assert_eq!(text(name, &written).as_deref(), Some("a z"), "{name}");
+    }
+}
+
+#[test]
+fn a_character_of_a_code_page_of_one_byte_is_written_as_its_byte() {
+    let pages = [
+        ("IBM437", &CP437, 256),
+        ("windows-1251", &CP1251, 255),
+        ("windows-1252", &CP1252, 251),
+    ];
+    for (name, high, characters) in pages {
+        let table = table(high);
+        let mut known = BTreeSet::new();
+        for byte in 0..=u8::MAX {
+            let Some(c) = table[usize::from(byte)] else {
+                continue;
+            };
+            assert_eq!(
+                bytes_of(name, &c.to_string()),
+                Some(vec![byte]),
+                "{name} {c:?}"
+            );
+            known.insert(c);
+        }
+        assert_eq!(known.len(), characters, "{name}");
+        // No other character has a byte: not the control character that
+        // has the number of an undefined byte, and none of the rest of the
+        // first plane.
+        for c in ('\0'..='\u{ffff}').filter(|c| !known.contains(c)) {
+            assert_eq!(bytes_of(name, &c.to_string()), None, "{name} {c:?}");
+        }
+        assert_eq!(bytes_of(name, "😀"), None, "{name}");
+        // One character without a byte, and the text has no bytes.
+        assert_eq!(bytes_of(name, "ab\u{fffd}"), None, "{name}");
+        assert_eq!(bytes_of(name, "\u{3042}ab"), None, "{name}");
+    }
+    assert_eq!(bytes_of("cp437", "░▒▓"), Some(vec![0xb0, 0xb1, 0xb2]));
+    assert_eq!(bytes_of("cp437", "a\u{a0}é"), Some(vec![0x61, 0xff, 0x82]));
+    assert_eq!(
+        bytes_of("cp1251", "При№"),
+        Some(vec![0xcf, 0xf0, 0xe8, 0xb9])
+    );
+    assert_eq!(bytes_of("cp1251", "\u{98}"), None);
+    assert_eq!(
+        bytes_of("cp1252", "€5“”"),
+        Some(vec![0x80, 0x35, 0x93, 0x94])
+    );
+    assert_eq!(bytes_of("cp1252", "\u{81}"), None);
+    assert_eq!(bytes_of("cp1252", "é\u{9d}"), None);
+}
+
+#[test]
+fn a_character_of_shift_jis_is_written_when_it_stands_at_one_place_only() {
+    // The places of each character: every byte and every pair that is one
+    // character.
+    let one = |unit: &[u8]| {
+        let text = text("SJIS", unit)?;
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    let mut places: BTreeMap<char, Vec<Vec<u8>>> = BTreeMap::new();
+    for first in 0..=u8::MAX {
+        if let Some(c) = one(&[first]) {
+            places.entry(c).or_default().push(vec![first]);
+        }
+        for second in 0..=u8::MAX {
+            if let Some(c) = one(&[first, second]) {
+                places.entry(c).or_default().push(vec![first, second]);
+            }
+        }
+    }
+    let (mut written, mut twice) = (0, 0);
+    for (c, places) in &places {
+        let found = bytes_of("SJIS", &c.to_string());
+        match &places[..] {
+            [only] => {
+                assert_eq!(found.as_ref(), Some(only), "{c:?}");
+                written += 1;
+            }
+            _ => {
+                // Nothing says which of its places is meant.
+                assert_eq!(found, None, "{c:?} at {places:02x?}");
+                twice += 1;
+            }
+        }
+    }
+    // 191 bytes and 7326 characters of two bytes, 396 of which stand at
+    // more than one place.
+    assert_eq!((written, twice), (191 + 7326 - 396, 396));
+    // No other character is written.
+    for c in ('\0'..='\u{ffff}').filter(|c| !places.contains_key(c)) {
+        assert_eq!(bytes_of("SJIS", &c.to_string()), None, "{c:?}");
+    }
+
+    assert_eq!(
+        bytes_of("SJIS", "こんにちは"),
+        Some(vec![
+            0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd
+        ])
+    );
+    assert_eq!(
+        bytes_of("Shift_JIS", "ｱa亜\\あ~"),
+        Some(vec![0xb1, 0x61, 0x88, 0x9f, 0x5c, 0x82, 0xa0, 0x7e])
+    );
+    assert_eq!(bytes_of("SJIS", "～①"), Some(vec![0x81, 0x60, 0x87, 0x40]));
+    // At three places and at two; among other characters too.
+    for text in ["￢", "∵", "ⅰ", "纊", "a￢", "￢a", "こ∵は"] {
+        assert_eq!(bytes_of("SJIS", text), None, "{text}");
+    }
+    // What the table does not hold: what the Encoding Standard puts at
+    // 0x80 and in the rows of each user, the yen and the overline that
+    // JIS X 0201 has at 0x5C and 0x7E, the wave dash and the minus of JIS
+    // X 0208, and characters that no table of Japan has.
+    let none = [
+        "\u{80}", "\u{e000}", "\u{e757}", "¥", "‾", "\u{301c}", "−", "€", "é", "\u{fffd}", "😀",
+    ];
+    for text in none {
+        assert_eq!(bytes_of("SJIS", text), None, "{text:?}");
+        assert_eq!(bytes_of("SJIS", &format!("こ{text}")), None, "{text:?}");
+    }
+}
+
+#[test]
+fn the_bytes_of_a_text_are_the_only_ones_that_are_this_text() {
+    // Every byte and every pair of bytes, in each encoding: when they are
+    // text, the text is written as these bytes, or it is not written.
+    let all = || 0..=u8::MAX;
+    let pairs = all().flat_map(|first| all().map(move |second| vec![first, second]));
+    let units: Vec<Vec<u8>> = all().map(|byte| vec![byte]).chain(pairs).collect();
+    for name in EACH {
+        let (mut texts, mut unwritten) = (0, 0);
+        for unit in &units {
+            let Some(text) = text(name, unit) else {
+                continue;
+            };
+            texts += 1;
+            match bytes_of(name, &text) {
+                Some(written) => assert_eq!(&written, unit, "{name} {text:?}"),
+                None => unwritten += 1,
+            }
+        }
+        // Only code page 932 has text that it does not write: the pairs
+        // of the 396 characters that stand at several places, 794 pairs.
+        assert_eq!(unwritten, if name == "SJIS" { 794 } else { 0 }, "{name}");
+        assert!(texts > 0, "{name}");
+    }
+    // Longer text, there and back.
+    let texts = [
+        ("ASCII", "Some ASCII"),
+        ("UTF-8", "aé€😀こんにちは"),
+        ("UTF-16LE", "aé€😀こんにちは"),
+        ("UTF-16BE", "aé€😀こんにちは"),
+        ("ISO-8859-1", "déjà vu \u{85}"),
+        ("IBM437", "╔═╗ déjà ½ ≥ α"),
+        ("windows-1251", "Привет, мир № 5 — „да“"),
+        ("windows-1252", "déjà vu — “€ 5” ™"),
+        ("SJIS", "こんにちは、世界！ ABC ｱｲｳ 亜熙"),
+    ];
+    for (name, expected) in texts {
+        let written = bytes_of(name, expected).unwrap_or_else(|| panic!("{name} {expected}"));
+        assert_eq!(text(name, &written).as_deref(), Some(expected), "{name}");
+    }
+}
+
 /// What one of the tables of unicode.org says: the character of each byte
 /// and of each pair that has one.
 fn said(table: &Path) -> BTreeMap<Vec<u8>, char> {
@@ -613,6 +827,11 @@ fn the_strings_of_the_suite_are_the_text_its_specifications_expect() {
     assert_eq!(text("SJIS", sjis).as_deref(), Some("こんにちは"));
     assert_eq!(text("IBM437", ibm437).as_deref(), Some("░▒▓"));
     assert_eq!((sjis.len(), ibm437.len()), (10, 3));
+    // And each text is written as the bytes of the file.
+    assert_eq!(bytes_of("ASCII", "Some ASCII").as_deref(), Some(ascii));
+    assert_eq!(bytes_of("UTF-8", "こんにちは").as_deref(), Some(utf8));
+    assert_eq!(bytes_of("SJIS", "こんにちは").as_deref(), Some(sjis));
+    assert_eq!(bytes_of("IBM437", "░▒▓").as_deref(), Some(ibm437));
     // Each in the encoding of another is other text, or none.
     assert_eq!(text("IBM437", sjis).as_deref(), Some("é▒é±é╔é┐é═"));
     assert_eq!(text("SJIS", ibm437).as_deref(), Some("ｰｱｲ"));
@@ -639,6 +858,9 @@ fn the_strings_of_the_suite_are_the_text_its_specifications_expect() {
         text("UTF-16BE", &bytes[4..16]).as_deref(),
         Some("\u{feff}こんにちは")
     );
+    let word = "\u{feff}こんにちは";
+    assert_eq!(bytes_of("UTF-16BE", word).as_deref(), Some(&bytes[4..16]));
+    assert_eq!(bytes_of("UTF-16LE", word).as_deref(), Some(&bytes[20..32]));
     assert_eq!(
         text("UTF-16LE", &bytes[20..32]).as_deref(),
         Some("\u{feff}こんにちは")
