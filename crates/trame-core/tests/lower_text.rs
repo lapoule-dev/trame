@@ -10,7 +10,8 @@ use trame_core::expr::parse;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::{
-    Attr, Extent, Library, Number, Param, Repeat, Size, Text, Type, Valid, What, known,
+    Attr, Extent, Instance, InstanceBody, Library, Number, Param, Repeat, Size, Text, Type, Valid,
+    What, known,
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan};
 use trame_core::prim::Prim;
@@ -1206,5 +1207,73 @@ fn the_parent_of_a_type_is_the_only_type_that_reads_it_text_or_not() {
     assert_eq!(
         refused(&library(true)),
         ["t::inner/cells: expr/element of an array"]
+    );
+}
+
+// Instances that a file may be without.
+
+/// An instance that reads this at a place of the file.
+fn placed(id: &str, pos: &str, what: What) -> Instance {
+    Instance {
+        id: id.into(),
+        body: InstanceBody::Read {
+            pos: Some(parse(pos).unwrap()),
+            io: None,
+            attr: Box::new(plain(what)),
+        },
+    }
+}
+
+/// The data of an input, then each instance that was left out of it.
+fn told(library: &Library, input: &[u8]) -> String {
+    let lowered = lowered(library);
+    assert_eq!(lowered.unread, Vec::<String>::new());
+    let parsed = plan::run(&lowered.plan, input).unwrap().expect("a match");
+    let mut out = trame_core::json::json(&lowered, &parsed, input).unwrap();
+    for left in lowered.left_out(&parsed) {
+        out.push_str(&format!("; {left}"));
+    }
+    out
+}
+
+#[test]
+fn an_instance_of_a_type_that_text_reads_is_read_or_left_out() {
+    // Words, each some digits and `;`, with the eighth byte of the file
+    // as an instance of each.
+    let words = |digits: Attr| {
+        let word = Type {
+            instances: vec![placed("far", "7", byte())],
+            ..ty("word", &[], vec![digits, plain(lit(b";"))])
+        };
+        let one = choice([named("w", user("word", &[]))]);
+        holding(vec![many(1, named("words", one))], vec![word])
+    };
+    let library = words(named("digits", run(DIGIT, 1, None)));
+    // Where the file has that byte, each word holds it.
+    assert_eq!(
+        told(&library, b"12;3;45;"),
+        concat!(
+            r#"{"words":[{"w":{"digits":"12","far":59}},"#,
+            r#"{"w":{"digits":"3","far":59}},{"w":{"digits":"45","far":59}}]}"#,
+        )
+    );
+    // Where it has not, the word is read without it, and that is told.
+    assert_eq!(
+        told(&library, b"12;"),
+        concat!(
+            r#"{"words":[{"w":{"digits":"12"}}]}"#,
+            "; words/0/w/far (t::word/far): its position is not in its stream",
+        )
+    );
+    // An instance is a name: a type that has one is a structure and not
+    // one string, whether the file has the instance or not.
+    let library = words(plain(run(DIGIT, 1, None)));
+    assert_eq!(
+        told(&library, b"12;3;45;"),
+        r#"{"words":[{"w":{"far":59}},{"w":{"far":59}},{"w":{"far":59}}]}"#
+    );
+    assert_eq!(
+        told(&library, b"12;"),
+        r#"{"words":[{"w":{}}]}; words/0/w/far (t::word/far): its position is not in its stream"#
     );
 }

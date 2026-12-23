@@ -38,7 +38,9 @@
 //! that only says which piece comes. What it holds that has a name belongs
 //! to the field around it. A field that holds no name at all is one
 //! string, the bytes it read: a key of JSON, a number. Fixed bytes of a
-//! type that is text are a string too. Nothing read ahead is a field.
+//! type that is text are a string too. Nothing read ahead is a field. An
+//! instance is a name: a type that has one is a structure, in a file that
+//! is without the instance too.
 
 use std::collections::{BTreeSet, HashMap};
 
