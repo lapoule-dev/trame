@@ -72,7 +72,7 @@ fn every_engine_divides_what_is_handed_and_fails_by_zero_only_where_it_is_used()
     let parsers = parsers(DIVIDED);
     assert_eq!(
         agreed(&parsers, b"\x04\x01ab\x03cd").as_deref(),
-        Some(r#"{"d":4,"part":{"flag":1,"body":"6162","n":3},"x":"6364"}"#)
+        Some(r#"{"d":4,"part":{"flag":1,"body":"6162","n":3,"share":2},"x":"6364","per":2}"#)
     );
     // Neither quotient is used.
     assert_eq!(
@@ -84,7 +84,7 @@ fn every_engine_divides_what_is_handed_and_fails_by_zero_only_where_it_is_used()
     // The one given back is, by zero, were it not for the `?:`.
     assert_eq!(
         agreed(&parsers, b"\x08\x01a\x00c").as_deref(),
-        Some(r#"{"d":8,"part":{"flag":1,"body":"61","n":0},"x":"63"}"#)
+        Some(r#"{"d":8,"part":{"flag":1,"body":"61","n":0},"x":"63","per":1}"#)
     );
 }
 
@@ -192,11 +192,11 @@ fn every_engine_reads_a_real_archive_by_the_sizes_of_what_is_there() {
     assert_eq!(
         data,
         concat!(
-            r#"{"end":{"magic":"504b0506","body":"000000000200020"#,
+            r#"{"ofs_end":248,"end":{"magic":"504b0506","body":"000000000200020"#,
             r#"07b0000007d0000000000"},"first":{"magic":"504b0304","#,
             r#""head":"1400000000000000210"#,
             r#"0c9f6b5b0","len_packed":13,"len_plain":13,"len_name":9,"#,
-            r#""len_extra":0,"body":"68656c6c6f2c207472616d650a"}}"#
+            r#""len_extra":0,"start":0,"body":"68656c6c6f2c207472616d650a"}}"#
         )
     );
 }
@@ -443,24 +443,29 @@ fn every_engine_ends_the_last_part_where_the_file_ends() {
     assert_eq!(
         told(&parsers, b"\x04\x06\x00\xff\xaa\xbb\xcc\xdd"),
         concat!(
-            r#"{"parts":[{"ofs":4,"body":"aabb"},{"ofs":6,"body":"ccdd"},"#,
-            r#"{"ofs":0}]}"#
+            r#"{"parts":[{"ofs":4,"present":true,"is_last":false,"len":2,"body":"aabb"},"#,
+            r#"{"ofs":6,"present":true,"is_last":true,"len":2,"body":"ccdd"},"#,
+            r#"{"ofs":0,"present":false}]}"#
         )
     );
     assert_eq!(
         told(&parsers, b"\x04\x05\x06\x07\xaa\xbb\xcc\xdd"),
         concat!(
-            r#"{"parts":[{"ofs":4,"body":"aa"},{"ofs":5,"body":"bb"},"#,
-            r#"{"ofs":6,"body":"cc"},{"ofs":7,"body":"dd"}]}"#
+            r#"{"parts":[{"ofs":4,"present":true,"is_last":false,"len":1,"body":"aa"},"#,
+            r#"{"ofs":5,"present":true,"is_last":false,"len":1,"body":"bb"},"#,
+            r#"{"ofs":6,"present":true,"is_last":false,"len":1,"body":"cc"},"#,
+            r#"{"ofs":7,"present":true,"is_last":true,"len":1,"body":"dd"}]}"#
         )
     );
     // Parts that go backwards, or past the end: left out, the same by
     // every engine.
     let back = told(&parsers, b"\x07\x04\x00\xff\xaa\xbb\xcc\xdd");
-    assert!(
-        back.starts_with(r#"{"parts":[{"ofs":7},{"ofs":4,"body":"aabbccdd"},{"ofs":0}]}"#),
-        "{back}"
+    let read = concat!(
+        r#"{"parts":[{"ofs":7,"present":true,"is_last":false,"len":-3},"#,
+        r#"{"ofs":4,"present":true,"is_last":true,"len":4,"body":"aabbccdd"},"#,
+        r#"{"ofs":0,"present":false}]}"#
     );
+    assert!(back.starts_with(read), "{back}");
     assert!(back.contains("; parts/0/body (t::part/body): "), "{back}");
 }
 
@@ -513,7 +518,7 @@ fn every_engine_reads_a_long_array_of_elements_that_ask_for_the_next() {
     for at in 0..count {
         let (ofs, body) = (first + 2 * at, (at % 251, at % 7));
         let body = format!("{:02x}{:02x}", body.0, body.1);
-        wanted.push_str(&format!(r#"{{"ofs":{ofs},"body":"{body}"}},"#));
+        wanted.push_str(&format!(r#"{{"ofs":{ofs},"len":2,"body":"{body}"}},"#));
     }
     wanted.push_str(&format!(r#"{{"ofs":{}}}]}}"#, first + 2 * count));
     assert_eq!(told(&parsers, &input), wanted);

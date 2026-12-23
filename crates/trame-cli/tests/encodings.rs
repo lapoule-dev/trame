@@ -94,8 +94,15 @@ fn every_engine_gives_the_strings_of_the_suite_as_text() {
     let flat = format!(r#"{{"len_of_1":10,"str1":"Some ASCII",{strings}}}"#);
     let file = "str_encodings.bin";
     assert_eq!(of_the_suite(&suite, "str_encodings.ksy", file), flat);
-    // The computed instances of this one are not in the data.
-    assert_eq!(of_the_suite(&suite, "expr_str_encodings.ksy", file), flat);
+    // This one compares them, as `expr_str_encodings.kst` expects.
+    let compared = concat!(
+        r#""str1_eq":true,"str2_eq":true,"str3_eq":true,"str3_eq_str2":true,"#,
+        r#""str4_eq":true,"str4_gt_str_calc":true,"str4_gt_str_from_bytes":true"#
+    );
+    assert_eq!(
+        of_the_suite(&suite, "expr_str_encodings.ksy", file),
+        format!(r#"{{"len_of_1":10,"str1":"Some ASCII",{strings},{compared}}}"#)
+    );
     // Three strings in a structure, the first two in the encoding of the
     // description.
     assert_eq!(

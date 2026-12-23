@@ -449,11 +449,19 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     let read = |name: &str, file: &str| of_suite(&kaitai, name, file);
     assert_eq!(
         read("expr_bytes_cmp", "fixed_struct.bin").as_deref(),
-        Some(r#"{"one":"50","two":"41434b"}"#)
+        Some(concat!(
+            r#"{"one":"50","two":"41434b","ack":"41434b","ack2":"41434b32","hi_val":"9043","#,
+            r#""is_eq":true,"is_ne":false,"is_lt":true,"is_gt":false,"is_le":true,"#,
+            r#""is_ge":false,"is_lt2":false,"is_gt2":true}"#
+        ))
     );
     assert_eq!(
         read("expr_3", "fixed_struct.bin").as_deref(),
-        Some(r#"{"one":80,"two":"ACK"}"#)
+        Some(concat!(
+            r#"{"one":80,"two":"ACK","three":"@ACK","four":"_ACK_","is_str_eq":true,"#,
+            r#""is_str_ne":false,"is_str_lt":true,"is_str_gt":false,"is_str_le":true,"#,
+            r#""is_str_ge":false,"is_str_lt2":true,"test_not":true}"#
+        ))
     );
     // A choice on bytes whose only case is the default.
     assert_eq!(
@@ -495,7 +503,9 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     );
     let input = std::fs::read(kaitai.join("tests/src/bcd_user_type_be.bin")).unwrap();
     let data = agreed(&parsers(&source), &input).expect("twelve bytes");
-    assert!(data.contains(r#""b4":120},"same":"","rest":"#), "{data}");
+    let digits = r#""b4":120,"d1":1,"d2":2,"d3":3,"d4":4,"d5":5,"d6":6,"d7":7,"d8":8,"#;
+    let digits = format!(r#"{digits}"as_str":"12345678"}},"same":"","rest":"#);
+    assert!(data.contains(&digits), "{data}");
     let source = described_in(
         "ASCII",
         "seq:\n  - id: seq_str\n    type: str\n    size: 5\n  - id: seq_int\n    type: u1\n  - id: int\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=97\"'\n  - id: str\n    size: 0\n    if: 'f\"abc={seq_str}\" == \"abc=foo|b\"'\n  - id: other\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=foo|b\"'\n  - id: rest\n    size-eos: true\n",
@@ -518,7 +528,9 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     let data = agreed(&parsers(&source), &input).expect("four bytes");
     assert!(data.starts_with(r#"{"b":"50","a":"41434b","#), "{data}");
     assert_eq!(relations(&data), expected(Ordering::Less));
-    assert!(data.ends_with(r#","low":"","high":""}"#), "{data}");
+    let computed = r#""ack2":"41434b32","hi_val":"9043"}"#;
+    let end = format!(r#","low":"","high":"",{computed}"#);
+    assert!(data.ends_with(&end), "{data}");
 }
 
 /// The parsers of a description of the gallery, and a file of the corpus

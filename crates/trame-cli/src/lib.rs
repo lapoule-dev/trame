@@ -24,6 +24,12 @@
 //! would be in the data, its name and why. They are not the instances
 //! that no file has, [`Parser::unread`], which the plan cannot read yet.
 //!
+//! What the description computes (`value`) is in the data too, worked out
+//! once the fields are found ([`trame_core::computed`]): no engine has a
+//! part in it. An instance that cannot be worked out is not in the data,
+//! and [`Data::uncomputed`] says which, where and why. Checking a file
+//! computes nothing.
+//!
 //! A description may decode bytes with a function that it names and does
 //! not define (`process: nested.custom_fx(7)`). It is written in Rust and
 //! given to the parser by that name, with [`Parser::new_with`] or
@@ -62,6 +68,7 @@
 mod marks;
 mod why;
 
+pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions};
 pub use why::{Tried, Why};
@@ -70,7 +77,9 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use trame_core::json::{Malformed, json};
+use trame_core::computed::Known;
+use trame_core::expr;
+use trame_core::json::{Malformed, Unwritten, Written, json, with_computed};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
 use trame_core::plan::{self, Parsed, Plan, Span};
@@ -189,6 +198,8 @@ pub enum Failed {
     Run(plan::Error),
     /// The fields the engine found are not those of a run of the plan.
     Fields(Malformed),
+    /// What its description computes takes too many steps to work out.
+    Computed(TooMuch),
 }
 
 impl fmt::Display for Failed {
@@ -196,6 +207,7 @@ impl fmt::Display for Failed {
         match self {
             Failed::Run(error) => write!(f, "{error}"),
             Failed::Fields(error) => write!(f, "{error}"),
+            Failed::Computed(error) => write!(f, "{error}"),
         }
     }
 }
@@ -249,6 +261,9 @@ pub struct Data {
     /// The instances that are not in the data: they could not be read in
     /// this file, and nothing asked for them. In the order of the data.
     pub left_out: Vec<LeftOut>,
+    /// The computed instances that are not in the data: they could not be
+    /// worked out for this file.
+    pub uncomputed: Vec<Uncomputed>,
 }
 
 /// What checking a file gave.
@@ -266,6 +281,13 @@ pub struct Checked {
 /// The parser of one description.
 pub struct Parser {
     lowered: Lowered,
+    /// The description as it was given, and what each parameter of its
+    /// first type was.
+    library: Library,
+    given: Vec<expr::Value>,
+    /// What is known of what the description computes, when it computes
+    /// something: found out for the first data that is written.
+    known: OnceLock<Option<Arc<Known>>>,
     /// Whether an instance may be left out of a file.
     leaves: bool,
     /// Runs the plan of the description.
@@ -368,6 +390,9 @@ impl Parser {
         let marks = runner(marks::marks(&lowered))?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
+            library: library.clone(),
+            given: given.values().to_vec(),
+            known: OnceLock::new(),
             leaves: lowered.fields.iter().any(mark),
             lowered,
             fields,
@@ -544,6 +569,24 @@ impl Parser {
         (unmarked, places)
     }
 
+    /// The data of a file from its fields, with what is computed from them.
+    fn written(&self, parsed: &Parsed, input: &[u8]) -> Result<Written, Failed> {
+        let known = || {
+            let known = Known::of(&self.library, &self.lowered)?;
+            Some(Arc::new(known.given(self.given.clone())))
+        };
+        let Some(known) = self.known.get_or_init(known) else {
+            let json = json(&self.lowered, parsed, input).map_err(Failed::Fields)?;
+            let uncomputed = Vec::new();
+            return Ok(Written { json, uncomputed });
+        };
+        let of = (&self.library, known);
+        with_computed(of, &self.lowered, parsed, input).map_err(|why| match why {
+            Unwritten::Malformed(error) => Failed::Fields(error),
+            Unwritten::TooMuch(error) => Failed::Computed(error),
+        })
+    }
+
     /// What a file holds: how many of its bytes the description reads and
     /// its data as JSON, or nothing when the file is not what the
     /// description says. See [`Parser::data`].
@@ -557,11 +600,12 @@ impl Parser {
         let Some(parsed) = self.fields(input).map_err(Failed::Run)? else {
             return Ok(None);
         };
-        let json = json(&self.lowered, &parsed, input).map_err(Failed::Fields)?;
+        let written = self.written(&parsed, input)?;
         Ok(Some(Data {
             end: parsed.end,
-            json,
+            json: written.json,
             left_out: self.left_out(&parsed),
+            uncomputed: written.uncomputed,
         }))
     }
 }

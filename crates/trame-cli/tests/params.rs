@@ -492,7 +492,8 @@ fn the_descriptions_of_the_gallery_are_read_with_their_values() {
             &["num_digits=8", "bits_per_digit=8", "is_le=false"],
             "digits"
         ),
-        "{\"digits\":[0,0,0,3,1,3,3,7]}\n"
+        "{\"digits\":[0,0,0,3,1,3,3,7],\"as_int\":31337,\"as_int_le\":73313000,\
+         \"last_idx\":7,\"as_int_be\":31337}\n"
     );
     assert_eq!(
         read(
@@ -500,21 +501,25 @@ fn the_descriptions_of_the_gallery_are_read_with_their_values() {
             &["num_digits=8", "bits_per_digit=4", "is_le=true"],
             "packed"
         ),
-        "{\"digits\":[7,3,3,1,3,0,0,0]}\n"
+        "{\"digits\":[7,3,3,1,3,0,0,0],\"as_int\":31337,\"as_int_le\":31337,\
+         \"last_idx\":7,\"as_int_be\":73313000}\n"
     );
-    let udp =
-        r#"{"body":{"src_port":53,"dst_port":54,"length":11,"checksum":4660,"body":"78797a"}}"#;
+    let udp = concat!(
+        r#"{"body":{"src_port":53,"dst_port":54,"length":11,"checksum":4660,"#,
+        r#""body":"78797a"},"protocol":{"name":"udp","value":17}}"#
+    );
     let body = "network/protocol_body.ksy";
     assert_eq!(
         read(body, &["protocol_num=17"], "datagram"),
         format!("{udp}\n")
     );
-    // The options that a datagram follows read the first type again.
+    // The options that a datagram follows read the first type again, with
+    // a number of their own.
     assert_eq!(
         read(body, &["protocol_num=0"], "hop"),
         format!(
             "{{\"body\":{{\"next_header_type\":17,\"hdr_ext_len\":4,\"body\":\"616263\",\
-             \"next_header\":{udp}}}}}\n"
+             \"next_header\":{udp}}},\"protocol\":{{\"name\":\"hopopt\",\"value\":0}}}}\n"
         )
     );
 }
