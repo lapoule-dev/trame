@@ -1,19 +1,42 @@
 //! Divisions that may be by zero: a number of a plan never fails by itself,
 //! so a check goes before the operation that works one out.
+//!
+//! A value that a structure gives back, or is handed from above, is worked
+//! out whether it is used or not, where Kaitai works it out only if it is
+//! used. A check there would fail a file for a value that nothing asks
+//! for. So such a value divides by a divisor that is never zero
+//! ([`sound`]), and a second number says whether it is there: where the
+//! divisor was zero it is not, and whoever uses the value fails then, as
+//! for an element that is not in its array.
 
 use crate::plan::build::check;
 use crate::plan::{Num, NumOp, Op};
 
 use super::fields::nothing;
+use super::scope::Scope;
 
-/// Whether a divisor may be zero: all but a constant other than zero, and
-/// 1 shifted left, which keeps its bit however far it goes.
+/// Whether a divisor may be zero: all but a constant other than zero, 1
+/// shifted left, which keeps its bit however far it goes, and a divisor
+/// made [`sound`].
 fn may_be_zero(divisor: &Num) -> bool {
     match divisor {
         Num::Const(by) => *by == 0,
         Num::Bin(NumOp::Shl, one, _) => **one != Num::Const(1),
+        Num::Bin(NumOp::Or, by, zero) => **zero != Num::clone(by).is(0),
         _ => true,
     }
+}
+
+/// The divisor of a value that is worked out whether it is used or not:
+/// itself, or 1 where it is zero, and the value is then said not to be
+/// there. Any other divisor is left as it is: a check goes before the
+/// operation that divides by it ([`guard`]).
+pub(super) fn sound(scope: &mut Scope, by: Num) -> Num {
+    if scope.doubt.is_none() || !may_be_zero(&by) {
+        return by;
+    }
+    scope.demand(by.clone().is_not(0), Vec::new());
+    by.clone() | by.is(0)
 }
 
 /// Adds the divisors of a number that may be zero, each once.
@@ -107,6 +130,26 @@ mod tests {
             at(slot(0) / slot(1), slot(2) % slot(3), inside),
         ]);
         assert_eq!(op, expected);
+    }
+
+    /// A divisor that is 1 where it would be zero has nothing to check, and
+    /// only that one: a number that is another's where it is zero may
+    /// still be zero.
+    #[test]
+    fn a_divisor_that_is_one_where_it_is_zero_is_not_guarded() {
+        let made = |by: Num| by.clone() | by.is(0);
+        let sound = slot(0) / made(slot(1)) + slot(2) % made(slot(3) + slot(4));
+        assert!(!divides(&sound));
+        let mut op = skip(sound.clone());
+        guard(&mut op);
+        assert_eq!(op, skip(sound.clone()));
+        assert_eq!(under(sound.clone(), &slot(9)), sound);
+        let other = slot(0) / (slot(1) | slot(2).is(0));
+        assert!(divides(&other));
+        let mut op = skip(other.clone());
+        guard(&mut op);
+        let divisor = slot(1) | slot(2).is(0);
+        assert_eq!(op, Op::Seq(vec![check(divisor.is_not(0)), skip(other)]));
     }
 
     /// Under a condition only a divisor that may be zero is changed: a sum,

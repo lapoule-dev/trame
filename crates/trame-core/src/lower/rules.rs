@@ -8,8 +8,7 @@ use crate::plan::build::case;
 use crate::plan::{MAX_SLOTS, Num, Op, Rule};
 use crate::prim::Order;
 
-use super::divisions::{divides, guard};
-use super::refusals::HANDED;
+use super::divisions::guard;
 use super::scope::{It, Scope};
 use super::{Key, Lowerer};
 
@@ -148,11 +147,7 @@ impl<'a> Lowerer<'a> {
             scope.flush(&mut whole);
             body = Op::Seq(whole);
         }
-        // It is worked out whether a caller comes to use it or not, so
-        // nothing there can stand for the error of a division by zero.
-        if gives.iter().any(divides) {
-            self.refuse(&scope, HANDED);
-        }
+        body = self.ahead_first(&mut scope, params, body);
         guard(&mut body);
         if gives.len() > MAX_SLOTS {
             let construct = format!("type/more than {MAX_SLOTS} values given back");

@@ -31,10 +31,10 @@ repository: each description carries its own licence.
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
 | **Lowered to a plan** | **181** | **93.3 %** |
-| of which nothing is left unread | 160 | 82.5 % |
+| of which nothing is left unread | 169 | 87.1 % |
 | Refused | 13 | 6.7 % |
 
-Thirteen measures were taken, each with the command above:
+Fourteen measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -51,6 +51,7 @@ Thirteen measures were taken, each with the command above:
 | With bytes decoded first (`process`) | 180 (92.8 %) | 152 |
 | With a structure named through its holder, and more of `valid` | 181 (93.3 %) | 154 |
 | With instances that have no position, and more of their streams | 181 (93.3 %) | 160 |
+| With values handed between structures | 181 (93.3 %) | 169 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -80,7 +81,11 @@ six instances of `ubifs` unread: five of them are read, and the one of
 lowered, and six more leave nothing unread: an instance with no
 position kept instances of 6 descriptions unread, the stream of an
 instance those of 3, and an instance that only looked defined by
-itself one of `resource_fork` (brief, section 14, point 65).
+itself one of `resource_fork` (brief, section 14, point 65). At the
+fourteenth nine more leave nothing unread: a division handed to
+another structure, a field that is read later, the size of what an
+instance reads and an element read again inside itself kept instances
+of 11 descriptions unread (point 66).
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -94,8 +99,8 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 21 of the 181 plans leave
-some unread, 31 instances in all. What keeps each of them out is told
+expression needs it, and the plan says which: 12 of the 181 plans leave
+some unread, 20 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
@@ -104,7 +109,7 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| More than 16 numbers kept by a rule | 3 | 1 |
+| More than 16 numbers kept by a rule | 3 | 2 |
 | Parameters on the first type | 3 | 2 |
 
 The three descriptions that take parameters on their first type are
@@ -119,25 +124,25 @@ longer stops, `zchunk` and `gguf`, now stop there among other things.
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 21
-descriptions and their 31 instances:
+are read. The second table of the output counts it, for the 12
+descriptions and their 20 instances:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| More than 16 numbers kept by a rule | 5 | 5 | 3 |
-| A division handed to another structure | 4 | 5 | 3 |
-| A field that is not read yet | 4 | 7 | 3 |
-| The size of what has no fixed size | 2 | 5 | 1 |
+| More than 16 numbers kept by a rule | 5 | 11 | 4 |
 | A structure as a value | 2 | 3 | 0 |
-| An element read again inside itself | 2 | 2 | 2 |
 | A plan nested more than 32 deep | 2 | 2 | 2 |
-| The greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number, an instance asked for by what is read in it | 1 each | 1 each | 4 in all |
+| The greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number | 1 each | 1 each | 4 in all |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 18 of the 21. An instance kept by two
-constructs counts under both: the column sums to 35. At the twelfth
+that construct and no other: 10 of the 12. An instance kept by two
+constructs counts under both: the column sums to 21. At the twelfth
 measure there were 27 descriptions and 46 instances, and the first
-line was an instance with no position, 10 instances in 6 descriptions.
+line was an instance with no position, 10 instances in 6 descriptions;
+at the thirteenth, 21 descriptions and 31 instances. More than half of
+what is left, 13 instances of 7 descriptions, now waits for a limit of
+a plan and for no construct of the grammar: 16 numbers kept by a rule,
+32 levels.
 
 A refusal is found where its construct is, and that is often not in the
 instance. `elf::endian_elf/section_names` was kept, until the twelfth
@@ -193,7 +198,41 @@ yet (`microsoft_pe`), and 32 levels, alone in the way of `mach_o` and
 from inside a section that the instance holding those names reads:
 Kaitai reads an instance when it is asked for and so reads the outer
 one whole first; a plan reads the instances of a structure with the
-structure, and refuses it by a name of its own.
+structure, and refused it by a name of its own until the fourteenth
+measure.
+
+## Values handed between structures
+
+Since the fourteenth measure (brief, section 14, point 66):
+
+- a division is handed to another structure: the divisor is made safe
+  where the value is handed, and whoever uses the value fails when it
+  was zero;
+- an instance that nothing names where sequences are read is handed
+  what it asks of the structures above it once they are read to their
+  end: a field that comes later, the whole of an array of which a part
+  was read. The rule that hands it reads itself ahead first;
+- an instance read at a position has the size its description says, as
+  a field has, and a field of no byte under a condition leaves its type
+  a size;
+- an element of an array that is read again for another is read for
+  what it gives back alone.
+
+| Description | Instances unread, before | After | What is left in the way |
+|---|---:|---:|---|
+| `font/pcf_font` | 3 | 0 | |
+| `log/mcap` | 4 | 0 | |
+| `filesystem/vdi`, `vfat`, `ext2` | 1 each | 0 | |
+| `serialization/chrome_pak`, `firmware/broadcom_trx`, `game/dune_2_pak` | 1 each | 0 | |
+| `executable/microsoft_pe` | 1 | 0 | |
+| `hardware/mifare/mifare_classic` | 4 | 3 | the sixteenth number of a rule, a structure as a value |
+| `executable/elf` | 2 | 6 | the sixteenth number of a rule |
+| `filesystem/tplink_minifs` | 2 | 2 | the sixteenth number of a rule, where it was a field not read yet |
+
+`elf` leaves more unread because more of it is read: its plan has 53
+rules and 237 fields where it had 23 and 137, and the six instances it
+leaves each need a seventeenth number in their rule. `gguf`, which
+stays refused, is now refused for that limit alone.
 
 ## Casts
 

@@ -9,12 +9,12 @@ use crate::plan::build::{num, slot};
 use super::Lowerer;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
-use super::divisions::under;
+use super::divisions::{sound, under};
 use super::fields::{integer, sort};
 use super::instances::circular;
 use super::names::Found;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
-use super::refusals::NEVER;
+use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
 use super::streams::spread;
 
@@ -145,8 +145,14 @@ impl Lowerer<'_> {
             return match (op, power) {
                 (BinOp::Div, Some(by @ 1..)) => a >> i64::from(by.trailing_zeros()),
                 (_, Some(by @ 1..)) => a & (by - 1),
-                (BinOp::Div, _) => a / self.num(scope, b),
-                _ => a % self.num(scope, b),
+                (op, _) => {
+                    let by = self.num(scope, b);
+                    let by = sound(scope, by);
+                    match op {
+                        BinOp::Div => a / by,
+                        _ => a % by,
+                    }
+                }
             };
         }
         let a = self.num(scope, a);
@@ -248,7 +254,10 @@ impl Lowerer<'_> {
         if index >= after {
             self.reach(scope, index - after);
         } else if index >= scope.known() {
-            return self.bad(scope, "expr/field that is not read yet");
+            return match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            };
         }
         if self.kept.insert((scope.ty, name.to_string())) {
             self.changed = true;
@@ -337,7 +346,10 @@ impl Lowerer<'_> {
                 if first != "_" && field >= ty.seq.len() {
                     self.reach(scope, field - ty.seq.len());
                 } else if first != "_" && field >= scope.known() {
-                    return self.bad(scope, "expr/field that is not read yet");
+                    return match self.later(scope) {
+                        Some(later) => later,
+                        None => self.bad(scope, NOT_YET),
+                    };
                 }
                 return self.given(scope, field, rest);
             }

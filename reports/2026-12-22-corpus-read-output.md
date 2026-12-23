@@ -60,11 +60,11 @@ sizes.
 
 - Engines agree: 268 of 268 files both ran on
 - Read whole by both: 126 with no instance left out, 0 with instances left out
-- Read in part by both: 99 with no instance left out, 14 with instances left out
-- Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
+- Read in part by both: 97 with no instance left out, 16 with instances left out
+- Instances left out: 624 in 16 files; not told in 1 files; the runs differ in 0 files
 - Data: 229 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 129 of 229 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4104829 of 7220849
+- Explained whole: 132 of 229 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4108094 of 7220849
 
 ## Types
 
@@ -92,29 +92,29 @@ sizes.
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
 | `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
-| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 1 | 7126 of 10624 |
+| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 6 | 1 | 10316 of 10624 |
 | `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
 | `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 1 | 1 | 2948 of 54298 |
 | `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 156222 of 537387 |
-| `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 274660 of 276423 |
+| `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 274667 of 276423 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 398 of 688 |
 | `executable/swf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 820 of 820 |
 | `filesystem/amlogic_emmc_partitions.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 690 of 1304 |
 | `filesystem/apm_partition_table.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/cramfs.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 4096 of 4096 |
-| `filesystem/ext2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | - | - |
+| `filesystem/ext2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/gpt_partition_table.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/iso9660.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | - | - |
 | `filesystem/luks.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/lvm2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/mbr_partition_table.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 512 of 5120 |
-| `filesystem/vfat.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | - | - |
+| `filesystem/vfat.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/vmware_vmdk.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 156830 of 393216 |
 | `filesystem/zx_spectrum_tap.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 63 of 63 |
 | `firmware/ines.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 49184 of 49184 |
 | `firmware/uf2.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
 | `font/grub2_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 214585 of 214597 |
-| `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 18836 of 333416 |
+| `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 18836 of 333416 |
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 852 of 372120 |
 | `game/allegro_dat.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 0 | - | - |
 | `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 154251 of 154251 |
@@ -180,7 +180,7 @@ sizes.
 | `security/openpgp_message.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 1183 of 1183 |
 | `serialization/asn1/asn1_der.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 2430 of 2430 |
 | `serialization/bson.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 294 of 321 |
-| `serialization/chrome_pak.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 109 of 177 |
+| `serialization/chrome_pak.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 177 of 177 |
 | `serialization/google_protobuf.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 549 of 549 |
 | `serialization/microsoft_cfb.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 4992 of 81408 |
 | `serialization/msgpack.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 378 of 378 |
@@ -258,8 +258,8 @@ sizes.
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | 64 | no match | no match | yes | - | - |
 | `executable/dos_mz.ksy` | `newexecutable.exe` | 1462 | part: 128 | part: 128 | yes | same | 128 |
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same | 76 |
-| `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 645 |
-| `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 6405 |
+| `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 977 |
+| `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 9263 |
 | `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | whole | whole | yes | same | 278 |
 | `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
@@ -269,7 +269,7 @@ sizes.
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | part: 48 | part: 48 | yes | same | 4267 |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | part: 48 | part: 48 | yes | same | 4180 |
 | `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | part: 64 | part: 64 | yes | same | 64 |
-| `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | 273083 | part: 64 | part: 64 | yes | same | 272124 |
+| `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | 273083 | part: 64 | part: 64 | yes | same | 272131 |
 | `executable/microsoft_pe.ksy` | `test_data/test_pe.exe` | 3072 | part: 64 | part: 64 | yes | same | 2472 |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/01_dead_code.pyc` | 275 | whole | whole | yes | same | 275 |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/02_complex.pyc` | 144 | part: 58 | part: 58 | yes | same | 58 |
@@ -428,8 +428,8 @@ sizes.
 | `media/stl.ksy` | `test/models/STL/3DSMaxExport.STL` | 100084 | whole | whole | yes | same | 100084 |
 | `media/wav.ksy` | `wav.wav` | 44 | whole | whole | yes | same | 44 |
 | `media/wav.ksy` | `Lib/test/audiodata/pluck-pcm16.wav` | 13370 | whole | whole | yes | same | 13370 |
-| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | - | - | - |
-| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
 | `network/bitcoin_transaction.ksy` | `format/bitcoin/testdata/tx_b941ddad.dat` | 359 | part: 234 | part: 234 | yes | same | 234 |
 | `network/dns_packet.ksy` | `format/dns/testdata/cern-rsp` | 80 | whole | whole | yes | same | 80 |
 | `network/dns_packet.ksy` | `format/dns/testdata/chained-ptr` | 65 | whole | whole | yes | same | 65 |
@@ -454,9 +454,9 @@ sizes.
 | `serialization/asn1/asn1_der.ksy` | `src/crypto/x509/testdata/nist-pkits/certs/ValidGeneralizedTimenotAfterDateTest8EE.crt` | 925 | whole | whole | yes | same | 925 |
 | `serialization/asn1/asn1_der.ksy` | `format/asn1/testdata/openssl.rsa.key.der` | 609 | whole | whole | yes | same | 609 |
 | `serialization/bson.ksy` | `format/bson/testdata/test.bson` | 321 | whole | whole | yes | same | 294 |
-| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v4.pak` | 63 | part: 39 | part: 39 | yes | same | 39 |
-| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5-utf16.pak` | 50 | part: 30 | part: 30 | yes | same | 30 |
-| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5.pak` | 64 | part: 40 | part: 40 | yes | same | 40 |
+| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v4.pak` | 63 | part: 39 | part: 39 | yes | same | 63 |
+| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5-utf16.pak` | 50 | part: 30 | part: 30 | yes | same | 50 |
+| `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5.pak` | 64 | part: 40 | part: 40 | yes | same | 64 |
 | `serialization/google_protobuf.ksy` | `format/protobuf/testdata/golden_message` | 531 | whole | whole | yes | same | 531 |
 | `serialization/google_protobuf.ksy` | `format/protobuf/testdata/signed_and_nested` | 18 | whole | whole | yes | same | 18 |
 | `serialization/microsoft_cfb.ksy` | `tests/images/test-ole-file.doc` | 22016 | part: 512 | part: 512 | yes | same | 1920 |
@@ -515,9 +515,11 @@ is not told.
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | part: 48 | part: 48 | 1 |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | part: 48 | part: 48 | 1 |
 | `executable/microsoft_pe.ksy` | `portableexecutable.exe` | part: 64 | part: 64 | 1 |
+| `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | part: 64 | part: 64 | 557 |
 | `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | part: 76 | part: 76 | 1 |
 | `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | part: 0 | part: 0 | 2 |
 | `filesystem/lvm2.ksy` | `test_data/lvm.raw` | part: 4120 | part: 4120 | 2 |
+| `filesystem/vfat.ksy` | `test_data/fat12.raw` | part: 62 | part: 62 | 1 |
 | `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | part: 152 | part: 152 | 6 |
 | `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | part: 152 | part: 152 | 6 |
 | `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | part: 152 | part: 152 | 6 |

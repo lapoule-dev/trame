@@ -14,7 +14,17 @@ pub(super) const UNNAMED: &str = "expr/element that takes what cannot be named f
 
 pub(super) const NEVER: &str = "expr/cast to a type that is never read there";
 
-pub(super) const HANDED: &str = "expr/division handed to another structure";
+/// A field that comes later, asked for where the sequence of whoever asks
+/// is read: Kaitai has nothing there yet.
+pub(super) const NOT_YET: &str = "expr/field that is not read yet";
+
+/// An element that reading it again would read again, without end: it is
+/// asked for where sequences are read.
+pub(super) const AGAIN_INSIDE: &str = "expr/element read again inside itself";
+
+/// A type that hands a field before it has read it, and may be inside
+/// itself.
+pub(super) const LATER_INSIDE: &str = "expr/field that is read later, in a structure inside itself";
 
 impl Lowerer<'_> {
     pub(super) fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {

@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1319, of which 1288 hold
-- Asserts that the data alone does not settle: 311, of which the engines confirm 143
+- Asserts judged on bytes that were read: 1319, of which 1291 hold
+- Asserts that the data alone does not settle: 308, of which the engines confirm 143
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -26,8 +26,8 @@ be lowered.
 | the engines give up | 1 |
 | specification not read | 0 |
 | refused | 26 |
-| not judged | 10 |
-| passes | 282 |
+| not judged | 9 |
+| passes | 283 |
 
 ## What stands in the way
 
@@ -113,7 +113,7 @@ None.
 
 | What is not evaluated | Specifications | Asserts |
 |---|---:|---:|
-| `instance that the parser leaves unread` | 4 | 11 |
+| `instance that the parser leaves unread` | 3 | 8 |
 | `text in IBM437, which trame gives as bytes` | 3 | 5 |
 | `text in SJIS, which trame gives as bytes` | 3 | 4 |
 | `` evaluator: no `to_s` on array `` | 1 | 3 |
@@ -154,7 +154,6 @@ None.
 | `expr/array: max` | 1 | 3 |
 | `expr/array: min` | 1 | 3 |
 | `expr/cast to a type that is not found` | 1 | 3 |
-| `expr/field that is not read yet` | 1 | 3 |
 | `enum/value not found` | 1 | 2 |
 | `expr/bytes compared with no constant` | 1 | 2 |
 | `expr/bytes: last` | 1 | 2 |
@@ -313,7 +312,7 @@ that the engines do not confirm, for the constructs named after.
 | `instance_in_repeat_expr` | passes | 5 of 5 | 0 |  |
 | `instance_in_repeat_until` | passes | 6 of 6 | 0 |  |
 | `instance_in_sized` | passes | 10 of 10 | 0 |  |
-| `instance_io_user` | not judged | 1 of 4 | 0 | instance that the parser leaves unread |
+| `instance_io_user` | passes | 4 of 4 | 0 |  |
 | `instance_io_user_earlier` | passes | 16 of 16 | 0 |  |
 | `instance_std` | passes | 1 of 1 | 0 |  |
 | `instance_std_array` | passes | 7 of 7 | 0 |  |

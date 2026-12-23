@@ -87,6 +87,14 @@
 //! that is not there, a second number says so, and whoever uses the value
 //! fails then.
 //!
+//! A structure is handed what it asks for when it is read. What only its
+//! instances ask for, and nothing names where sequences are read, Kaitai
+//! works out once everything is read: a field that comes after the
+//! structure, or the whole of the array it is in. The structure that
+//! hands such a value reads itself ahead for it first, and an element
+//! that is read again for another is read for what it gives alone: see
+//! `later`.
+//!
 //! The span of a bit field is the bytes that hold its bits, so two bit
 //! fields may share a byte, and its number is worked out from those bytes:
 //! nine of them for 64 bits that do not start a byte. Kaitai keeps with a
@@ -201,9 +209,10 @@
 //!   element that is empty fails.
 //! - A division or a remainder by zero is no match, as Kaitai stops there
 //!   with an error: only where Kaitai works it out, so not in the side of a
-//!   `?:`, an `and` or an `or` that it leaves alone. One that may be by zero
-//!   is refused in a value that a structure gives back or is handed from
-//!   above, which Kaitai works out only if it is used.
+//!   `?:`, an `and` or an `or` that it leaves alone. In a value that a
+//!   structure gives back or is handed from above, which Kaitai works out
+//!   only if it is used, a second number says that the divisor was zero,
+//!   and whoever uses the value fails then.
 //! - A computed instance is a number whatever its `if` says.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
@@ -258,6 +267,7 @@ mod fields;
 mod floats;
 mod holders;
 mod instances;
+mod later;
 mod left_out;
 mod lists;
 mod names;
@@ -284,8 +294,8 @@ pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 
 use crate::expr::Expr;
 use crate::model::{Library, Type};
-use crate::plan::build::call;
-use crate::plan::{Num, Plan, Rule};
+use crate::plan::build::call_into;
+use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
 use constants::Fixed;
@@ -586,6 +596,8 @@ struct Lowerer<'a> {
     texts: text::Texts,
     /// The composites of the library, and their uses.
     composites: composites::Composites,
+    /// What is asked for later than it is handed.
+    later: later::Later,
 }
 
 impl<'a> Lowerer<'a> {
@@ -649,6 +661,7 @@ impl<'a> Lowerer<'a> {
             casts: 0,
             texts: text::Texts::default(),
             composites: composites::Composites::default(),
+            later: later::Later::default(),
         };
         // The types of every use of a composite are types like the others
         // from here on.
@@ -672,6 +685,7 @@ impl<'a> Lowerer<'a> {
         self.refused.clear();
         self.aside.clear();
         self.again.clear();
+        self.later.again();
         self.written_again();
         // Nobody calls the first type: nothing can be handed to it.
         if !self.nodes[root].ty.params.is_empty() {
@@ -691,19 +705,25 @@ impl<'a> Lowerer<'a> {
             self.rules[index] = Some(self.body(key));
         }
         if given > 0 {
+            // What the first type gives back, it gives to itself.
+            let gives = self.rules[first]
+                .as_ref()
+                .map_or(0, |rule| rule.gives.len());
             self.rules[0] = Some(Rule {
                 name: self.nodes[root].path.clone(),
                 params: 0,
                 slots: 0,
-                body: call(first, vec![Num::Pos; given]),
+                body: call_into(first, self.first_handed(key), vec![None; gives]),
                 gives: Vec::new(),
             });
         }
+        self.tell_between();
         !self.changed
     }
 
     fn finish(mut self) -> Result<(Lowered, Aside), Vec<Unsupported>> {
         self.refuse_endless();
+        self.refuse_ahead_inside();
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }

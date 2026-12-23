@@ -249,10 +249,10 @@ crates/
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for
                 each concern (numbers, arrays, instances and their
-                streams, bit fields, casts, text, composites, `process`,
-                roots and parents, the order of bytes and of floats,
-                ...), so that two
-                workers seldom meet in one file;
+                streams, values handed once a structure is read whole,
+                bit fields, casts, text, composites, `process`, roots
+                and parents, the order of bytes and of floats, ...), so
+                that two workers seldom meet in one file;
                 the instances a file was read without (`left_out`), and
                 why an instance that no plan reads is not read
     expr        expression language: parser, storage form and its

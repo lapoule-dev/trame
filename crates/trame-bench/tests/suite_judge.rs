@@ -230,8 +230,8 @@ instances:
 
 #[test]
 fn what_cannot_be_asked_from_around_is_asked_at_the_end_of_the_first_type() {
-    // A division that may be by zero is not handed from one structure to
-    // another: the first type works it out itself.
+    // A division is handed from one structure to another, so it is asked
+    // from around as anything else.
     let fields = "seq:\n  - {id: n, type: u1}\n  - {id: d, type: u1}\n";
     let ratio = "instances:\n  ratio: {value: n / d}\n";
     let description = format!("{fields}{ratio}");
@@ -253,15 +253,17 @@ fn what_cannot_be_asked_from_around_is_asked_at_the_end_of_the_first_type() {
     assert_eq!(refused(&neither[0]), ["expr/method: to_s"]);
 
     // A first type that is read again cannot take one more field: every
-    // structure of it would ask, and the second has another ratio. What
-    // stood in the way around is said.
+    // structure of it would ask, and the second has another ratio. From
+    // around, the first structure alone is asked.
     let again = format!("{fields}  - {{id: next, type: t, if: n == 9}}\n{ratio}");
-    let judged = judged("division-again", &again, &[9, 3, 8, 2], &said);
-    assert_eq!(judged[0].verdict, Verdict::Holds, "{judged:?}");
-    assert_eq!(
-        refused(&judged[0]),
-        ["expr/division handed to another structure"]
+    confirmed(&judged("division-again", &again, &[9, 3, 8, 2], &said));
+    let denied = judged(
+        "division-again-denied",
+        &again,
+        &[9, 3, 8, 2],
+        &[("ratio", "4")],
     );
+    assert_eq!(denied[0].engines, Engines::Deny, "{denied:?}");
 }
 
 #[test]

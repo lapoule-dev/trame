@@ -40,6 +40,7 @@ impl Lowerer<'_> {
     /// Writes what reads an instance that an expression names, once, before
     /// the field being written.
     pub(super) fn reach(&mut self, scope: &mut Scope, index: usize) {
+        self.names_instance(scope, index);
         self.read_at(scope, index, true);
     }
 
@@ -157,7 +158,10 @@ impl Lowerer<'_> {
             // What the instance needs was put aside: this is what reads it.
             let own = self.attr(scope, attr);
             match leaving {
-                true => ops.push(self.or_left(scope, index, own, place, flag)),
+                true => {
+                    let tried = self.or_left(scope, index, own, place, flag);
+                    ops.push(self.tried(scope, flag, tried));
+                }
                 false => ops.extend(own),
             }
         }
@@ -393,10 +397,12 @@ pub(super) const INSIDE: &str = "what is read in it";
 /// Kaitai works an instance out when it is asked for. One whose own keys
 /// ask for it, straight or through other instances, never ends: it is
 /// defined by itself. One that a structure read in it asks for is another
-/// matter: where the one that asks is an instance of that structure,
-/// Kaitai works it out later, when the outer one is read whole. A plan
-/// reads the instances of a structure with the structure, so it would need
-/// the outer one while it reads it: refused too, by a name of its own.
+/// matter. Where what asks is an instance of that structure that nothing
+/// names where sequences are read, Kaitai works it out later, when the
+/// outer one is read whole, and so does a plan: the structure is handed
+/// what it asks for once the outer one is read to its end, and this is
+/// not reached. Where the sequence of that structure asks, the outer one
+/// is needed while it is read: refused too, by a name of its own.
 pub(super) fn circular(expanding: &[String], id: &str) -> Option<&'static str> {
     let at = expanding.iter().position(|one| one == id)?;
     let inside = expanding[at..].iter().any(|one| one == INSIDE);

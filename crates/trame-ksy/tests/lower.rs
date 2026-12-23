@@ -1855,7 +1855,7 @@ instances:
 }
 
 #[test]
-fn a_division_handed_to_another_structure_is_refused() {
+fn a_division_handed_to_another_structure_is_lowered() {
     let source = |lines: &str| {
         format!(
             "
@@ -1891,26 +1891,20 @@ types:
 "
         )
     };
-    let handed = "expr/division handed to another structure";
-    // Given back to the structure above.
-    assert_eq!(
-        refused(&source("part.share")),
-        [format!("t::part: {handed}")]
-    );
+    // Given back to the structure above: what a zero divisor does is in
+    // `lower_handed.rs`.
+    assert_eq!(refused(&source("part.share")), ["lowered"]);
     // By a power of two or a constant there is nothing to fail.
     assert_eq!(refused(&source("part.half")), ["lowered"]);
     // 1 shifted left is never zero; another number may be shifted out.
     assert_eq!(refused(&source("part.power")), ["lowered"]);
-    assert_eq!(
-        refused(&source("part.doubled")),
-        [format!("t::part: {handed}")]
-    );
+    assert_eq!(refused(&source("part.doubled")), ["lowered"]);
     // Handed down.
     let down = source("1").replace(
         "      - id: n\n        type: u1\n",
         "      - id: n\n        size: _parent.per\n",
     );
-    assert_eq!(refused(&down), [format!("t/part: {handed}")]);
+    assert_eq!(refused(&down), ["lowered"]);
 }
 
 #[test]
@@ -3621,7 +3615,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         // A size is that of what is always there and always as long.
         ("    size: either._sizeof", SIZE),
-        ("    size: far._sizeof", SIZE),
         ("    size: nope._sizeof", SIZE),
         ("    size: pair.nope._sizeof", SIZE),
         ("    size: n.p._sizeof", SIZE),

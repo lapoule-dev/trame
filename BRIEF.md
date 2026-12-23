@@ -1531,7 +1531,9 @@ Raised by the decision on what parsing gives (5.9):
       specifications pass (point 58). With the judge of the suite
       asking from around the description, 280 pass (point 62). The
       seventh: 304 lowered, 181 of the gallery of which 160 leave
-      nothing unread, and 282 specifications pass (point 65);
+      nothing unread, and 282 specifications pass (point 65). The
+      eighth: 169 of the gallery leave nothing unread, and 283
+      specifications pass (point 66);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2169,9 +2171,9 @@ Raised by the decision on what parsing gives (5.9):
       no match; a place below zero or past the end is no match where
       the element is used. A list of bytes written out stays
       `expr/element of bytes`;
-    - left refused, by name: a division handed to another structure
-      (`expr/division handed to another structure`), which needs the
-      divisor checked where the structure is read;
+    - left refused, by name, until point 66: a division handed to
+      another structure (`expr/division handed to another structure`),
+      which needs the divisor checked where the structure is read;
     - **the judge of the suite copies the first type as another
       description** to ask the engines for a computed value, which
       makes that copy a root of its own: the lowering gives the
@@ -2291,7 +2293,8 @@ Raised by the decision on what parsing gives (5.9):
       to another structure, which the lowering refuses where it may be
       by zero. On the suite as it is, the second way changes no line
       of the output (measured by the worker); it goes when that
-      refusal goes;
+      refusal goes. The refusal went with point 66, and the second way
+      is still there: removing it is a change of its own;
     - when both ways are refused, the refusal told is that of the last
       tried.
 
@@ -2431,7 +2434,8 @@ Raised by the decision on what parsing gives (5.9):
       when it is asked for, so it reads `x` whole first; a plan reads
       the instances of a structure with the structure. Refused by a
       name of its own, `instance/asked for by what is read in it`:
-      `elf` has one.
+      `elf` has one. Since point 66 it is read, and the name stays for
+      a sequence that asks.
 
     **A member of one of two things**, `(c ? a : b).x`, is `c ? a.x :
     b.x` wherever a number is written, not for streams alone.
@@ -2463,9 +2467,129 @@ Raised by the decision on what parsing gives (5.9):
     the structure that decodes them (a plan that goes to a place in
     another stream of the run, in both engines); an instance asked for
     by what is read in it (instances read after the structure that
-    holds them is whole); an instance with no position that takes
+    holds them is whole: done, point 66); an instance with no position
+    that takes
     bytes (when it is read is to be said; none is left in the
     gallery); a stream as a parameter (streams as values).
+
+66. **Values handed between structures (5.2, points 36, 58 and 65).**
+    As built in the lowering, with no change to a plan or to an
+    engine. Kaitai's behaviour is taken from the guide and the suite;
+    where both are silent the worker chose, and each choice is a
+    reading to confirm. Four refusals are lifted or narrowed.
+
+    **A division handed to another structure**
+    (`expr/division handed to another structure`, gone). Where a value
+    is handed to a structure or given back by one, a divisor that may
+    be zero is made 1 where it is zero, and the value is told as not
+    there: what uses it does not match, and what does not use it reads
+    on. Chosen: a quotient by zero that nothing asks for is nothing,
+    as an instance that is never asked for.
+
+    **The size of what an instance reads** (`expr/_sizeof of what has
+    no fixed size`, kept for the rest). The guide says nothing of
+    `_sizeof`; the suite gives it for a number, for bytes of a
+    constant size, and for a structure as the sum of its fields.
+    Chosen: an instance read at a position, or a field of what it
+    reads, has the size its description says, as a field of a sequence
+    has; and a field under a condition leaves its type a size when it
+    takes no byte where it is there (a size of 0, a count of 0),
+    except where it would end a byte that bit fields began. Still
+    refused under the same name: a field under a condition that takes
+    bytes, one read to the end of its stream or to a terminator, a
+    count that is not constant, a computed instance, a choice of
+    types, a type inside itself.
+
+    **A field that is read later** (`expr/field that is not read
+    yet`, kept for a sequence that asks). Kaitai reads an instance
+    when it is asked for. Chosen: an instance that nothing names where
+    sequences are read is asked for once the file is read. What it
+    asks of the structures above it is handed to its structure once
+    they are read to their end: a field that comes after the
+    structure, something of a structure or of an array read after it,
+    the size of an array of which a part was read, which is then the
+    size it has in the end, or an instance that itself waits. The rule
+    that hands such a value reads itself ahead first, for its values
+    alone, then reads for good: its bytes are read twice. What is not
+    known in the run ahead is not read there. How far the lowering
+    looks through instances that wait has a bound, 16, tested; beyond
+    it the value is refused as `instance/defined by itself`. A type
+    that holds itself and would read itself ahead is refused by a name
+    of its own, `expr/field that is read later, in a structure inside
+    itself`.
+
+    This lifts what point 65 left: an instance of a structure read
+    inside the instance `x`, that asks for `x`, is read.
+    `instance/asked for by what is read in it` stays for a sequence
+    that asks, which Kaitai cannot read either.
+
+    **An element read again inside itself** (`expr/element read again
+    inside itself`, kept where the reading would not end). An element
+    of an array that is read again to find a value is read for the
+    values it gives back alone, and reads no further. So an element
+    may ask for the one after it, or for the last, once the array is
+    read.
+
+    Readings to confirm, besides those above:
+    - the moment an instance is asked for is decided by what names it:
+      the data of a file is what a parser gives when every instance
+      that no sequence needs is asked for after the file is read. An
+      instance that a sequence names is read when that sequence is, as
+      before;
+    - a value that is not there, a quotient by zero or a field under a
+      condition that does not hold, stops what uses it and nothing
+      else.
+
+    Five existing tests counted on refusals that are lifted and now
+    expect a plan or its data: three of the lowering, one of instances
+    asked for from inside (point 65), and the test of the judge's
+    second way (point 62), whose division is now asked from around.
+
+    Measured, by the commands of the reports, at the head of the
+    branch: of the gallery, 169 descriptions are lowered with nothing
+    left unread, where 160 were, and 12 leave 20 instances unread,
+    where 21 left 31; none more is lowered, 181, and `gguf` is refused
+    for one construct where it was for two. Of the descriptions of the
+    suite 304 are lowered, 301 with nothing left unread, where 300
+    were, and 283 specifications pass, where 282 did:
+    `instance_io_user`, 4 asserts of 4. Of the corpus, the same files
+    are read and the engines agree on all 268; 132 give every byte to
+    a field, where 129 did, the three of `chrome_pak`, and six files
+    give 3 265 bytes more. Three lines move the wrong way, each for
+    more being read: the plan of `elf` leaves 6 instances unread where
+    it left 2, and two files have instances left out that had none,
+    557 in `gcc-amd64-mingw-exec` and 1 in `fat12.raw`. The reports
+    say why for each; a parser that reads on demand fails on those 558
+    too when they are asked for.
+
+    Raised:
+    - **the limit of 16 numbers kept by a rule is now the first thing
+      in the way**: it refuses 3 descriptions of the gallery and keeps
+      11 instances unread in 5 others, `elf` among them (point 56);
+    - **a computed instance is written out at each place that names
+      it**, so the lowering grows as a power: a chain of values that
+      each name the next five times takes about five times longer for
+      each value added. Measured with `trame check`, built for
+      release, on a file of one byte and a description of one field
+      `a`, of n computed instances that are each the next added to
+      itself five times, the last being `a` so added, and of one
+      instance read at 0 whose size names the first: 0.5 s for 8
+      values, 2.7 s for 9, 16.5 s for 10, on the machine of the
+      reports while it was busy. The fault was there before this
+      change: 2.5 s and 12.1 s for 9 and 10 at the branch below. No
+      description of the gallery or of the suite is near, but one that
+      a search writes could be, and a search has a limit (CLAUDE.md):
+      the lowering needs a bound, or to keep what it wrote;
+    - a rule that hands a late value reads its bytes twice: the cost
+      is not measured on long files;
+    - the importer accepts a field and an instance of one name (point
+      36), which this change meets again.
+
+    Left, with what each would take: decoded bytes read from outside
+    the structure that decodes them, an instance with no position that
+    takes bytes and a stream as a parameter, as in point 65; a
+    sequence that asks for what is read later, which no reading order
+    gives.
 
 ## 15. References
 
