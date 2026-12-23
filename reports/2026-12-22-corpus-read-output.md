@@ -20,6 +20,16 @@ In the table of types, a file on which the engines disagree counts under
 "Unread" is the number of instances the parser of the type leaves out, `-`
 when there is no parser.
 
+An instance read at a position that cannot be read in a file, and that
+nothing the file needs asks for, is left out of its data: the file matches
+all the same. "Instances left out" lists the files where that happened,
+with how many instances; a file that matches and is not there has none.
+Checking and writing the data must leave out the same instances, with both
+engines: `differs` when they do not, which counts as a disagreement. `not
+told`: the engines gave up on the plan that says what was left out, and
+checked the file with the one that does not, which is less deep. These are
+not the instances of "Unread", which the parser reads in no file.
+
 "Given" is how many bytes of a file are given to a field: those covered
 by at least one field that holds no other, each counted once, wherever it
 was read. It is counted for a file that matches and is at most 1 MiB, `-`
@@ -32,8 +42,8 @@ those files, of the sum of their sizes.
 | | Reference | Compiled |
 |---|---:|---:|
 | Read whole | 116 | 116 |
-| Read in part | 96 | 96 |
-| Does not match | 33 | 33 |
+| Read in part | 110 | 110 |
+| Does not match | 19 | 19 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
@@ -41,9 +51,12 @@ those files, of the sum of their sizes.
 | Not run: not compiled | 0 | 0 |
 
 - Engines agree: 247 of 247 files both ran on
-- Data: 203 same, 0 differ, 0 not written, 9 over 1 MiB
-- Explained whole: 122 of 203 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 3860401 of 6371489
+- Read whole by both: 116 with no instance left out, 0 with instances left out
+- Read in part by both: 95 with no instance left out, 14 with instances left out
+- Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
+- Data: 215 same, 0 differ, 0 not written, 11 over 1 MiB
+- Explained whole: 123 of 215 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4091261 of 7205993
 
 ## Types
 
@@ -73,19 +86,19 @@ those files, of the sum of their sizes.
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
 | `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 7 | 1 | 6858 of 10624 |
 | `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
-| `executable/mach_o.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 2 | 1 | 511 of 4260 |
-| `executable/mach_o_fat.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0 | 147775 of 306240 |
-| `executable/microsoft_pe.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 1 | 0 | 274596 of 276155 |
+| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 2 | 1 | 2948 of 54298 |
+| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 156222 of 537387 |
+| `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 274660 of 276423 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 398 of 688 |
 | `executable/swf.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `filesystem/amlogic_emmc_partitions.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 690 of 1304 |
 | `filesystem/apm_partition_table.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
-| `filesystem/cramfs.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 | - | - |
+| `filesystem/cramfs.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 4096 of 4096 |
 | `filesystem/ext2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | - | - |
-| `filesystem/gpt_partition_table.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | - | - |
+| `filesystem/gpt_partition_table.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/iso9660.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | - | - |
 | `filesystem/luks.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
-| `filesystem/lvm2.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 | - | - |
+| `filesystem/lvm2.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `filesystem/mbr_partition_table.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 512 of 5120 |
 | `filesystem/vfat.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | - | - |
 | `filesystem/vmware_vmdk.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 156830 of 393216 |
@@ -93,7 +106,7 @@ those files, of the sum of their sizes.
 | `firmware/ines.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 49184 of 49184 |
 | `firmware/uf2.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
 | `font/grub2_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 214585 of 214597 |
-| `font/pcf_font.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 3 | - | - |
+| `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 18836 of 333416 |
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 852 of 372120 |
 | `game/allegro_dat.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 0 | - | - |
 | `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 154251 of 154251 |
@@ -113,12 +126,12 @@ those files, of the sum of their sizes.
 | `image/ico.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 5114 of 5114 |
 | `image/jpeg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 2 | 3 | 20999 of 20999 |
 | `image/nitf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
-| `image/pcx.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | 0 | 917 of 14449 |
+| `image/pcx.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 991 of 15285 |
 | `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 86 of 55024 |
 | `image/pif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 264 of 264 |
 | `image/png.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `image/psx_tim.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1072 of 19232 |
-| `image/tga.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | 0 | 1086 of 15964 |
+| `image/tga.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 1130 of 16011 |
 | `image/webp.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 104 of 104 |
 | `image/wmf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 15398 of 15412 |
 | `image/xwd.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 109 of 9862 |
@@ -140,7 +153,7 @@ those files, of the sum of their sizes.
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 32997 of 32997 |
 | `media/standard_midi_file.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 30 of 30 |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
-| `media/tracker_modules/s3m.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 0 | 0 | 301 of 320 |
+| `media/tracker_modules/s3m.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 197163 of 214976 |
 | `media/vp8_duck_ivf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 51474 of 51474 |
 | `media/stl.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 168852 of 168852 |
 | `media/wav.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 13414 of 13414 |
@@ -243,11 +256,11 @@ those files, of the sum of their sizes.
 | `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same | 164 |
-| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | no match | no match | yes | - | - |
+| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | part: 1456 | part: 1456 | yes | same | 2437 |
 | `executable/mach_o_fat.ksy` | `executable/mach_o_fat/MachO-iOS-armv7-armv7s-arm64-Helloworld` | 306240 | part: 68 | part: 68 | yes | same | 147775 |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | no match | no match | yes | - | - |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | no match | no match | yes | - | - |
-| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | no match | no match | yes | - | - |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | part: 48 | part: 48 | yes | same | 4267 |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | part: 48 | part: 48 | yes | same | 4180 |
+| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | part: 64 | part: 64 | yes | same | 64 |
 | `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | 273083 | part: 64 | part: 64 | yes | same | 272124 |
 | `executable/microsoft_pe.ksy` | `test_data/test_pe.exe` | 3072 | part: 64 | part: 64 | yes | same | 2472 |
 | `executable/python_pyc_27.ksy` | `test/bytecode_2.7/01_dead_code.pyc` | 275 | whole | whole | yes | same | 275 |
@@ -258,14 +271,14 @@ those files, of the sum of their sizes.
 | `executable/swf.ksy` | `ext/standard/tests/image/200x100.swf` | 71 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
 | `filesystem/amlogic_emmc_partitions.ksy` | `filesystem/amlogic_emmc_partitions/amlogic-s905y2.bin` | 1304 | part: 744 | part: 744 | yes | same | 690 |
 | `filesystem/apm_partition_table.ksy` | `test_data/apm.dmg` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB | - |
-| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | 4096 | no match | no match | yes | - | - |
+| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | 4096 | part: 76 | part: 76 | yes | same | 4096 |
 | `filesystem/ext2.ksy` | `test_data/ext2.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB | - |
 | `filesystem/gpt_partition_table.ksy` | `test_data/gpt.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB | - |
-| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | 8388608 | no match | no match | yes | - | - |
+| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | 8388608 | part: 0 | part: 0 | yes | over 1 MiB | - |
 | `filesystem/gpt_partition_table.ksy` | `test_data/gpt_empty.raw` | 4194304 | part: 0 | part: 0 | yes | over 1 MiB | - |
 | `filesystem/iso9660.ksy` | `test_data/iso9660.raw` | 366592 | gave up: operations nested more than 1024 deep | gave up: operations nested more than 1024 deep | yes | - | - |
 | `filesystem/luks.ksy` | `test_data/luks1.raw` | 10485760 | part: 592 | part: 592 | yes | over 1 MiB | - |
-| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | 10485760 | no match | no match | yes | - | - |
+| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | 10485760 | part: 4120 | part: 4120 | yes | over 1 MiB | - |
 | `filesystem/mbr_partition_table.ksy` | `tests/inputs/mbr.bin` | 5120 | part: 512 | part: 512 | yes | same | 512 |
 | `filesystem/mbr_partition_table.ksy` | `test_data/mbr.raw` | 4194304 | part: 512 | part: 512 | yes | over 1 MiB | - |
 | `filesystem/vfat.ksy` | `test_data/fat12.raw` | 4194304 | part: 62 | part: 62 | yes | over 1 MiB | - |
@@ -280,9 +293,9 @@ those files, of the sum of their sizes.
 | `font/grub2_font.ksy` | `common/terminus-12.pf2` | 21895 | part: 8343 | part: 8343 | yes | same | 21891 |
 | `font/grub2_font.ksy` | `common/terminus-14.pf2` | 23941 | part: 8343 | part: 8343 | yes | same | 23937 |
 | `font/grub2_font.ksy` | `common/dejavu_sans_12.pf2` | 168761 | part: 56751 | part: 56751 | yes | same | 168757 |
-| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | 281696 | no match | no match | yes | - | - |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | 25860 | no match | no match | yes | - | - |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | 25860 | no match | no match | yes | - | - |
+| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | 281696 | part: 152 | part: 152 | yes | same | 13836 |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | 25860 | part: 152 | part: 152 | yes | same | 2500 |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | 25860 | part: 152 | part: 152 | yes | same | 2500 |
 | `font/ttf.ksy` | `Tests/fonts/ArefRuqaa-Regular.ttf` | 113020 | part: 252 | part: 252 | yes | same | 252 |
 | `font/ttf.ksy` | `Tests/fonts/BungeeColor-Regular_colr_Windows.ttf` | 75348 | part: 252 | part: 252 | yes | same | 252 |
 | `font/ttf.ksy` | `Tests/fonts/AdobeVFPrototype.ttf` | 183752 | part: 348 | part: 348 | yes | same | 348 |
@@ -338,7 +351,7 @@ those files, of the sum of their sizes.
 | `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | 1943 | not run: description refused: expr/method: substring, expr/string: to_i | not run: description refused: expr/method: substring, expr/string: to_i | - | - | - |
 | `image/pcx.ksy` | `Tests/images/odd_stride.pcx` | 14313 | part: 128 | part: 128 | yes | same | 843 |
 | `image/pcx.ksy` | `Tests/images/p_4_planes.pcx` | 136 | part: 128 | part: 128 | yes | same | 74 |
-| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | no match | no match | yes | - | - |
+| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | part: 128 | part: 128 | yes | same | 74 |
 | `image/pcx_dcx.ksy` | `Tests/images/hopper.dcx` | 55024 | part: 12 | part: 12 | yes | same | 86 |
 | `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | part: 28 | part: 28 | yes | same | 48 |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | part: 28 | part: 28 | yes | same | 156 |
@@ -349,7 +362,7 @@ those files, of the sum of their sizes.
 | `image/psx_tim.ksy` | `examples/graphics/balls/ball16c.tim` | 192 | whole | whole | yes | same | 192 |
 | `image/psx_tim.ksy` | `examples/graphics/gte/texture.tim` | 16928 | part: 800 | part: 800 | yes | same | 800 |
 | `image/psx_tim.ksy` | `libpsn00b/psxgpu/dbugfont.tim` | 2112 | part: 80 | part: 80 | yes | same | 80 |
-| `image/tga.ksy` | `targa.tga` | 47 | no match | no match | yes | - | - |
+| `image/tga.ksy` | `targa.tga` | 47 | part: 18 | part: 18 | yes | same | 44 |
 | `image/tga.ksy` | `Tests/images/la.tga` | 7205 | part: 18 | part: 18 | yes | same | 521 |
 | `image/tga.ksy` | `autotest/gdrivers/data/tga/ref_test_suite/cbw8.tga` | 8759 | part: 44 | part: 44 | yes | same | 565 |
 | `image/webp.ksy` | `webp.webp` | 26 | whole | whole | yes | same | 26 |
@@ -396,8 +409,8 @@ those files, of the sum of their sizes.
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | no match | no match | yes | - | - |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | no match | no match | yes | - | - |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | 157584 | part: 236 | part: 236 | yes | same | 156579 |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | 57072 | part: 216 | part: 216 | yes | same | 40283 |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/format_s3m_schism.s3m` | 320 | part: 134 | part: 134 | yes | same | 301 |
 | `media/vp8_duck_ivf.ksy` | `vp80-00-comprehensive-001.ivf` | 15850 | whole | whole | yes | same | 15850 |
 | `media/vp8_duck_ivf.ksy` | `vp80-00-comprehensive-002.ivf` | 18055 | whole | whole | yes | same | 18055 |
@@ -483,6 +496,29 @@ those files, of the sum of their sizes.
 | `windows/windows_resource_file.ksy` | `llvm/test/tools/llvm-cvtres/Inputs/languages.res` | 452 | whole | whole | yes | same | 452 |
 | `windows/windows_resource_file.ksy` | `llvm/test/tools/llvm-cvtres/Inputs/test_resource.res` | 2332 | whole | whole | yes | same | 2332 |
 
+## Instances left out
+
+The files that match with instances left out of their data, and how many, or why that
+is not told.
+
+| Type | File | Reference | Compiled | Left out |
+|---|---|---|---|---:|
+| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | part: 1456 | part: 1456 | 1 |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | part: 48 | part: 48 | 1 |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | part: 48 | part: 48 | 1 |
+| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | part: 64 | part: 64 | 1 |
+| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | part: 76 | part: 76 | 1 |
+| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | part: 0 | part: 0 | 2 |
+| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | part: 4120 | part: 4120 | 2 |
+| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | part: 152 | part: 152 | 6 |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | part: 152 | part: 152 | 6 |
+| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | part: 152 | part: 152 | 6 |
+| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | part: 128 | part: 128 | 1 |
+| `image/tga.ksy` | `targa.tga` | part: 18 | part: 18 | 1 |
+| `log/systemd_journal.ksy` | `test_data/systemd.journal` | part: 3836520 | part: 3836520 | not told: operations nested more than 1024 deep |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | part: 236 | part: 236 | 8 |
+| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | part: 216 | part: 216 | 29 |
+
 ## Where files that do not match stopped
 
 The furthest byte the reference engine reached, the field being read there
@@ -497,30 +533,16 @@ and why it could not go on.
 | `archive/rar.ksy` | `rar5.rar` | at byte 8, in blocks: a repetition does not move: an element takes no byte; or at byte 8, in blocks: 57 bytes left where the end should be |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | at byte 1017, in sections/2/body/extra/entries/0/body/access_time: the end comes too soon: 4 bytes wanted, 0 left |
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | at byte 32, in body: the end comes too soon: 480 bytes wanted, 32 left |
-| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | at byte 49576, in load_commands/17/body/code_signature/body/blobs/0/blob/body, after load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | at byte 115112, in fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | at byte 115112, in fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
-| `executable/microsoft_pe.ksy` | `portableexecutable.exe` | at byte 28, in pe/coff_hdr, after pe/coff_hdr/characteristics: symbol_name_table_size is read at byte 1681265674, past the end of the file at byte 268 |
-| `filesystem/cramfs.ksy` | `tests/inputs/cramfs.bin` | at byte 160, in super_block/root/as_dir/children/0/as_dir/children/0, after super_block/root/as_dir/children/0/as_dir/children/0/name: as_reg_file is read at byte 253792480, past the end of the file at byte 4096 |
-| `filesystem/gpt_partition_table.ksy` | `test_data/gpt_in_mbr.raw` | at byte 512, in primary/signature: expected the bytes 45 46 49 20 50 41 52 54 ("EFI PART"), found 00 00 00 00 00 00 00 00 |
-| `filesystem/lvm2.ksy` | `test_data/lvm.raw` | at byte 0, in pv/label/volume_header/metadata_area_descriptors/216/data: the end comes too soon: 5572725289419334666 bytes wanted, 10485760 left |
 | `firmware/ines.ksy` | `format/nes/testdata/header_nes20_4_0.nes` | at byte 11, in header/reserved: expected the bytes 00 00 00 00 00, found 09 00 00 00 00 |
-| `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | at byte 160, in tables/0/body/props: 369098752 elements are asked for and 644 bytes are left |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | at byte 160, in tables/0/body/props: 385875968 elements are asked for and 640 bytes are left |
-| `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | at byte 160, in tables/0/body/props: 385875968 elements are asked for and 640 bytes are left |
 | `game/allegro_dat.ksy` | `examples/example.dat` | at byte 4, in dat_magic: expected the bytes 41 4c 4c 2e ("ALL."), found ef 41 4c 4c |
 | `game/allegro_dat.ksy` | `examples/running.dat` | at byte 4, in dat_magic: expected the bytes 41 4c 4c 2e ("ALL."), found ef 41 4c 4c |
 | `game/allegro_dat.ksy` | `demos/skater/level.dat` | at byte 4, in dat_magic: expected the bytes 41 4c 4c 2e ("ALL."), found ef 41 4c 4c |
 | `game/minecraft_nbt.ksy` | `sample/emptyComp.nbt` | at byte 3, in root/payload/tags/0/type: the end comes too soon: 1 byte wanted, 0 left; or at byte 3, in root/payload, after root/payload/tags: a check does not hold |
 | `image/dicom.ksy` | `dicom.dcm` | at byte 154, in elements/1, after elements/1/value_len: the end comes too soon: 152405 bytes wanted, 100 left |
 | `image/icc_4.ksy` | `format/icc/testdata/sRGB2014.icc` | at byte 8, in header/version/major: expected the bytes 04, found 02 |
-| `image/pcx.ksy` | `Tests/images/01r_00.pcx` | at byte 67, in palette_256/magic: expected the bytes 0c, found 00 |
-| `image/tga.ksy` | `targa.tga` | at byte 43, in footer/ext_area/comments/0: the end comes too soon: 81 bytes wanted, 4 left |
 | `log/glibc_utmp.ksy` | `test_data/utmp/wtmp.1` | at byte 1536, in records/4: the end comes too soon: 384 bytes wanted, 1 left; or at byte 1536, in records, after records/3: 1 byte left where the end should be |
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | at byte 56, in records/0/body: the end comes too soon: 6619232 bytes wanted, 2031560 left |
 | `media/avi.ksy` | `format/riff/testdata/mp3.avi` | at byte 6109, in data/entries/3/data/data/entries/2/data: the end comes too soon: 53602 bytes wanted, 211 left |
 | `media/blender_blend.ksy` | `test/models/BLEND/BlenderDefault_250_Compressed.blend` | at byte 0, in hdr/magic: expected the bytes 42 4c 45 4e 44 45 52 ("BLENDER"), found 1f 8b 08 00 00 00 00 |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | at byte 1036, in instruments/9/body/magic: expected the bytes 53 43 52 53 ("SCRS"), found 00 00 00 00 |
-| `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | at byte 637, in instruments/5/body/body/reserved1: expected the bytes 00 00 00, found 00 7d 08 |

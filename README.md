@@ -230,6 +230,15 @@ error how far it was read and what stopped it. For the same PNG cut after
 at byte 37, in chunks/1/type: the end comes too soon: 4 bytes wanted, 3 left
 ```
 
+A part of a file that is read at a position, and that nothing else in the
+file needs, does not fail the file when it cannot be read there: the file
+matches without it, and both commands say so on standard error. For a
+real TGA image whose footer points at an area it does not have:
+
+```
+trame: targa.tga: left out: footer/ext_area (tga::tga_footer/ext_area): the bytes at its position do not match
+```
+
 Not there yet: the constructs the lowering still refuses, which the command
 names when it meets one.
 
