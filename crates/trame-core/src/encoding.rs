@@ -42,7 +42,8 @@
 //! comparison of text is a comparison of bytes. That is every text an
 //! encoding has, except in code page 932, where 396 characters stand at
 //! two places of the table or at three: a text that holds one of them is
-//! not written.
+//! not written. All that it can be is then asked for ([`Encoding::writings`]):
+//! bytes are the text when they are one of these.
 
 mod names;
 mod pages;
@@ -140,11 +141,40 @@ impl Encoding {
             Form::ShiftJis => {
                 let mut bytes = Vec::new();
                 for c in text.chars() {
-                    bytes.extend(shift_jis_units().get(&c)?.as_ref()?);
+                    match &shift_jis_units().get(&c)?[..] {
+                        [only] => bytes.extend(only),
+                        _ => return None,
+                    }
                 }
                 Some(bytes)
             }
         }
+    }
+
+    /// All the bytes that are a text: none when the encoding cannot write
+    /// it. Nothing when there are more than `most`: a text of `n`
+    /// characters that each stand at two places has 2 to the `n`.
+    pub fn writings(self, text: &str, most: usize) -> Option<Vec<Vec<u8>>> {
+        let Form::ShiftJis = self.form() else {
+            let only: Vec<_> = self.encode(text).into_iter().collect();
+            return Some(only).filter(|only| only.len() <= most);
+        };
+        let units = |c: char| shift_jis_units().get(&c);
+        if text.chars().any(|c| units(c).is_none()) {
+            return Some(Vec::new());
+        }
+        let ways = text.chars().filter_map(units).map(Vec::len);
+        let mut ways = std::iter::once(1).chain(ways);
+        ways.try_fold(1, |all, here| Some(all * here).filter(|all| *all <= most))?;
+        let mut writings = vec![Vec::new()];
+        for units in text.chars().filter_map(units) {
+            let then = |before: &Vec<u8>| {
+                let before = before.clone();
+                units.iter().map(move |unit| [&before[..], unit].concat())
+            };
+            writings = writings.iter().flat_map(then).collect();
+        }
+        Some(writings)
     }
 }
 
@@ -199,13 +229,13 @@ fn shift_jis(bytes: &[u8]) -> Option<String> {
     Some(text.into_owned()).filter(|text| !text.contains(made_up))
 }
 
-/// The bytes of each character of code page 932, one or two; none for a
-/// character that stands at several places of the table. It is found by
-/// decoding every byte and every pair, once.
-fn shift_jis_units() -> &'static BTreeMap<char, Option<Vec<u8>>> {
-    static UNITS: OnceLock<BTreeMap<char, Option<Vec<u8>>>> = OnceLock::new();
+/// The bytes of each character of code page 932, one or two, at each place
+/// of the table where it stands. They are found by decoding every byte and
+/// every pair, once.
+fn shift_jis_units() -> &'static BTreeMap<char, Vec<Vec<u8>>> {
+    static UNITS: OnceLock<BTreeMap<char, Vec<Vec<u8>>>> = OnceLock::new();
     UNITS.get_or_init(|| {
-        let mut units = BTreeMap::new();
+        let mut units: BTreeMap<char, Vec<Vec<u8>>> = BTreeMap::new();
         let all = || 0..=u8::MAX;
         let pairs = all().flat_map(|first| all().map(move |second| vec![first, second]));
         for unit in all().map(|byte| vec![byte]).chain(pairs) {
@@ -213,8 +243,7 @@ fn shift_jis_units() -> &'static BTreeMap<char, Option<Vec<u8>>> {
             let mut chars = text.chars();
             // Two bytes that are two characters are no pair.
             if let (Some(c), None) = (chars.next(), chars.next()) {
-                let twice = |known: &mut Option<Vec<u8>>| *known = None;
-                units.entry(c).and_modify(twice).or_insert(Some(unit));
+                units.entry(c).or_default().push(unit);
             }
         }
         units

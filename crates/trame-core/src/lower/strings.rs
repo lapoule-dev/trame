@@ -70,7 +70,7 @@ use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::{measured, text};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
-use super::constants::{Fixed, encoded};
+use super::constants::{Fixed, writings};
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::word;
@@ -337,8 +337,10 @@ impl Lowerer<'_> {
         match made {
             Expr::Call(of, name, args) => match (name.as_str(), &args[..]) {
                 ("to_s", [Expr::Str(encoding)]) => {
-                    let bytes = |text: &str| encoded(text, Some(encoding));
-                    let from = |text: &str| bytes(text).map(|bytes| Some(Fixed::Bytes(bytes)));
+                    let from = |text: &str| {
+                        let ways = writings(text, Some(encoding))?;
+                        Ok(ways.into_iter().map(Fixed::Bytes).collect())
+                    };
                     Some(self.which_from(scope, of, from))
                 }
                 ("substring", [from, to]) => self.which_part(scope, of, [from, to]),
@@ -347,7 +349,7 @@ impl Lowerer<'_> {
             // A method without arguments is written as a member is: of a
             // string, it is the method.
             Expr::Member(of, name) if name == "reverse" && self.is_text(scope, of) => {
-                let from = |made: &str| Ok(Some(Fixed::Text(made.chars().rev().collect())));
+                let from = |made: &str| Ok(vec![Fixed::Text(made.chars().rev().collect())]);
                 Some(self.which_from(scope, of, from))
             }
             // Of what is neither bytes, a string nor a structure, it is
@@ -367,11 +369,11 @@ impl Lowerer<'_> {
             }
             Expr::Binary(BinOp::Add, a, b) => match (Fixed::of(a), Fixed::of(b)) {
                 (Some(Fixed::Text(first)), _) => {
-                    let rest = |made: &str| Ok(made.strip_prefix(&first).map(fixed_text));
+                    let rest = |made: &str| Ok(rest_of(made.strip_prefix(&first)));
                     Some(self.which_from(scope, b, rest))
                 }
                 (_, Some(Fixed::Text(last))) => {
-                    let rest = |made: &str| Ok(made.strip_suffix(&last).map(fixed_text));
+                    let rest = |made: &str| Ok(rest_of(made.strip_suffix(&last)));
                     Some(self.which_from(scope, a, rest))
                 }
                 _ if self.is_string(scope, a) || self.is_string(scope, b) => {
@@ -455,12 +457,12 @@ impl Lowerer<'_> {
 
     /// Which constant a made string is, from which constant what it is made
     /// of is: `from` gives, for a constant that the made string may be,
-    /// what it is then made of, or nothing when it never is that constant.
+    /// what it may then be made of: nothing when it never is that constant.
     fn which_from(
         &mut self,
         scope: &mut Scope,
         of: &Expr,
-        from: impl Fn(&str) -> Result<Option<Fixed>, String>,
+        from: impl Fn(&str) -> Result<Vec<Fixed>, String>,
     ) -> Num {
         let among = std::mem::take(&mut scope.among);
         let mut pairs = Vec::new();
@@ -471,8 +473,7 @@ impl Lowerer<'_> {
                 Fixed::Bytes(_) => Err("expr/a string compared with bytes".into()),
             };
             match made {
-                Ok(Some(of)) => pairs.push((self.number_of(of), *number)),
-                Ok(None) => {}
+                Ok(made) => pairs.extend(made.into_iter().map(|of| (self.number_of(of), *number))),
                 Err(construct) => refused = Some(construct),
             }
         }
@@ -539,7 +540,7 @@ impl Lowerer<'_> {
         let refused = match counted(encoding.as_deref()) {
             Ok(Counted::Bytes | Counted::Wide(Wide::Utf8)) => {
                 let written = |number: &i64| match &self.constants[*number as usize - 1] {
-                    Fixed::Text(text) => encoded(text, encoding.as_deref()).err(),
+                    Fixed::Text(text) => writings(text, encoding.as_deref()).err(),
                     Fixed::Bytes(_) => None,
                 };
                 scope.among.iter().find_map(written)
@@ -875,11 +876,12 @@ impl Lowerer<'_> {
             // Only a constant of as many characters can be the part.
             let written = |number: i64| match &self.constants[number as usize - 1] {
                 Fixed::Text(text) if text.chars().count() == (to - from) as usize => {
-                    Some((encoded(text, encoding).ok()?, number))
+                    writings(text, encoding).unwrap_or_default()
                 }
-                _ => None,
+                _ => Vec::new(),
             };
-            let fixed = numbers.into_iter().filter_map(written).collect();
+            let numbered = |number| written(number).into_iter().map(move |way| (way, number));
+            let fixed = numbers.into_iter().flat_map(numbered).collect();
             ops.push(part_is(kept, [from, to], wide, fixed));
         }
         ops
@@ -943,9 +945,12 @@ fn literal(fixed: Fixed) -> Expr {
     }
 }
 
-/// A constant string.
-fn fixed_text(text: &str) -> Fixed {
-    Fixed::Text(text.into())
+/// What is left of a constant string, where there is something to be left
+/// of.
+fn rest_of(text: Option<&str>) -> Vec<Fixed> {
+    text.map(|text| Fixed::Text(text.into()))
+        .into_iter()
+        .collect()
 }
 
 /// The sum of numbers, by halves: a plan nests a number only so deep.

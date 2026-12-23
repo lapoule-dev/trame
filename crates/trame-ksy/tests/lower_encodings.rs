@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_WRITINGS, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -277,7 +277,7 @@ seq:
 }
 
 #[test]
-fn a_constant_that_a_code_page_does_not_write_in_one_way_is_refused() {
+fn a_constant_that_a_code_page_cannot_write_is_refused() {
     let cannot = ["t/x: encoding/cannot write a constant"];
     let cases = [
         // No such character in the code page.
@@ -294,11 +294,6 @@ fn a_constant_that_a_code_page_does_not_write_in_one_way_is_refused() {
         ("SJIS", "¥"),
         ("SJIS", "‾"),
         ("SJIS", "\u{301c}"),
-        // Characters that stand at several places of code page 932: the
-        // field could hold any of them.
-        ("SJIS", "￢"),
-        ("Shift_JIS", "∵"),
-        ("sjis", "aⅰ"),
         // What bytes that are not text may be read as.
         ("IBM437", "\u{fffd}"),
         ("SJIS", "こ\u{fffd}"),
@@ -317,6 +312,97 @@ fn a_constant_that_a_code_page_does_not_write_in_one_way_is_refused() {
         read(&equal(2, "SJIS", "～"), &[0x81, 0x60]),
         r#"{"x":"～"}"#
     );
+}
+
+/// Where three characters stand in code page 932.
+const TWICE: [(&str, &[[u8; 2]]); 3] = [
+    ("￢", &[[0x81, 0xca], [0xee, 0xf9], [0xfa, 0x54]]),
+    ("∵", &[[0x81, 0xe6], [0x87, 0x9a], [0xfa, 0x5b]]),
+    ("ⅰ", &[[0xee, 0xef], [0xfa, 0x40]]),
+];
+
+#[test]
+fn a_constant_is_found_in_every_way_that_an_encoding_writes_it() {
+    for (constant, places) in TWICE {
+        let around = format!("a{constant}b");
+        let source = equal(4, "SJIS", &around);
+        let compared = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: x
+    type: str
+    size: 4
+    encoding: SJIS
+  - id: same
+    size: 0
+    if: x == \"{around}\"
+  - id: raw
+    size: 4
+  - id: made
+    size: 0
+    if: raw.to_s(\"SJIS\") == \"{around}\"
+"
+        );
+        // Every pair that starts as one of its places, and every one that
+        // ends so.
+        let halves = places.iter().flat_map(|[first, second]| {
+            let ends = (0..=u8::MAX).map(|end| [*first, end]);
+            ends.chain((0..=u8::MAX).map(|start| [start, *second]))
+        });
+        let mut found = 0;
+        for [first, second] in halves {
+            let input = [b'a', first, second, b'b'];
+            let is = places.contains(&[first, second]);
+            let data = read(&source, &input);
+            assert_eq!(data != "no match", is, "{constant} {input:02x?}");
+            let twice = [input, input].concat();
+            let data = read(&compared, &twice);
+            assert_eq!(data.contains("\"same\""), is, "{constant} {input:02x?}");
+            assert_eq!(data.contains("\"made\""), is, "{constant} {input:02x?}");
+            found += usize::from(is);
+        }
+        assert!(found >= 2 * places.len(), "{constant}");
+    }
+}
+
+#[test]
+fn a_constant_written_in_several_ways_is_the_value_before_its_terminator_and_padding() {
+    // The second byte of one place ends the string, that of the others
+    // does not; and the last byte of one is the padding.
+    let source = |keys: &str| {
+        let field = "    type: str\n    size: 4\n    encoding: SJIS\n";
+        format!("meta:\n  id: t\nseq:\n  - id: x\n{field}{keys}    valid: '\"￢\"'\n")
+    };
+    for (keys, value, holds) in [
+        ("    terminator: 0x54\n", [0x81, 0xca, 0x54, 0x61], true),
+        ("    terminator: 0x54\n", [0xee, 0xf9, 0x54, 0x54], true),
+        ("    terminator: 0x54\n", [0xfa, 0x54, 0x54, 0x54], false),
+        ("    pad-right: 0xf9\n", [0x81, 0xca, 0xf9, 0xf9], true),
+        ("    pad-right: 0xf9\n", [0xee, 0xf9, 0xf9, 0xf9], false),
+        ("    pad-right: 0xf9\n", [0xfa, 0x54, 0xf9, 0xf9], true),
+        ("    pad-right: 0xf9\n", [0xfa, 0x54, 0xf9, 0xf8], false),
+    ] {
+        let found = read(&source(keys), &value) != "no match";
+        assert_eq!(found, holds, "{keys}{value:02x?}");
+    }
+}
+
+#[test]
+fn a_constant_written_in_too_many_ways_is_refused() {
+    // Each of these characters stands at two places: 2 to the 6 ways, and
+    // 2 to the 7.
+    let ways = |count: usize| equal(2 * count, "SJIS", &"ⅰ".repeat(count));
+    let input = [0xee, 0xef, 0xfa, 0x40].repeat(3);
+    assert_ne!(read(&ways(6), &input), "no match");
+    let expected = [format!(
+        "t/x: encoding/a constant written in more than {MAX_WRITINGS} ways"
+    )];
+    assert_eq!(MAX_WRITINGS, 64);
+    assert_eq!(refused(&ways(7)), expected);
+    // As many as there can be do not take longer to refuse.
+    assert_eq!(refused(&ways(10_000)), expected);
 }
 
 #[test]
