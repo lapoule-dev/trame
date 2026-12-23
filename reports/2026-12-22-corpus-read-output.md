@@ -2,6 +2,7 @@
 
 - Manifest: `manifest.tsv`
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
+- Types with no description, read with a structure of the model: `text/json` (`json`), `text/plain` (`lines`), `text/yaml` (`yaml`)
 - Files named: 303
 - Types: 125
 
@@ -9,6 +10,11 @@ Each file is checked by both engines. `whole`: the description reads every
 byte. `part: N`: it reads N bytes, fewer than the file holds. `no match`: the
 file is not what the description says. `gave up`: the engine stopped before
 it could tell. `not run`: says why.
+
+A type that has no description is read with the structure that the model
+holds for it, when it is text that the model knows: the list above names
+those types, when there are some. What is said of a description is then
+said of that structure.
 
 "Agree" says whether the two answers are the same. "Data" compares the
 JSON the two engines write, for a file that matches and is at most 1 MiB:
@@ -43,22 +49,22 @@ sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 120 | 120 |
+| Read whole | 126 | 126 |
 | Read in part | 114 | 114 |
-| Does not match | 20 | 20 |
+| Does not match | 26 | 26 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
-| Not run: description missing or unreadable | 26 | 26 |
+| Not run: description missing or unreadable | 14 | 14 |
 | Not run: description refused | 21 | 21 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 256 of 256 files both ran on
-- Read whole by both: 120 with no instance left out, 0 with instances left out
+- Engines agree: 268 of 268 files both ran on
+- Read whole by both: 126 with no instance left out, 0 with instances left out
 - Read in part by both: 99 with no instance left out, 14 with instances left out
 - Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
-- Data: 223 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 127 of 223 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4093515 of 7208807
+- Data: 229 same, 0 differ, 0 not written, 11 over 1 MiB
+- Explained whole: 128 of 229 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4104579 of 7220849
 
 ## Types
 
@@ -182,9 +188,9 @@ sizes.
 | `text/base64` | 5 | 0 | 0 | 0 | 5 | 0 | - | - | - |
 | `text/c` | 4 | 0 | 0 | 0 | 4 | 0 | - | - | - |
 | `text/csv` | 5 | 0 | 0 | 0 | 5 | 0 | - | - | - |
-| `text/json` | 5 | 0 | 0 | 0 | 5 | 0 | - | - | - |
-| `text/plain` | 4 | 0 | 0 | 0 | 4 | 0 | - | - | - |
-| `text/yaml` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `text/json` | 5 | 3 | 0 | 2 | 0 | 0 | 0 | 1 | 330 of 510 |
+| `text/plain` | 4 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 9576 of 9796 |
+| `text/yaml` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 0 | 1158 of 1736 |
 | `windows/regf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 27382 of 28672 |
 | `windows/windows_lnk_file.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 1787 of 5063 |
 | `windows/windows_minidump.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 78568 of 90690 |
@@ -473,18 +479,18 @@ sizes.
 | `text/csv` | `autotest/ogr/data/csv/header_with_line_break.csv` | 154 | not run: description missing | not run: description missing | - | - | - |
 | `text/csv` | `autotest/ogr/data/csv/double_quotes_in_middle_of_field.csv` | 46 | not run: description missing | not run: description missing | - | - | - |
 | `text/csv` | `autotest/ogr/data/csv/csv_with_utf8_bom.csv` | 141 | not run: description missing | not run: description missing | - | - | - |
-| `text/json` | `json.json` | 1 | not run: description missing | not run: description missing | - | - | - |
-| `text/json` | `autotest/ogr/data/geojson/featurecollection_point.json` | 127 | not run: description missing | not run: description missing | - | - | - |
-| `text/json` | `autotest/ogr/data/geojson/stac_item.json` | 3121 | not run: description missing | not run: description missing | - | - | - |
-| `text/json` | `src/cmd/internal/test2json/testdata/ascii.json` | 899 | not run: description missing | not run: description missing | - | - | - |
-| `text/json` | `tests/conformance/data/NoData/NoData-pad.json` | 382 | not run: description missing | not run: description missing | - | - | - |
-| `text/plain` | `README.privsep` | 8181 | not run: description missing | not run: description missing | - | - | - |
-| `text/plain` | `images/README` | 1086 | not run: description missing | not run: description missing | - | - | - |
-| `text/plain` | `Lib/test/cjkencodings/gb18030-utf8.txt` | 1127 | not run: description missing | not run: description missing | - | - | - |
-| `text/plain` | `README.dns` | 1615 | not run: description missing | not run: description missing | - | - | - |
-| `text/yaml` | `.github/workflows/ci.yml` | 1736 | not run: description missing | not run: description missing | - | - | - |
-| `text/yaml` | `.github/release-drafter.yml` | 835 | not run: description missing | not run: description missing | - | - | - |
-| `text/yaml` | `dfvfs/lib/cpio.yaml` | 4230 | not run: description missing | not run: description missing | - | - | - |
+| `text/json` | `json.json` | 1 | whole | whole | yes | same | 1 |
+| `text/json` | `autotest/ogr/data/geojson/featurecollection_point.json` | 127 | whole | whole | yes | same | 104 |
+| `text/json` | `autotest/ogr/data/geojson/stac_item.json` | 3121 | no match | no match | yes | - | - |
+| `text/json` | `src/cmd/internal/test2json/testdata/ascii.json` | 899 | no match | no match | yes | - | - |
+| `text/json` | `tests/conformance/data/NoData/NoData-pad.json` | 382 | whole | whole | yes | same | 225 |
+| `text/plain` | `README.privsep` | 8181 | whole | whole | yes | same | 8008 |
+| `text/plain` | `images/README` | 1086 | no match | no match | yes | - | - |
+| `text/plain` | `Lib/test/cjkencodings/gb18030-utf8.txt` | 1127 | no match | no match | yes | - | - |
+| `text/plain` | `README.dns` | 1615 | whole | whole | yes | same | 1568 |
+| `text/yaml` | `.github/workflows/ci.yml` | 1736 | whole | whole | yes | same | 1158 |
+| `text/yaml` | `.github/release-drafter.yml` | 835 | no match | no match | yes | - | - |
+| `text/yaml` | `dfvfs/lib/cpio.yaml` | 4230 | no match | no match | yes | - | - |
 | `windows/regf.ksy` | `images/minimal` | 8192 | whole | whole | yes | same | 7896 |
 | `windows/regf.ksy` | `images/rlenvalue_test_hive` | 12288 | whole | whole | yes | same | 11980 |
 | `windows/regf.ksy` | `images/special` | 8192 | whole | whole | yes | same | 7506 |
@@ -549,3 +555,9 @@ and why it could not go on.
 | `media/id3v2_4.ksy` | `ext/fileinfo/tests/resources/test.mp3` | at byte 98, in tag/frames, after tag/frames/1: a check does not hold; or at byte 98, in tag/padding/padding: a length or a count of -10 |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |
+| `text/json` | `autotest/ogr/data/geojson/stac_item.json` | at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/object: expected the bytes 7b ("{"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/array: expected the bytes 5b ("["), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/string: expected the bytes 22 ("""), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: expected the bytes 2d ("-"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: expected the bytes 30 ("0"), found 5d ("]"); or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/number: the byte 5d is not one of [31-39]; or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/literal: expected the bytes 74 72 75 65 ("true"), found 5d 2c 0a 20; or at byte 146, in value/object/members/others/1/next/value/array/items/others/0/next/literal: expected the bytes 66 61 6c 73 65 ("false"), found 5d 2c 0a 20 20 |
+| `text/json` | `src/cmd/internal/test2json/testdata/ascii.json` | at byte 19, after value: found what must not be there |
+| `text/plain` | `images/README` | at byte 864, in lines/22, after lines/22/line: expected the bytes 0d 0a, found c3 a4; or at byte 864, in lines/22, after lines/22/line: expected the bytes 0a, found c3; or at byte 864, after line: found what must not be there |
+| `text/plain` | `Lib/test/cjkencodings/gb18030-utf8.txt` | at byte 6, in lines/0, after lines/0/line: expected the bytes 0d 0a, found ef bc; or at byte 6, in lines/0, after lines/0/line: expected the bytes 0a, found ef; or at byte 6, after line: found what must not be there |
+| `text/yaml` | `.github/release-drafter.yml` | at byte 742, in map/value: expected the bytes 27 ("'"), found 7c ("\|"); or at byte 742, in map/value: expected the bytes 22 ("""), found 7c ("\|"); or at byte 742, in map/value: found what must not be there; or at byte 742, in map/comment: expected the bytes 23 ("#"), found 7c ("\|"); or at byte 742, in map, after map/key: expected the bytes 0d 0a, found 7c 0a; or at byte 742, in map, after map/key: expected the bytes 0a, found 7c ("\|"); or at byte 742, in map, after map/key: found what must not be there |
+| `text/yaml` | `dfvfs/lib/cpio.yaml` | at byte 118, in map/value: expected the bytes 27 ("'"), found 5b ("["); or at byte 118, in map/value: expected the bytes 22 ("""), found 5b ("["); or at byte 118, in map/value: found what must not be there; or at byte 118, in map/comment: expected the bytes 23 ("#"), found 5b ("["); or at byte 118, in map, after map/key: expected the bytes 0d 0a, found 5b 22 ("[""); or at byte 118, in map, after map/key: expected the bytes 0a, found 5b ("["); or at byte 118, in map, after map/key: found what must not be there |

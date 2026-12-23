@@ -208,9 +208,12 @@ cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
 cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
 ```
 
-`corpus read corpus/manifest.tsv <store> <descriptions>` then reads each
-file with the description of its type, by both engines, and writes the
-report.
+`corpus read [-I <directory>]... corpus/manifest.tsv <store> <descriptions>`
+then reads each file with the description of its type, by both engines,
+and writes the report. A type of text with no description is read with
+the structure `model::known` holds for it. A test that needs the files
+of the corpus finds the store in `TRAME_CORPUS_STORE` and is skipped,
+and says so, without it.
 
 `suite` reads Kaitai's test suite with both engines and judges each value
 the suite expects:

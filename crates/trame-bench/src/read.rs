@@ -7,6 +7,14 @@
 //! read from. A description is lowered and compiled once per type, when the
 //! first file of the type is there to be read.
 //!
+//! Other directories may be given, where those imports are looked for
+//! first ([`read_from`]): they are those a command takes with `-I`.
+//!
+//! A type that has no description there may be one that the model knows as
+//! text ([`text`]): its files are then read with the structure the model
+//! holds for that syntax, lowered and compiled as a description is, and
+//! they stand in the same tables and counts as the others.
+//!
 //! For a file that does not match, the report says where the reference
 //! engine stopped and why ([`Parser::explain`]); for one that matches, how
 //! many of its bytes are given to a field ([`given`]), and how many
@@ -21,9 +29,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Error, Failed, LeftOut, Parser};
+use trame_core::model::{Library, known};
 use trame_core::plan;
 
 use crate::manifest::Entry;
@@ -298,28 +307,91 @@ impl Row {
     }
 }
 
+/// The structure that the model holds for a type of text, with its name
+/// there ([`known::all`]): JSON, the block style of YAML, and lines of
+/// printable ASCII for plain text. Nothing for any other type, of text or
+/// not: the model has no structure for it.
+pub fn text(kind: &str) -> Option<(&'static str, Library)> {
+    Some(match kind {
+        "text/json" => ("json", known::json()),
+        "text/plain" => ("lines", known::lines()),
+        "text/yaml" => ("yaml", known::yaml()),
+        _ => return None,
+    })
+}
+
+/// Whether a type has a description: the file of its name.
+fn described(descriptions: &Path, kind: &str) -> bool {
+    descriptions.join(kind).is_file()
+}
+
+/// The line of the report that names the types read with a structure of
+/// the model, in the order the manifest first names them: those that have
+/// no description and that the model knows as text. Nothing when there is
+/// none.
+pub fn of_the_model(entries: &[Entry], descriptions: &Path) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let kinds = entries.iter().map(|entry| entry.kind.as_str());
+    let kinds = kinds.filter(|kind| seen.insert(*kind) && !described(descriptions, kind));
+    let named = kinds.filter_map(|kind| Some(format!("`{kind}` (`{}`)", text(kind)?.0)));
+    let named: Vec<String> = named.collect();
+    (!named.is_empty()).then(|| {
+        let named = named.join(", ");
+        format!("Types with no description, read with a structure of the model: {named}")
+    })
+}
+
+/// The parser of a type with one engine. A description says what its type
+/// is; without one, the model does for the text it knows. What a
+/// description imports with a path that starts with `/` is looked for in
+/// `dirs`, in their order, then in the directory of the descriptions.
+fn parser(
+    descriptions: &Path,
+    dirs: &[PathBuf],
+    kind: &str,
+    engine: Engine,
+) -> Result<Parser, NotRun> {
+    let file = descriptions.join(kind);
+    let parser = match described(descriptions, kind) {
+        true => {
+            let mut from: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            from.push(descriptions);
+            Parser::load_from(&file, &from, engine)
+        }
+        false => match text(kind) {
+            Some((_, library)) => Parser::new(&library, engine),
+            None => return Err(NotRun::NoDescription),
+        },
+    };
+    parser.map_err(|error| refusal(descriptions, error))
+}
+
 /// The two parsers of a type, each or why it is not there.
-struct Parsers {
-    reference: Result<Parser, NotRun>,
-    compiled: Result<Parser, NotRun>,
+pub struct Parsers {
+    pub reference: Result<Parser, NotRun>,
+    pub compiled: Result<Parser, NotRun>,
 }
 
 impl Parsers {
-    fn new(descriptions: &Path, kind: &str) -> Parsers {
-        let file = descriptions.join(kind);
-        let parser = |engine| match file.is_file() {
-            false => Err(NotRun::NoDescription),
-            true => Parser::load(&file, descriptions, engine)
-                .map_err(|error| refusal(descriptions, error)),
-        };
+    /// Those of the type of this name, with the descriptions of a
+    /// directory.
+    pub fn new(descriptions: &Path, kind: &str) -> Parsers {
+        Parsers::from(descriptions, &[], kind)
+    }
+
+    /// As [`Parsers::new`], with directories where an import that starts
+    /// with `/` is looked for before the directory of the descriptions, in
+    /// the order given.
+    pub fn from(descriptions: &Path, dirs: &[PathBuf], kind: &str) -> Parsers {
         Parsers {
-            reference: parser(Engine::Reference),
-            compiled: parser(Engine::Compiled),
+            reference: parser(descriptions, dirs, kind, Engine::Reference),
+            compiled: parser(descriptions, dirs, kind, Engine::Compiled),
         }
     }
 }
 
 /// Why a description gives no parser, without the place of the directory.
+/// A file of another directory is named without the directories it is in.
 fn refusal(descriptions: &Path, error: Error) -> NotRun {
     match error {
         Error::Load(error) => {
@@ -435,6 +507,18 @@ pub fn read(
     descriptions: &Path,
     failed: &mut dyn FnMut(&str),
 ) -> Vec<Row> {
+    read_from(entries, store, descriptions, &[], failed)
+}
+
+/// As [`read`], with directories where an import that starts with `/` is
+/// looked for before the directory of the descriptions, in the order given.
+pub fn read_from(
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    dirs: &[PathBuf],
+    failed: &mut dyn FnMut(&str),
+) -> Vec<Row> {
     let mut types: HashMap<&str, Parsers> = HashMap::new();
     let mut rows = Vec::new();
     for entry in entries {
@@ -462,7 +546,7 @@ pub fn read(
             }
         };
         let parsers = types.entry(&entry.kind).or_insert_with(|| {
-            let parsers = Parsers::new(descriptions, &entry.kind);
+            let parsers = Parsers::from(descriptions, dirs, &entry.kind);
             let one = parsers.reference.as_ref().err();
             let other = parsers.compiled.as_ref().err();
             if let Some(why) = one.or(other) {
@@ -536,6 +620,11 @@ Each file is checked by both engines. `whole`: the description reads every
 byte. `part: N`: it reads N bytes, fewer than the file holds. `no match`: the
 file is not what the description says. `gave up`: the engine stopped before
 it could tell. `not run`: says why.
+
+A type that has no description is read with the structure that the model
+holds for it, when it is text that the model knows: the list above names
+those types, when there are some. What is said of a description is then
+said of that structure.
 
 \"Agree\" says whether the two answers are the same. \"Data\" compares the
 JSON the two engines write, for a file that matches and is at most 1 MiB:
