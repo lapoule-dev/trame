@@ -3418,6 +3418,63 @@ Raised by the decision on what parsing gives (5.9):
     false, or stopped the lowering with a panic. The constants are now
     handed on, by one line. With the line taken out, three of its four
     tests fail; the fourth holds what was right before.
+78. **Bytes and strings that are read, compared with each other
+    (5.2, points 31, 46, 71 and 75).** As built in `lower/compared.rs`,
+    `made.rs`, `carried.rs` and `until.rs`, to confirm.
+
+    **Two values that are read** are compared, or put in order, where the
+    comparison is written: a field keeps where its value starts and how
+    long it is, two slots, and a loop walks along the two, one step of
+    the run for each byte they share. That holds within one stream. The
+    element before the one being read is compared the same way
+    (`_ == records.last`, `entries[_index - 1].name`): what is asked of
+    it is kept from one round to the next. A byte at a place that is
+    worked out (`raw[n]`) is looked at once the place is known.
+
+    **A string that is made** is compared with constants, as before
+    (point 75), and more of them are: two strings joined, a string with
+    values inside, a number written as text. What is made of constants
+    alone is a constant.
+
+    **Rounds that end on an element of no byte.** The last element of a
+    `repeat: until` may take no byte. A plan does not keep the fields of
+    such a round, so the element is read once more after the rounds.
+
+    **Refused by name**: strings in two encodings; an order in UTF-16 and
+    Shift_JIS, where bytes do not say the order of characters; decoded
+    bytes compared; a string made of what is read and compared with
+    another one that is read; more than 64 pieces in a joined string
+    (`MAX_PIECES`), or constants cut in more than 256 ways (`MAX_CUTS`).
+
+    Chosen by the worker where the user guide and the suite are silent,
+    to confirm:
+    - a value that was not read equals nothing, itself included: only
+      `!=` holds of it;
+    - strings are ordered by the numbers of their characters in Unicode;
+      a byte that is no character stands at its own number;
+    - in a joined string, a value inside that is not a string is written
+      as `to_s` writes it, a boolean as 0 or 1, an enum as its number;
+    - a number written as text is its decimal writing and no other: `05`
+      is not 5;
+    - a choice whose only case is `_` does not work out what it is made
+      on;
+    - a place that the bytes do not have is no match where it is looked
+      for;
+    - a method with arguments is asked of a structure above, or of one
+      that is handed, only when its arguments are written out.
+
+    By the integrator: an element that is read once more was compared
+    with itself instead of with the one before it, when `valid` names
+    both. A file that matches was refused. It is corrected, with a test.
+
+    **Not done**: `(a + b).length`, `n.to_s.length`, and any other
+    question asked of a made string; two arrays compared; a comparison
+    across encodings.
+
+    Raised, not changed: the last element of an array of strings, asked
+    its size in the size of the next one, answers 0; a round of no byte
+    whose condition does not hold still ends the rounds, a limit of plans
+    (point 75).
 
 ## 15. References
 
