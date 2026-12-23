@@ -2213,6 +2213,26 @@ Raised by the decision on what parsing gives (5.9):
     is refused as an element of an array for `[0]`, as a cast to a
     type that is not found for `.last` and `.size`. What is refused is
     the same; only the name differs.
+60. **The bound on what is given to a composite, held by tests (point
+    45).** The mutation run over the model left five breaks of that
+    bound that no test caught: the comparison with it where the hash
+    and the stored form are written, and the count taken back after
+    what a use is given, in the hash and in the reader. Each now fails
+    a new test. No fault was found. What the tests state, and that was
+    written only in the code, to confirm:
+    - the hash writes what 32 uses inside one another are given where
+      it stands; the 33rd is put aside, written after the type, in the
+      order met. The bound is counted for each field: the next field
+      starts again;
+    - a use stored one level past the bound is its tag and nothing
+      more, whatever it is given: libraries that differ only there
+      have one writing, and reading it is refused at that byte;
+    - more uses side by side than the bound is deep are accepted: the
+      bound is on what is inside, not on how many.
+
+    The hash is compared there with a writing made by hand, as the
+    tests of the enrichments do: a change to how the hash is written
+    changes these tests with it.
 
 ## 15. References
 
