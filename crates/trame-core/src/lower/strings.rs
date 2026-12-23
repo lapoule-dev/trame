@@ -20,6 +20,16 @@
 //! number. The slot then holds what no answer is: -1 for a byte,
 //! [`NOT_A_NUMBER`] for a number.
 //!
+//! A string that an expression makes is kept nowhere: a plan keeps no
+//! string. It can only be compared with constants, and which constant it
+//! is is known from what it is made of. Bytes read as text (`to_s`) are a
+//! constant when they are its bytes in that encoding. A string reversed is
+//! a constant when the string is that constant reversed. A string joined
+//! to a constant is one when the string is the rest of it. A part of a
+//! string (`substring`) is looked at where the string is read: one slot
+//! for each part keeps which constant it is, among those it is compared
+//! with, or 0, or -1 when the string has no such part.
+//!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
 //! - The length of a string is how many characters it has. In UTF-8 that
@@ -30,23 +40,27 @@
 //!   digits of the radix and nothing else: no space, no separator, and at
 //!   least one digit. Letters are digits in either case. A number too
 //!   large for 64 bits wraps, as numbers of a plan do.
+//! - A part of a string goes from one character to another, counted as
+//!   for its length. A part that the string does not have whole has no
+//!   answer, and neither has one between places that are not in order.
+//! - A string reversed is its characters in the other order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::expr::Expr;
+use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, InstanceBody, What};
 use crate::plan::build::{
-    ahead, at, byte, bytes, check, choice, end, lit, many, num, opt, peek, seq, set, skip, slot,
-    sub,
+    ahead, at, byte, bytes, check, choice, end, lit, many, not, num, opt, peek, seq, set, skip,
+    slot, sub, times,
 };
 use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::{measured, text};
-use super::constants::Fixed;
+use super::constants::{Fixed, encoded};
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::word;
-use super::paths::{chain, members};
+use super::paths::{WHICH, chain, members};
 use super::process::decodes;
 use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
@@ -78,6 +92,10 @@ pub(super) enum Measure {
     Max,
     /// The integer it writes in this radix, or [`NOT_A_NUMBER`].
     Number(u8),
+    /// Its characters from one place up to another, compared with the
+    /// constant of this number. One slot for all the constants of a part:
+    /// the number of the one it is, 0 for none, -1 for no such part.
+    Part(u32, u32, i64),
 }
 
 /// An encoding in which a character may be several bytes.
@@ -205,6 +223,177 @@ impl Lowerer<'_> {
                 Some(self.bad(scope, construct))
             }
         }
+    }
+
+    /// Which constant a string that an expression makes is, among those it
+    /// is compared with, or 0. Nothing for what is not made in a way that
+    /// is known here.
+    pub(super) fn which_made(&mut self, scope: &mut Scope, made: &Expr) -> Option<Num> {
+        if let Some(fixed) = Fixed::of(made) {
+            return Some(self.which_written(scope, &fixed));
+        }
+        match made {
+            Expr::Call(of, name, args) => match (name.as_str(), &args[..]) {
+                ("to_s", [Expr::Str(encoding)]) => {
+                    let bytes = |text: &str| encoded(text, Some(encoding));
+                    let from = |text: &str| bytes(text).map(|bytes| Some(Fixed::Bytes(bytes)));
+                    Some(self.which_from(scope, of, from))
+                }
+                ("substring", [from, to]) => self.which_part(scope, of, [from, to]),
+                _ => None,
+            },
+            // A method without arguments is written as a member is: of a
+            // string, it is the method.
+            Expr::Member(of, name) if name == "reverse" && self.is_text(scope, of) => {
+                let from = |made: &str| Ok(Some(Fixed::Text(made.chars().rev().collect())));
+                Some(self.which_from(scope, of, from))
+            }
+            Expr::Binary(BinOp::Add, a, b) => match (Fixed::of(a), Fixed::of(b)) {
+                (Some(Fixed::Text(first)), _) => {
+                    let rest = |made: &str| Ok(made.strip_prefix(&first).map(fixed_text));
+                    Some(self.which_from(scope, b, rest))
+                }
+                (_, Some(Fixed::Text(last))) => {
+                    let rest = |made: &str| Ok(made.strip_suffix(&last).map(fixed_text));
+                    Some(self.which_from(scope, a, rest))
+                }
+                _ => {
+                    let sort = self.text_held(scope, a);
+                    let sort = sort.or_else(|| self.text_held(scope, b))?;
+                    Some(self.bad(scope, format!("expr/{sort} joined to another")))
+                }
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether an expression is a string: one that is read, written or
+    /// made.
+    fn is_text(&self, scope: &Scope, expr: &Expr) -> bool {
+        match expr {
+            Expr::Call(..) | Expr::Binary(BinOp::Add, ..) => true,
+            Expr::Member(of, name) if name == "reverse" && self.is_text(scope, of) => true,
+            _ => self.text_held(scope, expr) == Some("a string"),
+        }
+    }
+
+    /// Which constant a string written in the description is: its number,
+    /// when it is one that something is compared with.
+    fn which_written(&mut self, scope: &mut Scope, fixed: &Fixed) -> Num {
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != fixed.sort();
+        if scope.among.iter().any(unlike) {
+            return self.unlike(scope, fixed.sort());
+        }
+        let known = self.constants.iter().position(|known| known == fixed);
+        num(known.map_or(0, |place| place as i64 + 1))
+    }
+
+    /// Which constant a made string is, from which constant what it is made
+    /// of is: `from` gives, for a constant that the made string may be,
+    /// what it is then made of, or nothing when it never is that constant.
+    fn which_from(
+        &mut self,
+        scope: &mut Scope,
+        of: &Expr,
+        from: impl Fn(&str) -> Result<Option<Fixed>, String>,
+    ) -> Num {
+        let among = std::mem::take(&mut scope.among);
+        let mut pairs = Vec::new();
+        let mut refused = None;
+        for number in &among {
+            let made = match &self.constants[*number as usize - 1] {
+                Fixed::Text(text) => from(text),
+                Fixed::Bytes(_) => Err("expr/a string compared with bytes".into()),
+            };
+            match made {
+                Ok(Some(of)) => pairs.push((self.number_of(of), *number)),
+                Ok(None) => {}
+                Err(construct) => refused = Some(construct),
+            }
+        }
+        let which = match (refused, pairs.is_empty()) {
+            (Some(construct), _) => self.bad(scope, construct),
+            // It is never any of them: what it is made of is not asked.
+            (None, true) => num(0),
+            (None, false) => self.which(scope, of, pairs.iter().map(|(of, _)| *of).collect()),
+        };
+        scope.among = among;
+        let is = |(of, number): (i64, i64)| which.clone().is(of) * number;
+        sum(pairs.into_iter().map(is).collect())
+    }
+
+    /// Which constant a part of a string is. The string of another
+    /// structure is asked of that structure, when the places are written
+    /// out.
+    fn which_part(&mut self, scope: &mut Scope, of: &Expr, places: [&Expr; 2]) -> Option<Num> {
+        let Some(named) = self.text_named(scope, of, ALIASES) else {
+            let written = places.iter().all(|place| matches!(place, Expr::Int(_)));
+            let args = places.map(Clone::clone).to_vec();
+            let part = |held| Expr::Call(Box::new(held), "substring".into(), args);
+            let asked = |held| Expr::Member(Box::new(part(held)), WHICH.into());
+            return written.then(|| self.of_held(scope, of, asked)).flatten();
+        };
+        let text = match &named {
+            Named::Fixed(Fixed::Text(text)) => Some(text.clone()),
+            Named::Fixed(Fixed::Bytes(_)) => return None,
+            Named::Read(place, _) => match self.attr_at(scope.ty, *place).what {
+                What::Str { .. } => None,
+                _ => return None,
+            },
+        };
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != "a string";
+        if scope.among.iter().any(unlike) {
+            return Some(self.unlike(scope, "a string"));
+        }
+        let places = places.map(|place| self.constant(scope.ty, place));
+        let [Some(from), Some(to)] = places else {
+            let construct = "expr/string: substring between places that are not constants";
+            return Some(self.bad(scope, construct));
+        };
+        let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else {
+            return Some(missing(scope));
+        };
+        if from > to {
+            return Some(missing(scope));
+        }
+        let (place, of) = match named {
+            Named::Read(place, of) => (place, of),
+            Named::Fixed(_) => {
+                let text = text.unwrap_or_default();
+                let part = text.chars().skip(from as usize).take((to - from) as usize);
+                return Some(match text.chars().count() < to as usize {
+                    true => missing(scope),
+                    false => self.which_written(scope, &Fixed::Text(part.collect())),
+                });
+            }
+        };
+        if let Err(early) = self.ready(scope, place, of) {
+            return Some(early);
+        }
+        let encoding = self.written_in(scope.ty, place);
+        let refused = match counted(encoding.as_deref()) {
+            Ok(Counted::Bytes | Counted::Wide(Wide::Utf8)) => {
+                let written = |number: &i64| match &self.constants[*number as usize - 1] {
+                    Fixed::Text(text) => encoded(text, encoding.as_deref()).err(),
+                    Fixed::Bytes(_) => None,
+                };
+                scope.among.iter().find_map(written)
+            }
+            Ok(_) => {
+                let encoding = encoding.unwrap_or_default();
+                Some(format!("expr/string: substring in {encoding}"))
+            }
+            Err(construct) => Some(construct),
+        };
+        if let Some(construct) = refused {
+            return Some(self.bad(scope, construct));
+        }
+        let mut which = num(0);
+        for number in scope.among.clone() {
+            which = self.asked_here(scope, place, Measure::Part(from, to, number));
+        }
+        scope.demand(which.clone().is_not(-1), Vec::new());
+        Some(which)
     }
 
     /// What is asked of a value that the structure of a field holds: that
@@ -372,10 +561,7 @@ impl Lowerer<'_> {
         if decodes(attr) {
             return Some(self.bad(scope, format!("process/decoded bytes: {name}")));
         }
-        let encoding = match &attr.what {
-            What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(scope.ty)),
-            _ => None,
-        };
+        let encoding = self.written_in(scope.ty, place);
         let (measure, none) = match asked {
             Asked::Size => (Measure::Size, None),
             Asked::At(at) => (Measure::At(at), Some(-1)),
@@ -407,6 +593,15 @@ impl Lowerer<'_> {
             scope.demand(value.clone().is_not(none), Vec::new());
         }
         Some(value)
+    }
+
+    /// The encoding of the string that a field reads: its own, or that of
+    /// its type.
+    fn written_in(&self, ty: usize, place: usize) -> Option<String> {
+        match &self.attr_at(ty, place).what {
+            What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(ty)),
+            _ => None,
+        }
     }
 
     /// Says that what a field reads is there to be asked, or gives what
@@ -463,10 +658,44 @@ impl Lowerer<'_> {
     /// move.
     fn measuring(&mut self, scope: &mut Scope) -> Vec<Op> {
         let place = scope.place();
-        let asked = self.measures.get(&(scope.ty, place));
-        let asked = asked.into_iter().flatten().copied();
-        let one = |measure| worked_out(measure, scope.hold(Some(&kept_as(place, measure))));
-        asked.flat_map(one).collect()
+        let Some(asked) = self.measures.get(&(scope.ty, place)) else {
+            return Vec::new();
+        };
+        let mut ops = Vec::new();
+        // Each part, with the constants it is compared with.
+        let mut parts: Vec<(usize, [u32; 2], Vec<i64>)> = Vec::new();
+        for measure in asked {
+            let kept = scope.hold(Some(&kept_as(place, *measure)));
+            match (*measure, parts.last_mut()) {
+                (Measure::Part(from, to, number), Some((_, part, numbers)))
+                    if *part == [from, to] =>
+                {
+                    numbers.push(number);
+                }
+                (Measure::Part(from, to, number), _) => {
+                    parts.push((kept, [from, to], vec![number]));
+                }
+                (measure, _) => ops.extend(worked_out(measure, kept)),
+            }
+        }
+        if parts.is_empty() {
+            return ops;
+        }
+        let encoding = self.written_in(scope.ty, place);
+        let encoding = encoding.as_deref();
+        let wide = matches!(counted(encoding), Ok(Counted::Wide(_)));
+        for (kept, [from, to], numbers) in parts {
+            // Only a constant of as many characters can be the part.
+            let written = |number: i64| match &self.constants[number as usize - 1] {
+                Fixed::Text(text) if text.chars().count() == (to - from) as usize => {
+                    Some((encoded(text, encoding).ok()?, number))
+                }
+                _ => None,
+            };
+            let fixed = numbers.into_iter().filter_map(written).collect();
+            ops.push(part_is(kept, [from, to], wide, fixed));
+        }
+        ops
     }
 
     /// What passes over the bytes of a field that has so many, and works
@@ -508,9 +737,54 @@ fn missing(scope: &mut Scope) -> Num {
 }
 
 /// The name under which a rule keeps what the field at a place is asked.
-/// No field has such a name.
+/// No field has such a name. A part has one name, whatever it is compared
+/// with.
 fn kept_as(place: usize, measure: Measure) -> String {
-    format!("{place} {measure:?}")
+    match measure {
+        Measure::Part(from, to, _) => format!("{place} Part({from}, {to})"),
+        _ => format!("{place} {measure:?}"),
+    }
+}
+
+/// A constant string.
+fn fixed_text(text: &str) -> Fixed {
+    Fixed::Text(text.into())
+}
+
+/// The sum of numbers, by halves: a plan nests a number only so deep.
+fn sum(mut terms: Vec<Num>) -> Num {
+    while terms.len() > 1 {
+        let pair = |pair: &[Num]| pair.iter().cloned().reduce(|a, b| a + b);
+        terms = terms.chunks(2).filter_map(pair).collect();
+    }
+    terms.pop().unwrap_or(num(0))
+}
+
+/// What keeps in a slot which of these constants a part of a string is, at
+/// the start of a view that is the string: each constant as its bytes and
+/// its number. `wide` says that a character may be several bytes, as in
+/// UTF-8. It does not move.
+fn part_is(kept: usize, [from, to]: [u32; 2], wide: bool, fixed: Vec<(Vec<u8>, i64)>) -> Op {
+    let inside = ByteSet::span(0x80, 0xbf);
+    let chars = |count: u32| match wide {
+        true => times(
+            i64::from(count),
+            seq([byte(inside.inverted()), bytes(inside)]),
+        ),
+        false => skip(i64::from(count)),
+    };
+    // What follows the part does not continue its last character.
+    let whole = wide.then(|| not(byte(inside)));
+    let is = |(written, number): (Vec<u8>, i64)| {
+        let mut is = vec![lit(&written)];
+        is.extend(whole.clone());
+        is.push(set(kept, number));
+        Op::Seq(is)
+    };
+    let mut which: Vec<Op> = fixed.into_iter().map(is).collect();
+    which.push(set(kept, 0));
+    let there = seq([chars(from), ahead(chars(to - from)), choice(which)]);
+    ahead(choice([there, set(kept, -1)]))
 }
 
 /// How the characters of a string in this encoding are counted, or why
@@ -581,6 +855,8 @@ fn worked_out(measure: Measure, kept: usize) -> Vec<Op> {
             let one = seq([check(Num::Left.at_least(2)), next, skip(2)]);
             vec![set(kept, 0), ahead(many(one))]
         }
+        // Written by [`part_is`], with the constants it is compared with.
+        Measure::Part(..) => Vec::new(),
         Measure::Number(radix) => {
             let digit = digits(radix);
             // A letter is worth 25 more than the digit that has its five

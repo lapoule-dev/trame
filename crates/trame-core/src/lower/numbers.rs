@@ -300,7 +300,11 @@ impl Lowerer<'_> {
                         return which;
                     }
                 }
-                Expr::Member(..) | Expr::Index(..) => {}
+                Expr::Member(..) | Expr::Index(..) => {
+                    if let Some(which) = self.which_made(scope, base) {
+                        return which;
+                    }
+                }
                 Expr::Cast(_, written) => {
                     return match self.not_cast(scope.ty, written) {
                         Some(construct) => self.bad(scope, construct),
@@ -308,9 +312,17 @@ impl Lowerer<'_> {
                     };
                 }
                 Expr::Call(_, name, _) => {
-                    return self.bad(scope, format!("expr/method: {name}"));
+                    return match self.which_made(scope, base) {
+                        Some(which) => which,
+                        None => self.bad(scope, format!("expr/method: {name}")),
+                    };
                 }
-                _ => return self.unlike(scope, "a computed value"),
+                _ => {
+                    return match self.which_made(scope, base) {
+                        Some(which) => which,
+                        None => self.unlike(scope, "a computed value"),
+                    };
+                }
             }
         }
         if let Some(value) = self.member_of_text(scope, base, name) {

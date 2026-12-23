@@ -3428,7 +3428,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: n + '\"a\"'", "expr/a string joined to another"),
         ("    size: '\"a\" * 2'", "expr/string"),
         (
-            "    size: 'text + \"a\" == \"ab\" ? 1 : 2'",
+            "    size: 'n + 1 == \"ab\" ? 1 : 2'",
             "expr/a computed value compared with a string",
         ),
         ("    size: text.first", "expr/string: first"),
@@ -3440,12 +3440,12 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: text.reverse", "expr/string: reverse"),
         ("    size: text.substring(0, 1)", "expr/method: substring"),
         (
-            "    size: 'text.substring(0, 1) == \"a\" ? 1 : 2'",
-            "expr/method: substring",
+            "    size: 'text.substring(n, 1) == \"a\" ? 1 : 2'",
+            "expr/string: substring between places that are not constants",
         ),
         (
-            "    size: 'text.reverse == \"a\" ? 1 : 2'",
-            "expr/string: reverse",
+            "    size: 'raw.reverse == [1] ? 1 : 2'",
+            "expr/bytes: reverse",
         ),
         (
             "    size: 'text == [97] ? 1 : 2'",

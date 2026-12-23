@@ -375,3 +375,233 @@ fn the_engines_read_files_of_the_corpus_that_ask_bytes_the_same() {
     assert!(data.contains(r#""num_blocks_raw":78,"#));
     assert_eq!(data.matches("\"final_magic\":\"306fb10a\"").count(), 78);
 }
+
+#[test]
+fn the_engines_compare_made_strings_the_same() {
+    // Three characters and two bytes; then a field for each thing that
+    // holds of them.
+    let source = described_in(
+        "UTF-8",
+        r#"
+seq:
+  - id: x
+    type: str
+    size: 3
+  - id: raw
+    size: 2
+  - id: starts
+    size: 0
+    if: x.substring(0, 2) == "ab"
+  - id: ends
+    size: 0
+    if: x.length == 3 and x.substring(1, 3) == "ba"
+  - id: turned
+    size: 0
+    if: x.reverse == "aba"
+  - id: joined
+    size: 0
+    if: ("<" + x + ">") == "<abb>"
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        '"aa"': u1
+        '"ab"': u2
+        _: u4
+instances:
+  kind:
+    value: raw.to_s("ASCII")
+"#,
+    );
+    let parsers = parsers(&source);
+    let mut seen = [0; 4];
+    for word in words(b"ab", 5) {
+        if word.len() < 5 {
+            continue;
+        }
+        let input = [&word[..], &[1, 2, 3, 4]].concat();
+        let (x, raw) = word.split_at(3);
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut expected = format!("{{\"x\":\"{}\",\"raw\":\"{hex}\"", text(x));
+        let holds = [
+            ("starts", x.starts_with(b"ab")),
+            ("ends", x.ends_with(b"ba")),
+            ("turned", x == b"aba"),
+            ("joined", x == b"abb"),
+        ];
+        for (at, (name, holds)) in holds.into_iter().enumerate() {
+            if holds {
+                expected += &format!(",\"{name}\":\"\"");
+                seen[at] += 1;
+            }
+        }
+        let body = match raw {
+            b"aa" => 1,
+            b"ab" => 0x0201,
+            _ => 0x0403_0201,
+        };
+        expected += &format!(",\"body\":{body}}}");
+        assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
+    }
+    assert_eq!(seen, [8, 8, 4, 4]);
+    // A string of two characters has no third: no match, where the second
+    // part is looked for.
+    let short = "a\u{e9}aa\x01\x02\x03\x04".as_bytes();
+    let data = agreed(&parsers, short).expect("two characters");
+    assert!(data.starts_with("{\"x\":\"a\u{e9}\",\"raw\":\"6161\",\"body\":1"));
+    let source = source.replace("x.length == 3 and ", "");
+    assert_eq!(agreed(&self::parsers(&source), short), None);
+}
+
+#[test]
+fn the_engines_read_a_png_as_its_description_says() {
+    let Some(kaitai) = kaitai() else {
+        return;
+    };
+    // The description of the gallery ends the chunks on the one whose type,
+    // read as text, is IEND, and chooses what a chunk holds on that text.
+    let formats = kaitai.join("formats");
+    let description = formats.join("image/png.ksy");
+    let parsers = Engine::ALL.map(|engine| {
+        Parser::load(&description, &formats, engine).unwrap_or_else(|error| panic!("{error}"))
+    });
+    let png = sample("tiny.png");
+    let data = agreed(&parsers, &png).expect("a PNG");
+    let expected = concat!(
+        r#"{"magic":"89504e470d0a1a0a","ihdr_len":13,"ihdr_type":"49484452","#,
+        r#""ihdr":{"width":3,"height":2,"bit_depth":8,"#,
+        r#""color_type":{"name":"truecolor","value":2},"#,
+        r#""compression_method":{"name":"zlib","value":0},"#,
+        r#""filter_method":{"name":"base","value":0},"#,
+        r#""interlace_method":{"name":"none","value":0}},"ihdr_crc":303493453,"#,
+        r#""chunks":[{"len":28,"type_raw":"49444154","#,
+        r#""body":"78da636060646266616563e760e0e4e2e6e1e5e3171004000401009a","#,
+        r#""crc":4238922739},{"len":0,"type_raw":"49454e44","body":"","crc":2923585666}]}"#,
+    );
+    assert_eq!(data, expected);
+    // The chunks stop at the first IEND: what follows it is not read.
+    let twice = [&png[..], &png[png.len() - 12..]].concat();
+    let read = |input: &[u8]| parsers[0].parse(input).unwrap().map(|(end, _)| end);
+    assert_eq!(read(&twice), Some(png.len()));
+    assert_eq!(agreed(&parsers, &twice), Some(expected.to_string()));
+    // A chunk whose type is not four letters is no chunk.
+    let mut broken = png.clone();
+    broken[37] = b'1';
+    assert_eq!(agreed(&parsers, &broken), None);
+    // What a chunk holds is chosen on its type: the same bytes under the
+    // type of a text are a keyword up to a zero, then the text.
+    let mut text = png.clone();
+    text[37..41].copy_from_slice(b"tEXt");
+    let data = agreed(&parsers, &text).expect("a PNG with text");
+    let chunk = r#"{"len":28,"type_raw":"74455874","body":{"keyword":""#;
+    assert!(data.contains(chunk), "{data}");
+    // And under a type that the description does not know, bytes.
+    text[37..41].copy_from_slice(b"teXt");
+    let data = agreed(&parsers, &text).expect("a PNG with a chunk of its own");
+    let chunk = r#"{"len":28,"type_raw":"74655874","body":"78da6360"#;
+    assert!(data.contains(chunk), "{data}");
+}
+
+/// The types of the chunks that data names, as text.
+fn chunk_types(data: &str) -> Vec<String> {
+    let types = data.match_indices("\"type_raw\":\"").map(|(at, _)| {
+        let hex = &data[at + 12..at + 20];
+        let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap() as char;
+        [0, 2, 4, 6].map(byte).iter().collect()
+    });
+    types.collect()
+}
+
+#[test]
+fn the_engines_read_the_png_files_of_the_corpus_the_same() {
+    let png = |hash: &str| of_corpus("image/png.ksy", &format!("image/png.ksy/{hash}"));
+    // One pixel: the chunks end at IEND.
+    let small = "6c91b6098d635ac29572e2d881711320529152dbc0c85f60ce0feb7989f92ee8";
+    let Some(data) = png(small) else {
+        return;
+    };
+    let data = data.expect("a PNG");
+    let chunks = concat!(
+        r#""chunks":[{"len":10,"type_raw":"49444154","body":"789c6300010000050001","#,
+        r#""crc":218770868},{"len":0,"type_raw":"49454e44","body":"","crc":2923585666}]}"#,
+    );
+    assert!(data.ends_with(chunks), "{data}");
+    // A palette and an attachment, whose name is checked by its first
+    // character.
+    let attached = "2d9b3945ab60a26349a2ddbf4104b83e759bec30a1c043da9007d5eda5a0a82a";
+    let data = png(attached).unwrap().expect("a PNG");
+    assert_eq!(chunk_types(&data), ["PLTE", "IDAT", "atCh", "IEND"]);
+    assert!(data.contains(r#""body":{"entries":[{"r":0,"g":255,"b":0}]}"#));
+    let name = r#""type_raw":"61744368","body":{"file_name":"message.txt","compression":"#;
+    assert!(data.contains(name), "{data}");
+    // Chunks of many types, each read as its type says.
+    let many = "49675b6a9bef9e87ffded25a44ab46002f22926fcfa822b3c305bd447e4006a8";
+    let data = png(many).unwrap().expect("a PNG");
+    let types = [
+        "zTXt", "zTXt", "iCCP", "iTXt", "pHYs", "tIME", "tEXt", "IDAT", "IEND",
+    ];
+    assert_eq!(chunk_types(&data), types);
+    let time = concat!(
+        r#""type_raw":"74494d45","body":{"year":2021,"month":7,"day":7,"#,
+        r#""hour":14,"minute":29,"second":53}"#,
+    );
+    assert!(data.contains(time), "{data}");
+    assert!(data.contains(r#""body":{"keyword":"Comment","text":"Created with GIMP"}"#));
+}
+
+#[test]
+fn a_file_of_the_corpus_that_writes_no_number_where_one_is_asked_is_no_match() {
+    // The description of the gallery reads a rate of compression in every
+    // image of a NITF file. This file has none, as its images are not
+    // compressed: what is read as the number of bands is then a space,
+    // which writes no number.
+    let file = "image/nitf.ksy/d350f2a735633f4fee0cc03ef04094fd7d5398613178d85b1eecda6760bcd2bf";
+    if let Some(data) = of_corpus("image/nitf.ksy", file) {
+        assert_eq!(data, None);
+    }
+}
+
+#[test]
+fn the_engines_hold_what_the_suite_says_of_made_strings() {
+    let Some(kaitai) = kaitai() else {
+        return;
+    };
+    // The description of the suite, with one field more: read only where
+    // all that the suite expects of its instances holds.
+    let description = kaitai.join("tests/formats/expr_str_ops.ksy");
+    let description = std::fs::read_to_string(description).unwrap();
+    let expected = [
+        r#"one_rev == "b|oof""#,
+        r#"one_substr_0_to_3 == "foo""#,
+        r#"one_substr_2_to_5 == "o|b""#,
+        r#"one_substr_3_to_3 == """#,
+        r#"one_substr_0_to_0 == """#,
+        r#"two == "0123456789""#,
+        r#"two_rev == "9876543210""#,
+        r#"two_substr_0_to_7 == "0123456""#,
+        r#"two_substr_4_to_10 == "456789""#,
+        r#"two_substr_0_to_10 == "0123456789""#,
+        "one_len == 5",
+        "two_len == 10",
+        "to_i_attr == 9173",
+        "to_i_r10 == -72",
+        "to_i_r2 == 0b1010110",
+        "to_i_r8 == 0o721",
+        "to_i_r16 == 0x47cf",
+    ];
+    let input = std::fs::read(kaitai.join("tests/src/term_strz.bin")).unwrap();
+    let with = |cond: &str| {
+        let field = format!("  - id: all\n    size: 0\n    if: '{cond}'\ninstances:\n");
+        let source = description.replacen("instances:\n", &field, 1);
+        assert_ne!(source, description);
+        agreed(&parsers(&source), &input).expect("a file of the suite")
+    };
+    assert_eq!(with(&expected.join(" and ")), r#"{"one":"foo|b","all":""}"#);
+    // Each of them alone, and none of them once it is said otherwise.
+    for one in expected {
+        assert_eq!(with(one), r#"{"one":"foo|b","all":""}"#, "{one}");
+        let other = one.replace("==", "!=");
+        assert_eq!(with(&other), r#"{"one":"foo|b"}"#, "{other}");
+    }
+}

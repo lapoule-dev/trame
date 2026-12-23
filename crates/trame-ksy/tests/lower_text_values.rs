@@ -653,3 +653,469 @@ fn descriptions_of_the_suite_that_ask_bytes_are_read_on_its_files() {
         "no match"
     );
 }
+
+/// Whether a condition on a field `x` with these keys holds in these
+/// bytes, strings being in an encoding: nothing where they do not match.
+fn holds_in(encoding: &str, keys: &str, cond: &str, input: &[u8]) -> Option<bool> {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    let rest = format!("seq:\n  - id: x\n{keys}  - id: same\n    size: 0\n    if: '{cond}'\n");
+    let data = data_of(&lowered(&described_in(encoding, &rest)), input);
+    (data != "no match").then(|| data.contains("\"same\""))
+}
+
+#[test]
+fn bytes_read_as_text_are_the_constant_that_has_their_bytes() {
+    let is = |cond: &str, input: &[u8]| holds_in("ASCII", "size: 4", cond, input);
+    assert_eq!(is(r#"x.to_s("ASCII") == "IEND""#, b"IEND"), Some(true));
+    assert_eq!(is(r#"x.to_s("ASCII") == "IEND""#, b"IENd"), Some(false));
+    assert_eq!(is(r#"x.to_s("ASCII") != "IEND""#, b"IDAT"), Some(true));
+    assert_eq!(is(r#""IEND" != x.to_s("ASCII")"#, b"IEND"), Some(false));
+    // In the encoding that is said, whatever that of the type.
+    let wide = r#"x.to_s("UTF-16LE") == "hé""#;
+    assert_eq!(is(wide, b"h\0\xe9\0"), Some(true));
+    assert_eq!(is(wide, b"\0h\0\xe9"), Some(false));
+    assert_eq!(is(r#"x.to_s("UTF-8") == "hé!""#, b"h\xc3\xa9!"), Some(true));
+    assert_eq!(is(r#"x.to_s("UTF-8") == "hé""#, b"h\xc3\xa9!"), Some(false));
+    // The value of the bytes is what is read as text.
+    let cut = |input: &[u8]| {
+        let keys = "size: 4\nterminator: 0x2e";
+        holds_in("ASCII", keys, r#"x.to_s("ASCII") == "ab""#, input)
+    };
+    assert_eq!(cut(b"ab.d"), Some(true));
+    assert_eq!(cut(b"abcd"), Some(false));
+    // No bytes are the empty string.
+    let none = |input: &[u8]| {
+        let keys = "terminator: 0x2e";
+        holds_in("ASCII", keys, r#"x.to_s("ASCII") == """#, input)
+    };
+    assert_eq!(none(b"."), Some(true));
+    assert_eq!(none(b"a."), Some(false));
+}
+
+/// Four bytes, then a number whose type is chosen on an instance that
+/// reads the bytes as text.
+const CHOSEN_ON_TEXT: &str = r#"
+seq:
+  - id: x
+    size: 4
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        '"IHDR"': u1
+        '"IDAT"': u2
+        '"tEXt"': s1
+        _: u4
+  - id: last
+    size: 0
+    if: kind == "IEND"
+instances:
+  kind:
+    value: x.to_s("ASCII")
+"#;
+
+#[test]
+fn a_choice_is_made_on_bytes_read_as_text() {
+    let lowered = lowered(&described(CHOSEN_ON_TEXT));
+    let read = |input: &[u8]| spans(&lowered, input);
+    assert_eq!(read(b"IHDR\x07"), "t/x 0..4, t/body 4..5");
+    assert_eq!(read(b"IDAT\x01\x02"), "t/x 0..4, t/body 4..6");
+    assert_eq!(read(b"tEXt\xff"), "t/x 0..4, t/body 4..5");
+    assert_eq!(read(b"abcd\x01\0\0\0"), "t/x 0..4, t/body 4..8");
+    assert_eq!(
+        read(b"IEND\x01\0\0\0"),
+        "t/x 0..4, t/body 4..8, t/last 8..8"
+    );
+    assert_eq!(read(b"IHDr\x07"), "no match");
+    let data = data_of(&lowered, b"IDAT\x01\x02");
+    assert_eq!(data, r#"{"x":"49444154","body":513}"#);
+    let data = data_of(&lowered, b"tEXt\xff");
+    assert_eq!(data, r#"{"x":"74455874","body":-1}"#);
+    // The number of the constant is found once, where the bytes are read:
+    // one slot, whatever the bytes are compared with.
+    assert_eq!(lowered.plan.rules[0].slots, 1);
+}
+
+#[test]
+fn a_part_of_a_string_is_the_constant_that_has_its_characters() {
+    let is = |cond: &str, input: &[u8]| holds("size: 5", cond, input);
+    assert_eq!(is(r#"x.substring(0, 3) == "foo""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.substring(0, 3) == "foo""#, b"fob|b"), Some(false));
+    assert_eq!(is(r#"x.substring(2, 5) == "o|b""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.substring(1, 3) != "oo""#, b"foo|b"), Some(false));
+    assert_eq!(is(r#""|" == x.substring(3, 4)"#, b"foo|b"), Some(true));
+    // No character is the empty string, wherever it is taken.
+    assert_eq!(is(r#"x.substring(3, 3) == """#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.substring(0, 0) == """#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.substring(5, 5) == """#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.substring(0, 1) == """#, b"foo|b"), Some(false));
+    // A constant of another length is never the part.
+    assert_eq!(is(r#"x.substring(0, 3) == "fo""#, b"foo|b"), Some(false));
+    assert_eq!(is(r#"x.substring(0, 3) == "foo|""#, b"foo|b"), Some(false));
+    // A part that the string does not have whole is no match, where it is
+    // looked for only.
+    assert_eq!(is(r#"x.substring(3, 6) == "|b""#, b"foo|b"), None);
+    assert_eq!(is(r#"x.substring(6, 6) == """#, b"foo|b"), None);
+    let guarded = r#"x.length > 5 and x.substring(3, 6) == "|b""#;
+    assert_eq!(is(guarded, b"foo|b"), Some(false));
+    // And so is one between places that are not in order.
+    assert_eq!(is(r#"x.substring(3, 2) == """#, b"foo|b"), None);
+    assert_eq!(is(r#"x.substring(-1, 2) == "fo""#, b"foo|b"), None);
+    // The string is the value of its bytes.
+    let cut = |cond: &str| holds("size: 5\nterminator: 0x7c", cond, b"foo|b");
+    assert_eq!(cut(r#"x.substring(0, 3) == "foo""#), Some(true));
+    assert_eq!(cut(r#"x.substring(0, 4) == "foo|""#), None);
+    let ended = |cond: &str| holds("terminator: 0x7c", cond, b"foo|b");
+    assert_eq!(ended(r#"x.substring(1, 3) == "oo""#), Some(true));
+    assert_eq!(ended(r#"x.substring(1, 4) == "oo|""#), None);
+    // One part compared with several constants is whichever it is.
+    let either = r#"x.substring(0, 3) == "foo" or x.substring(0, 3) == "bar""#;
+    assert_eq!(is(either, b"foo|b"), Some(true));
+    assert_eq!(is(either, b"bar|b"), Some(true));
+    assert_eq!(is(either, b"baz|b"), Some(false));
+}
+
+#[test]
+fn a_part_of_an_instance_is_looked_at_once_the_instance_is_read() {
+    let rest = r#"
+seq:
+  - id: same
+    size: 0
+    if: far.substring(1, 3) == "bc"
+instances:
+  far:
+    pos: 1
+    type: str
+    size: 3
+"#;
+    let lowered = lowered(&described(rest));
+    assert_eq!(spans(&lowered, b"xabc"), "t/far 1..4, t/same 0..0");
+    assert_eq!(spans(&lowered, b"xabd"), "t/far 1..4");
+    assert_eq!(spans(&lowered, b"xab"), "no match");
+}
+
+#[test]
+fn a_part_of_a_string_is_counted_in_characters() {
+    // h, é on two bytes, a, then two more.
+    let is = |cond: &str, input: &[u8]| holds_in("UTF-8", "type: str\nsize: 6", cond, input);
+    let text = "h\u{e9}a!!".as_bytes();
+    assert_eq!(is(r#"x.substring(0, 2) == "hé""#, text), Some(true));
+    assert_eq!(is(r#"x.substring(1, 3) == "éa""#, text), Some(true));
+    assert_eq!(is(r#"x.substring(2, 3) == "a""#, text), Some(true));
+    assert_eq!(is(r#"x.substring(1, 2) == "a""#, text), Some(false));
+    assert_eq!(is(r#"x.substring(4, 5) == "!""#, text), Some(true));
+    // Five characters in six bytes.
+    assert_eq!(is(r#"x.substring(5, 6) == "!""#, text), None);
+    // A constant that stops inside a character is not the part.
+    assert_eq!(is(r#"x.substring(0, 1) == "a""#, b"a\xa9bcde"), Some(false));
+    assert_eq!(is(r#"x.substring(0, 1) == "a""#, b"abcdef"), Some(true));
+    // Bytes that continue no character are no character.
+    assert_eq!(is(r#"x.substring(0, 1) == "a""#, b"\xa9abcde"), None);
+}
+
+#[test]
+fn a_string_is_checked_by_a_part_of_it() {
+    // The name of an attachment, as a description of PNG checks it.
+    let rest = r#"
+seq:
+  - id: name
+    type: strz
+    valid:
+      expr: _.length != 0 and _.substring(0, 1) != "."
+  - id: rest
+    size-eos: true
+"#;
+    let lowered = lowered(&described_in("UTF-8", rest));
+    let read = |input: &[u8]| data_of(&lowered, input);
+    assert_eq!(read(b"a.txt\0!"), r#"{"name":"a.txt","rest":"21"}"#);
+    assert_eq!(
+        read("\u{e9}\0".as_bytes()),
+        "{\"name\":\"\u{e9}\",\"rest\":\"\"}"
+    );
+    assert_eq!(read(b".txt\0!"), "no match");
+    // No first character is looked for in a name that has none.
+    assert_eq!(read(b"\0!"), "no match");
+    let rest = rest.replace("!= 0 and", "== 0 or");
+    let lowered = self::lowered(&described_in("UTF-8", &rest));
+    assert_eq!(data_of(&lowered, b"\0!"), r#"{"name":"","rest":"21"}"#);
+    assert_eq!(data_of(&lowered, b".\0!"), "no match");
+    assert_eq!(data_of(&lowered, b"a\0!"), r#"{"name":"a","rest":"21"}"#);
+}
+
+#[test]
+fn a_string_reversed_or_joined_is_what_it_is_made_of() {
+    let is = |cond: &str, input: &[u8]| holds("size: 5", cond, input);
+    assert_eq!(is(r#"x.reverse == "b|oof""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"x.reverse == "foo|b""#, b"foo|b"), Some(false));
+    assert_eq!(is(r#"x.reverse.reverse == "foo|b""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"("<" + x) == "<foo|b""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"("<" + x) == "<foo|c""#, b"foo|b"), Some(false));
+    // Never a constant that does not start that way.
+    assert_eq!(is(r#"("<" + x) == "foo|b""#, b"foo|b"), Some(false));
+    assert_eq!(is(r#"(x + ">") == "foo|b>""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"(x + ">") != "foo|b>""#, b"foo|c"), Some(true));
+    assert_eq!(is(r#"("<" + x + ">") == "<foo|b>""#, b"foo|b"), Some(true));
+    assert_eq!(is(r#"("<" + x.reverse) == "<b|oof""#, b"foo|b"), Some(true));
+    // What is compared is compared the same on either side of a choice.
+    let either = r#"(x.length == 4 ? x.reverse : x) == "foo|b""#;
+    assert_eq!(is(either, b"foo|b"), Some(true));
+    assert_eq!(is(either, b"b|oof"), Some(false));
+    // What is joined to a constant that the other never starts with is
+    // not asked which constant it is.
+    assert_eq!(
+        is(r#"("<" + (x.length + 1)) == "b""#, b"foo|b"),
+        Some(false)
+    );
+    // Characters, not bytes, are put in the other order.
+    let wide = |input: &[u8]| {
+        let keys = "type: str\nsize: 3";
+        holds_in("UTF-8", keys, r#"x.reverse == "éa""#, input)
+    };
+    assert_eq!(wide("a\u{e9}".as_bytes()), Some(true));
+    assert_eq!(wide("\u{e9}a".as_bytes()), Some(false));
+}
+
+#[test]
+fn a_string_that_a_description_makes_is_compared_without_reading() {
+    let rest = |cond: &str| {
+        format!(
+            "seq:\n  - id: same\n    size: 0\n    if: '{cond}'\ninstances:\n  two:\n    value: '\"0123456789\"'\n  raw:\n    value: '[65, 66]'\n"
+        )
+    };
+    let is = |cond: &str| {
+        let lowered = lowered(&described(&rest(cond)));
+        // Nothing is kept: all is known when the plan is written.
+        assert_eq!(lowered.plan.rules[0].slots, 0, "{cond}");
+        let data = data_of(&lowered, b"");
+        (data != "no match").then(|| data.contains("\"same\""))
+    };
+    assert_eq!(is(r#"two == "0123456789""#), Some(true));
+    assert_eq!(is(r#"two != "0123456789""#), Some(false));
+    assert_eq!(is(r#"two == "0123456780""#), Some(false));
+    assert_eq!(is(r#"two.reverse == "9876543210""#), Some(true));
+    assert_eq!(is(r#"two.substring(0, 7) == "0123456""#), Some(true));
+    assert_eq!(is(r#"two.substring(4, 10) == "456789""#), Some(true));
+    assert_eq!(is(r#"two.substring(4, 10) == "456780""#), Some(false));
+    assert_eq!(is(r#"two.substring(0, 10) == "0123456789""#), Some(true));
+    assert_eq!(is(r#"two.substring(4, 11) == "456789""#), None);
+    assert_eq!(is(r#"("01234" + "56789") == "0123456789""#), Some(true));
+    assert_eq!(is(r#"("01234" + "5678") == "0123456789""#), Some(false));
+    assert_eq!(is(r#"raw.to_s("ASCII") == "AB""#), Some(true));
+    assert_eq!(is(r#"raw.to_s("ASCII") == "BA""#), Some(false));
+    assert_eq!(
+        is(r#"[104, 0, 233, 0].to_s("UTF-16LE") == "hé""#),
+        Some(true)
+    );
+    assert_eq!(is(r#"raw == [65, 66]"#), Some(true));
+    assert_eq!(is(r#"raw == [65, 67]"#), Some(false));
+}
+
+/// A structure that holds a string and bytes, with the bytes read as
+/// text, and what follows it only where a condition on them holds.
+fn held(cond: &str) -> String {
+    let rest = format!(
+        r#"
+seq:
+  - id: head
+    type: head
+  - id: same
+    size: 0
+    if: '{cond}'
+types:
+  head:
+    seq:
+      - id: name
+        type: str
+        size: 3
+      - id: raw
+        size: 2
+    instances:
+      kind:
+        value: raw.to_s("ASCII")
+"#
+    );
+    described_in("UTF-8", &rest)
+}
+
+#[test]
+fn a_made_string_of_another_structure_is_asked_of_that_structure() {
+    let is = |cond: &str, input: &[u8]| {
+        let data = data_of(&lowered(&held(cond)), input);
+        (data != "no match").then(|| data.contains("\"same\""))
+    };
+    // As a description of NITF asks whether an image has a mask.
+    let mask = r#"head.name.substring(0, 2) == "MM""#;
+    assert_eq!(is(mask, b"MM3ok"), Some(true));
+    assert_eq!(is(mask, b"NC3ok"), Some(false));
+    assert_eq!(is(mask, b"M3Mok"), Some(false));
+    assert_eq!(
+        is(r#"head.name.substring(1, 3) == "M3""#, b"MM3ok"),
+        Some(true)
+    );
+    assert_eq!(is(r#"head.name.substring(2, 4) == "3o""#, b"MM3ok"), None);
+    assert_eq!(is(r#"head.kind == "ok""#, b"MM3ok"), Some(true));
+    assert_eq!(is(r#"head.kind == "ok""#, b"MM3ko"), Some(false));
+    assert_eq!(
+        is(r#"head.raw.to_s("ASCII") == "ok""#, b"MM3ok"),
+        Some(true)
+    );
+    assert_eq!(is(r#"head.name.reverse == "3MM""#, b"MM3ok"), Some(true));
+}
+
+#[test]
+fn a_repetition_ends_on_bytes_read_as_text() {
+    // As the chunks of a PNG end on the one that is named IEND.
+    let rest = r#"
+seq:
+  - id: chunks
+    type: chunk
+    repeat: until
+    repeat-until: _.kind == "IEND" or _io.eof
+  - id: rest
+    size-eos: true
+types:
+  chunk:
+    seq:
+      - id: raw
+        size: 4
+      - id: body
+        type:
+          switch-on: kind
+          cases:
+            '"IHDR"': u1
+            '"IEND"': u2
+    instances:
+      kind:
+        value: raw.to_s("ASCII")
+"#;
+    let lowered = lowered(&described(rest));
+    let read = |input: &[u8]| spans(&lowered, input);
+    assert_eq!(
+        read(b"IHDR\x01IEND\x01\x02!"),
+        "t/chunks 0..11, t/chunks 0..5, t::chunk/raw 0..4, t::chunk/body 4..5, \
+         t/chunks 5..11, t::chunk/raw 5..9, t::chunk/body 9..11, t/rest 11..12"
+    );
+    assert_eq!(
+        read(b"IEND\x01\x02IHDR"),
+        "t/chunks 0..6, t/chunks 0..6, t::chunk/raw 0..4, t::chunk/body 4..6, t/rest 6..10"
+    );
+    // A chunk that is neither has no body, and the end of the stream ends
+    // the chunks as well.
+    assert_eq!(
+        read(b"IHDR\x01abcd"),
+        "t/chunks 0..9, t/chunks 0..5, t::chunk/raw 0..4, t::chunk/body 4..5, \
+         t/chunks 5..9, t::chunk/raw 5..9, t/rest 9..9"
+    );
+}
+
+#[test]
+fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
+    let of = |encoding: &str, cond: &str| {
+        let rest = format!(
+            "seq:\n  - id: n\n    type: u1\n  - id: x\n    type: str\n    size: 4\n  - id: y\n    type: str\n    size: 4\n  - id: raw\n    size: 4\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        );
+        refused(&described_in(encoding, &rest)).join(", ")
+    };
+    for (cond, expected) in [
+        (
+            r#"x.substring(n, 2) == "a""#,
+            "expr/string: substring between places that are not constants",
+        ),
+        (
+            r#"x.substring(0, n) == "a""#,
+            "expr/string: substring between places that are not constants",
+        ),
+        (
+            r#"x.substring(0, 1) == [65]"#,
+            "expr/a string compared with bytes",
+        ),
+        (r#"x.reverse == [65]"#, "expr/a string compared with bytes"),
+        (r#"(x + y) == "ab""#, "expr/a string joined to another"),
+        (
+            r#"(x + raw.to_s("ASCII")) == "ab""#,
+            "expr/a string joined to another",
+        ),
+        (r#"raw.to_s("KOI8-R") == "a""#, "encoding/KOI8-R"),
+        (
+            r#"raw.to_s("ASCII") == "é""#,
+            "encoding/cannot write a constant",
+        ),
+        (r#"raw.substring(0, 1) == "a""#, "expr/method: substring"),
+        (r#"x.substring(0, 1, 2) == "a""#, "expr/method: substring"),
+        (
+            r#""ab".to_s("ASCII") == "ab""#,
+            "expr/a string compared with bytes",
+        ),
+        (r#"n.to_s == "5""#, "expr/method: to_s"),
+        (r#"x.to_s == "5""#, "expr/string: to_s"),
+        (r#"x.upcase == "A""#, "expr/string: upcase"),
+        (r#"x.substring(0, 1).length == 1"#, "expr/method: length"),
+        (
+            r#"(n + 1) == "a""#,
+            "expr/a computed value compared with a string",
+        ),
+    ] {
+        assert_eq!(of("ASCII", cond), format!("t/same: {expected}"), "{cond}");
+    }
+    // The places of a part of a string that another structure holds are
+    // written out: that structure does not know the names of this one.
+    let there = held(r#"head.name.substring(0, head.raw.size) == "MM""#);
+    assert_eq!(refused(&there), ["t/same: expr/method: substring"]);
+    // A part is counted in characters, where that is known.
+    for (encoding, expected) in [
+        ("UTF-16LE", "expr/string: substring in UTF-16LE"),
+        ("UTF-32BE", "expr/string: substring in UTF-32BE"),
+        ("SJIS", "encoding/SJIS for a string that is measured"),
+        ("ISO-8859-1", "encoding/ISO-8859-1"),
+    ] {
+        let cond = r#"x.substring(0, 1) == "a""#;
+        assert_eq!(of(encoding, cond), format!("t/same: {expected}"));
+    }
+}
+
+#[test]
+fn a_rule_keeps_one_number_for_each_part_of_a_string() {
+    let slots = |cond: &str| {
+        let keys = "    type: str\n    size: 6\n";
+        let rest = format!("seq:\n  - id: x\n{keys}  - id: same\n    size: 0\n    if: '{cond}'\n");
+        lowered(&described(&rest)).plan.rules[0].slots
+    };
+    assert_eq!(slots(r#"x.substring(0, 2) == "ab""#), 1);
+    // One for a part, whatever it is compared with and however many
+    // times.
+    let twice =
+        r#"x.substring(0, 2) == "ab" or x.substring(0, 2) == "cd" or "ef" == x.substring(0, 2)"#;
+    assert_eq!(slots(twice), 1);
+    let two = r#"x.substring(0, 2) == "ab" or x.substring(2, 4) == "ab""#;
+    assert_eq!(slots(two), 2);
+    // Which constant a whole string is takes one, as before, and the
+    // string reversed or joined asks nothing more.
+    assert_eq!(slots(r#"x == "abcdef""#), 1);
+    let made = r#"x.reverse == "fedcba" or ("<" + x) == "<abcdef" or x == "abcdef""#;
+    assert_eq!(slots(made), 1);
+}
+
+#[test]
+fn a_field_named_as_a_method_of_strings_is_the_field() {
+    // `reverse` is a field of the structure here, not its string turned.
+    let rest = r#"
+seq:
+  - id: head
+    type: head
+  - id: same
+    size: 0
+    if: head.reverse == "ab"
+types:
+  head:
+    seq:
+      - id: reverse
+        type: str
+        size: 2
+"#;
+    let lowered = lowered(&described(rest));
+    assert_eq!(
+        data_of(&lowered, b"ab"),
+        r#"{"head":{"reverse":"ab"},"same":""}"#
+    );
+    assert_eq!(data_of(&lowered, b"ba"), r#"{"head":{"reverse":"ba"}}"#);
+}

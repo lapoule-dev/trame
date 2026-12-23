@@ -147,7 +147,10 @@
 //! What else is asked of bytes or of a string is an integer: how long they
 //! are, one of their bytes, the least or the greatest, the number that a
 //! string writes. The module `strings` says how each is worked out where
-//! the field is read, and what is refused.
+//! the field is read, and what is refused. A string that an expression
+//! makes (bytes read as text, a part of a string, a string reversed or
+//! joined to a constant) is compared with constants as well: the same
+//! module says from what.
 //!
 //! A terminator is one byte, wherever it stands. The zero that ends a
 //! string in UTF-16 or in UTF-32 is a whole code unit, two bytes or four,
