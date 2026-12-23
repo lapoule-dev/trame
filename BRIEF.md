@@ -2233,6 +2233,39 @@ Raised by the decision on what parsing gives (5.9):
     The hash is compared there with a writing made by hand, as the
     tests of the enrichments do: a change to how the hash is written
     changes these tests with it.
+61. **Rules of the check of the model that tests now hold (points 40
+    and 43).** The mutation run over the check of the model left nine
+    breaks: seven that no test caught and two that ran out of time.
+    Made again by hand where the code now stands: three fail a new
+    test; four change nothing that can be seen, each with the reason
+    and a probe over 600 000 libraries drawn that never fired; the two
+    out of time are hangs, a loop that never ends and takes no memory,
+    and one new test fails under both. Readings that follow from what
+    was built and are now stated by a test, to confirm:
+    - `a[i][j]` is not followed, for an offset, a count and either end
+      of a region;
+    - an index that needs nothing of the file is worked out before two
+      elements are ordered: the same element written in two ways
+      (`a[1]`, `a[2 - 1]`) is a region with no fault;
+    - after `_root` or `_parent`, `_io` is a name of the language and
+      is not looked up as a field;
+    - what is known of two types that read each other (always reads,
+      never moves) does not depend on the order they are written in.
+
+    Found on the way, and not changed:
+    - **the check takes cubic time on a ring of types written against
+      their order**: one type is learnt at each pass. 400 types take
+      0.7 s and 1 600 take 47 s, where the same ring written with the
+      order takes 0.1 s (one run each, a test build, a loaded
+      machine). It ends, and nothing bounds it: a library is
+      untrusted input, so the number of passes or of types wants a
+      bound that is an error;
+    - `_root._parent.data` in the value of a relation has no fault,
+      where `_parent.data` in the first type is refused for having no
+      parent: the name after `_root._parent` is never looked up;
+    - the tests of the check, of the known structures and of text and
+      composites that go through `Reads::of` have no limit of their
+      own: they end because that loop ends.
 
 ## 15. References
 
