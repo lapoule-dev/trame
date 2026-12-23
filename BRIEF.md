@@ -3475,6 +3475,23 @@ Raised by the decision on what parsing gives (5.9):
     its size in the size of the next one, answers 0; a round of no byte
     whose condition does not hold still ends the rounds, a limit of plans
     (point 75).
+79. **Floats in a plan (5.8, points 22 and 30).** As built, to confirm.
+    A plan has no type for a float: a number may hold the 64 bits of a
+    float of eight bytes. Eleven operations read their numbers so: the
+    four of arithmetic, four comparisons (`>` and `>=` are `<` and `<=`
+    turned round), and three that change one number into another, an
+    integer to a float, a float of four bytes to one of eight, a float to
+    an integer. `NumOp::apply` stays the one definition; compiled code
+    uses the instructions of the machine and gives the same bits, checked
+    by property tests.
+
+    To confirm:
+    - what is not a number has one writing after an operation,
+      `7ff8000000000000`, in both engines: machines do not agree on one;
+    - no operation fails: a division by zero is an infinity, and the
+      integer of a float that 64 bits do not hold is the nearest one;
+    - the versions of the store do not change: the key and the code of a
+      unit without floats are what they were.
 
 ## 15. References
 
