@@ -9,4 +9,6 @@ repository.workspace = true
 [dependencies]
 # `pure`: its Rust implementations only, so that nothing needs a C compiler.
 blake3 = { version = "1.8.9", features = ["pure"] }
+# Shift_JIS, as the Encoding Standard decodes it.
+encoding_rs = "0.8.44"
 trame-codec = { path = "../trame-codec" }

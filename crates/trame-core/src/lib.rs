@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod encoding;
 pub mod expr;
 pub mod hash;
 pub mod json;
