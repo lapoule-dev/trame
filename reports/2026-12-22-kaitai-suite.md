@@ -36,7 +36,7 @@ first structure, then one more field, which matches only when the two
 sides are equal. The description that is judged is left as it is, so
 that `_root`, `_parent`, the size of a type and a cast mean there what
 they mean without the question (brief, section 14, point 62). That can
-be asked for 154 of the 331 asserts concerned; for the others the
+be asked for 212 of the 331 asserts concerned; for the others the
 output names the construct that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
@@ -47,17 +47,17 @@ the error expected: the 33 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 300 |
-| refused: the description is not lowered | 12 |
-| not judged: what could be judged holds, an assert could not be | 6 |
+| passes | 304 |
+| refused: the description is not lowered | 9 |
+| not judged: what could be judged holds, an assert could not be | 5 |
 | fails | 0 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 364 asserts on bytes that were read, 1 345 hold. Of the 300 that
-pass, 267 pass on values and 33 on an error expected.
+Of the 1 372 asserts on bytes that were read, 1 356 hold. Of the 304 that
+pass, 270 pass on values and 34 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -116,6 +116,17 @@ pass on the evaluator alone: every assert of
 array, which no engine works out yet; the engines say only that the
 bytes match.
 
+Four more pass since what bytes and strings are asked for is a number
+kept where the field is read (point 75): `repeat_until_bytes` and
+`repeat_until_bytes_pad`, 4 asserts of 4 each, and
+`valid_fail_contents_inst`, which gives the error expected, were
+refused; `combine_str`, 15 asserts of 15, was not judged for three.
+And the engines confirm 58 asserts more, 212 where 154: 17 of
+`expr_str_ops`, 12 of `expr_bytes_ops`, 9 of `combine_str`, 4 each
+of `combine_bytes`, `str_literals2` and `type_ternary_2nd_falsy`, 2
+each of `expr_3` and `expr_bytes_cmp`, and one each of `expr_0`,
+`expr_1`, `expr_2` and `expr_to_i_trailing`.
+
 ## What fails, by cause
 
 Two specifications contradict trame: one fault of trame, and one that
@@ -132,15 +143,15 @@ causes of the nine others are fixed, and kept in the table.
 
 ## What stands in the way
 
-12 specifications are refused by the lowering. The first lines, with the
+9 specifications are refused by the lowering. All the lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
 | A `process` written outside the description | 4 | 4 |
-| The length of bytes | 3 | 1 |
-| Bytes as a value | 2 | 1 |
+| Bytes compared with bytes that are read | 2 | 2 |
 | A type that no description defines | 2 | 2 |
+| Bytes as a value | 1 | 1 |
 
 No `process` that Kaitai defines is refused any more.
 
@@ -176,11 +187,11 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 29 of the 300 rest in part on the evaluator alone, for a computed value
+- 22 of the 304 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
-- 19 asserts in 6 specifications are not judged: an instance left
+- 16 asserts in 5 specifications are not judged: an instance left
   unread (7); a text made from a list of numbers, which the evaluator
-  does not do (4); a cast to a type of a choice (3); the order of bytes
+  does not do (1); a cast to a type of a choice (3); the order of bytes
   against a written list (5). Text in IBM437 and in Shift_JIS, which
   trame gave as bytes, is judged since point 71.
 - The 156 descriptions that a parser must refuse (`formats_err`) are not

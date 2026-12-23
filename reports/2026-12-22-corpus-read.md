@@ -29,32 +29,32 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 276 of the 303,
-the same answer for each, and the same data, as JSON, for the 234 files
+**The two engines agree on every file they both read**: 286 of the 303,
+the same answer for each, and the same data, as JSON, for the 242 files
 that match their description and are at most 1 MiB. The 12 larger ones
 are checked and not written out. 18 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
-The other 27 files are not read yet. 13 are of 5 formats whose
-description is not lowered. 14 are text, of three types that have no
+The other 17 files are not read yet. 3 are of one format whose
+description is not lowered, `nix_nar`. 14 are text, of three types that have no
 description and that the model has no structure for: `text/base64`,
 `text/c`, `text/csv`. They are in the corpus for the steps to come. The
 12 files of `text/json`, `text/plain` and `text/yaml` have no
 description either: since the eleventh measure they are read with the
 structures the model holds for those syntaxes.
 
-Fifteen measures were taken, each with the commands above:
+Sixteen measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams | With values handed between structures | With more numbers kept by a rule, and deeper nesting | With a structure, a stream or an array handed to a type |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 | 126 | 128 | 129 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 | 114 | 117 | 117 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 | 26 | 26 | 28 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 | 21 | 16 | 13 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 | 14 | 14 | 14 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams | With values handed between structures | With more numbers kept by a rule, and deeper nesting | With a structure, a stream or an array handed to a type | With what bytes and strings are asked for |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 | 126 | 128 | 129 | 137 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 | 114 | 117 | 117 | 117 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 | 26 | 26 | 28 | 30 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 | 21 | 16 | 13 | 3 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 | 14 | 14 | 14 | 14 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -469,6 +469,43 @@ description where the field before it has one, and with the condition
 put back in a copy made outside the repository both engines read
 those records. The integrator did not check it.
 
+## What bytes and strings asked as values bring
+
+At the sixteenth measure ten files more are run by both engines, and
+no file is read less (brief, section 14, point 75). `zchunk`, `uf2`,
+`nitf` and `png` are lowered, and the plans of `icc_4` and `riff`
+leave no instance unread where each left one.
+
+| File | Before | After |
+|---|---|---|
+| `mini-dict.zck`, `mini-uncomp-cksums.zck`, `mini-dict.zhr` | not run: description refused | whole, every byte given to a field: 280, 308, 202 |
+| `png-transparent.png` | not run: description refused | whole, every byte given: 67 |
+| `atch-zlib.png` | not run: description refused | whole, 242 of 243 bytes given |
+| `gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | not run: description refused | whole, 8 787 of 9 170 bytes given |
+| `Adafruit-Feather-RP2040-Passthru.uf2` | not run: description refused | whole, 22 776 of 39 936 bytes given |
+| `Pico-RP2040-Passthru.UF2` | not run: description refused | whole, 39 128 of 68 608 bytes given |
+| `rgb.ntf`, `fake_nsif.ntf` | not run: description refused | no match |
+| `sRGB_v4_ICC_preference.icc` | in part, 240 bytes given to a field | in part, 60 956 |
+
+The three files of `png` are read with the description of the
+gallery, 169 rules, by both engines, which give the same data.
+
+The two files of `nitf` do not match, and neither is read wrong.
+`fake_nsif.ntf` is what its name says: it stops "at byte 0, in
+header/file_profile_name: expected the bytes 4e 49 54 46 ("NITF"),
+found 4e 53 49 46 ("NSIF")". `rgb.ntf` stops "at byte 844, in
+image_segments/0/image_sub_header, after
+image_segments/0/image_sub_header/num_bands: a check does not hold".
+Its bytes there are `0NC3R`: no comment, a compression of `NC`, then
+the number of bands, 3. The description reads four bytes of
+`compression_rate_code` after the compression, whatever it is, so the
+number of bands is read four bytes on, where there is a space: a
+string that writes no number, which is no match where `to_i` is
+looked for. Read on the bytes, by hand.
+
+The three files of `nix_nar` stay refused, for an order between the
+names of two entries, alone.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -476,7 +513,7 @@ furthest byte it reached, the field it was reading there and why it
 could not go on, and the report has two more things, given here as of
 the last measure.
 
-**Where each of the 28 files that do not match stopped**, in the last
+**Where each of the 30 files that do not match stopped**, in the last
 table of the output: the byte, the field as a path from the first type
 with an element of a repeated field by its number, and the reason.
 `rar14.rar` stops "at byte 0, in magic/magic1: expected the bytes 52 61
@@ -485,8 +522,9 @@ a repetition does not move: an element takes no byte; or at byte 8, in
 blocks: 57 bytes left where the end should be". Each of the 20 that
 had a description at the fourteenth measure fits the cause found by
 hand for the tables above, which had taken a change to a description
-each time; the two of `fasttracker_xm_module` are in the section
-above; the six of text are in the section on the files of text. Where several things could not go on at the same
+each time; the two of `fasttracker_xm_module` and the two of `nitf`
+are in the two sections above; the six of text are in the section on
+the files of text. Where several things could not go on at the same
 byte, all are told and one is the cause: for `tempo.mid` it is the
 third, the mark of a second track looked for at the end of the file,
 after the two ways the events of the first track end there. Until the
@@ -497,14 +535,15 @@ position, -8. They now say "its position is not in its stream".
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 234 files that match and are at most 1 MiB.
+counted for the 242 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 136 of 234 |
-| Bytes given to a field, in those 234 files | 4 755 662 of 7 870 707 |
+| Files of which every byte is given to a field | 140 of 242 |
+| Bytes given to a field, in those 242 files | 4 888 168 of 7 989 521 |
 
-That is 60.4 % of the bytes, where the thirteenth measure had 56.9 % of
+That is 61.2 % of the bytes, where the fifteenth measure had 60.4 % of
+those of 234 files, the thirteenth 56.9 % of
 those of 229 files and the seventh 60.6 % of those of 203: twelve files
 more were read after the seventh without the
 instances that held most of their bytes, 230 860 given of 834 504. The
@@ -515,8 +554,10 @@ thirteenth six give 3 265 more. At the fourteenth four files more are
 counted, with 643 244 bytes given of 647 244, nearly all of them in
 one file of `gguf`, and eight give 1 801 more. At the fifteenth one
 file more is counted, with 2 518 bytes given of 2 614, and one gives 5
-more. The table of types gives
-both for each type. A file read whole is not always one of the 136: bytes of a sized field that nothing inside reads belong to no
+more. At the sixteenth eight files more are counted, with 71 790 bytes
+given of 118 814, and the file of `icc_4` gives 60 716 more. The table
+of types gives
+both for each type. A file read whole is not always one of the 140: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.

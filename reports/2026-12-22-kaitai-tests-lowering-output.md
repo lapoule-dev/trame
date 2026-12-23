@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 318 (93.8 %)
-- Lowered with nothing left unread: 316 (93.2 %)
-- Refused: 21
+- Lowered: 321 (94.7 %)
+- Lowered with nothing left unread: 319 (94.1 %)
+- Refused: 18
 - Not read: 0
 
 ## What stands in the way
@@ -17,11 +17,8 @@
 | `type/parameters on the first type` | 7 | 7 | 7 |
 | `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
-| `expr/bytes: length` | 3 | 3 | 1 |
-| `expr/bytes as a value` | 2 | 2 | 1 |
-| `expr/bytes compared with no constant` | 1 | 1 | 0 |
-| `expr/bytes: size` | 1 | 1 | 1 |
-| `expr/element of bytes` | 1 | 1 | 1 |
+| `expr/bytes compared with no constant` | 2 | 2 | 2 |
+| `expr/bytes as a value` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -272,15 +269,15 @@
 | `repeat_n_strz_double.ksy` | 1 | 5 | 0 | |
 | `repeat_n_term_bytes.ksy` | 1 | 6 | 0 | |
 | `repeat_n_term_struct.ksy` | 2 | 7 | 0 | |
-| `repeat_until_bytes.ksy` | | | | `expr/element of bytes` |
-| `repeat_until_bytes_pad.ksy` | | | | `expr/bytes: length` |
+| `repeat_until_bytes.ksy` | 1 | 2 | 0 | |
+| `repeat_until_bytes_pad.ksy` | 1 | 2 | 0 | |
 | `repeat_until_bytes_pad_term.ksy` | 1 | 2 | 0 | |
 | `repeat_until_calc_array_type.ksy` | 2 | 4 | 0 | |
 | `repeat_until_complex.ksy` | 3 | 12 | 0 | |
 | `repeat_until_s4.ksy` | 1 | 3 | 0 | |
 | `repeat_until_sized.ksy` | 2 | 4 | 0 | |
-| `repeat_until_term_bytes.ksy` | | | | `expr/bytes compared with no constant`, `expr/bytes: length` |
-| `repeat_until_term_struct.ksy` | | | | `expr/bytes as a value`, `expr/bytes: length` |
+| `repeat_until_term_bytes.ksy` | | | | `expr/bytes compared with no constant` |
+| `repeat_until_term_struct.ksy` | | | | `expr/bytes compared with no constant` |
 | `str_encodings.ksy` | 1 | 8 | 0 | |
 | `str_encodings_default.ksy` | 2 | 9 | 0 | |
 | `str_encodings_escaping_enc.ksy` | 5 | 12 | 0 | |
@@ -346,7 +343,7 @@
 | `valid_eq_str_encodings.ksy` | 1 | 8 | 0 | |
 | `valid_fail_anyof_int.ksy` | 1 | 1 | 0 | |
 | `valid_fail_contents.ksy` | 1 | 1 | 0 | |
-| `valid_fail_contents_inst.ksy` | | | | `expr/bytes: size` |
+| `valid_fail_contents_inst.ksy` | 2 | 2 | 0 | |
 | `valid_fail_eq_bytes.ksy` | 1 | 1 | 0 | |
 | `valid_fail_eq_int.ksy` | 1 | 1 | 0 | |
 | `valid_fail_eq_str.ksy` | 1 | 1 | 0 | |

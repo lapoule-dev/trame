@@ -49,22 +49,22 @@ sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 129 | 129 |
+| Read whole | 137 | 137 |
 | Read in part | 117 | 117 |
-| Does not match | 28 | 28 |
+| Does not match | 30 | 30 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 14 | 14 |
-| Not run: description refused | 13 | 13 |
+| Not run: description refused | 3 | 3 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 276 of 276 files both ran on
-- Read whole by both: 129 with no instance left out, 0 with instances left out
+- Engines agree: 286 of 286 files both ran on
+- Read whole by both: 137 with no instance left out, 0 with instances left out
 - Read in part by both: 98 with no instance left out, 18 with instances left out
 - Instances left out: 630 in 18 files; not told in 1 files; the runs differ in 0 files
-- Data: 234 same, 0 differ, 0 not written, 12 over 1 MiB
-- Explained whole: 136 of 234 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4755662 of 7870707
+- Data: 242 same, 0 differ, 0 not written, 12 over 1 MiB
+- Explained whole: 140 of 242 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4888168 of 7989521
 
 ## Types
 
@@ -81,9 +81,9 @@ sizes.
 | `archive/rar.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 53 of 53 |
 | `archive/rpm.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 15695 of 19695 |
 | `archive/xar.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1080 of 1132 |
-| `archive/zchunk.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `archive/zchunk.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 790 of 790 |
 | `archive/zip.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 434 of 434 |
-| `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 5756 of 5756 |
+| `common/riff.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 5756 of 5756 |
 | `common/utf16_with_bom.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 402 of 402 |
 | `common/utf8_string.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 2193 of 2193 |
 | `database/dbf.ksy` | 3 | 2 | 1 | 0 | 0 | 0 | 0 | 2 | 1827 of 1828 |
@@ -112,7 +112,7 @@ sizes.
 | `filesystem/vmware_vmdk.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 156830 of 393216 |
 | `filesystem/zx_spectrum_tap.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 63 of 63 |
 | `firmware/ines.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 49184 of 49184 |
-| `firmware/uf2.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
+| `firmware/uf2.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 61904 of 108544 |
 | `font/grub2_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 214585 of 214597 |
 | `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 18836 of 333416 |
 | `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 852 of 372120 |
@@ -130,14 +130,14 @@ sizes.
 | `image/exif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 1 | 552 of 1622 |
 | `image/gif.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 104 of 104 |
 | `image/gimp_brush.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 16563 of 16563 |
-| `image/icc_4.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 1 | 1 | 372 of 61092 |
+| `image/icc_4.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 0 | 1 | 61088 of 61092 |
 | `image/ico.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 5114 of 5114 |
 | `image/jpeg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 20999 of 20999 |
-| `image/nitf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
+| `image/nitf.ksy` | 2 | 0 | 0 | 2 | 0 | 0 | 0 | - | - |
 | `image/pcx.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 991 of 15285 |
 | `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 86 of 55024 |
 | `image/pif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 264 of 264 |
-| `image/png.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `image/png.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 9096 of 9480 |
 | `image/psx_tim.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1072 of 19232 |
 | `image/tga.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 1130 of 16011 |
 | `image/webp.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 104 of 104 |
@@ -216,9 +216,9 @@ sizes.
 | `archive/lzh.ksy` | `test/archives/lha255e/subdir.lzh` | 72 | no match | no match | yes | - | - |
 | `archive/mozilla_mar.ksy` | `tests/test-bz2.mar` | 1201 | part: 392 | part: 392 | yes | same | 1196 |
 | `archive/mozilla_mar.ksy` | `tests/test-xz.mar` | 1056 | part: 128 | part: 128 | yes | same | 1051 |
-| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
 | `archive/rar.ksy` | `rar14.rar` | 29 | no match | no match | yes | - | - |
 | `archive/rar.ksy` | `rar4.rar` | 53 | whole | whole | yes | same | 53 |
 | `archive/rar.ksy` | `rar5.rar` | 65 | no match | no match | yes | - | - |
@@ -228,9 +228,9 @@ sizes.
 | `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | part: 338 | part: 338 | yes | same | 338 |
 | `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | whole | whole | yes | same | 299 |
 | `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | part: 443 | part: 443 | yes | same | 443 |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | whole | whole | yes | same | 280 |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | whole | whole | yes | same | 308 |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | whole | whole | yes | same | 202 |
 | `archive/zip.ksy` | `zip.zip` | 22 | whole | whole | yes | same | 22 |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | 1170 | no match | no match | yes | - | - |
 | `archive/zip.ksy` | `src/archive/zip/testdata/winxp.zip` | 412 | whole | whole | yes | same | 412 |
@@ -296,8 +296,8 @@ sizes.
 | `firmware/ines.ksy` | `format/nes/testdata/nestest.nes` | 24592 | whole | whole | yes | same | 24592 |
 | `firmware/ines.ksy` | `format/nes/testdata/header_ines_31.nes` | 24592 | whole | whole | yes | same | 24592 |
 | `firmware/ines.ksy` | `format/nes/testdata/header_nes20_4_0.nes` | 65552 | no match | no match | yes | - | - |
-| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Adafruit-Feather-RP2040-Passthru.uf2` | 39936 | not run: description refused: expr/bytes: first, expr/bytes: last | not run: description refused: expr/bytes: first, expr/bytes: last | - | - | - |
-| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Pico-RP2040-Passthru.UF2` | 68608 | not run: description refused: expr/bytes: first, expr/bytes: last | not run: description refused: expr/bytes: first, expr/bytes: last | - | - | - |
+| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Adafruit-Feather-RP2040-Passthru.uf2` | 39936 | whole | whole | yes | same | 22776 |
+| `firmware/uf2.ksy` | `Adafruit_ESP32_Arduino_Demos/SerialESPPassthrough/Pico-RP2040-Passthru.UF2` | 68608 | whole | whole | yes | same | 39128 |
 | `font/grub2_font.ksy` | `common/terminus-12.pf2` | 21895 | part: 8343 | part: 8343 | yes | same | 21891 |
 | `font/grub2_font.ksy` | `common/terminus-14.pf2` | 23941 | part: 8343 | part: 8343 | yes | same | 23937 |
 | `font/grub2_font.ksy` | `common/dejavu_sans_12.pf2` | 168761 | part: 56751 | part: 56751 | yes | same | 168757 |
@@ -348,15 +348,15 @@ sizes.
 | `image/gimp_brush.ksy` | `Tests/images/gbr.gbr` | 16423 | part: 39 | part: 39 | yes | same | 16423 |
 | `image/icc_4.ksy` | `icc.icc` | 132 | whole | whole | yes | same | 132 |
 | `image/icc_4.ksy` | `format/icc/testdata/sRGB2014.icc` | 3024 | no match | no match | yes | - | - |
-| `image/icc_4.ksy` | `Tests/icc/sRGB_v4_ICC_preference.icc` | 60960 | part: 240 | part: 240 | yes | same | 240 |
+| `image/icc_4.ksy` | `Tests/icc/sRGB_v4_ICC_preference.icc` | 60960 | part: 240 | part: 240 | yes | same | 60956 |
 | `image/ico.ksy` | `ico.ico` | 70 | part: 22 | part: 22 | yes | same | 70 |
 | `image/ico.ksy` | `testdata/akavel.ico` | 3638 | part: 38 | part: 38 | yes | same | 3638 |
 | `image/ico.ksy` | `Tests/images/hopper.ico` | 1406 | part: 22 | part: 22 | yes | same | 1406 |
 | `image/jpeg.ksy` | `jpeg.jpg` | 107 | whole | whole | yes | same | 107 |
 | `image/jpeg.ksy` | `format/jpeg/testdata/4x4.jpg` | 160 | whole | whole | yes | same | 160 |
 | `image/jpeg.ksy` | `src/image/testdata/video-001.progressive.jpeg` | 20732 | whole | whole | yes | same | 20732 |
-| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/rgb.ntf` | 8432 | not run: description refused: expr/method: substring, expr/string: to_i | not run: description refused: expr/method: substring, expr/string: to_i | - | - | - |
-| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | 1943 | not run: description refused: expr/method: substring, expr/string: to_i | not run: description refused: expr/method: substring, expr/string: to_i | - | - | - |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/rgb.ntf` | 8432 | no match | no match | yes | - | - |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | 1943 | no match | no match | yes | - | - |
 | `image/pcx.ksy` | `Tests/images/odd_stride.pcx` | 14313 | part: 128 | part: 128 | yes | same | 843 |
 | `image/pcx.ksy` | `Tests/images/p_4_planes.pcx` | 136 | part: 128 | part: 128 | yes | same | 74 |
 | `image/pcx.ksy` | `Tests/images/01r_00.pcx` | 836 | part: 128 | part: 128 | yes | same | 74 |
@@ -364,9 +364,9 @@ sizes.
 | `image/pif.ksy` | `test_images/colorful/colorful_BW_rle.pif` | 48 | part: 28 | part: 28 | yes | same | 48 |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB16C.pif` | 156 | part: 28 | part: 28 | yes | same | 156 |
 | `image/pif.ksy` | `test_images/colorful/colorful_RGB332_rle.pif` | 60 | part: 28 | part: 28 | yes | same | 60 |
-| `image/png.ksy` | `png-transparent.png` | 67 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
-| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
-| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | not run: description refused: expr/element of bytes, expr/method: substring, expr/method: to_s, expr/string: length | - | - | - |
+| `image/png.ksy` | `png-transparent.png` | 67 | whole | whole | yes | same | 67 |
+| `image/png.ksy` | `image/png/atch-zlib.png` | 243 | whole | whole | yes | same | 242 |
+| `image/png.ksy` | `image/png/gimp-v2.10-exif-iptc-xmp-icc-thumb.png` | 9170 | whole | whole | yes | same | 8787 |
 | `image/psx_tim.ksy` | `examples/graphics/balls/ball16c.tim` | 192 | whole | whole | yes | same | 192 |
 | `image/psx_tim.ksy` | `examples/graphics/gte/texture.tim` | 16928 | part: 800 | part: 800 | yes | same | 800 |
 | `image/psx_tim.ksy` | `libpsn00b/psxgpu/dbugfont.tim` | 2112 | part: 80 | part: 80 | yes | same | 80 |
@@ -552,6 +552,8 @@ and why it could not go on.
 | `game/minecraft_nbt.ksy` | `sample/emptyComp.nbt` | at byte 3, in root/payload/tags/0/type: the end comes too soon: 1 byte wanted, 0 left; or at byte 3, in root/payload, after root/payload/tags: a check does not hold |
 | `image/dicom.ksy` | `dicom.dcm` | at byte 154, in elements/1, after elements/1/value_len: the end comes too soon: 152405 bytes wanted, 100 left |
 | `image/icc_4.ksy` | `format/icc/testdata/sRGB2014.icc` | at byte 8, in header/version/major: expected the bytes 04, found 02 |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/rgb.ntf` | at byte 844, in image_segments/0/image_sub_header, after image_segments/0/image_sub_header/num_bands: a check does not hold |
+| `image/nitf.ksy` | `autotest/gdrivers/data/nitf/fake_nsif.ntf` | at byte 0, in header/file_profile_name: expected the bytes 4e 49 54 46 ("NITF"), found 4e 53 49 46 ("NSIF") |
 | `log/glibc_utmp.ksy` | `test_data/utmp/wtmp.1` | at byte 1536, in records/4: the end comes too soon: 384 bytes wanted, 1 left; or at byte 1536, in records, after records/3: 1 byte left where the end should be |
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | at byte 56, in records/0/body: the end comes too soon: 6619232 bytes wanted, 2031560 left |
 | `media/avi.ksy` | `format/riff/testdata/mp3.avi` | at byte 6109, in data/entries/3/data/data/entries/2/data: the end comes too soon: 53602 bytes wanted, 211 left |

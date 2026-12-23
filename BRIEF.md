@@ -1538,7 +1538,9 @@ Raised by the decision on what parsing gives (5.9):
       are lowered, of which 175 leave nothing unread (point 70). The
       tenth: 305 lowered, and 286 specifications pass (point 71). The
       eleventh: 184 of the gallery and 318 lowered, and 300
-      specifications pass (point 73);
+      specifications pass (point 73). The twelfth: 189 of the
+      gallery and 321 lowered, and 304 specifications pass (point
+      75);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -3222,6 +3224,155 @@ Raised by the decision on what parsing gives (5.9):
       ones are;
     - the parser refuses more than 31 conditions that follow one
       another: the tests count on it.
+
+75. **What bytes and strings are asked for (5.2, points 31, 38, 46
+    and 71).** As built in `lower/strings.rs`, to confirm.
+
+    **A number, kept where the field is read.** A plan keeps
+    integers only. What an expression asks of bytes or of a string is
+    an integer: how long they are (`size`, `length`), one of their
+    bytes at a place that is written (`x[0]`, `first`, `last`), the
+    least and the greatest (`min`, `max`), the number a string writes
+    (`to_i`, in a radix that is written, from 2 to 36). It is worked
+    out once, where the field that holds the value is read, in a view
+    that is the value and nothing else, what Kaitai holds: up to the
+    terminator, without the padding. It is kept in a slot of the
+    rule, one for each thing asked of a field, and every use reads
+    the slot. What is asked of a value that another structure holds
+    is asked of that structure, as any value of it (point 66). What a
+    description writes out is asked without reading.
+
+    **A string that an expression makes** is kept nowhere. It can
+    only be compared with constants, and which constant it is is
+    known from what it is made of: bytes read as text (`to_s`) are a
+    constant when they are its bytes in that encoding; a string
+    reversed, when the string is the constant reversed; a string
+    joined to a constant, when the string is the rest of it; a part
+    of a string (`substring`) between two places that are written is
+    looked at where the string is read, one slot for each part. A
+    constant that an instance names (`ack` for `[65, 67, 75]`) is
+    that constant where it is compared, through 8 instances at most.
+
+    **What has no answer** is a file that does not match, only where
+    the value is looked for, as for a division by zero: the first
+    byte of no bytes, a string that writes no number, a part that the
+    string does not have.
+
+    **Refused by name**: a place, a radix or the places of a part
+    that are worked out; `to_i` and a part in UTF-16 or UTF-32; the
+    length of a string in an encoding where it cannot be counted
+    (`encoding/{name} for a string that is measured`); a number
+    written as text (`n.to_s == "5"`); a made string asked anything
+    but which constant it is; bytes behind `process` asked anything;
+    and two values that are both read, compared, ordered or joined,
+    whichever structure holds them: a plan has no memory for the
+    bytes of one while it looks at the other.
+
+    **The cost.** One kept slot for each thing asked of a field, and
+    one borrowed where the value is cut inside counted bytes or
+    ended by a terminator, against the 32 of a rule (point 70): 33
+    things asked of one type are refused by name, with a test.
+    `image/png`, 169 rules, fits. Every loop over a value is over
+    its bytes, within the bound on the work of a run: twenty
+    radixes asked of 300 000 digits is an error, by a test.
+
+    Chosen by the worker where the user guide and the suite are
+    silent, to confirm:
+    - the length of a string is its characters, whether its bytes
+      are well formed or not: in UTF-8 the bytes that do not
+      continue a character, in UTF-16 the code units that are not
+      the second half of a pair, in UTF-32 a quarter of the bytes;
+      one byte each in ASCII, ISO-8859-*, the WINDOWS-125* and
+      CP125* pages, CP437, CP866 and KOI8-R;
+    - a string writes a number when it is a `-` or a `+` or neither,
+      then digits of the radix and nothing else, at least one,
+      letters in either case; a number too large wraps at 64 bits.
+      The suite says only that text after the digits is an error:
+      the `+`, the wrapping and the empty string are the worker's;
+    - what no number is, in the slot, is the lowest number of 64
+      bits: a string that writes exactly that number is taken as
+      writing none;
+    - a field that is not read, under a condition that does not
+      hold, answers 0 to what is asked of it;
+    - `size` and `length` are both taken on bytes;
+    - `last` of the type's own repeated bytes is that of the last
+      element, and not while the elements are read again;
+    - the places of a part are counted in characters; a part the
+      string does not have whole, or places out of order, is no
+      match where it is looked for;
+    - a string reversed is its code points in the other order;
+    - a made string joined to a constant that the constant compared
+      never starts or ends with is never that constant, and what it
+      is joined to is then not asked;
+    - the bound of 8 instances through which a constant is named.
+
+    **Measured** by the integrator at the head of the code: the
+    gallery, 189 lowered of 194 and 186 with nothing left unread,
+    where 184 and 178: `png`, `nitf`, `zchunk`, `uf2` and
+    `php_serialized_value` are lowered; Kaitai's tests, 321 and
+    319, where 318 and 316; the suite, 304 specifications pass
+    where 300 did, 1 356 asserts of 1 372 hold, the engines confirm
+    212 of the 331 asserts that the data does not settle, where
+    154, and no specification that passed stops passing; the
+    corpus, the engines agree on 286 files of 286, where 276, the
+    three files of `png` are read whole with the description of the
+    gallery, and 61.2 % of the bytes counted are given to a field,
+    where 60.4 %. One line of the corpus moves the wrong way and is
+    explained in its report: two files of `nitf` that were not run
+    do not match, one that is not NITF and one for a field the
+    description reads whatever the compression is. Lowering the
+    gallery takes 744 672 steps where it took 672 934 (point 74),
+    and 0.35 s where 0.32 s.
+
+    Tests that existed were changed where they counted on a refusal
+    that is lifted, each given another refusal to count on: the
+    example of a description that gives no parser, in the tests of
+    `trame-cli` (`src/lib.rs` and `tests/trame.rs`), is a `to_i` in
+    UTF-16 where it was one in ASCII; eleven cases of
+    `trame-ksy/tests/lower.rs`, three of `lower_arrays.rs`, one each
+    of `lower_casts.rs` and `lower_instances.rs`; three lines taken
+    out of `lower_lists.rs`, whose case is in the worker's file.
+
+    By the integrator, on the rebase: one case of the worker's tests
+    counted on Shift_JIS being unknown to `to_s`, which it no longer
+    is since point 71; it counts on KOI8-R. And the list of the
+    encodings of one byte for each character, above, is the
+    worker's, written before `trame_core::encoding` was below: the
+    two are not one list yet.
+
+    **Not done.**
+    - Bytes compared with bytes that are both read
+      (`_ == records.last`): it would take a loop over two kept
+      places, within one stream only. It keeps
+      `repeat_until_term_bytes` and `repeat_until_term_struct`
+      refused, which would then meet the first fault below;
+    - an order between bytes or between strings, which keeps
+      `archive/nix_nar` refused, the one description of the gallery
+      that a construct of bytes still stops;
+    - a number written as text: the worker wrote it, and left it
+      out because four tests of `trame-bench` use `n.to_s + "!"` as
+      their example of a value no engine confirms. The patch is in
+      the worker's notes, outside the repository;
+    - `to_i` and a part in UTF-16 or UTF-32; a place, a radix or
+      the places of a part that are worked out; two made strings
+      joined to each other; strings with `{}` inside.
+
+    Raised by the worker, not changed:
+    - a repetition whose round takes no byte ends (a limit of plans
+      that was there): with `terminator: 0x55, consume: false` and
+      `repeat: until`, the elements after the first are empty, and
+      on a file of the suite one element is read where Kaitai
+      expects two. Such descriptions are lowered now, so the limit
+      is met one more way; no specification that passes is
+      concerned;
+    - `switch_else_only`, a choice on bytes whose only case is `_`,
+      is worked out as a number (`lower/choices.rs`) and refused;
+    - a method with arguments on a value reached through `_parent`
+      or `_root` (`_parent.name.substring(0, 1)`) is refused
+      `expr/method`; without arguments it is lowered;
+    - `strings.rs` has a sum of its own that `lists.rs` has too;
+    - the evaluator of the suite does not order bytes against a
+      list: 5 asserts of `expr_bytes_cmp` stay not judged.
 
 ## 15. References
 

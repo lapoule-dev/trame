@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 184 (94.8 %)
-- Lowered with nothing left unread: 178 (91.8 %)
-- Refused: 10
+- Lowered: 189 (97.4 %)
+- Lowered with nothing left unread: 186 (95.9 %)
+- Refused: 5
 - Not read: 0
 
 ## What stands in the way
@@ -15,19 +15,8 @@
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
 | `type/parameters on the first type` | 3 | 3 | 3 |
-| `expr/element of bytes` | 2 | 2 | 1 |
-| `expr/method: substring` | 2 | 3 | 0 |
-| `expr/string: to_i` | 2 | 30 | 1 |
 | `expr/a float as a value` | 1 | 1 | 1 |
-| `expr/bytes as a value` | 1 | 1 | 0 |
-| `expr/bytes: first` | 1 | 1 | 0 |
-| `expr/bytes: last` | 1 | 1 | 0 |
-| `expr/bytes: max` | 1 | 3 | 0 |
-| `expr/bytes: min` | 1 | 1 | 0 |
-| `expr/bytes: size` | 1 | 4 | 0 |
-| `expr/element read again inside itself` | 1 | 1 | 0 |
-| `expr/method: to_s` | 1 | 2 | 0 |
-| `expr/string: length` | 1 | 1 | 0 |
+| `expr/order of bytes` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -37,10 +26,7 @@
 |---|---:|---:|---:|
 | `type/more than 32 values kept` | 2 | 6 | 1 |
 | `expr/array: max` | 1 | 1 | 1 |
-| `expr/element of an array` | 1 | 1 | 1 |
 | `expr/field that is not read yet` | 1 | 1 | 0 |
-| `expr/string: length` | 1 | 1 | 1 |
-| `expr/string: to_i` | 1 | 1 | 1 |
 
 ## Descriptions
 
@@ -57,20 +43,20 @@
 | `archive/gzip.ksy` | 6 | 27 | 0 | |
 | `archive/lzh.ksy` | 8 | 28 | 0 | |
 | `archive/mozilla_mar.ksy` | 8 | 28 | 0 | |
-| `archive/nix_nar.ksy` | | | | `expr/bytes as a value`, `expr/bytes: max`, `expr/bytes: min`, `expr/bytes: size`, `expr/element read again inside itself` |
-| `archive/phar_without_stub.ksy` | 8 | 33 | 1 | `expr/string: to_i` |
+| `archive/nix_nar.ksy` | | | | `expr/order of bytes` |
+| `archive/phar_without_stub.ksy` | 22 | 75 | 0 | |
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
 | `archive/rpm.ksy` | 17 | 47 | 1 | `expr/field that is not read yet`, `type/more than 32 values kept` |
 | `archive/xar.ksy` | 4 | 11 | 0 | |
-| `archive/zchunk.ksy` | | | | `expr/element of bytes` |
+| `archive/zchunk.ksy` | 10 | 41 | 0 | |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 4 | 11 | 0 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
 | `common/bcd.ksy` | | | | `type/parameters on the first type` |
 | `common/bytes_with_io.ksy` | 1 | 1 | 0 | |
 | `common/dos_datetime.ksy` | 3 | 8 | 0 | |
-| `common/riff.ksy` | 8 | 22 | 1 | `expr/element of an array` |
+| `common/riff.ksy` | 8 | 23 | 0 | |
 | `common/utf16_with_bom.ksy` | 1 | 3 | 0 | |
 | `common/utf8_string.ksy` | 3 | 4 | 0 | |
 | `common/vlq_base128_be.ksy` | 2 | 4 | 0 | |
@@ -113,7 +99,7 @@
 | `firmware/broadcom_trx.ksy` | 9 | 33 | 0 | |
 | `firmware/dfu.ksy` | 6 | 34 | 0 | |
 | `firmware/ines.ksy` | 8 | 35 | 0 | |
-| `firmware/uf2.ksy` | | | | `expr/bytes: first`, `expr/bytes: last` |
+| `firmware/uf2.ksy` | 6 | 27 | 0 | |
 | `firmware/uimage.ksy` | 5 | 24 | 0 | |
 | `font/grub2_font.ksy` | 15 | 28 | 0 | |
 | `font/pcf_font.ksy` | 12 | 56 | 0 | |
@@ -145,14 +131,14 @@
 | `image/exif.ksy` | 33 | 59 | 0 | |
 | `image/gif.ksy` | 14 | 45 | 0 | |
 | `image/gimp_brush.ksy` | 3 | 10 | 0 | |
-| `image/icc_4.ksy` | 10 | 49 | 1 | `expr/string: length` |
+| `image/icc_4.ksy` | 96 | 326 | 0 | |
 | `image/ico.ksy` | 3 | 14 | 0 | |
 | `image/jpeg.ksy` | 41 | 97 | 0 | |
-| `image/nitf.ksy` | | | | `expr/method: substring`, `expr/string: to_i` |
+| `image/nitf.ksy` | 24 | 180 | 0 | |
 | `image/pcx.ksy` | 5 | 25 | 0 | |
 | `image/pcx_dcx.ksy` | 7 | 30 | 0 | |
 | `image/pif.ksy` | 5 | 18 | 0 | |
-| `image/png.ksy` | | | | `expr/element of bytes`, `expr/method: substring`, `expr/method: to_s`, `expr/string: length` |
+| `image/png.ksy` | 169 | 514 | 0 | |
 | `image/psx_tim.ksy` | 2 | 10 | 0 | |
 | `image/tga.ksy` | 4 | 36 | 0 | |
 | `image/webp.ksy` | 11 | 58 | 0 | |
@@ -231,7 +217,7 @@
 | `serialization/google_protobuf.ksy` | 5 | 12 | 0 | |
 | `serialization/microsoft_cfb.ksy` | 5 | 41 | 0 | |
 | `serialization/msgpack.ksy` | 3 | 48 | 0 | |
-| `serialization/php_serialized_value.ksy` | | | | `expr/string: to_i` |
+| `serialization/php_serialized_value.ksy` | 14 | 41 | 0 | |
 | `serialization/python_pickle.ksy` | 21 | 40 | 0 | |
 | `serialization/ruby_marshal.ksy` | 11 | 32 | 0 | |
 | `windows/regf.ksy` | 15 | 79 | 0 | |
