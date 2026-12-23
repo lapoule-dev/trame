@@ -1,11 +1,14 @@
 //! What `valid` says a number must be, as checks after the field. What it
 //! says of bytes and strings is looked for before, with their constants.
+//! Of a structure it says what holds once the structure is read: an
+//! expression that names what the structure gives back (`_.len`).
 
 use crate::model::{Attr, Valid};
 use crate::plan::build::{case, check, slot, switch};
 use crate::plan::{Num, Op};
 
 use super::Lowerer;
+use super::bytes::text;
 use super::divisions::under;
 use super::fields::nothing;
 use super::numbers::word;
@@ -71,6 +74,45 @@ impl Lowerer<'_> {
                 }
                 None => self.refuse(scope, "valid/in-enum with no enum"),
             }
+        }
+        ops
+    }
+
+    /// What `valid` says of what is not an integer, as checks after the
+    /// field: `sort` is what the field reads.
+    pub(super) fn valid_of(
+        &mut self,
+        scope: &mut Scope,
+        valid: &Valid,
+        sort: &'static str,
+    ) -> Vec<Op> {
+        let mut ops = Vec::new();
+        let ranged = valid.min.is_some() || valid.max.is_some();
+        let compared = valid.eq.is_some() || !valid.any_of.is_empty();
+        match sort {
+            // What bytes and strings must be was looked for before them.
+            _ if text(Some(sort)).is_some() => {
+                if ranged {
+                    self.refuse(scope, format!("valid/min or max on {sort}"));
+                }
+                if valid.in_enum {
+                    self.refuse(scope, format!("valid/in-enum on {sort}"));
+                }
+            }
+            // A structure is not compared: what holds of it is said by an
+            // expression.
+            "a structure" if !(ranged || compared || valid.in_enum) => {}
+            _ => {
+                self.refuse(scope, format!("valid/on {sort}"));
+                return ops;
+            }
+        }
+        if let Some(holds) = &valid.expr {
+            (scope.own, scope.it) = (true, It::Other(sort));
+            let holds = self.num(scope, holds);
+            scope.flush(&mut ops);
+            ops.push(check(holds));
+            (scope.own, scope.it) = (false, It::Nothing);
         }
         ops
     }
