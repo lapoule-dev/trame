@@ -155,6 +155,7 @@ impl<'a> Lowerer<'a> {
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
         self.kept_as_read(scope, value, &mut one);
+        self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;

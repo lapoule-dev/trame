@@ -279,6 +279,7 @@ mod array_values;
 mod arrays;
 mod bits;
 mod bytes;
+mod carried;
 mod casts;
 mod choices;
 mod compared;

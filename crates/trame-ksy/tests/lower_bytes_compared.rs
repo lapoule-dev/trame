@@ -641,6 +641,161 @@ fn comparing_long_values_often_ends_with_an_error() {
     assert_eq!(data.matches("\"s").count(), 0);
 }
 
+/// Entries of a count and a name of as many bytes, up to one of no name,
+/// with these keys.
+fn entries(keys: &str) -> String {
+    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
+    described(&format!(
+        "seq:\n  - id: entries\n    type: entry\n    repeat: until\n{keys}types:\n  entry:\n    seq:\n      - id: len\n        type: u1\n      - id: name\n        size: len\n"
+    ))
+}
+
+/// How many entries these bytes are: nothing where they do not match.
+fn entries_in(lowered: &Lowered, input: &[u8]) -> Option<usize> {
+    let data = data_of(lowered, input);
+    (data != "no match").then(|| data.matches("\"len\"").count())
+}
+
+#[test]
+fn an_element_is_compared_with_the_one_before_it() {
+    // Names in order, each after the one before it: what the gallery
+    // asks of the entries of a directory.
+    let until = "repeat-until: _.len == 0\nvalid:\n";
+    let in_order = [
+        "  expr: '_index == 0 or _.len == 0 or _.name > entries[_index - 1].name'",
+        "  expr: '_index != 0 and _.len != 0 ? _.name > entries[_index - 1].name : true'",
+        "  expr: '_index != 0 and _.len != 0 ? entries[_index - 1].name < _.name : true'",
+    ];
+    for valid in in_order {
+        let lowered = lowered(&entries(&format!("{until}{valid}")));
+        let count = |input: &[u8]| entries_in(&lowered, input);
+        assert_eq!(count(b"\x01a\x01b\x02ba\x00"), Some(4), "{valid}");
+        assert_eq!(count(b"\x02ab\x01b\x01c\x00"), Some(4), "{valid}");
+        assert_eq!(count(b"\x01a\x00"), Some(2), "{valid}");
+        assert_eq!(count(b"\x00"), Some(1), "{valid}");
+        // Out of order, at the second entry or at the last.
+        assert_eq!(count(b"\x01b\x01a\x00"), None, "{valid}");
+        assert_eq!(count(b"\x01a\x01b\x01a\x00"), None, "{valid}");
+        assert_eq!(count(b"\x01a\x01a\x00"), None, "{valid}");
+        // With the one before it and no other: `b` comes after `a`, and
+        // not after `c`.
+        assert_eq!(count(b"\x01a\x01c\x01b\x00"), None, "{valid}");
+        assert_eq!(count(b"\x01c\x01a\x01b\x00"), None, "{valid}");
+        // Not with itself: a name is not after itself.
+        assert_eq!(count(b"\x01a\x01b\x00"), Some(3), "{valid}");
+    }
+    // Two slots for where the name of the entry before is, beside the two
+    // of the entry just read and its count, the two of the comparison,
+    // and the number of the entry and the flag of the repetition.
+    let kept = lowered(&entries(&format!("{until}{}", in_order[0])));
+    assert_eq!(kept.plan.rules[0].slots, 9);
+
+    // The first entry has none before it: no match where it is looked
+    // for.
+    let unguarded = format!("{until}  expr: _.name != entries[_index - 1].name");
+    let lowered = lowered(&entries(&unguarded));
+    assert_eq!(entries_in(&lowered, b"\x01a\x00"), None);
+    assert_eq!(entries_in(&lowered, b"\x00"), None);
+
+    // Asked where the repetition ends: up to a name that is the one
+    // before it.
+    let twice = "repeat-until: _index != 0 and _.name == entries[_index - 1].name";
+    let lowered = self::lowered(&entries(twice));
+    let count = |input: &[u8]| entries_in(&lowered, input);
+    assert_eq!(count(b"\x01a\x01b\x01b\x01c"), Some(3));
+    assert_eq!(count(b"\x01a\x01b\x01a\x01a\x01a"), Some(4));
+    assert_eq!(count(b"\x00\x00"), Some(2));
+    assert_eq!(count(b"\x01a\x01b\x01a"), None);
+
+    // Asked of the element before alone: up to the entry after one whose
+    // name is `b` or comes after it.
+    let after = "repeat-until: _index != 0 and entries[_index - 1].name >= [0x62]";
+    let lowered = self::lowered(&entries(after));
+    let count = |input: &[u8]| entries_in(&lowered, input);
+    assert_eq!(count(b"\x01a\x01b\x01a\x01c"), Some(3));
+    assert_eq!(count(b"\x01c\x01a\x01a"), Some(2));
+    assert_eq!(count(b"\x01a\x01a\x01c"), None);
+
+    // The same of a string.
+    let text = entries(&format!("{until}{}", in_order[0])).replace(
+        "      - id: name\n        size: len\n",
+        "      - id: name\n        type: str\n        size: len\n",
+    );
+    let lowered = self::lowered(&text);
+    assert_eq!(entries_in(&lowered, b"\x01a\x01b\x02ba\x00"), Some(4));
+    assert_eq!(entries_in(&lowered, b"\x01a\x02ba\x01b\x00"), None);
+}
+
+#[test]
+fn a_structure_that_holds_itself_keeps_its_entries_in_order() {
+    // A name of two bytes or more is a directory: entries of its own, in
+    // their own order. An element is not read again inside itself, and
+    // need not be.
+    let source = described(
+        "seq:\n  - id: root\n    type: dir\ntypes:\n  dir:\n    seq:\n      - id: entries\n        type: entry\n        repeat: until\n        repeat-until: _.len == 0\n        valid:\n          expr: '_index == 0 or _.len == 0 or _.name > entries[_index - 1].name'\n  entry:\n    seq:\n      - id: len\n        type: u1\n      - id: name\n        size: len\n      - id: inner\n        type: dir\n        if: len > 1\n",
+    );
+    let lowered = lowered(&source);
+    let count = |input: &[u8]| entries_in(&lowered, input);
+    assert_eq!(count(b"\x01a\x01b\x00"), Some(3));
+    assert_eq!(count(b"\x01a\x02bb\x01x\x01y\x00\x01c\x00"), Some(7));
+    // Each directory compares its own names: `c` comes after `bb`, not
+    // after `y`, and `x` need not come after `bb`.
+    assert_eq!(count(b"\x02bb\x01a\x01y\x00\x01c\x00"), Some(6));
+    assert_eq!(count(b"\x02bb\x02cc\x00\x00\x02dd\x01a\x00\x00"), Some(8));
+    // Out of order inside, then outside.
+    assert_eq!(count(b"\x01a\x02bb\x01y\x01x\x00\x01c\x00"), None);
+    assert_eq!(count(b"\x01a\x02bb\x01x\x01y\x00\x01a\x00"), None);
+    assert_eq!(count(b"\x02bb\x02cc\x00\x00\x02ba\x00\x00"), None);
+}
+
+#[test]
+fn what_the_element_before_lacks_is_no_match() {
+    // Seen as one type of several, the element before may not be of that
+    // type: it is read again, as before, and is no match when it is not.
+    let source = |until: &str| {
+        described(&format!(
+            "seq:\n  - id: entries\n    type:\n      switch-on: _index\n      cases:\n        1: other\n        _: entry\n    repeat: until\n    repeat-until: '{until}'\ntypes:\n  entry:\n    seq:\n      - id: len\n        type: u1\n      - id: name\n        size: len\n  other:\n    seq:\n      - id: len\n        type: u2\n"
+        ))
+    };
+    let after = "_index == 3 and _.as<entry>.name != entries[_index - 1].as<entry>.name";
+    let lowered = lowered(&source(after));
+    assert_eq!(entries_in(&lowered, b"\x01a\x01\x00\x01b\x01c"), Some(4));
+    assert_eq!(entries_in(&lowered, b"\x01a\x01\x00\x01b\x01b\x01c"), None);
+    let after = "_index == 2 and _.as<entry>.name != entries[_index - 1].as<entry>.name";
+    let lowered = self::lowered(&source(after));
+    assert_eq!(entries_in(&lowered, b"\x01a\x01\x00\x01b\x01c"), None);
+
+    // A part that the element before has not is no match either, and
+    // not a value that was not read.
+    let parts = described(
+        "seq:\n  - id: entries\n    type: entry\n    repeat: until\n    repeat-until: _index != 0 and _.parts[0].name != entries[_index - 1].parts[0].name\ntypes:\n  entry:\n    seq:\n      - id: count\n        type: u1\n      - id: parts\n        type: part\n        repeat: expr\n        repeat-expr: count\n  part:\n    seq:\n      - id: name\n        size: 1\n",
+    );
+    let lowered = self::lowered(&parts);
+    let count = |input: &[u8]| {
+        let data = data_of(&lowered, input);
+        (data != "no match").then(|| data.matches("\"count\"").count())
+    };
+    assert_eq!(count(b"\x01a\x02ab\x01b"), Some(3));
+    assert_eq!(count(b"\x01a\x01b"), Some(2));
+    assert_eq!(count(b"\x00\x01b"), None);
+    assert_eq!(count(b"\x01a\x01a\x00\x01b"), None);
+
+    // Nor a structure of the element before that is of another type than
+    // the one it is seen as: its value is kept with whether it is there.
+    let seen = described(
+        "seq:\n  - id: entries\n    type: entry\n    repeat: until\n    repeat-until: _index != 0 and _.body.as<named>.name != entries[_index - 1].body.as<named>.name\ntypes:\n  entry:\n    seq:\n      - id: kind\n        type: u1\n      - id: body\n        type:\n          switch-on: kind\n          cases:\n            1: named\n            _: bare\n  named:\n    seq:\n      - id: name\n        size: 1\n  bare:\n    seq:\n      - id: count\n        type: u1\n",
+    );
+    let lowered = self::lowered(&seen);
+    let count = |input: &[u8]| {
+        let data = data_of(&lowered, input);
+        (data != "no match").then(|| data.matches("\"kind\"").count())
+    };
+    assert_eq!(count(b"\x01a\x01a\x01b"), Some(3));
+    assert_eq!(count(b"\x01a\x01b"), Some(2));
+    assert_eq!(count(b"\x02a\x01b"), None);
+    assert_eq!(count(b"\x01a\x01a\x02a\x01b"), None);
+}
+
 /// The directory of Kaitai's test suite, when it is there.
 fn suite() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");

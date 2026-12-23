@@ -51,7 +51,7 @@
 //!   answer, and neither has one between places that are not in order.
 //! - A string reversed is its characters in the other order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, InstanceBody, What};
@@ -80,9 +80,22 @@ const NOT_A_NUMBER: i64 = i64::MIN;
 /// Through how many computed instances bytes or a string are looked for.
 pub(super) const ALIASES: usize = 8;
 
-/// What each field is asked of the bytes or the string it reads, as a type
-/// and the place of the field in it.
-pub(super) type Measures = BTreeMap<(usize, usize), BTreeSet<Measure>>;
+/// What fields are asked of the bytes or the strings they read, each as a
+/// type and the place of the field in it.
+#[derive(Default)]
+pub(super) struct Measures {
+    /// What each field keeps of the value it reads.
+    asked: BTreeMap<(usize, usize), BTreeSet<Measure>>,
+    /// What each repeated field keeps of the element before the one it
+    /// just read, among what it asks of its structures (`carried`).
+    pub(super) carried: HashMap<(usize, usize), Vec<super::Asked>>,
+}
+
+impl Measures {
+    pub(super) fn new() -> Measures {
+        Measures::default()
+    }
+}
 
 /// What a field keeps of the bytes or the string it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -709,7 +722,7 @@ impl Lowerer<'_> {
     /// The slot that keeps what a field is asked. Asking is what makes the
     /// field keep it, the next time everything is written.
     fn asked_here(&mut self, scope: &Scope, place: usize, measure: Measure) -> Num {
-        let asked = self.measures.entry((scope.ty, place)).or_default();
+        let asked = self.measures.asked.entry((scope.ty, place)).or_default();
         self.changed |= asked.insert(measure);
         let kept = scope.held.get(&kept_as(place, measure));
         kept.map_or(num(0), |&kept| slot(kept))
@@ -742,7 +755,7 @@ impl Lowerer<'_> {
     /// move.
     fn measuring(&mut self, scope: &mut Scope) -> Vec<Op> {
         let place = scope.place();
-        let Some(asked) = self.measures.get(&(scope.ty, place)) else {
+        let Some(asked) = self.measures.asked.get(&(scope.ty, place)) else {
             return Vec::new();
         };
         let mut ops = Vec::new();

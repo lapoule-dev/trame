@@ -285,3 +285,118 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     assert_eq!(relations(&data), expected(Ordering::Less));
     assert!(data.ends_with(r#","low":"","high":""}"#), "{data}");
 }
+
+/// The parsers of a description of the gallery, and a file of the corpus
+/// for its type: nothing without the gallery and the store of the corpus.
+fn of_corpus(description: &str, file: &str) -> Option<([Parser; 3], Vec<u8>)> {
+    let kaitai = kaitai()?;
+    let Some(store) = std::env::var_os("TRAME_CORPUS_STORE").map(PathBuf::from) else {
+        eprintln!("skipped: no store of the corpus (set TRAME_CORPUS_STORE to its directory)");
+        return None;
+    };
+    let formats = kaitai.join("formats");
+    let description = formats.join(description);
+    let parsers = Engine::ALL.map(|engine| {
+        Parser::load(&description, &formats, engine).unwrap_or_else(|error| panic!("{error}"))
+    });
+    Some((parsers, std::fs::read(store.join(file)).unwrap()))
+}
+
+/// The names of the entries of an archive, as the data writes them: in
+/// hexadecimal.
+fn names(data: &str) -> Vec<&str> {
+    let key = "\"name_key\":{\"len_body\":4,\"body\":\"name\",\"padding\":\"00000000\"},\"name\":{\"len_body\":";
+    let name = |(at, _): (usize, &str)| {
+        let rest = &data[at + key.len()..];
+        let from = rest.find("\"body\":\"").unwrap() + 8;
+        &rest[from..from + rest[from..].find('"').unwrap()]
+    };
+    data.match_indices(key).map(name).collect()
+}
+
+/// A copy of a file where the first of these bytes is another.
+fn with(file: &[u8], found: &[u8], first: u8) -> Vec<u8> {
+    let at = file.windows(found.len()).position(|bytes| bytes == found);
+    let mut other = file.to_vec();
+    other[at.expect("the bytes of a name")] = first;
+    other
+}
+
+#[test]
+fn the_engines_read_the_archives_of_the_corpus_the_same() {
+    // The entries of a directory of a Nix archive are in the order of
+    // their names, each after the one before it: three files of the
+    // corpus, read with the description of the gallery.
+    let one =
+        "archive/nix_nar.ksy/295f319f8fa8dd1dc505f42bf9ffc852f5f6c095ee3c57530326d81d4504f246";
+    let Some((parsers, file)) = of_corpus("archive/nix_nar.ksy", one) else {
+        return;
+    };
+    let data = agreed(&parsers, &file).expect("an archive of one file");
+    assert!(names(&data).is_empty(), "{data}");
+    assert!(
+        data.contains(r#""file_data":{"len_contents":1,"contents":"78","#),
+        "{data}"
+    );
+
+    // A directory of four entries.
+    let simple =
+        "archive/nix_nar.ksy/5541059d587830b4ad3369e703f2a6639d148cd116637d61ad6f2df047e93353";
+    let (_, file) = of_corpus("archive/nix_nar.ksy", simple).unwrap();
+    let data = agreed(&parsers, &file).expect("an archive of a directory");
+    let hex = |name: &str| -> String { name.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let expected = ["empty-subdir", "emptyfile", "hello", "link"].map(hex);
+    assert_eq!(names(&data), expected);
+    // A name that still comes after the one before it, and before the
+    // next: the archive is read.
+    let data = agreed(&parsers, &with(&file, b"hello\0\0\0", b'i'));
+    let expected = ["empty-subdir", "emptyfile", "iello", "link"].map(hex);
+    assert_eq!(names(&data.expect("names in order")), expected);
+    // A name that comes before the one before it, or after the next: no
+    // archive.
+    assert_eq!(agreed(&parsers, &with(&file, b"hello\0\0\0", b'a')), None);
+    assert_eq!(agreed(&parsers, &with(&file, b"hello\0\0\0", b'm')), None);
+    assert_eq!(agreed(&parsers, &with(&file, b"link\0\0\0\0", b'a')), None);
+    // Nor a name that is the one before it: `emptyfile` twice, the first
+    // in the place of `empty-subdir`, of the same padded size.
+    let mut twice = file.clone();
+    let first = twice.windows(12).position(|name| name == b"empty-subdir");
+    let first = first.expect("the first name");
+    twice[first - 8] = 9;
+    twice[first..first + 12].copy_from_slice(b"emptyfile\0\0\0");
+    assert_eq!(agreed(&parsers, &twice), None);
+    twice[first + 8] = b'd';
+    let data = agreed(&parsers, &twice).expect("names in order");
+    assert_eq!(names(&data)[..2], ["emptyfild", "emptyfile"].map(hex));
+
+    // Directories inside one another, each with its own names in order.
+    let case =
+        "archive/nix_nar.ksy/0fd02d2a3755ef185d46e12b4bf018162133210d2ee347f0262d59717f97f4d0";
+    let (_, file) = of_corpus("archive/nix_nar.ksy", case).unwrap();
+    let data = agreed(&parsers, &file).expect("an archive of directories");
+    let expected = [
+        "x",
+        "FOO",
+        "Foo",
+        "foo",
+        "A",
+        "foo",
+        "a",
+        "foo",
+        "foo-1",
+        "foo0",
+        "xt_CONNMARK.h",
+        "xt_CONNmark.h",
+        "xt_connmark.h",
+    ];
+    assert_eq!(names(&data), expected.map(hex));
+    // The last name of the last directory, before the one before it.
+    let other = with(&file, b"xt_connmark.h", b'a');
+    assert_eq!(agreed(&parsers, &other), None);
+    // An order of bytes, not of letters: `Foo` after `FOO`, and `FOo`
+    // too; `EOO` is not.
+    let other = with(&file, b"oo\0\0\0\0\0\x04\0\0\0\0\0\0\0node", b'O');
+    assert!(agreed(&parsers, &other).is_some());
+    let other = with(&file, b"Foo\0\0\0\0\0", b'E');
+    assert_eq!(agreed(&parsers, &other), None);
+}
