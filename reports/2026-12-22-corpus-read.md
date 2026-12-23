@@ -44,17 +44,17 @@ description and that the model has no structure for: `text/base64`,
 description either: since the eleventh measure they are read with the
 structures the model holds for those syntaxes.
 
-Eleven measures were taken, each with the commands above:
+Twelve measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -344,6 +344,27 @@ The six that do not match, each looked at in the file:
 So two are right to be refused, and four say what the structures of the
 model lack on real files.
 
+## What instances and their streams bring
+
+At the twelfth measure no answer of the output changes: the same files
+are read whole, in part, or do not match. What changes is what is read
+of them (brief, section 14, point 65). The plans of seven descriptions
+leave fewer instances unread: `elf` 2 where it left 6, `mach_o` and
+`mach_o_fat` 1 where they left 2, and `exif`, `jpeg` and
+`resource_fork` none. And four files give more bytes to a field:
+
+| File | Bytes given to a field, before | After |
+|---|---:|---:|
+| `4x4.tiff` | 134 of 264 | 239 |
+| `sub_ifd_valid.tiff` | 22 of 32 | 32, every byte |
+| `python.tiff` | 166 of 1 326 | 281 |
+| `.DS_Store.ctf` | 1 309 of 6 148 | 1 329 |
+
+The three of `exif` read the directories that a field names in the
+stream of the file or in its own, by a condition: the stream an
+instance is read in may now be one of two. Both engines give the same
+data for the four.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -375,17 +396,17 @@ counted for the 229 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 128 of 229 |
-| Bytes given to a field, in those 229 files | 4 104 579 of 7 220 849 |
+| Files of which every byte is given to a field | 129 of 229 |
+| Bytes given to a field, in those 229 files | 4 104 829 of 7 220 849 |
 
 That is 56.8 % of the bytes, where the seventh measure had 60.6 % of
 those of 203 files: twelve files more were then read without the
 instances that held most of their bytes, 230 860 given of 834 504. The
 six files of the ninth measure add 1 900 bytes given of 1 952, the two
 of the tenth 86 of 862, the six of text of the eleventh 11 064 of
-12 042. The table of
+12 042; at the twelfth four files give 250 bytes more. The table of
 types gives both for each type. A file read whole is not always one of
-the 128: bytes of a sized field that nothing inside reads belong to no
+the 129: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.
@@ -426,5 +447,5 @@ read is beyond it.
   right to be refused; four say what those structures lack: UTF-8 in
   plain text, and the block scalars, the flow style and the several
   documents of YAML (brief, section 14, point 63).
-- The gate of the corpus asks for every byte given to a field: 128 files
+- The gate of the corpus asks for every byte given to a field: 129 files
   of the 229 measured are there, and 56.8 % of their bytes.

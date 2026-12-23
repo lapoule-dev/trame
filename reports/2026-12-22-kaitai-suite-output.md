@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1303, of which 1269 hold
-- Asserts that the data alone does not settle: 310, of which the engines confirm 126
+- Asserts judged on bytes that were read: 1319, of which 1288 hold
+- Asserts that the data alone does not settle: 311, of which the engines confirm 143
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 27 |
-| not judged | 11 |
-| passes | 280 |
+| refused | 26 |
+| not judged | 10 |
+| passes | 282 |
 
 ## What stands in the way
 
@@ -53,7 +53,6 @@ be lowered.
 | `expr/cast to an array` | 1 | 0 |
 | `expr/element of bytes` | 1 | 1 |
 | `expr/parameter that is not an integer` | 1 | 0 |
-| `instance/io that is not the stream of a structure` | 1 | 1 |
 
 ## The engines disagree
 
@@ -118,7 +117,6 @@ None.
 | `text in IBM437, which trame gives as bytes` | 3 | 5 |
 | `text in SJIS, which trame gives as bytes` | 3 | 4 |
 | `` evaluator: no `to_s` on array `` | 1 | 3 |
-| `` stream (`_io`) `` | 1 | 3 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_dir` | 1 | 1 |
 | `` evaluator: `<=` does not apply to bytes and array `` | 1 | 1 |
@@ -131,47 +129,45 @@ None.
 
 | Construct | Specifications | Asserts |
 |---|---:|---:|
-| `expr/a computed value compared with a string` | 9 | 34 |
+| `expr/a computed value compared with a string` | 9 | 28 |
 | `expr/float` | 6 | 20 |
 | `expr/method: to_i` | 4 | 7 |
 | `expr/element of an array` | 3 | 7 |
-| `expr/method: size` | 3 | 5 |
-| `expr/method: value` | 3 | 5 |
+| `expr/method: to_s` | 3 | 7 |
 | `expr/method: length` | 3 | 4 |
 | `encoding/IBM437` | 3 | 3 |
 | `encoding/SJIS` | 3 | 3 |
-| `expr/method: to_s` | 3 | 3 |
 | `expr/string: length` | 3 | 3 |
-| `expr/a computed value compared with bytes` | 2 | 9 |
 | `expr/method: substring` | 2 | 8 |
 | `expr/a float as a value` | 2 | 7 |
 | `expr/order of a string` | 2 | 7 |
-| `instance/io that is not the stream of a structure` | 2 | 7 |
+| `process/decoded bytes read from outside` | 2 | 7 |
 | `expr/method: max` | 2 | 5 |
 | `expr/method: first` | 2 | 4 |
 | `expr/method: last` | 2 | 4 |
 | `expr/method: min` | 2 | 4 |
+| `expr/method: size` | 2 | 4 |
 | `expr/element of bytes` | 2 | 2 |
 | `expr/method: reverse` | 2 | 2 |
 | `expr/order of bytes` | 1 | 6 |
+| `expr/a computed value compared with bytes` | 1 | 4 |
 | `expr/array: max` | 1 | 3 |
 | `expr/array: min` | 1 | 3 |
 | `expr/cast to a type that is not found` | 1 | 3 |
 | `expr/field that is not read yet` | 1 | 3 |
-| `expr/method: _io` | 1 | 3 |
 | `enum/value not found` | 1 | 2 |
 | `expr/bytes compared with no constant` | 1 | 2 |
 | `expr/bytes: last` | 1 | 2 |
 | `expr/bytes: max` | 1 | 2 |
 | `expr/element that is a float` | 1 | 2 |
 | `expr/element that is a string` | 1 | 2 |
+| `process/bytes compared with a constant` | 1 | 2 |
 | `expr/a string compared with no constant` | 1 | 1 |
 | `expr/a structure as a value` | 1 | 1 |
 | `expr/array` | 1 | 1 |
 | `expr/bytes: first` | 1 | 1 |
 | `expr/bytes: min` | 1 | 1 |
 | `expr/bytes: size` | 1 | 1 |
-| `expr/cast to a type that is never read there` | 1 | 1 |
 | `expr/cast to bytes` | 1 | 1 |
 | `expr/member of a parameter` | 1 | 1 |
 | `expr/string` | 1 | 1 |
@@ -214,9 +210,9 @@ that the engines do not confirm, for the constructs named after.
 | `cast_nested` | passes | 4 of 4 | 0 |  |
 | `cast_to_top` | the engines give up | - | 0 |  |
 | `combine_bool` | passes | 2 of 2 | 0 |  |
-| `combine_bytes` | passes | 10 of 10 | 7 | `expr/a computed value compared with bytes` |
+| `combine_bytes` | passes | 10 of 10 | 4 | `expr/a computed value compared with bytes` |
 | `combine_enum` | passes | 3 of 3 | 0 |  |
-| `combine_str` | not judged | 12 of 15 | 9 | `expr/a computed value compared with a string`, evaluator: no `to_s` on array |
+| `combine_str` | not judged | 12 of 15 | 6 | `expr/a computed value compared with a string`, `expr/method: to_s`, evaluator: no `to_s` on array |
 | `debug_0` | passes | 5 of 5 | 0 |  |
 | `debug_array_user` | passes | 5 of 5 | 0 |  |
 | `debug_array_user_current_excluded` | passes | 3 of 3 | 0 |  |
@@ -281,7 +277,7 @@ that the engines do not confirm, for the constructs named after.
 | `expr_io_eof_bits` | passes | 5 of 5 | 0 |  |
 | `expr_io_pos` | passes | 6 of 6 | 0 |  |
 | `expr_io_pos_bits` | passes | 4 of 4 | 0 |  |
-| `expr_io_ternary` | not judged | 0 of 3 | 0 | stream (`_io`) |
+| `expr_io_ternary` | passes | 3 of 3 | 0 |  |
 | `expr_mod` | passes | 6 of 6 | 0 |  |
 | `expr_ops_parens` | passes | 9 of 9 | 6 | `expr/float`, `expr/method: length`, `expr/method: reverse`, `expr/method: substring`, `expr/method: to_s`, `expr/string` |
 | `expr_sizeof_type_0` | passes | 1 of 1 | 0 |  |
@@ -318,7 +314,7 @@ that the engines do not confirm, for the constructs named after.
 | `instance_in_repeat_until` | passes | 6 of 6 | 0 |  |
 | `instance_in_sized` | passes | 10 of 10 | 0 |  |
 | `instance_io_user` | not judged | 1 of 4 | 0 | instance that the parser leaves unread |
-| `instance_io_user_earlier` | refused | - | 0 | `instance/io that is not the stream of a structure` |
+| `instance_io_user_earlier` | passes | 16 of 16 | 0 |  |
 | `instance_std` | passes | 1 of 1 | 0 |  |
 | `instance_std_array` | passes | 7 of 7 | 0 |  |
 | `instance_user_array` | passes | 10 of 10 | 0 |  |
@@ -369,10 +365,10 @@ that the engines do not confirm, for the constructs named after.
 | `position_in_seq` | passes | 1 of 1 | 0 |  |
 | `position_to_end` | passes | 2 of 2 | 0 |  |
 | `process_bytes_pad_term` | passes | 4 of 4 | 0 |  |
-| `process_coerce_bytes` | passes | 4 of 4 | 2 | `expr/a computed value compared with bytes` |
-| `process_coerce_switch` | passes | 3 of 3 | 1 | `expr/cast to a type that is never read there` |
-| `process_coerce_usertype1` | passes | 4 of 4 | 2 | `expr/method: value` |
-| `process_coerce_usertype2` | passes | 4 of 4 | 2 | `expr/method: value` |
+| `process_coerce_bytes` | passes | 4 of 4 | 2 | `process/bytes compared with a constant` |
+| `process_coerce_switch` | passes | 3 of 3 | 0 |  |
+| `process_coerce_usertype1` | passes | 4 of 4 | 0 |  |
+| `process_coerce_usertype2` | passes | 4 of 4 | 0 |  |
 | `process_custom` | refused | - | 0 | `process/custom` |
 | `process_custom_no_args` | refused | - | 0 | `process/custom` |
 | `process_repeat_bytes` | passes | 2 of 2 | 0 |  |
@@ -470,8 +466,8 @@ that the engines do not confirm, for the constructs named after.
 | `term_u1_val` | passes | 2 of 2 | 0 |  |
 | `ts_packet_header` | passes | 7 of 7 | 0 |  |
 | `type_int_unary_op` | passes | 4 of 4 | 0 |  |
-| `type_ternary` | passes | 1 of 1 | 1 | `expr/method: value` |
-| `type_ternary_2nd_falsy` | passes | 13 of 13 | 7 | `expr/a computed value compared with a string`, `expr/float`, `expr/method: length`, `expr/method: size` |
+| `type_ternary` | passes | 1 of 1 | 0 |  |
+| `type_ternary_2nd_falsy` | passes | 13 of 13 | 6 | `expr/a computed value compared with a string`, `expr/float`, `expr/method: length` |
 | `type_ternary_opaque` | refused | - | 0 | `type/not found` |
 | `user_type` | passes | 2 of 2 | 0 |  |
 | `valid_eq_str_encodings` | refused | - | 0 | `encoding/IBM437`, `encoding/SJIS` |
