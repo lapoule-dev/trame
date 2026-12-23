@@ -38,14 +38,14 @@ that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
 say that the bytes do not match. The output prints trame's reason beside
-the error expected: the 30 were read, and each reason fits.
+the error expected: the 33 were read, and each reason fits.
 
 ## Result
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 271 |
-| refused: the description is not lowered | 33 |
+| passes | 277 |
+| refused: the description is not lowered | 27 |
 | not judged: what could be judged holds, an assert could not be | 13 |
 | fails | 1 |
 | values expected, and the bytes do not match | 1 |
@@ -53,8 +53,8 @@ the error expected: the 30 were read, and each reason fits.
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 294 asserts on bytes that were read, 1 257 hold. Of the 271 that
-pass, 241 pass on values and 30 on an error expected.
+Of the 1 303 asserts on bytes that were read, 1 266 hold. Of the 277 that
+pass, 244 pass on values and 33 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -74,7 +74,12 @@ bytes are decoded before they are read (point 57): the sixteen of
 `process` in their description alone stopped, `expr_if_int_ops` and
 `type_ternary`. Two more of `process` are judged in part and all that
 is judged holds, 9 asserts of 16: the rest read an instance in the
-stream of another structure, which a plan does not do.
+stream of another structure, which a plan does not do. Six more pass
+since the `parent` key is read and `min` and `max` hold on bytes,
+strings and floats (point 58): `nav_parent_false`, `nav_parent_false2`,
+`nav_parent_override`, and the three `valid_fail_range` of bytes, of a
+string and of a float, where trame says, as expected, that the bytes
+do not match.
 
 ## What fails, by cause
 
@@ -93,7 +98,7 @@ fixed, and kept in the table.
 
 ## What stands in the way
 
-33 specifications are refused by the lowering. The first lines, with the
+27 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
@@ -101,7 +106,6 @@ count of those that nothing else stops:
 | A structure as a value | 5 | 3 |
 | An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
-| `parent` set on a field | 3 | 1 |
 | A method of an array, the length of bytes | 3 each | 1 each |
 
 No `process` that Kaitai defines is refused any more.
@@ -138,7 +142,7 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 30 of the 271 rest in part on the evaluator alone, for a computed value
+- 30 of the 277 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
 - 36 asserts in 13 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the

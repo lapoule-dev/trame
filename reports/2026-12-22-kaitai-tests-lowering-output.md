@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 297 (87.6 %)
-- Lowered with nothing left unread: 293 (86.4 %)
-- Refused: 42
+- Lowered: 303 (89.4 %)
+- Lowered with nothing left unread: 299 (88.2 %)
+- Refused: 36
 - Not read: 0
 
 ## What stands in the way
@@ -19,13 +19,11 @@
 | `expr/an array as a value` | 4 | 4 | 1 |
 | `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
-| `attr/parent` | 3 | 3 | 1 |
 | `expr/array` | 3 | 3 | 1 |
 | `expr/bytes: length` | 3 | 3 | 1 |
 | `expr/bytes as a value` | 2 | 2 | 1 |
 | `expr/element of a parameter` | 2 | 3 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
-| `expr/name not found` | 2 | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 2 | 1 |
 | `encoding/IBM437` | 1 | 1 | 0 |
 | `encoding/SJIS` | 1 | 1 | 0 |
@@ -36,9 +34,6 @@
 | `expr/element of bytes` | 1 | 1 | 1 |
 | `expr/parameter that is not an integer` | 1 | 1 | 0 |
 | `instance/io that is not the stream of a structure` | 1 | 1 | 1 |
-| `valid/min or max on a string` | 1 | 1 | 1 |
-| `valid/min or max on bytes` | 1 | 1 | 1 |
-| `valid/on a float` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -83,7 +78,7 @@
 | `cast_nested.ksy` | 4 | 6 | 0 | |
 | `cast_to_imported.ksy` | | | | `type/parameters on the first type` |
 | `cast_to_imported2.ksy` | | | | `type/parameters on the first type` |
-| `cast_to_top.ksy` | 2 | 2 | 0 | |
+| `cast_to_top.ksy` | 3 | 4 | 0 | |
 | `combine_bool.ksy` | 1 | 1 | 0 | |
 | `combine_bytes.ksy` | 1 | 3 | 0 | |
 | `combine_enum.ksy` | 1 | 2 | 0 | |
@@ -212,15 +207,15 @@
 | `nav_parent.ksy` | 4 | 8 | 0 | |
 | `nav_parent2.ksy` | 4 | 9 | 0 | |
 | `nav_parent3.ksy` | 4 | 9 | 0 | |
-| `nav_parent_false.ksy` | | | | `attr/parent`, `expr/name not found` |
-| `nav_parent_false2.ksy` | | | | `attr/parent` |
-| `nav_parent_override.ksy` | | | | `attr/parent`, `expr/name not found` |
-| `nav_parent_recursive.ksy` | 1 | 2 | 0 | |
+| `nav_parent_false.ksy` | 4 | 8 | 0 | |
+| `nav_parent_false2.ksy` | 2 | 2 | 0 | |
+| `nav_parent_override.ksy` | 3 | 5 | 0 | |
+| `nav_parent_recursive.ksy` | 2 | 4 | 0 | |
 | `nav_parent_switch.ksy` | 3 | 5 | 0 | |
 | `nav_parent_switch_cast.ksy` | 5 | 7 | 0 | |
 | `nav_parent_vs_value_inst.ksy` | 2 | 2 | 0 | |
 | `nav_root.ksy` | 4 | 8 | 0 | |
-| `nav_root_recursive.ksy` | 1 | 2 | 0 | |
+| `nav_root_recursive.ksy` | 2 | 4 | 0 | |
 | `nested_same_name.ksy` | 4 | 5 | 0 | |
 | `nested_same_name2.ksy` | 5 | 9 | 0 | |
 | `nested_type_param.ksy` | 2 | 2 | 0 | |
@@ -273,7 +268,7 @@
 | `process_xor4_value.ksy` | 1 | 2 | 0 | |
 | `process_xor_const.ksy` | 1 | 2 | 0 | |
 | `process_xor_value.ksy` | 1 | 2 | 0 | |
-| `recursive_one.ksy` | 2 | 3 | 0 | |
+| `recursive_one.ksy` | 3 | 5 | 0 | |
 | `repeat_eos_bits_b1.ksy` | 1 | 9 | 0 | |
 | `repeat_eos_bits_b4.ksy` | 1 | 3 | 0 | |
 | `repeat_eos_bytes.ksy` | 1 | 2 | 0 | |
@@ -374,10 +369,10 @@
 | `valid_fail_inst.ksy` | 2 | 2 | 0 | |
 | `valid_fail_max_int.ksy` | 1 | 1 | 0 | |
 | `valid_fail_min_int.ksy` | 1 | 1 | 0 | |
-| `valid_fail_range_bytes.ksy` | | | | `valid/min or max on bytes` |
-| `valid_fail_range_float.ksy` | | | | `valid/on a float` |
+| `valid_fail_range_bytes.ksy` | 1 | 1 | 0 | |
+| `valid_fail_range_float.ksy` | 1 | 1 | 0 | |
 | `valid_fail_range_int.ksy` | 1 | 1 | 0 | |
-| `valid_fail_range_str.ksy` | | | | `valid/min or max on a string` |
+| `valid_fail_range_str.ksy` | 1 | 1 | 0 | |
 | `valid_fail_repeat_anyof_int.ksy` | 1 | 2 | 0 | |
 | `valid_fail_repeat_contents.ksy` | 1 | 2 | 0 | |
 | `valid_fail_repeat_eq_int.ksy` | 1 | 2 | 0 | |

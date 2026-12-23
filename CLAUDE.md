@@ -246,7 +246,8 @@ crates/
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for
                 each concern (numbers, arrays, instances, bit fields,
-                casts, text, composites, `process`, ...), so that two
+                casts, text, composites, `process`, roots and parents,
+                the order of bytes and of floats, ...), so that two
                 workers seldom meet in one file;
                 the instances a file was read without (`left_out`), and
                 why an instance that no plan reads is not read

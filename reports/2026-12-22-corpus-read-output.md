@@ -44,21 +44,21 @@ sizes.
 | | Reference | Compiled |
 |---|---:|---:|
 | Read whole | 120 | 120 |
-| Read in part | 112 | 112 |
-| Does not match | 19 | 19 |
+| Read in part | 114 | 114 |
+| Does not match | 20 | 20 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
-| Not run: description refused | 24 | 24 |
+| Not run: description refused | 21 | 21 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 253 of 253 files both ran on
+- Engines agree: 256 of 256 files both ran on
 - Read whole by both: 120 with no instance left out, 0 with instances left out
-- Read in part by both: 97 with no instance left out, 14 with instances left out
+- Read in part by both: 99 with no instance left out, 14 with instances left out
 - Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
-- Data: 221 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 127 of 221 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4093161 of 7207945
+- Data: 223 same, 0 differ, 0 not written, 11 over 1 MiB
+- Explained whole: 127 of 223 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4093515 of 7208807
 
 ## Types
 
@@ -86,7 +86,7 @@ sizes.
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
 | `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
-| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 7 | 1 | 6858 of 10624 |
+| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 6 | 1 | 7126 of 10624 |
 | `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
 | `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 2 | 1 | 2948 of 54298 |
 | `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 156222 of 537387 |
@@ -149,7 +149,7 @@ sizes.
 | `media/creative_voice_file.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 26 of 26 |
 | `media/id3v1_1.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 128 of 788 |
 | `media/id3v2_3.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 280 of 8524 |
-| `media/id3v2_4.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `media/id3v2_4.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 0 | 0 | 86 of 862 |
 | `media/magicavoxel_vox.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 29298 of 29298 |
 | `media/ogg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 5396 of 5396 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 32997 of 32997 |
@@ -210,9 +210,9 @@ sizes.
 | `archive/lzh.ksy` | `test/archives/lha255e/subdir.lzh` | 72 | no match | no match | yes | - | - |
 | `archive/mozilla_mar.ksy` | `tests/test-bz2.mar` | 1201 | part: 392 | part: 392 | yes | same | 1196 |
 | `archive/mozilla_mar.ksy` | `tests/test-xz.mar` | 1056 | part: 128 | part: 128 | yes | same | 1051 |
-| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | not run: description refused: expr/bytes: max, expr/bytes: size, valid/on a structure | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | not run: description refused: expr/bytes as a value, expr/bytes: max, expr/bytes: min, expr/bytes: size, expr/element read again inside itself | - | - | - |
 | `archive/rar.ksy` | `rar14.rar` | 29 | no match | no match | yes | - | - |
 | `archive/rar.ksy` | `rar4.rar` | 53 | whole | whole | yes | same | 53 |
 | `archive/rar.ksy` | `rar5.rar` | 65 | no match | no match | yes | - | - |
@@ -222,9 +222,9 @@ sizes.
 | `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | part: 338 | part: 338 | yes | same | 338 |
 | `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | whole | whole | yes | same | 299 |
 | `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | part: 443 | part: 443 | yes | same | 443 |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
 | `archive/zip.ksy` | `zip.zip` | 22 | whole | whole | yes | same | 22 |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | 1170 | no match | no match | yes | - | - |
 | `archive/zip.ksy` | `src/archive/zip/testdata/winxp.zip` | 412 | whole | whole | yes | same | 412 |
@@ -252,8 +252,8 @@ sizes.
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | 64 | no match | no match | yes | - | - |
 | `executable/dos_mz.ksy` | `newexecutable.exe` | 1462 | part: 128 | part: 128 | yes | same | 128 |
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same | 76 |
-| `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 612 |
-| `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 6170 |
+| `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 645 |
+| `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 6405 |
 | `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | whole | whole | yes | same | 278 |
 | `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
@@ -395,9 +395,9 @@ sizes.
 | `media/id3v2_3.ksy` | `fixture/fixture.mp3` | 8320 | part: 86 | part: 86 | yes | same | 86 |
 | `media/id3v2_3.ksy` | `format/id3/testdata/id3v23` | 45 | part: 35 | part: 35 | yes | same | 35 |
 | `media/id3v2_3.ksy` | `format/id3/testdata/ctoc` | 159 | whole | whole | yes | same | 159 |
-| `media/id3v2_4.ksy` | `ext/fileinfo/tests/resources/test.mp3` | 25801 | not run: description refused: expr/field that is not read yet | not run: description refused: expr/field that is not read yet | - | - | - |
-| `media/id3v2_4.ksy` | `format/mp3/testdata/header-zeros-frames.mp3` | 256 | not run: description refused: expr/field that is not read yet | not run: description refused: expr/field that is not read yet | - | - | - |
-| `media/id3v2_4.ksy` | `format/mp3/testdata/headerfooter.mp3` | 606 | not run: description refused: expr/field that is not read yet | not run: description refused: expr/field that is not read yet | - | - | - |
+| `media/id3v2_4.ksy` | `ext/fileinfo/tests/resources/test.mp3` | 25801 | no match | no match | yes | - | - |
+| `media/id3v2_4.ksy` | `format/mp3/testdata/header-zeros-frames.mp3` | 256 | part: 35 | part: 35 | yes | same | 35 |
+| `media/id3v2_4.ksy` | `format/mp3/testdata/headerfooter.mp3` | 606 | part: 51 | part: 51 | yes | same | 51 |
 | `media/magicavoxel_vox.ksy` | `media/magicavoxel_vox/ball.vox` | 29298 | whole | whole | yes | same | 29298 |
 | `media/ogg.ksy` | `format/ogg/testdata/vorbis.ogg` | 3655 | whole | whole | yes | same | 3655 |
 | `media/ogg.ksy` | `format/ogg/testdata/opus.ogg` | 945 | whole | whole | yes | same | 945 |
@@ -422,8 +422,8 @@ sizes.
 | `media/stl.ksy` | `test/models/STL/3DSMaxExport.STL` | 100084 | whole | whole | yes | same | 100084 |
 | `media/wav.ksy` | `wav.wav` | 44 | whole | whole | yes | same | 44 |
 | `media/wav.ksy` | `Lib/test/audiodata/pluck-pcm16.wav` | 13370 | whole | whole | yes | same | 13370 |
-| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | - | - | - |
-| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | not run: description refused: expr/division handed to another structure, type/more than 16 values kept | - | - | - |
 | `network/bitcoin_transaction.ksy` | `format/bitcoin/testdata/tx_b941ddad.dat` | 359 | part: 234 | part: 234 | yes | same | 234 |
 | `network/dns_packet.ksy` | `format/dns/testdata/cern-rsp` | 80 | whole | whole | yes | same | 80 |
 | `network/dns_packet.ksy` | `format/dns/testdata/chained-ptr` | 65 | whole | whole | yes | same | 65 |
@@ -546,5 +546,6 @@ and why it could not go on.
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | at byte 56, in records/0/body: the end comes too soon: 6619232 bytes wanted, 2031560 left |
 | `media/avi.ksy` | `format/riff/testdata/mp3.avi` | at byte 6109, in data/entries/3/data/data/entries/2/data: the end comes too soon: 53602 bytes wanted, 211 left |
 | `media/blender_blend.ksy` | `test/models/BLEND/BlenderDefault_250_Compressed.blend` | at byte 0, in hdr/magic: expected the bytes 42 4c 45 4e 44 45 52 ("BLENDER"), found 1f 8b 08 00 00 00 00 |
+| `media/id3v2_4.ksy` | `ext/fileinfo/tests/resources/test.mp3` | at byte 98, in tag/frames, after tag/frames/1: a check does not hold; or at byte 98, in tag/padding/padding: a length or a count of -10 |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
 | `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |

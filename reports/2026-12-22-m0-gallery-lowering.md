@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **180** | **92.8 %** |
-| of which nothing is left unread | 152 | 78.4 % |
-| Refused | 14 | 7.2 % |
+| **Lowered to a plan** | **181** | **93.3 %** |
+| of which nothing is left unread | 154 | 79.4 % |
+| Refused | 13 | 6.7 % |
 
-Eleven measures were taken, each with the command above:
+Twelve measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -49,6 +49,7 @@ Eleven measures were taken, each with the command above:
 | With casts (`.as<type>`) | 173 (89.2 %) | 145 |
 | With bit fields wherever they stand | 178 (91.8 %) | 149 |
 | With bytes decoded first (`process`) | 180 (92.8 %) | 152 |
+| With a structure named through its holder, and more of `valid` | 181 (93.3 %) | 154 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -69,7 +70,12 @@ the way of 7, and alone in the way of 5, which are lowered with it:
 `mifare_classic`. `zlib` stood in the way of 3, and alone in the way of
 2, `xar` and `swf`, which are lowered since bytes are decoded before
 they are read; `png` waits for bytes and strings as values, and the one
-instance that `fallout2_dat` left unread is read.
+instance that `fallout2_dat` left unread is read. A structure named
+through the field that holds it, while it is read, stood alone in the
+way of `id3v2_4`, which is lowered (brief, section 14, point 58). A
+check on a structure stood in the way of 3 with other things, and kept
+six instances of `ubifs` unread: five of them are read, and the one of
+`heaps_pak` too.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -83,8 +89,8 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 28 of the 180 plans leave
-some unread, 53 instances in all. What keeps each of them out is told
+expression needs it, and the plan says which: 27 of the 181 plans leave
+some unread, 46 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
@@ -95,7 +101,6 @@ The first lines of the output decide the next steps:
 |---|---:|---:|
 | More than 16 numbers kept by a rule | 3 | 1 |
 | Parameters on the first type | 3 | 2 |
-| A check on a structure | 3 | 0 |
 
 The three descriptions that take parameters on their first type are
 written to be used by another description, and nobody calls them here.
@@ -109,32 +114,31 @@ longer stops, `zchunk` and `gguf`, now stop there among other things.
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 28
-descriptions and their 53 instances:
+are read. The second table of the output counts it, for the 27
+descriptions and their 46 instances:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | An instance with no position | 6 | 10 | 3 |
-| A field that is not read yet | 5 | 9 | 3 |
 | A division handed to another structure | 4 | 5 | 3 |
-| More than 16 numbers kept by a rule | 3 | 3 | 1 |
+| More than 16 numbers kept by a rule | 4 | 4 | 2 |
+| A field that is not read yet | 3 | 6 | 2 |
+| An instance defined by itself | 3 | 3 | 2 |
 | The size of what has no fixed size | 2 | 5 | 1 |
 | A structure as a value | 2 | 3 | 0 |
 | An element read again inside itself | 2 | 2 | 2 |
-| An instance defined by itself | 2 | 2 | 2 |
 | A stream that is not that of a structure | 2 | 4 | 2 |
 | A plan nested more than 32 deep | 2 | 2 | 0 |
-| A check on a structure | 1 | 6 | 1 |
-| The greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number | 1 each | 1 each | 4 in all |
+| The stream of what is read in another stream, the greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number | 1 each | 1 each | 5 in all |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 22 of the 28. An instance kept by two
-constructs counts under both, which three are (in `sqlite3`, `dune_2_pak`
-and `mifare_classic`): the column sums to 56.
+that construct and no other: 22 of the 27. An instance kept by two
+constructs counts under both: the column sums to 50.
 
 A refusal is found where its construct is, and that is often not in the
-instance. `elf::endian_elf/section_names` is kept by a field of the
-header that is not read yet; the one instance of `dex` by a rule that
+instance. `elf::endian_elf/section_names` was kept, until the twelfth
+measure, by a field of the header that is not read yet; the one
+instance of `dex` by a rule that
 would keep a seventeenth number; an instance of `mach_o` by a number of
 variable length nested too deep. An instance that needs another one that
 cannot be written is counted under what keeps that other: in `exif`, the
@@ -143,7 +147,11 @@ are limits of a plan and not constructs of the grammar, 16 numbers and
 32 levels: which instance meets the first depends on the order in which
 they are tried.
 
-The six instances of `ubifs` wait for a check on a structure alone.
+The six instances of `ubifs` waited for a check on a structure alone:
+five are read since the twelfth measure, and the last asks for the
+stream of what is read in another stream. `elf` reads one instance
+more, and what keeps its six others now names the sixteenth number of a
+rule and an instance defined by itself, which it did not.
 
 ## Casts
 
