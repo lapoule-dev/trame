@@ -1738,8 +1738,8 @@ Raised by the decision on what parsing gives (5.9):
       the order given, then the one that is read. The commands of
       `trame-ksy`, `trame parse`, `trame check` and `suite` take it. The
       variable `KSPATH` of the guide is not read: what a command prints
-      follows from its arguments alone. `corpus read` does not take the
-      option yet;
+      follows from its arguments alone. `corpus read` takes the option
+      since point 63;
     - **The stored form** keeps the text of an expression, and so gains
       the writing `f"..."`. Nothing stored before changes and the
       version line stays `trame model 3`; a reader from before refuses
@@ -1956,9 +1956,8 @@ Raised by the decision on what parsing gives (5.9):
     repository: compiled, the plans from the model take 1.2 to 3 times
     as long as those by hand on the same files, most on YAML and on
     compact JSON. One rule and one call for each type of the model, and
-    nearly three times the fields. `corpus read` does not read the three
-    text types yet: it takes descriptions, not the structures of
-    `model::known`.
+    nearly three times the fields. `corpus read` reads the three text
+    types with the structures of `model::known` since point 63.
 54. **Rules of arrays that tests now hold (point 22).** The mutation run
     over the lowering of arrays left 49 breaks that no test caught.
     Made again by hand where the code now stands: 42 fail a new test, 3
@@ -2298,6 +2297,47 @@ Raised by the decision on what parsing gives (5.9):
     engines confirm 126 of the 310 asserts that the data alone does not
     settle. `nav_parent_recursive` no longer rests on the evaluator
     alone. No other line moves, and two runs give the same bytes.
+63. **The corpus reads the text the model knows, and takes `-I` (points
+    35, 49, 53).** As built in `trame-bench`, to confirm.
+
+    **Text.** A type with no description is read with the
+    structure the model holds for it, when it is text that the model
+    knows: `text/json` with `json`, `text/yaml` with `yaml`,
+    `text/plain` with `lines`. A description of that name in the
+    directory comes first. The files stand in the same tables and
+    counts as the others, and the output names the types read so.
+    Measured, by the command of the report on the corpus: of the 12
+    files, 6 are read whole and 6 do not match; both engines agree on
+    all 12, and give the same data for the 6. So 268 files are read by
+    both engines, where 256 were, and 14 have no description, where 26
+    had: `text/base64`, `text/c` and `text/csv`, for which the model
+    holds no structure. What stops the six:
+    - two files named `.json` are not JSON as RFC 8259 has it: a comma
+      before the end of an array, and one value on each line. Python's
+      reader refuses both;
+    - two plain texts are UTF-8, and `lines` is printable ASCII;
+    - two files are YAML that `known::yaml()` does not read: a block
+      scalar (`|`), and a sequence written in the flow style (`[...]`)
+      in a file of several documents.
+
+    The last two are what the structures of `known` lack on real
+    files: they are written by hand, and what they are to read is for
+    the maintainer to say (point 53).
+
+    **Imports.** `corpus read` takes `-I`, as the other commands do
+    (point 49): the directories given come first, in their order, then
+    the directory of the descriptions. `fetch`, `check` and `list`
+    refuse it. No description of the gallery that the corpus names
+    needs it today: the output is the same bytes with `-I
+    kaitai/formats` and without.
+
+    Readings to confirm:
+    - a test that needs the files of the corpus reads the place of the
+      store from the variable `TRAME_CORPUS_STORE`, and says that it is
+      skipped without it; the tests that need a submodule say so too.
+      The commands read no variable (point 49);
+    - a file of a directory given with `-I` is named in the output by
+      its name alone, as `suite` does.
 
 ## 15. References
 
