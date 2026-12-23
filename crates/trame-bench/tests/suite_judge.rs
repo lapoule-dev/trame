@@ -229,7 +229,7 @@ instances:
 }
 
 #[test]
-fn what_cannot_be_asked_from_around_is_asked_at_the_end_of_the_first_type() {
+fn a_division_is_asked_from_around_and_what_cannot_be_said_is_refused() {
     // A division is handed from one structure to another, so it is asked
     // from around as anything else.
     let fields = "seq:\n  - {id: n, type: u1}\n  - {id: d, type: u1}\n";
@@ -239,8 +239,8 @@ fn what_cannot_be_asked_from_around_is_asked_at_the_end_of_the_first_type() {
     confirmed(&judged("division", &description, &[7, 2], &said));
     let denied = judged("division-denied", &description, &[7, 2], &[("ratio", "2")]);
     assert_eq!(denied[0].engines, Engines::Deny, "{denied:?}");
-    // What neither way can say is told as the first type is refused, not
-    // as the description around it is.
+    // What the lowering cannot say is told by the construct that stands
+    // in the way, in the first type.
     let text = "  text: {value: n.to_s}\n";
     let neither = [("ratio + text.length", "4")];
     let neither = judged(
@@ -252,9 +252,8 @@ fn what_cannot_be_asked_from_around_is_asked_at_the_end_of_the_first_type() {
     assert_eq!(neither[0].verdict, Verdict::Holds, "{neither:?}");
     assert_eq!(refused(&neither[0]), ["expr/method: to_s"]);
 
-    // A first type that is read again cannot take one more field: every
-    // structure of it would ask, and the second has another ratio. From
-    // around, the first structure alone is asked.
+    // A first type that is read again: from around, the first structure
+    // alone is asked, and the second has another ratio.
     let again = format!("{fields}  - {{id: next, type: t, if: n == 9}}\n{ratio}");
     confirmed(&judged("division-again", &again, &[9, 3, 8, 2], &said));
     let denied = judged(
