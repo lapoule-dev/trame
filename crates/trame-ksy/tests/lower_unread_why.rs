@@ -2,7 +2,7 @@
 //! each instance it cannot write as a plan, beside its name.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -245,11 +245,11 @@ fn a_description_with_nothing_unread_has_no_refusal() {
 
 #[test]
 fn the_refusals_are_those_of_the_plan_with_the_instances_read_so_far() {
-    // Each instance needs a number kept, and a rule keeps 16 of them: one
-    // is taken by the start of the stream.
+    // Each instance needs a number kept, and a rule keeps so many of them:
+    // one is taken by the start of the stream.
     let kept = |instances: std::ops::Range<usize>| {
         let mut source = String::from("seq:\n");
-        for at in 0..16 {
+        for at in 0..MAX_KEPT {
             source.push_str(&format!("  - id: f{at}\n    type: u1\n"));
         }
         source.push_str("instances:\n");
@@ -259,14 +259,14 @@ fn the_refusals_are_those_of_the_plan_with_the_instances_read_so_far() {
         described(&source)
     };
     // The last one tried is the one too many. The refusal is not in it:
-    // it is in the rule, written with the fifteen others and this one.
-    let found = lowered(&kept(0..16));
+    // it is in the rule, written with all the others and this one.
+    let found = lowered(&kept(0..MAX_KEPT));
     assert_eq!(
         unread(&found),
-        ["t/i15 <- t: type/more than 16 values kept"]
+        ["t/i31 <- t: type/more than 32 values kept"]
     );
     // Alone, it is read.
-    let alone = lowered(&kept(15..16));
+    let alone = lowered(&kept(MAX_KEPT - 1..MAX_KEPT));
     assert_eq!(unread(&alone), Vec::<String>::new());
 }
 

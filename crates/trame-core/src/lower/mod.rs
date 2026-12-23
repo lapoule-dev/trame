@@ -291,6 +291,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
+pub use rules::MAX_KEPT;
 
 use crate::expr::Expr;
 use crate::model::{Library, Type};

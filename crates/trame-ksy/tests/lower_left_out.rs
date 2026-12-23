@@ -3,9 +3,9 @@
 //! on bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{LeftOut, Lowered, Missing, Reading, Unsupported, lower};
+use trame_core::lower::{LeftOut, Lowered, MAX_KEPT, Missing, Reading, Unsupported, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, MAX_SLOTS, Parsed, Reason, Span};
+use trame_core::plan::{self, Parsed, Reason, Span};
 use trame_ksy::import::import;
 
 fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
@@ -548,12 +548,13 @@ fn whether_an_instance_was_read_is_kept_only_where_something_asks() {
             .max()
             .unwrap()
     };
-    let count = 3 * MAX_SLOTS + 2;
+    let count = 3 * MAX_KEPT + 2;
     assert_eq!(slots(&many(1)), slots(&many(count)));
     let lowered_many = lowered(&many(count));
     let mut input = vec![0; 40];
     input[0] = 1;
-    assert_eq!(lowered_many.left_out_names(&input).len(), 11);
+    // Those that stand past the last of the forty bytes are left out.
+    assert_eq!(lowered_many.left_out_names(&input).len(), count - 39);
     // One that the sequence names keeps its value, and is there. One that
     // another instance names keeps whether it was read too.
     let asked = many(3).replace("instances:", "  - id: x\n    size: i1\ninstances:");

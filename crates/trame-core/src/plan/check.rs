@@ -1,6 +1,7 @@
 //! What a plan must respect before either engine runs it.
 
 use super::{Decoder, MAX_KEY, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
+use std::cell::Cell;
 use std::fmt;
 
 /// Why a plan cannot run.
@@ -19,10 +20,30 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// How deep the check went in one rule.
+#[derive(Default)]
+struct Reach {
+    /// The deepest operation.
+    operations: Cell<usize>,
+    /// The deepest number.
+    numbers: Cell<usize>,
+}
+
+fn deeper(reach: &Cell<usize>, depth: usize) {
+    reach.set(reach.get().max(depth));
+}
+
 impl Plan {
     /// Checks that every reference lands somewhere and that every bound
     /// holds. Both engines refuse a plan that fails here.
     pub fn check(&self) -> Result<(), PlanError> {
+        self.depths().map(drop)
+    }
+
+    /// Checks the plan as [`Plan::check`], and gives how deep each rule
+    /// goes ([`Rule::depth`]). The check goes through every operation and
+    /// every number: a run that asks here does not go through them again.
+    pub(super) fn depths(&self) -> Result<Vec<usize>, PlanError> {
         let error = |rule, what: String| Err(PlanError { rule, what });
         match self.rules.first() {
             None => return error(0, "a plan needs at least one rule".into()),
@@ -34,6 +55,7 @@ impl Plan {
         if u32::try_from(self.fields.len()).is_err() {
             return error(0, "too many fields".into());
         }
+        let mut depths = Vec::with_capacity(self.rules.len());
         for (index, rule) in self.rules.iter().enumerate() {
             if rule.slots > MAX_SLOTS {
                 return error(index, format!("{} slots, at most {MAX_SLOTS}", rule.slots));
@@ -41,7 +63,8 @@ impl Plan {
             if rule.params > rule.slots {
                 return error(index, "more parameters than slots".into());
             }
-            if let Err(what) = self.op(rule, &rule.body, 1) {
+            let reach = Reach::default();
+            if let Err(what) = self.op(rule, &rule.body, 1, &reach) {
                 return error(index, what);
             }
             if rule.gives.len() > MAX_SLOTS {
@@ -50,37 +73,41 @@ impl Plan {
             }
             // A number given back counts as one held by an operation of
             // the rule.
-            if let Err(what) = rule.gives.iter().try_for_each(|give| num(rule, give, 2)) {
+            let given = |give| num(rule, give, 2, &reach);
+            if let Err(what) = rule.gives.iter().try_for_each(given) {
                 return error(index, what);
             }
+            let (operations, numbers) = (reach.operations.get(), reach.numbers.get());
+            depths.push(super::depth(rule.slots, operations, numbers));
         }
-        Ok(())
+        Ok(depths)
     }
 
-    fn op(&self, rule: &Rule, op: &Op, depth: usize) -> Result<(), String> {
+    fn op(&self, rule: &Rule, op: &Op, depth: usize, reach: &Reach) -> Result<(), String> {
         if depth > MAX_NESTING {
             return Err(format!("nested more than {MAX_NESTING} deep"));
         }
+        deeper(&reach.operations, depth);
         let slot = |index: usize| match index < rule.slots {
             true => Ok(()),
             false => Err(format!("slot {index} of {}", rule.slots)),
         };
-        let num = |value: &Num| num(rule, value, depth + 1);
+        let num = |value: &Num| num(rule, value, depth + 1, reach);
         match op {
             Op::Seq(items) | Op::Choice(items) => items
                 .iter()
-                .try_for_each(|item| self.op(rule, item, depth + 1)),
+                .try_for_each(|item| self.op(rule, item, depth + 1, reach)),
             Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) | Op::Also(body) => {
-                self.op(rule, body, depth + 1)
+                self.op(rule, body, depth + 1, reach)
             }
             Op::Times { count: value, body } | Op::Sub { len: value, body } => {
                 num(value)?;
-                self.op(rule, body, depth + 1)
+                self.op(rule, body, depth + 1, reach)
             }
             Op::At { pos, end, body } => {
                 num(pos)?;
                 num(end)?;
-                self.op(rule, body, depth + 1)
+                self.op(rule, body, depth + 1, reach)
             }
             Op::Decode { decoder, body } => {
                 decoder.nums().try_for_each(num)?;
@@ -89,7 +116,7 @@ impl Plan {
                         let len = key.len();
                         Err(format!("a key of {len} bytes, from 1 to {MAX_KEY}"))
                     }
-                    _ => self.op(rule, body, depth + 1),
+                    _ => self.op(rule, body, depth + 1, reach),
                 }
             }
             Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => Ok(()),
@@ -101,11 +128,11 @@ impl Plan {
                     if case.lo > case.hi {
                         return Err(format!("case from {} to {}", case.lo, case.hi));
                     }
-                    self.op(rule, &case.body, depth + 1)?;
+                    self.op(rule, &case.body, depth + 1, reach)?;
                 }
                 default
                     .as_ref()
-                    .map_or(Ok(()), |body| self.op(rule, body, depth + 1))
+                    .map_or(Ok(()), |body| self.op(rule, body, depth + 1, reach))
             }
             Op::Call {
                 rule: callee,
@@ -134,7 +161,7 @@ impl Plan {
                 if *field as usize >= self.fields.len() {
                     return Err(format!("field {field} of {}", self.fields.len()));
                 }
-                self.op(rule, body, depth + 1)
+                self.op(rule, body, depth + 1, reach)
             }
             Op::Let { slot: index, value } => {
                 slot(*index)?;
@@ -144,17 +171,18 @@ impl Plan {
     }
 }
 
-fn num(rule: &Rule, value: &Num, depth: usize) -> Result<(), String> {
+fn num(rule: &Rule, value: &Num, depth: usize, reach: &Reach) -> Result<(), String> {
     if depth > MAX_NESTING {
         return Err(format!("nested more than {MAX_NESTING} deep"));
     }
+    deeper(&reach.numbers, depth);
     match value {
         Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) => Ok(()),
         Num::Slot(index) if *index < rule.slots => Ok(()),
         Num::Slot(index) => Err(format!("slot {index} of {}", rule.slots)),
         Num::Bin(_, a, b) => {
-            num(rule, a, depth + 1)?;
-            num(rule, b, depth + 1)
+            num(rule, a, depth + 1, reach)?;
+            num(rule, b, depth + 1, reach)
         }
     }
 }

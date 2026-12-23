@@ -2,7 +2,7 @@
 //! descriptions is read wrongly, or refused, or no longer refused, when one
 //! rule is broken.
 
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan::{self, Plan};
 use trame_ksy::import::import;
@@ -75,9 +75,9 @@ fn long(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn a_byte_order_that_is_computed_is_one_operation_deeper_and_no_more() {
     // The size of `x` adds `levels` numbers, each sum inside the one before:
-    // a plan nests so deep and no deeper.
+    // deep enough to count in how deep the rule goes.
     let of = |order: &str, levels: usize| {
-        let sum = (1..levels).fold("n".to_string(), |sum, _| format!("n + ({sum})"));
+        let sum = (1..levels).fold("n".to_string(), |sum, _| format!("{sum} + n"));
         format!(
             "meta:\n  id: t\nseq:\n  - id: order\n    type: u1\n  - id: body\n    type: body\n\
              types:\n  body:\n    meta:\n      endian:{order}\n    seq:\n      - id: n\n        \
@@ -86,18 +86,20 @@ fn a_byte_order_that_is_computed_is_one_operation_deeper_and_no_more() {
     };
     let computed =
         "\n        switch-on: _root.order\n        cases:\n          1: le\n          _: be";
-    let deepest = |order: &str| {
-        let lowers = |levels: &usize| refused(&of(order, *levels)) == ["lowered"];
-        (1..40).take_while(lowers).last().expect("none is lowered")
+    // How deep the operations of `body` nest, and how deep its rule goes
+    // with the numbers of that size.
+    let chosen = 50;
+    let deep = |order: &str| {
+        let rule = &lowered(&of(order, chosen)).plan.rules[1];
+        assert_eq!(rule.name, "t::body");
+        (rule.body.nesting(), rule.depth())
     };
     // The choice of the order is the rule itself: one operation around the
     // sequence, which is the one level that a fixed order does not have.
-    let (fixed, chosen) = (deepest(" le"), deepest(computed));
-    assert_eq!(chosen + 1, fixed);
-    assert_eq!(
-        refused(&of(computed, chosen + 1)),
-        ["t::body: plan/nested more than 32 deep"]
-    );
+    let (fixed, computed_order) = (deep(" le"), deep(computed));
+    assert_eq!(computed_order.0, fixed.0 + 1);
+    assert_eq!(computed_order.1, fixed.1 + 1);
+    assert!(fixed.1 > fixed.0, "{fixed:?}");
     let plan = lowered(&of(computed, chosen)).plan;
     let end = 3 + chosen;
     let expected =
@@ -991,13 +993,14 @@ types:
 
 #[test]
 fn what_is_asked_of_a_structure_that_is_not_read_keeps_no_number() {
-    // Sixteen values of `header` are asked for, and the rule keeps `n`.
-    let values: String = (0..16)
+    // As many values of `header` as a rule may keep are asked for, and the
+    // rule keeps `n`.
+    let values: String = (0..MAX_KEPT)
         .map(|at| format!("      - id: v{at}\n        type: u1\n"))
         .collect();
     let types = format!("types:\n  header:\n    seq:\n{values}");
     let of = |header: &str, repeat: &str| {
-        let asked: String = (0..16)
+        let asked: String = (0..MAX_KEPT)
             .map(|at| format!("  - id: y{at}\n    size: header.v{at} + n\n{repeat}"))
             .collect();
         let fields =
@@ -1006,7 +1009,7 @@ fn what_is_asked_of_a_structure_that_is_not_read_keeps_no_number() {
     };
     let twice = "    repeat: expr\n    repeat-expr: 2\n";
     // Read, each value is kept: that is one number too many.
-    let full = ["t: type/more than 16 values kept"];
+    let full = ["t: type/more than 32 values kept"];
     assert_eq!(of("header", ""), full);
     assert_eq!(of("header", twice), full);
     // Given an argument that it does not take, `header` is not read. That

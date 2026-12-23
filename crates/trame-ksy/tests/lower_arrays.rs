@@ -1,7 +1,7 @@
 //! Arrays in the expressions of descriptions, lowered to plans, and the
 //! plans run on bytes by the reference engine.
 
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan::build::{
     ahead, at, check, field, keep, num, prim as number, set, skip, slot, times,
@@ -1326,13 +1326,13 @@ types:
         );
     }
 
-    // Sixteen numbers kept at most, those read again included.
-    let sum: Vec<String> = (0..16).map(|at| format!("a[{at}]")).collect();
-    let sum: Vec<String> = sum
-        .chunks(4)
-        .map(|part| format!("({})", part.join(" + ")))
-        .collect();
-    assert_eq!(of(&sum.join(" + ")), ["t: type/more than 16 values kept"]);
+    // So many numbers kept at most, those read again included.
+    let mut sum: Vec<String> = (0..MAX_KEPT).map(|at| format!("a[{at}]")).collect();
+    while sum.len() > 4 {
+        let fours = sum.chunks(4).map(|part| format!("({})", part.join(" + ")));
+        sum = fours.collect();
+    }
+    assert_eq!(of(&sum.join(" + ")), ["t: type/more than 32 values kept"]);
 }
 
 #[test]
@@ -1347,7 +1347,7 @@ fn arrays_that_take_from_one_another_do_not_grow_without_end() {
         ));
     }
     let found = refused(&showing(&fields, "a39[0].total", LINK));
-    assert_eq!(found, ["t: type/more than 16 values kept"]);
+    assert_eq!(found, ["t: type/more than 32 values kept"]);
 }
 
 #[test]

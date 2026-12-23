@@ -302,7 +302,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 4] = [
+    let ever: [(u32, &[usize]); 5] = [
         (
             1,
             &[
@@ -335,6 +335,16 @@ fn what_generated_code_reads_changes_with_its_version() {
             4,
             &[
                 0, 8, 16, 24, 32, 160, 168, 176, 184, 192, 200, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
+        // What a rule gives back, last: as many numbers as a rule may
+        // give, which is more than it was.
+        (
+            5,
+            &[
+                0, 8, 16, 24, 72, 32, 40, 48, 56, 64, 2120, // the context
                 0, 8, 16, 20, 24, // a span
                 0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
@@ -394,8 +404,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            4,
-            "51472f3faed35421d07216eafc741f74b7075d69c349ebfe0b4a82a18f26b5eb"
+            5,
+            "9a763bc3ef3b205868dea40e8d0e1270742fc0e7187c68344f127e0871618c65"
         )
     );
 }

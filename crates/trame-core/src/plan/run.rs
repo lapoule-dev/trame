@@ -5,7 +5,9 @@
 
 use super::explain::{Reason, Step as Named};
 use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
-use super::{Case, Decoder, MAX_DEPTH, MAX_SLOTS, Num, Op, Plan, PlanError};
+use super::{
+    Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, PlanError, Rule,
+};
 use std::fmt;
 
 /// The most fields a run holds at once, those of what fails later
@@ -130,7 +132,8 @@ impl Parsed {
 pub enum Error {
     /// The plan itself is wrong.
     Plan(PlanError),
-    /// Operations nested more than [`MAX_DEPTH`] deep at run time.
+    /// Operations nested more than [`MAX_DEPTH`] deep at run time, counted
+    /// as [`Rule::depth`](super::Rule::depth) counts each rule.
     TooDeep,
     /// More than [`MAX_FIELDS`] fields to record.
     TooManyFields,
@@ -231,25 +234,29 @@ pub(super) struct Ran<W> {
 /// The one run of a plan, watched or not: a run that is watched does what
 /// the plain one does and no other thing, so both give the same answer.
 pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, watch: W) -> Ran<W> {
-    if let Err(error) = plan.check() {
-        return Ran {
-            answer: Err(Error::Plan(error)),
-            work: Work::default(),
-            steps: 0,
-            watch,
-            streams: Vec::new(),
-        };
-    }
-    let nesting = plan.rules.iter().map(|rule| rule.body.nesting()).collect();
+    let depths = match plan.depths() {
+        Ok(depths) => depths,
+        Err(error) => {
+            return Ran {
+                answer: Err(Error::Plan(error)),
+                work: Work::default(),
+                steps: 0,
+                watch,
+                streams: Vec::new(),
+            };
+        }
+    };
+    // Room for what the rule that gives the most gives back.
+    let most_given = plan.rules.iter().map(|rule| rule.gives.len()).max();
     let mut machine = Machine {
         plan,
         input,
         spans: Vec::new(),
         room: bounds.fields,
         left: bounds.steps,
-        nesting,
+        depths,
         moves: None,
-        given: [0; MAX_SLOTS],
+        given: vec![0; most_given.unwrap_or(0)],
         work: Work::default(),
         watch,
         streams: Streams::new(input.len(), bounds.decoded),
@@ -259,7 +266,14 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
             end: input.len(),
         },
     };
-    let step = machine.rule::<false>(0, &mut [0; MAX_SLOTS], 0, input.len(), 0);
+    // The first rule is entered without asking how deep it goes: no rule
+    // alone goes deeper than a run may.
+    const { assert!(MAX_SLOTS / LEVEL_SLOTS + MAX_NESTING <= MAX_DEPTH) };
+    let (first, end) = (&plan.rules[0], input.len());
+    let step = match first.slots {
+        ..=LEVEL_SLOTS => machine.rule::<false, Few>(first, &mut [0; LEVEL_SLOTS], 0, end, 0),
+        slots => machine.rule::<false, [i64]>(first, &mut vec![0; slots], 0, end, 0),
+    };
     let mut streams = machine.streams.into_list();
     let answer = match step {
         Ok(end) => Ok(Some(Parsed {
@@ -345,7 +359,33 @@ enum Stop {
 }
 
 type Step = Result<usize, Stop>;
-type Slots = [i64; MAX_SLOTS];
+
+/// The slots of a rule being run. A rule that has [`LEVEL_SLOTS`] of them at
+/// most, as nearly every rule does, has them on the stack, in an array of
+/// that size ([`Few`]); any other has as many as it says, outside the stack
+/// (`[i64]`). The engine is compiled for each, so that the first costs what
+/// an array of known size costs, whatever the second allows.
+trait Slots: std::ops::IndexMut<usize, Output = i64> {
+    /// The levels of depth these slots count for:
+    /// [`Rule::levels`](super::Rule::levels).
+    fn levels(&self) -> usize;
+}
+
+/// The slots of a rule that has few.
+type Few = [i64; LEVEL_SLOTS];
+
+impl Slots for Few {
+    #[inline(always)]
+    fn levels(&self) -> usize {
+        0
+    }
+}
+
+impl Slots for [i64] {
+    fn levels(&self) -> usize {
+        super::levels(self.len())
+    }
+}
 
 /// The first field that an operation reads itself, calls aside.
 fn first_field(op: &Op) -> Option<u32> {
@@ -404,12 +444,13 @@ struct Machine<'a, W> {
     room: usize,
     /// How many steps the run may still take.
     left: u64,
-    /// How deep the operations of each rule nest.
-    nesting: Vec<usize>,
+    /// How deep each rule goes: [`Rule::depth`](super::Rule::depth).
+    depths: Vec<usize>,
     /// Which rules cannot match without moving, once it was asked.
     moves: Option<Vec<bool>>,
-    /// What the rule that last matched gives back.
-    given: Slots,
+    /// What the rule that last matched gives back: room for as many
+    /// numbers as the rule of the plan that gives the most.
+    given: Vec<i64>,
     work: Work,
     watch: W,
     streams: Streams,
@@ -424,30 +465,32 @@ struct Machine<'a, W> {
 // nothing asks which stream is being read, and for what is read in a
 // stream that was decoded. A plan that decodes nothing runs the first
 // alone: the bytes it reads are those of the input, as they always were.
+//
+// And twice again, by `F`: for a rule whose slots are few and on the stack,
+// and for one that has more. A plan whose rules all have few runs the first
+// alone.
 impl<W: Watch> Machine<'_, W> {
-    /// Runs a rule whose call stands at depth `depth`. Its slots hold the
-    /// arguments of the call, then zeros: they are made by the call, so that
-    /// the stack holds them once for each rule being run.
-    fn rule<const S: bool>(
+    /// Runs a rule whose call stands at depth `depth`, and found there that
+    /// the rule goes no deeper than a run may. Its slots hold the arguments
+    /// of the call, then zeros: they are made by the call, so that the stack
+    /// holds them once for each rule being run.
+    fn rule<const S: bool, F: Slots + ?Sized>(
         &mut self,
-        index: usize,
-        slots: &mut Slots,
+        rule: &Rule,
+        slots: &mut F,
         pos: usize,
         limit: usize,
         depth: usize,
     ) -> Step {
-        if depth + self.nesting[index] > MAX_DEPTH {
-            return Err(Stop::TooDeep);
-        }
         self.step(1)?;
-        let rule = &self.plan.rules[index];
+        // The operations of a rule stand below the levels of its slots.
         let at = Place {
             pos,
             limit,
-            depth: depth + 1,
+            depth: depth + slots.levels() + 1,
         };
-        let end = self.op::<S>(&rule.body, slots, at)?;
-        self.give::<S>(&rule.gives, slots, at.moved(end));
+        let end = self.op::<S, F>(&rule.body, slots, at)?;
+        self.give::<S, F>(&rule.gives, slots, at.moved(end));
         Ok(end)
     }
 
@@ -466,16 +509,16 @@ impl<W: Watch> Machine<'_, W> {
     /// Works out what a rule gives back, where it ended. Out of line, as
     /// [`Machine::keep`] is: the frames of the recursion stay small.
     #[inline(never)]
-    fn give<const S: bool>(&mut self, gives: &[Num], slots: &Slots, at: Place) {
+    fn give<const S: bool, F: Slots + ?Sized>(&mut self, gives: &[Num], slots: &F, at: Place) {
         for (index, give) in gives.iter().enumerate() {
-            self.given[index] = self.num::<S>(give, slots, at);
+            self.given[index] = self.num::<S, F>(give, slots, at);
         }
     }
 
     /// Puts what the rule just called gave back in the slots a call has
     /// for it.
     #[inline(never)]
-    fn keep(&self, into: &[Option<usize>], slots: &mut Slots) {
+    fn keep<F: Slots + ?Sized>(&self, into: &[Option<usize>], slots: &mut F) {
         for (given, into) in self.given.iter().zip(into) {
             if let Some(slot) = into {
                 slots[*slot] = *given;
@@ -483,29 +526,29 @@ impl<W: Watch> Machine<'_, W> {
         }
     }
 
-    fn op<const S: bool>(&mut self, op: &Op, slots: &mut Slots, at: Place) -> Step {
+    fn op<const S: bool, F: Slots + ?Sized>(&mut self, op: &Op, slots: &mut F, at: Place) -> Step {
         self.work.ops += 1;
         let inside = Place {
             depth: at.depth + 1,
             ..at
         };
         match op {
-            Op::Seq(items) => self.seq::<S>(items, slots, inside),
-            Op::Choice(alternatives) => self.choice::<S>(alternatives, slots, inside),
-            Op::Many { min, body } => self.many::<S>(*min, body, slots, inside),
-            Op::Times { count, body } => self.times::<S>(count, body, slots, inside),
-            Op::Sub { len, body } => self.sub::<S>(len, body, slots, inside),
+            Op::Seq(items) => self.seq::<S, F>(items, slots, inside),
+            Op::Choice(alternatives) => self.choice::<S, F>(alternatives, slots, inside),
+            Op::Many { min, body } => self.many::<S, F>(*min, body, slots, inside),
+            Op::Times { count, body } => self.times::<S, F>(count, body, slots, inside),
+            Op::Sub { len, body } => self.sub::<S, F>(len, body, slots, inside),
             Op::Switch { on, cases, default } => {
-                self.switch::<S>(on, cases, default.as_deref(), slots, inside)
+                self.switch::<S, F>(on, cases, default.as_deref(), slots, inside)
             }
-            Op::Ahead(body) => self.ahead::<S>(body, slots, inside),
-            Op::Not(body) => self.not::<S>(body, slots, inside),
-            Op::Also(body) => self.also::<S>(body, slots, inside),
-            Op::At { pos, end, body } => self.at::<S>(pos, end, body, slots, inside),
-            Op::Decode { decoder, body } => self.decode::<S>(decoder, body, slots, inside),
-            Op::Call { rule, args, into } => self.call::<S>(*rule, args, into, slots, at),
-            Op::Field { field, body } => self.field::<S>(*field, body, slots, inside),
-            leaf => self.leaf::<S>(leaf, slots, at),
+            Op::Ahead(body) => self.ahead::<S, F>(body, slots, inside),
+            Op::Not(body) => self.not::<S, F>(body, slots, inside),
+            Op::Also(body) => self.also::<S, F>(body, slots, inside),
+            Op::At { pos, end, body } => self.at::<S, F>(pos, end, body, slots, inside),
+            Op::Decode { decoder, body } => self.decode::<S, F>(decoder, body, slots, inside),
+            Op::Call { rule, args, into } => self.call::<S, F>(*rule, args, into, slots, at),
+            Op::Field { field, body } => self.field::<S, F>(*field, body, slots, inside),
+            leaf => self.leaf::<S, F>(leaf, slots, at),
         }
     }
 
@@ -517,19 +560,29 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn seq<const S: bool>(&mut self, items: &[Op], slots: &mut Slots, at: Place) -> Step {
+    fn seq<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        items: &[Op],
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let mut pos = at.pos;
         for item in items {
-            pos = self.op::<S>(item, slots, at.moved(pos))?;
+            pos = self.op::<S, F>(item, slots, at.moved(pos))?;
         }
         Ok(pos)
     }
 
     #[inline(never)]
-    fn choice<const S: bool>(&mut self, alternatives: &[Op], slots: &mut Slots, at: Place) -> Step {
+    fn choice<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        alternatives: &[Op],
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let (mark, seen) = (self.spans.len(), self.watch.mark());
         for alternative in alternatives {
-            match self.op::<S>(alternative, slots, at) {
+            match self.op::<S, F>(alternative, slots, at) {
                 Err(Stop::Fail) => {
                     self.spans.truncate(mark);
                     self.watch.back(seen);
@@ -544,31 +597,37 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn switch<const S: bool>(
+    fn switch<const S: bool, F: Slots + ?Sized>(
         &mut self,
         on: &Num,
         cases: &[Case],
         default: Option<&Op>,
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
-        let value = self.num::<S>(on, slots, at);
+        let value = self.num::<S, F>(on, slots, at);
         let case = cases
             .iter()
             .find(|case| case.lo <= value && value <= case.hi);
         match case.map(|case| &case.body).or(default) {
-            Some(body) => self.op::<S>(body, slots, at),
+            Some(body) => self.op::<S, F>(body, slots, at),
             None => self.fail(at.pos, || Reason::NoCase(value)),
         }
     }
 
     #[inline(never)]
-    fn many<const S: bool>(&mut self, min: u32, body: &Op, slots: &mut Slots, at: Place) -> Step {
+    fn many<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        min: u32,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let (mut pos, mut rounds) = (at.pos, 0u32);
         loop {
             self.step(1)?;
             let (mark, seen) = (self.spans.len(), self.watch.mark());
-            match self.op::<S>(body, slots, at.moved(pos)) {
+            match self.op::<S, F>(body, slots, at.moved(pos)) {
                 Ok(next) if next > pos => pos = next,
                 step @ (Ok(_) | Err(Stop::Fail)) => {
                     self.spans.truncate(mark);
@@ -591,18 +650,18 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn times<const S: bool>(
+    fn times<const S: bool, F: Slots + ?Sized>(
         &mut self,
         count: &Num,
         body: &Op,
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
-        let rounds = self.rounds::<S>(count, body, slots, at)?;
+        let rounds = self.rounds::<S, F>(count, body, slots, at)?;
         let mut pos = at.pos;
         for _ in 0..rounds {
             self.step(1)?;
-            pos = self.op::<S>(body, slots, at.moved(pos))?;
+            pos = self.op::<S, F>(body, slots, at.moved(pos))?;
         }
         Ok(pos)
     }
@@ -611,14 +670,14 @@ impl<W: Watch> Machine<'_, W> {
     /// fails, and so does one larger than what is left of the view when a
     /// round takes a byte at least.
     #[inline(never)]
-    fn rounds<const S: bool>(
+    fn rounds<const S: bool, F: Slots + ?Sized>(
         &mut self,
         count: &Num,
         body: &Op,
-        slots: &Slots,
+        slots: &F,
         at: Place,
     ) -> Result<u64, Stop> {
-        let count = self.num::<S>(count, slots, at);
+        let count = self.num::<S, F>(count, slots, at);
         let left = (at.limit - at.pos) as u64;
         let Ok(rounds) = u64::try_from(count) else {
             return self.fail(at.pos, || Reason::BadLength(count));
@@ -634,9 +693,15 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn sub<const S: bool>(&mut self, len: &Num, body: &Op, slots: &mut Slots, at: Place) -> Step {
-        let end = at.pos + self.length::<S>(len, slots, at)?;
-        let stopped = self.op::<S>(body, slots, Place { limit: end, ..at })?;
+    fn sub<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        len: &Num,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let end = at.pos + self.length::<S, F>(len, slots, at)?;
+        let stopped = self.op::<S, F>(body, slots, Place { limit: end, ..at })?;
         match stopped == end {
             true => Ok(end),
             false => self.fail(stopped, || Reason::Left((end - stopped) as u64)),
@@ -644,30 +709,40 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn ahead<const S: bool>(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
+    fn ahead<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let (mark, seen) = (self.spans.len(), self.watch.mark());
-        self.op::<S>(body, slots, at)?;
+        self.op::<S, F>(body, slots, at)?;
         self.spans.truncate(mark);
         self.watch.back(seen);
         Ok(at.pos)
     }
 
     #[inline(never)]
-    fn also<const S: bool>(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
-        self.op::<S>(body, slots, at)?;
+    fn also<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        self.op::<S, F>(body, slots, at)?;
         Ok(at.pos)
     }
 
     #[inline(never)]
-    fn at<const S: bool>(
+    fn at<const S: bool, F: Slots + ?Sized>(
         &mut self,
         pos: &Num,
         end: &Num,
         body: &Op,
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
-        let place = |value: &Num| usize::try_from(self.num::<S>(value, slots, at));
+        let place = |value: &Num| usize::try_from(self.num::<S, F>(value, slots, at));
         let (start, last) = match S {
             true => (self.here.start, self.here.end),
             false => (0, self.input.len()),
@@ -680,9 +755,12 @@ impl<W: Watch> Machine<'_, W> {
         };
         let aside = self.watch.leap();
         let step = match places {
-            Some((pos, limit)) => self.op::<S>(body, slots, Place { pos, limit, ..at }),
+            Some((pos, limit)) => self.op::<S, F>(body, slots, Place { pos, limit, ..at }),
             None => {
-                let (pos, end) = (self.num::<S>(pos, slots, at), self.num::<S>(end, slots, at));
+                let (pos, end) = (
+                    self.num::<S, F>(pos, slots, at),
+                    self.num::<S, F>(end, slots, at),
+                );
                 self.fail(at.pos, || Reason::Outside {
                     pos,
                     end,
@@ -696,21 +774,21 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn decode<const S: bool>(
+    fn decode<const S: bool, F: Slots + ?Sized>(
         &mut self,
         decoder: &Decoder,
         body: &Op,
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
         let how = match decoder {
-            Decoder::Xor(key) => How::Xor(self.num::<S>(key, slots, at)),
+            Decoder::Xor(key) => How::Xor(self.num::<S, F>(key, slots, at)),
             Decoder::XorBytes(key) => How::Key(key),
             Decoder::XorAt { pos, len } => How::KeyAt {
-                pos: self.num::<S>(pos, slots, at),
-                len: self.num::<S>(len, slots, at),
+                pos: self.num::<S, F>(pos, slots, at),
+                len: self.num::<S, F>(len, slots, at),
             },
-            Decoder::Rotate(by) => How::Rotate(self.num::<S>(by, slots, at)),
+            Decoder::Rotate(by) => How::Rotate(self.num::<S, F>(by, slots, at)),
             Decoder::Codec(codec) => How::Codec(*codec),
         };
         let (pos, limit) = (at.pos as u64, at.limit as u64);
@@ -740,7 +818,7 @@ impl<W: Watch> Machine<'_, W> {
             limit: inner.end,
             ..at
         };
-        let step = match self.op::<true>(body, slots, view) {
+        let step = match self.op::<true, F>(body, slots, view) {
             Ok(stopped) if stopped != inner.end => {
                 self.fail(stopped, || Reason::Left((inner.end - stopped) as u64))
             }
@@ -771,10 +849,15 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     #[inline(never)]
-    fn not<const S: bool>(&mut self, body: &Op, slots: &mut Slots, at: Place) -> Step {
+    fn not<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let (mark, seen) = (self.spans.len(), self.watch.mark());
         self.watch.mute(true);
-        let step = self.op::<S>(body, slots, at);
+        let step = self.op::<S, F>(body, slots, at);
         self.watch.mute(false);
         match step {
             Ok(_) => {
@@ -791,30 +874,77 @@ impl<W: Watch> Machine<'_, W> {
         }
     }
 
+    /// Calls a rule. The call looks at the rule once, here: for how deep it
+    /// goes, for how many slots it has, and to run it.
     #[inline(never)]
-    fn call<const S: bool>(
+    fn call<const S: bool, F: Slots + ?Sized>(
         &mut self,
         rule: usize,
         args: &[Num],
         into: &[Option<usize>],
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
-        let mut values = [0; MAX_SLOTS];
-        for (value, arg) in values.iter_mut().zip(args) {
-            *value = self.num::<S>(arg, slots, at);
+        if at.depth + self.depths[rule] > MAX_DEPTH {
+            return Err(Stop::TooDeep);
         }
-        let end = self.rule::<S>(rule, &mut values, at.pos, at.limit, at.depth)?;
+        let rule = &self.plan.rules[rule];
+        if rule.slots > LEVEL_SLOTS {
+            return self.call_wide::<S, F>(rule, args, into, slots, at);
+        }
+        let mut values = [0; LEVEL_SLOTS];
+        if !args.is_empty() {
+            self.hand::<S, F>(args, slots, at, &mut values);
+        }
+        let end = self.rule::<S, Few>(rule, &mut values, at.pos, at.limit, at.depth)?;
+        self.keep(into, slots);
+        Ok(end)
+    }
+
+    /// Works out the arguments of a call, into the first slots of the rule
+    /// it calls. Out of line, as [`Machine::give`] is: a call that hands
+    /// nothing does not come here, and the frame of a call holds nothing of
+    /// this while the rule runs.
+    #[inline(never)]
+    fn hand<const S: bool, F: Slots + ?Sized>(
+        &self,
+        args: &[Num],
+        slots: &F,
+        at: Place,
+        values: &mut Few,
+    ) {
+        for (value, arg) in values.iter_mut().zip(args) {
+            *value = self.num::<S, F>(arg, slots, at);
+        }
+    }
+
+    /// Calls a rule that has more slots than a call keeps on the stack: as
+    /// many as it says, outside the stack. Out of line: a call of a rule
+    /// with few slots holds nothing of this.
+    #[inline(never)]
+    fn call_wide<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        rule: &Rule,
+        args: &[Num],
+        into: &[Option<usize>],
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let mut values = vec![0; rule.slots];
+        for (value, arg) in values.iter_mut().zip(args) {
+            *value = self.num::<S, F>(arg, slots, at);
+        }
+        let end = self.rule::<S, [i64]>(rule, &mut values, at.pos, at.limit, at.depth)?;
         self.keep(into, slots);
         Ok(end)
     }
 
     #[inline(never)]
-    fn field<const S: bool>(
+    fn field<const S: bool, F: Slots + ?Sized>(
         &mut self,
         field: u32,
         body: &Op,
-        slots: &mut Slots,
+        slots: &mut F,
         at: Place,
     ) -> Step {
         let index = self.spans.len();
@@ -828,7 +958,7 @@ impl<W: Watch> Machine<'_, W> {
             inside: 0,
         });
         self.watch.enter(field);
-        let step = self.op::<S>(body, slots, at);
+        let step = self.op::<S, F>(body, slots, at);
         self.watch.leave(step.is_ok());
         let end = step?;
         // Every span recorded since is one of a field found in the body:
@@ -841,7 +971,12 @@ impl<W: Watch> Machine<'_, W> {
 
     /// The operations that contain no other.
     #[inline(never)]
-    fn leaf<const S: bool>(&mut self, op: &Op, slots: &mut Slots, at: Place) -> Step {
+    fn leaf<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        op: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
         let Place { pos, limit, .. } = at;
         let left = (limit - pos) as u64;
         let short = |wanted: usize| Reason::Short {
@@ -896,12 +1031,12 @@ impl<W: Watch> Machine<'_, W> {
                 }
                 Ok(pos + prim.size())
             }
-            Op::Skip(len) => Ok(pos + self.length::<S>(len, slots, at)?),
+            Op::Skip(len) => Ok(pos + self.length::<S, F>(len, slots, at)?),
             Op::Let { slot, value } => {
-                slots[*slot] = self.num::<S>(value, slots, at);
+                slots[*slot] = self.num::<S, F>(value, slots, at);
                 Ok(pos)
             }
-            Op::Check(value) => match self.num::<S>(value, slots, at) {
+            Op::Check(value) => match self.num::<S, F>(value, slots, at) {
                 0 => self.fail(pos, || Reason::Check),
                 _ => Ok(pos),
             },
@@ -914,13 +1049,13 @@ impl<W: Watch> Machine<'_, W> {
     }
 
     /// A length is good when it is neither negative nor past the view.
-    fn length<const S: bool>(
+    fn length<const S: bool, F: Slots + ?Sized>(
         &mut self,
         value: &Num,
-        slots: &Slots,
+        slots: &F,
         at: Place,
     ) -> Result<usize, Stop> {
-        let value = self.num::<S>(value, slots, at);
+        let value = self.num::<S, F>(value, slots, at);
         let left = at.limit - at.pos;
         match usize::try_from(value) {
             Ok(len) if len <= left => Ok(len),
@@ -934,7 +1069,7 @@ impl<W: Watch> Machine<'_, W> {
         }
     }
 
-    fn num<const S: bool>(&self, value: &Num, slots: &Slots, at: Place) -> i64 {
+    fn num<const S: bool, F: Slots + ?Sized>(&self, value: &Num, slots: &F, at: Place) -> i64 {
         match value {
             Num::Const(value) => *value,
             Num::Slot(slot) => slots[*slot],
@@ -944,9 +1079,10 @@ impl<W: Watch> Machine<'_, W> {
                 Some(byte) => i64::from(*byte),
                 None => -1,
             },
-            Num::Bin(op, a, b) => {
-                op.apply(self.num::<S>(a, slots, at), self.num::<S>(b, slots, at))
-            }
+            Num::Bin(op, a, b) => op.apply(
+                self.num::<S, F>(a, slots, at),
+                self.num::<S, F>(b, slots, at),
+            ),
         }
     }
 }

@@ -653,7 +653,10 @@ fn streams_that_nest_without_end_are_too_deep() {
     assert_eq!(one(nested.clone()).check(), Ok(()));
     assert_eq!(streams(&one(nested.clone()), b"").len(), MAX_NESTING - 1);
     let deeper = one(decode(xor(1), nested));
-    assert_eq!(deeper.check().unwrap_err().what, "nested more than 32 deep");
+    assert_eq!(
+        deeper.check().unwrap_err().what,
+        "nested more than 256 deep"
+    );
 }
 
 #[test]

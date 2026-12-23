@@ -43,7 +43,9 @@
 //!   it has a slot for.
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
-//!   would let its rule go deeper is an error, not a failure.
+//!   would let its rule go deeper is an error, not a failure. A rule that
+//!   keeps many numbers, or whose numbers nest deep, counts for deeper
+//!   than its operations nest: [`Rule::depth`].
 //! - A run takes **steps**, and gives up with an error when it is to take
 //!   more than its bound: that of its caller, or [`most_steps`]. One step
 //!   is a rule entered, the first one included; a round of [`Op::Many`] or
@@ -101,21 +103,55 @@ pub use unit::Unit;
 use crate::prim::Prim;
 use std::fmt;
 
-/// Slots a rule may use, parameters included.
-pub const MAX_SLOTS: usize = 16;
+/// Slots a rule may use, parameters included, and numbers it may give back.
+///
+/// A rule is run with as many slots as it says ([`Rule::slots`]), by both
+/// engines, so what this bound lets through costs nothing to a rule that
+/// keeps little. A rule that keeps many counts for deeper ([`Rule::depth`]):
+/// what a run holds stays bounded by its depth, whatever its rules keep.
+pub const MAX_SLOTS: usize = 256;
+
+/// The slots that one level of depth pays for: a rule that keeps more
+/// counts one level deeper for each this many more ([`Rule::depth`]).
+///
+/// It is also how many slots the reference engine keeps on its stack for
+/// a rule: one with more has them outside it.
+pub const LEVEL_SLOTS: usize = 16;
 
 /// How deep operations and numbers may nest inside one rule.
-pub const MAX_NESTING: usize = 32;
+///
+/// Whatever goes through a plan without running it recurses that deep: its
+/// check, what works out its units, what compiles it. For a rule nested
+/// this deep, all of that was measured to need 758 KiB of stack in a debug
+/// build (750 are not enough).
+///
+/// An expression of the language nests `expr::MAX_DEPTH` deep at most, a
+/// quarter of this, and each of its levels is written as a few levels of
+/// numbers.
+pub const MAX_NESTING: usize = 256;
+
+/// How deep the numbers of a rule may stand, as the check counts them,
+/// before they count in its depth ([`Rule::depth`]).
+///
+/// The reference engine recurses once per level of a number, as it does
+/// per level of operations, and a number that stands deeper counts for the
+/// levels it takes the stack of. Under the deepest calls, the deepest
+/// numbers that count for nothing were measured to bring what
+/// [`MAX_DEPTH`] says a run needs to 1732 KiB in a debug build (1724 are
+/// not enough) and 367 KiB in a release build.
+pub const SHALLOW: usize = 32;
 
 /// How deep operations may nest at run time, counting through calls.
 ///
-/// A call is refused when the deepest operation of the rule it calls would
-/// pass this bound, whether or not the input leads there.
+/// A call is refused when the rule it calls would pass this bound at its
+/// deepest ([`Rule::depth`]), whether or not the input leads there.
 ///
 /// The reference engine recurses once per level. What takes the most stack
 /// is a rule that only calls another: at this depth such rules were measured
-/// to need 1776 KiB in a debug build (1760 are not enough) and 448 KiB in a
-/// release build, so the 2 MiB of an ordinary thread are enough.
+/// to need 1708 KiB in a debug build (1700 are not enough) and 359 KiB in a
+/// release build, so the 2 MiB of an ordinary thread are enough. A rule
+/// that keeps many numbers counts for as many levels as it takes the stack
+/// of: the deepest run of such rules was measured to need less.
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
@@ -132,12 +168,56 @@ pub struct Rule {
     pub name: String,
     /// The first `params` slots receive the arguments of a call.
     pub params: usize,
-    /// Number of slots, parameters included. The others start at zero.
+    /// Number of slots, parameters included: [`MAX_SLOTS`] at most. The
+    /// others start at zero.
     pub slots: usize,
     pub body: Op,
     /// What the rule gives back when it matches, worked out where it ends:
     /// [`MAX_SLOTS`] numbers at most.
     pub gives: Vec<Num>,
+}
+
+impl Rule {
+    /// How many levels of depth the slots of this rule count for: one for
+    /// each [`LEVEL_SLOTS`] of them past the first [`LEVEL_SLOTS`].
+    pub fn levels(&self) -> usize {
+        levels(self.slots)
+    }
+
+    /// How deep this rule goes at run time, for [`MAX_DEPTH`]: the levels
+    /// its slots count for, then as deep as its operations nest, or as its
+    /// numbers stand past [`SHALLOW`] where that is deeper.
+    ///
+    /// A level of depth is what a run holds for it. An engine keeps the
+    /// slots of every rule being run: a rule with many holds what several
+    /// levels of rules with few do, and counts as they would. Its
+    /// operations stand below those levels, so what it calls is deeper by
+    /// as many. A number that nests deep is recursed into as operations
+    /// are, and counts as they would.
+    ///
+    /// A rule with [`LEVEL_SLOTS`] slots at most, whose numbers stand
+    /// [`SHALLOW`] deep at most, goes as deep as its operations nest.
+    ///
+    /// Call it on checked plans only, as [`Op::nesting`]. The check works
+    /// out the same for each rule as it goes: a run asks it there.
+    pub fn depth(&self) -> usize {
+        // A number given back counts as one held by an operation of the
+        // rule: the check says so.
+        let given = self.gives.iter().map(|give| 1 + give.nesting()).max();
+        let numbers = self.body.numbers(1).max(given.unwrap_or(0));
+        depth(self.slots, self.body.nesting(), numbers)
+    }
+}
+
+/// The levels of depth that so many slots count for: [`Rule::levels`].
+fn levels(slots: usize) -> usize {
+    slots.saturating_sub(1) / LEVEL_SLOTS
+}
+
+/// [`Rule::depth`], for a rule with so many slots whose operations nest
+/// `operations` deep and whose deepest number stands `numbers` deep.
+fn depth(slots: usize, operations: usize, numbers: usize) -> usize {
+    levels(slots) + operations.max(numbers.saturating_sub(SHALLOW - 1))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +306,55 @@ impl Op {
                 of_cases.max(default.as_ref().map_or(0, |body| body.nesting()))
             }
             _ => 0,
+        }
+    }
+}
+
+impl Op {
+    /// How deep the deepest number stands in this operation, which stands
+    /// `depth` deep itself, as the check counts: a number is one level
+    /// below the operation that holds it. 0 when it holds no number.
+    fn numbers(&self, depth: usize) -> usize {
+        let num = |value: &Num| depth + value.nesting();
+        let inside = |body: &Op| body.numbers(depth + 1);
+        let deepest = |found: Option<usize>| found.unwrap_or(0);
+        match self {
+            Op::Seq(items) | Op::Choice(items) => deepest(items.iter().map(inside).max()),
+            Op::Many { body, .. }
+            | Op::Ahead(body)
+            | Op::Not(body)
+            | Op::Also(body)
+            | Op::Field { body, .. } => inside(body),
+            Op::Times { count: value, body } | Op::Sub { len: value, body } => {
+                num(value).max(inside(body))
+            }
+            Op::At { pos, end, body } => num(pos).max(num(end)).max(inside(body)),
+            Op::Decode { decoder, body } => {
+                deepest(decoder.nums().map(num).max()).max(inside(body))
+            }
+            Op::Switch { on, cases, default } => {
+                let of_cases = cases.iter().map(|case| inside(&case.body)).max();
+                let default = default.as_deref().map_or(0, inside);
+                num(on).max(deepest(of_cases)).max(default)
+            }
+            Op::Call { args, .. } => deepest(args.iter().map(num).max()),
+            Op::Let { value, .. } | Op::Skip(value) | Op::Check(value) => num(value),
+            // Named one by one: an operation added later that holds a
+            // number must say so here.
+            Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => 0,
+        }
+    }
+}
+
+impl Num {
+    /// How deep numbers nest in this one, itself included.
+    ///
+    /// Call it on numbers of checked plans only: it recurses as deep as
+    /// the answer.
+    pub fn nesting(&self) -> usize {
+        match self {
+            Num::Bin(_, a, b) => 1 + a.nesting().max(b.nesting()),
+            Num::Const(_) | Num::Slot(_) | Num::Pos | Num::Left | Num::Peek(_) => 1,
         }
     }
 }

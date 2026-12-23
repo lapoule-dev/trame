@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 181 (93.3 %)
-- Lowered with nothing left unread: 169 (87.1 %)
-- Refused: 13
+- Lowered: 183 (94.3 %)
+- Lowered with nothing left unread: 175 (90.2 %)
+- Refused: 11
 - Not read: 0
 
 ## What stands in the way
@@ -14,9 +14,8 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/more than 16 values kept` | 3 | 6 | 2 |
 | `type/parameters on the first type` | 3 | 3 | 2 |
-| `expr/element of bytes` | 2 | 2 | 0 |
+| `expr/element of bytes` | 2 | 2 | 1 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/method: substring` | 2 | 3 | 0 |
 | `expr/string: to_i` | 2 | 30 | 1 |
@@ -38,11 +37,11 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `type/more than 16 values kept` | 5 | 11 | 4 |
-| `expr/a structure as a value` | 2 | 3 | 0 |
-| `plan/nested more than 32 deep` | 2 | 2 | 2 |
+| `expr/a structure as a value` | 2 | 3 | 1 |
+| `type/more than 32 values kept` | 2 | 6 | 1 |
 | `expr/array: max` | 1 | 1 | 1 |
 | `expr/element of an array` | 1 | 1 | 1 |
+| `expr/field that is not read yet` | 1 | 1 | 0 |
 | `expr/member of a parameter` | 1 | 1 | 0 |
 | `expr/string: length` | 1 | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 | 1 |
@@ -66,9 +65,9 @@
 | `archive/phar_without_stub.ksy` | 8 | 33 | 1 | `expr/string: to_i` |
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
-| `archive/rpm.ksy` | | | | `type/more than 16 values kept` |
+| `archive/rpm.ksy` | 17 | 47 | 1 | `expr/field that is not read yet`, `type/more than 32 values kept` |
 | `archive/xar.ksy` | 4 | 11 | 0 | |
-| `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept` |
+| `archive/zchunk.ksy` | | | | `expr/element of bytes` |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 4 | 11 | 0 | |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
@@ -85,12 +84,12 @@
 | `database/sqlite3.ksy` | 3 | 33 | 1 | `expr/a structure as a value`, `expr/member of a parameter` |
 | `database/tsm.ksy` | 7 | 20 | 0 | |
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
-| `executable/dex.ksy` | 24 | 117 | 1 | `type/more than 16 values kept` |
+| `executable/dex.ksy` | 24 | 118 | 0 | |
 | `executable/dos_mz.ksy` | 5 | 22 | 0 | |
-| `executable/elf.ksy` | 53 | 237 | 6 | `type/more than 16 values kept` |
+| `executable/elf.ksy` | 53 | 238 | 5 | `type/more than 32 values kept` |
 | `executable/java_class.ksy` | 29 | 93 | 0 | |
-| `executable/mach_o.ksy` | 78 | 306 | 1 | `plan/nested more than 32 deep` |
-| `executable/mach_o_fat.ksy` | 80 | 316 | 1 | `plan/nested more than 32 deep` |
+| `executable/mach_o.ksy` | 80 | 315 | 0 | |
+| `executable/mach_o_fat.ksy` | 82 | 325 | 0 | |
 | `executable/microsoft_pe.ksy` | 15 | 104 | 0 | |
 | `executable/python_pyc_27.ksy` | 13 | 36 | 0 | |
 | `executable/swf.ksy` | 11 | 38 | 0 | |
@@ -107,7 +106,7 @@
 | `filesystem/luks.ksy` | 4 | 21 | 0 | |
 | `filesystem/lvm2.ksy` | 12 | 36 | 0 | |
 | `filesystem/mbr_partition_table.ksy` | 3 | 13 | 0 | |
-| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | `type/more than 16 values kept` |
+| `filesystem/tplink_minifs.ksy` | 13 | 45 | 0 | |
 | `filesystem/tr_dos_image.ksy` | 9 | 35 | 0 | |
 | `filesystem/ubifs.ksy` | 23 | 152 | 0 | |
 | `filesystem/vdi.ksy` | 13 | 47 | 0 | |
@@ -144,7 +143,7 @@
 | `geospatial/shapefile_main.ksy` | 21 | 132 | 0 | |
 | `hardware/dtb.ksy` | 9 | 30 | 0 | |
 | `hardware/edid.ksy` | 4 | 55 | 0 | |
-| `hardware/mifare/mifare_classic.ksy` | 12 | 34 | 3 | `expr/a structure as a value`, `type/more than 16 values kept` |
+| `hardware/mifare/mifare_classic.ksy` | 13 | 36 | 2 | `expr/a structure as a value` |
 | `image/bmp.ksy` | 16 | 66 | 0 | |
 | `image/dicom.ksy` | 5 | 33 | 0 | |
 | `image/exif.ksy` | 33 | 59 | 0 | |
@@ -172,7 +171,7 @@
 | `log/windows_evt_log.ksy` | 6 | 45 | 0 | |
 | `machine_code/code_6502.ksy` | 2 | 6 | 0 | |
 | `macos/compressed_resource.ksy` | 6 | 17 | 0 | |
-| `macos/ds_store.ksy` | 9 | 32 | 1 | `type/more than 16 values kept` |
+| `macos/ds_store.ksy` | 15 | 53 | 0 | |
 | `macos/mac_os_resource_snd.ksy` | 9 | 45 | 0 | |
 | `macos/resource_compression/dcmp_0.ksy` | 12 | 27 | 0 | |
 | `macos/resource_compression/dcmp_1.ksy` | 9 | 14 | 0 | |
@@ -197,7 +196,7 @@
 | `media/tracker_modules/s3m.ksy` | 13 | 72 | 0 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 21 | 84 | 0 | |
-| `ml/gguf.ksy` | | | | `type/more than 16 values kept` |
+| `ml/gguf.ksy` | 35 | 60 | 0 | |
 | `network/bitcoin_transaction.ksy` | 6 | 32 | 0 | |
 | `network/dime_message.ksy` | 6 | 26 | 0 | |
 | `network/dns_packet.ksy` | 15 | 51 | 0 | |
