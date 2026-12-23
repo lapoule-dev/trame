@@ -3408,6 +3408,16 @@ Raised by the decision on what parsing gives (5.9):
 
     Raised, not changed: `params.rs` works out what is asked of a list
     that is handed to a type without working out its other elements.
+77. **A value read later, compared with a constant (points 66 and
+    75).** A fault, found on the way and corrected in
+    `lower/later.rs`. A structure may ask for bytes or a string that the
+    structure above reads after it. The constants that the value is
+    compared with were not handed on to the field that reads it: the
+    value was then never one of them, and the data was wrong without a
+    word. A number asked for the same way and compared with bytes gave
+    false, or stopped the lowering with a panic. The constants are now
+    handed on, by one line. With the line taken out, three of its four
+    tests fail; the fourth holds what was right before.
 
 ## 15. References
 

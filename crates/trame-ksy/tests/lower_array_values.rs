@@ -956,8 +956,6 @@ fn an_element_asked_of_a_structure_costs_what_it_costs_there() {
 }
 
 /// Why a value that is compared with a constant is not handed later.
-const UNSAID: &str = "expr/a value compared with a constant, handed later than it is asked for";
-
 /// A structure that is read first, and whose instance `body` is two or
 /// three bytes long by a condition on the structure above: Kaitai reads
 /// it once everything is read. After it, an array of two bytes, a byte, a
@@ -1025,37 +1023,76 @@ fn unread_of(lowered: &Lowered) -> (Vec<String>, Vec<String>) {
     (lowered.unread.clone(), constructs)
 }
 
+/// Three inputs for what [`asking_later`] describes: the structure read
+/// last holds the bytes `01 01` then `01` in the first, `01 02` then `02`
+/// in the second, `02 01` then `03` in the third, and one more byte ends
+/// each.
+const LATE: [[u8; 9]; 3] = [
+    [9, 1, 1, 1, 1, 1, 1, 5, 7],
+    [9, 1, 1, 1, 1, 2, 2, 5, 7],
+    [9, 1, 1, 1, 2, 1, 3, 5, 7],
+];
+
+/// Whether the condition that `asking_later` was given holds on each of
+/// those inputs: `body` is three bytes where it does, two where it does
+/// not.
+fn holds_later(found: &Lowered) -> [bool; 3] {
+    LATE.map(|input| {
+        let data = data_of(found, &input);
+        let yes = data.starts_with(r#"{"child":{"v":9,"body":"090101"},"#);
+        let no = data.starts_with(r#"{"child":{"v":9,"body":"0901"},"#);
+        assert!(yes != no, "{data}");
+        yes
+    })
+}
+
 #[test]
-fn what_is_handed_later_is_not_compared_with_a_constant() {
-    // The run ahead that would hand it is not told which constants are
-    // looked for: an element of a list of a structure that is read after,
-    // and one of a list that names what that structure reads, whoever
-    // else compares the element.
-    let other = "  - id: other\n    size: 1\n    if: holder.pairs[0] == [2]\n";
-    for (asked, more) in [
-        ("holder.words[0] == [1]", ""),
-        ("holder.words.first == [1]", ""),
-        ("holder.pairs[1] == [1]", ""),
-        ("pair[0] == [1]", ""),
-        ("pair.last == [1]", ""),
-        ("holder.pairs[0] == [1]", other),
-        // What a list and an array have that is a number is compared with
-        // no constant, and is not said to be none of them either.
-        ("holder.nums.size == [1]", ""),
-        ("holder.nums[0] == [1]", ""),
-        ("holder.nums.max == [1]", ""),
-        ("holder.sizes.min == [1]", ""),
-        ("holder.ints.max == [1]", ""),
-        ("holder.ints.min == [1]", ""),
-        ("holder.top == [1]", ""),
+fn what_is_handed_later_is_compared_with_the_constants_said_where_it_is_asked() {
+    // The run ahead that hands it is told which constants are looked for:
+    // an element of a list of a structure that is read after, and one of
+    // a list that names what that structure reads.
+    for (asked, expected) in [
+        ("holder.words[0] == [1]", [true, true, true]),
+        ("holder.words[1] == [1]", [false, false, false]),
+        ("holder.words.first == [1]", [true, true, true]),
+        ("holder.words.last == [1]", [false, false, false]),
+        ("holder.words.last == [2]", [true, true, true]),
+        ("holder.pairs[1] == [1]", [true, false, false]),
+        ("holder.pairs[0] == [2]", [false, true, false]),
+        ("holder.pairs.last != [3]", [true, true, false]),
+        ("pair[0] == [1]", [true, false, false]),
+        ("pair.last == [3]", [false, false, true]),
     ] {
-        let (unread, why) = unread_of(&asking_later(asked, more));
+        let found = asking_later(asked, "");
+        assert_eq!(unread_of(&found).0, [""; 0], "{asked}");
+        assert_eq!(holds_later(&found), expected, "{asked}");
+    }
+    // Whoever else compares the element, and with whatever constant: the
+    // field that is there in the second input takes its last byte.
+    let other = "  - id: other\n    size: 1\n    if: holder.pairs[0] == [2]\n";
+    let found = asking_later("holder.pairs[0] == [1]", other);
+    assert_eq!(unread_of(&found).0, [""; 0]);
+    assert_eq!(holds_later(&found), [true, false, false]);
+    let there = LATE.map(|input| data_of(&found, &input).ends_with(r#","other":"07"}"#));
+    assert_eq!(there, [false, true, false]);
+    // What a list and an array have that is a number is compared with no
+    // constant: refused as it is where it is asked once it is read.
+    let number = "expr/a number compared with bytes";
+    for (asked, construct) in [
+        (
+            "holder.nums.size == [1]",
+            "expr/a computed value compared with bytes",
+        ),
+        ("holder.nums[0] == [1]", number),
+        ("holder.nums.max == [1]", number),
+        ("holder.sizes.min == [1]", number),
+        ("holder.ints.max == [1]", number),
+        ("holder.ints.min == [1]", number),
+        ("holder.top == [1]", number),
+    ] {
+        let (unread, why) = unread_of(&asking_later(asked, ""));
         assert_eq!(unread, ["t::child/body"], "{asked}");
-        assert!(
-            why.iter().all(|construct| construct == UNSAID),
-            "{asked} {why:?}"
-        );
-        assert!(!why.is_empty(), "{asked}");
+        assert_eq!(why, [construct], "{asked}");
     }
     // A number is handed later, as it is once everything is read.
     for (asked, body) in [
@@ -1230,19 +1267,21 @@ fn an_element_that_is_a_string_of_another_structure_is_asked_of_that_structure()
         assert_eq!(unread, ["t::child/body"], "{asked}");
         assert_eq!(why, ["expr/field that is not read yet"], "{asked}");
     }
-    // One of an array of a structure that is read after it would be told
-    // by a run ahead, which is not told which constants are looked for:
-    // whoever else compares the element.
+    // One of an array of a structure that is read after it is told by a
+    // run ahead, which is told which constants are looked for: whoever
+    // else compares the element.
     let other = "  - id: other\n    size: 1\n    if: holder.names[1] == [2]\n";
-    for (asked, more) in [
-        ("holder.names[1] == [1]", ""),
-        ("holder.names.first == [1]", ""),
-        ("holder.names.last == [1]", ""),
-        ("holder.names[1] == [1]", other),
+    for (asked, more, expected) in [
+        ("holder.names[1] == [1]", "", [true, false, true]),
+        ("holder.names[0] == [2]", "", [false, false, true]),
+        ("holder.names.first == [1]", "", [true, true, false]),
+        ("holder.names.last == [1]", "", [true, false, true]),
+        ("holder.names.last != [1]", "", [false, true, false]),
+        ("holder.names[1] == [1]", other, [true, false, true]),
     ] {
-        let (unread, why) = unread_of(&asking_later(asked, more));
-        assert_eq!(unread, ["t::child/body"], "{asked}");
-        assert_eq!(why, [UNSAID], "{asked}");
+        let found = asking_later(asked, more);
+        assert_eq!(unread_of(&found).0, [""; 0], "{asked}");
+        assert_eq!(holds_later(&found), expected, "{asked}");
     }
 }
 

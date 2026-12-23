@@ -355,6 +355,9 @@ impl Lowerer<'_> {
         let ty = scope.key.0;
         let alone = self.need(scope, Expr::Name(FOR_VALUES.into()));
         let known = self.late_slot(scope, value);
+        // The run ahead works the value out as this rule asks for it: it
+        // is told the constants that the value is compared with here.
+        self.hand_on(scope, ty, value);
         let mut sure = alone.is(0);
         if self.doubtful.contains(&(ty, value.to_string())) {
             sure = sure & slot(self.late_slot(scope, &there(value.clone())));

@@ -32,10 +32,7 @@
 //! the element at a written place is, is kept in a slot of its own for
 //! each such place, set once the element there is read: one operation for
 //! each element and each place. An array that has no element there is no
-//! match where the element is looked for. Which constant an element is,
-//! is not handed later than it is asked for, as a number is: the rule
-//! that reads itself ahead for it is not told which constants are looked
-//! for.
+//! match where the element is looked for.
 //!
 //! An array that an expression makes is a list written out, a computed
 //! instance that is one, or one of those seen as an array of a type or as
@@ -88,11 +85,6 @@ const PLACE_ELSEWHERE: &str = "expr/element of an array that another structure d
 /// them, and no element of those.
 const OF_AN_ELEMENT: &str = "expr/element of an array that an element of an array does not read";
 
-/// Which constant a value is, asked where no constant is said: by a rule
-/// that reads itself ahead to hand the answer later. It is not told which
-/// constants are looked for, and would say that the value is none of them.
-const UNSAID: &str = "expr/a value compared with a constant, handed later than it is asked for";
-
 /// The least or the greatest element of an array.
 #[derive(Clone, Copy)]
 enum Extreme {
@@ -142,7 +134,7 @@ impl Lowerer<'_> {
             let attr = self.attr_at(array.owner, array.field);
             return Some(match (sort(&attr.what), name) {
                 (Some(sort), _) => self.bad(scope, not_kept(asked, sort)),
-                (None, WHICH) => self.not_a_constant(scope),
+                (None, WHICH) => self.unlike(scope, "a number"),
                 (None, _) => self.bad(scope, format!("expr/method: {name}")),
             });
         }
@@ -215,9 +207,6 @@ impl Lowerer<'_> {
                 return self.bad(scope, construct);
             }
         };
-        if let Some(unsaid) = self.unsaid(scope) {
-            return unsaid;
-        }
         if array.of.is_some() {
             return match self.handed_element(scope, array, pick, &[WHICH]) {
                 Some(which) => which,
@@ -261,29 +250,6 @@ impl Lowerer<'_> {
         self.changed |= self.kept.insert((scope.ty, kept_as));
         scope.demand(count.above(i64::from(at)), Vec::new());
         slot(kept)
-    }
-
-    /// A value named through a field that holds one structure, asked of
-    /// that structure: which constant it is, only where it is said which
-    /// constants are looked for. Nothing for a value that is not named so.
-    pub(super) fn held_now(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
-        let which = matches!(written, Expr::Member(_, name) if name == WHICH);
-        let unsaid = which.then(|| self.unsaid(scope)).flatten();
-        unsaid.or_else(|| self.held_by(scope, written))
-    }
-
-    /// The refusal of which constant a value is, where no constant is
-    /// said. Nothing where one is.
-    fn unsaid(&mut self, scope: &Scope) -> Option<Num> {
-        scope.among.is_empty().then(|| self.bad(scope, UNSAID))
-    }
-
-    /// The refusal of which constant a number is.
-    fn not_a_constant(&mut self, scope: &Scope) -> Num {
-        match self.unsaid(scope) {
-            Some(unsaid) => unsaid,
-            None => self.unlike(scope, "a number"),
-        }
     }
 
     /// What the array being read keeps once an element of it is read: its
@@ -496,7 +462,7 @@ impl Lowerer<'_> {
         }
         match rest {
             [] => {}
-            [WHICH, ..] => return self.not_a_constant(scope),
+            [WHICH, ..] => return self.unlike(scope, "a number"),
             [asked, ..] => return self.bad(scope, format!("expr/method: {asked}")),
         }
         let (kept, one) = (scope.borrow(), scope.borrow());
@@ -520,11 +486,7 @@ impl Lowerer<'_> {
     /// What is asked of a value that is written, by these members of it.
     fn asked_as(&mut self, scope: &mut Scope, value: Expr, rest: &[&str]) -> Num {
         let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
-        let unsaid = (rest.last() == Some(&WHICH)).then(|| self.unsaid(scope));
-        match unsaid.flatten() {
-            Some(unsaid) => unsaid,
-            None => self.num(scope, &rest.iter().fold(value, member)),
-        }
+        self.num(scope, &rest.iter().fold(value, member))
     }
 
     /// Works out the numbers of a list, as Kaitai does before it asks
