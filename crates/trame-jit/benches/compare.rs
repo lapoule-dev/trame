@@ -25,219 +25,12 @@ use base64::Engine;
 use trame_core::plan::{Plan, Span, known, run};
 use trame_jit::{Program, Units, ir};
 
+mod inputs;
+mod table;
 mod timer;
-use timer::{Call, Timer, call, pretty_time, sample};
-
-/// xorshift64*, the generator of the tests: small, fixed, good enough.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        (self.next() >> 11) as usize % bound
-    }
-
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
-        from[self.below(from.len())]
-    }
-}
-
-const WORDS: &[&str] = &[
-    "trame", "fil", "navette", "lisse", "peigne", "ensouple", "duite", "armure", "sergé", "satin",
-    "toile", "chaîne", "lin", "laine", "soie", "coton", "a", "de", "le", "et",
-];
-const ASCII_WORDS: &[&str] = &[
-    "warp", "weft", "shuttle", "heddle", "reed", "beam", "pick", "weave", "twill", "satin",
-    "plain", "thread", "linen", "wool", "silk", "cotton", "a", "of", "the", "and",
-];
-
-fn words(rng: &mut Rng, from: &[&str], count: usize) -> String {
-    (0..count)
-        .map(|_| rng.pick(from))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// An array of records, as an API would return it.
-fn json_text(size: usize, pretty: bool) -> Vec<u8> {
-    let mut rng = Rng(0x6a73_6f6e);
-    let (nl, pad, pad2, colon) = if pretty {
-        ("\n", "  ", "    ", ": ")
-    } else {
-        ("", "", "", ":")
-    };
-    let mut out = String::from("[");
-    let mut first = true;
-    while out.len() < size {
-        if !first {
-            out.push(',');
-        }
-        first = false;
-        let tags: Vec<String> = (0..rng.below(5))
-            .map(|_| format!("\"{}\"", rng.pick(WORDS)))
-            .collect();
-        let fields = [
-            format!("\"id\"{colon}{}", rng.below(1_000_000)),
-            format!("\"name\"{colon}\"{}\"", words(&mut rng, WORDS, 2)),
-            format!(
-                "\"note\"{colon}\"{} \\\"{}\\\"\\n\\u00e9\"",
-                words(&mut rng, WORDS, 6),
-                rng.pick(WORDS)
-            ),
-            format!(
-                "\"active\"{colon}{}",
-                ["true", "false", "null"][rng.below(3)]
-            ),
-            format!(
-                "\"score\"{colon}-{}.{}e{}",
-                rng.below(1000),
-                rng.below(100),
-                rng.below(20)
-            ),
-            format!("\"tags\"{colon}[{}]", tags.join(",")),
-            format!(
-                "\"place\"{colon}{{\"street\"{colon}\"{} {}\",\"geo\"{colon}[{}.{},{}.{}]}}",
-                rng.below(200),
-                words(&mut rng, WORDS, 3),
-                rng.below(90),
-                rng.below(100_000),
-                rng.below(180),
-                rng.below(100_000)
-            ),
-        ];
-        out.push_str(&format!(
-            "{nl}{pad}{{{nl}{pad2}{}{nl}{pad}}}",
-            fields.join(&format!(",{nl}{pad2}"))
-        ));
-    }
-    out.push_str(nl);
-    out.push(']');
-    out.push_str(nl);
-    out.into_bytes()
-}
-
-/// Records in the block style that emitters write.
-fn yaml_text(size: usize) -> Vec<u8> {
-    let mut rng = Rng(0x7961_6d6c);
-    let mut out = String::from("# generated\n---\nrecords:\n");
-    while out.len() < size {
-        out.push_str(&format!("  - id: {}\n", rng.below(1_000_000)));
-        out.push_str(&format!(
-            "    name: '{}'\n",
-            words(&mut rng, ASCII_WORDS, 2)
-        ));
-        out.push_str(&format!(
-            "    title: \"{} \\\"{}\\\"\"\n",
-            words(&mut rng, ASCII_WORDS, 3),
-            rng.pick(ASCII_WORDS)
-        ));
-        out.push_str(&format!(
-            "    note: {}  # {}\n",
-            words(&mut rng, ASCII_WORDS, 6),
-            rng.pick(ASCII_WORDS)
-        ));
-        out.push_str("    tags:\n");
-        for _ in 0..1 + rng.below(4) {
-            out.push_str(&format!("      - {}\n", rng.pick(ASCII_WORDS)));
-        }
-        out.push_str("    place:\n");
-        out.push_str(&format!(
-            "      street: {} {}\n",
-            rng.below(200),
-            words(&mut rng, ASCII_WORDS, 3)
-        ));
-        out.push_str(&format!("      zip: {}\n\n", 10_000 + rng.below(89_999)));
-    }
-    out.into_bytes()
-}
-
-/// Lines of words, some long, some empty.
-fn ascii_text(size: usize) -> Vec<u8> {
-    let mut rng = Rng(0x61_7363_6969);
-    let mut out = String::new();
-    while out.len() < size {
-        let count = rng.below(24);
-        out.push_str(&words(&mut rng, ASCII_WORDS, count));
-        out.push('\n');
-    }
-    out.into_bytes()
-}
-
-fn noise(seed: u64, len: usize) -> Vec<u8> {
-    let mut rng = Rng(seed);
-    (0..len).map(|_| rng.next() as u8).collect()
-}
-
-/// An image that neither compresses to nothing nor is pure noise.
-fn pixels(side: usize) -> Vec<u8> {
-    let mut rng = Rng(0x69_6d61_6765);
-    let mut out = Vec::with_capacity(side * side * 3);
-    for y in 0..side {
-        for x in 0..side {
-            let grain = (rng.next() >> 58) as usize;
-            out.extend([
-                (x / 4 + grain) as u8,
-                (y / 4 + grain) as u8,
-                ((x + y) / 8 + grain) as u8,
-            ]);
-        }
-    }
-    out
-}
-
-fn png_file(side: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, side as u32, side as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&pixels(side)).unwrap();
-    writer.finish().unwrap();
-    out
-}
-
-fn jpeg_file(side: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut encoder = jpeg_encoder::Encoder::new(&mut out, 90);
-    encoder.set_restart_interval(64);
-    encoder
-        .encode(
-            &pixels(side),
-            side as u16,
-            side as u16,
-            jpeg_encoder::ColorType::Rgb,
-        )
-        .unwrap();
-    out
-}
-
-/// 16-bit mono PCM.
-fn wav_file(samples: usize) -> Vec<u8> {
-    let data = noise(0x77_6176, samples * 2);
-    let mut out = Vec::new();
-    out.extend(b"RIFF");
-    out.extend((36 + data.len() as u32).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    for field in [1u16, 1] {
-        out.extend(field.to_le_bytes());
-    }
-    out.extend(44_100u32.to_le_bytes());
-    out.extend(88_200u32.to_le_bytes());
-    for field in [2u16, 16] {
-        out.extend(field.to_le_bytes());
-    }
-    out.extend(b"data");
-    out.extend((data.len() as u32).to_le_bytes());
-    out.extend(data);
-    out
-}
+use inputs::{ascii_text, base64_text, jpeg_file, json_text, png_file, sizes, wav_file, yaml_text};
+use table::Table;
+use timer::{Timer, call, pretty_time, sample};
 
 /// What the JPEG plan does, as one would write it by hand: `memchr` looks
 /// for the next `ff` of the scan. Gives the number of segments.
@@ -274,88 +67,35 @@ fn jpeg_by_hand(bytes: &[u8]) -> Option<usize> {
     }
 }
 
-struct Table<'a> {
-    timer: &'a Timer,
-    bytes: usize,
-    /// The name of each line and what its parser does.
-    rows: Vec<(String, String)>,
-    calls: Vec<Call<'a>>,
-}
-
-impl<'a> Table<'a> {
-    /// Opens with the two engines of this repository, after checking that
-    /// they give the same answer and that it is a match.
-    fn new(timer: &'a Timer, title: &str, plan: &Plan, input: &'a [u8]) -> Table<'a> {
-        let program = Program::compile(plan).unwrap();
-        let reference = run(plan, input)
-            .unwrap()
-            .expect("the plan matches its input");
-        let compiled = program
-            .run(input)
-            .unwrap()
-            .expect("the program matches its input");
-        assert_eq!(compiled, reference);
-        assert_eq!(reference.end, input.len());
-        println!(
-            "\n### {title}\n\n{} bytes, {} spans.\n",
-            input.len(),
-            reference.spans.len()
-        );
-        let mut table = Table {
-            timer,
-            bytes: input.len(),
-            rows: Vec::new(),
-            calls: Vec::new(),
-        };
-        let mut spans: Vec<Span> = Vec::with_capacity(reference.spans.len());
-        let mut streams = Vec::new();
-        table.row("**trame, compiled**", "delimits", move || {
-            program.run_into(input, &mut spans, &mut streams).unwrap()
-        });
-        let plan = plan.clone();
-        table.row("trame, reference engine", "delimits", move || {
-            run(&plan, input).unwrap().map(|parsed| parsed.spans.len())
-        });
-        table
-    }
-
-    fn row<T>(&mut self, name: &str, does: &str, work: impl FnMut() -> T + 'a) {
-        let skipped = std::env::var("TRAME_BENCH_ONLY").is_ok_and(|only| !name.contains(&only));
-        if self.rows.is_empty() || !skipped {
-            self.rows.push((name.to_string(), does.to_string()));
-            self.calls.push(call(work));
-        }
-    }
-
-    /// Times every line and prints the table.
-    fn print(mut self) {
-        let times = self.timer.time(&mut self.calls);
-        let ours = times[0];
-        println!("| Parser | What it does | Time | MiB/s | Against compiled |");
-        println!("|---|---|---:|---:|---:|");
-        for ((name, does), nanos) in self.rows.into_iter().zip(times) {
-            let rate = self.bytes as f64 / (1 << 20) as f64 / (nanos / 1e9);
-            let rate = if rate >= 100_000.0 {
-                "—".to_string()
-            } else {
-                format!("{rate:.0}")
-            };
-            let against = match nanos / ours {
-                ratio if ratio >= 100.0 => format!("{ratio:.0}"),
-                ratio if ratio >= 10.0 => format!("{ratio:.1}"),
-                ratio if ratio >= 0.1 => format!("{ratio:.2}"),
-                ratio => format!("{ratio:.3}"),
-            };
-            println!(
-                "| {name} | {does} | {} | {rate} | ×{against} |",
-                pretty_time(nanos)
-            );
-        }
-    }
+/// Opens a table with the two engines of this repository, after checking
+/// that they give the same answer and that it is a match.
+fn opened<'a>(timer: &'a Timer, title: &str, plan: &Plan, input: &'a [u8]) -> Table<'a> {
+    let program = Program::compile(plan).unwrap();
+    let reference = run(plan, input)
+        .unwrap()
+        .expect("the plan matches its input");
+    let compiled = program
+        .run(input)
+        .unwrap()
+        .expect("the program matches its input");
+    assert_eq!(compiled, reference);
+    assert_eq!(reference.end, input.len());
+    let found = format!("{} spans", reference.spans.len());
+    let mut table = Table::new(timer, title, input.len(), &found);
+    let mut spans: Vec<Span> = Vec::with_capacity(reference.spans.len());
+    let mut streams = Vec::new();
+    table.row("**trame, compiled**", "delimits", move || {
+        program.run_into(input, &mut spans, &mut streams).unwrap()
+    });
+    let plan = plan.clone();
+    table.row("trame, reference engine", "delimits", move || {
+        run(&plan, input).unwrap().map(|parsed| parsed.spans.len())
+    });
+    table
 }
 
 fn json_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::json(), input);
+    let mut table = opened(timer, title, &known::json(), input);
     table.row(
         "serde_json, `IgnoredAny`",
         "validates, UTF-8 included; builds nothing",
@@ -379,7 +119,7 @@ fn json_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn base64_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::base64(), input);
+    let mut table = opened(timer, title, &known::base64(), input);
     let mut decoded = vec![0u8; input.len()];
     table.row(
         "base64-simd, `check`",
@@ -402,7 +142,7 @@ fn base64_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn yaml_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::yaml(), input);
+    let mut table = opened(timer, title, &known::yaml(), input);
     let text = std::str::from_utf8(input).unwrap();
     assert!(saphyr_parser::Parser::new_from_str(text).all(|event| event.is_ok()));
     table.row(
@@ -417,7 +157,7 @@ fn yaml_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn ascii_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::ascii_lines(), input);
+    let mut table = opened(timer, title, &known::ascii_lines(), input);
     table.row(
         "std, `is_ascii`",
         "a weaker test: control bytes pass; no lines",
@@ -441,7 +181,7 @@ fn ascii_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn png_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::png(), input);
+    let mut table = opened(timer, title, &known::png(), input);
     let shared = img_parts::Bytes::copy_from_slice(input);
     table.row(
         "img-parts, `Png::from_bytes`",
@@ -480,7 +220,7 @@ fn png_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn jpeg_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::jpeg(), input);
+    let mut table = opened(timer, title, &known::jpeg(), input);
     let by_hand = jpeg_by_hand(input).expect("the hand-written scan accepts the file");
     let reference = run(&known::jpeg(), input).unwrap().unwrap();
     assert_eq!(
@@ -516,7 +256,7 @@ fn jpeg_table(timer: &Timer, title: &str, input: &[u8]) {
 }
 
 fn riff_table(timer: &Timer, title: &str, input: &[u8]) {
-    let mut table = Table::new(timer, title, &known::riff(), input);
+    let mut table = opened(timer, title, &known::riff(), input);
     let shared = img_parts::Bytes::copy_from_slice(input);
     table.row(
         "img-parts, `RiffChunk::from_bytes`",
@@ -576,9 +316,7 @@ fn compile_table(timer: &Timer) {
 
 fn main() {
     let timer = Timer::from_args();
-    let quick = timer.quick;
-    let size = if quick { 4 << 10 } else { 1 << 20 };
-    let side = if quick { 32 } else { 1024 };
+    let (size, side) = sizes(timer.quick);
 
     println!("## About a mebibyte\n");
     println!(
@@ -588,14 +326,7 @@ fn main() {
     );
     json_table(&timer, "JSON, compact", &json_text(size, false));
     json_table(&timer, "JSON, indented", &json_text(size, true));
-    let raw = noise(0x62_3634, size / 4 * 3 - 1);
-    base64_table(
-        &timer,
-        "Base64, one line",
-        base64::engine::general_purpose::STANDARD
-            .encode(raw)
-            .as_bytes(),
-    );
+    base64_table(&timer, "Base64, one line", &base64_text(size));
     yaml_table(&timer, "YAML, block style", &yaml_text(size));
     ascii_table(&timer, "Lines of ASCII", &ascii_text(size));
     jpeg_table(
