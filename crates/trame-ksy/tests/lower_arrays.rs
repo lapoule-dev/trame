@@ -1281,7 +1281,6 @@ types:
         ("n[0]", "expr/element of an array"),
         ("far.min", "expr/array: min"),
         ("[1, 2][n]", "expr/element of bytes"),
-        ("[n, 1000][n]", "expr/element of a list written out"),
         (
             "pieces[0].as<t>.n",
             "expr/cast to a type that is never read there",

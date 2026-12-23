@@ -391,3 +391,42 @@ fn every_engine_names_a_structure_through_the_field_that_holds_it() {
     }
     assert_eq!(said("held-here-no", HELD_HERE, &[9, 9, 1, 7]), unmatched());
 }
+
+/// As many bytes as a list written out says for a number that is read.
+const LISTED: &str = "
+meta:
+  id: t
+seq:
+  - id: kind
+    type: s1
+  - id: n
+    type: u1
+  - id: body
+    size: '[3, n, 12 / n, 0][kind]'
+";
+
+#[test]
+fn every_engine_takes_the_same_element_of_a_list_written_out() {
+    let parsers = parsers(LISTED);
+    // Every place, in the list and out of it, with a number that divides
+    // and one that cannot.
+    for kind in -2_i8..6 {
+        for n in [0_u8, 1, 4] {
+            let lens = [3, n, 12_u8.checked_div(n).unwrap_or(0), 0];
+            let len = usize::try_from(kind).ok().and_then(|at| lens.get(at));
+            let len = len.filter(|_| n != 0);
+            let body = vec![7; usize::from(len.copied().unwrap_or(0))];
+            let input = [&[kind as u8, n][..], &body].concat();
+            assert_eq!(
+                agreed(&parsers, &input).is_some(),
+                len.is_some(),
+                "{kind} {n}"
+            );
+        }
+    }
+    let data = r#"{"kind":2,"n":4,"body":"070707"}"#;
+    let input = [2, 4, 7, 7, 7];
+    assert_eq!(agreed(&parsers, &input).as_deref(), Some(data));
+    assert_eq!(said("listed", LISTED, &input), matched(data, 5));
+    assert_eq!(said("listed-no", LISTED, &[4, 4]), unmatched());
+}
