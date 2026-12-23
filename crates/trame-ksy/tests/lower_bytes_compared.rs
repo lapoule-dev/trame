@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_CUTS, MAX_KEPT, MAX_PIECES, lower};
+use trame_core::lower::{Lowered, MAX_CUTS, MAX_KEPT, MAX_NAMES, MAX_PIECES, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -1615,6 +1615,139 @@ fn a_byte_at_a_place_is_refused_where_the_bytes_are_not_in_the_stream() {
         refused(&described(rest)),
         "t/same: process/decoded bytes: element"
     );
+}
+
+/// A number, a string, bytes and a structure with a string, then a
+/// structure whose field `same` is read when a condition holds.
+fn below(cond: &str) -> String {
+    let rest = format!(
+        "seq:\n  - id: n\n    type: u1\n  - id: name\n    type: str\n    size: 2\n  - id: rec\n    type: rec\n  - id: box\n    type: box\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  box:\n    seq:\n      - id: n\n        type: u1\n      - id: same\n        size: 0\n        if: '{cond}'\n"
+    );
+    described(&rest)
+}
+
+#[test]
+fn a_method_with_arguments_is_asked_of_the_structure_above() {
+    let is = |cond: &str, input: &[u8]| holds_in(&lowered(&below(cond)), input);
+    // A part of a string of the structure above, and of the first one.
+    let part = r#"_parent.name.substring(0, 1) == "a""#;
+    assert_eq!(is(part, b"\x01abxy\x01"), Some(true));
+    assert_eq!(is(part, b"\x01baxy\x01"), Some(false));
+    let part = r#"_root.name.substring(1, 2) == "b""#;
+    assert_eq!(is(part, b"\x01abxy\x01"), Some(true));
+    assert_eq!(is(part, b"\x01baxy\x01"), Some(false));
+    // The number that it writes in a radix.
+    let number = "_parent.name.to_i(16) == 0xab";
+    assert_eq!(is(number, b"\x01abxy\x01"), Some(true));
+    assert_eq!(is(number, b"\x01baxy\x01"), Some(false));
+    assert_eq!(is(number, b"\x01a.xy\x01"), None);
+    assert_eq!(
+        is("_root.name.to_i(36) == 371", b"\x01abxy\x01"),
+        Some(true)
+    );
+    // Of a structure that the one above holds, and joined to what is
+    // written.
+    let held = r#"_parent.rec.name.substring(1, 2) == "y""#;
+    assert_eq!(is(held, b"\x01abxy\x01"), Some(true));
+    assert_eq!(is(held, b"\x01abyx\x01"), Some(false));
+    let joined = r#"_parent.name.substring(0, 1) + "!" == "a!""#;
+    assert_eq!(is(joined, b"\x01abxy\x01"), Some(true));
+    assert_eq!(is(joined, b"\x01baxy\x01"), Some(false));
+    // Two structures above, and the first type asking itself.
+    let rest = "seq:\n  - id: name\n    type: str\n    size: 2\n  - id: mid\n    type: mid\n  - id: own\n    size: 0\n    if: _root.name.substring(0, 1) == \"a\"\ntypes:\n  mid:\n    seq:\n      - id: box\n        type: box\n  box:\n    seq:\n      - id: same\n        size: 0\n        if: _parent._parent.name.substring(0, 1) == \"a\"\n      - id: last\n        size: 0\n        if: _root.name.substring(1, 2) == \"b\"\n";
+    let deep = lowered(&described(rest));
+    assert_eq!(
+        data_of(&deep, b"ab"),
+        r#"{"name":"ab","mid":{"box":{"same":"","last":""}},"own":""}"#
+    );
+    assert_eq!(
+        data_of(&deep, b"bb"),
+        r#"{"name":"bb","mid":{"box":{"last":""}}}"#
+    );
+    assert_eq!(
+        data_of(&deep, b"aa"),
+        r#"{"name":"aa","mid":{"box":{"same":""}},"own":""}"#
+    );
+    // The structure that a field names as the parent.
+    let rest = "seq:\n  - id: rec\n    type: rec\n  - id: box\n    type: box\n    parent: rec\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  box:\n    seq:\n      - id: same\n        size: 0\n        if: _parent.name.substring(1, 2) == \"b\"\n";
+    let named = lowered(&described(rest));
+    assert_eq!(holds_in(&named, b"ab"), Some(true));
+    assert_eq!(holds_in(&named, b"ba"), Some(false));
+}
+
+/// Structures one inside another, `depth` deep, the last with a string,
+/// and a taker that is handed the first and asks for the number that the
+/// string writes: through `depth + 2` names.
+fn handed(depth: usize, asked: &str) -> String {
+    let mut rest = format!(
+        "seq:\n  - id: first\n    type: n0\n  - id: take\n    type: take(first)\ntypes:\n  take:\n    params:\n      - id: p\n        type: n0\n    seq:\n      - id: same\n        size: 0\n        if: 'p{}.{asked}'\n",
+        ".d".repeat(depth)
+    );
+    for level in 0..depth {
+        let next = level + 1;
+        rest.push_str(&format!(
+            "  n{level}:\n    seq:\n      - id: d\n        type: n{next}\n"
+        ));
+    }
+    rest.push_str(&format!(
+        "  n{depth}:\n    seq:\n      - id: name\n        type: str\n        size: 2\n"
+    ));
+    described(&rest)
+}
+
+#[test]
+fn a_method_with_arguments_is_asked_of_a_structure_that_is_handed() {
+    let is = |asked: &str, input: &[u8]| holds_in(&lowered(&handed(1, asked)), input);
+    assert_eq!(is(r#"name.substring(0, 1) == "a""#, b"ab"), Some(true));
+    assert_eq!(is(r#"name.substring(0, 1) == "a""#, b"ba"), Some(false));
+    assert_eq!(is("name.to_i(16) == 0xab", b"ab"), Some(true));
+    assert_eq!(is("name.to_i(16) == 0xab", b"ba"), Some(false));
+    // It is asked through as many names as anything of a parameter, the
+    // method being one of them.
+    let long = format!("expr/member of a parameter, through more than {MAX_NAMES} names");
+    let number = "name.to_i(16) == 0xab";
+    let deep = lowered(&handed(MAX_NAMES - 2, number));
+    assert_eq!(holds_in(&deep, b"ab"), Some(true));
+    assert_eq!(
+        refused(&handed(MAX_NAMES - 1, number)),
+        format!("t::take/same: {long}")
+    );
+}
+
+#[test]
+fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
+    let of = |cond: &str| refused(&below(cond));
+    // An argument that is not written out is worked out where the method
+    // is, not where the value is.
+    for cond in [
+        r#"_parent.name.substring(0, n) == "a""#,
+        r#"_parent.name.substring(0, _parent.n) == "a""#,
+    ] {
+        assert_eq!(of(cond), "t::box/same: expr/method: substring", "{cond}");
+    }
+    for cond in [
+        "_parent.name.to_i(n) == 1",
+        "_parent.name.to_i(n).to_i == 1",
+    ] {
+        assert_eq!(of(cond), "t::box/same: expr/method: to_i", "{cond}");
+    }
+    // What the structure above cannot say is refused there, by what it
+    // is.
+    assert_eq!(of("_parent.n.foo(1) == 1"), "t/box: expr/method: foo");
+    assert_eq!(
+        of("_parent.name.substring(0, 1).length == 1"),
+        "t/box: expr/method: length"
+    );
+    assert_eq!(
+        of("_parent.name.to_i(40) == 1"),
+        "t/box: expr/string: to_i in a radix that is not a constant from 2 to 36"
+    );
+    // The first type has no structure above it.
+    let rest = "seq:\n  - id: name\n    type: str\n    size: 2\n  - id: same\n    size: 0\n    if: _parent.name.substring(0, 1) == \"a\"\n";
+    assert_eq!(refused(&described(rest)), "t/same: expr/_parent of a root");
+    // A value seen as of another type is not asked this way.
+    let rest = "seq:\n  - id: body\n    type:\n      switch-on: 1\n      cases:\n        1: rec\n        2: other\n  - id: same\n    size: 0\n    if: body.as<rec>.name.substring(0, 1) == \"a\"\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  other:\n    seq:\n      - id: name\n        type: u2\n";
+    assert_eq!(refused(&described(rest)), "t/same: expr/method: substring");
 }
 
 /// The directory of Kaitai's test suite, when it is there.

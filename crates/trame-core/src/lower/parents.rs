@@ -155,6 +155,9 @@ fn put(parent: &Expr, need: &Expr) -> Expr {
         Expr::Member(base, name) => Expr::Member(Box::new(put(parent, base)), name.clone()),
         // Only an element with a constant for index is handed.
         Expr::Index(base, index) => Expr::Index(Box::new(put(parent, base)), index.clone()),
+        Expr::Call(base, name, args) => {
+            Expr::Call(Box::new(put(parent, base)), name.clone(), args.clone())
+        }
         _ => parent.clone(),
     }
 }

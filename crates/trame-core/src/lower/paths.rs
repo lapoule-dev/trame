@@ -93,10 +93,13 @@ pub(super) fn chain(expr: &Expr) -> Option<Vec<&str>> {
     }
 }
 
-/// The name a chain of members starts from.
+/// The name a chain of members starts from. A method is one of them when
+/// its arguments are written out: whoever has the value can then be asked
+/// for it.
 pub(super) fn anchor(expr: &Expr) -> &str {
     match expr {
         Expr::Member(base, _) | Expr::Index(base, _) => anchor(base),
+        Expr::Call(base, _, args) if args.iter().all(written) => anchor(base),
         Expr::Name(name) => name,
         _ => "",
     }
@@ -110,8 +113,16 @@ pub(super) fn strip(expr: &Expr) -> Expr {
         Expr::Member(base, name) => Expr::Member(Box::new(strip(base)), name.clone()),
         // Only an element with a constant for index is handed.
         Expr::Index(base, index) => Expr::Index(Box::new(strip(base)), index.clone()),
+        Expr::Call(base, name, args) => {
+            Expr::Call(Box::new(strip(base)), name.clone(), args.clone())
+        }
         other => other.clone(),
     }
+}
+
+/// Whether an argument is written out: it is the same wherever it is said.
+pub(super) fn written(arg: &Expr) -> bool {
+    matches!(arg, Expr::Int(_) | Expr::Str(_))
 }
 
 /// Whether an expression is this member of the stream being read.

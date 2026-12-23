@@ -73,7 +73,7 @@ use super::constants::{Fixed, encoded};
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::word;
-use super::paths::{WHICH, chain, members};
+use super::paths::{WHICH, anchor, chain, members, written};
 use super::process::decodes;
 use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
@@ -205,7 +205,6 @@ impl Lowerer<'_> {
         if let Some(named) = self.text_named(scope, base, ALIASES) {
             return self.asked_by(scope, named, name, args);
         }
-        let written = |arg: &Expr| matches!(arg, Expr::Int(_) | Expr::Str(_));
         if !args.iter().all(written) {
             return None;
         }
@@ -564,6 +563,13 @@ impl Lowerer<'_> {
         base: &Expr,
         asked: impl FnOnce(Expr) -> Expr,
     ) -> Option<Num> {
+        // A structure above, or one that is handed, is asked as one below.
+        if let "_parent" | "_root" = anchor(base) {
+            return Some(self.outside(scope, &asked(base.clone())));
+        }
+        if self.takes_whole(scope.ty, anchor(base)) {
+            return Some(self.of_parameter(scope, &asked(base.clone())));
+        }
         let names = chain(base)?;
         let (first, rest) = names.split_first()?;
         let field = self.structure(scope, first, rest.first()?)?;

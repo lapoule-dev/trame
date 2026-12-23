@@ -299,6 +299,42 @@ fn the_engines_look_at_a_byte_where_a_number_says() {
 }
 
 #[test]
+fn the_engines_ask_a_method_of_another_structure_the_same() {
+    // A string of two characters, and a structure below with a field of
+    // no byte for each thing that it asks of the string: of the structure
+    // above, of the first one, and of one that it is handed.
+    let asked = [
+        ("above", r#"_parent.rec.name.substring(0, 1) == "a""#),
+        ("first", r#"_root.rec.name.substring(1, 2) == "b""#),
+        ("number", "_parent.rec.name.to_i(16) == 0xab"),
+        ("handed", r#"p.name.substring(1, 2) + "!" == "b!""#),
+        ("radix", "p.name.to_i(36) == 371"),
+    ];
+    let fields: String = asked
+        .iter()
+        .map(|(id, cond)| format!("      - id: {id}\n        size: 0\n        if: '{cond}'\n"))
+        .collect();
+    let rest = format!(
+        "seq:\n  - id: rec\n    type: rec\n  - id: box\n    type: box(rec)\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  box:\n    params:\n      - id: p\n        type: rec\n    seq:\n{fields}"
+    );
+    let parsers = parsers(&described_in("ASCII", &rest));
+    for (name, expected) in [
+        ("ab", &["above", "first", "number", "handed", "radix"][..]),
+        ("aa", &["above"]),
+        ("bb", &["first", "handed"]),
+        ("cc", &[]),
+    ] {
+        let data = agreed(&parsers, name.as_bytes()).expect(name);
+        for (id, _) in asked {
+            let found = data.contains(&format!("\"{id}\":"));
+            assert_eq!(found, expected.contains(&id), "{name} {id}: {data}");
+        }
+    }
+    // A string that writes no number in the radix asked is no match.
+    assert_eq!(agreed(&parsers, b"zz"), None);
+}
+
+#[test]
 fn the_engines_read_a_last_element_of_no_byte_the_same() {
     // Words up to a `.` that is not taken, until one has as many letters
     // as a byte read first says: every engine has the word of no letter
