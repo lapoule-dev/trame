@@ -279,7 +279,7 @@ impl<'a> Lowerer<'a> {
             }
             _ => {
                 // So may a structure that a field holds.
-                let held = (fixed && handed_whole(base)).then(|| self.held_now(scope, whole));
+                let held = (fixed && handed_whole(base)).then(|| self.held_by(scope, whole));
                 if let Some(value) = held.flatten() {
                     return value;
                 }
