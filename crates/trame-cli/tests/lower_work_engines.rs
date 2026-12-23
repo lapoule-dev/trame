@@ -1,8 +1,8 @@
 //! Descriptions whose plans were once a power of their lines to write,
 //! read by both engines: conditions that follow one another, each the else
-//! side of the one before. Compiled code finds the fields and the data
-//! that the reference engine finds, in files that match and in files that
-//! do not.
+//! side of the one before, and values that each name the next several
+//! times. Compiled code finds the fields and the data that the reference
+//! engine finds, in files that match and in files that do not.
 
 use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
@@ -113,6 +113,102 @@ fn compiled_code_reads_conditions_nested_on_every_side_as_the_reference_engine()
         assert!(
             matched >= 100 && unmatched >= 100,
             "{size}: {matched} {unmatched}"
+        );
+    }
+}
+
+/// A field whose length is the first of `length` values, each written as
+/// `shape` with the next one for `V`, and the field `n` in the last.
+fn chain(length: usize, shape: &str) -> String {
+    let mut source = sized("v0") + "instances:\n";
+    for at in 0..length {
+        let next = match at + 1 == length {
+            true => "n".to_string(),
+            false => format!("v{}", at + 1),
+        };
+        source += &format!("  v{at}:\n    value: '{}'\n", shape.replace('V', &next));
+    }
+    source
+}
+
+#[test]
+fn compiled_code_reads_chains_of_values_as_the_reference_engine() {
+    let mut drawn = Drawn(0x9e37_79b9_7f4a_7c15);
+    // Each value is the next one, named three times and five: the longest
+    // chains that an expression follows, kept in slots on the way, and
+    // short ones that are written out.
+    let chains = [
+        ("V + V - V", 3),
+        ("V + V - V", 21),
+        ("V ^ V ^ V ^ V ^ V", 3),
+        ("V ^ V ^ V ^ V ^ V", 12),
+        // Twice the low bits of the next one, then half of it.
+        ("((V & 127) + (V & 127)) / 2", 12),
+    ];
+    for (shape, length) in chains {
+        let (matched, unmatched) = alike(&chain(length, shape), &files(&mut drawn, 300));
+        assert!(
+            matched >= 100 && unmatched >= 100,
+            "{shape}: {matched} {unmatched}"
+        );
+    }
+    // Each value is the next one five times over: 5^12 times the field,
+    // which no file holds unless it is 0.
+    let files: Vec<Vec<u8>> = (0..=255).map(|n| vec![n, 1, 2, 3]).collect();
+    let (matched, unmatched) = alike(&chain(12, "V + V + V + V + V"), &files);
+    assert_eq!((matched, unmatched), (1, 255));
+}
+
+#[test]
+fn compiled_code_reads_a_value_kept_before_a_field_as_the_reference_engine() {
+    // 65 times the low two bits of `n`: heavy enough to be kept in a
+    // slot before the first field that names it.
+    fn sum(of: &str, count: usize) -> String {
+        match count {
+            1 => of.to_string(),
+            _ => format!("({} + {})", sum(of, count / 2), sum(of, count - count / 2)),
+        }
+    }
+    let w = format!("instances:\n  w:\n    value: '{}'\n", sum("(n & 3)", 65));
+    // Each with how many files at least do not match: the last one reads
+    // nothing unless the value is 65.
+    let fields = [
+        ("  - id: x\n    size: w\n  - id: y\n    size: w\n", 20),
+        (
+            "  - id: x\n    size: w\n    if: n > 200\n  - id: y\n    size: w\n",
+            20,
+        ),
+        (
+            "  - id: x\n    size: w - 64\n    if: w == 65\n    repeat: expr\n    repeat-expr: w - 63\n",
+            1,
+        ),
+    ];
+    let mut drawn = Drawn(0x2545_f491_4f6c_dd1d);
+    for (seq, least) in fields {
+        let source = format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{seq}{w}");
+        let (matched, unmatched) = alike(&source, &files(&mut drawn, 500));
+        assert!(
+            matched >= 100 && unmatched >= least,
+            "{seq}: {matched} {unmatched}"
+        );
+    }
+    // Read at a position by two instances: both are in every file that
+    // holds them.
+    let placed = "  at:\n    pos: w - 64\n    size: w\n  next:\n    pos: 1\n    size: w\n";
+    let source = format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{w}{placed}");
+    let compiled = parser(&source, Engine::Compiled);
+    let reference = parser(&source, Engine::Reference);
+    assert_eq!(compiled.unread(), [""; 0]);
+    for input in files(&mut drawn, 500) {
+        assert_eq!(
+            compiled.fields(&input),
+            reference.fields(&input),
+            "{input:02x?}"
+        );
+        assert_eq!(
+            compiled.parse(&input),
+            reference.parse(&input),
+            "{input:02x?}"
         );
     }
 }
