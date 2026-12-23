@@ -3,7 +3,7 @@
 use crate::expr::Expr;
 use crate::model::{Switch, What};
 use crate::plan::Num;
-use crate::plan::build::slot;
+use crate::plan::build::{num, slot};
 
 use super::Lowerer;
 use super::arrays::Array;
@@ -44,13 +44,17 @@ impl Lowerer<'_> {
     /// What a choice is made on, as a number, and the number of each case:
     /// `None` for the default, `Some(None)` for a case that is not a
     /// constant. A choice on bytes or on a string is made on which of the
-    /// cases they are.
+    /// cases they are: with no case but the default, on nothing, and they
+    /// are not looked at.
     pub(super) fn chosen<T>(
         &mut self,
         scope: &mut Scope,
         choice: &Switch<T>,
     ) -> (Num, Vec<Option<Option<i64>>>) {
         let whens = || choice.cases.iter().map(|(when, _)| when.as_ref());
+        if whens().flatten().next().is_none() && self.bytes_or_string(scope, &choice.on) {
+            return (num(0), whens().map(|_| None).collect());
+        }
         if !whens().flatten().any(|when| Fixed::of(when).is_some()) {
             let on = self.num(scope, &choice.on);
             let key = |when: Option<&Expr>| when.map(|when| self.constant(scope.ty, when));

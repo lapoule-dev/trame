@@ -271,6 +271,11 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
         read("expr_3", "fixed_struct.bin").as_deref(),
         Some(r#"{"one":80,"two":"ACK"}"#)
     );
+    // A choice on bytes whose only case is the default.
+    assert_eq!(
+        read("switch_else_only", "switch_opcodes.bin").as_deref(),
+        Some(r#"{"opcode":83,"prim_byte":102,"indicator":"6f6f6261","ut":{"value":"72004942"}}"#)
+    );
     // What the suite says of that file, in a description written for
     // this test: one byte, then three, and how they stand.
     let source = described_in(

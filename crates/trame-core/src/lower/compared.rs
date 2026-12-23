@@ -145,6 +145,12 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// Whether an expression is bytes or a string, read, written or
+    /// joined.
+    pub(super) fn bytes_or_string(&self, scope: &Scope, expr: &Expr) -> bool {
+        self.said(scope, expr, ALIASES, &mut Vec::new()).is_some()
+    }
+
     /// The pieces that bytes or a string are made of, added to `into`.
     /// Nothing for what is neither: a number, an array, a structure, or
     /// what is named through more than `left` computed instances.

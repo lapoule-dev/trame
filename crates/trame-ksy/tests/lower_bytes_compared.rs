@@ -796,6 +796,52 @@ fn what_the_element_before_lacks_is_no_match() {
     assert_eq!(count(b"\x01a\x01a\x02a\x01b"), None);
 }
 
+#[test]
+fn a_choice_with_no_case_but_the_default_is_made_on_anything() {
+    // What the suite reads with `switch_else_only`: bytes that choose
+    // nothing, since every value of them is the default.
+    let source = |on: &str, keys: &str| {
+        described(&format!(
+            "seq:\n  - id: indicator\n{keys}  - id: ut\n    type:\n      switch-on: '{on}'\n      cases:\n        _: data\ntypes:\n  data:\n    seq:\n      - id: value\n        size: 2\n"
+        ))
+    };
+    let bytes = lowered(&source("indicator", "    size: 2\n"));
+    assert_eq!(
+        data_of(&bytes, b"abcd"),
+        r#"{"indicator":"6162","ut":{"value":"6364"}}"#
+    );
+    assert_eq!(data_of(&bytes, b"abc"), "no match");
+    // They are not looked at: nothing is kept of them.
+    assert_eq!(bytes.plan.rules[0].slots, 0);
+    let text = lowered(&source("indicator", "    type: strz\n"));
+    assert_eq!(
+        data_of(&text, b"ab\0cd"),
+        r#"{"indicator":"ab","ut":{"value":"6364"}}"#
+    );
+    let joined = lowered(&source("indicator + \"!\"", "    type: strz\n"));
+    assert_eq!(
+        data_of(&joined, b"\0cd"),
+        r#"{"indicator":"","ut":{"value":"6364"}}"#
+    );
+    let written = lowered(&source("[1, 2]", "    size: 0\n"));
+    assert_eq!(
+        data_of(&written, b"cd"),
+        r#"{"indicator":"","ut":{"value":"6364"}}"#
+    );
+    // A number is worked out as before, and with a case beside the
+    // default bytes are which of the cases they are.
+    let number = lowered(&source("indicator", "    type: u1\n"));
+    assert_eq!(number.plan.rules[0].slots, 1);
+    let cases = source("indicator", "    size: 2\n").replace(
+        "        _: data\n",
+        "        _: data\n        '[1, 2]': data\n",
+    );
+    assert_eq!(lowered(&cases).plan.rules[0].slots, 1);
+    // What is neither a number, bytes nor a string is still refused.
+    let structure = source("indicator", "    type: data\n");
+    assert_eq!(refused(&structure), "t/ut: expr/a structure as a value");
+}
+
 /// The directory of Kaitai's test suite, when it is there.
 fn suite() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
@@ -860,6 +906,10 @@ fn descriptions_of_the_suite_that_compare_what_is_read_are_lowered() {
     assert_eq!(
         read("expr_3", "fixed_struct.bin"),
         r#"{"one":80,"two":"ACK"}"#
+    );
+    assert_eq!(
+        read("switch_else_only", "switch_opcodes.bin"),
+        r#"{"opcode":83,"prim_byte":102,"indicator":"6f6f6261","ut":{"value":"72004942"}}"#
     );
     // Records up to one that is the last of those read first: of the
     // bytes themselves, then of a structure that holds them.
