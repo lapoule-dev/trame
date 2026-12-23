@@ -49,6 +49,25 @@
 //! stands in asks of that field. `_.len` is the same of the element that a
 //! repetition just read.
 //!
+//! A plan has no memory for the elements of an array: it keeps where the
+//! array starts and how many elements it has, and an element that an
+//! expression names is read again from its bytes, without its fields. When
+//! every element has one size known before anything is read, its place is
+//! computed. Otherwise the elements before it are read again first. Two
+//! elements need no reading: the last one that was read, and the one before
+//! the element being read (`entries[_index - 1]`), whose numbers are still
+//! in the slots that a repetition fills. An array of another structure
+//! hands where it starts and how many elements it has as any other value,
+//! and what its elements take from the structure that holds it is named
+//! from there. An array that is an instance read at a position is an array
+//! like another, read where the instance is.
+//!
+//! An element outside its array is no match, only where Kaitai looks for
+//! it, as for a division by zero. A value that a structure gives back or is
+//! handed is worked out whether it is used or not: when it needs an element
+//! that is not there, a second number says so, and whoever uses the value
+//! fails then.
+//!
 //! The span of a bit field is the bytes that hold its bits, so two bit
 //! fields may share a byte, and its number is worked out from those bytes.
 //! A field that is not a bit field starts at the next whole byte, as in
@@ -88,7 +107,8 @@
 //! - A computed instance is a number whatever its `if` says.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
-//!   Bytes or a string that were not read are equal to no constant.
+//!   Bytes or a string that were not read are equal to no constant. An
+//!   array that was not read has no elements.
 //! - Kaitai reads an instance when it is asked for, and a plan reads them
 //!   all: a file in which an instance that nobody asks for cannot be read
 //!   does not match. One under an `if` that does not hold is not read.
@@ -125,6 +145,22 @@ const START: &str = "start of the stream";
 /// The member of bytes or of a string that says which constant they are.
 /// No description can write it.
 const WHICH: &str = "which constant it is";
+
+/// The member of an array that says where its first element starts, as a
+/// position in the input. No description can write it.
+const PLACE: &str = "where it starts";
+
+/// The member of `_io` that says where a stream ends, as a position in the
+/// input. No description can write it.
+const END: &str = "end of the stream";
+
+/// The member of a value that says whether every element it needs is in its
+/// array: 1, or 0. No description can write it.
+const THERE: &str = "whether it is there";
+
+/// Through how many computed instances an array or a structure is looked
+/// for.
+const ALIASES: usize = 8;
 
 /// A plan, what its fields are, and what it leaves aside.
 #[derive(Clone, Debug, PartialEq)]
@@ -311,11 +347,50 @@ struct Node<'a> {
     children: Vec<usize>,
 }
 
+/// An array that an expression names.
+struct Array {
+    /// The type that has it, and its place in the sequence of that type.
+    owner: usize,
+    field: usize,
+    /// The structure that holds it, as the expression names it. `None` for
+    /// the one the expression stands in.
+    of: Option<Expr>,
+}
+
+/// What an expression that is not a number names.
+enum Found {
+    /// A structure: its type, and how it is named, as in [`Array::of`].
+    Structure(usize, Option<Expr>),
+    Array(Array),
+}
+
+/// Which element of an array.
+enum Pick<'e> {
+    At(&'e Expr),
+    First,
+    Last,
+}
+
+/// Where the elements of an array are, seen from an expression.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// They are being read again: those before this one are known.
+    Again,
+    /// They are being read, and this one is not read yet.
+    Before,
+    /// They are being read, and this one was just read.
+    After,
+    /// They were all read.
+    Past,
+}
+
 struct Lowerer<'a> {
     library: &'a Library,
     nodes: Vec<Node<'a>>,
     /// The root type of each description.
     roots: Vec<usize>,
+    /// The type that `_parent` is in each type, when only one reads it.
+    above: Vec<Option<usize>>,
 
     // What is learnt from one pass to the next.
     /// Fields whose number is kept in a slot, as a type and a name.
@@ -342,6 +417,13 @@ struct Lowerer<'a> {
     /// Instances that are read: those asked for from the start, and those
     /// that an expression needs.
     wanted: Instances,
+    /// Arrays whose first place is kept, as a type and the place of the
+    /// field in it, and those whose elements are counted.
+    placed: BTreeSet<(usize, usize)>,
+    counted: BTreeSet<(usize, usize)>,
+    /// What a type takes from outside or gives back that needs an element
+    /// that may not be there, as the type and the value it writes.
+    doubtful: BTreeSet<(usize, String)>,
     changed: bool,
 
     // What one pass writes.
@@ -360,6 +442,9 @@ struct Lowerer<'a> {
     refused: BTreeSet<Unsupported>,
     /// Instances that are not read.
     aside: Instances,
+    /// The rules that read an element again: the rule, the rule of the
+    /// element, and where that is written.
+    again: BTreeSet<(usize, usize, String)>,
 }
 
 /// What `_` stands for.
@@ -392,6 +477,32 @@ struct Away {
     good: Option<Op>,
     /// The start of its stream when it is not that of its type.
     stream: Option<Num>,
+}
+
+/// The part of a [`Scope`] that says from where names are looked up.
+struct Frame {
+    ty: usize,
+    order: Option<Order>,
+    read: usize,
+    reading: Option<usize>,
+    stream: Option<Num>,
+    own: bool,
+    added: bool,
+    it: It,
+    bits: Option<Bits>,
+    at: String,
+}
+
+/// An element being read again.
+struct Again {
+    owner: usize,
+    field: usize,
+    of: Option<Expr>,
+    /// The slot of its number, or of each value its structure gives back.
+    number: Option<usize>,
+    members: Vec<(Expr, usize)>,
+    /// Whether it depends on the element before it.
+    chained: bool,
 }
 
 /// Where a rule is in the writing of its body.
@@ -443,6 +554,41 @@ struct Scope {
     depth: usize,
     /// Computed instances being written out.
     expanding: Vec<String>,
+
+    /// What must run before the operation being written: elements read
+    /// again for the numbers it uses.
+    before: Vec<Op>,
+    /// Slots that the attribute being written uses only for itself: those
+    /// of the numbers it names, those that [`Scope::only`] leaves alone, and
+    /// those that earlier attributes no longer use.
+    busy: Vec<usize>,
+    lasting: Vec<usize>,
+    spare: Vec<usize>,
+    /// The slot that says where each array starts, and the number of its
+    /// elements, by its place.
+    places: HashMap<usize, usize>,
+    counts: HashMap<usize, Num>,
+    /// Whether the element being written is read: what follows is written
+    /// after it.
+    added: bool,
+    /// The element being read again.
+    again: Option<Again>,
+    /// While its reading is written with the names of the structure that
+    /// holds it: how that structure is named here, and what `self` was.
+    home: Option<(Option<Expr>, Frame)>,
+    /// For a value worked out whether it is used or not: the slot that says
+    /// that every element it needs is there, once it needs one.
+    doubt: Option<Option<usize>>,
+    /// Values handed so far, each with whether it is there.
+    handed: Vec<(Expr, Num, Num)>,
+}
+
+impl Again {
+    /// The slot of a value that the structure of the element gives back.
+    fn member(&self, value: &Expr) -> Option<usize> {
+        let known = |(of, _): &&(Expr, usize)| of == value;
+        self.members.iter().find(known).map(|(_, kept)| *kept)
+    }
 }
 
 impl Scope {
@@ -485,6 +631,87 @@ impl Scope {
         kept
     }
 
+    /// A slot for the attribute being written alone.
+    fn borrow(&mut self) -> usize {
+        let slot = self.spare.pop().unwrap_or_else(|| self.take());
+        self.busy.push(slot);
+        slot
+    }
+
+    /// The same for a slot that [`Scope::only`] must leave alone: one that
+    /// lasts from one round to the next, or that says whether an element is
+    /// there.
+    fn borrow_for_long(&mut self) -> usize {
+        let slot = self.spare.pop().unwrap_or_else(|| self.take());
+        self.lasting.push(slot);
+        slot
+    }
+
+    /// Lets the next attribute use the slots of the one before.
+    fn release(&mut self) {
+        self.spare.append(&mut self.lasting);
+        self.spare.append(&mut self.busy);
+        self.handed.clear();
+    }
+
+    /// Writes what must run before the next operation.
+    fn flush(&mut self, ops: &mut Vec<Op>) {
+        ops.append(&mut self.before);
+    }
+
+    /// Where the operations and the slots of what is written next begin,
+    /// for [`Scope::only`].
+    fn mark(&self) -> (usize, usize) {
+        (self.before.len(), self.busy.len())
+    }
+
+    /// What was written since the mark runs only when `holds`. Its numbers
+    /// are 0 otherwise.
+    fn only(&mut self, (ops, slots): (usize, usize), holds: &Num) {
+        let (ops, slots) = (self.before.split_off(ops), self.busy.split_off(slots));
+        self.only_these(ops, &slots, holds);
+        self.busy.extend(slots);
+    }
+
+    /// The same for these operations, which fill these slots.
+    fn only_these(&mut self, ops: Vec<Op>, slots: &[usize], holds: &Num) {
+        if !ops.is_empty() {
+            let zeros = slots.iter().map(|kept| set(*kept, 0));
+            let zeros = Op::Seq(zeros.collect());
+            let either = switch_or(holds.clone(), [case(0, zeros)], Op::Seq(ops));
+            self.before.push(either);
+        }
+    }
+
+    /// Runs `then` when `there`, and is no match otherwise. For a value that
+    /// may not be used, it only says that something is not there.
+    fn demand(&mut self, there: Num, then: Vec<Op>) {
+        if let Some(sure) = self.doubt {
+            let sure = sure.unwrap_or_else(|| self.borrow_for_long());
+            self.doubt = Some(Some(sure));
+            let missing = set(sure, 0);
+            let either = switch_or(there, [case(0, missing)], Op::Seq(then));
+            self.before.push(either);
+        } else {
+            self.before.push(check(there));
+            self.before.extend(then);
+        }
+    }
+
+    /// Exchanges from where names are looked up.
+    fn swap(&mut self, frame: &mut Frame) {
+        std::mem::swap(&mut self.ty, &mut frame.ty);
+        std::mem::swap(&mut self.order, &mut frame.order);
+        std::mem::swap(&mut self.read, &mut frame.read);
+        std::mem::swap(&mut self.reading, &mut frame.reading);
+        std::mem::swap(&mut self.stream, &mut frame.stream);
+        std::mem::swap(&mut self.own, &mut frame.own);
+        std::mem::swap(&mut self.added, &mut frame.added);
+        std::mem::swap(&mut self.it, &mut frame.it);
+        std::mem::swap(&mut self.bits, &mut frame.bits);
+        std::mem::swap(&mut self.at, &mut frame.at);
+    }
+
     /// A number for an operation that runs in a narrower view: computed
     /// before it when it reads what is left of this one.
     fn hoisted(&mut self, value: Num, narrowed: bool, before: &mut Vec<Op>) -> Num {
@@ -524,10 +751,11 @@ impl<'a> Lowerer<'a> {
                 todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
             }
         }
-        Lowerer {
+        let mut lowerer = Lowerer {
             library,
             nodes,
             roots,
+            above: Vec::new(),
             kept: BTreeSet::new(),
             needs: HashMap::new(),
             gives: HashMap::new(),
@@ -536,6 +764,9 @@ impl<'a> Lowerer<'a> {
             compared: HashMap::new(),
             among: HashMap::new(),
             wanted: Instances::new(),
+            placed: BTreeSet::new(),
+            counted: BTreeSet::new(),
+            doubtful: BTreeSet::new(),
             changed: false,
             rules: Vec::new(),
             index: HashMap::new(),
@@ -547,7 +778,10 @@ impl<'a> Lowerer<'a> {
             enum_ids: HashMap::new(),
             refused: BTreeSet::new(),
             aside: Instances::new(),
-        }
+            again: BTreeSet::new(),
+        };
+        lowerer.above = lowerer.parents();
+        lowerer
     }
 
     /// Writes every rule again. Says whether nothing more was asked for.
@@ -562,6 +796,7 @@ impl<'a> Lowerer<'a> {
         self.enum_ids.clear();
         self.refused.clear();
         self.aside.clear();
+        self.again.clear();
         // Nobody calls the first type: nothing can be handed to it.
         if !self.nodes[root].ty.params.is_empty() {
             let at = self.nodes[root].path.clone();
@@ -591,7 +826,8 @@ impl<'a> Lowerer<'a> {
         !self.changed
     }
 
-    fn finish(self) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+    fn finish(mut self) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+        self.refuse_endless();
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
@@ -898,12 +1134,25 @@ impl<'a> Lowerer<'a> {
             at: path.clone(),
             depth: 0,
             expanding: Vec::new(),
+            before: Vec::new(),
+            busy: Vec::new(),
+            lasting: Vec::new(),
+            spare: Vec::new(),
+            places: HashMap::new(),
+            counts: HashMap::new(),
+            added: false,
+            again: None,
+            home: None,
+            doubt: None,
+            handed: Vec::new(),
         };
         let mut body = match &ty.endian {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
             Some(Endian::Switch(choice)) => {
                 let (on, keys) = self.chosen(&mut scope, choice);
+                let mut before = Vec::new();
+                scope.flush(&mut before);
                 let (mut cases, mut default) = (Vec::new(), None);
                 // What the order depends on is read before it is known.
                 let mut ops = std::mem::take(&mut scope.early);
@@ -918,27 +1167,33 @@ impl<'a> Lowerer<'a> {
                         Some(None) => self.refuse(&scope, "switch/case that is not a constant"),
                     }
                 }
-                let choice = Op::Switch { on, cases, default };
-                match ops.is_empty() {
-                    true => choice,
-                    false => {
-                        ops.push(choice);
-                        Op::Seq(ops)
-                    }
+                // Which order it was is not known after it.
+                scope.order = None;
+                ops.append(&mut before);
+                ops.push(Op::Switch { on, cases, default });
+                match ops.len() {
+                    1 => ops.remove(0),
+                    _ => Op::Seq(ops),
                 }
             }
             _ => self.seq(&mut scope, ty),
         };
         // What its callers ask of it, worked out where it ends.
         scope.ahead = false;
+        scope.release();
         let gives = self.gives.get(&index).cloned().unwrap_or_default();
         let gives: Vec<Num> = gives
             .iter()
             .map(|give| {
                 scope.among = self.among_of(index, give);
-                self.num(&mut scope, give)
+                self.handed(&mut scope, index, give, give)
             })
             .collect();
+        if !scope.before.is_empty() {
+            let mut whole = vec![body];
+            scope.flush(&mut whole);
+            body = Op::Seq(whole);
+        }
         // It is worked out whether a caller comes to use it or not, so
         // nothing there can stand for the error of a division by zero.
         if gives.iter().any(divides) {
@@ -996,6 +1251,7 @@ impl<'a> Lowerer<'a> {
             } else {
                 unfinished = None;
             }
+            scope.release();
             ops.extend(self.attr(scope, attr));
         }
         scope.bits = None;
@@ -1067,6 +1323,17 @@ impl<'a> Lowerer<'a> {
             at: format!("{path}/{}", instance.id),
             depth: scope.depth,
             expanding: std::mem::take(&mut scope.expanding),
+            before: Vec::new(),
+            busy: Vec::new(),
+            lasting: Vec::new(),
+            spare: std::mem::take(&mut scope.spare),
+            places: std::mem::take(&mut scope.places),
+            counts: std::mem::take(&mut scope.counts),
+            added: false,
+            again: None,
+            home: None,
+            doubt: None,
+            handed: Vec::new(),
         };
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());
@@ -1077,6 +1344,7 @@ impl<'a> Lowerer<'a> {
         }
         scope.expanding.pop();
         scope.done.insert(index);
+        scope.release();
         let inner = std::mem::replace(scope, outer);
         scope.slots = inner.slots;
         scope.held = inner.held;
@@ -1085,6 +1353,9 @@ impl<'a> Lowerer<'a> {
         scope.done = inner.done;
         scope.early = inner.early;
         scope.expanding = inner.expanding;
+        scope.spare = inner.spare;
+        scope.places = inner.places;
+        scope.counts = inner.counts;
     }
 
     /// Where an instance is read: its position in the stream of its type,
@@ -1099,14 +1370,7 @@ impl<'a> Lowerer<'a> {
             Num::Const(0..) => None,
             _ => Some(check(pos.clone().at_least(0))),
         };
-        // The stream of the first type is its own.
-        let root = self.nodes[scope.ty].parent.is_none();
-        let own = |io: &&Expr| match chain(io).as_deref() {
-            Some(["_io"]) => true,
-            Some(["_root", "_io"]) => root,
-            _ => false,
-        };
-        let Some(io) = io.filter(|io| !own(io)) else {
+        let Some(io) = self.other_stream(scope.ty, io) else {
             return Some(Away {
                 pos: self.start(scope) + pos,
                 end: Num::Pos + Num::Left,
@@ -1136,6 +1400,17 @@ impl<'a> Lowerer<'a> {
             end: start.clone() + size,
             good,
             stream: Some(start),
+        })
+    }
+
+    /// The stream an instance names, when it is not that of its type.
+    fn other_stream<'e>(&self, ty: usize, io: Option<&'e Expr>) -> Option<&'e Expr> {
+        // The stream of the first type is its own.
+        let root = self.nodes[ty].parent.is_none();
+        io.filter(|io| match chain(io).as_deref() {
+            Some(["_io"]) => false,
+            Some(["_root", "_io"]) => !root,
+            _ => true,
         })
     }
 
@@ -1218,14 +1493,30 @@ impl<'a> Lowerer<'a> {
         {
             self.refuse(scope, "enum/not found");
         }
+        // What the place of an instance needs.
+        let (mut placed, mut first, mut ops) = (Vec::new(), Vec::new(), Vec::new());
+        scope.flush(&mut placed);
         // What is said once, before the first element.
         let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
+        scope.flush(&mut first);
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
         scope.ahead = away.is_none();
         let count = match &attr.repeat {
             Some(Repeat::Times(count)) => self.num(scope, count),
             _ => num(0),
         };
+        scope.flush(&mut ops);
+        let counted = attr.repeat.is_some() && self.counted.contains(&(scope.ty, scope.place()));
+        let counter = match counted {
+            true => self.counter(scope, attr, &count),
+            false => None,
+        };
+        if attr.repeat.is_some() && self.placed.contains(&(scope.ty, scope.place())) {
+            let known = scope.places.get(&scope.place()).copied();
+            let start = known.unwrap_or_else(|| scope.take());
+            scope.places.insert(scope.place(), start);
+            ops.push(set(start, Num::Pos));
+        }
 
         // An instance that has the name of a field cannot be named.
         let name = match scope.reading {
@@ -1244,13 +1535,14 @@ impl<'a> Lowerer<'a> {
         let value = (wanted && sort.is_none()).then(|| scope.hold(name));
 
         // One element, with what is checked of it.
-        scope.index = attr.repeat.as_ref().map(|_| None);
+        scope.index = attr.repeat.as_ref().map(|_| counter);
         let mut one = match text(sort) {
             Some(_) => self.recognised(scope, attr),
             None => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value));
         scope.ahead = false;
+        scope.added = true;
         match (&attr.valid, value, sort) {
             (Some(valid), Some(value), _) => {
                 scope.own = true;
@@ -1266,7 +1558,9 @@ impl<'a> Lowerer<'a> {
                 }
                 if let Some(holds) = &valid.expr {
                     (scope.own, scope.it) = (true, It::Other(sort));
-                    one.push(check(self.num(scope, holds)));
+                    let holds = self.num(scope, holds);
+                    scope.flush(&mut one);
+                    one.push(check(holds));
                     (scope.own, scope.it) = (false, It::Nothing);
                 }
             }
@@ -1281,23 +1575,30 @@ impl<'a> Lowerer<'a> {
                     (None, None) => It::Nothing,
                 };
                 let ended = self.num(scope, ended);
+                scope.flush(&mut one);
                 scope.it = It::Nothing;
                 ended
             }
             _ => num(0),
         };
+        scope.added = false;
         let counter = scope.index.take().flatten();
         let next = counter.map(|counter| set(counter, slot(counter) + 1));
 
-        let mut ops: Vec<Op> = counter.map(|counter| set(counter, 0)).into_iter().collect();
+        ops.extend(counter.map(|counter| set(counter, 0)));
         match &attr.repeat {
-            None => ops = one,
+            None => ops.extend(one),
             Some(Repeat::Times(_)) => {
                 one.extend(next);
                 ops.push(field(id, times(count, Op::Seq(one))));
             }
             Some(Repeat::ToEnd) => {
                 one.extend(next);
+                // The round that fails at the end must not touch what is
+                // known of the last element, nor count.
+                if counted {
+                    one.insert(0, check(Num::Left.is_not(0)));
+                }
                 ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
             }
             // A flag says that the last element was read. A round that
@@ -1316,15 +1617,37 @@ impl<'a> Lowerer<'a> {
         (scope.stream, scope.ahead) = (None, true);
         if let Some(Away { pos, end, good, .. }) = away {
             let found = at(pos, end, Op::Seq(ops));
-            ops = good.into_iter().chain([found]).collect();
+            ops = placed.into_iter().chain(good).chain([found]).collect();
         }
         if let Some(cond) = cond {
-            ops = vec![switch_or(cond, [case(0, nothing())], Op::Seq(ops))];
+            first.push(switch_or(cond, [case(0, nothing())], Op::Seq(ops)));
+            ops = first;
         }
         // What the field needs is read before it, whether it is read or not.
         let mut before = std::mem::take(&mut scope.early);
         before.append(&mut ops);
         before
+    }
+
+    /// Says how the elements of the array being written are counted: by a
+    /// number that is already there, or in the slot it gives.
+    fn counter(&mut self, scope: &mut Scope, attr: &Attr, count: &Num) -> Option<usize> {
+        let stays = match count {
+            Num::Const(_) => true,
+            Num::Slot(kept) => !scope.busy.contains(kept),
+            _ => false,
+        };
+        let times = matches!(attr.repeat, Some(Repeat::Times(_)));
+        if times && stays && attr.cond.is_none() {
+            scope.counts.insert(scope.place(), count.clone());
+            return None;
+        }
+        let kept = match scope.counts.get(&scope.place()) {
+            Some(Num::Slot(kept)) => *kept,
+            _ => scope.take(),
+        };
+        scope.counts.insert(scope.place(), slot(kept));
+        Some(kept)
     }
 
     /// One element of an attribute, as a field, with what must follow it.
@@ -1364,6 +1687,8 @@ impl<'a> Lowerer<'a> {
             }
             What::Switch(choice) => {
                 let (on, keys) = self.chosen(scope, choice);
+                let mut ops = Vec::new();
+                scope.flush(&mut ops);
                 let (mut cases, mut default) = (Vec::new(), None);
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     let body = Op::Seq(self.element(scope, attr, what, value));
@@ -1380,7 +1705,8 @@ impl<'a> Lowerer<'a> {
                     (None, Some(_)) => Op::Seq(self.raw(scope, attr, None)),
                     (None, None) => nothing(),
                 };
-                vec![switch_or(on, cases, default)]
+                ops.push(switch_or(on, cases, default));
+                ops
             }
         }
     }
@@ -1451,6 +1777,7 @@ impl<'a> Lowerer<'a> {
                 pad_right: None,
             }) => {
                 let len = self.size(scope, size);
+                scope.flush(&mut before);
                 sub(len, Op::Seq(vec![read, skip(Num::Left)]))
             }
             Some(Extent::Sized { .. }) => {
@@ -1491,7 +1818,10 @@ impl<'a> Lowerer<'a> {
             Some(extent @ Extent::Sized { size, .. }) => {
                 let id = self.field(scope, attr, reading(cut(extent, zero_ended)));
                 let len = self.size(scope, size);
-                return vec![field(id, skip(len))];
+                let mut ops = Vec::new();
+                scope.flush(&mut ops);
+                ops.push(field(id, skip(len)));
+                return ops;
             }
             Some(Extent::Terminated(ender)) => *ender,
             None if zero_ended => Terminator::new(0),
@@ -1542,9 +1872,17 @@ impl<'a> Lowerer<'a> {
             self.refuse(scope, "bits/that end inside a byte of a shared stream");
         }
         let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
+        if let Some((_, home)) = &scope.home {
+            let reader = self.index[&scope.key];
+            self.again.insert((reader, rule, home.at.clone()));
+        }
+        // Another type of a choice may be handed the same values: each
+        // works them out.
+        let handed = std::mem::take(&mut scope.handed);
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for arg in args {
             let value = self.num(scope, arg);
+            scope.flush(&mut before);
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
         for need in self.needs.get(&key).cloned().unwrap_or_default() {
@@ -1557,23 +1895,28 @@ impl<'a> Lowerer<'a> {
                     Some(start) => start.clone(),
                     None => self.start(scope),
                 },
-                "_parent" => self.num(scope, &strip(&need)),
+                "_parent" => self.handed(scope, callee, &need, &strip(&need)),
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
-                _ => self.num(scope, &need),
+                _ => self.handed(scope, callee, &need, &need),
             };
+            scope.flush(&mut before);
             scope.among.clear();
             if divides(&value) {
                 self.refuse(scope, HANDED);
             }
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
+        scope.handed = handed;
         // What the rule gives back, and what this field is asked for of it.
         let asked = self.asked.get(&(scope.ty, scope.place()));
         let wanted = |give: &Expr| asked.is_some_and(|asked| asked.contains(give));
         let gives = self.gives.get(&callee).map_or(&[][..], Vec::as_slice);
         let into: Vec<Option<usize>> = gives
             .iter()
-            .map(|give| wanted(give).then(|| scope.member(scope.place(), give)))
+            .map(|give| match &scope.again {
+                Some(again) if scope.home.is_some() => again.member(give),
+                _ => wanted(give).then(|| scope.member(scope.place(), give)),
+            })
             .collect();
         self.fitted(scope, attr, id, before, call_into(rule, given, into))
     }
@@ -1582,30 +1925,42 @@ impl<'a> Lowerer<'a> {
     fn valid(&mut self, scope: &mut Scope, attr: &Attr, valid: &Valid, value: usize) -> Vec<Op> {
         let mut ops = Vec::new();
         if let Some(eq) = &valid.eq {
-            ops.push(check(slot(value).is(self.num(scope, eq))));
+            let eq = self.num(scope, eq);
+            scope.flush(&mut ops);
+            ops.push(check(slot(value).is(eq)));
         }
         if let Some(min) = &valid.min {
-            ops.push(check(slot(value).at_least(self.num(scope, min))));
+            let min = self.num(scope, min);
+            scope.flush(&mut ops);
+            ops.push(check(slot(value).at_least(min)));
         }
         if let Some(max) = &valid.max {
-            ops.push(check(slot(value).at_most(self.num(scope, max))));
+            let max = self.num(scope, max);
+            scope.flush(&mut ops);
+            ops.push(check(slot(value).at_most(max)));
         }
         let mut any: Option<Num> = None;
         for one in &valid.any_of {
+            let mark = scope.mark();
             let mut same = slot(value).is(self.num(scope, one));
             // Kaitai stops at the first that is the number.
             if let Some(any) = &any {
-                same = under(same, &any.clone().is(0));
+                let open = any.clone().is(0);
+                scope.only(mark, &open);
+                same = under(same, &open);
             }
             any = Some(match any {
                 Some(any) => any | same,
                 None => same,
             });
         }
+        scope.flush(&mut ops);
         ops.extend(any.map(check));
         if let Some(holds) = &valid.expr {
             scope.it = It::Value(slot(value));
-            ops.push(check(self.num(scope, holds)));
+            let holds = self.num(scope, holds);
+            scope.flush(&mut ops);
+            ops.push(check(holds));
             scope.it = It::Nothing;
         }
         if valid.in_enum {
@@ -1621,6 +1976,721 @@ impl<'a> Lowerer<'a> {
             }
         }
         ops
+    }
+
+    // Arrays.
+
+    /// The type that reads each type, when there is only one: what
+    /// `_parent` is there.
+    fn parents(&self) -> Vec<Option<usize>> {
+        let mut readers = vec![BTreeSet::new(); self.nodes.len()];
+        for (reader, node) in self.nodes.iter().enumerate() {
+            let instances = node.ty.instances.iter();
+            let read = instances.filter_map(|instance| match &instance.body {
+                InstanceBody::Read { attr, .. } => Some(&**attr),
+                InstanceBody::Value { .. } => None,
+            });
+            for attr in node.ty.seq.iter().chain(read) {
+                let mut todo = vec![&attr.what];
+                while let Some(what) = todo.pop() {
+                    match what {
+                        What::User { path, .. } => {
+                            if let Some(ty) = self.find_type(reader, path) {
+                                readers[ty].insert(reader);
+                            }
+                        }
+                        What::Switch(choice) => {
+                            todo.extend(choice.cases.iter().map(|(_, what)| what));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let only = |readers: &BTreeSet<usize>| readers.first().copied();
+        let one = readers
+            .iter()
+            .map(|all| only(all).filter(|_| all.len() == 1));
+        one.collect()
+    }
+
+    /// The first type of the description a type is in.
+    fn top(&self, mut ty: usize) -> usize {
+        while let Some(parent) = self.nodes[ty].parent {
+            ty = parent;
+        }
+        ty
+    }
+
+    /// The structure or the array that an expression names.
+    fn find(&self, scope: &Scope, expr: &Expr) -> Option<Found> {
+        self.find_through(scope, expr, ALIASES)
+    }
+
+    fn find_through(&self, scope: &Scope, expr: &Expr, left: usize) -> Option<Found> {
+        let one = |ty, of| Some(Found::Structure(ty, of));
+        match expr {
+            Expr::Name(name) => match name.as_str() {
+                "_root" => {
+                    let top = self.top(scope.ty);
+                    one(top, (top != scope.ty).then(|| expr.clone()))
+                }
+                "_parent" => one(self.above[scope.ty]?, Some(expr.clone())),
+                "_" => {
+                    let field = self.structure(scope, name)?;
+                    one(self.read_by(scope.ty, field)?, Some(expr.clone()))
+                }
+                _ => self.find_in(scope, scope.ty, None, name, left),
+            },
+            Expr::Index(base, index) => match self.find_through(scope, base, left)? {
+                Found::Array(array) => {
+                    let base = Box::new(self.array_as(&array));
+                    let of = Expr::Index(base, index.clone());
+                    one(self.read_by(array.owner, array.field)?, Some(of))
+                }
+                Found::Structure(..) => None,
+            },
+            Expr::Member(base, name) => match self.find_through(scope, base, left)? {
+                Found::Array(array) => {
+                    let of = named_in(Some(self.array_as(&array)), name);
+                    let ends = matches!(name.as_str(), "first" | "last");
+                    let ty = self.read_by(array.owner, array.field)?;
+                    ends.then_some(Found::Structure(ty, Some(of)))
+                }
+                Found::Structure(ty, of) => match name.as_str() {
+                    "_root" if self.top(ty) == self.top(scope.ty) => {
+                        self.find_through(scope, &Expr::Name(name.clone()), left)
+                    }
+                    "_root" => one(self.top(ty), Some(named_in(of, name))),
+                    "_parent" => one(self.above[ty]?, Some(named_in(of, name))),
+                    _ => self.find_in(scope, ty, of, name, left),
+                },
+            },
+            _ => None,
+        }
+    }
+
+    /// The structure or the array of this name in a type. `of` is how the
+    /// structure of that type is named.
+    fn find_in(
+        &self,
+        scope: &Scope,
+        owner: usize,
+        of: Option<Expr>,
+        name: &str,
+        left: usize,
+    ) -> Option<Found> {
+        let ty = self.nodes[owner].ty;
+        if ty.params.iter().any(|param| param.id == name) {
+            return None;
+        }
+        let is = |attr: &Attr| attr.id.as_deref() == Some(name);
+        let field = ty.seq.iter().position(is);
+        if let Some(field) = field.or_else(|| self.instance_at(owner, name)) {
+            if self.attr_at(owner, field).repeat.is_some() {
+                return Some(Found::Array(Array { owner, field, of }));
+            }
+            let read = self.read_by(owner, field)?;
+            return Some(Found::Structure(read, Some(named_in(of, name))));
+        }
+        // A computed instance is what its value names.
+        let instance = ty.instances.iter().find(|instance| instance.id == name)?;
+        let InstanceBody::Value { value, .. } = &instance.body else {
+            return None;
+        };
+        let left = left.checked_sub(1)?;
+        match &of {
+            None => self.find_through(scope, value, left),
+            Some(of) => self.find_through(scope, &self.rebased(owner, of, value)?, left),
+        }
+    }
+
+    /// The name of the field, or of the instance, at a place of a type.
+    fn name_at(&self, ty: usize, place: usize) -> &'a str {
+        let ty = self.nodes[ty].ty;
+        match ty.seq.get(place) {
+            Some(attr) => attr.id.as_deref().unwrap_or_default(),
+            None => &ty.instances[place - ty.seq.len()].id,
+        }
+    }
+
+    /// The type of the structures that a field reads, when it is one type.
+    fn read_by(&self, ty: usize, field: usize) -> Option<usize> {
+        match &self.attr_at(ty, field).what {
+            What::User { path, .. } => self.find_type(ty, path),
+            _ => None,
+        }
+    }
+
+    /// An array as the expression names it.
+    fn array_as(&self, array: &Array) -> Expr {
+        named_in(array.of.clone(), self.name_at(array.owner, array.field))
+    }
+
+    /// An expression of a type as another type writes it, which names the
+    /// structure of the first `of`. Nothing for what cannot be written.
+    fn rebased(&self, owner: usize, of: &Expr, expr: &Expr) -> Option<Expr> {
+        let again = |expr: &Expr| self.rebased(owner, of, expr);
+        let boxed = |expr: &Expr| again(expr).map(Box::new);
+        let bytes = |bits: Option<u64>| {
+            let whole = bits.filter(|bits| bits % 8 == 0)?;
+            Some(Expr::Int(i128::from(whole / 8)))
+        };
+        Some(match expr {
+            Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) => expr.clone(),
+            // Enums, types and sizes are those the first type knows.
+            Expr::EnumLit { .. } => Expr::Int(i128::from(self.constant(owner, expr)?)),
+            Expr::SizeOf { ty, bits: false } => bytes(self.bits_of_name(owner, ty))?,
+            Expr::SizeOf { ty, bits: true } => Expr::Int(i128::from(self.bits_of_name(owner, ty)?)),
+            Expr::Member(base, name) if name == "_sizeof" => bytes(self.bits_of(owner, base))?,
+            Expr::Name(name) => match name.as_str() {
+                "_index" => expr.clone(),
+                "_sizeof" => bytes(self.bits_of_type(owner, &mut Vec::new()))?,
+                // The round of what is read again is not that of `of`.
+                _ if mentions(of, "_index") => return None,
+                _ => named_in(Some(of.clone()), name),
+            },
+            // What is left of the stream is the same wherever it is said:
+            // an element is read again up to the end of its own stream.
+            Expr::Member(..) if of_stream(expr, "eof") => expr.clone(),
+            Expr::Binary(BinOp::Sub, a, b) if of_stream(a, "size") && of_stream(b, "pos") => {
+                expr.clone()
+            }
+            Expr::Member(base, name) => Expr::Member(boxed(base)?, name.clone()),
+            Expr::Index(base, index) => Expr::Index(boxed(base)?, boxed(index)?),
+            Expr::Unary(op, inner) => Expr::Unary(*op, boxed(inner)?),
+            Expr::Binary(op, a, b) => Expr::Binary(*op, boxed(a)?, boxed(b)?),
+            Expr::Ternary(cond, a, b) => Expr::Ternary(boxed(cond)?, boxed(a)?, boxed(b)?),
+            Expr::Array(items) => Expr::Array(items.iter().map(again).collect::<Option<_>>()?),
+            Expr::Call(..) | Expr::Cast(..) => return None,
+        })
+    }
+
+    /// A number that a field of another place names, worked out here: for
+    /// an element that is read again.
+    fn at_home(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        let (of, mut frame) = scope.home.take().expect("an element read again");
+        let written = match &of {
+            None => Some(expr.clone()),
+            Some(of) => self.rebased(scope.ty, of, expr),
+        };
+        scope.swap(&mut frame);
+        // It runs where the element is, not before the field being written.
+        let ahead = std::mem::replace(&mut scope.ahead, false);
+        let value = match written {
+            Some(written) => self.num(scope, &written),
+            None => self.bad(scope, UNNAMED),
+        };
+        scope.ahead = ahead;
+        scope.swap(&mut frame);
+        scope.home = Some((of, frame));
+        value
+    }
+
+    /// The array an expression takes an element of, which element, and what
+    /// it asks of that element. The last such element of a chain.
+    fn pick<'e>(
+        &self,
+        scope: &Scope,
+        mut expr: &'e Expr,
+    ) -> Option<(&'e Expr, Pick<'e>, Vec<&'e str>)> {
+        let mut rest = Vec::new();
+        loop {
+            match expr {
+                Expr::Index(base, index) => {
+                    rest.reverse();
+                    return Some((base, Pick::At(index), rest));
+                }
+                Expr::Member(base, name) => {
+                    let pick = match name.as_str() {
+                        "first" => Some(Pick::First),
+                        "last" => Some(Pick::Last),
+                        _ => None,
+                    };
+                    if let Some(pick) = pick
+                        && let Some(Found::Array(_)) = self.find(scope, base)
+                    {
+                        rest.reverse();
+                        return Some((base, pick, rest));
+                    }
+                    rest.push(name.as_str());
+                    expr = base;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Why something has no element that the plan can read.
+    fn no_element(&self, scope: &Scope, base: &Expr) -> String {
+        if let Some(sort) = self.text_of(scope, base) {
+            return format!("expr/element of {sort}");
+        }
+        let mut named = base;
+        while let Expr::Member(base, _) | Expr::Index(base, _) = named {
+            named = base;
+        }
+        let ty = self.nodes[scope.ty].ty;
+        match named {
+            Expr::Cast(..) => "expr/cast".into(),
+            Expr::Array(_) => "expr/element of a list written out".into(),
+            Expr::Name(name) if ty.params.iter().any(|param| param.id == *name) => {
+                "expr/element of a parameter".into()
+            }
+            _ => "expr/element of an array".into(),
+        }
+    }
+
+    /// Where the elements of an array are at this point of the writing.
+    fn stage(&self, scope: &Scope, array: &Array) -> Option<Stage> {
+        if let Some(again) = &scope.again
+            && (again.owner, again.field) == (array.owner, array.field)
+            && again.of == array.of
+        {
+            return Some(Stage::Again);
+        }
+        if array.of.is_some() {
+            return Some(Stage::Past);
+        }
+        if array.field == scope.place() && scope.index.is_some() {
+            return Some(match scope.added {
+                true => Stage::After,
+                false => Stage::Before,
+            });
+        }
+        let after = self.nodes[scope.ty].ty.seq.len();
+        let read = match array.field.checked_sub(after) {
+            Some(instance) => scope.done.contains(&instance),
+            None => array.field < scope.read,
+        };
+        read.then_some(Stage::Past)
+    }
+
+    /// The same, once an instance that is not read yet is read before the
+    /// field being written.
+    fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
+        let after = self.nodes[scope.ty].ty.seq.len();
+        if let (None, Some(instance)) = (self.stage(scope, array), array.field.checked_sub(after)) {
+            self.reach(scope, instance);
+        }
+        self.stage(scope, array)
+    }
+
+    /// Whether an expression names the array whose element is being read
+    /// again.
+    fn found_again(&self, scope: &Scope, expr: &Expr) -> bool {
+        scope.again.is_some()
+            && match self.find(scope, expr) {
+                Some(Found::Array(array)) => self.stage(scope, &array) == Some(Stage::Again),
+                _ => false,
+            }
+    }
+
+    /// Where an array of this type starts or how many elements it has.
+    /// Asking for it is what makes the array keep it, the next time
+    /// everything is written.
+    fn part(&mut self, scope: &mut Scope, field: usize, name: &str) -> Num {
+        let (owner, of) = (scope.ty, None);
+        let Some(stage) = self.arrive(scope, &Array { owner, field, of }) else {
+            return self.bad(scope, "expr/field that is not read yet");
+        };
+        let key = (scope.ty, field);
+        if name == PLACE {
+            self.changed |= self.placed.insert(key);
+            return scope.places.get(&field).map_or(num(0), |kept| slot(*kept));
+        }
+        match stage {
+            Stage::Again | Stage::Before => self.name(scope, "_index"),
+            Stage::After => self.name(scope, "_index") + 1,
+            Stage::Past => {
+                self.changed |= self.counted.insert(key);
+                scope.counts.get(&field).cloned().unwrap_or(num(0))
+            }
+        }
+    }
+
+    /// A number of one element of an array.
+    fn element_of(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
+        let Some((base, pick, rest)) = self.pick(scope, whole) else {
+            unreachable!("an element of an array");
+        };
+        let fixed = matches!(pick, Pick::First | Pick::Last)
+            || matches!(pick, Pick::At(index) if matches!(index, Expr::Int(_)));
+        let array = match self.find(scope, base) {
+            Some(Found::Array(array)) => array,
+            // The structure above may know what is not known here.
+            _ if fixed && handed_whole(base) && matches!(anchor(base), "_parent" | "_root") => {
+                return self.outside(scope, whole);
+            }
+            _ => {
+                let construct = self.no_element(scope, base);
+                return self.bad(scope, construct);
+            }
+        };
+        let attr = self.attr_at(array.owner, array.field);
+        // What the element is asked for.
+        match (sort(&attr.what), &attr.what, &rest[..]) {
+            (None, _, [] | ["to_i"]) => {}
+            (None, _, [WHICH]) => return self.unlike(scope, "a number"),
+            (None, _, [name, ..]) => return self.bad(scope, format!("expr/method: {name}")),
+            (Some(sort), What::User { .. }, []) => {
+                return self.bad(scope, format!("expr/{sort} as a value"));
+            }
+            (_, What::User { .. }, [WHICH]) => return self.unlike(scope, "a structure"),
+            (_, What::User { .. }, names) if past_its_stream(names) => {
+                return self.bad(scope, "expr/stream of a structure, other than its size");
+            }
+            (_, What::User { .. }, _) => {}
+            (Some("a structure"), ..) => {
+                return self.bad(scope, "expr/field of a choice of types");
+            }
+            (Some(sort), ..) => return self.bad(scope, format!("expr/element that is {sort}")),
+        }
+        let member = (!rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
+        let Some(stage) = self.arrive(scope, &array) else {
+            return self.bad(scope, "expr/field that is not read yet");
+        };
+        let before = matches!(pick, Pick::At(index) if is_before(index));
+        let last = matches!(pick, Pick::Last);
+        match stage {
+            Stage::Again if before || last => return self.previous(scope, &array, member),
+            Stage::Again => {
+                let construct = "expr/element of the array it is in, other than the one before it";
+                return self.bad(scope, construct);
+            }
+            Stage::Before if before || last => return self.latest(scope, &array, &rest),
+            Stage::After | Stage::Past if last && array.of.is_none() => {
+                return self.latest(scope, &array, &rest);
+            }
+            _ => {}
+        }
+        // An element that is always the same is handed as any value of the
+        // structure that has the array.
+        let named = self.array_as(&array);
+        if fixed && array.of.is_some() && handed_whole(&named) {
+            let element = match pick {
+                Pick::At(index) => Expr::Index(Box::new(named.clone()), Box::new(index.clone())),
+                Pick::First => Expr::Index(Box::new(named.clone()), Box::new(Expr::Int(0))),
+                Pick::Last => named_in(Some(named.clone()), "last"),
+            };
+            let written = rest
+                .iter()
+                .fold(element, |base, name| named_in(Some(base), name));
+            let first = anchor(&written).to_string();
+            if let "_parent" | "_root" = first.as_str() {
+                return self.outside(scope, &written);
+            }
+            if let Some(field) = self.structure(scope, &first) {
+                let after = self.nodes[scope.ty].ty.seq.len();
+                if first != "_" && field >= after {
+                    self.reach(scope, field - after);
+                } else if first != "_" && field >= scope.read {
+                    return self.bad(scope, "expr/field that is not read yet");
+                }
+                return self.given_as(scope, field, strip(&written));
+            }
+        }
+        let index = match pick {
+            Pick::At(index) => index.clone(),
+            Pick::First => Expr::Int(0),
+            Pick::Last => {
+                let size = Box::new(named_in(Some(named.clone()), "size"));
+                Expr::Binary(BinOp::Sub, size, Box::new(Expr::Int(1)))
+            }
+        };
+        // The constants the value may be are those of the value alone.
+        let among = std::mem::take(&mut scope.among);
+        let place = self.num(scope, &named_in(Some(named.clone()), PLACE));
+        let count = self.num(scope, &named_in(Some(named), "size"));
+        let mut index = self.num(scope, &index);
+        if reads_here(&index) {
+            let kept = scope.borrow();
+            scope.before.push(set(kept, index));
+            index = slot(kept);
+        }
+        let value = match scope.slots > MAX_SLOTS {
+            // Refused where the rule ends: nothing more is worth writing.
+            true => num(0),
+            false => self.fetch(scope, array, [place, count, index], member, &among),
+        };
+        scope.among = among;
+        value
+    }
+
+    /// The number of the last element that was read, or of the one before
+    /// the element being read: its slot still has it.
+    fn latest(&mut self, scope: &mut Scope, array: &Array, rest: &[&str]) -> Num {
+        let attr = self.attr_at(array.owner, array.field);
+        let name = self.name_at(array.owner, array.field);
+        let value = match sort(&attr.what) {
+            None => {
+                self.changed |= self.kept.insert((scope.ty, name.to_string()));
+                scope.held.get(name).map_or(num(0), |held| slot(*held))
+            }
+            _ => self.given(scope, array.field, rest),
+        };
+        let count = self.part(scope, array.field, "size");
+        scope.demand(count.above(0), Vec::new());
+        value
+    }
+
+    /// The same while the array is being read again. That there is one was
+    /// checked when the array was first read.
+    fn previous(&mut self, scope: &mut Scope, array: &Array, member: Option<Expr>) -> Num {
+        let value = match member {
+            None => scope.again.as_ref().and_then(|again| again.number),
+            Some(member) => {
+                self.want(scope, array, &member);
+                Some(self.member_again(scope, &member))
+            }
+        };
+        if let Some(again) = &mut scope.again {
+            again.chained = true;
+        }
+        value.map_or(num(0), slot)
+    }
+
+    /// The slot that takes a value of the structure being read again.
+    fn member_again(&mut self, scope: &mut Scope, member: &Expr) -> usize {
+        let known = scope.again.as_ref().and_then(|again| again.member(member));
+        known.unwrap_or_else(|| {
+            let kept = scope.borrow_for_long();
+            let again = scope.again.as_mut().expect("an element read again");
+            again.members.push((member.clone(), kept));
+            kept
+        })
+    }
+
+    /// Makes the structures of an array give a value back, the next time
+    /// everything is written.
+    fn want(&mut self, scope: &Scope, array: &Array, member: &Expr) {
+        let Some(callee) = self.read_by(array.owner, array.field) else {
+            return;
+        };
+        let mut wanted = vec![member.clone()];
+        if self.may_miss(array, member) {
+            wanted.push(there(member.clone()));
+        }
+        for value in wanted {
+            self.hand_on(scope, callee, &value);
+            let gives = self.gives.entry(callee).or_default();
+            if !gives.contains(&value) {
+                gives.push(value);
+                self.changed = true;
+            }
+        }
+    }
+
+    /// Whether a value of the structures of an array may need an element
+    /// that is not there.
+    fn may_miss(&self, array: &Array, member: &Expr) -> bool {
+        self.read_by(array.owner, array.field)
+            .is_some_and(|callee| self.doubtful.contains(&(callee, member.to_string())))
+    }
+
+    /// Reads an element again from its bytes: the array starts at `place`
+    /// and has `count` elements.
+    fn fetch(
+        &mut self,
+        scope: &mut Scope,
+        array: Array,
+        [place, count, index]: [Num; 3],
+        member: Option<Expr>,
+        among: &BTreeSet<i64>,
+    ) -> Num {
+        let attr = self.attr_at(array.owner, array.field);
+        if let What::Bits { .. } = attr.what {
+            return self.bad(scope, "bits/repeated");
+        }
+        let value = scope.borrow();
+        let mut members = Vec::new();
+        let mut sure = None;
+        if let Some(member) = &member {
+            scope.among = among.clone();
+            self.want(scope, &array, member);
+            scope.among.clear();
+            members.push((member.clone(), value));
+            if self.may_miss(&array, member) {
+                let kept = scope.borrow();
+                members.push((there(member.clone()), kept));
+                sure = Some(kept);
+            }
+        }
+        let number = member.is_none().then_some(value);
+        let again = Again {
+            owner: array.owner,
+            field: array.field,
+            of: array.of.clone(),
+            number,
+            members,
+            chained: false,
+        };
+        // The stream an instance is read in, as it is named here.
+        let ty = self.nodes[array.owner].ty;
+        let instance = array.field.checked_sub(ty.seq.len());
+        let io = instance.and_then(|index| match &ty.instances[index].body {
+            InstanceBody::Read { io, .. } => self.other_stream(array.owner, io.as_ref()),
+            InstanceBody::Value { .. } => None,
+        });
+        let io = match (io, &array.of) {
+            (Some(io), Some(of)) => match self.rebased(array.owner, of, io) {
+                Some(io) => Some(io),
+                None => return self.bad(scope, UNNAMED),
+            },
+            (io, _) => io.cloned(),
+        };
+        let stream = io
+            .as_ref()
+            .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
+        let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
+        let single = Attr {
+            repeat: None,
+            cond: None,
+            ..attr.clone()
+        };
+        let bits = self.bits_of_field(array.owner, &single, &mut Vec::new());
+        let size = bits.filter(|bits| bits % 8 == 0 && !chained);
+        let size = size.and_then(|bits| i64::try_from(bits / 8).ok());
+        // An element is read again up to where its stream ends. A number of
+        // a known size does not ask where that is.
+        let end = match (&array.of, number, size) {
+            (_, Some(_), Some(size)) => place.clone() + index.clone() * size + size,
+            _ if io.is_some() => self.num(scope, &named_in(io, END)),
+            (None, ..) => self.num(scope, &of_io(None, END)),
+            (Some(of), ..) => self.num(scope, &of_io(Some(of.clone()), END)),
+        };
+        let there = num(0).at_most(index.clone()) & index.clone().below(count);
+        let read = match size {
+            Some(size) => {
+                one.splice(0..0, round.map(|round| set(round, index.clone())));
+                at(place + index * size, end, Op::Seq(one))
+            }
+            None => {
+                one.extend(round.map(|round| set(round, slot(round) + 1)));
+                let mut ops: Vec<Op> = round.map(|round| set(round, 0)).into_iter().collect();
+                ops.push(times(index + 1, Op::Seq(one)));
+                at(place, end, Op::Seq(ops))
+            }
+        };
+        if scope.doubt.is_some() {
+            scope.before.push(set(value, 0));
+        }
+        // Its fields were recorded when the array was read.
+        scope.demand(there, vec![ahead(read)]);
+        if let Some(sure) = sure {
+            scope.demand(slot(sure), Vec::new());
+        }
+        slot(value)
+    }
+
+    /// What reads one element again, the slot that counts the elements when
+    /// it is needed, and whether an element depends on the one before it.
+    fn element_again(
+        &mut self,
+        scope: &mut Scope,
+        attr: &'a Attr,
+        again: Again,
+        stream: Option<Num>,
+    ) -> (Vec<Op>, Option<usize>, bool) {
+        let name = self.name_at(again.owner, again.field);
+        let after = self.nodes[again.owner].ty.seq.len();
+        // The order of a type may be computed by one around it: it is known
+        // here when the same type computes it for both.
+        let by = |ty: usize| self.endian(ty).map(|(by, _)| by);
+        let order = match self.endian(again.owner) {
+            Some((_, Endian::Fixed(order))) => Some(*order),
+            _ if by(again.owner) == by(scope.ty) => scope.order,
+            _ => None,
+        };
+        let mut frame = Frame {
+            ty: again.owner,
+            order,
+            read: again.field.min(after),
+            reading: Some(again.field).filter(|field| *field >= after),
+            stream,
+            own: false,
+            added: false,
+            it: It::Nothing,
+            bits: None,
+            at: format!("{}/{name}", self.nodes[again.owner].path),
+        };
+        scope.swap(&mut frame);
+        let (of, number) = (again.of.clone(), again.number);
+        let outer_index = scope.index.replace(None);
+        let outer_ops = std::mem::take(&mut scope.before);
+        let outer = scope.again.replace(again);
+        scope.home = Some((of, frame));
+        let ops = self.element(scope, attr, &attr.what, number);
+        let (_, mut frame) = scope.home.take().expect("an element read again");
+        let again = std::mem::replace(&mut scope.again, outer);
+        scope.before = outer_ops;
+        let index = std::mem::replace(&mut scope.index, outer_index);
+        scope.swap(&mut frame);
+        let chained = again.is_some_and(|again| again.chained);
+        (ops, index.flatten(), chained)
+    }
+
+    /// A value that a type gives back or is handed, which `key` is for that
+    /// type: it is worked out whether it is used or not, so an element that
+    /// is not there is said by a second number.
+    fn handed(&mut self, scope: &mut Scope, ty: usize, key: &Expr, expr: &Expr) -> Num {
+        let (asks, key, expr) = match (key, expr) {
+            (Expr::Member(key, name), Expr::Member(expr, _)) if name == THERE => {
+                (true, &**key, &**expr)
+            }
+            _ => (false, key, expr),
+        };
+        let known = scope.handed.iter().find(|(known, ..)| known == expr);
+        let known = known.map(|(_, value, sure)| (value.clone(), sure.clone()));
+        let (value, sure) = known.unwrap_or_else(|| {
+            let outer_ops = std::mem::take(&mut scope.before);
+            let outer = scope.doubt.replace(None);
+            let value = self.num(scope, expr);
+            let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
+            let ops = std::mem::replace(&mut scope.before, outer_ops);
+            let sure = sure.map_or(num(1), |kept| {
+                self.changed |= self.doubtful.insert((ty, key.to_string()));
+                scope.before.push(set(kept, 1));
+                slot(kept)
+            });
+            let mut guarded = Op::Seq(ops.clone());
+            guard(&mut guarded);
+            if guarded != Op::Seq(ops.clone()) {
+                self.refuse(scope, HANDED);
+            }
+            scope.before.extend(ops);
+            let known = (expr.clone(), value.clone(), sure.clone());
+            scope.handed.push(known);
+            (value, sure)
+        });
+        match asks {
+            true => sure,
+            false => value,
+        }
+    }
+
+    /// Refuses an element that is read again by the rule of a structure
+    /// inside that element: reading each one again would read again those
+    /// inside it, and so on.
+    fn refuse_endless(&mut self) {
+        let called = |rule: &Option<Rule>| {
+            let mut found = Vec::new();
+            rule.iter().for_each(|rule| calls(&rule.body, &mut found));
+            found
+        };
+        let called: Vec<Vec<usize>> = self.rules.iter().map(called).collect();
+        for (reader, element, at) in std::mem::take(&mut self.again) {
+            let (mut seen, mut todo) = (BTreeSet::new(), vec![element]);
+            while let Some(rule) = todo.pop() {
+                if seen.insert(rule) {
+                    todo.extend(&called[rule]);
+                }
+            }
+            if seen.contains(&reader) {
+                let construct = "expr/element read again inside itself";
+                self.refused.insert(unsupported(&at, construct));
+            }
+        }
     }
 
     // Bytes and strings.
@@ -1801,6 +2871,11 @@ impl<'a> Lowerer<'a> {
     /// What is looked for in the bytes ahead of a field of bytes or a
     /// string: what it must be, then which constant it is.
     fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        let compared = self.compared.get(&(scope.ty, scope.place())).cloned();
+        let checked = |valid: &Valid| valid.eq.is_some() || !valid.any_of.is_empty();
+        if compared.is_none() && !attr.valid.as_ref().is_some_and(checked) {
+            return Vec::new();
+        }
         let sort = sort(&attr.what).unwrap_or_default();
         let zero_ended = matches!(
             attr.what,
@@ -1823,6 +2898,7 @@ impl<'a> Lowerer<'a> {
             }
         };
         let mut ops = Vec::new();
+        scope.flush(&mut ops);
         if let Some(valid) = &attr.valid {
             let any = Some(&valid.any_of[..]).filter(|any| !any.is_empty());
             for allowed in [valid.eq.as_ref().map(std::slice::from_ref), any] {
@@ -1839,8 +2915,7 @@ impl<'a> Lowerer<'a> {
                 ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
             }
         }
-        let compared = self.compared.get(&(scope.ty, scope.place()));
-        if let Some(compared) = compared.cloned() {
+        if let Some(compared) = compared {
             let next = scope.which.get(&scope.place()).copied();
             let kept = next.unwrap_or_else(|| scope.take());
             scope.which.insert(scope.place(), kept);
@@ -1916,6 +2991,9 @@ impl<'a> Lowerer<'a> {
             let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
             return self.bad(scope, construct);
         }
+        if scope.home.is_some() {
+            return self.at_home(scope, expr);
+        }
         scope.depth += 1;
         let value = self.value(scope, expr);
         scope.depth -= 1;
@@ -1952,15 +3030,20 @@ impl<'a> Lowerer<'a> {
             // One or the other without a branch: the condition is 0 or 1.
             Expr::Ternary(cond, then, other) => {
                 let cond = self.num(scope, cond);
+                let refused = cond.clone().is(0);
+                let mark = scope.mark();
                 let then = self.num(scope, then);
+                scope.only(mark, &cond);
+                let mark = scope.mark();
                 let other = self.num(scope, other);
+                scope.only(mark, &refused);
                 let then = under(then, &cond);
-                let other = under(other, &cond.clone().is(0));
+                let other = under(other, &refused);
                 other.clone() + (then - other) * cond
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
             Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
-            Expr::Index(..) => self.bad(scope, "expr/element of an array"),
+            Expr::Index(..) => self.element_of(scope, expr),
             Expr::Cast(..) => self.bad(scope, "expr/cast"),
             Expr::SizeOf { ty, bits: false } => {
                 let bits = self.bits_of_name(scope.ty, ty);
@@ -1991,12 +3074,18 @@ impl<'a> Lowerer<'a> {
                 _ => a % self.num(scope, b),
             };
         }
-        let (a, mut b) = (self.num(scope, a), self.num(scope, b));
+        let a = self.num(scope, a);
+        let mark = scope.mark();
+        let mut b = self.num(scope, b);
         // The right side is only worked out when the left leaves it open.
-        match op {
-            BinOp::And => b = under(b, &a),
-            BinOp::Or => b = under(b, &a.clone().is(0)),
-            _ => {}
+        let open = match op {
+            BinOp::And => Some(a.clone()),
+            BinOp::Or => Some(a.clone().is(0)),
+            _ => None,
+        };
+        if let Some(open) = open {
+            scope.only(mark, &open);
+            b = under(b, &open);
         }
         match op {
             BinOp::Add => a + b,
@@ -2032,7 +3121,7 @@ impl<'a> Lowerer<'a> {
             "_index" => match scope.index {
                 Some(Some(counter)) => slot(counter),
                 Some(None) => {
-                    let counter = scope.take();
+                    let counter = scope.borrow_for_long();
                     scope.index = Some(Some(counter));
                     slot(counter)
                 }
@@ -2109,16 +3198,27 @@ impl<'a> Lowerer<'a> {
             return self.bad(scope, "instance/defined by itself");
         }
         scope.expanding.push(instance.id.clone());
+        let mark = scope.mark();
         let mut value = self.num(scope, value);
-        // Kaitai does not divide when the `if` of the instance says no.
+        // Kaitai does not divide, nor look for an element, when the `if` of
+        // the instance says no.
         if let Some(cond) = cond
-            && divides(&value)
+            && (divides(&value) || scope.before.len() > mark.0)
         {
+            let ops = scope.before.split_off(mark.0);
+            let slots = scope.busy[mark.1..].to_vec();
             let cond = self.num(scope, cond);
+            scope.only_these(ops, &slots, &cond);
             value = under(value, &cond);
         }
         scope.expanding.pop();
-        if scope.ahead && moves(&value) {
+        let moved = || scope.before[mark.0..].iter().any(moved);
+        if scope.ahead && (moves(&value) || moved()) {
+            // It is kept before the field, whether it is used there or not.
+            if scope.before.len() > mark.0 {
+                let construct = "expr/element in an instance that depends on where the stream is";
+                return self.bad(scope, construct);
+            }
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
             scope.early.push(set(kept, value));
@@ -2147,6 +3247,12 @@ impl<'a> Lowerer<'a> {
                 _ => return self.unlike(scope, "a computed value"),
             }
         }
+        if name == "size" && self.found_again(scope, base) {
+            return self.name(scope, "_index");
+        }
+        if self.pick(scope, whole).is_some() {
+            return self.element_of(scope, whole);
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
@@ -2159,6 +3265,7 @@ impl<'a> Lowerer<'a> {
                 "eof" => Num::Left.is(0),
                 "pos" => Num::Pos - self.start(scope),
                 "size" => Num::Pos + Num::Left - self.start(scope),
+                END => Num::Pos + Num::Left,
                 _ => self.bad(scope, format!("expr/stream: {name}")),
             };
         }
@@ -2204,6 +3311,12 @@ impl<'a> Lowerer<'a> {
                 return value;
             }
         }
+        if let "size" | PLACE = name
+            && let Some(Found::Array(array)) = self.find(scope, base)
+            && array.of.is_none()
+        {
+            return self.part(scope, array.field, name);
+        }
         let construct = self.member_of(scope, base, name);
         self.bad(scope, construct)
     }
@@ -2236,20 +3349,20 @@ impl<'a> Lowerer<'a> {
     fn given(&mut self, scope: &mut Scope, field: usize, names: &[&str]) -> Num {
         // The stream of a structure is the one it was read from: where that
         // stream is by now is not something the structure knew when it ended.
-        let stream = names.iter().position(|name| *name == "_io");
-        if stream.is_some_and(|at| !matches!(names[at + 1..], ["size" | START])) {
+        if past_its_stream(names) {
             return self.bad(scope, "expr/stream of a structure, other than its size");
         }
+        self.given_as(scope, field, members(names))
+    }
+
+    /// As [`Lowerer::given`], for a value as the structure writes it.
+    fn given_as(&mut self, scope: &mut Scope, field: usize, value: Expr) -> Num {
         let What::User { path, .. } = &self.attr_at(scope.ty, field).what else {
             unreachable!("a field that holds one structure");
         };
         let Some(callee) = self.find_type(scope.ty, path) else {
             return self.bad(scope, "type/not found");
         };
-        let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
-        let value = names[1..]
-            .iter()
-            .fold(Expr::Name(names[0].to_string()), member);
         for asked in [
             self.gives.entry(callee).or_default(),
             self.asked.entry((scope.ty, field)).or_default(),
@@ -2261,11 +3374,20 @@ impl<'a> Lowerer<'a> {
         }
         self.hand_on(scope, callee, &value);
         let kept = |(at, of, _): &&(usize, Expr, usize)| *at == field && *of == value;
-        scope
-            .members
-            .iter()
-            .find(kept)
-            .map_or(num(0), |(.., kept)| slot(*kept))
+        let found = match scope.members.iter().find(kept) {
+            Some((.., kept)) => slot(*kept),
+            // Of the element before the one being read: the call that keeps
+            // it comes next.
+            None if field == scope.place() && scope.index.is_some() && !scope.added => {
+                slot(scope.member(field, &value))
+            }
+            None => num(0),
+        };
+        if self.doubtful.contains(&(callee, value.to_string())) {
+            let there = self.given_as(scope, field, there(value));
+            scope.demand(there, Vec::new());
+        }
+        found
     }
 
     /// Why a member of something is not a number the plan can compute.
@@ -2314,15 +3436,22 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where the stream of this rule starts, as a position in the input.
-    fn start(&mut self, scope: &Scope) -> Num {
-        let io = Box::new(Expr::Name("_io".into()));
-        self.need(scope, Expr::Member(io, START.into()))
+    fn start(&mut self, scope: &mut Scope) -> Num {
+        let start = of_io(None, START);
+        match scope.home {
+            Some(_) => self.num(scope, &start),
+            None => self.need(scope, start),
+        }
     }
 
     /// The slot of a value the rule is given. Asking for a new one is what
     /// makes callers pass it, the next time everything is written.
-    fn need(&mut self, scope: &Scope, value: Expr) -> Num {
+    fn need(&mut self, scope: &mut Scope, value: Expr) -> Num {
         self.hand_on(scope, scope.ty, &value);
+        if self.doubtful.contains(&(scope.ty, value.to_string())) {
+            let there = self.need(scope, there(value.clone()));
+            scope.demand(there, Vec::new());
+        }
         let params = self.nodes[scope.ty].ty.params.len();
         let needs = self.needs.entry(scope.key).or_default();
         if let Some(index) = needs.iter().position(|need| *need == value) {
@@ -2337,6 +3466,8 @@ impl<'a> Lowerer<'a> {
 fn nothing() -> Op {
     Op::Seq(Vec::new())
 }
+
+const UNNAMED: &str = "expr/element that takes what cannot be named from here";
 
 const HANDED: &str = "expr/division handed to another structure";
 
@@ -2576,7 +3707,7 @@ fn chain(expr: &Expr) -> Option<Vec<&str>> {
 /// The name a chain of members starts from.
 fn anchor(expr: &Expr) -> &str {
     match expr {
-        Expr::Member(base, _) => anchor(base),
+        Expr::Member(base, _) | Expr::Index(base, _) => anchor(base),
         Expr::Name(name) => name,
         _ => "",
     }
@@ -2588,6 +3719,8 @@ fn strip(expr: &Expr) -> Expr {
     match expr {
         Expr::Member(base, name) if matches!(**base, Expr::Name(_)) => Expr::Name(name.clone()),
         Expr::Member(base, name) => Expr::Member(Box::new(strip(base)), name.clone()),
+        // Only an element with a constant for index is handed.
+        Expr::Index(base, index) => Expr::Index(Box::new(strip(base)), index.clone()),
         other => other.clone(),
     }
 }
@@ -2596,6 +3729,108 @@ fn strip(expr: &Expr) -> Expr {
 fn of_stream(expr: &Expr, member: &str) -> bool {
     matches!(expr, Expr::Member(base, name)
         if name == member && matches!(&**base, Expr::Name(io) if io == "_io"))
+}
+
+/// The first name, then each as a member of what comes before.
+fn members(names: &[&str]) -> Expr {
+    let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
+    let first = Expr::Name(names[0].to_string());
+    names[1..].iter().fold(first, member)
+}
+
+/// Whether names ask a structure for something of its stream other than
+/// what stays true once the structure is read.
+fn past_its_stream(names: &[&str]) -> bool {
+    let stream = names.iter().position(|name| *name == "_io");
+    stream.is_some_and(|at| !matches!(names[at + 1..], ["size" | START | END]))
+}
+
+/// Whether every element a value needs is there, as a value itself.
+fn there(value: Expr) -> Expr {
+    Expr::Member(Box::new(value), THERE.into())
+}
+
+/// This member of a structure, or this name in the one being written.
+fn named_in(of: Option<Expr>, name: &str) -> Expr {
+    match of {
+        Some(of) => Expr::Member(Box::new(of), name.into()),
+        None => Expr::Name(name.into()),
+    }
+}
+
+/// Whether an array is named by names and constants alone: the structure
+/// that has it can then name its elements by itself.
+fn handed_whole(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) => true,
+        Expr::Member(base, _) => handed_whole(base),
+        Expr::Index(base, index) => matches!(**index, Expr::Int(_)) && handed_whole(base),
+        _ => false,
+    }
+}
+
+/// Whether an index is that of the element before the one being read.
+fn is_before(index: &Expr) -> bool {
+    matches!(index, Expr::Binary(BinOp::Sub, a, b)
+        if matches!(&**a, Expr::Name(name) if name == "_index") && **b == Expr::Int(1))
+}
+
+/// This member of the stream of a structure.
+fn of_io(of: Option<Expr>, name: &str) -> Expr {
+    named_in(Some(named_in(of, "_io")), name)
+}
+
+/// Whether an expression has this name in it.
+fn mentions(expr: &Expr, sought: &str) -> bool {
+    let any = |items: &[Expr]| items.iter().any(|item| mentions(item, sought));
+    match expr {
+        Expr::Name(name) => name == sought,
+        Expr::Member(base, _) | Expr::Cast(base, _) | Expr::Unary(_, base) => {
+            mentions(base, sought)
+        }
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => mentions(a, sought) || mentions(b, sought),
+        Expr::Ternary(a, b, c) => [a, b, c].iter().any(|item| mentions(item, sought)),
+        Expr::Call(base, _, args) => mentions(base, sought) || any(args),
+        Expr::Array(items) => any(items),
+        _ => false,
+    }
+}
+
+/// Adds the rules that an operation calls.
+fn calls(op: &Op, found: &mut Vec<usize>) {
+    match op {
+        Op::Seq(items) | Op::Choice(items) => items.iter().for_each(|item| calls(item, found)),
+        Op::Many { body, .. }
+        | Op::Times { body, .. }
+        | Op::Sub { body, .. }
+        | Op::At { body, .. }
+        | Op::Field { body, .. }
+        | Op::Ahead(body)
+        | Op::Not(body)
+        | Op::Also(body) => calls(body, found),
+        Op::Switch { cases, default, .. } => {
+            cases.iter().for_each(|case| calls(&case.body, found));
+            default.iter().for_each(|body| calls(body, found));
+        }
+        Op::Call { rule, .. } => found.push(*rule),
+        Op::Lit(_)
+        | Op::Byte(_)
+        | Op::Run { .. }
+        | Op::Prim { .. }
+        | Op::Skip(_)
+        | Op::Let { .. }
+        | Op::Check(_)
+        | Op::End => {}
+    }
+}
+
+/// Whether a number depends on where it is worked out.
+fn reads_here(value: &Num) -> bool {
+    match value {
+        Num::Pos | Num::Left | Num::Peek(_) => true,
+        Num::Bin(_, a, b) => reads_here(a) || reads_here(b),
+        Num::Const(_) | Num::Slot(_) => false,
+    }
 }
 
 /// Whether a number depends on how much of the view is left.
@@ -2615,6 +3850,22 @@ fn moves(value: &Num) -> bool {
         Num::Bin(NumOp::Add, a, b) if (&**a, &**b) == (&Num::Pos, &Num::Left) => false,
         Num::Bin(_, a, b) => moves(a) || moves(b),
         Num::Const(_) | Num::Slot(_) => false,
+    }
+}
+
+/// Whether what an operation works out where it stands is such a number.
+fn moved(op: &Op) -> bool {
+    match op {
+        Op::Seq(items) => items.iter().any(moved),
+        Op::Ahead(body) => moved(body),
+        Op::Switch { on, cases, default } => {
+            moves(on)
+                || cases.iter().any(|case| moved(&case.body))
+                || default.iter().any(|body| moved(body))
+        }
+        Op::Let { value, .. } | Op::Check(value) => moves(value),
+        Op::At { pos, end, .. } => moves(pos) || moves(end),
+        _ => false,
     }
 }
 

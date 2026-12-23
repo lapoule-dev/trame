@@ -31,11 +31,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **162** | **83.5 %** |
-| of which nothing is left unread | 133 | 68.6 % |
-| Refused | 32 | 16.5 % |
+| **Lowered to a plan** | **168** | **86.6 %** |
+| of which nothing is left unread | 141 | 72.7 % |
+| Refused | 26 | 13.4 % |
 
-Seven measures were taken, each with the command above:
+Eight measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -46,6 +46,7 @@ Seven measures were taken, each with the command above:
 | With divisions | 138 (71.1 %) | 70 |
 | With bytes and strings compared with constants | 152 (78.4 %) | 79 |
 | With instances read at a position | 162 (83.5 %) | 133 |
+| With elements of arrays and their number | 168 (86.6 %) | 141 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -56,7 +57,9 @@ or chosen on, were the third to the fifth lines of what stood in the way
 at the fifth measure; 14 more descriptions are lowered with them. An
 instance read at a position, named in an expression, stood in the way of
 15, and alone in the way of 10; and 54 plans that left instances unread
-now read them all.
+now read them all. An element of an array stood in the way of 16, its
+last element of 4 and its number of 3; 6 more descriptions are lowered
+with them.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -70,11 +73,12 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 29 of the 162 plans leave
-some unread. What keeps them out, most often first: an element of an
-array, an instance with no position, a value of a structure that is still
-being read, a division handed to another structure, a size that is not
-fixed, `zlib`, and more numbers to keep than a rule has slots for.
+expression needs it, and the plan says which: 27 of the 168 plans leave
+some unread. At the seventh measure, when they were 29 of 162, what kept
+them out was, most often first: an element of an array, an instance with
+no position, a value of a structure that is still being read, a division
+handed to another structure, a size that is not fixed, `zlib`, and more
+numbers to keep than a rule has slots for. The first of these is gone.
 
 ## What stands in the way
 
@@ -82,16 +86,55 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| An element of an array, in an expression (`entries[0]`) | 16 | 5 |
-| A cast (`.as<type>`) | 7 | 1 |
-| The last element of an array | 4 | 1 |
+| A cast (`.as<type>`) | 7 | 5 |
 | A bit field under a condition | 3 | 3 |
 | `zlib` | 3 | 2 |
+| Parameters on the first type | 3 | 1 |
+| A check on a structure | 3 | 0 |
 
-Then come the size of an array (3 descriptions) and checks on a structure
-(3). Three descriptions take parameters on their first type: they are
-written to be used by another description, and nobody calls them here. A
-string turned into a number (`to_i`) stands in the way of 2.
+The three descriptions that take parameters on their first type are
+written to be used by another description, and nobody calls them here.
+Then come, with 2 descriptions each: bit fields in a choice of types or
+repeated, an element of bytes, a member of a parameter, a part of a
+string, a string turned into a number. One description, `rpm`, needs 18
+numbers kept where a rule has 16 slots.
+
+## Arrays as values
+
+An element of an array (`entries[i]`, `entries.first`, `entries.last`)
+and the number of its elements (`entries.size`) are lowered since the
+eighth measure, for numbers and for the members of structures, under the
+three kinds of repetition, and for arrays inside elements
+(`rows[i].cells[j]`).
+
+A plan has no memory for the elements of an array. It keeps where the
+array starts and how many elements it has, and an element that an
+expression names is read again from its bytes, without its fields. When
+every element has one size known before anything is read, its place is
+computed; otherwise the elements before it are read again first, so
+naming each element of such an array in turn costs the square of its
+length. Two elements need no reading: the last one read, and the one
+before the element being read (`entries[_index - 1]`), whose numbers are
+still where the repetition put them.
+
+An array may be named from elsewhere: of a structure read before
+(`header.entries[i].len`), of the one above (`_parent.entries[i]`), of
+the first (`_root.entries[i]`), through a computed instance, and an array
+that is an instance read at a position.
+
+An element that is not there is no match only where Kaitai looks for it:
+not in the side of `?:`, `and` or `or` that is left alone, nor in an
+instance whose `if` does not hold. A value that one structure works out
+for another carries a second number that says whether its element was
+there, and only what uses the value fails.
+
+Refused by name: the least and the greatest element; an element that is a
+string or a float; an element of bytes, of a string, of a parameter or of
+a list written out; an element of the array being read other than the
+one before; an element read again by a structure inside that element,
+which would cost without end; an element whose reading takes what cannot
+be named from where it is asked; and an element in a computed instance
+that depends on where the stream is.
 
 ## Instances read at a position
 
@@ -233,6 +276,11 @@ These are stated in `trame_core::lower` and tested:
 - Structures that instances put inside one another without end, as a
   directory that holds itself, go as deep as an engine goes, which is an
   error and not an answer.
+- An array that is not read because its `if` does not hold has no
+  element and its number is 0; Kaitai stops with an error there.
+- A repetition whose element reads no byte does not match: every round
+  of a plan must move forward. Real files have such elements: a page of
+  an Ogg file with a segment of length 0.
 - A type whose sequence ends inside a byte is read only from a stream it
   has to itself (a field with a size). In a stream that goes on, Kaitai
   lets the next bit field start from the middle of that byte: this is
@@ -266,7 +314,16 @@ These are stated in `trame_core::lower` and tested:
 - Instances are tested on bytes for each thing a position and an `io` may
   be, read before the field that names them, under each byte order, in
   cycles of definitions, and in the data.
-- The plans of 100 formats are run on real files by both engines, which
+- Arrays are tested on bytes for each form, each kind of repetition, each
+  place an array may be named from, both bounds of an index, and each
+  refusal by name.
+- 21 050 descriptions made from those of the gallery by changing
+  expressions at random were handed to `trame check` with an empty file.
+  More than 10 700 reached the lowering, and 4 637 of those became plans
+  that were run. None made the command stop otherwise than with an answer
+  or a refusal. The tool that makes them is not in the repository: this
+  is a check that was made, not a measure that can be made again.
+- The plans of 103 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was
