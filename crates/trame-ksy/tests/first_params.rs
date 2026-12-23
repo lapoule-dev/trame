@@ -566,12 +566,7 @@ fn without_values_the_first_type_is_refused_by_the_name_it_was() {
         at: "t".into(),
         construct: NEEDS_VALUES.into(),
     };
-    // What needs a constant is refused with it: the parameter is none yet.
-    let case = Unsupported {
-        at: "t/other".into(),
-        construct: "switch/case that is not a constant".into(),
-    };
-    assert_eq!(without.unwrap_err(), [of_type, case]);
+    assert_eq!(without.unwrap_err(), [of_type]);
     assert_eq!(with, Ok(true));
     assert_eq!(lowered(&[]).1, Err(3));
 }

@@ -3387,16 +3387,8 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/a number compared with a string",
         ),
         (
-            "    type:\n      switch-on: n\n      cases:\n        n: u1",
-            "switch/case that is not a constant",
-        ),
-        (
-            "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        text: u1",
-            "switch/case that is not a constant",
-        ),
-        (
             "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        1: u1",
-            "switch/case that is not a constant",
+            "expr/a string compared with no constant",
         ),
         (
             "    type:\n      switch-on: n\n      cases:\n        1: str",

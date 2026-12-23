@@ -1662,7 +1662,6 @@ seq:
         "    type: u1\n    repeat: expr\n    repeat-expr: real",
         "    type: u1\n    repeat: expr\n    repeat-expr: real * 2",
         "    type: u1\n    repeat: until\n    repeat-until: real",
-        "    type:\n      switch-on: real\n      cases:\n        1: u1",
         "    type: u1\n    valid:\n      expr: real",
     ] {
         assert_eq!(

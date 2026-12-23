@@ -786,8 +786,7 @@ impl<'a> Lowerer<'a> {
                     let body = Op::Seq(self.elements(scope, attr, repeat, of(what, run, 0)));
                     match key {
                         None => default = Some(body),
-                        Some(Some(key)) => cases.push(case(key, body)),
-                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
+                        Some(key) => cases.push(case(key, body)),
                     }
                 }
                 // An element that reads nothing is no round.

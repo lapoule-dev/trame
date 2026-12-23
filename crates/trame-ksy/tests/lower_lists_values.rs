@@ -255,3 +255,226 @@ fn a_float_of_a_list_is_no_integer() {
         );
     }
 }
+
+/// What a field chosen by its type is on these bytes, as JSON. Nothing
+/// when they are no match.
+#[track_caller]
+fn chosen(fields: &str, on: &str, cases: &str, more: &str, input: &[u8]) -> Option<String> {
+    let source = format!(
+        "meta: {{id: t, endian: le}}\nseq:\n{fields}  - {{id: z, type: {{switch-on: '{on}', cases: {{{cases}}}}}}}\n{more}"
+    );
+    let data = read(&source, input)?;
+    let at = data.find(r#""z":"#).map(|at| at + 4);
+    Some(at.map_or(String::new(), |at| {
+        let rest = &data[at..];
+        let end = rest.find([',', '}']).unwrap_or(rest.len());
+        rest[..end].to_string()
+    }))
+}
+
+#[test]
+fn a_choice_made_on_a_float_compares_floats() {
+    let z = |f: f32, cases: &str| {
+        let input = [&f.to_le_bytes()[..], &[1, 2, 3, 4]].concat();
+        chosen("  - {id: f, type: f4}\n", "f", cases, "", &input).unwrap()
+    };
+    const CASES: &str = "1.5: u1, 2: u2, -0.5: u4, 0: s1";
+    assert_eq!(z(1.5, CASES), "1");
+    assert_eq!(z(2.0, CASES), "513");
+    assert_eq!(z(-0.5, CASES), "67305985");
+    // The two zeros are one number.
+    assert_eq!(z(0.0, CASES), "1");
+    assert_eq!(z(-0.0, CASES), "1");
+    assert_eq!(z(-0.0, "-0.0: u2"), "513");
+    assert_eq!(z(0.0, "-0.0: u2"), "513");
+    // Neither of them: nothing is read, or the default.
+    for none in [2.5, f32::NAN, f32::INFINITY] {
+        assert_eq!(z(none, CASES), "", "{none}");
+        assert_eq!(z(none, "_: u1, 1.5: u2"), "1", "{none}");
+    }
+    assert_eq!(z(1.5, "_: u1, 1.5: u2"), "513");
+    // A case beside the float that the four bytes hold is not that float.
+    assert_eq!(z(0.1, "0.1: u2, _: u1"), "1");
+}
+
+#[test]
+fn a_choice_with_a_case_that_is_a_float_is_one_of_floats() {
+    let fields = "  - {id: n, type: u1}\n";
+    let z = |n: u8, cases: &str| chosen(fields, "n", cases, "", &[n, 1, 2]).unwrap();
+    assert_eq!(z(2, "1.5: u1, 2.0: u2"), "513");
+    assert_eq!(z(1, "1.5: u1, 2.0: u2"), "");
+    assert_eq!(z(2, "1.5: u1, n / 1.0: u2"), "513");
+    assert_eq!(z(2, "n - 0.5: u1, n: u2"), "513");
+}
+
+const THREE: &str = "  - {id: n, type: u1}\n  - {id: a, type: u1}\n  - {id: b, type: u1}\n";
+
+#[test]
+fn a_case_may_be_worked_out() {
+    let more = "instances:\n  one: {value: a + 1}\n  two: {value: b * 2}\n";
+    let z = |head: [u8; 3], on: &str, cases: &str| {
+        chosen(THREE, on, cases, more, &[&head[..], &[1, 2, 3, 4]].concat())
+    };
+    let some = |text: &str| Some(text.to_string());
+    const CASES: &str = "a: u1, b: u2, _: u4";
+    assert_eq!(z([5, 5, 6], "n", CASES), some("1"));
+    assert_eq!(z([5, 6, 5], "n", CASES), some("513"));
+    assert_eq!(z([5, 6, 7], "n", CASES), some("67305985"));
+    // Two that are the same: the first of them is the one.
+    assert_eq!(z([5, 5, 5], "n", CASES), some("1"));
+    // The default is last wherever it is written.
+    assert_eq!(z([5, 6, 5], "n", "_: u4, b: u2"), some("513"));
+    // With none, nothing is read.
+    assert_eq!(z([5, 6, 7], "n", "a: u1, b: u2"), some(""));
+    // Beside cases that are written, through instances, and by a sum.
+    assert_eq!(z([5, 4, 0], "n", "one: u1, two: u2, 9: u4"), some("1"));
+    assert_eq!(z([8, 4, 4], "n", "one: u1, two: u2, 9: u4"), some("513"));
+    assert_eq!(
+        z([9, 4, 0], "n", "one: u1, two: u2, 9: u4"),
+        some("67305985")
+    );
+    assert_eq!(z([4, 2, 1], "n - 1", "a + b: u1, a: u2"), some("1"));
+    // Conditions.
+    let bools = "a == b: u1, n == 5: u2";
+    assert_eq!(z([5, 1, 1], "n < 7", bools), some("1"));
+    assert_eq!(z([5, 1, 2], "n < 7", bools), some("513"));
+    assert_eq!(z([9, 1, 2], "n < 7", bools), some("1"));
+    assert_eq!(z([9, 1, 1], "n < 7", bools), some("513"));
+}
+
+/// Kaitai compares with a case only once those before it were not the one.
+#[test]
+fn a_case_is_worked_out_only_when_it_is_reached() {
+    let z = |head: [u8; 3], cases: &str| {
+        chosen(THREE, "n", cases, "", &[&head[..], &[1, 2, 3, 4]].concat())
+    };
+    let some = |text: &str| Some(text.to_string());
+    const CASES: &str = "a: u1, 10 / b: u2, 3: u4";
+    assert_eq!(z([5, 5, 0], CASES), some("1"));
+    assert_eq!(z([5, 4, 2], CASES), some("513"));
+    assert_eq!(z([3, 4, 2], CASES), some("67305985"));
+    // What cannot be worked out is no match, where it is.
+    assert_eq!(z([3, 4, 0], CASES), None);
+    assert_eq!(z([3, 4, 0], "3: u4, 10 / b: u2"), some("67305985"));
+    const PLACE: &str = "a: u1, '[7, 8][b]': u2, _: u4";
+    assert_eq!(z([5, 5, 2], PLACE), some("1"));
+    assert_eq!(z([8, 5, 1], PLACE), some("513"));
+    assert_eq!(z([8, 5, 0], PLACE), some("67305985"));
+    assert_eq!(z([8, 5, 2], PLACE), None);
+}
+
+#[test]
+fn a_case_may_be_an_enum_or_a_number_without_a_sign() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: k, type: u1, enum: kind}
+  - {id: l, type: u1, enum: kind}
+  - {id: z, type: {switch-on: k, cases: {'l': u1, 'kind::two': u2, _: u4}}}
+enums:
+  kind: {1: one, 2: two}
+";
+    let z = |head: [u8; 2]| read(source, &[&head[..], &[1, 2, 3, 4]].concat()).unwrap();
+    assert!(z([1, 1]).ends_with(r#""z":1}"#), "{}", z([1, 1]));
+    assert!(z([2, 1]).ends_with(r#""z":513}"#));
+    assert!(z([2, 2]).ends_with(r#""z":1}"#));
+    assert!(z([3, 1]).ends_with(r#""z":67305985}"#));
+    let fields = "  - {id: w, type: u8}\n  - {id: v, type: s8}\n";
+    let wide = |w: u64, v: i64, cases: &str| {
+        let input = [&w.to_le_bytes()[..], &v.to_le_bytes(), &[1, 2, 3, 4]].concat();
+        chosen(fields, "w", cases, "", &input).unwrap()
+    };
+    // The same 64 bits, and not the same number.
+    assert_eq!(wide(u64::MAX, -1, "v: u1, _: u2"), "513");
+    assert_eq!(wide(7, 7, "v: u1, _: u2"), "1");
+    assert_eq!(wide(u64::MAX, -1, "w - 0: u1, _: u2"), "1");
+    assert_eq!(
+        wide(u64::MAX, 0, "v: u1, 0xffffffffffffffff: u2, _: u4"),
+        "513"
+    );
+}
+
+/// The order of the bytes is a choice as well.
+#[test]
+fn the_byte_order_may_be_chosen_by_a_case_that_is_worked_out() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: f, type: f4}
+  - {id: s, type: sub}
+types:
+  sub:
+    meta: {endian: {switch-on: ON, cases: {A: le, B: be}}}
+    seq: [{id: v, type: u2}]
+";
+    let v = |on: &str, a: &str, b: &str, n: u8, f: f32| {
+        let source = source.replace("ON", on).replace("A:", &format!("{a}:"));
+        let source = source.replace("B:", &format!("{b}:"));
+        read(&source, &[&[n][..], &f.to_le_bytes(), &[1, 2]].concat())
+    };
+    let ends = |data: Option<String>, v: &str| {
+        data.is_some_and(|data| data.ends_with(&format!(r#""s":{{"v":{v}}}}}"#)))
+    };
+    assert!(ends(v("_root.n", "'_root.f.to_i'", "2", 3, 3.0), "513"));
+    assert!(ends(v("_root.n", "'_root.f.to_i'", "2", 2, 3.0), "258"));
+    assert!(ends(v("_root.f", "1.5", "2", 0, 1.5), "513"));
+    assert!(ends(v("_root.f", "1.5", "2", 0, 2.0), "258"));
+}
+
+/// Each element of a repeated field chooses, and what each compares with
+/// may change from one to the next.
+#[test]
+fn each_element_chooses_among_cases_that_are_worked_out() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: z, type: {switch-on: n, cases: {'_index': u2, 'n + 1': u4, _: u1}}, repeat: expr, repeat-expr: 3}
+";
+    assert_eq!(
+        read(source, &[1, 9, 1, 2, 8]).unwrap(),
+        r#"{"n":1,"z":[9,513,8]}"#
+    );
+}
+
+/// A choice with bit fields is made once for all the elements.
+#[test]
+fn bits_may_be_chosen_by_a_case_that_is_worked_out() {
+    let source = |on: &str| {
+        format!(
+            "meta: {{id: t, endian: le, bit-endian: be}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: f, type: f4}}
+  - {{id: z, type: {{switch-on: {on}, cases: {{'n * 2': b4, 1.5: b12, _: u1}}}}, repeat: expr, repeat-expr: 2}}
+"
+        )
+    };
+    let z = |on: &str, n: u8, f: f32| {
+        let input = [&[n][..], &f.to_le_bytes(), &[0x12, 0x34, 0x56]].concat();
+        let data = read(&source(on), &input).unwrap();
+        data[data.find("[").unwrap()..].to_string()
+    };
+    assert_eq!(z("f", 1, 2.0), "[1,2]}");
+    assert_eq!(z("f", 1, 1.5), "[291,1110]}");
+    assert_eq!(z("f", 1, 1.0), "[18,52]}");
+    assert_eq!(z("n", 0, 1.0), "[1,2]}");
+    assert_eq!(z("n", 1, 1.0), "[18,52]}");
+}
+
+/// Strings and bytes have cases that are worked out as numbers have.
+#[test]
+fn a_case_may_be_a_string_or_bytes_that_are_read() {
+    let fields = "  - {id: s, type: str, size: 2, encoding: ASCII}
+  - {id: d, type: str, size: 2, encoding: ASCII}
+  - {id: b, size: 2}
+";
+    let z = |head: &[u8; 6], on: &str, cases: &str| {
+        chosen(fields, on, cases, "", &[&head[..], &[1, 2, 3, 4]].concat()).unwrap()
+    };
+    const CASES: &str = "'\"ab\"': u1, d: u2, _: u4";
+    assert_eq!(z(b"abab--", "s", CASES), "1");
+    assert_eq!(z(b"cdcd--", "s", CASES), "513");
+    assert_eq!(z(b"cdce--", "s", CASES), "67305985");
+    const BYTES: &str = "'[0x61, 0x62]': u1, b: u2, _: u4";
+    assert_eq!(z(b"--xyxy", "b", BYTES), "513");
+    assert_eq!(z(b"--xyab", "b", BYTES), "1");
+}

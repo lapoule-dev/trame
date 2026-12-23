@@ -141,3 +141,70 @@ fn floats_of_arrays_and_of_lists_are_what_the_data_says() {
         400,
     );
 }
+
+/// A description with a choice between types that each say which they
+/// are, and that says itself which of the cases comes first that is what
+/// the choice is made on.
+fn choosing(on: &str, cases: &[&str]) -> String {
+    let quoted = |text: &str| text.replace('\'', "''");
+    let types: String = (0..=cases.len())
+        .map(|place| format!("  k{place}: {{instances: {{k: {{value: {place}}}}}}}\n"))
+        .collect();
+    let written: String = (cases.iter().enumerate())
+        .map(|(place, case)| format!("'{}': k{}, ", quoted(case), place + 1))
+        .collect();
+    let first = (cases.iter().enumerate())
+        .rev()
+        .fold("0".to_string(), |after, (place, case)| {
+            format!("(({on}) == ({case}) ? {} : {after})", place + 1)
+        });
+    format!(
+        "{FIELDS}  - {{id: z, type: {{switch-on: '{}', cases: {{_: k0, {written}}}}}}}
+types:
+{types}instances:
+  is: {{value: '{}'}}
+",
+        quoted(on),
+        quoted(&first),
+    )
+}
+
+#[test]
+fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
+    let mut drawn = Drawn(0x0dd0_1234_9876_5432);
+    let choices: [(&str, &[&str]); 9] = [
+        ("f", &["1.5", "-1", "0", "2.5"]),
+        ("f", &["a.first", "n", "0.5"]),
+        ("f", &["0.0", "-0.0", "1"]),
+        ("n", &["m", "s", "2"]),
+        ("n", &["1.0", "m * 1.0", "f"]),
+        ("s", &["n - 1", "6 / n", "-1", "m"]),
+        ("n < 2", &["m == 1", "f > 0"]),
+        ("b[0]", &["b[1]", "b[2]", "u[m]"]),
+        ("a.max", &["f", "m", "1.5"]),
+    ];
+    for (on, cases) in choices {
+        let parsers = parsers(&choosing(on, cases));
+        let mut seen = vec![0; cases.len() + 1];
+        let mut lost = 0;
+        for _ in 0..500 {
+            let input = drawn.input();
+            let Some(data) = agreed(&parsers, &input) else {
+                lost += 1;
+                continue;
+            };
+            let taken = (0..seen.len())
+                .find(|place| data.contains(&format!(r#""z":{{"k":{place}}}"#)))
+                .unwrap_or_else(|| panic!("{data}"));
+            assert!(
+                data.contains(&format!(r#""is":{taken}"#)),
+                "{on} {cases:?} on {input:02x?}: {data}"
+            );
+            seen[taken] += 1;
+        }
+        // The two zeros are one case.
+        let never = usize::from(cases.contains(&"-0.0"));
+        let none = seen.iter().filter(|times| **times == 0).count();
+        assert_eq!(none, never, "{on} {cases:?}: {seen:?}, no match {lost}");
+    }
+}

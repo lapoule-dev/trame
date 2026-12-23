@@ -323,7 +323,8 @@ pub struct Values<'a, S> {
     enums: RefCell<names::Enums<'a>>,
     /// The types that each field may read, by its type and its place there.
     choices: RefCell<Places<(usize, usize), Rc<Choices<'a>>>>,
-    /// The keys of the choices, by the address of each choice.
+    /// The keys of the choices whose keys name nothing, by the address of
+    /// each choice.
     keys: RefCell<Places<usize, Rc<Vec<Option<Value>>>>>,
     /// How deep and how long expressions are, by the address of each.
     measures: RefCell<Places<usize, (usize, usize)>>,
@@ -973,42 +974,53 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     /// The place of the case a choice takes: the first whose key is the
-    /// value, or the one with no key.
+    /// value, or the one with no key. A key is worked out only when none
+    /// before it is the value.
     fn taken(&self, choice: &'a Switch<What>, at: Place) -> Result<Option<usize>, EvalError> {
         let on = self.given(self.work_out(&choice.on, at)?)?;
-        let keys = self.keys(choice, at)?;
-        for (place, key) in keys.iter().enumerate() {
+        let known = self.keys(choice, at)?;
+        for (place, (key, _)) in choice.cases.iter().enumerate() {
             self.spend(1)?;
-            if let Some(key) = key
-                && expr::equal("==", &on, key)?
-            {
+            let is = match (key, &known) {
+                (None, _) => false,
+                (Some(key), None) => {
+                    let key = self.given(self.work_out(key, at)?)?;
+                    expr::equal("==", &on, &key)?
+                }
+                (Some(_), Some(known)) => match &known[place] {
+                    Some(key) => expr::equal("==", &on, key)?,
+                    None => false,
+                },
+            };
+            if is {
                 return Ok(Some(place));
             }
         }
-        Ok(keys.iter().position(Option::is_none))
+        Ok(choice.cases.iter().position(|(key, _)| key.is_none()))
     }
 
-    /// The keys of a choice: those that name nothing are worked out once.
+    /// The keys of a choice that name nothing, worked out once. Nothing
+    /// when one of them names something.
     fn keys(
         &self,
         choice: &'a Switch<What>,
         at: Place,
-    ) -> Result<Rc<Vec<Option<Value>>>, EvalError> {
+    ) -> Result<Option<Rc<Vec<Option<Value>>>>, EvalError> {
         let address = std::ptr::from_ref(choice) as usize;
         if let Some(known) = self.keys.borrow().get(&address) {
-            return Ok(Rc::clone(known));
+            return Ok(Some(Rc::clone(known)));
         }
         let keys = choice.cases.iter().map(|(key, _)| key);
+        if keys.clone().flatten().any(names_something) {
+            return Ok(None);
+        }
         let value = |key: &'a Option<Expr>| {
             let value = key.as_ref().map(|key| self.work_out(key, at));
             value.map(|value| self.given(value?)).transpose()
         };
-        let values = Rc::new(keys.clone().map(value).collect::<Result<Vec<_>, _>>()?);
-        if !keys.flatten().any(names_something) {
-            let kept = Rc::clone(&values);
-            self.keys.borrow_mut().insert(address, kept);
-        }
-        Ok(values)
+        let values = Rc::new(keys.map(value).collect::<Result<Vec<_>, _>>()?);
+        self.keys.borrow_mut().insert(address, Rc::clone(&values));
+        Ok(Some(values))
     }
 
     /// A number as a value of the enum it is said to be of.

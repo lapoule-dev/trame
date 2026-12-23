@@ -298,6 +298,7 @@ mod arrays;
 mod bits;
 mod bytes;
 mod carried;
+mod cases;
 mod casts;
 mod characters;
 mod choices;

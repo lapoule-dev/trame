@@ -363,8 +363,7 @@ impl<'a> Lowerer<'a> {
                     let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
-                        Some(Some(key)) => cases.push(case(key, body)),
-                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
+                        Some(key) => cases.push(case(key, body)),
                     }
                 }
                 // No case for the number and no default: bytes that were
