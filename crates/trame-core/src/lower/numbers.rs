@@ -40,7 +40,7 @@ impl Lowerer<'_> {
         }
         // A member of this structure, if it is of the type it is seen as.
         if let (Some(ty), Expr::Member(..) | Expr::Index(..)) = (seen(anchor(expr)), expr) {
-            if ty != scope.ty {
+            if !self.alike(ty, scope.ty) {
                 self.casts += 1;
                 scope.demand(num(0), Vec::new());
                 return num(0);
@@ -292,6 +292,9 @@ impl Lowerer<'_> {
         if self.pick(scope, whole).is_some() {
             return self.element_of(scope, whole);
         }
+        if let Some(here) = self.held_here(scope.ty, whole) {
+            return self.num(scope, &here);
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
@@ -328,7 +331,7 @@ impl Lowerer<'_> {
             if let Some(field) = self.structure(scope, first, next) {
                 if first != "_" && field >= ty.seq.len() {
                     self.reach(scope, field - ty.seq.len());
-                } else if first != "_" && field >= scope.read {
+                } else if first != "_" && field >= scope.known() {
                     return self.bad(scope, "expr/field that is not read yet");
                 }
                 return self.given(scope, field, rest);

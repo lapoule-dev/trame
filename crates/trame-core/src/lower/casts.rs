@@ -39,7 +39,9 @@ impl Lowerer<'_> {
     ) -> Option<Found> {
         let as_seen = |of| Found::Structure(cast, Some(named_in(Some(of), &seen_as(cast))));
         match self.find_through(scope, base, left) {
-            Some(Found::Structure(ty, of)) => (ty == cast).then_some(Found::Structure(ty, of)),
+            Some(Found::Structure(ty, of)) => {
+                (self.alike(ty, cast)).then_some(Found::Structure(ty, of))
+            }
             Some(Found::Choice(owner, field, of)) => {
                 self.code(owner, field, cast).map(|_| as_seen(of))
             }

@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 180 (92.8 %)
-- Lowered with nothing left unread: 152 (78.4 %)
-- Refused: 14
+- Lowered: 181 (93.3 %)
+- Lowered with nothing left unread: 154 (79.4 %)
+- Refused: 13
 - Not read: 0
 
 ## What stands in the way
@@ -14,22 +14,22 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/more than 16 values kept` | 3 | 5 | 1 |
+| `type/more than 16 values kept` | 3 | 6 | 1 |
 | `type/parameters on the first type` | 3 | 3 | 2 |
-| `valid/on a structure` | 3 | 27 | 0 |
 | `expr/element of bytes` | 2 | 2 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/method: substring` | 2 | 3 | 0 |
 | `expr/string: to_i` | 2 | 30 | 1 |
 | `expr/a float as a value` | 1 | 1 | 1 |
 | `expr/a structure as a value` | 1 | 1 | 0 |
+| `expr/bytes as a value` | 1 | 1 | 0 |
 | `expr/bytes: first` | 1 | 1 | 0 |
 | `expr/bytes: last` | 1 | 1 | 0 |
 | `expr/bytes: max` | 1 | 3 | 0 |
-| `expr/bytes: size` | 1 | 3 | 0 |
+| `expr/bytes: min` | 1 | 1 | 0 |
+| `expr/bytes: size` | 1 | 4 | 0 |
 | `expr/division handed to another structure` | 1 | 1 | 0 |
-| `expr/element of a list written out` | 1 | 2 | 0 |
-| `expr/field that is not read yet` | 1 | 1 | 1 |
+| `expr/element read again inside itself` | 1 | 1 | 0 |
 | `expr/method: to_s` | 1 | 2 | 0 |
 | `expr/string: length` | 1 | 1 | 0 |
 
@@ -40,21 +40,21 @@
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | `instance/with no position` | 6 | 10 | 3 |
-| `expr/field that is not read yet` | 5 | 9 | 3 |
 | `expr/division handed to another structure` | 4 | 5 | 3 |
-| `type/more than 16 values kept` | 3 | 3 | 1 |
+| `type/more than 16 values kept` | 4 | 4 | 2 |
+| `expr/field that is not read yet` | 3 | 6 | 2 |
+| `instance/defined by itself` | 3 | 3 | 2 |
 | `expr/_sizeof of what has no fixed size` | 2 | 5 | 1 |
 | `expr/a structure as a value` | 2 | 3 | 0 |
 | `expr/element read again inside itself` | 2 | 2 | 2 |
-| `instance/defined by itself` | 2 | 2 | 2 |
 | `instance/io that is not the stream of a structure` | 2 | 4 | 2 |
 | `plan/nested more than 32 deep` | 2 | 2 | 0 |
+| `expr/_io in what is read in another stream` | 1 | 1 | 1 |
 | `expr/array: max` | 1 | 1 | 1 |
 | `expr/element of an array` | 1 | 1 | 1 |
 | `expr/member of a parameter` | 1 | 1 | 0 |
 | `expr/string: length` | 1 | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 | 1 |
-| `valid/on a structure` | 1 | 6 | 1 |
 
 ## Descriptions
 
@@ -71,13 +71,13 @@
 | `archive/gzip.ksy` | 6 | 27 | 0 | |
 | `archive/lzh.ksy` | 8 | 28 | 0 | |
 | `archive/mozilla_mar.ksy` | 8 | 28 | 0 | |
-| `archive/nix_nar.ksy` | | | | `expr/bytes: max`, `expr/bytes: size`, `valid/on a structure` |
+| `archive/nix_nar.ksy` | | | | `expr/bytes as a value`, `expr/bytes: max`, `expr/bytes: min`, `expr/bytes: size`, `expr/element read again inside itself` |
 | `archive/phar_without_stub.ksy` | 8 | 33 | 1 | `expr/string: to_i` |
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
 | `archive/rpm.ksy` | | | | `type/more than 16 values kept` |
 | `archive/xar.ksy` | 4 | 11 | 0 | |
-| `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept`, `valid/on a structure` |
+| `archive/zchunk.ksy` | | | | `expr/element of bytes`, `type/more than 16 values kept` |
 | `archive/zip.ksy` | 20 | 96 | 0 | |
 | `archive/zisofs.ksy` | 2 | 8 | 1 | `instance/with no position` |
 | `cad/monomakh_sapr_chg.ksy` | 2 | 6 | 0 | |
@@ -96,10 +96,10 @@
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
 | `executable/dex.ksy` | 24 | 117 | 1 | `type/more than 16 values kept` |
 | `executable/dos_mz.ksy` | 5 | 22 | 0 | |
-| `executable/elf.ksy` | 17 | 130 | 7 | `expr/_sizeof of what has no fixed size`, `expr/field that is not read yet`, `instance/with no position` |
+| `executable/elf.ksy` | 19 | 133 | 6 | `expr/_sizeof of what has no fixed size`, `expr/field that is not read yet`, `instance/defined by itself`, `instance/with no position`, `type/more than 16 values kept` |
 | `executable/java_class.ksy` | 29 | 93 | 0 | |
-| `executable/mach_o.ksy` | 76 | 301 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
-| `executable/mach_o_fat.ksy` | 78 | 311 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
+| `executable/mach_o.ksy` | 77 | 305 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
+| `executable/mach_o_fat.ksy` | 79 | 315 | 2 | `instance/with no position`, `plan/nested more than 32 deep` |
 | `executable/microsoft_pe.ksy` | 15 | 103 | 1 | `instance/defined by itself` |
 | `executable/python_pyc_27.ksy` | 13 | 36 | 0 | |
 | `executable/swf.ksy` | 11 | 38 | 0 | |
@@ -118,7 +118,7 @@
 | `filesystem/mbr_partition_table.ksy` | 3 | 13 | 0 | |
 | `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | `expr/field that is not read yet` |
 | `filesystem/tr_dos_image.ksy` | 9 | 35 | 0 | |
-| `filesystem/ubifs.ksy` | 1 | 0 | 6 | `valid/on a structure` |
+| `filesystem/ubifs.ksy` | 12 | 95 | 1 | `expr/_io in what is read in another stream` |
 | `filesystem/vdi.ksy` | 11 | 43 | 1 | `expr/division handed to another structure` |
 | `filesystem/vfat.ksy` | 6 | 42 | 1 | `expr/division handed to another structure` |
 | `filesystem/vmware_vmdk.ksy` | 3 | 26 | 0 | |
@@ -134,19 +134,19 @@
 | `font/ttf.ksy` | 4 | 14 | 1 | `expr/array: max` |
 | `game/allegro_dat.ksy` | 11 | 41 | 0 | |
 | `game/doom_wad.ksy` | 20 | 77 | 0 | |
-| `game/dune_2_pak.ksy` | 4 | 6 | 1 | `expr/field that is not read yet`, `type/more than 16 values kept` |
+| `game/dune_2_pak.ksy` | 4 | 6 | 1 | `type/more than 16 values kept` |
 | `game/fallout2_dat.ksy` | 6 | 16 | 0 | |
 | `game/fallout_dat.ksy` | 5 | 22 | 0 | |
 | `game/ftl_dat.ksy` | 4 | 9 | 0 | |
 | `game/gran_turismo_vol.ksy` | 3 | 13 | 0 | |
-| `game/heaps_pak.ksy` | 6 | 19 | 1 | `expr/field that is not read yet` |
+| `game/heaps_pak.ksy` | 7 | 20 | 0 | |
 | `game/heroes_of_might_and_magic_agg.ksy` | 4 | 11 | 0 | |
 | `game/heroes_of_might_and_magic_bmp.ksy` | 1 | 4 | 0 | |
 | `game/minecraft_nbt.ksy` | 9 | 34 | 0 | |
 | `game/quake2_md2.ksy` | 11 | 53 | 0 | |
 | `game/quake_mdl.ksy` | 9 | 55 | 0 | |
 | `game/quake_pak.ksy` | 4 | 10 | 0 | |
-| `game/renderware_binary_stream.ksy` | 19 | 76 | 0 | |
+| `game/renderware_binary_stream.ksy` | 20 | 81 | 0 | |
 | `game/saints_row_2_vpp_pc.ksy` | 5 | 29 | 0 | |
 | `game/warcraft_2_pud.ksy` | 10 | 24 | 0 | |
 | `geospatial/shapefile_index.ksy` | 5 | 21 | 0 | |
@@ -196,7 +196,7 @@
 | `media/genmidi_op2.ksy` | 4 | 21 | 0 | |
 | `media/id3v1_1.ksy` | 3 | 8 | 0 | |
 | `media/id3v2_3.ksy` | 12 | 39 | 0 | |
-| `media/id3v2_4.ksy` | | | | `expr/field that is not read yet` |
+| `media/id3v2_4.ksy` | 16 | 59 | 0 | |
 | `media/magicavoxel_vox.ksy` | 9 | 39 | 0 | |
 | `media/ogg.ksy` | 2 | 17 | 0 | |
 | `media/quicktime_mov.ksy` | 9 | 48 | 0 | |
@@ -206,19 +206,19 @@
 | `media/tracker_modules/s3m.ksy` | 13 | 72 | 0 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 21 | 84 | 0 | |
-| `ml/gguf.ksy` | | | | `expr/division handed to another structure`, `expr/element of a list written out`, `type/more than 16 values kept`, `valid/on a structure` |
+| `ml/gguf.ksy` | | | | `expr/division handed to another structure`, `type/more than 16 values kept` |
 | `network/bitcoin_transaction.ksy` | 6 | 32 | 0 | |
 | `network/dime_message.ksy` | 6 | 26 | 0 | |
 | `network/dns_packet.ksy` | 15 | 51 | 0 | |
-| `network/ethernet_frame.ksy` | 16 | 80 | 0 | |
+| `network/ethernet_frame.ksy` | 17 | 81 | 0 | |
 | `network/hccap.ksy` | 3 | 12 | 0 | |
 | `network/hccapx.ksy` | 2 | 18 | 0 | |
 | `network/icmp_packet.ksy` | 4 | 13 | 0 | |
-| `network/ipv4_packet.ksy` | 14 | 70 | 0 | |
-| `network/ipv6_packet.ksy` | 14 | 70 | 0 | |
-| `network/microsoft_network_monitor_v2.ksy` | 22 | 115 | 0 | |
-| `network/packet_ppi.ksy` | 26 | 143 | 0 | |
-| `network/pcap.ksy` | 29 | 169 | 0 | |
+| `network/ipv4_packet.ksy` | 15 | 71 | 0 | |
+| `network/ipv6_packet.ksy` | 15 | 71 | 0 | |
+| `network/microsoft_network_monitor_v2.ksy` | 23 | 116 | 0 | |
+| `network/packet_ppi.ksy` | 28 | 148 | 0 | |
+| `network/pcap.ksy` | 31 | 174 | 0 | |
 | `network/protocol_body.ksy` | | | | `type/parameters on the first type` |
 | `network/rtcp_payload.ksy` | 13 | 54 | 2 | `instance/with no position` |
 | `network/rtp_packet.ksy` | 3 | 15 | 0 | |
@@ -239,12 +239,12 @@
 | `security/efivar_signature_list.ksy` | 4 | 21 | 0 | |
 | `security/openpgp_message.ksy` | 32 | 85 | 0 | |
 | `security/ssh_public_key.ksy` | 8 | 18 | 0 | |
-| `serialization/asn1/asn1_der.ksy` | 6 | 13 | 0 | |
-| `serialization/bson.ksy` | 14 | 42 | 0 | |
+| `serialization/asn1/asn1_der.ksy` | 7 | 17 | 0 | |
+| `serialization/bson.ksy` | 15 | 45 | 0 | |
 | `serialization/chrome_pak.ksy` | 4 | 15 | 1 | `expr/element read again inside itself` |
 | `serialization/google_protobuf.ksy` | 5 | 12 | 0 | |
 | `serialization/microsoft_cfb.ksy` | 5 | 41 | 0 | |
-| `serialization/msgpack.ksy` | 2 | 25 | 0 | |
+| `serialization/msgpack.ksy` | 3 | 48 | 0 | |
 | `serialization/php_serialized_value.ksy` | | | | `expr/string: to_i` |
 | `serialization/python_pickle.ksy` | 21 | 40 | 0 | |
 | `serialization/ruby_marshal.ksy` | 11 | 32 | 0 | |

@@ -15,7 +15,7 @@ is worth. Then the search. The first of the three works today.
 |---|---|
 | An engine that compiles a structure to machine code | **works, measured below** |
 | A language for structures, on the grammar of Kaitai Struct | in progress: the model holds all 194 descriptions of Kaitai's gallery, and all 339 of its test suite |
-| A native parser straight from a `.ksy` description | in progress: 180 of those 194 descriptions become plans the engine runs, and 297 of the 339; of the 320 specifications of Kaitai's test suite, 271 pass |
+| A native parser straight from a `.ksy` description | in progress: 181 of those 194 descriptions become plans the engine runs, and 303 of the 339; of the 320 specifications of Kaitai's test suite, 277 pass |
 | A judge that prices a structure in bits | planned |
 | Search: greedy assembly, tree search, evolution | planned |
 

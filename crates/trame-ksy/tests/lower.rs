@@ -3346,7 +3346,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type: pair(1)",
             "type/arguments that do not match its parameters",
         ),
-        ("    type: pair\n    parent: _root", "attr/parent"),
         ("    size: 1\n    process: my.own(1)", "process/custom"),
         ("    type: u1\n    enum: missing", "enum/not found"),
         ("    type: u1\n    enum: pair::kinds", "enum/not found"),
@@ -3370,14 +3369,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "valid/on a string with other than a constant",
         ),
         (
-            "    size: 1\n    valid:\n      min: '[1]'",
-            "valid/min or max on bytes",
-        ),
-        (
-            "    size: 1\n    valid:\n      max: '[1]'",
-            "valid/min or max on bytes",
-        ),
-        (
             "    size: 1\n    valid:\n      in-enum: true",
             "valid/in-enum on bytes",
         ),
@@ -3385,8 +3376,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    size: 1\n    valid:\n      expr: _.length == 1",
             "expr/bytes: length",
         ),
-        ("    type: f4\n    valid: 1", "valid/on a float"),
-        ("    type: f4be\n    valid: 1", "valid/on a float"),
         ("    type: pair\n    valid: 1", "valid/on a structure"),
         (
             "    type: u1\n    valid:\n      in-enum: true",

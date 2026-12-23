@@ -173,7 +173,9 @@ impl Lowerer<'_> {
     /// string: what it must be, then which constant it is.
     pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
         let compared = self.compared.get(&(scope.ty, scope.place())).cloned();
+        let ranged = |valid: &Valid| valid.min.is_some() || valid.max.is_some();
         let checked = |valid: &Valid| valid.eq.is_some() || !valid.any_of.is_empty();
+        let checked = |valid: &Valid| checked(valid) || ranged(valid);
         if compared.is_none() && !attr.valid.as_ref().is_some_and(checked) {
             return Vec::new();
         }
@@ -222,6 +224,7 @@ impl Lowerer<'_> {
                 }
                 ops.extend(allowed.map(|_| ahead(sub(len.clone(), choice(found)))));
             }
+            ops.extend(self.within(scope, valid, (sort, encoding), &len, &cut));
         }
         if let Some(compared) = compared {
             let next = scope.which.get(&scope.place()).copied();
@@ -300,7 +303,7 @@ impl Lowerer<'_> {
 /// The bytes of a constant string in the encoding of a field, or why it is
 /// not compared: a decoder must give the constant for these bytes and for
 /// no others.
-fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
+pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is compared".into());
     };

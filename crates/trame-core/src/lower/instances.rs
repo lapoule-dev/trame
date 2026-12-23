@@ -67,7 +67,7 @@ impl Lowerer<'_> {
             self.refuse(scope, "instance/defined by itself");
             return;
         }
-        if self.wanted.insert((scope.ty, index)) {
+        if self.wanted.insert((self.first_of(scope.ty), index)) {
             self.changed = true;
         }
         // Kaitai goes to where an instance is when an expression first

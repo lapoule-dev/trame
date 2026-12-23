@@ -847,8 +847,8 @@ fn what_an_element_takes_is_not_named_through_a_round_however_the_round_is_said(
     for row in ["n.foo(_index)", "_index.foo(1)", "_index.foo(_index)"] {
         assert_eq!(of(row), [UNNAMED, method], "{row}");
     }
-    let list = "t/y: expr/element of a list written out";
-    assert_eq!(of("[_index, n][0]"), [list, UNNAMED]);
+    // A list written out is worked out, and the round is said through it.
+    assert_eq!(of("[_index, n][0]"), [UNNAMED]);
     // A row that the round does not choose is named.
     for row in ["n", "1 - n", "n > 0 ? 1 : 0"] {
         assert_eq!(of(row), ["lowered"], "{row}");

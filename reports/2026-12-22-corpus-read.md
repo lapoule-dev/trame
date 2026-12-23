@@ -29,29 +29,29 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 253 of the 303,
-the same answer for each, and the same data, as JSON, for the 221 files
+**The two engines agree on every file they both read**: 256 of the 303,
+the same answer for each, and the same data, as JSON, for the 223 files
 that match their description and are at most 1 MiB. The 11 larger ones
 are checked and not written out. 14 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
-The other 50 files are not read yet. 24 are of 9 formats whose
+The other 47 files are not read yet. 21 are of 8 formats whose
 description is not lowered. 26 are text, of six types that have no
 description: `text/base64`, `text/c`, `text/csv`, `text/json`,
 `text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-Nine measures were taken, each with the commands above:
+Ten measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -276,6 +276,27 @@ for the files that are.
 Bytes that are decoded before they are read count as given to a field
 when every byte they decode to is, and not at all otherwise.
 
+## The three files of ID3v2.4
+
+`id3v2_4` is lowered since the tenth measure: its padding names the tag
+through the field that holds it, while the tag is read (brief, section
+14, point 58, a reading to confirm). No other answer of the output
+changes; `elf` gives 268 bytes more to a field in two of its files, an
+instance more being read.
+
+| File | Answer |
+|---|---|
+| `header-zeros-frames.mp3` | in part, 35 of 256, every byte read given to a field |
+| `headerfooter.mp3` | in part, 51 of 606, every byte read given to a field |
+| `test.mp3` | no match: at byte 98 the padding has a length of -10 |
+
+Both engines give the same data for the two that match. In `test.mp3`
+the frames fill the tag, which ends at byte 98: the header says 88
+bytes, not counting its own ten. The description takes the place in the
+file from that size, so what is left for the padding is -10 where it is
+0. The sum is the description's own: with the ten bytes added, nothing
+is left to read and the file would match. It was not tried on a copy.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -283,13 +304,13 @@ furthest byte it reached, the field it was reading there and why it
 could not go on, and the report has two more things, given here as of
 the last measure.
 
-**Where each of the 19 files that do not match stopped**, in the last
+**Where each of the 20 files that do not match stopped**, in the last
 table of the output: the byte, the field as a path from the first type
 with an element of a repeated field by its number, and the reason.
 `rar14.rar` stops "at byte 0, in magic/magic1: expected the bytes 52 61
 72 21 1a 07, found 52 45 7e 5e 07 00"; `rar5.rar` "at byte 8, in blocks:
 a repetition does not move: an element takes no byte; or at byte 8, in
-blocks: 57 bytes left where the end should be". Each of the 19 fits the
+blocks: 57 bytes left where the end should be". Each of the 20 fits the
 cause found by hand for the tables above, which had taken a change to a
 description each time. Where several things could not go on at the same
 byte, all are told and one is the cause: for `tempo.mid` it is the
@@ -302,17 +323,18 @@ position, -8. They now say "its position is not in its stream".
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 221 files that match and are at most 1 MiB.
+counted for the 223 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 127 of 221 |
-| Bytes given to a field, in those 221 files | 4 093 161 of 7 207 945 |
+| Files of which every byte is given to a field | 127 of 223 |
+| Bytes given to a field, in those 223 files | 4 093 515 of 7 208 807 |
 
 That is 56.8 % of the bytes, where the seventh measure had 60.6 % of
 those of 203 files: twelve files more were then read without the
 instances that held most of their bytes, 230 860 given of 834 504. The
-six files of the ninth measure add 1 900 bytes given of 1 952. The table of
+six files of the ninth measure add 1 900 bytes given of 1 952, the two
+of the tenth 86 of 862. The table of
 types gives both for each type. A file read whole is not always one of
 the 127: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
@@ -351,4 +373,4 @@ read is beyond it.
   reference engine now gives them, and `trame check` prints them (brief,
   section 14, point 41).
 - The gate of the corpus asks for every byte given to a field: 127 files
-  of the 221 measured are there, and 56.8 % of their bytes.
+  of the 223 measured are there, and 56.8 % of their bytes.
