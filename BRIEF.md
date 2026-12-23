@@ -2338,6 +2338,41 @@ Raised by the decision on what parsing gives (5.9):
       The commands read no variable (point 49);
     - a file of a directory given with `-I` is named in the output by
       its name alone, as `suite` does.
+64. **Rules of the judge of the suite that tests now hold (points 46
+    and 62).** The mutation run over the judge left 14 breaks that no
+    test caught. Made again by hand where the code now stands: two
+    fail a test written since, with the judge that asks from around;
+    twelve fail a new test each; none is left that cannot be seen. On
+    the real suite, nine of the fourteen change no byte of the output:
+    for those the tests are the only guard. Readings that follow from
+    what was built and are now stated by a test, to confirm:
+    - a float is not seen as a whole number: `as<u1>`, `as<s4>` or
+      `as<u8>` on a float is an error of the value, also when the
+      float is whole (`2.0.as<s4>`). The other way holds: `3.as<f8>`
+      is `3.0`;
+    - in an expression of a description `null` is a name as another: a
+      field may be called so;
+    - when the evaluator cannot follow a choice, the reason names the
+      value first, then the key of the case;
+    - what holds for one value holds for each element of a list: an
+      `f4` is compared as four bytes, an enum value with no name
+      equals its number, and a list of another length fails;
+    - `_sizeof` that no engine gives, as a name or as a member, leaves
+      the assert not judged, for the reason `size of a type`;
+    - a cast to a number of several bytes keeps a value within the
+      bounds of the type, both included, and is an error one beyond;
+    - a bit that is 0 is `false` in the data.
+
+    Seen on the way, and not changed:
+    - a choice on an enum or on a bit, with numbers as keys, is
+      lowered and read by the engines, while the evaluator says that
+      `==` does not apply to an enum and a number: such an assert is
+      settled by the engines alone. What Kaitai says of the
+      comparison was not looked up;
+    - a specification cannot name a field called `null` directly:
+      `null == 5` finds `null`, where `_root.null == 5` holds;
+    - an instance whose value names what the description does not have
+      does not get the description refused: its assert is not judged.
 
 ## 15. References
 
