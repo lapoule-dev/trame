@@ -35,17 +35,18 @@
 //! Nothing here calls itself, however deep a value nests. A run takes one
 //! that nests [`MAX_NESTED`] deep at most.
 
-mod build;
-mod print;
+pub(crate) mod build;
+mod out;
 mod read;
 
-pub use read::{Event, Events, Held, Item, Kind};
-
-pub(crate) use print::print;
+use std::fmt;
 
 use build::Builder;
 
 use crate::plan::MAX_DEPTH;
+
+pub(crate) use out::Out;
+pub use read::{Event, Events, Held, Item, Kind};
 
 /// How many lists and structures may be inside one another in what a run
 /// takes: as many as a run may put inside one another itself.
@@ -143,7 +144,9 @@ impl Found {
     pub fn list(items: impl IntoIterator<Item = Found>) -> Found {
         Found::one(|all| {
             all.list();
-            items.into_iter().for_each(|item| all.put(item.root()));
+            items
+                .into_iter()
+                .for_each(|item| all.found(item.root(), ""));
             all.close();
         })
     }
@@ -155,7 +158,7 @@ impl Found {
             all.structure();
             for (name, value) in members {
                 all.key(name);
-                all.put(value.root());
+                all.found(value.root(), "");
             }
             all.close();
         })
@@ -179,7 +182,7 @@ impl Found {
     /// The value that these bytes are: a copy of what [`Item::of`] gives.
     pub fn read(bytes: &[u8]) -> Option<Found> {
         let item = Item::of(bytes)?;
-        Some(Found::one(|one| one.put(item)))
+        Some(Found::one(|one| one.found(item, "")))
     }
 
     /// Where a part of it is in it, and the part that is there.
@@ -197,5 +200,14 @@ impl Found {
         out.extend_from_slice(&(self.names.len() as u64).to_le_bytes());
         out.extend_from_slice(&self.names);
         out.extend_from_slice(&self.value);
+    }
+}
+
+/// As JSON, on one line.
+impl fmt::Display for Found {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = String::new();
+        out.found(self.root(), "");
+        f.write_str(&out)
     }
 }

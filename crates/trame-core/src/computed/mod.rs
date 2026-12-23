@@ -423,6 +423,11 @@ impl<'a, S: Source> Values<'a, S> {
         self.gave_up.get()
     }
 
+    /// How many steps may still be taken.
+    pub(crate) fn left(&self) -> u64 {
+        self.left.get()
+    }
+
     /// Whether a value is that of what was not read.
     pub fn is_nothing(value: &Value) -> bool {
         *value == Value::Obj(NOTHING)

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Event, Found, Item, Kind, tag};
+use super::{Found, tag};
 
 /// Writes one value, a part at a time. What holds others is opened, filled
 /// and closed; in a structure each value comes after its name.
@@ -138,28 +138,9 @@ impl Builder {
         }
     }
 
-    /// A copy of a value.
-    pub fn put(&mut self, item: Item) {
-        for event in item.events() {
-            match event {
-                Event::Key(name) => self.key(name),
-                Event::Close => self.close(),
-                Event::Value(kind) => match kind {
-                    Kind::Null => self.null(),
-                    Kind::Bool(value) => self.bool(value),
-                    Kind::Int(value) => self.int(value),
-                    Kind::Float(value) => self.float(value),
-                    Kind::Single(value) => self.single(value),
-                    Kind::Text(value) => self.text(value),
-                    Kind::Bytes(value) => self.bytes(value),
-                    Kind::Named { name, value } => self.named(name, value),
-                    Kind::Undecoded { encoding, bytes } => self.undecoded(encoding, bytes),
-                    Kind::Path(path) => self.path(path),
-                    Kind::List(_) => self.list(),
-                    Kind::Structure(_) => self.structure(),
-                },
-            }
-        }
+    /// How many bytes were written so far.
+    pub fn size(&self) -> usize {
+        self.names.len() + self.value.len()
     }
 
     pub fn finish(self) -> Found {
