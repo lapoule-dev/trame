@@ -1047,6 +1047,15 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             "expr/a string compared with bytes",
         ),
         (r#"n.to_s == "5""#, "expr/method: to_s"),
+        // The number that bytes or a string give, written as text: it is
+        // the writing that is missing, not what is asked.
+        (r#"raw.last.to_s == "5""#, "expr/method: to_s"),
+        (r#"raw.max.to_s == "5""#, "expr/method: to_s"),
+        (r#"raw[1].to_s == "5""#, "expr/method: to_s"),
+        (r#"x.length.to_s == "4""#, "expr/method: to_s"),
+        (r#"x.to_i(16).to_s == "4""#, "expr/method: to_s"),
+        (r#"[65, 255].max.to_s == "255""#, "expr/method: to_s"),
+        (r#"raw.last.to_x == "5""#, "expr/method: to_x"),
         (r#"x.to_s == "5""#, "expr/string: to_s"),
         (r#"x.upcase == "A""#, "expr/string: upcase"),
         (r#"x.substring(0, 1).length == 1"#, "expr/method: length"),
@@ -1057,6 +1066,15 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
     ] {
         assert_eq!(of("ASCII", cond), format!("t/same: {expected}"), "{cond}");
     }
+    // A string that a structure of a structure holds is asked nothing.
+    let rest = "seq:\n  - id: head\n    type: outer\n  - id: same\n    size: 0\n    if: 'head.inner.name == \"ab\"'\ntypes:\n  outer:\n    seq:\n      - id: inner\n        type: leaf\n  leaf:\n    seq:\n      - id: name\n        type: str\n        size: 2\n";
+    let nested = lowered(&described(rest));
+    assert!(data_of(&nested, b"ab").contains("\"same\""));
+    assert!(!data_of(&nested, b"ac").contains("\"same\""));
+    // The same through an instance that names what is asked.
+    let rest = "seq:\n  - id: raw\n    size: 2\n  - id: same\n    size: 0\n    if: 'last.to_s == \"5\"'\ninstances:\n  last:\n    value: raw.last\n";
+    let refusals = refused(&described(rest));
+    assert_eq!(refusals, ["t/same: expr/method: to_s"]);
     // The places of a part of a string that another structure holds are
     // written out: that structure does not know the names of this one.
     let there = held(r#"head.name.substring(0, head.raw.size) == "MM""#);

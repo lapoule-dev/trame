@@ -299,6 +299,12 @@ impl Lowerer<'_> {
                 let from = |made: &str| Ok(Some(Fixed::Text(made.chars().rev().collect())));
                 Some(self.which_from(scope, of, from))
             }
+            // What is asked of bytes or of a string is a number, and a
+            // number written as text (`to_s`) is compared with nothing
+            // yet: said here, or what is asked would be named for it.
+            Expr::Member(of, name) if self.asks_text(scope, of) => {
+                Some(self.bad(scope, format!("expr/method: {name}")))
+            }
             Expr::Binary(BinOp::Add, a, b) => match (Fixed::of(a), Fixed::of(b)) {
                 (Some(Fixed::Text(first)), _) => {
                     let rest = |made: &str| Ok(made.strip_prefix(&first).map(fixed_text));
@@ -325,6 +331,14 @@ impl Lowerer<'_> {
             Expr::Call(..) | Expr::Binary(BinOp::Add, ..) => true,
             Expr::Member(of, name) if name == "reverse" && self.is_text(scope, of) => true,
             _ => self.text_held(scope, expr) == Some("a string"),
+        }
+    }
+
+    /// Whether an expression asks something of bytes or of a string.
+    fn asks_text(&self, scope: &Scope, expr: &Expr) -> bool {
+        match expr {
+            Expr::Member(of, _) | Expr::Index(of, _) => self.text_held(scope, of).is_some(),
+            _ => false,
         }
     }
 
