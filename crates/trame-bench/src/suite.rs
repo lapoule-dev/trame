@@ -43,6 +43,8 @@ use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
 use trame_ksy::load::{LoadError, load_from};
 use trame_ksy::yaml;
 
+use crate::read::not_given;
+
 pub mod asked;
 pub mod data;
 
@@ -309,6 +311,7 @@ impl Both {
                 }
                 // A specification gives no value to the first type.
                 Error::Params { .. } => Outcome::Refused(vec![NEEDS_VALUES.to_string()]),
+                Error::NotGiven(missing) => Outcome::Refused(not_given(missing)),
                 error => Outcome::Disagree(format!("{} engine: {error}", engine.name())),
             })
         };

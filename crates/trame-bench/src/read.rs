@@ -31,7 +31,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_cli::{Engine, Error, Failed, LeftOut, Parser};
+use trame_cli::{Engine, Error, Failed, LeftOut, NotGiven, Parser};
 use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::{Library, known};
 use trame_core::plan;
@@ -391,6 +391,14 @@ impl Parsers {
     }
 }
 
+/// The functions that a parser was not given, each once, named as what
+/// stands in the way of a description is.
+pub(crate) fn not_given(missing: Vec<NotGiven>) -> Vec<String> {
+    let name = |one: NotGiven| format!("process/function that is not given: {}", one.function);
+    let once: BTreeSet<String> = missing.into_iter().map(name).collect();
+    once.into_iter().collect()
+}
+
 /// Why a description gives no parser, without the place of the directory.
 /// A file of another directory is named without the directories it is in.
 fn refusal(descriptions: &Path, error: Error) -> NotRun {
@@ -412,6 +420,8 @@ fn refusal(descriptions: &Path, error: Error) -> NotRun {
         // The manifest gives no value to the first type.
         Error::Params { .. } => NotRun::Refused(vec![NEEDS_VALUES.to_string()]),
         Error::Compile(error) => NotRun::NotCompiled(error.to_string()),
+        // The corpus gives none: a type that needs one is not read.
+        Error::NotGiven(missing) => NotRun::Refused(not_given(missing)),
     }
 }
 
