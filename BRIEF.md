@@ -2260,7 +2260,7 @@ Raised by the decision on what parsing gives (5.9):
       never moves) does not depend on the order they are written in.
 
     Found on the way, and not changed then; point 67 answers the
-    first and the third:
+    first and the third, point 68 the second:
     - **the check takes cubic time on a ring of types written against
       their order**: one type is learnt at each pass. 400 types take
       0.7 s and 1 600 take 47 s, where the same ring written with the
@@ -2649,6 +2649,40 @@ Raised by the decision on what parsing gives (5.9):
       the check gave up it would see none;
     - `Library::define` with a placeholder first (point 43) was met
       again in the libraries drawn.
+
+68. **`_root._parent` is looked up (points 43 and 61).** As built in
+    `model/check.rs`, to confirm. It answers the second of the things
+    point 61 found: the name after `_root._parent` was never looked
+    up, and what is measured through it was refused whatever it was.
+
+    `_root._parent` is `_parent` as the first type of the description
+    has it, one type more outwards for each `_parent` after it, in
+    every place a name is looked up: what is measured, the value of a
+    relation, an element picked, what a layer is told, what a
+    composite takes. It is `NoParent` when that first type is the
+    first of the library or nothing reads it, `NotFollowed` when a use
+    sets the parent, and `NoField` when a type around has no such
+    field: every type that reads the first type is looked at.
+
+    Kaitai's guide leaves its sections on `_root` and `_parent` to be
+    written, and no description of the two repositories writes
+    `_root._parent`. Chosen, to confirm:
+    - for the first type of another description that a type reads, it
+      is followed to that reader, which goes further than the first
+      type of the library that point 61 named;
+    - in a composite it counts from the first type of the description
+      of the type that writes it, and only when that first type is
+      read under the composite. Elsewhere it takes nothing, as
+      `_root.x` does;
+    - `_parent._root` is left as it was: it does not check that there
+      is a parent, and takes the first type of the description of the
+      type that writes it, not of the parent's.
+
+    No description is affected: a `.ksy` carries no relation, layer or
+    composite. The check before and after this change gave the same
+    faults on 130 000 libraries drawn and on every test that existed,
+    by a probe that is not committed, and the measures of the reports
+    are the same bytes.
 
 ## 15. References
 

@@ -1,17 +1,25 @@
 //! The work of the check of the model. What is known of types that read
 //! each other is found in steps that the library bounds, in whatever order
 //! its types are written, and a check allowed fewer steps says so.
+//!
+//! And `_root._parent`: what is around the first type of a description,
+//! looked up wherever the names of an expression are.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use trame_core::expr::{Expr, parse};
-use trame_core::model::check::{Fault, Step, Wrong, faults, faults_bounded};
+use trame_core::model::check::{Fault, Step, Taken, Wrong, faults, faults_bounded};
 use trame_core::model::deps::Place;
+use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Library, Repeat, Switch, Text, Type, What};
+use trame_core::model::{
+    Algorithm, Attr, Codec, Extent, Knob, Layer, Level, Library, Number, Quantity, Region,
+    Relation, Repeat, Setting, Size, Switch, Text, Type, What,
+};
 use trame_core::plan::ByteSet;
+use trame_core::prim::Prim;
 
 // Structures.
 
@@ -501,4 +509,348 @@ fn the_steps_grow_with_the_library_and_not_with_the_order() {
     let (a, b, c) = (combs[0][0], combs[1][0], combs[2][0]);
     assert_eq!(b - a, c - b, "{a} {b} {c}");
     assert!((1..=400).contains(&(b - a)), "{a} {b}");
+}
+
+// The parent of the root.
+
+fn named(id: &str, attr: Attr) -> Attr {
+    Attr {
+        id: Some(id.into()),
+        ..attr
+    }
+}
+
+fn sized(size: Size, what: What) -> Attr {
+    let extent = Extent::Sized {
+        size,
+        terminator: None,
+        pad_right: None,
+    };
+    Attr {
+        extent: Some(extent),
+        ..attr(what)
+    }
+}
+
+/// Four bytes under a name.
+fn bytes(id: &str) -> Attr {
+    named(id, sized(Size::Bytes(e("4")), What::Bytes))
+}
+
+/// Bytes under the name `data`, as many as an expression says: no name of
+/// it is looked up.
+fn data(size: &str) -> Attr {
+    named("data", sized(Size::Bytes(e(size)), What::Bytes))
+}
+
+fn region(first: &str, last: &str) -> Region {
+    Region {
+        first: e(first),
+        last: e(last),
+    }
+}
+
+fn len(first: &str, last: &str) -> Quantity {
+    Quantity::Len(region(first, last))
+}
+
+fn checksum(first: &str, last: &str) -> Quantity {
+    Quantity::Checksum {
+        algorithm: Algorithm::Crc32,
+        region: region(first, last),
+    }
+}
+
+/// The field `n`: a number that is a quantity, or this value from it.
+fn n(quantity: Quantity, value: Option<&str>) -> Attr {
+    let mut relation = Relation::is(quantity);
+    if let Some(value) = value {
+        relation.value = e(value);
+    }
+    let number = What::Number(Number::Exact(Prim::from_name("u4le").unwrap()));
+    Attr {
+        relation: Some(relation),
+        ..named("n", attr(number))
+    }
+}
+
+const MEASURED: &[Step] = &[Step::Relation, Step::Measured(0)];
+
+/// A sequence that writes an expression in each place where the names of
+/// one are looked up, and where a fault of it is said in its first field:
+/// what is measured, the value of a relation, the element picked of what is
+/// measured, and what a layer is told.
+fn written(expr: &str) -> Vec<(Vec<Attr>, &'static [Step])> {
+    let value = format!("{expr} + _[0]");
+    let element = format!("list[{expr}]");
+    let list = Attr {
+        repeat: Some(Repeat::Times(e("2"))),
+        ..bytes("list")
+    };
+    let setting = Setting {
+        knob: Knob::Effort,
+        value: Some(e(expr)),
+    };
+    let under = Attr {
+        layers: vec![Layer::new(Codec::Zlib, Level::Exact(vec![setting]))],
+        ..sized(Size::ToEnd, What::Bytes)
+    };
+    vec![
+        (vec![n(len(expr, expr), None)], MEASURED),
+        (
+            vec![n(len("own", "own"), Some(&value)), bytes("own")],
+            &[Step::Relation],
+        ),
+        (vec![n(len(&element, &element), None), list], MEASURED),
+        (vec![under], &[Step::Layer(0), Step::Setting(0)]),
+    ]
+}
+
+fn found(library: &Library) -> Vec<Fault> {
+    faults(&Tree::new(library))
+}
+
+/// One fault, in the first field of a type.
+fn one(ty: usize, inside: &[Step], wrong: Wrong) -> Vec<Fault> {
+    vec![Fault {
+        ty,
+        place: Some(Place::Seq(0)),
+        inside: inside.to_vec(),
+        wrong,
+    }]
+}
+
+fn no_field(name: &str) -> Wrong {
+    Wrong::NoField(name.into())
+}
+
+/// Two descriptions, of which the first names the second.
+fn two(first: Type, second: Type) -> Library {
+    Library {
+        roots: vec![first, second],
+        imports: vec![vec![1], vec![]],
+    }
+}
+
+/// `other`, the first type of a description, with this sequence, or reading
+/// `inner` which has it: the type that has it is the second of the
+/// description then.
+fn other(deep: bool, seq: Vec<Attr>) -> Type {
+    match deep {
+        true => with(vec![ty("inner", seq)], ty("other", vec![user("inner")])),
+        false => ty("other", seq),
+    }
+}
+
+/// `t` has four bytes under a name, and reads `other` when it is asked to.
+fn around(id: &str, reads: bool, other: Type) -> Library {
+    let mut seq = vec![bytes(id)];
+    if reads {
+        seq.push(user("other"));
+    }
+    two(ty("t", seq), other)
+}
+
+#[test]
+fn a_name_after_the_parent_of_the_root_is_looked_up_around_the_first_type() {
+    for deep in [false, true] {
+        // `t`, `other`, then `inner`.
+        let at = 1 + usize::from(deep);
+        for (seq, inside) in written("_root._parent.data") {
+            let of = |id, reads| found(&around(id, reads, other(deep, seq.clone())));
+            assert_eq!(of("data", true), [], "{deep} {inside:?}");
+            assert_eq!(of("date", true), one(at, inside, no_field("data")));
+            // What nothing reads has nothing around it.
+            assert_eq!(of("data", false), one(at, inside, Wrong::NoParent));
+        }
+    }
+}
+
+#[test]
+fn the_parent_of_the_root_is_the_parent_where_the_first_type_writes_it() {
+    let (from_root, from_itself) = (written("_root._parent.data"), written("_parent.data"));
+    for ((from_root, inside), (from_itself, _)) in from_root.into_iter().zip(from_itself) {
+        for (id, reads) in [("data", true), ("date", true), ("data", false)] {
+            let of = |seq: &Vec<Attr>| found(&around(id, reads, other(false, seq.clone())));
+            assert_eq!(of(&from_root), of(&from_itself), "{id} {reads} {inside:?}");
+        }
+    }
+}
+
+#[test]
+fn the_first_type_of_the_library_has_nothing_around_it_wherever_that_is_asked() {
+    // What is measured is a field: where none is named after it, the first
+    // place is left out.
+    let fields = ["_root._parent.data", "_root._parent._parent.data"].map(|expr| (expr, 0));
+    let alone = ["_root._parent", "_root._parent._io.size"].map(|expr| (expr, 1));
+    for (expr, from) in fields.into_iter().chain(alone) {
+        for (seq, inside) in written(expr).into_iter().skip(from) {
+            let first = ty("t", seq.clone());
+            assert_eq!(all(first), one(0, inside, Wrong::NoParent), "{expr}");
+            // In a type that the first type reads, which has it around.
+            let inner = ty("inner", seq);
+            let root = with(vec![inner], ty("t", vec![bytes("data"), user("inner")]));
+            assert_eq!(all(root), one(1, inside, Wrong::NoParent), "{expr}");
+        }
+    }
+}
+
+#[test]
+fn a_use_of_the_first_type_that_sets_its_parent_is_not_followed() {
+    for (seq, inside) in written("_root._parent.data") {
+        let mut library = around("data", true, other(true, seq));
+        assert_eq!(found(&library), []);
+        library.roots[0].seq[1].parent = Some(e("_root"));
+        assert_eq!(found(&library), one(2, inside, Wrong::NotFollowed));
+    }
+}
+
+#[test]
+fn the_types_around_the_first_type_are_gone_through_one_after_the_other() {
+    // `t` has `data` and reads `a`, which has `x` and reads `other`.
+    let is = |expr: &str, wrong: Option<Wrong>| {
+        for (seq, inside) in written(expr) {
+            let a = ty("a", vec![bytes("x"), user("other")]);
+            let t = with(vec![a], ty("t", vec![bytes("data"), user("a")]));
+            // `t`, `a`, `other`, then `inner`.
+            let expected = wrong.clone().map(|wrong| one(3, inside, wrong));
+            let found = found(&two(t, other(true, seq)));
+            assert_eq!(found, expected.unwrap_or_default(), "{expr} {inside:?}");
+        }
+    };
+    is("_root._parent.x", None);
+    is("_root._parent._parent.data", None);
+    is("_root._parent.data", Some(no_field("data")));
+    is("_root._parent._parent.x", Some(no_field("x")));
+    is("_root._parent._parent._parent.data", Some(Wrong::NoParent));
+}
+
+#[test]
+fn every_type_that_reads_the_first_type_is_looked_at() {
+    // `a` and `b` both read `other`.
+    let of = |b_has: &str, seq: Vec<Attr>| {
+        let a = ty("a", vec![bytes("data"), user("other")]);
+        let b = ty("b", vec![bytes(b_has), user("other")]);
+        let t = with(vec![a, b], ty("t", vec![user("a"), user("b")]));
+        found(&two(t, other(true, seq)))
+    };
+    for (seq, inside) in written("_root._parent.data") {
+        assert_eq!(of("data", seq.clone()), []);
+        // `t`, `a`, `b`, `other`, then `inner`.
+        assert_eq!(of("date", seq), one(4, inside, no_field("data")));
+    }
+}
+
+#[test]
+fn a_checksum_over_what_is_around_the_first_type_is_not_over_itself() {
+    // t: a, mid { x, n, y }, b, where `mid` is `other`; or `other` reads
+    // `inner`, which has them.
+    for deep in [false, true] {
+        let of = |first: &str, last: &str| {
+            let at = |name: &str| format!("_root._parent.{name}");
+            let sum = n(checksum(&at(first), &at(last)), None);
+            let seq = vec![bytes("x"), sum, bytes("y")];
+            let mid = named("mid", user("other"));
+            let t = ty("t", vec![bytes("a"), mid, bytes("b")]);
+            let inner = named("inner", user("inner"));
+            let other = match deep {
+                true => with(vec![ty("inner", seq)], ty("other", vec![inner])),
+                false => ty("other", seq),
+            };
+            found(&two(t, other))
+        };
+        let itself = vec![Fault {
+            ty: 1 + usize::from(deep),
+            place: Some(Place::Seq(1)),
+            inside: MEASURED.to_vec(),
+            wrong: Wrong::HoldsItself,
+        }];
+        assert_eq!(of("a", "a"), [], "{deep}");
+        assert_eq!(of("b", "b"), [], "{deep}");
+        assert_eq!(of("a", "b"), itself, "{deep}");
+        assert_eq!(of("a", "mid"), itself, "{deep}");
+        assert_eq!(of("mid", "mid"), itself, "{deep}");
+    }
+}
+
+// What a composite takes.
+
+/// A library whose first type reads the type at this place among its first
+/// types, as a composite.
+fn using(mut library: Library, composite: usize) -> Library {
+    let tree = Tree::new(&library);
+    let hash = Hashes::of(&tree).get(tree.roots()[composite]);
+    library.roots[0].seq = vec![attr(What::Composite {
+        hash,
+        args: Vec::new(),
+        types: Vec::new(),
+    })];
+    library
+}
+
+/// What the use of a composite is said to take: it is the only fault.
+fn taken(library: &Library) -> Vec<Taken> {
+    let taken = |fault: Fault| match fault {
+        Fault {
+            ty: 0,
+            place: Some(Place::Seq(0)),
+            wrong: Wrong::Takes(taken),
+            ..
+        } => taken,
+        other => panic!("{other:?}"),
+    };
+    found(library).into_iter().map(taken).collect()
+}
+
+#[test]
+fn a_composite_that_names_what_is_around_its_first_type_takes_it() {
+    let of = |composite: Type| {
+        let mut library = Library::alone(ty("t", vec![]));
+        library.define(composite);
+        taken(&using(library, 1))
+    };
+    let parent = [Taken::Parent];
+    assert_eq!(of(ty("c", vec![data("_root._sizeof")])), []);
+    assert_eq!(of(ty("c", vec![data("_root._parent.n")])), parent);
+    assert_eq!(of(ty("c", vec![data("_root._parent._io.size")])), parent);
+    // It is said once, however many times it is taken and however it is.
+    for first in ["_parent.n", "_root._parent.n"] {
+        for second in ["_parent.n", "_root._parent.n"] {
+            let seq = vec![data(first), data(second)];
+            assert_eq!(of(ty("c", seq)), parent, "{first} {second}");
+        }
+    }
+    // The first type of a type inside it is the composite still.
+    let holding = |size: &str| {
+        let seq = vec![bytes("n"), user("inner")];
+        with(vec![ty("inner", vec![data(size)])], ty("c", seq))
+    };
+    assert_eq!(of(holding("_root.n[0]")), []);
+    assert_eq!(of(holding("_parent.n[0]")), []);
+    assert_eq!(of(holding("_root._parent.n")), parent);
+}
+
+#[test]
+fn the_first_type_of_a_description_that_a_composite_reads_has_it_around() {
+    // `c` reads `far`, the first type of another description, which reads
+    // `deep`: `far` has the composite around it, and no more.
+    let of = |in_far: &str, in_deep: &str| {
+        let deep = ty("deep", vec![data(in_deep)]);
+        let far = with(vec![deep], ty("far", vec![data(in_far), user("deep")]));
+        let c = ty("c", vec![bytes("n"), user("far")]);
+        let library = Library {
+            roots: vec![ty("t", vec![]), c, far],
+            imports: vec![vec![], vec![2], vec![]],
+        };
+        taken(&using(library, 1))
+    };
+    let parent = [Taken::Parent];
+    assert_eq!(of("4", "4"), []);
+    assert_eq!(of("_root.data[0]", "_root.data[0]"), []);
+    assert_eq!(of("_root._parent.n[0]", "_root._parent.n[0]"), []);
+    assert_eq!(of("_root._parent._parent.n", "4"), parent);
+    // From `deep`, it is still from `far` that the types are gone through.
+    assert_eq!(of("4", "_root._parent._parent.n"), parent);
+    assert_eq!(of("4", "_parent._parent.n[0]"), []);
+    assert_eq!(of("4", "_parent._parent._parent.n"), parent);
 }
