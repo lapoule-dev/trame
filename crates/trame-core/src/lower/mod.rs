@@ -158,6 +158,13 @@
 //! field. The length of a run (`spaces.length`) is a number, and so is a
 //! value of a structure that is read ahead (`next.spaces.length`).
 //!
+//! In a type that is text, a piece without a name is no field of the plan,
+//! and what it holds that has a name is a field of the structure around
+//! it. A type is text when its sequence reads nothing but text, fixed
+//! bytes and types that are text, and text is found in it or in a type it
+//! names: nothing that Kaitai's grammar says is one. A field that holds no
+//! name at all is read as text, not as a structure ([`Reading::Text`]).
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -585,6 +592,7 @@ impl<'a> Lowerer<'a> {
         self.refused.clear();
         self.aside.clear();
         self.again.clear();
+        self.written_again();
         // Nobody calls the first type: nothing can be handed to it.
         if !self.nodes[root].ty.params.is_empty() {
             let at = self.nodes[root].path.clone();
@@ -619,6 +627,7 @@ impl<'a> Lowerer<'a> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
+        self.settle_text();
         let rules = self.rules.into_iter().flatten().collect();
         let fields = self.fields;
         let plan = Plan { rules, fields };
