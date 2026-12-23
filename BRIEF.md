@@ -822,9 +822,14 @@ What this asks of trame, and what is missing, is in section 14, point 83.
 
 ### 11.3 What comes first
 
-Decision of the maintainer (2026-12-23): the reading of Kaitai is finished
-first, to its last construct. The speed that the engines lost since the
-first measures, and the table of the README, come after it.
+Decisions of the maintainer (2026-12-23):
+
+- the reading of Kaitai is finished first, to its last construct, in the
+  model, the plan and both engines; and with it the benchmark of the README
+  gives the actual values (5.9);
+- then comes a pass over the optimised engine: which native kernels can be
+  added to it (5.8), and the speed that the engines lost since the first
+  measures.
 
 ## 12. Learned proposer (M10, not before)
 

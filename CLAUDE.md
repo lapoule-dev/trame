@@ -38,7 +38,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | 14, point 84 |
 | A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
 | The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
-| The reading of Kaitai is finished first, speed after it (2026-12-23) | 11.3 |
+| The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
 | `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
