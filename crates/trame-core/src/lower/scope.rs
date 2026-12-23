@@ -1,0 +1,261 @@
+//! What a rule keeps while its body is written: the slots it gave out and
+//! what each one holds, what must run before the next operation, and from
+//! where names are looked up.
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::expr::Expr;
+use crate::plan::build::{case, check, set, slot, switch_or};
+use crate::plan::{Num, Op};
+use crate::prim::Order;
+
+use super::arrays::Again;
+use super::bits::Bits;
+use super::instances::Away;
+use super::numbers::reads_left;
+use super::{Asked, Key};
+
+/// What `_` stands for.
+pub(super) enum It {
+    Nothing,
+    Value(Num),
+    /// Something that is not a number, by its kind.
+    Other(&'static str),
+}
+
+/// The part of a [`Scope`] that says from where names are looked up.
+pub(super) struct Frame {
+    pub(super) ty: usize,
+    pub(super) order: Option<Order>,
+    pub(super) read: usize,
+    pub(super) reading: Option<usize>,
+    pub(super) stream: Option<Num>,
+    pub(super) own: bool,
+    pub(super) added: bool,
+    pub(super) it: It,
+    pub(super) bits: Option<Bits>,
+    pub(super) at: String,
+}
+
+/// Where a rule is in the writing of its body.
+pub(super) struct Scope {
+    pub(super) key: Key,
+    pub(super) ty: usize,
+    pub(super) order: Option<Order>,
+    /// Slots given out so far.
+    pub(super) slots: usize,
+    /// The slot of each field whose number is kept.
+    pub(super) held: HashMap<String, usize>,
+    /// The slot of each value that the structure of a field gave back: the
+    /// place of the field, the value, the slot.
+    pub(super) members: Vec<(usize, Asked, usize)>,
+    /// The slot that says which type a field was read as, by its place.
+    pub(super) kinds: HashMap<usize, usize>,
+    /// The slot that says which constant each field is, by its place.
+    pub(super) which: HashMap<usize, usize>,
+    /// The constants that the value being written may be: none unless it
+    /// is [`WHICH`](super::paths::WHICH) of something.
+    pub(super) among: BTreeSet<i64>,
+    /// How many fields of the sequence are read.
+    pub(super) read: usize,
+    /// The instance being written, by its place after the sequence.
+    pub(super) reading: Option<usize>,
+    /// The instances that are written, by their places in the type: those
+    /// read at a position, and the computed ones that are kept.
+    pub(super) done: BTreeSet<usize>,
+    /// What reads the instances that the field being written needs, before
+    /// it.
+    pub(super) early: Vec<Op>,
+    /// Where the instance about to be written is read.
+    pub(super) away: Option<Away>,
+    /// Whether what is being written runs where the type is, before the
+    /// field being written: what is put before the field finds the same
+    /// position.
+    pub(super) ahead: bool,
+    /// The start of the stream being read, when it is not that of the type.
+    pub(super) stream: Option<Num>,
+    /// Whether the field being written is read too: its checks come after
+    /// it, and may name it.
+    pub(super) own: bool,
+    /// The field being written, when it is a bit field.
+    pub(super) bits: Option<Bits>,
+    pub(super) it: It,
+    /// Inside a repetition: the slot that counts its rounds, once asked for.
+    pub(super) index: Option<Option<usize>>,
+    /// The type and the field being written, for what is refused.
+    pub(super) at: String,
+    /// How deep the expression being written is.
+    pub(super) depth: usize,
+    /// Computed instances being written out.
+    pub(super) expanding: Vec<String>,
+
+    /// What must run before the operation being written: elements read
+    /// again for the numbers it uses.
+    pub(super) before: Vec<Op>,
+    /// Slots that the attribute being written uses only for itself: those
+    /// of the numbers it names, those that [`Scope::only`] leaves alone, and
+    /// those that earlier attributes no longer use.
+    pub(super) busy: Vec<usize>,
+    pub(super) lasting: Vec<usize>,
+    pub(super) spare: Vec<usize>,
+    /// The slot that says where each array starts, and the number of its
+    /// elements, by its place.
+    pub(super) places: HashMap<usize, usize>,
+    pub(super) counts: HashMap<usize, Num>,
+    /// Whether the element being written is read: what follows is written
+    /// after it.
+    pub(super) added: bool,
+    /// The element being read again.
+    pub(super) again: Option<Again>,
+    /// While its reading is written with the names of the structure that
+    /// holds it: how that structure is named here, and what `self` was.
+    pub(super) home: Option<(Option<Expr>, Frame)>,
+    /// For a value worked out whether it is used or not: the slot that says
+    /// that every element it needs is there, once it needs one.
+    pub(super) doubt: Option<Option<usize>>,
+    /// Values handed so far, each with whether it is there.
+    pub(super) handed: Vec<(Expr, Num, Num)>,
+}
+
+impl Scope {
+    pub(super) fn take(&mut self) -> usize {
+        self.slots += 1;
+        self.slots - 1
+    }
+
+    /// The place in the type of the field being written.
+    pub(super) fn place(&self) -> usize {
+        self.reading.unwrap_or(self.read)
+    }
+
+    /// How many fields of the sequence can be named.
+    pub(super) fn known(&self) -> usize {
+        self.read + usize::from(self.own && self.reading.is_none())
+    }
+
+    /// The slot that keeps the number of a field.
+    pub(super) fn hold(&mut self, id: Option<&String>) -> usize {
+        let Some(id) = id else {
+            return self.take();
+        };
+        if let Some(&held) = self.held.get(id) {
+            return held;
+        }
+        let held = self.take();
+        self.held.insert(id.clone(), held);
+        held
+    }
+
+    /// The slot that keeps a value the structure of a field gives back.
+    pub(super) fn member(&mut self, field: usize, value: &Asked) -> usize {
+        let known = |(at, of, _): &&(usize, Asked, usize)| *at == field && of == value;
+        if let Some((.., kept)) = self.members.iter().find(known) {
+            return *kept;
+        }
+        let kept = self.take();
+        self.members.push((field, value.clone(), kept));
+        kept
+    }
+
+    /// The slot that says which type a field was read as.
+    pub(super) fn kind(&mut self, field: usize) -> usize {
+        if let Some(&kept) = self.kinds.get(&field) {
+            return kept;
+        }
+        let kept = self.take();
+        self.kinds.insert(field, kept);
+        kept
+    }
+
+    /// A slot for the attribute being written alone.
+    pub(super) fn borrow(&mut self) -> usize {
+        let slot = self.spare.pop().unwrap_or_else(|| self.take());
+        self.busy.push(slot);
+        slot
+    }
+
+    /// The same for a slot that [`Scope::only`] must leave alone: one that
+    /// lasts from one round to the next, or that says whether an element is
+    /// there.
+    pub(super) fn borrow_for_long(&mut self) -> usize {
+        let slot = self.spare.pop().unwrap_or_else(|| self.take());
+        self.lasting.push(slot);
+        slot
+    }
+
+    /// Lets the next attribute use the slots of the one before.
+    pub(super) fn release(&mut self) {
+        self.spare.append(&mut self.lasting);
+        self.spare.append(&mut self.busy);
+        self.handed.clear();
+    }
+
+    /// Writes what must run before the next operation.
+    pub(super) fn flush(&mut self, ops: &mut Vec<Op>) {
+        ops.append(&mut self.before);
+    }
+
+    /// Where the operations and the slots of what is written next begin,
+    /// for [`Scope::only`].
+    pub(super) fn mark(&self) -> (usize, usize) {
+        (self.before.len(), self.busy.len())
+    }
+
+    /// What was written since the mark runs only when `holds`. Its numbers
+    /// are 0 otherwise.
+    pub(super) fn only(&mut self, (ops, slots): (usize, usize), holds: &Num) {
+        let (ops, slots) = (self.before.split_off(ops), self.busy.split_off(slots));
+        self.only_these(ops, &slots, holds);
+        self.busy.extend(slots);
+    }
+
+    /// The same for these operations, which fill these slots.
+    pub(super) fn only_these(&mut self, ops: Vec<Op>, slots: &[usize], holds: &Num) {
+        if !ops.is_empty() {
+            let zeros = slots.iter().map(|kept| set(*kept, 0));
+            let zeros = Op::Seq(zeros.collect());
+            let either = switch_or(holds.clone(), [case(0, zeros)], Op::Seq(ops));
+            self.before.push(either);
+        }
+    }
+
+    /// Runs `then` when `there`, and is no match otherwise. For a value that
+    /// may not be used, it only says that something is not there.
+    pub(super) fn demand(&mut self, there: Num, then: Vec<Op>) {
+        if let Some(sure) = self.doubt {
+            let sure = sure.unwrap_or_else(|| self.borrow_for_long());
+            self.doubt = Some(Some(sure));
+            let missing = set(sure, 0);
+            let either = switch_or(there, [case(0, missing)], Op::Seq(then));
+            self.before.push(either);
+        } else {
+            self.before.push(check(there));
+            self.before.extend(then);
+        }
+    }
+
+    /// Exchanges from where names are looked up.
+    pub(super) fn swap(&mut self, frame: &mut Frame) {
+        std::mem::swap(&mut self.ty, &mut frame.ty);
+        std::mem::swap(&mut self.order, &mut frame.order);
+        std::mem::swap(&mut self.read, &mut frame.read);
+        std::mem::swap(&mut self.reading, &mut frame.reading);
+        std::mem::swap(&mut self.stream, &mut frame.stream);
+        std::mem::swap(&mut self.own, &mut frame.own);
+        std::mem::swap(&mut self.added, &mut frame.added);
+        std::mem::swap(&mut self.it, &mut frame.it);
+        std::mem::swap(&mut self.bits, &mut frame.bits);
+        std::mem::swap(&mut self.at, &mut frame.at);
+    }
+
+    /// A number for an operation that runs in a narrower view: computed
+    /// before it when it reads what is left of this one.
+    pub(super) fn hoisted(&mut self, value: Num, narrowed: bool, before: &mut Vec<Op>) -> Num {
+        if !(narrowed && reads_left(&value)) {
+            return value;
+        }
+        let kept = self.take();
+        before.push(set(kept, value));
+        slot(kept)
+    }
+}
