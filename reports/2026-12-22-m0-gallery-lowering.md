@@ -298,7 +298,22 @@ the instances of `rpm` and `elf` unread, and the command took 378 s,
 measured once, `elf` alone 277 s; with 64, 2.0 s, measured once. With
 32 it takes 0.53 to 0.76 s over five runs, where it took 0.40 to 0.43 s
 over three before this measure, on a machine that was doing other
-work each time. That work has no bound of its own yet (point 70).
+work each time. That work had no bound of its own (point 70).
+
+It has one since (point 74): a lowering takes 4 194 304 steps at
+most, and a try an eighth of that. The output of this report is the
+same bytes with it. The whole gallery takes 672 934 steps, `elf`
+363 797 of them, and lowers in 0.322, 0.323 and 0.322 s, a release
+build, the machine doing other work:
+
+```sh
+cargo test --release -p trame-ksy --test lower_work_steps -- --ignored --nocapture
+```
+
+The bound of 32 numbers was tried again under it, by the worker:
+with 64 the gallery takes 0.70 s and nothing more is read; with 256,
+2.6 s where it took 378 s, and less of `elf` is read, its tries
+meeting the bound on work.
 
 ## Casts
 

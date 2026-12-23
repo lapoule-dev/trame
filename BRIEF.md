@@ -2825,7 +2825,7 @@ Raised by the decision on what parsing gives (5.9):
       reports that 30 conditions end the command for lack of memory,
       and did before this change. A search writes such things, and a
       search has a limit (CLAUDE.md): the lowering needs a bound
-      that is an error, or to keep what it wrote. It is the next
+      that is an error, or to keep what it wrote. Point 74 is that
       change;
     - one break made by hand is caught by no test: in the lowering of
       an element of an array, the bound that stops writing once a
@@ -2834,6 +2834,7 @@ Raised by the decision on what parsing gives (5.9):
     - the bound of the lowering names a number, 32, that no need
       sets: `rpm` and `dex` need 18, and `elf` more than 256. It
       goes up, or away, once the lowering has a bound on its work.
+      It has one, and 32 stays, on a measure (point 74).
 
 71. **Text in more encodings (5.2, 5.9, points 26, 31 and 46).** As
     built, to confirm. The data gave text as text in ASCII, UTF-8,
@@ -3096,6 +3097,131 @@ Raised by the decision on what parsing gives (5.9):
       6. It is not in the list of where a plan and Kaitai differ;
     - a parameter with no type is bytes in the guide, and an integer
       for the lowering.
+
+74. **The lowering has a bound on its work (5.2, 13, points 66 and
+    70).** As built in `lower/work.rs` and `lower/once.rs`, to
+    confirm. Point 70 raised that it had none.
+
+    **The bound.** The work is counted in steps, as it is done: one
+    for each rule that is written, for each field of it, for each
+    instance read at a position and for each expression written as a
+    number; one more for each number that this number is made of and
+    that no expression inside it was counted for; and one for each
+    value handed to a rule and for each value it is compared with,
+    where it is handed and where it is asked for. What is written
+    once counts once, and what is written out at each place that
+    names it counts at each. A lowering takes 4 194 304 steps at
+    most, all its tries together (`lower::MAX_WORK`), and one try an
+    eighth of that (`lower::MAX_TRY`). A try that would pass a bound
+    is given up as one that meets a construct no plan can say: the
+    instances it added are left unread, or tried again by halves,
+    and the bound is named (`work/more than 524288 steps in one
+    try`, `work/more than 4194304 steps in all`). Each is an error by
+    a test, which ends on its own: a chain of values refused by
+    name, an instance left unread for it, twelve such instances that
+    end on the bound of the lowering. `lower::lower_counted` gives
+    the steps a lowering took.
+
+    **Written once.** Two of the three shapes of point 70 no longer
+    grow as a power:
+    - a conditional was `other + (then - other) * cond`, which says
+      its else side twice. Where the condition is made of fewer
+      numbers than the else side it is written
+      `other * (1 - cond) + then * cond`: the same number modulo
+      2^64, with the condition said twice instead. A chain of n
+      conditions, each the else side of the one before, is written
+      as n and no longer as 2 to the n. No slot;
+    - a computed instance made of 256 numbers or more
+      (`lower::once::HEAVY`) is worked out once, before the field
+      that first names it, and kept in a slot of the rule, where
+      that is the same number: where what is put before a field
+      does run, for a value that reads neither the position nor a
+      slot the field fills, that needs nothing run first, and that
+      divides by nothing that may be zero. Any other value is
+      written out as before, within the bound. One slot each. The
+      worker reports, from a print since removed, that no value of
+      the gallery or of Kaitai's tests is kept this way: their
+      plans are what they were.
+
+    The third shape, an instance left out and worked on again, is
+    what the bound holds.
+
+    **The bound of 32 numbers stays** (`lower::MAX_KEPT`, point 70),
+    on a measure by the worker, built for release, three runs of the
+    gallery and one of `elf` alone:
+
+    | `MAX_KEPT` | Gallery | `elf` alone | Against 32 |
+    |---|---|---|---|
+    | 32 | 0.328, 0.332, 0.326 s | 0.158 s | |
+    | 64 | 0.696, 0.707, 0.705 s | 0.555 s | nothing more is read: `elf` leaves 5 unread, `rpm` 1 |
+    | 256 | 2.583, 2.532, 2.580 s | 2.363 s | less is read: `elf` leaves 8 unread, for the bound on work |
+
+    At 256 the gallery had taken 378 s (point 70). Where the time
+    went, by the worker: for each value a rule takes, the list of
+    the values already handed was searched by comparing
+    expressions, 22 million comparisons for `elf` at 256, and no
+    step was counted for them. They are counted now. And the
+    readers of a type, counted again for each value named through
+    `_root` or `_parent`, are counted once when the lowering starts
+    (`lower/holders.rs`).
+
+    **Measured by the integrator** at the head of the code, built
+    for release. The seven outputs of the reports are the bytes
+    that were committed: no description lowered is refused, none
+    leaves another instance unread, the suite and the corpus give
+    what they gave. Lowering the gallery takes 0.322, 0.323 and
+    0.322 s, the machine doing other work. The worker's
+    descriptions of point 70: a chain of 22 conditions is checked
+    in 0.002 s, where the worker measured 15.9 s before, and a
+    chain of 10 values each naming the next in 0.003 s, where 16.2 s.
+    The steps, with
+    `cargo test --release -p trame-ksy --test lower_work_steps -- --ignored --nocapture`:
+    672 934 for the 194 descriptions of the gallery, of which
+    363 797 for `elf`, less than a tenth of the bound, 57 714 for
+    `gguf` and 30 387 for `jpeg`; 16 454 for the 339 of Kaitai's
+    tests, 5 019 at most. With a print since removed: 362 tries for
+    the gallery, the heaviest of 36 245 steps, less than a tenth of
+    the bound of a try; 378 for Kaitai's tests, the heaviest of
+    1 308.
+
+    Chosen by the worker, to confirm:
+    - the unit, and the two numbers: 4 194 304 steps is about half
+      a second of a release build and a few seconds of a debug
+      build, where the tests run; a try has an eighth;
+    - 256 numbers before a computed instance is kept;
+    - a kept instance is worked out before the field that first
+      names it, even where a condition would skip the place that
+      names it: hence it is kept only if it divides by nothing that
+      may be zero;
+    - a condition that is neither 0 nor 1 gives one number in both
+      ways of writing a conditional, held by a test; the guide and
+      the suite say nothing of such a condition.
+
+    Breaks by hand that no test catches, the worker reports, for
+    the mutation run: in `kept_once`, each of the guards on where
+    the value is placed, on the field being read, on a value in
+    doubt, on what was put before and on a slot that is busy,
+    broken alone, since they overlap (in pairs, three are caught);
+    the guards on a rule read elsewhere and on a slot that lasts,
+    which nothing the worker could write reaches; and three ways
+    out taken early, where the answer is the same and only later.
+
+    Raised by the worker, not changed:
+    - other shapes still grow as a power and are held by the bound
+      alone: chains of `and` and `or` over divisions that may be by
+      zero, the condition of a conditional written once for each
+      divisor, the index of a list written out for each item
+      (`lower/lists.rs`), and chains of instances that divide, read
+      an element or depend on the position, as in `ml/gguf`, which
+      are not kept;
+    - `lower/later.rs::waits` is not counted in steps: it is held
+      to 16 instances for each value handed, and ran 756 117 times
+      in the run of `elf` at 256;
+    - the instances that were already kept, those that depend on
+      the position, are not looked at for a division as the new
+      ones are;
+    - the parser refuses more than 31 conditions that follow one
+      another: the tests count on it.
 
 ## 15. References
 
