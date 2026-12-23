@@ -37,23 +37,28 @@
 use crate::encoding::Encoding;
 use crate::expr::{self, BinOp, Expr};
 use crate::model::{Attr, InstanceBody, Param, ValueType, What};
-use crate::plan::build::{at, case, held, make, num, seq, set, slot, switch_or};
+use crate::plan::build::{at, case, choice, end, held, lit, make, num, seq, set, slot, switch_or};
 use crate::plan::{Change, MAX_CHANGES, Num, Op, Piece};
 
 use super::Lowerer;
 use super::cases::once;
 use super::casts::{Cast, seen};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
-use super::constants::Fixed;
+use super::constants::{Fixed, encoded};
+use super::divisions::under;
 use super::instances::circular;
 use super::later::IN_THE_END;
 use super::once::either;
+use super::paths::WHICH;
 use super::scope::{It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
 
 /// The member of a string that is the same string in UTF-8. No description
 /// can write it.
 pub(super) const IN_UTF8: &str = "its text in UTF-8";
+
+/// The encoding of a string that is made, by its name.
+pub(super) const UTF8: &str = "UTF-8";
 
 /// At how many expressions it is looked to say what one of them is, those
 /// that computed instances stand for included.
@@ -256,7 +261,7 @@ impl Lowerer<'_> {
     /// Whether bytes or a string are worked out by the rule being written,
     /// and not asked of the structure that has them: what is written or
     /// made, whatever it is made of.
-    fn made_here(&self, scope: &Scope, expr: &Expr) -> bool {
+    pub(super) fn made_here(&self, scope: &Scope, expr: &Expr) -> bool {
         match expr {
             Expr::Name(name) => self.computed_as(scope, name).is_some(),
             Expr::Member(base, name) if name == IN_UTF8 => {
@@ -275,9 +280,22 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Whether an expression is the name of a computed instance that has a
+    /// value only where its `if` holds.
+    pub(super) fn has_an_if(&self, scope: &Scope, expr: &Expr) -> bool {
+        let Expr::Name(name) = expr else {
+            return false;
+        };
+        let computed = self.computed_as(scope, name);
+        computed.is_some_and(|(_, cond)| cond.is_some())
+    }
+
     /// The field that reads bytes or a string, and the type it stands in,
     /// when an expression names one that is asked what it reads.
-    fn read_here(&self, scope: &Scope, expr: &Expr) -> Option<(usize, &Attr)> {
+    pub(super) fn read_here(&self, scope: &Scope, expr: &Expr) -> Option<(usize, &Attr)> {
+        if self.has_an_if(scope, expr) {
+            return None;
+        }
         match self.text_named(scope, expr, ALIASES) {
             Some(Named::Read(place, _)) => Some((scope.ty, self.attr_at(scope.ty, place))),
             Some(Named::Fixed(_)) => None,
@@ -367,6 +385,54 @@ impl Lowerer<'_> {
         slot(kept)
     }
 
+    /// Which constant a value is, among those it is compared with, or 0:
+    /// looked for where the value is, once it is made. For what has no
+    /// shorter way. Nothing for what is neither bytes nor a string.
+    pub(super) fn which_there(&mut self, scope: &mut Scope, value: &Expr) -> Option<Num> {
+        let sort = said(&self.is_value(scope, value)?);
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
+        if scope.among.iter().any(unlike) {
+            return Some(self.unlike(scope, sort));
+        }
+        let among = std::mem::take(&mut scope.among);
+        let (start, size) = self.place_of(scope, value);
+        let kept = scope.borrow();
+        let mut ways = Vec::new();
+        for number in &among {
+            let bytes = match &self.constants[*number as usize - 1] {
+                Fixed::Bytes(bytes) => Ok(bytes.clone()),
+                Fixed::Text(text) => encoded(text, Some(UTF8)),
+            };
+            match bytes {
+                Ok(bytes) => ways.push(seq([lit(&bytes), end(), set(kept, *number)])),
+                Err(construct) => self.refuse(scope, construct),
+            }
+        }
+        ways.push(set(kept, 0));
+        let from = start.clone() - 1;
+        let looked = at(from.clone(), from + size, choice(ways));
+        let none = case(0, set(kept, 0));
+        scope.before.push(switch_or(start, [none], looked));
+        scope.among = among;
+        Some(slot(kept))
+    }
+
+    /// Which constant a computed instance that has an `if` is: none when
+    /// that does not hold. Nothing for any other name.
+    pub(super) fn which_under(&mut self, scope: &mut Scope, name: &str) -> Option<Num> {
+        let (value, cond) = self.computed_as(scope, name)?;
+        let cond = cond?;
+        let among = std::mem::take(&mut scope.among);
+        let holds = self.num(scope, cond);
+        let holds = once(scope, holds);
+        scope.among = among;
+        let which = Expr::Member(Box::new(value.clone()), WHICH.into());
+        let which = self.only_when(scope, &holds, |own, scope| {
+            own.expanded(scope, name, &which, None)
+        });
+        Some(under(which, &holds) * holds)
+    }
+
     /// Where bytes or a string are, a string being in UTF-8 there.
     pub(super) fn place_of(&mut self, scope: &mut Scope, expr: &Expr) -> Place {
         let known = |known: &&Known| known.value == *expr && known.holds(scope);
@@ -414,7 +480,8 @@ impl Lowerer<'_> {
             scope.only(mark, &start);
             return place;
         }
-        if let Some(Named::Fixed(_)) = self.text_named(scope, expr, ALIASES) {
+        let written = self.text_named(scope, expr, ALIASES);
+        if matches!(written, Some(Named::Fixed(_))) && !self.has_an_if(scope, expr) {
             let recipe = self.recipe(scope, expr);
             return self.made(scope, recipe);
         }
@@ -527,6 +594,9 @@ impl Lowerer<'_> {
     fn recipe(&mut self, scope: &mut Scope, expr: &Expr) -> Recipe {
         if !self.spend(&scope.at, 1) {
             return Recipe::default();
+        }
+        if self.has_an_if(scope, expr) {
+            return Recipe::at(self.place_of(scope, expr));
         }
         match self.text_named(scope, expr, ALIASES) {
             Some(Named::Fixed(Fixed::Bytes(bytes))) => return Recipe::of(Piece::Const(bytes)),
@@ -720,7 +790,7 @@ fn recoded(from: Encoding, to: Encoding) -> Change {
 }
 
 /// The encoding of a string that is made or recoded, or why it is not.
-fn read_in(name: Option<&str>) -> Result<Encoding, String> {
+pub(super) fn read_in(name: Option<&str>) -> Result<Encoding, String> {
     let name = name.ok_or("encoding/none for a string that is compared")?;
     Encoding::named(name).ok_or_else(|| format!("encoding/{name}"))
 }

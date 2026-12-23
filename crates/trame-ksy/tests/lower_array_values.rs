@@ -1366,7 +1366,7 @@ fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
             "t/x",
             "expr/element that is a string",
         ),
-        ("words[0] < \"b\"", "t/x", "expr/order of a string"),
+        ("words[0] < \"b\"", "t/x", "expr/element that is a string"),
         // The array of an element of an array.
         (
             "inner.pieces[1].tag[0] == \"s\"",

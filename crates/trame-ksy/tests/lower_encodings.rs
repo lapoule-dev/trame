@@ -455,41 +455,37 @@ fn the_description_of_the_suite_with_constants_in_sjis_and_ibm437_is_lowered() {
 }
 
 #[test]
-fn two_strings_are_not_compared_where_a_text_has_two_writings() {
-    let refused = |name: &str, op: &str| {
+fn two_strings_are_written_again_only_where_their_bytes_do_not_say() {
+    // How many of the two are, to be compared.
+    let again = |name: &str, op: &str| {
         let field =
             |id: &str| format!("  - id: {id}\n    type: str\n    size: 4\n    encoding: {name}\n");
         let fields = [field("a"), field("b")].concat();
         let same = format!("  - id: same\n    size: 0\n    if: a {op} b\n");
-        refused(&format!("meta:\n  id: t\nseq:\n{fields}{same}"))
+        let lowered = lowered(&format!("meta:\n  id: t\nseq:\n{fields}{same}"));
+        format!("{:?}", lowered.plan).matches("make: Make").count()
     };
     // The same text in either order; one character at two places.
     for name in ["UTF-16", "utf32", "SJIS", "windows-31j", "Big5"] {
-        let same = [format!(
-            "t/same: encoding/{name} for strings compared with each other"
-        )];
-        assert_eq!(refused(name, "=="), same);
-        assert_eq!(refused(name, "!="), same);
-        let order = format!("t/same: encoding/{name} for strings put in order");
-        assert_eq!(refused(name, "<"), [order]);
+        for op in ["==", "!=", "<"] {
+            assert_eq!(again(name, op), 2, "{name} {op}");
+        }
     }
     // Where the low byte comes first, bytes are not in the order of
     // characters; nor are they in UTF-16, past U+FFFF.
-    for (name, expected) in [
-        ("UTF-16LE", Some("UTF-16LE")),
-        ("UTF-16BE", Some("UTF-16BE")),
-        ("UTF-32LE", Some("UTF-32LE")),
-        ("UTF-32BE", None),
-        ("GB2312", Some("GB2312")),
-        ("GB18030", Some("GB18030")),
-        ("EUC-JP", Some("EUC-JP")),
+    for (name, ordered) in [
+        ("UTF-16LE", 2),
+        ("UTF-16BE", 2),
+        ("UTF-32LE", 2),
+        ("UTF-32BE", 0),
+        ("GB2312", 2),
+        ("GB18030", 2),
+        ("EUC-JP", 2),
+        ("UTF-8", 0),
+        ("windows-1252", 0),
     ] {
-        assert_eq!(refused(name, "=="), ["lowered"]);
-        let expected = match expected {
-            Some(name) => format!("t/same: encoding/{name} for strings put in order"),
-            None => "lowered".to_string(),
-        };
-        assert_eq!(refused(name, ">="), [expected]);
+        assert_eq!(again(name, "=="), 0, "{name}");
+        assert_eq!(again(name, ">="), ordered, "{name}");
     }
 }
 

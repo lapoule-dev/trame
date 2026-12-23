@@ -109,16 +109,16 @@ fn part<'r>(report: &'r str, title: &str) -> Vec<&'r str> {
 const BYTE: &str = "seq:\n  - {id: x, type: u1}\n";
 
 /// A computed value that the evaluator works out and no engine does.
-const TEXT: &str = "seq:
+const RADIX: &str = "seq:
   - {id: x, type: u1}
 instances:
-  text: {value: 'x.to_s.substring(0, 1) + \"!\"'}
+  read: {value: x.to_s.to_i(x + 9)}
 ";
 
 #[test]
 fn what_keeps_the_engines_from_a_value_is_counted_once_for_each_assert() {
-    let said = [("text", "\"1!\""), ("text", "\"1!\"")];
-    let row = row("counted", TEXT, &[1], &said);
+    let said = [("read", "1"), ("read", "1")];
+    let row = row("counted", RADIX, &[1], &said);
     let names = refused(&row.asserts[0]);
     assert_eq!(refused(&row.asserts[1]), names, "{row:?}");
     let report = render(&[row], &[]);
@@ -132,11 +132,11 @@ fn what_keeps_the_engines_from_a_value_is_counted_once_for_each_assert() {
 
 #[test]
 fn a_failure_says_what_kept_the_engines_from_its_value() {
-    let row = row("cannot-say", TEXT, &[1], &[("text", "\"2!\"")]);
-    assert_eq!(found(&row.asserts[0]), "\"1!\"");
+    let row = row("cannot-say", RADIX, &[1], &[("read", "2")]);
+    assert_eq!(found(&row.asserts[0]), "1");
     let names = refused(&row.asserts[0]).join(", ");
     let report = render(&[row], &[]);
-    let line = format!("| `t` | `text` | `\"1!\"` | `\"2!\"` | cannot say: {names} |");
+    let line = format!("| `t` | `read` | `1` | `2` | cannot say: {names} |");
     let failures = part(&report, "Failures");
     assert!(failures.contains(&line.as_str()), "{line:?} in:\n{report}");
 }

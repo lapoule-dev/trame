@@ -344,9 +344,17 @@ impl Lowerer<'_> {
                     if let Some(which) = self.which_field(scope, name) {
                         return which;
                     }
+                    if let Some(which) = self.which_under(scope, name) {
+                        return which;
+                    }
                 }
                 Expr::Member(..) | Expr::Index(..) => {
                     if let Some(which) = self.which_made(scope, base) {
+                        return which;
+                    }
+                    if self.made_here(scope, base)
+                        && let Some(which) = self.which_there(scope, base)
+                    {
                         return which;
                     }
                 }
@@ -357,7 +365,8 @@ impl Lowerer<'_> {
                     };
                 }
                 Expr::Call(_, name, _) => {
-                    return match self.which_made(scope, base) {
+                    let which = self.which_made(scope, base);
+                    return match which.or_else(|| self.which_there(scope, base)) {
                         Some(which) => which,
                         None => self.bad(scope, format!("expr/method: {name}")),
                     };

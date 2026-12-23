@@ -26,7 +26,6 @@ use std::collections::BTreeSet;
 
 use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr};
-use crate::model::InstanceBody;
 use crate::plan::Num;
 use crate::plan::build::{num, set, slot};
 
@@ -35,6 +34,7 @@ use super::compared::MAX_PIECES;
 use super::constants::Fixed;
 use super::paths::WHICH;
 use super::scope::Scope;
+use super::sides::computed;
 use super::strings::sum;
 
 /// In how many ways the constants that a joined string is compared with
@@ -206,13 +206,6 @@ impl<'a> Lowerer<'a> {
         scope: &Scope,
         name: &str,
     ) -> Option<(&'a Expr, Option<&'a Expr>)> {
-        let ty = self.nodes[scope.ty].ty;
-        let read = ty.params.iter().any(|param| param.id == name)
-            || ty.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
-        let instance = ty.instances.iter().find(|one| one.id == name)?;
-        match &instance.body {
-            InstanceBody::Value { value, cond, .. } if !read => Some((value, cond.as_ref())),
-            _ => None,
-        }
+        computed(self.nodes[scope.ty].ty, name)
     }
 }

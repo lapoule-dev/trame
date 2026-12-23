@@ -972,6 +972,10 @@ fn a_made_string_of_another_structure_is_asked_of_that_structure() {
         Some(true)
     );
     assert_eq!(is(r#"head.name.reverse == "3MM""#, b"MM3ok"), Some(true));
+    // Between places that this structure works out, the part is made here.
+    let there = r#"head.name.substring(0, head.raw.size) == "MM""#;
+    assert_eq!(is(there, b"MM3ok"), Some(true));
+    assert_eq!(is(there, b"M3Mok"), Some(false));
 }
 
 #[test]
@@ -1030,23 +1034,10 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
     };
     for (cond, expected) in [
         (
-            r#"x.substring(n, 2) == "a""#,
-            "expr/string: substring between places that are not constants",
-        ),
-        (
-            r#"x.substring(0, n) == "a""#,
-            "expr/string: substring between places that are not constants",
-        ),
-        (
             r#"x.substring(0, 1) == [65]"#,
             "expr/a string compared with bytes",
         ),
         (r#"x.reverse == [65]"#, "expr/a string compared with bytes"),
-        (r#"(x + y) < "ab""#, "expr/a string joined to another"),
-        (
-            r#"(x + raw.to_s("ASCII")) >= "ab""#,
-            "expr/order of a string",
-        ),
         (r#"raw.to_s("KOI8-U") == "a""#, "encoding/KOI8-U"),
         (
             "raw.to_s(\"ASCII\") == \"\u{fffd}\"",
@@ -1080,10 +1071,6 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
     let rest = "seq:\n  - id: raw\n    size: 2\n  - id: same\n    size: 0\n    if: 'last.to_x == \"5\"'\ninstances:\n  last:\n    value: raw.last\n";
     let refusals = refused(&described(rest));
     assert_eq!(refusals, ["t/same: expr/method: to_x"]);
-    // The places of a part of a string that another structure holds are
-    // written out: that structure does not know the names of this one.
-    let there = held(r#"head.name.substring(0, head.raw.size) == "MM""#);
-    assert_eq!(refused(&there), ["t/same: expr/method: substring"]);
     // A part is counted in characters, where that is known.
     let cond = r#"x.substring(0, 1) == "a""#;
     let expected = "encoding/KOI8-U for a string that is measured";

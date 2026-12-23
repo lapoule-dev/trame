@@ -439,3 +439,47 @@ fn a_string_is_made_in_each_round_of_a_loop() {
         Err(plan::Error::TooMuchDecoded { most })
     );
 }
+
+#[test]
+fn a_made_value_that_is_not_there_is_like_no_other() {
+    let is = |cond: &str, input: &[u8]| {
+        let source = choosing(cond, "  some:\n    value: s.reverse\n    if: n == 2\n");
+        same(&source, input).0
+    };
+    for (cond, there) in [
+        ("some == s", true),
+        ("some <= s", true),
+        ("some < s", false),
+        ("s == some", true),
+        ("some + s == s + s", true),
+        (r#"some == "aba""#, true),
+        (r#"some > "ab""#, true),
+    ] {
+        assert_eq!(is(cond, b"\x02aba\0"), Some(there), "{cond}");
+        // As one that is read: only `!=` holds of it. Nothing is made of
+        // it, which is no match.
+        let without = (cond != "some + s == s + s").then_some(false);
+        assert_eq!(is(cond, b"\x01aba\0"), without, "{cond}");
+    }
+    // So is one that names what is read.
+    let named = "  kept:\n    value: s\n    if: n == 2\n";
+    for cond in ["kept == s", r#"kept == "aba""#, r#"kept > "ab""#] {
+        let source = choosing(cond, named);
+        assert_eq!(same(&source, b"\x02aba\0"), (Some(true), 0), "{cond}");
+        assert_eq!(same(&source, b"\x01aba\0"), (Some(false), 0), "{cond}");
+    }
+    // And one that names what is written.
+    let named = "  kept:\n    value: '\"aba\"'\n    if: n == 2\n";
+    for cond in ["kept == s", "kept < s"] {
+        let source = choosing(cond, named);
+        assert_eq!(same(&source, b"\x02abb\0").0, Some(cond == "kept < s"));
+        assert_eq!(same(&source, b"\x02aba\0").0, Some(cond == "kept == s"));
+        assert_eq!(same(&source, b"\x01aba\0").0, Some(false), "{cond}");
+        assert_eq!(same(&source, b"\x01abb\0").0, Some(false), "{cond}");
+    }
+    assert_eq!(is("some != s", b"\x02aba\0"), Some(false));
+    assert_eq!(is("some != s", b"\x01aba\0"), Some(true));
+    // One that is made of itself is refused.
+    let source = choosing("some == s", "  some:\n    value: (s + some).reverse\n");
+    assert_eq!(refused(&source), "t/same: instance/defined by itself");
+}

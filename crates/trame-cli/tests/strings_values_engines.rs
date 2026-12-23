@@ -4,6 +4,7 @@
 //! knows nothing of plans.
 
 use trame_cli::{Engine, Parser};
+use trame_core::encoding::Encoding;
 use trame_core::expr::{Env, EvalError, Value, eval, parse};
 use trame_core::model::Library;
 use trame_ksy::import::import;
@@ -120,27 +121,49 @@ impl Env for File {
     }
 }
 
-/// Reads each file with a field that is read only where a condition holds,
-/// and holds every engine to what the condition is for the expression
-/// language: an error there is no match.
-fn holds_as_it_says(cond: &str) -> [Option<bool>; FILES.len()] {
-    let quoted = cond.replace('\'', "''");
-    let parsers = parsers(&format!(
-        "{HEAD}  - id: same\n    size: 0\n    if: '{quoted}'\n"
-    ));
-    let written = parse(cond).unwrap();
-    FILES.each_ref().map(|file| {
-        let expected = match eval(&written, file) {
+/// Reads each file with a field for each of these conditions, read only
+/// where it holds, and holds every engine to what the conditions are for
+/// the expression language: an error in one of them is no match. How many
+/// were false, true, and no match.
+fn hold_as_they_say(conds: &[String]) -> [usize; 3] {
+    let field = |(at, cond): (usize, &String)| {
+        let quoted = cond.replace('\'', "''");
+        format!("  - id: same{at}\n    size: 0\n    if: '{quoted}'\n")
+    };
+    let fields: String = conds.iter().enumerate().map(field).collect();
+    let parsers = parsers(&format!("{HEAD}{fields}"));
+    let written: Vec<_> = conds.iter().map(|cond| parse(cond).unwrap()).collect();
+    let mut answers = [0; 3];
+    for file in &FILES {
+        let each = written.iter().map(|cond| match eval(cond, file) {
             Ok(Value::Bool(holds)) => Some(holds),
             Ok(other) => panic!("{cond} is {other:?}"),
             Err(_) => None,
-        };
+        });
+        let expected: Option<Vec<bool>> = each.collect();
         let data = agreed(&parsers, &file.bytes());
-        let found = data.map(|data| data.contains("\"same\""));
-        assert_eq!(found, expected, "{cond} of {:?}", file.s);
-        found
-    })
+        let has = |data: &String, at| data.contains(&format!("\"same{at}\""));
+        let found = data.map(|data| (0..conds.len()).map(|at| has(&data, at)).collect());
+        assert_eq!(found, expected, "{conds:?} of {:?}", file.s);
+        match found {
+            Some(found) => found
+                .iter()
+                .for_each(|held| answers[usize::from(*held)] += 1),
+            None => answers[2] += 1,
+        }
+    }
+    answers
 }
+
+/// Each answer came more often than that: nothing here is empty.
+fn all_came(answers: Vec<[usize; 3]>, often: usize) {
+    let all = (0..3).map(|at| answers.iter().map(|one| one[at]).sum::<usize>());
+    let all: Vec<usize> = all.collect();
+    assert!(all.iter().all(|count| *count > often), "{all:?}");
+}
+
+/// Strings that are read.
+const READ: &[&str] = &["s", "d"];
 
 /// Strings that are made, in each way there is.
 const TEXTS: &[&str] = &[
@@ -171,14 +194,11 @@ const RUNS: &[&str] = &[
 
 #[test]
 fn what_is_made_is_measured_as_it_is_worked_out() {
-    let mut answers = [0; 3];
+    let mut answers = Vec::new();
     let mut tried = |value: &str, uses: &[&str]| {
         for used in uses {
-            for with in ["== 3", "> n"] {
-                for held in holds_as_it_says(&format!("{value}{used} {with}")) {
-                    answers[held.map_or(2, usize::from)] += 1;
-                }
-            }
+            let conds = ["== 3", "> n"].map(|with| format!("{value}{used} {with}"));
+            answers.push(hold_as_they_say(&conds));
         }
     };
     for text in TEXTS {
@@ -192,6 +212,111 @@ fn what_is_made_is_measured_as_it_is_worked_out() {
             ],
         );
     }
-    // Each of the three answers came often: nothing here is empty.
-    assert!(answers.iter().all(|count| *count > 50), "{answers:?}");
+    all_came(answers, 25);
+}
+
+/// Every way to compare two values.
+fn compared(one: &str, other: &str) -> Vec<String> {
+    let ways = ["==", "!=", "<", "<=", ">", ">="];
+    ways.map(|way| format!("{one} {way} {other}")).to_vec()
+}
+
+#[test]
+fn strings_that_are_made_are_compared_as_they_are_written() {
+    let mut answers = Vec::new();
+    let with = ["s", "d", "(s + n.to_s)", "s.reverse", r#""12""#, r#""aé""#];
+    for text in READ.iter().chain(TEXTS) {
+        // ASCII does not write that constant.
+        let ascii = ["d", r#"b.to_s("ASCII")"#].contains(text);
+        let written = |other: &&str| !(ascii && other.contains('é'));
+        for other in with.into_iter().filter(written) {
+            answers.push(hold_as_they_say(&compared(text, other)));
+            answers.push(hold_as_they_say(&compared(other, text)));
+        }
+    }
+    all_came(answers, 100);
+}
+
+#[test]
+fn bytes_that_are_made_are_compared_as_they_are_written() {
+    let mut answers = Vec::new();
+    let with = ["b", r#"s.to_b("UTF-8")"#, "[0x31, 0x32]", "[0x33, 0, 0, 0]"];
+    for run in ["b"].iter().chain(RUNS) {
+        for other in with {
+            answers.push(hold_as_they_say(&compared(run, other)));
+            answers.push(hold_as_they_say(&compared(other, run)));
+        }
+    }
+    all_came(answers, 7);
+}
+
+/// Encodings of every form: of one byte, of several, that write a
+/// character in two ways, or that say no order.
+const ENCODINGS: [&str; 9] = [
+    "UTF-8",
+    "ISO-8859-1",
+    "windows-1252",
+    "IBM437",
+    "UTF-16LE",
+    "UTF-16",
+    "UTF-32LE",
+    "Shift_JIS",
+    "Big5",
+];
+
+#[test]
+fn strings_in_two_encodings_are_compared_as_text() {
+    // The last two are in the order of their characters and not in that of
+    // their code units.
+    let texts = ["", "a", "ab", "\u{e9}", "\u{2252}", "\u{ff5e}", "\u{1f600}"];
+    let mut answers = Vec::new();
+    for one in ENCODINGS {
+        for other in ENCODINGS {
+            let field = |id: &str, encoding: &str| {
+                format!(
+                    "  - id: len_{id}\n    type: u1\n  - id: {id}\n    type: str\n    \
+                     size: len_{id}\n    encoding: {encoding}\n"
+                )
+            };
+            let conds = ["a == b", "a < b", "a >= b", "a + b == b + a"];
+            let same = |(at, cond): (usize, &&str)| {
+                format!("  - id: same{at}\n    size: 0\n    if: {cond}\n")
+            };
+            let same: String = conds.iter().enumerate().map(same).collect();
+            let fields = [field("a", one), field("b", other), same].concat();
+            let parsers = parsers(&format!("meta:\n  id: t\nseq:\n{fields}"));
+            let writings = |encoding: &str, text| {
+                let encoding = Encoding::named(encoding).unwrap();
+                encoding.writings(text, 64).unwrap()
+            };
+            let mut answer = [0; 3];
+            for a in texts {
+                for b in texts {
+                    for first in writings(one, a) {
+                        for second in writings(other, b) {
+                            let len = |bytes: &[u8]| [bytes.len() as u8];
+                            let input = [&len(&first)[..], &first, &len(&second), &second].concat();
+                            let data = agreed(&parsers, &input).unwrap();
+                            let expected =
+                                [a == b, a < b, a >= b, [a, b].concat() == [b, a].concat()];
+                            let found =
+                                [0, 1, 2, 3].map(|at| data.contains(&format!("\"same{at}\"")));
+                            assert_eq!(found, expected, "{a:?} in {one}, {b:?} in {other}");
+                            expected
+                                .iter()
+                                .for_each(|held| answer[usize::from(*held)] += 1);
+                        }
+                    }
+                }
+            }
+            // Bytes that are no text are no match, where they are written
+            // again.
+            if one != other && one == "UTF-16LE" {
+                assert_eq!(agreed(&parsers, b"\x01a\x00"), None, "{other}");
+                answer[2] += 1;
+            }
+            answers.push(answer);
+        }
+    }
+    all_came(answers, 5);
 }
