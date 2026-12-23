@@ -3,7 +3,7 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1141, of which 1093 hold
+- Asserts judged on bytes that were read: 1150, of which 1102 hold
 - Asserts that the data alone does not settle: 285, of which the engines confirm 120
 
 `passes`: the two engines agree and every assert holds, or an error is
@@ -21,13 +21,13 @@ be lowered.
 |---|---:|
 | the engines disagree | 0 |
 | fails | 9 |
-| does not match | 2 |
+| does not match | 1 |
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
 | refused | 69 |
 | not judged | 11 |
-| passes | 228 |
+| passes | 229 |
 
 ## What stands in the way
 
@@ -103,7 +103,6 @@ None.
 
 - `cast_to_top`: the engines give up: operations nested more than 1024 deep
 - `debug_array_user_eof_exception`: does not match: at byte 7, in array_of_cats/2/chirp: the end comes too soon: 1 byte wanted, 0 left
-- `repeat_n_term_bytes`: does not match: at byte 11, in records3, after records3/1: a repetition does not move: an element takes no byte
 
 ## Errors expected, none given
 
@@ -438,7 +437,7 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_n_struct` | passes | 5 of 5 | 0 |  |
 | `repeat_n_strz` | passes | 2 of 2 | 0 |  |
 | `repeat_n_strz_double` | passes | 3 of 3 | 0 |  |
-| `repeat_n_term_bytes` | does not match | - | 0 |  |
+| `repeat_n_term_bytes` | passes | 9 of 9 | 0 |  |
 | `repeat_n_term_struct` | refused | - | 0 | `attr/structure up to a terminator` |
 | `repeat_until_bytes` | refused | - | 0 | `expr/element of bytes` |
 | `repeat_until_bytes_pad` | refused | - | 0 | `expr/bytes: length` |

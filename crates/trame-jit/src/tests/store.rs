@@ -232,6 +232,34 @@ fn an_entry_made_for_another_machine_is_compiled_again() {
     small.refused(&std::fs::read(theirs).unwrap(), "another unit");
 }
 
+/// Code from before steps were counted would run without a bound, and code
+/// from before a counted round could read nothing would refuse one.
+#[test]
+fn a_unit_stored_by_a_version_before_is_not_taken() {
+    (1..emit::CODE).for_each(not_taken_from);
+}
+
+fn not_taken_from(version: u32) {
+    let (dir, plan) = (Dir::new(), doubling(20));
+    let before = Maker {
+        layout: version,
+        code: version,
+        ..maker()
+    };
+    let units = Units::made_by(&dir.0, &before).unwrap();
+    units.compile(&plan).unwrap();
+    let stored = units.len() as u64;
+    assert_eq!(units.counts(), counts(stored, 0, 0, 0));
+    // As it was left, for whoever generates that code.
+    let again = Units::made_by(&dir.0, &before).unwrap();
+    again.compile(&plan).unwrap();
+    assert_eq!(again.counts(), counts(0, stored, 0, 0));
+    let ours = dir.units();
+    let program = ours.compile(&plan).unwrap();
+    assert_eq!(ours.counts(), counts(stored, 0, 0, 0));
+    assert_eq!(program.run(b""), Err(Error::TooManySteps { most: 262_144 }));
+}
+
 #[test]
 fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
     let (first, second) = (Hash::of(b"a unit"), Hash::of(b"another"));
@@ -272,14 +300,34 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 1] = [(
-        1,
-        &[
-            0, 8, 16, 24, 32, 160, 168, // the context
-            0, 8, 16, 20, 24, // a span
-            0, 1, 5, 7, 11, 16, // a record
-        ],
-    )];
+    let ever: [(u32, &[usize]); 3] = [
+        (
+            1,
+            &[
+                0, 8, 16, 24, 32, 160, 168, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, // a record
+            ],
+        ),
+        // The steps that are left, after the length of the input.
+        (
+            2,
+            &[
+                0, 8, 16, 24, 32, 160, 168, 176, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, // a record
+            ],
+        ),
+        // The rounds of counted repetitions, after the fields.
+        (
+            3,
+            &[
+                0, 8, 16, 24, 32, 160, 168, 176, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
+    ];
     let now = [
         offset_of!(Context, input),
         offset_of!(Context, spans),
@@ -287,6 +335,7 @@ fn what_generated_code_reads_changes_with_its_version() {
         offset_of!(Context, span_cap),
         offset_of!(Context, given),
         offset_of!(Context, input_len),
+        offset_of!(Context, steps),
         size_of::<Context>(),
         offset_of!(Span, start),
         offset_of!(Span, end),
@@ -298,7 +347,9 @@ fn what_generated_code_reads_changes_with_its_version() {
         record::code(2),
         record::field(3, 0),
         record::field(3, 4),
-        record::words(3, 9),
+        record::rounds(3, 9, 0),
+        record::rounds(3, 9, 4),
+        record::words(3, 9, 5),
     ];
     assert_eq!(ever[ever.len() - 1], (emit::LAYOUT, &now[..]));
     for (index, (version, _)) in ever.iter().enumerate() {
@@ -328,8 +379,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            1,
-            "eae80f8eafbc906808598b52420a79426e67624564ed22117e6a73c5c62c3958"
+            3,
+            "d60e611d7a34ee60a3dee9427e3353e3d62190ef410e3c3ea87c448017495b13"
         )
     );
 }

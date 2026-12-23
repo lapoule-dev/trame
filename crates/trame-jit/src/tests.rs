@@ -14,7 +14,7 @@ use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{
     ByteSet, Case, Error, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan, Rule, Span, Work,
-    known, run, run_counted,
+    known, most_steps, run, run_bounded, run_counted,
 };
 use trame_core::prim::Prim;
 
@@ -89,12 +89,54 @@ fn cases_to_draw(default: usize) -> usize {
 }
 
 fn agree(plan: &Plan, program: &Program, input: &[u8], what: &dyn Fn() -> String) {
-    let (compiled, reference) = (program.run(input), run(plan, input));
+    let _ = agree_within(plan, program, input, most_steps(input.len()), what);
+}
+
+/// The answer of a run that takes `most` steps at most, which must be the
+/// same from both engines, and the number of steps it takes.
+fn agree_within(
+    plan: &Plan,
+    program: &Program,
+    input: &[u8],
+    most: u64,
+    what: &dyn Fn() -> String,
+) -> (Result<Option<Parsed>, Error>, u64) {
+    let (answer, _, steps) = run_bounded(plan, input, most);
+    let reference = (answer, steps);
+    let mut spans = Vec::new();
+    let (end, steps) = program.run_bounded(input, &mut spans, most);
+    let parsed = end.map(|end| end.map(|end| Parsed { end, spans }));
+    let compiled = (parsed, steps);
     assert!(
         compiled == reference,
         "{}\ncompiled:  {compiled:?}\nreference: {reference:?}",
         what()
     );
+    if let Ok(Some(parsed)) = &reference.0 {
+        assert!(parsed.end > 0 || !plan.moves()[0], "{}", what());
+    }
+    reference
+}
+
+/// Both engines pass with as many steps as the run takes, and give up with
+/// one fewer.
+fn agree_at_the_bound(
+    plan: &Plan,
+    program: &Program,
+    input: &[u8],
+    what: &dyn Fn() -> String,
+) -> u64 {
+    let usual = most_steps(input.len());
+    let (answer, steps) = agree_within(plan, program, input, usual, what);
+    let gives_up = matches!(answer, Err(Error::TooManySteps { .. }));
+    if !gives_up {
+        let exact = agree_within(plan, program, input, steps, what);
+        assert_eq!(exact, (answer, steps), "{}", what());
+    }
+    let most = steps - 1;
+    let (fewer, _) = agree_within(plan, program, input, most, what);
+    assert_eq!(fewer, Err(Error::TooManySteps { most }), "{}", what());
+    steps
 }
 
 #[test]
@@ -116,7 +158,7 @@ fn the_known_plans_find_the_same_fields_in_real_files() {
         };
         assert_eq!(unrecorded.run(own), Ok(Some(nothing)), "{name}");
         for (index, sample) in SAMPLES.iter().enumerate() {
-            agree(&plan, &program, sample, &|| {
+            agree_at_the_bound(&plan, &program, sample, &|| {
                 format!("{name} on sample {index}")
             });
             agree(&bare, &unrecorded, sample, &|| {
@@ -875,6 +917,12 @@ fn a_unit_reaches_many_rules_and_fields_and_not_too_many() {
         refusal(&recording(record::MOST + 1)),
         "rule 0: 65537 fields recorded, at most 65536"
     );
+    let repeating = |count: usize| one(0, seq(vec![times(1, end()); count]));
+    assert_eq!(refusal(&repeating(record::MOST)), "accepted");
+    assert_eq!(
+        refusal(&repeating(record::MOST + 1)),
+        "rule 0: 65537 counted repetitions, at most 65536"
+    );
     let too_many = recording(record::MOST + 1);
     assert!(matches!(
         Program::compile(&too_many),
@@ -885,9 +933,11 @@ fn a_unit_reaches_many_rules_and_fields_and_not_too_many() {
         Units::new().learn(&too_many, &[]),
         Err(CompileError::Plan(_))
     ));
-    // The record of a unit: its tables, two words a call, one a field.
-    assert_eq!(record::words(0, 0), 1);
-    assert_eq!(record::words(3, 5), 12);
+    // The record of a unit: its tables, two words a call, one a field and
+    // one a counted repetition.
+    assert_eq!(record::words(0, 0, 0), 1);
+    assert_eq!(record::words(3, 5, 2), 14);
+    assert_eq!([record::rounds(0, 0, 0), record::rounds(3, 5, 1)], [1, 13]);
     assert_eq!([record::code(0), record::code(2)], [1, 5]);
     assert_eq!([record::field(0, 0), record::field(3, 4)], [1, 11]);
 }
@@ -1403,7 +1453,8 @@ fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
     let within = |plan: &Plan, input: &[u8], most: usize| {
         let program = Program::compile(plan).unwrap();
         let mut spans = Vec::new();
-        let answer = program.run_within(input, &mut spans, most);
+        let steps = most_steps(input.len());
+        let answer = program.run_within(input, &mut spans, most, steps).0;
         answer.map(|end| end.map(|_| spans.len()))
     };
     let digits = one(0, seq([many(field(0, byte(digit()))), end()]));
@@ -1424,6 +1475,164 @@ fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
     assert_eq!(within(&plan, b"ab", 1), Err(Error::TooManyFields));
     let plan = one(0, choice([field(0, lit(b"a")), seq([])]));
     assert_eq!(within(&plan, b"a", 0), Err(Error::TooManyFields));
+}
+
+/// `levels` rules that call the next one twice each, and one that reads
+/// nothing.
+fn doubling(levels: usize) -> Plan {
+    let twice = |next| (0, 0, seq([call(next, []), call(next, [])]));
+    let mut list: Vec<_> = (1..=levels).map(twice).collect();
+    list.push((0, 0, seq([])));
+    rules(list)
+}
+
+#[test]
+fn a_run_gives_up_at_the_same_step_as_the_reference_engine() {
+    let taken = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        agree_at_the_bound(plan, &program, input, &|| format!("{plan:?}"))
+    };
+    let digits = || ByteSet::span(b'0', b'9');
+    // The rule; four rounds; three rules more, one of them failing.
+    assert_eq!(taken(&one(0, seq([])), b""), 1);
+    assert_eq!(taken(&one(0, many(byte(digits()))), b"123"), 5);
+    assert_eq!(taken(&one(0, times(3, byte(digits()))), b"123"), 4);
+    let calls = seq([call(1, []), choice([call(1, []), call(1, [])])]);
+    let plan = rules(vec![(0, 0, calls), (0, 0, lit(b"a"))]);
+    assert_eq!(taken(&plan, b"ab"), 4);
+    // Runs of bytes of a set of each kind: any, read sixteen at once, one
+    // by one. The byte that a run is not over with is not counted.
+    let any = ByteSet::EMPTY.inverted();
+    for set in [any, digits().inverted(), ByteSet::of(b"a")] {
+        for (length, steps) in [(0, 1), (1, 1), (15, 1), (16, 2), (31, 2), (32, 3), (95, 6)] {
+            let input = vec![b'a'; length];
+            assert_eq!(taken(&one(0, bytes(set)), &input), steps, "{set:?}");
+        }
+    }
+    // Each run counts by itself, and one that is too short counts too.
+    let halves = one(0, times(2, sub(15, bytes(any))));
+    assert_eq!(taken(&halves, &[b'a'; 30]), 3);
+    let more = one(0, Op::Run { set: any, min: 99 });
+    assert_eq!(taken(&more, &[b'a'; 48]), 4);
+    // A run that needs room for spans starts again, and its count with it.
+    let long = vec![b'7'; 5000];
+    let plan = one(0, many(field(0, byte(digits()))));
+    assert_eq!(taken(&plan, &long), 5002);
+    // As deep as may be: a call that is refused is not counted.
+    assert_eq!(taken(&one(0, call(0, [])), b""), MAX_DEPTH as u64);
+
+    // Work that doubles at each level.
+    assert_eq!(taken(&doubling(10), b""), 2047);
+    let forty = doubling(40);
+    let program = Program::compile(&forty).unwrap();
+    let within = |most| agree_within(&forty, &program, b"", most, &|| "forty levels".into());
+    for most in [0, 1, 100, 262_144] {
+        let gave_up = Err(Error::TooManySteps { most });
+        assert_eq!(within(most), (gave_up.clone(), most));
+        // Nothing that catches a failure hides it.
+        for catcher in [
+            choice([call(1, []), seq([])]),
+            many(call(1, [])),
+            not(call(1, [])),
+            ahead(call(1, [])),
+        ] {
+            let mut plan = doubling(40);
+            plan.rules[0].body = catcher;
+            let program = Program::compile(&plan).unwrap();
+            let caught = agree_within(&plan, &program, b"", most, &|| format!("{plan:?}"));
+            assert_eq!(caught, (gave_up.clone(), most));
+        }
+    }
+    assert_eq!(
+        program.run(b"ab"),
+        Err(Error::TooManySteps { most: 262_176 })
+    );
+}
+
+#[test]
+fn counted_rounds_may_read_nothing_and_end_as_in_the_reference_engine() {
+    let taken = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        let steps = agree_at_the_bound(plan, &program, input, &|| format!("{plan:?}"));
+        (
+            program.run(input).map(|parsed| parsed.map(|p| p.end)),
+            steps,
+        )
+    };
+    let nothing = || seq([]);
+    assert_eq!(
+        taken(&one(0, times(9, nothing())), b"abc"),
+        (Ok(Some(0)), 10)
+    );
+    let spanned = one(0, times(9, field(0, nothing())));
+    assert_eq!(taken(&spanned, b""), (Ok(Some(0)), 10));
+    assert_eq!(taken(&one(0, times(-1, nothing())), b"abc"), (Ok(None), 1));
+    let lowest = one(0, times(i64::MIN, nothing()));
+    assert_eq!(taken(&lowest, b"abc"), (Ok(None), 1));
+    let sized = seq([keep(Prim::U8, 0), field(0, skip(slot(0)))]);
+    let sized = one(1, times(3, sized));
+    assert_eq!(taken(&sized, b"\x01x\0\x02xy"), (Ok(Some(6)), 4));
+    // A huge count: at the bound when a round may be empty, at once when
+    // none can.
+    let huge = |body: Op| one(1, times(i64::MAX, body));
+    let most = most_steps(3);
+    let gave_up = (Err(Error::TooManySteps { most }), most);
+    assert_eq!(taken(&huge(field(0, nothing())), b"abc"), gave_up);
+    assert_eq!(taken(&huge(skip(1)), b"abc"), (Ok(None), 1));
+    assert_eq!(taken(&one(0, times(4, skip(1))), b"abc"), (Ok(None), 1));
+    assert_eq!(taken(&one(0, times(3, skip(1))), b"abc"), (Ok(Some(3)), 4));
+    // With no count, a round that reads nothing ends the repetition.
+    let still = one(0, seq([many(nothing()), end()]));
+    assert_eq!(taken(&still, b"abc"), (Ok(None), 2));
+
+    // Whether a round can be empty is not in the code of the rule: the same
+    // unit serves rules that call one that can and one that cannot. Of two
+    // repetitions, each has its own answer.
+    let calling = |first: Op, second: Op| {
+        let both = seq([
+            field(1, choice([times(5, call(1, [])), nothing()])),
+            field(2, choice([times(5, call(2, [])), nothing()])),
+        ]);
+        rules(vec![(0, 0, both), (0, 0, first), (0, 0, second)])
+    };
+    let any = ByteSet::EMPTY.inverted();
+    let units = Units::new();
+    for (first, second, steps) in [
+        (skip(1), skip(1), 1),
+        (skip(1), bytes(any), 11),
+        (bytes(any), skip(1), 11),
+        (bytes(any), bytes(any), 21),
+    ] {
+        let plan = calling(first, second);
+        let program = units.compile(&plan).unwrap();
+        let what = || format!("{plan:?}");
+        assert_eq!(agree_at_the_bound(&plan, &program, b"abc", &what), steps);
+    }
+    assert_eq!(units.len(), 3);
+}
+
+#[test]
+fn a_tiered_plan_keeps_the_bound_of_its_caller_in_both_tiers() {
+    let plan = one(0, many(field(0, skip(1))));
+    let tiered = Tiered::new(plan.clone(), Arc::new(Units::new())).unwrap();
+    let mut spans = Vec::new();
+    for compiled in [false, true] {
+        assert_eq!(tiered.compiled(), compiled);
+        assert_eq!(tiered.run_bounded(b"abc", &mut spans, 5), Ok(Some(3)));
+        assert_eq!(spans.len(), 3);
+        let gave_up = Error::TooManySteps { most: 4 };
+        assert_eq!(tiered.run_bounded(b"abc", &mut spans, 4), Err(gave_up));
+        // Without one, the usual bound.
+        assert_eq!(tiered.run_into(b"abc", &mut spans), Ok(Some(3)));
+        assert_eq!(tiered.run(b"abc"), run(&plan, b"abc"));
+        tiered.expect(u64::MAX);
+        tiered.run(b"abc").unwrap();
+    }
+    let twenty = Tiered::new(doubling(20), Arc::new(Units::new())).unwrap();
+    let gave_up = Err(Error::TooManySteps { most: 262_144 });
+    assert_eq!(twenty.run_into(b"", &mut spans), gave_up);
+    assert!(!twenty.compiled());
+    assert_eq!(twenty.run_into(b"", &mut spans), gave_up);
 }
 
 #[test]
@@ -1936,7 +2145,7 @@ fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
         }
         for _ in 0..6 {
             let input = drawn_input(&mut rng);
-            agree(&plan, &program, &input, &|| {
+            agree_at_the_bound(&plan, &program, &input, &|| {
                 format!("case {case}, input {input:?}\n{plan:?}")
             });
             agree(&twin, &twin_program, &input, &|| {
@@ -1994,38 +2203,41 @@ fn generated_code_takes_the_short_way() {
         count(&one(0, many(byte(any))), "iadd"),
         count(&one(0, many1(byte(any))), "iadd") - 1
     );
-    assert_eq!(count(&one(0, bytes(any)), at_least), 0);
-    assert_eq!(count(&one(0, bytes1(any)), at_least), 1);
+    // A run of any byte asks for its steps at once: one comparison.
+    assert_eq!(count(&one(0, bytes(any)), at_least), 1);
+    assert_eq!(count(&one(0, bytes1(any)), at_least), 2);
     // A run is read sixteen bytes at a time when its set, or what is outside
     // it, is a few ranges: one comparison each, one byte compared as it is.
     // One byte at a time, a set that is not one range is looked up in a
-    // table: a second load.
+    // table: a second load. With vectors that is written twice, for the
+    // first byte and for those that are left.
     let wide = |set: ByteSet| {
         let plan = one(0, bytes(set));
         ["load.i8x16", "splat.i8x16", "load.i8 "].map(|what| count(&plan, what))
     };
-    assert_eq!(wide(ByteSet::of(b"a").inverted()), [1, 1, 1]);
-    assert_eq!(wide(ByteSet::span(0x00, 0x1f)), [1, 1, 1]);
-    assert_eq!(wide(ByteSet::span(0x20, 0x7e)), [1, 2, 1]);
-    assert_eq!(wide(ByteSet::span(0x20, 0x7e).and_bytes(b"\t")), [1, 3, 2]);
+    assert_eq!(wide(ByteSet::of(b"a").inverted()), [1, 1, 2]);
+    assert_eq!(wide(ByteSet::span(0x00, 0x1f)), [1, 1, 2]);
+    assert_eq!(wide(ByteSet::span(0x20, 0x7e)), [1, 2, 2]);
+    assert_eq!(wide(ByteSet::span(0x20, 0x7e).and_bytes(b"\t")), [1, 3, 4]);
     let singles = ByteSet::of(b"\x10\x40\x80\xc0");
-    assert_eq!(wide(singles.inverted()), [1, 4, 2]);
+    assert_eq!(wide(singles.inverted()), [1, 4, 4]);
     // Too many ranges, or too few bytes for its runs to be long.
     let five = ByteSet::span(0x00, 0x0f).and_bytes(b"\x20\x40\x80\xa0");
     assert_eq!(wide(five), [0, 0, 2]);
     assert_eq!(wide(singles), [0, 0, 2]);
     assert_eq!(wide(ByteSet::of(b"a")), [0, 0, 1]);
     assert_eq!(wide(ByteSet::span(b'a', b'o')), [0, 0, 1]);
-    assert_eq!(wide(ByteSet::span(b'a', b'p')), [1, 2, 1]);
+    assert_eq!(wide(ByteSet::span(b'a', b'p')), [1, 2, 2]);
     // A run of any byte is the rest of the view, and a run of none is nothing.
     assert_eq!(wide(any), [0, 0, 0]);
     assert_eq!(wide(ByteSet::EMPTY), [0, 0, 0]);
     assert_eq!(
-        count(&one(0, bytes(any)), "brif"),
+        count(&one(0, bytes(ByteSet::EMPTY)), "brif"),
         count(&one(0, seq([])), "brif")
     );
     // What can record no span leaves the count of spans alone.
-    let span_count = "v0+16";
+    // It is at 16 in the context; the steps that are left are at 168.
+    let span_count = |plan: &Plan| count(plan, "v0+16") - count(plan, "v0+168");
     let quiet = [
         choice([lit(b"a"), lit(b"b")]),
         many(byte(any)),
@@ -2040,7 +2252,7 @@ fn generated_code_takes_the_short_way() {
         ])),
     ];
     for body in quiet {
-        assert_eq!(count(&one(0, body.clone()), span_count), 0, "{body:?}");
+        assert_eq!(span_count(&one(0, body.clone())), 0, "{body:?}");
     }
     let recording = [
         choice([field(0, lit(b"a")), lit(b"b")]),
@@ -2050,6 +2262,6 @@ fn generated_code_takes_the_short_way() {
         choice([times(num(1), sub(num(1), field(0, skip(1))))]),
     ];
     for body in recording {
-        assert!(count(&one(0, body.clone()), span_count) > 0, "{body:?}");
+        assert!(span_count(&one(0, body.clone())) > 0, "{body:?}");
     }
 }

@@ -35,6 +35,15 @@
 //! - Rules may call each other, themselves included. Operations may nest
 //!   [`MAX_DEPTH`] deep at run time, counting through calls: a call that
 //!   would let its rule go deeper is an error, not a failure.
+//! - A run takes **steps**, and gives up with an error when it is to take
+//!   more than its bound: that of its caller, or [`most_steps`]. One step
+//!   is a rule entered, the first one included; a round of [`Op::Many`] or
+//!   [`Op::Times`] begun, the round that ends an `Op::Many` included; and
+//!   each [`RUN_STEP`] whole bytes that one [`Op::Run`] goes over. What was
+//!   tried and given up stays counted. A call is refused for its depth
+//!   before it is counted. No operation is evaluated more than once for a
+//!   rule entered or a round begun: so the steps bound the time of a run,
+//!   and the fields it records, whatever the plan and the input.
 //!
 //! Where an input does not match, [`run_explained`] says how far the
 //! reference engine went and what stopped it there.
@@ -43,6 +52,7 @@ pub mod build;
 mod check;
 mod explain;
 pub mod known;
+mod moves;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -50,7 +60,9 @@ mod unit;
 
 pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained};
-pub use run::{Error, MAX_FIELDS, Parsed, Span, Work, run, run_counted};
+pub use run::{
+    Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
+};
 pub use unit::Unit;
 
 use crate::prim::Prim;
@@ -67,10 +79,10 @@ pub const MAX_NESTING: usize = 32;
 /// A call is refused when the deepest operation of the rule it calls would
 /// pass this bound, whether or not the input leads there.
 ///
-/// The reference engine recurses once per level. At this depth it was
-/// measured to need about 1.25 MiB of stack in a debug build (1280 KiB are
-/// enough, 1216 KiB are not) and 224 KiB in a release build (256 KiB for
-/// [`run_explained`]), so the 2 MiB of an ordinary thread are enough.
+/// The reference engine recurses once per level. What takes the most stack
+/// is a rule that only calls another: at this depth such rules were measured
+/// to need 1776 KiB in a debug build (1760 are not enough) and 448 KiB in a
+/// release build, so the 2 MiB of an ordinary thread are enough.
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
@@ -104,7 +116,10 @@ pub enum Op {
     /// The body as many times as it matches and moves forward, at least
     /// `min` times.
     Many { min: u32, body: Box<Op> },
-    /// The body exactly `count` times. Every round must move forward.
+    /// The body exactly `count` times. A round may read nothing: it is a
+    /// step as any other. A negative count fails, and so does, before any
+    /// round, one larger than what is left of the view when the body cannot
+    /// match without taking a byte ([`Op::moves`]).
     Times { count: Num, body: Box<Op> },
     /// These exact bytes.
     Lit(Vec<u8>),

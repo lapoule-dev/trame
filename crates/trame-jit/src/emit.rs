@@ -31,7 +31,7 @@ use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
-use trame_core::plan::{ByteSet, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Rule, Span, Unit};
+use trame_core::plan::{ByteSet, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, RUN_STEP, Rule, Span, Unit};
 use trame_core::prim::{Kind, Order, Prim};
 
 /// The rule does not match.
@@ -40,18 +40,20 @@ pub(crate) const FAIL: i64 = -1;
 pub(crate) const TOO_DEEP: i64 = -2;
 /// No room left for a span: the caller runs again with more.
 pub(crate) const SPANS_FULL: i64 = -3;
+/// No step left to take.
+pub(crate) const TOO_LONG: i64 = -4;
 
 /// The version of what generated code reads and writes besides its
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 1;
+pub(crate) const LAYOUT: u32 = 3;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 1;
+pub(crate) const CODE: u32 = 3;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -62,18 +64,24 @@ pub(crate) struct Context {
     pub span_cap: u64,
     /// What the rule that last matched gives back to the one that called it.
     pub given: [i64; MAX_SLOTS],
-    /// How many bytes `input` points to. Last, so that what was compiled
-    /// before it was here finds the rest where it was.
+    /// How many bytes `input` points to.
     pub input_len: u64,
+    /// How many steps the run may still take.
+    pub steps: u64,
 }
 
 /// What a function is handed besides the context: a record, made when a
 /// program is put together. Words of eight bytes: the address of the tables
 /// of the unit, then for each rule it calls the address of its code and
-/// that of its record, then the field each of its field numbers stands for.
+/// that of its record, then the field each of its field numbers stands for,
+/// then for each counted repetition, in the order of `Op::counted`, how many
+/// rounds it may have when that is more than the bytes left: 0 when a round
+/// takes a byte at least, `i64::MAX` when it may take none. That depends on
+/// the rules the unit calls, so it is not in its code.
 pub(crate) mod record {
-    /// The most rules a unit may call, and the most fields it may record:
-    /// every place in a record is then well inside what an offset holds.
+    /// The most rules a unit may call, the most fields it may record and the
+    /// most counted repetitions it may hold: every place in a record is then
+    /// well inside what an offset holds.
     pub const MOST: usize = 1 << 16;
 
     /// The word that holds the address of the tables.
@@ -91,9 +99,15 @@ pub(crate) mod record {
         code(calls) + number
     }
 
+    /// The word that holds the rounds of a counted repetition, in a unit
+    /// that calls `calls` rules and records `fields` fields.
+    pub fn rounds(calls: usize, fields: usize, number: usize) -> usize {
+        field(calls, fields) + number
+    }
+
     /// How many words the record of a unit takes.
-    pub fn words(calls: usize, fields: usize) -> usize {
-        field(calls, fields)
+    pub fn words(calls: usize, fields: usize, counted: usize) -> usize {
+        rounds(calls, fields, counted)
     }
 }
 
@@ -103,6 +117,7 @@ const SPAN_LEN: i32 = offset_of!(Context, span_len) as i32;
 const SPAN_CAP: i32 = offset_of!(Context, span_cap) as i32;
 const GIVEN: i32 = offset_of!(Context, given) as i32;
 const INPUT_LEN: i32 = offset_of!(Context, input_len) as i32;
+const STEPS: i32 = offset_of!(Context, steps) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -111,15 +126,10 @@ const SPAN_INSIDE: i32 = offset_of!(Span, inside) as i32;
 
 const I64: types::Type = types::I64;
 
-/// How many bytes of a run are read one at a time before sixteen are read
-/// at once. Most runs are empty or short, optional white space above all:
-/// one byte settles those before a vector is loaded. Measured with the
-/// bench `compare` on 0, 1, 2, 3, 4, 6, 8 and 16: 1 is the fastest on JSON,
-/// YAML, lines of ASCII and the scan of a JPEG alike.
-const RUN_HEAD: i64 = 1;
-
-/// How many bytes one vector instruction tests.
+/// How many bytes one vector instruction tests. A run counts a step for as
+/// many, so each block of a run is a step.
 const WIDE: i64 = 16;
+const _: () = assert!(WIDE as u64 == RUN_STEP);
 
 /// The most ranges a vector of bytes is compared with.
 const MAX_RANGES: usize = 4;
@@ -218,6 +228,8 @@ struct Emit<'a, 'b> {
     calls: HashMap<usize, usize>,
     /// The number the unit gives each field it records.
     fields: HashMap<u32, usize>,
+    /// How many counted repetitions were met so far.
+    counted: usize,
     /// The signatures of the rules called so far, by number of arguments.
     signatures: Vec<(usize, SigRef)>,
     tables: &'a mut Tables,
@@ -233,6 +245,8 @@ struct Emit<'a, 'b> {
     result: Variable,
     /// Returns what `result` holds.
     leave: Block,
+    /// Gives up: no step is left.
+    too_long: Block,
 }
 
 /// Memory that is known to be there: a field of the context or of a span.
@@ -294,7 +308,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 variable
             })
             .collect();
-        let leave = b.create_block();
+        let (leave, too_long) = (b.create_block(), b.create_block());
         let mut emit = Emit {
             input: zero,
             spans: zero,
@@ -303,6 +317,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             conv,
             calls: (unit.calls.iter().copied().zip(0..)).collect(),
             fields: (unit.fields.iter().copied().zip(0..)).collect(),
+            counted: 0,
             signatures: Vec::new(),
             tables,
             context,
@@ -312,6 +327,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             slots,
             result,
             leave,
+            too_long,
         };
         // A rule is refused for the depth it could reach, as in the reference engine.
         let nesting = rule.body.nesting();
@@ -322,6 +338,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 .icmp_imm_s(IntCC::SignedLessThanOrEqual, deepest, MAX_DEPTH as i64);
         let too_deep = emit.b.create_block();
         emit.guard(shallow, too_deep);
+        emit.step();
         emit.input = emit.b.ins().load(I64, field(), context, INPUT);
         emit.spans = emit.b.ins().load(I64, field(), context, SPANS);
         emit.table_base = emit.word(record::TABLES);
@@ -338,6 +355,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         emit.b.ins().return_(&[end]);
         emit.leave_with(fail, FAIL);
         emit.leave_with(too_deep, TOO_DEEP);
+        emit.leave_with(too_long, TOO_LONG);
         emit.b.switch_to_block(leave);
         let code = emit.b.use_var(result);
         emit.b.ins().return_(&[code]);
@@ -374,6 +392,27 @@ impl<'a, 'b> Emit<'a, 'b> {
         let next = self.b.create_block();
         self.b.ins().brif(holds, next, &[], otherwise, &[]);
         self.b.switch_to_block(next);
+    }
+
+    /// Takes one step.
+    fn step(&mut self) {
+        let left = self.b.ins().load(I64, field(), self.context, STEPS);
+        self.guard(left, self.too_long);
+        let left = self.b.ins().iadd_imm_s(left, -1);
+        self.b.ins().store(field(), left, self.context, STEPS);
+    }
+
+    /// Takes the steps of a run of `ran` bytes, all at once.
+    fn steps(&mut self, ran: Value) {
+        let count = self.b.ins().udiv_imm_u(ran, RUN_STEP as i64);
+        let left = self.b.ins().load(I64, field(), self.context, STEPS);
+        let enough = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, left, count);
+        self.guard(enough, self.too_long);
+        let left = self.b.ins().isub(left, count);
+        self.b.ins().store(field(), left, self.context, STEPS);
     }
 
     fn pos(&mut self) -> Value {
@@ -457,6 +496,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 );
                 self.b.ins().jump(head, &[]);
                 self.b.switch_to_block(head);
+                self.step();
                 let mark = self.mark(body);
                 self.op(body, limit, stop, inside);
                 let pos = self.pos();
@@ -482,7 +522,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 }
             }
             Op::Times { count, body } => {
-                let rounds = self.length(count, limit, fail);
+                let rounds = self.rounds(count, limit, fail);
                 let done = self.b.declare_var(I64);
                 let zero = self.b.ins().iconst(I64, 0);
                 self.b.def_var(done, zero);
@@ -497,11 +537,8 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let more = self.b.ins().icmp(IntCC::UnsignedLessThan, so_far, rounds);
                 self.b.ins().brif(more, round, &[], after, &[]);
                 self.b.switch_to_block(round);
-                let before = self.pos();
+                self.step();
                 self.op(body, limit, fail, inside);
-                let pos = self.pos();
-                let moved = self.b.ins().icmp(IntCC::NotEqual, pos, before);
-                self.guard(moved, fail);
                 let next = self.b.ins().iadd_imm_s(so_far, 1);
                 self.b.def_var(done, next);
                 self.b.ins().jump(head, &[]);
@@ -711,6 +748,26 @@ impl<'a, 'b> Emit<'a, 'b> {
         value
     }
 
+    /// The number of rounds of the counted repetition that comes next: it
+    /// fails when negative, or past what is left of the view and what the
+    /// record allows.
+    fn rounds(&mut self, count: &Num, limit: Value, fail: Block) -> Value {
+        let count = self.num(count, limit);
+        let left = self.left(limit);
+        let word = record::rounds(self.calls.len(), self.fields.len(), self.counted);
+        self.counted += 1;
+        let allowed = self.word(word);
+        let most = self.b.ins().umax(left, allowed);
+        // A negative number is a huge one when read as unsigned: past
+        // `i64::MAX`, so past whatever is allowed.
+        let fits = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, count, most);
+        self.guard(fits, fail);
+        count
+    }
+
     fn num(&mut self, value: &Num, limit: Value) -> Value {
         match value {
             Num::Const(value) => self.b.ins().iconst(I64, *value),
@@ -846,68 +903,86 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.advance(len);
     }
 
-    /// Not zero when `byte` is in `set`.
-    /// Moves the position past the bytes of `set` that follow it in the view.
+    /// Moves the position past the bytes of `set` that follow it in the view,
+    /// and takes a step for each [`RUN_STEP`] of them.
     ///
-    /// The first bytes are read one at a time: most runs are short, and a
-    /// short run is over before a vector is loaded. A run that goes on is
-    /// read sixteen bytes at a time while the view has as many, and what is
-    /// left one byte at a time again.
+    /// The first byte is looked at by itself: most runs are empty, optional
+    /// white space above all, and an empty run is over there. Measured with
+    /// the bench `compare`, more bytes read one at a time before sixteen are
+    /// read at once is slower on JSON, YAML, lines of ASCII and the scan of
+    /// a JPEG alike. A run that is not empty is read from its first byte,
+    /// sixteen bytes at a time while the view has as many, and what is left
+    /// one byte at a time again.
     fn run(&mut self, set: ByteSet, limit: Value) {
         if set.is_empty() {
             return;
         }
+        let start = self.pos();
         if set.inverted().is_empty() {
             // Every byte is in the set: the run is what is left of the view.
             self.b.def_var(self.pos, limit);
+            let ran = self.b.ins().isub(limit, start);
+            self.steps(ran);
             return;
         }
-        let wide = few_ranges(set);
-        // Where reading one byte at a time stops.
-        let near = self.b.declare_var(I64);
-        let first = match wide {
-            Some(_) => {
-                let start = self.pos();
-                let far = self.b.ins().iadd_imm_s(start, RUN_HEAD);
-                self.b.ins().umin(far, limit)
+        let after = self.b.create_block();
+        match few_ranges(set) {
+            Some((ranges, inside)) => {
+                self.in_run(set, limit, after);
+                self.blocks_of_run(&ranges, inside, limit, after);
+                // Fewer than sixteen bytes are left: no step.
+                let head = self.b.create_block();
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                self.in_run(set, limit, after);
+                let one = self.b.ins().iconst(I64, 1);
+                self.advance(one);
+                self.b.ins().jump(head, &[]);
             }
-            None => limit,
-        };
-        self.b.def_var(near, first);
-        let (head, test, step, rest, after) = (
-            self.b.create_block(),
-            self.b.create_block(),
-            self.b.create_block(),
-            self.b.create_block(),
-            self.b.create_block(),
-        );
-        self.b.ins().jump(head, &[]);
-        self.b.switch_to_block(head);
-        let (pos, bound) = (self.pos(), self.b.use_var(near));
-        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, bound);
-        self.b.ins().brif(more, test, &[], rest, &[]);
-        self.b.switch_to_block(test);
+            None => {
+                let (head, step) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                self.in_run(set, limit, after);
+                let one = self.b.ins().iconst(I64, 1);
+                self.advance(one);
+                let pos = self.pos();
+                let ran = self.b.ins().isub(pos, start);
+                let short = self.b.ins().band_imm_u(ran, RUN_STEP as i64 - 1);
+                self.b.ins().brif(short, head, &[], step, &[]);
+                self.b.switch_to_block(step);
+                self.step();
+                self.b.ins().jump(head, &[]);
+            }
+        }
+        self.b.switch_to_block(after);
+    }
+
+    /// Goes to `over` unless there is a byte of `set` at the position.
+    fn in_run(&mut self, set: ByteSet, limit: Value, over: Block) {
+        let pos = self.pos();
+        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, limit);
+        self.guard(more, over);
         let here = self.here();
         let byte = self.b.ins().load(types::I8, bytes(), here, 0);
         let member = self.member(set, byte);
-        self.b.ins().brif(member, step, &[], after, &[]);
-        self.b.switch_to_block(step);
-        let one = self.b.ins().iconst(I64, 1);
-        self.advance(one);
-        self.b.ins().jump(head, &[]);
-        self.b.switch_to_block(rest);
-        let Some((ranges, inside)) = wide else {
-            self.b.ins().jump(after, &[]);
-            self.b.switch_to_block(after);
-            return;
-        };
-        let (block, whole, part, last, again) = (
+        self.guard(member, over);
+    }
+
+    /// Moves past the bytes of a run sixteen at a time, a step each time,
+    /// while the view has as many. Goes to `over` when the run ends in one
+    /// of these blocks, on when fewer than sixteen bytes are left. The set
+    /// is `ranges`, or what is outside them when `inside` does not hold.
+    fn blocks_of_run(&mut self, ranges: &[(u8, u8)], inside: bool, limit: Value, over: Block) {
+        let (rest, block, whole, part, last) = (
             self.b.create_block(),
             self.b.create_block(),
             self.b.create_block(),
             self.b.create_block(),
             self.b.create_block(),
         );
+        self.b.ins().jump(rest, &[]);
+        self.b.switch_to_block(rest);
         let left = self.left(limit);
         let enough = self
             .b
@@ -918,7 +993,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.b.switch_to_block(block);
         let here = self.here();
         let bytes = self.b.ins().load(types::I8X16, bytes(), here, 0);
-        let found = self.in_ranges(&ranges, bytes);
+        let found = self.in_ranges(ranges, bytes);
         let found = self.b.ins().vhigh_bits(types::I32, found);
         let all = if inside { (1 << WIDE) - 1 } else { 0 };
         let through = self.b.ins().icmp_imm_u(IntCC::Equal, found, all);
@@ -926,6 +1001,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         // The whole block is in the run. The next position does not wait
         // for the comparison: it is sixteen further.
         self.b.switch_to_block(whole);
+        self.step();
         let sixteen = self.b.ins().iconst(I64, WIDE);
         self.advance(sixteen);
         self.b.ins().jump(rest, &[]);
@@ -939,16 +1015,8 @@ impl<'a, 'b> Emit<'a, 'b> {
         let ran = self.b.ins().ctz(ends);
         let ran = self.b.ins().uextend(I64, ran);
         self.advance(ran);
-        self.b.ins().jump(after, &[]);
-        // Fewer than sixteen bytes are left: one at a time to the limit.
+        self.b.ins().jump(over, &[]);
         self.b.switch_to_block(last);
-        let pos = self.pos();
-        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, pos, limit);
-        self.b.ins().brif(more, again, &[], after, &[]);
-        self.b.switch_to_block(again);
-        self.b.def_var(near, limit);
-        self.b.ins().jump(test, &[]);
-        self.b.switch_to_block(after);
     }
 
     /// For sixteen bytes at once, which of them are in one of `ranges`.
@@ -984,6 +1052,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         found.expect("at least one range")
     }
 
+    /// Not zero when `byte` is in `set`.
     fn member(&mut self, set: ByteSet, byte: Value) -> Value {
         let byte = self.b.ins().uextend(I64, byte);
         let outside = set.inverted();

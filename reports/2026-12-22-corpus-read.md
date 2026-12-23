@@ -30,7 +30,7 @@ descriptions are copied into this repository: each has its own licence.
 ## Result
 
 **The two engines agree on every file they both read**: 243 of the 303,
-the same answer for each, and the same data, as JSON, for the 197 files
+the same answer for each, and the same data, as JSON, for the 199 files
 that match their description and are at most 1 MiB. The 9 larger ones
 are checked and not written out.
 
@@ -39,17 +39,17 @@ description is not lowered. 26 are text, of six types that have no
 description: `text/base64`, `text/c`, `text/csv`, `text/json`,
 `text/plain`, `text/yaml`. They are in the corpus for the steps to come.
 
-Five measures were taken, each with the commands above:
+Six measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts |
-|---|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 |
-| Read in part | 98 | 83 | 92 | 93 | 93 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work |
+|---|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -57,7 +57,8 @@ that end. How many bytes are given to a field was not measured then: it
 is since, below.
 
 Since the second measure the command ends with 1: one file makes both
-engines give up, and at the third some files are not read.
+engines give up, two since the sixth, and at the third some files are
+not read.
 
 ## The ten files that did not match at first
 
@@ -157,6 +158,33 @@ DER. Their first bytes read as a tag and a length, which is why they
 "matched" in part. Two certificates in DER replace them since the third
 measure, and both are read whole.
 
+## The three files that a bound on the work changes
+
+Since the sixth measure a run counts its steps and gives up past a
+bound, and a round of a counted repetition may read nothing (brief,
+section 14, point 48). No file that was read stops being read.
+
+| File | Answer | Why |
+|---|---|---|
+| `flac.ogg` | whole, 796 bytes, the same data from both engines | Its segment of length 0 is now an element like another. |
+| `LongType.class` | whole, 278 bytes, the same data from both engines | The second place of a `long` in the constant pool is an entry of no byte. |
+| `block_states.lev.nbt` | gave up: more than 15 963 120 steps, both engines | At byte 964 073 a list states 1 696 165 225 elements with 17 238 bytes left. Its elements are of a type the description has no case for, and so read nothing: no count is too large for them. Before, a count larger than the bytes left was refused at once, which was wrong for such an element. The file is not what the description says, and no step shows it. |
+
+`rar5.rar` still stops on an element that takes no byte: its repetition
+has no count and goes to the end of the stream, where a round that does
+not move would never end.
+
+What giving up costs on `block_states.lev.nbt`, the whole command
+included, three runs each on a busy machine:
+
+```sh
+trame check --engine compiled  kaitai/formats/game/minecraft_nbt.ksy <the file in the store>
+trame check --engine reference kaitai/formats/game/minecraft_nbt.ksy <the file in the store>
+```
+
+0.08 to 0.09 s with compiled code, 0.44 to 0.51 s with the reference
+engine. Both print "more than 15963120 steps" and end with 1.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -164,13 +192,14 @@ furthest byte it reached, the field it was reading there and why it
 could not go on, and the report has two more things, given here as of
 the last measure.
 
-**Where each of the 36 files that do not match stopped**, in the last
+**Where each of the 33 files that do not match stopped**, in the last
 table of the output: the byte, the field as a path from the first type
 with an element of a repeated field by its number, and the reason.
 `rar14.rar` stops "at byte 0, in magic/magic1: expected the bytes 52 61
-72 21 1a 07, found 52 45 7e 5e 07 00"; `flac.ogg` "at byte 796, in
-pages/2/segments, after pages/2/segments/3: a repetition does not move:
-an element takes no byte". Each of the 36 fits the cause found by hand
+72 21 1a 07, found 52 45 7e 5e 07 00"; `rar5.rar` "at byte 8, in blocks:
+a repetition does not move: an element takes no byte; or at byte 8, in
+blocks: 57 bytes left where the end should be". Each of the 33 fits the
+cause found by hand
 for the tables above, which had taken a change to a description each
 time. Three say less than the cause: for the `mach_o` and `mach_o_fat`
 files the reason is "a check does not hold", which is the check the
@@ -182,15 +211,15 @@ after the two ways the events of the first track end there.
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 197 files that match and are at most 1 MiB.
+counted for the 199 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 116 of 197 |
-| Bytes given to a field, in those 197 files | 3 857 880 of 6 368 968 |
+| Files of which every byte is given to a field | 118 of 199 |
+| Bytes given to a field, in those 199 files | 3 858 954 of 6 370 042 |
 
 That is 60.6 % of the bytes. The table of types gives both for each
-type. A file read whole is not always one of the 116: bytes of a sized
+type. A file read whole is not always one of the 118: bytes of a sized
 field that nothing inside reads belong to no field that holds no other.
 And a file read in part can be one: `check` counts to the end of the
 sequence of the first type, and what instances read is beyond it.
@@ -209,17 +238,18 @@ sequence of the first type, and what instances read is beyond it.
   which reads one when asked: 15 files that a lazy parser opens no longer
   match. Whether an instance that cannot be read fails the file or is
   left out and told is an open reading (brief, section 14, point 36).
-- A repetition whose element reads nothing stops a sound file
-  (`flac.ogg`). The rule that every round moves forward is what keeps a
-  run from never ending; with a bound on the work of a run, a counted
-  repetition could do without it (brief, section 14, point 38). A second
-  sound file stops there since the fifth measure, `LongType.class`.
-- A structure that holds itself has no end when everything is read, and a
-  file where each structure points twice at the next costs twice as much
-  at each step: a run needs a bound on its work (point 36).
+- A repetition whose element reads nothing stopped two sound files,
+  `flac.ogg` and `LongType.class`. The rule that every round moves
+  forward was what kept a run from never ending. A run now has a bound
+  on its work, a counted repetition does without the rule, and both
+  files are read whole (brief, section 14, point 48).
+- A file where each structure points twice at the next cost twice as
+  much at each step: the bound ends it in milliseconds. A structure that
+  holds itself still ends at the limit of depth (`iso9660.raw`): what to
+  read once is to be said (point 36).
 - Finding why a file does not match took a change to a description each
   time, when the answer had no place, no field and no reason. The
   reference engine now gives them, and `trame check` prints them (brief,
   section 14, point 41).
-- The gate of the corpus asks for every byte given to a field: 116 files
-  of the 197 measured are there, and 60.6 % of their bytes.
+- The gate of the corpus asks for every byte given to a field: 118 files
+  of the 199 measured are there, and 60.6 % of their bytes.

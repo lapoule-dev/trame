@@ -50,7 +50,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
-use trame_core::plan::{Error, MAX_FIELDS, MAX_SLOTS, Parsed, Plan, PlanError, Rule, Span, Unit};
+use trame_core::plan::{
+    Error, MAX_FIELDS, MAX_SLOTS, Op, Parsed, Plan, PlanError, Rule, Span, Unit, most_steps,
+};
 
 /// Why a plan could not be compiled.
 #[derive(Debug)]
@@ -109,7 +111,7 @@ fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
 fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
     plan.check().map_err(CompileError::Plan)?;
     let units: Vec<Unit> = plan.rules.iter().map(Rule::unit).collect();
-    for (rule, unit) in units.iter().enumerate() {
+    for (rule, (unit, held)) in units.iter().zip(&plan.rules).enumerate() {
         let refused = |count: usize, things: &str| {
             let what = format!("{count} {things}, at most {}", record::MOST);
             Err(CompileError::Plan(PlanError { rule, what }))
@@ -119,6 +121,10 @@ fn units(plan: &Plan) -> Result<Vec<Unit>, CompileError> {
         }
         if unit.fields.len() > record::MOST {
             return refused(unit.fields.len(), "fields recorded");
+        }
+        let counted = held.body.counted().len();
+        if counted > record::MOST {
+            return refused(counted, "counted repetitions");
         }
     }
     Ok(units)
@@ -387,7 +393,7 @@ impl Units {
                 None => self.keep(unit.key, self.make(rule, unit)?),
             });
         }
-        Ok(Program::link(&units, codes))
+        Ok(Program::link(plan, &units, codes))
     }
 
     /// How long compiling this plan is expected to take: nothing for the
@@ -499,17 +505,23 @@ impl Program {
     }
 
     /// Puts a program together: the record of each rule gets the address
-    /// of the code and of the record of every rule it calls.
-    fn link(units: &[Unit], codes: Vec<Arc<Code>>) -> Program {
+    /// of the code and of the record of every rule it calls, and whether
+    /// each of its counted repetitions may have more rounds than bytes.
+    fn link(plan: &Plan, units: &[Unit], codes: Vec<Arc<Code>>) -> Program {
+        let counted: Vec<Vec<&Op>> = (plan.rules.iter())
+            .map(|rule| rule.body.counted())
+            .collect();
+        let moves = plan.moves();
         let mut starts = Vec::with_capacity(units.len());
         let mut words = 0;
-        for unit in units {
+        for (unit, counted) in units.iter().zip(&counted) {
             starts.push(words);
-            words += record::words(unit.calls.len(), unit.fields.len());
+            words += record::words(unit.calls.len(), unit.fields.len(), counted.len());
         }
         let mut records = vec![0u64; words];
         let base = records.as_ptr();
-        for ((unit, code), start) in units.iter().zip(&codes).zip(&starts) {
+        for (((unit, code), start), counted) in units.iter().zip(&codes).zip(&starts).zip(&counted)
+        {
             let record = &mut records[*start..];
             record[record::TABLES] = code.tables.as_ptr() as u64;
             for (number, called) in unit.calls.iter().enumerate() {
@@ -519,6 +531,13 @@ impl Program {
             }
             for (number, field) in unit.fields.iter().enumerate() {
                 record[record::field(unit.calls.len(), number)] = u64::from(*field);
+            }
+            for (number, body) in counted.iter().enumerate() {
+                let word = record::rounds(unit.calls.len(), unit.fields.len(), number);
+                record[word] = match body.moves(&moves) {
+                    true => 0,
+                    false => i64::MAX as u64,
+                };
             }
         }
         Program { codes, records }
@@ -536,16 +555,30 @@ impl Program {
     /// keeps from one run to the next. The list is emptied first; it holds
     /// the spans only when the answer is `Ok(Some(end))`.
     pub fn run_into(&self, input: &[u8], spans: &mut Vec<Span>) -> Result<Option<usize>, Error> {
-        self.run_within(input, spans, MAX_FIELDS)
+        self.run_bounded(input, spans, most_steps(input.len())).0
     }
 
-    /// As [`Program::run_into`], recording `most` fields at most.
+    /// As [`Program::run_into`], taking `most` steps at most in place of
+    /// what [`most_steps`] says. The number is how many steps the run took:
+    /// the answer and the number are those of
+    /// `trame_core::plan::run_bounded`.
+    pub fn run_bounded(
+        &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        most: u64,
+    ) -> (Result<Option<usize>, Error>, u64) {
+        self.run_within(input, spans, MAX_FIELDS, most)
+    }
+
+    /// As [`Program::run_bounded`], recording `fields` fields at most.
     fn run_within(
         &self,
         input: &[u8],
         spans: &mut Vec<Span>,
-        most: usize,
-    ) -> Result<Option<usize>, Error> {
+        fields: usize,
+        steps: u64,
+    ) -> (Result<Option<usize>, Error>, u64) {
         spans.clear();
         // SAFETY: `start` is the finished code of the first rule, which
         // `emit` built with the signature
@@ -555,7 +588,7 @@ impl Program {
         // first rule no parameter.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(self.codes[0].start) };
         loop {
-            let room = spans.capacity().min(most);
+            let room = spans.capacity().min(fields);
             let mut context = Context {
                 input: input.as_ptr(),
                 spans: spans.as_mut_ptr(),
@@ -563,6 +596,9 @@ impl Program {
                 span_cap: room as u64,
                 given: [0; MAX_SLOTS],
                 input_len: input.len() as u64,
+                // A run that starts again counts again from nothing: what it
+                // takes is what one with room enough takes.
+                steps,
             };
             // SAFETY: the code of every rule was generated by `emit` from a
             // checked plan, or is the text `ir` printed for the same unit,
@@ -578,16 +614,19 @@ impl Program {
             // `Op::At` sets no further than the limit. It writes spans only below `span_cap`,
             // the capacity of `spans` at most, and what a rule gives back only in
             // `given`, at the index of each number: a checked rule gives
-            // `MAX_SLOTS` at most. Of its record it reads the words
+            // `MAX_SLOTS` at most. The steps left are a number of the
+            // context, read and written there alone. Of its record it reads
+            // the words
             // `link` filled for its unit and no other: the address of its
             // tables, which it reads only at `256 * index + byte` for the
             // indices `emit` handed out, all inside them; the code and the
             // record of each rule it calls, both kept by this program as
             // long as it lives, the code having the signature the call
             // gives it since a checked plan passes each rule as many
-            // arguments as it takes; its fields. It keeps no pointer after
-            // it returns. A slice is never longer than `isize::MAX`, so the
-            // length fits.
+            // arguments as it takes; its fields; a number for each of its
+            // counted repetitions, which bounds rounds and no address. It
+            // keeps no pointer after it returns. A slice is never longer
+            // than `isize::MAX`, so the length fits.
             let end = unsafe {
                 entry(
                     &mut context,
@@ -597,22 +636,29 @@ impl Program {
                     0,
                 )
             };
-            match end {
-                emit::SPANS_FULL if room == most => return Err(Error::TooManyFields),
+            let answer = match end {
+                emit::SPANS_FULL if room == fields => Err(Error::TooManyFields),
                 emit::SPANS_FULL => {
                     // Start again with more room: the run has no other effect.
-                    *spans = Vec::with_capacity(more_room(room).min(most));
+                    *spans = Vec::with_capacity(more_room(room).min(fields));
+                    continue;
                 }
-                emit::TOO_DEEP => return Err(Error::TooDeep),
-                emit::FAIL => return Ok(None),
+                emit::TOO_DEEP => Err(Error::TooDeep),
+                emit::TOO_LONG => {
+                    // The steps of a run of bytes may be asked for at once.
+                    context.steps = 0;
+                    Err(Error::TooManySteps { most: steps })
+                }
+                emit::FAIL => Ok(None),
                 end => {
                     // SAFETY: the code wrote the four fields of every span
                     // below `span_len`, which it never raises past
                     // `span_cap`, the capacity of this list at most.
                     unsafe { spans.set_len(context.span_len as usize) };
-                    return Ok(Some(end as usize));
+                    Ok(Some(end as usize))
                 }
-            }
+            };
+            return (answer, steps - context.steps);
         }
     }
 }

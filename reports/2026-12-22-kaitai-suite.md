@@ -43,28 +43,32 @@ the error expected: the 30 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 228 |
+| passes | 229 |
 | refused: the description is not lowered | 69 |
 | not judged: what could be judged holds, an assert could not be | 11 |
 | fails | 9 |
-| values expected, and the bytes do not match | 2 |
+| values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 141 asserts on bytes that were read, 1 093 hold. Of the 228 that
-pass, 198 pass on values and 30 on an error expected.
+Of the 1 150 asserts on bytes that were read, 1 102 hold. Of the 229 that
+pass, 199 pass on values and 30 on an error expected.
+
+The first measure gave 228: `repeat_n_term_bytes` did not match, a
+repetition whose element takes no byte being refused as one that does
+not move. Kaitai reads it, and so does trame since a run has a bound on
+its work (brief, section 14, point 48).
 
 ## What fails, by cause
 
-Twelve specifications contradict trame. Four causes are faults of trame,
-one is a reading that Kaitai does not share, one is not a fault.
+Eleven specifications contradict trame. Three causes are faults of
+trame, one is a reading that Kaitai does not share, one is not a fault.
 
 | Cause | Specifications | Whose |
 |---|---|---|
 | The padding is cut before the terminator is looked for. With the same byte as `terminator` and `pad-right`, and `include: true`, Kaitai keeps the terminator: it looks for it first. | `bytes_pad_term_equal`, `str_pad_term_equal`, `str_eos_pad_term_equal` | trame |
 | A string in UTF-16 with a terminator ends at one zero byte. It ends at two, at an even place: the low byte of U+0200 is zero. | `str_pad_term_utf16`, `term_strz_utf16_v1` to `_v4` | trame |
-| A repetition whose element takes no byte is refused as one that does not move. Kaitai reads it: a terminator that is not consumed, twice. | `repeat_n_term_bytes` | trame |
 | An instance of the first type's own type, read whether asked for or not, is read without end. Kaitai reads an instance when asked. | `cast_to_top` | trame (point 36: decided, to do) |
 | `_root`, in a first type that reads itself, is the outermost structure. For trame each is its own root. | `nav_root_recursive` | a reading to change |
 | The data read before an error is expected (`ks-debug`). trame gives no data for a file that does not match. | `debug_array_user_eof_exception` | not a fault |
@@ -110,7 +114,7 @@ count of those that nothing else stops:
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 23 of the 228 rest in part on the evaluator alone, for a computed value
+- 23 of the 229 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
 - 29 asserts in 11 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the
