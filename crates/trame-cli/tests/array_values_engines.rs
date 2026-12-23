@@ -483,3 +483,93 @@ types:
         assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
     }
 }
+
+#[test]
+fn the_engines_say_the_same_of_elements_that_are_strings() {
+    // A count and as many strings of one letter, then a byte for each
+    // element that is the letter `a`: the first, the second, the last.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: words
+    type: str
+    size: 1
+    encoding: ASCII
+    repeat: expr
+    repeat-expr: n
+  - id: first
+    size: 1
+    if: words.first == 'a'
+  - id: second
+    size: 1
+    if: words[1] == 'a'
+  - id: last
+    size: 1
+    if: words.last == 'a'
+";
+    let parsers = parsers(source);
+    for word in words(b"ab", 3) {
+        let input = [&[word.len() as u8][..], &word, &[0xee; 3]].concat();
+        // An array of fewer than two elements has no second one.
+        if word.len() < 2 {
+            assert_eq!(agreed(&parsers, &input), None, "{word:?}");
+            continue;
+        }
+        let letters: Vec<String> = (word.iter())
+            .map(|letter| format!("\"{}\"", char::from(*letter)))
+            .collect();
+        let mut expected = format!(r#"{{"n":{},"words":[{}]"#, word.len(), letters.join(","));
+        let asked = [
+            ("first", word[0]),
+            ("second", word[1]),
+            ("last", word[word.len() - 1]),
+        ];
+        for (name, letter) in asked {
+            if letter == b'a' {
+                expected.push_str(&format!(r#","{name}":"ee""#));
+            }
+        }
+        expected.push('}');
+        assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
+    }
+}
+
+#[test]
+fn the_engines_hold_what_the_suite_says_of_elements_that_are_strings() {
+    let Some(kaitai) = kaitai() else {
+        return;
+    };
+    for (name, file, conds) in [
+        (
+            "expr_array",
+            "expr_array.bin",
+            &[
+                r#"astr_first == "foo""#,
+                r#"astr_last == "baz""#,
+                r#"astr[1] == "bar""#,
+            ][..],
+        ),
+        (
+            "params_pass_array_str",
+            "term_strz.bin",
+            &[
+                r#"pass_str_array.strs[0] == "fo""#,
+                r#"pass_str_array.strs[1] == "o|""#,
+                r#"pass_str_array.strs[2] == "ba""#,
+                r#"pass_str_array_calc.strs[0] == "aB""#,
+                r#"pass_str_array_calc.strs[1] == "Cd""#,
+            ][..],
+        ),
+    ] {
+        let with = |cond: &str| of_suite_where(&kaitai, name, file, cond);
+        assert!(with(&conds.join(" and ")).ends_with(r#","all":""}"#));
+        for cond in conds {
+            assert!(with(cond).ends_with(r#","all":""}"#), "{cond}");
+            let other = cond.replace("==", "!=");
+            assert!(!with(&other).contains("\"all\""), "{other}");
+        }
+    }
+}

@@ -310,6 +310,9 @@ impl<'a> Lowerer<'a> {
             (Some("a structure"), ..) => {
                 return self.bad(scope, "expr/field of a choice of types");
             }
+            (Some("bytes" | "a string"), _, [WHICH]) => {
+                return self.which_element(scope, &array, &pick);
+            }
             (Some(sort), ..) => return self.bad(scope, format!("expr/element that is {sort}")),
         }
         let member = (!rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
@@ -339,25 +342,10 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
-        // An element that is always the same is handed as any value of the
-        // structure that has the array.
-        let named = self.array_as(&array);
-        if fixed && array.of.is_some() && handed_whole(&named) {
-            let element = match pick {
-                Pick::At(index) => Expr::Index(Box::new(named.clone()), Box::new(index.clone())),
-                Pick::First => Expr::Index(Box::new(named.clone()), Box::new(Expr::Int(0))),
-                Pick::Last => named_in(Some(named.clone()), "last"),
-            };
-            let written = rest
-                .iter()
-                .fold(element, |base, name| named_in(Some(base), name));
-            if let "_parent" | "_root" = anchor(&written) {
-                return self.outside(scope, &written);
-            }
-            if let Some(value) = self.held_by(scope, &written) {
-                return value;
-            }
+        if let Some(value) = self.handed_element(scope, &array, &pick, &rest) {
+            return value;
         }
+        let named = self.array_as(&array);
         let index = match pick {
             Pick::At(index) => index.clone(),
             Pick::First => Expr::Int(0),
@@ -383,6 +371,37 @@ impl<'a> Lowerer<'a> {
         };
         scope.among = among;
         value
+    }
+
+    /// An element that is always the same, of the array of another
+    /// structure, and what is asked of it: it is handed as any value of the
+    /// structure that has the array. Nothing for an element that is not
+    /// named so.
+    pub(super) fn handed_element(
+        &mut self,
+        scope: &mut Scope,
+        array: &Array,
+        pick: &Pick,
+        rest: &[&str],
+    ) -> Option<Num> {
+        let named = self.array_as(array);
+        let element = match pick {
+            Pick::At(index) => Expr::Index(Box::new(named), Box::new((*index).clone())),
+            Pick::First => Expr::Index(Box::new(named), Box::new(Expr::Int(0))),
+            Pick::Last => named_in(Some(named), "last"),
+        };
+        // One at a place that is written, of an array named by names and
+        // such places alone.
+        if array.of.is_none() || !handed_whole(&element) {
+            return None;
+        }
+        let written = rest
+            .iter()
+            .fold(element, |base, name| named_in(Some(base), name));
+        if let "_parent" | "_root" = anchor(&written) {
+            return Some(self.outside(scope, &written));
+        }
+        self.held_by(scope, &written)
     }
 
     /// The field that holds one structure, for a value named through such

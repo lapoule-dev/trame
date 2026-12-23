@@ -154,7 +154,7 @@ impl<'a> Lowerer<'a> {
             None => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
-        one.extend(self.extremes(scope, value));
+        one.extend(self.kept_as_read(scope, value));
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;

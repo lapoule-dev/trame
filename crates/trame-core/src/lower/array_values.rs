@@ -25,6 +25,18 @@
 //! The least and the greatest of the array of another structure are asked
 //! of that structure, as any value of it.
 //!
+//! An element that is bytes or a string is kept nowhere: a plan keeps no
+//! string. It can be compared with constants, as a field that is not
+//! repeated can: the field looks ahead of each element for those
+//! constants, and knows which one the element it read last is. Which one
+//! the element at a written place is, is kept in a slot of its own for
+//! each such place, set once the element there is read: one operation for
+//! each element and each place. An array that has no element there is no
+//! match where the element is looked for. Which constant an element is,
+//! is not handed later than it is asked for, as a number is: the rule
+//! that reads itself ahead for it is not told which constants are looked
+//! for.
+//!
 //! An array that an expression makes is a list written out, a computed
 //! instance that is one, or one of those seen as an array of a type or as
 //! bytes: each element is then that element seen as the type, a byte being
@@ -180,6 +192,77 @@ impl Lowerer<'_> {
         slot(kept)
     }
 
+    /// Which constant an element of an array of bytes or of strings is,
+    /// among those it is compared with, or 0. The element is the last one
+    /// read, whose constant the field knows as that of any value it reads,
+    /// or one at a written place: its constant is then kept in a slot of
+    /// its own, once it is read. Asking is what makes the array keep it,
+    /// the next time everything is written. The array of another
+    /// structure is asked of that structure.
+    pub(super) fn which_element(&mut self, scope: &mut Scope, array: &Array, pick: &Pick) -> Num {
+        let attr = self.attr_at(array.owner, array.field);
+        let sort = sort(&attr.what).unwrap_or_default();
+        let at = match pick {
+            Pick::First => Some(0),
+            Pick::Last => None,
+            Pick::At(Expr::Int(at)) => match u32::try_from(*at) {
+                Ok(at) => Some(at),
+                Err(_) => return missing(scope),
+            },
+            Pick::At(_) => {
+                let construct =
+                    format!("expr/element that is {sort} at a place that is not a constant");
+                return self.bad(scope, construct);
+            }
+        };
+        if let Some(unsaid) = self.unsaid(scope) {
+            return unsaid;
+        }
+        if array.of.is_some() {
+            return match self.handed_element(scope, array, pick, &[WHICH]) {
+                Some(which) => which,
+                None => self.bad(scope, format!("expr/element that is {sort}")),
+            };
+        }
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
+        if scope.among.iter().any(unlike) {
+            return self.unlike(scope, sort);
+        }
+        // A round that fails has said what a round that counts would.
+        if let Some(Repeat::Many { .. }) = attr.repeat {
+            let construct = format!("expr/element that is {sort} of as many as read");
+            return self.bad(scope, construct);
+        }
+        match (self.arrive(scope, array), at) {
+            // Not handed later, as a number is: a field that is not
+            // repeated does not say which constant it is before it is read.
+            (None, _) => return self.bad(scope, NOT_YET),
+            // What the field knows is then of the element it is reading.
+            (Some(Stage::Before | Stage::Again), None) => {
+                let construct = format!(
+                    "expr/element that is {sort}: the last of the array it is in, \
+                     where an element is read"
+                );
+                return self.bad(scope, construct);
+            }
+            _ => {}
+        }
+        let known = self.compared.entry((scope.ty, array.field)).or_default();
+        for number in &scope.among {
+            self.changed |= known.insert(*number);
+        }
+        let count = self.part(scope, array.field, "size");
+        let Some(at) = at else {
+            scope.demand(count.above(0), Vec::new());
+            return (scope.which.get(&array.field)).map_or(num(0), |kept| slot(*kept));
+        };
+        let kept_as = format!("{}{at}", which_at(array.field));
+        let kept = scope.hold(Some(&kept_as));
+        self.changed |= self.kept.insert((scope.ty, kept_as));
+        scope.demand(count.above(i64::from(at)), Vec::new());
+        slot(kept)
+    }
+
     /// A value named through a field that holds one structure, asked of
     /// that structure: which constant it is, only where it is said which
     /// constants are looked for. Nothing for a value that is not named so.
@@ -203,13 +286,43 @@ impl Lowerer<'_> {
         }
     }
 
+    /// What the array being read keeps once an element of it is read: its
+    /// least and its greatest, `value` being the slot of the number of
+    /// that element, or which constant the element at a written place is.
+    /// Nothing for an array that is asked for none of them.
+    pub(super) fn kept_as_read(&mut self, scope: &mut Scope, value: Option<usize>) -> Vec<Op> {
+        match (value, scope.which.get(&scope.place())) {
+            (Some(value), _) => self.extremes(scope, value),
+            (None, Some(&which)) => self.which_at_places(scope, which),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// What keeps which constant the elements at written places are, once
+    /// an element is read: `which` is the slot that says it of that
+    /// element.
+    fn which_at_places(&mut self, scope: &mut Scope, which: usize) -> Vec<Op> {
+        let from = which_at(scope.place());
+        let asked =
+            |(ty, kept_as): &&(usize, String)| *ty == scope.ty && kept_as.starts_with(&from);
+        let places = self.kept.range((scope.ty, from.clone())..);
+        let places: Vec<String> = (places.take_while(asked))
+            .map(|(_, kept_as)| kept_as.clone())
+            .collect();
+        let mut ops = Vec::new();
+        for kept_as in places {
+            let at: i64 = kept_as[from.len()..].parse().expect("a place");
+            let kept = scope.hold(Some(&kept_as));
+            let here = self.name(scope, "_index").is(at);
+            ops.push(set(kept, slot(kept) + (slot(which) - slot(kept)) * here));
+        }
+        ops
+    }
+
     /// What keeps the least and the greatest of the array being read, once
     /// an element of it is: `value` is the slot of the number of that
-    /// element. Nothing for an array that is asked for neither.
-    pub(super) fn extremes(&mut self, scope: &mut Scope, value: Option<usize>) -> Vec<Op> {
-        let Some(value) = value else {
-            return Vec::new();
-        };
+    /// element.
+    fn extremes(&mut self, scope: &mut Scope, value: usize) -> Vec<Op> {
         let mut ops = Vec::new();
         for extreme in [Extreme::Least, Extreme::Greatest] {
             let kept_as = extreme.kept_as(scope.place());
@@ -446,6 +559,13 @@ impl Lowerer<'_> {
             },
         }
     }
+}
+
+/// The start of the names under which a rule keeps which constant the
+/// elements of the array at a place are, the place of the element being
+/// what follows. No field has such a name.
+fn which_at(place: usize) -> String {
+    format!("{place} is at ")
 }
 
 /// What stands for an element that a list does not have: no match where it

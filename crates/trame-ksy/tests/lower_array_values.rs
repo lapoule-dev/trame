@@ -1073,3 +1073,377 @@ fn what_is_handed_later_is_not_compared_with_a_constant() {
         assert!(data.starts_with(&start), "{asked} {data}");
     }
 }
+
+/// A count and as many strings of two bytes, two fields of one byte, and a
+/// structure that reads two strings of one byte.
+const TEXTS: &str = "  - id: n
+    type: u1
+  - id: words
+    type: str
+    size: 2
+    encoding: ASCII
+    repeat: expr
+    repeat-expr: n
+  - id: raws
+    size: 1
+    repeat: expr
+    repeat-expr: 2
+  - id: inner
+    type: inner
+";
+
+const NAMED: &str = "instances:
+  first_word:
+    value: words.first
+types:
+  inner:
+    seq:
+      - id: names
+        type: str
+        size: 1
+        encoding: ASCII
+        repeat: expr
+        repeat-expr: 2
+      - id: pieces
+        type: tagged
+        repeat: expr
+        repeat-expr: 2
+    instances:
+      second:
+        value: names[1]
+  tagged:
+    seq:
+      - id: tag
+        type: str
+        size: 1
+        encoding: ASCII
+        repeat: expr
+        repeat-expr: 1
+";
+
+/// Whether a condition on the texts holds in these bytes: nothing where
+/// they do not match.
+fn of_texts(cond: &str, input: &[u8]) -> Option<bool> {
+    let value = format!("({cond}) ? 1 : 0");
+    shown(&lowered(&showing(TEXTS, &value, NAMED)), input).map(|size| size == 1)
+}
+
+#[test]
+fn an_element_that_is_a_string_is_compared_with_constants() {
+    // Three words, two bytes, and what the structure reads.
+    let input = b"\x03abcdef\x01\x02pqrs";
+    for (cond, expected) in [
+        ("words.first == \"ab\"", Some(true)),
+        ("words.first == \"cd\"", Some(false)),
+        ("words[0] == \"ab\"", Some(true)),
+        ("words[1] == \"cd\"", Some(true)),
+        ("words[2] == \"ef\"", Some(true)),
+        ("words[2] == \"ab\"", Some(false)),
+        ("words.last == \"ef\"", Some(true)),
+        ("words.last == \"ab\"", Some(false)),
+        ("words[1] != \"ab\"", Some(true)),
+        ("words[1] != \"cd\"", Some(false)),
+        ("\"cd\" == words[1]", Some(true)),
+        // With several constants, and several places at once.
+        ("words[1] == \"ab\" or words[1] == \"cd\"", Some(true)),
+        (
+            "words[0] == \"ab\" and words[1] == \"cd\" and words[2] == \"ef\"",
+            Some(true),
+        ),
+        ("words[0] == \"ab\" and words[1] == \"ab\"", Some(false)),
+        // Through a computed instance.
+        ("first_word == \"ab\"", Some(true)),
+        ("first_word == \"zz\"", Some(false)),
+        // Bytes, as strings.
+        ("raws[0] == [1]", Some(true)),
+        ("raws[1] == [2]", Some(true)),
+        ("raws.first == [2]", Some(false)),
+        ("raws.last == [2]", Some(true)),
+        // A place that the array does not have is no match.
+        ("words[3] == \"ab\"", None),
+        ("words[-1] == \"ab\"", None),
+        ("raws[2] == [1]", None),
+    ] {
+        assert_eq!(of_texts(cond, input), expected, "{cond}");
+    }
+    // An array with no element has no first and no last.
+    let none = b"\x00\x01\x02pqrs";
+    assert_eq!(of_texts("n == 0", none), Some(true));
+    assert_eq!(of_texts("words.first == \"ab\"", none), None);
+    assert_eq!(of_texts("words.last == \"ab\"", none), None);
+    assert_eq!(of_texts("words.first != \"ab\"", none), None);
+    // The element at a place is the one read there, whatever follows it.
+    for word in words(b"ab", 3) {
+        // Each word is a letter twice.
+        let doubled: Vec<u8> = word.iter().flat_map(|letter| [*letter; 2]).collect();
+        let input = [&[word.len() as u8][..], &doubled, b"\x01\x02pqrs"].concat();
+        for (place, letter) in word.iter().enumerate() {
+            let cond = format!("words[{place}] == \"aa\"");
+            let found = of_texts(&cond, &input);
+            assert_eq!(found, Some(*letter == b'a'), "{cond} {word:?}");
+        }
+        let last = of_texts("words.last == \"aa\"", &input);
+        assert_eq!(last, word.last().map(|letter| *letter == b'a'), "{word:?}");
+    }
+}
+
+#[test]
+fn an_element_that_is_a_string_of_another_structure_is_asked_of_that_structure() {
+    let input = b"\x03abcdef\x01\x02pqrs";
+    for (cond, expected) in [
+        ("inner.names[0] == \"p\"", Some(true)),
+        ("inner.names[1] == \"q\"", Some(true)),
+        ("inner.names.first == \"q\"", Some(false)),
+        ("inner.names.last == \"q\"", Some(true)),
+        ("inner.second == \"q\"", Some(true)),
+        ("inner.second == \"p\"", Some(false)),
+        ("inner.names[2] == \"q\"", None),
+    ] {
+        assert_eq!(of_texts(cond, input), expected, "{cond}");
+    }
+    // A structure that is read after an array of the one above it asks
+    // that one, as it asks it for any value.
+    let above = |asked: &str| {
+        let source = format!(
+            "meta:\n  id: t\nseq:\n  - id: a\n    size: 1\n    repeat: expr\n    \
+             repeat-expr: 2\n  - id: child\n    type: child\ntypes:\n  child:\n    seq:\n      \
+             - id: x\n        size: '{asked} ? 2 : 1'\n"
+        );
+        data_of(&lowered(&source), &[1, 2, 9, 8])
+    };
+    for (asked, x) in [
+        ("_parent.a[1] == [2]", "0908"),
+        ("_parent.a[0] == [2]", "09"),
+        ("_root.a.first == [1]", "0908"),
+        ("_parent.a.last == [2]", "0908"),
+        ("_root.a.last == [1]", "09"),
+    ] {
+        let expected = format!(r#"{{"a":["01","02"],"child":{{"x":"{x}"}}}}"#);
+        assert_eq!(above(asked), expected, "{asked}");
+    }
+    assert_eq!(above("_parent.a[2] == [2]"), "no match");
+    // A structure that asks later than it is read is not told which
+    // constant an element is. One of an array that is read after it is not
+    // read yet where the structure is, as a field that is not repeated.
+    for asked in ["a[1] == [1]", "a.first == [1]", "a.last == [1]"] {
+        let (unread, why) = unread_of(&asking_later(asked, ""));
+        assert_eq!(unread, ["t::child/body"], "{asked}");
+        assert_eq!(why, ["expr/field that is not read yet"], "{asked}");
+    }
+    // One of an array of a structure that is read after it would be told
+    // by a run ahead, which is not told which constants are looked for:
+    // whoever else compares the element.
+    let other = "  - id: other\n    size: 1\n    if: holder.names[1] == [2]\n";
+    for (asked, more) in [
+        ("holder.names[1] == [1]", ""),
+        ("holder.names.first == [1]", ""),
+        ("holder.names.last == [1]", ""),
+        ("holder.names[1] == [1]", other),
+    ] {
+        let (unread, why) = unread_of(&asking_later(asked, more));
+        assert_eq!(unread, ["t::child/body"], "{asked}");
+        assert_eq!(why, [UNSAID], "{asked}");
+    }
+}
+
+#[test]
+fn while_an_array_of_strings_is_read_its_elements_are_those_read_so_far() {
+    // Strings that a zero ends, until one is empty, or the same as the
+    // first after the first.
+    let until = |cond: &str| {
+        let fields = format!(
+            "  - id: a\n    type: strz\n    encoding: ASCII\n    repeat: until\n    \
+             repeat-until: {cond}\n"
+        );
+        lowered(&showing(&fields, "a.size", ""))
+    };
+    let twice = until("_ == \"\" or (_index > 0 and a.first == \"x\" and a.last == \"x\")");
+    assert_eq!(shown(&twice, b"x\0y\0x\0\0"), Some(3));
+    assert_eq!(shown(&twice, b"y\0x\0x\0\0"), Some(4));
+    assert_eq!(shown(&twice, b"x\0\0"), Some(2));
+    // The second element is looked for once it is read, and not before.
+    let second = until("a[1] == \"y\"");
+    assert_eq!(shown(&second, b"x\0y\0"), None);
+    let second = until("_index > 0 and a[1] == \"y\"");
+    assert_eq!(shown(&second, b"x\0y\0"), Some(2));
+    assert_eq!(shown(&second, b"y\0x\0y\0z\0"), None);
+    // What says how an element is read knows the elements before it.
+    let fields = "  - id: a\n    size: '_index > 0 and a[0] == [1] ? 2 : 1'\n    repeat: expr\n    \
+                  repeat-expr: 3\n";
+    let sized = lowered(&showing(fields, "1", ""));
+    assert_eq!(
+        data_of(&sized, b"\x01aabbc"),
+        r#"{"a":["01","6161","6262"],"x":"63"}"#
+    );
+    assert_eq!(
+        data_of(&sized, b"\x02abcd"),
+        r#"{"a":["02","61","62"],"x":"63"}"#
+    );
+}
+
+#[test]
+fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
+    const PLACE: &str = "expr/element that is a string at a place that is not a constant";
+    for (cond, at, construct) in [
+        ("words[n - 2] == \"cd\"", "t/x", PLACE),
+        ("inner.names[n - 2] == \"q\"", "t/x", PLACE),
+        (
+            "raws[n] == [1]",
+            "t/x",
+            "expr/element that is bytes at a place that is not a constant",
+        ),
+        // A constant of another sort.
+        (
+            "words[0] == [97, 98]",
+            "t/x",
+            "expr/a string compared with bytes",
+        ),
+        (
+            "raws[0] == \"a\"",
+            "t/x",
+            "expr/bytes compared with a string",
+        ),
+        (
+            "inner.names[0] == [97]",
+            "t::inner",
+            "expr/a string compared with bytes",
+        ),
+        // What is not which constant it is.
+        (
+            "words[0].length == 2",
+            "t/x",
+            "expr/element that is a string",
+        ),
+        (
+            "words[0] == words[1]",
+            "t/x",
+            "expr/element that is a string",
+        ),
+        ("words[0] < \"b\"", "t/x", "expr/order of a string"),
+        // The array of an element of an array.
+        (
+            "inner.pieces[1].tag[0] == \"s\"",
+            "t::inner",
+            "expr/element that is a string",
+        ),
+    ] {
+        let found = refused(&showing(TEXTS, &format!("({cond}) ? 1 : 0"), NAMED));
+        assert_eq!(found, [format!("{at}: {construct}")], "{cond}");
+    }
+    // The last element, where the next one is read: the field then knows
+    // the element that it is reading.
+    let fields = "  - id: a\n    size: 'a.last == [1] ? 2 : 1'\n    repeat: expr\n    \
+                  repeat-expr: 3\n";
+    assert_eq!(
+        refused(&showing(fields, "1", "")),
+        [
+            "t/a: expr/element that is bytes: the last of the array it is in, \
+          where an element is read"
+        ]
+    );
+    // An array that is read after.
+    let fields = "  - id: early\n    size: 'late[0] == [1] ? 2 : 1'\n  - id: late\n    size: 1\n    \
+                  repeat: expr\n    repeat-expr: 2\n";
+    assert_eq!(
+        refused(&showing(fields, "1", "")),
+        ["t/early: expr/field that is not read yet"]
+    );
+    // As many as can be read: a round that fails is no element.
+    let fields = "  - id: a\n    size: 1\n    repeat: expr\n    repeat-expr: 2\n";
+    let mut library = library(&showing(fields, "a[0] == [1] ? 2 : 1", ""));
+    library.roots[0].seq[0].repeat = Some(Repeat::Many { min: 0 });
+    assert_eq!(
+        refused_of(&library),
+        ["t/x: expr/element that is bytes of as many as read"]
+    );
+}
+
+#[test]
+fn an_element_that_is_a_string_costs_a_slot_for_each_place() {
+    // The slots of every rule, and the operations of a run over so many
+    // words.
+    let cost = |cond: &str, count: u8| {
+        let plan = lowered(&showing(TEXTS, &format!("({cond}) ? 1 : 0"), NAMED)).plan;
+        let input = [&[count][..], &b"ab".repeat(count.into()), &[0; 300]].concat();
+        let (answer, work) = plan::run_counted(&plan, &input);
+        assert!(answer.unwrap().is_some());
+        let slots: usize = plan.rules.iter().map(|rule| rule.slots).sum();
+        (slots, work.ops)
+    };
+    for count in [1, 3, 5] {
+        // The last element is the one that the field knows: no slot of its
+        // own. An element at a place has one, and the array counts its
+        // rounds in another: an operation for each, for each element, and
+        // one before the first.
+        let (last_slots, last_ops) = cost("words.last == \"ab\"", count);
+        let (slots, ops) = cost("words[0] == \"ab\"", count);
+        assert_eq!(slots, last_slots + 2);
+        assert_eq!(ops, last_ops + 2 * u64::from(count) + 1);
+        // The same place asked twice is kept once.
+        let twice = cost("words[0] == \"ab\" and words.first != \"cd\"", count);
+        let with_last = cost("words[0] == \"ab\" and words.last != \"cd\"", count);
+        assert_eq!(twice, with_last);
+        // Another place is one slot more, and one operation for each
+        // element.
+        let (more_slots, more_ops) = cost("words[0] == \"ab\" and words[4] != \"cd\"", 5);
+        let (same_slots, same_ops) = cost("words[0] == \"ab\" and words[0] != \"cd\"", 5);
+        assert_eq!(more_slots, same_slots + 1);
+        assert_eq!(more_ops, same_ops + 5);
+    }
+}
+
+#[test]
+fn a_type_keeps_the_places_that_are_asked_of_its_own_arrays() {
+    // Two types, each with an array of strings for first field: a place
+    // asked of one is not kept by the other.
+    let fields = "  - id: a\n    size: 1\n    repeat: expr\n    repeat-expr: 2\n  - id: inner\n    \
+                  type: inner\n";
+    let types = "types:\n  inner:\n    seq:\n      - id: a\n        size: 1\n        repeat: expr\n        \
+                 repeat-expr: 2\n";
+    let slots = |cond: &str| {
+        let plan = lowered(&showing(fields, &format!("({cond}) ? 1 : 0"), types)).plan;
+        let of = |name: &str| {
+            plan.rules
+                .iter()
+                .find(|rule| rule.name == name)
+                .unwrap()
+                .slots
+        };
+        (of("t"), of("t::inner"))
+    };
+    let (first, inner) = slots("a.last == [1]");
+    let asked = slots("a.last == [1] and inner.a[1] == [2]");
+    // Two slots here for what the structure gives back, and whether it
+    // has it; there, one for which constant an element is, one for the
+    // place and one for the rounds.
+    assert_eq!(asked, (first + 2, inner + 3));
+    let found = shown(
+        &lowered(&showing(
+            fields,
+            "(a.last == [1] and inner.a[1] == [2]) ? 1 : 0",
+            types,
+        )),
+        &[7, 1, 5, 2],
+    );
+    assert_eq!(found, Some(1));
+}
+
+#[test]
+fn a_rule_keeps_so_many_places_of_strings_at_most() {
+    // As many places as a rule keeps values, less the slot that says which
+    // constant an element is and the one that counts the rounds.
+    let places = |count: usize| {
+        let conds: Vec<String> = (0..count)
+            .map(|place| format!("words[{place}] == \"ab\""))
+            .collect();
+        let fields = "  - id: words\n    type: str\n    size: 2\n    encoding: ASCII\n    \
+                      repeat: eos\n";
+        let rest = format!("instances:\n  all:\n    value: {}\n", conds.join(" and "));
+        showing(fields, "all ? 0 : 0", &rest)
+    };
+    assert_eq!(refused(&places(MAX_KEPT - 2)), ["lowered"]);
+    assert_eq!(
+        refused(&places(MAX_KEPT - 1)),
+        [format!("t: type/more than {MAX_KEPT} values kept")]
+    );
+}

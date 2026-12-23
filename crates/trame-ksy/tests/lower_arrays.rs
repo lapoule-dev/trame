@@ -1273,8 +1273,8 @@ types:
         ("either[0].v", "expr/field of a choice of types"),
         ("strings[0]", "expr/element that is a string"),
         (
-            "strings[0] == \"a\" ? 1 : 2",
-            "expr/element that is a string",
+            "strings[n] == \"a\" ? 1 : 2",
+            "expr/element that is a string at a place that is not a constant",
         ),
         ("reals.last", "expr/element that is a float"),
         (
