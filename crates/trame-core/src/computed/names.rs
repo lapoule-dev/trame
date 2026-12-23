@@ -433,7 +433,9 @@ impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
     }
 
     /// A number seen as another keeps its value, as in the lowering: one
-    /// that the type cannot hold is an error.
+    /// that the type cannot hold is an error. Eight bytes are what a plan
+    /// keeps of any number, its 64 low bits, read with a sign or without:
+    /// -1 as `u8` is `2^64 - 1`.
     fn cast_number(&self, value: Value, ty: &str, prim: Prim) -> Evaluated {
         let number = match &value {
             Value::Int(number) => *number,
@@ -450,6 +452,8 @@ impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
         let bits = 8 * prim.size() as u32;
         let held = match prim.kind() {
             Kind::Float => return Ok(Value::Float(number as f64)),
+            Kind::Unsigned if bits == 64 => return Ok(Value::Int(i128::from(number as u64))),
+            Kind::Signed if bits == 64 => return Ok(Value::Int(i128::from(number as i64))),
             Kind::Unsigned => (0..1 << bits).contains(&number),
             Kind::Signed => (-1 << (bits - 1)..1 << (bits - 1)).contains(&number),
         };

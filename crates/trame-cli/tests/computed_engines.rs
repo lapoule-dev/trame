@@ -157,6 +157,59 @@ types:
 }
 
 #[test]
+fn a_number_of_eight_bytes_is_the_same_in_a_plan_and_in_the_data() {
+    // Each condition is asked twice: of the plan, which reads one byte or
+    // two by it, and of what the data says of it.
+    let conds = [
+        "a > 5",
+        "a / 2 > 5",
+        "a - 1 > b",
+        "a.as<s8> == b",
+        "a.as<s8> < 0",
+        "b.as<u8> > 5",
+        "b.as<u8> == a",
+        "b.as<u8> / 3 > 100",
+        "b.as<u8>.as<s8> == b",
+        "c.as<u8> > a",
+        "(c - 1).as<u8> == 18446744073709551615",
+        "(a + 1).as<s8> == 0",
+        "a.to_s == \"18446744073709551615\"",
+    ];
+    let words = [
+        0,
+        1,
+        7,
+        1 << 62,
+        (1 << 63) - 1,
+        1 << 63,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let (mut held, mut not) = (0, 0);
+    for cond in conds {
+        let parsers = parsers(&format!(
+            "seq:\n  - {{id: a, type: u8}}\n  - {{id: b, type: s8}}\n  - {{id: c, type: s1}}\n  \
+             - {{id: said, size: '({cond}) ? 1 : 2'}}\ninstances:\n  same: {{value: '{cond}'}}\n"
+        ));
+        for (a, b) in words.iter().flat_map(|a| words.map(|b| (*a, b))) {
+            for c in [0, 0xff] {
+                let input = [&a.to_le_bytes()[..], &b.to_le_bytes(), &[c, 0, 0]].concat();
+                let what = format!("{cond}: {a} {b} {c}");
+                let data = agreed(&parsers, &input).unwrap().expect(&what);
+                let holds = data.end == 18;
+                assert!(
+                    data.json.ends_with(&format!(r#","same":{holds}}}"#)),
+                    "{what}: {data:?}"
+                );
+                held += usize::from(holds);
+                not += usize::from(!holds);
+            }
+        }
+    }
+    assert!(held > 300 && not > 300, "{held} {not}");
+}
+
+#[test]
 fn what_takes_too_many_steps_is_an_error_and_is_checked_all_the_same() {
     let mut description = "seq: [{id: a, size-eos: true}]\ninstances:\n".to_string();
     description += "  x0: {value: a}\n";
