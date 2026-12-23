@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod check;
 pub mod coverage;
 pub mod deps;
 pub mod gallery;
@@ -18,5 +19,6 @@ pub mod kst;
 pub mod load;
 pub mod report;
 pub mod scan;
+mod shape;
 pub mod stored;
 pub mod yaml;

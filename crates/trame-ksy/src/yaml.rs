@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use saphyr_parser::{Event, Parser, ScalarStyle};
+use saphyr_parser::{Event, Marker, Parser, ScalarStyle};
 
 /// Deepest nesting of sequences and mappings accepted. Code that walks a
 /// tree recursively relies on this bound.
@@ -28,6 +28,8 @@ pub struct Scalar {
     pub plain: bool,
     /// Line in the source, starting at 1.
     pub line: usize,
+    /// Column in the line, starting at 1.
+    pub column: usize,
 }
 
 impl Yaml {
@@ -78,7 +80,9 @@ impl Yaml {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YamlError {
+    /// Where it is, both starting at 1; 0 when nothing is there to point at.
     pub line: usize,
+    pub column: usize,
     pub msg: String,
 }
 
@@ -100,29 +104,33 @@ enum Open {
 /// Loads the single document of `src`. Aliases are refused: descriptions do
 /// not need them, and expanding them is how small inputs become huge trees.
 pub fn load(src: &str) -> Result<Yaml, YamlError> {
-    let fail = |line, msg: &str| {
+    let fail = |(line, column), msg: &str| {
         Err(YamlError {
             line,
+            column,
             msg: msg.to_string(),
         })
     };
+    // The parser counts lines from 1 and columns from 0.
+    let place = |marker: &Marker| (marker.line(), marker.col() + 1);
     let mut open: Vec<Open> = Vec::new();
     let mut root = None;
     for event in Parser::new_from_str(src) {
         let (event, span) = match event {
             Ok(pair) => pair,
-            Err(e) => return fail(e.marker().line(), e.info()),
+            Err(e) => return fail(place(e.marker()), e.info()),
         };
-        let line = span.start.line();
+        let at = place(&span.start);
         let done = match event {
             Event::Scalar(text, style, _, _) => Yaml::Scalar(Scalar {
                 text: text.into_owned(),
                 plain: style == ScalarStyle::Plain,
-                line,
+                line: at.0,
+                column: at.1,
             }),
             Event::SequenceStart(..) | Event::MappingStart(..) => {
                 if open.len() == MAX_DEPTH {
-                    return fail(line, "document nested too deeply");
+                    return fail(at, "document nested too deeply");
                 }
                 open.push(match event {
                     Event::SequenceStart(..) => Open::Seq(Vec::new()),
@@ -133,11 +141,11 @@ pub fn load(src: &str) -> Result<Yaml, YamlError> {
             Event::SequenceEnd | Event::MappingEnd => match open.pop() {
                 Some(Open::Seq(items)) => Yaml::Seq(items),
                 Some(Open::Map(pairs, None)) => Yaml::Map(pairs),
-                _ => return fail(line, "unbalanced document"),
+                _ => return fail(at, "unbalanced document"),
             },
-            Event::Alias(_) => return fail(line, "aliases are not supported"),
+            Event::Alias(_) => return fail(at, "aliases are not supported"),
             Event::DocumentStart(_) if root.is_some() => {
-                return fail(line, "more than one document");
+                return fail(at, "more than one document");
             }
             _ => continue,
         };
@@ -152,7 +160,7 @@ pub fn load(src: &str) -> Result<Yaml, YamlError> {
     }
     match root {
         Some(root) => Ok(root),
-        None => fail(0, "empty document"),
+        None => fail((0, 0), "empty document"),
     }
 }
 

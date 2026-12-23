@@ -21,7 +21,7 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
-use crate::yaml::{self, Yaml};
+use crate::yaml::{self, Yaml, YamlError};
 
 /// Why a description was not imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,16 +54,26 @@ fn refuse<T>(at: &Yaml, construct: impl Into<String>, msg: impl Into<String>) ->
 /// Imports the description in `src`: its root type, with the types nested
 /// in it.
 pub fn import(src: &str) -> Res<Type> {
-    let doc = yaml::load(src).map_err(|error| ImportError {
-        line: error.line,
-        construct: "yaml/not a readable document".into(),
-        msg: error.msg,
-    })?;
+    import_read(&yaml::load(src)?)
+}
+
+impl From<YamlError> for ImportError {
+    fn from(error: YamlError) -> ImportError {
+        ImportError {
+            line: error.line,
+            construct: "yaml/not a readable document".into(),
+            msg: error.msg,
+        }
+    }
+}
+
+/// Imports a description of which the text was read already.
+pub fn import_read(doc: &Yaml) -> Res<Type> {
     let id = doc.get("meta").and_then(|meta| meta.get("id"));
     let Some(id) = id.and_then(Yaml::text) else {
-        return refuse(&doc, "meta/no id", "a description names itself in meta.id");
+        return refuse(doc, "meta/no id", "a description names itself in meta.id");
     };
-    spec(&doc, id)
+    spec(doc, id)
 }
 
 /// The most bytes that the value switched on, as it is stored, may take in
@@ -104,14 +114,28 @@ fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
 
 /// `true` or `false`, or another word that is one in YAML 1.1: that is the
 /// YAML of a description.
+pub(crate) fn yaml_boolean(value: &Yaml) -> Option<bool> {
+    let scalar = value.scalar()?;
+    match scalar.text.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" if scalar.plain => Some(true),
+        "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" if scalar.plain => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
-    let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-    match text(value, construct)? {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" if plain => Ok(true),
-        "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" if plain => Ok(false),
-        other => refuse(value, construct, format!("`{other}` is not true or false")),
+    let written = text(value, construct)?;
+    match yaml_boolean(value) {
+        Some(word) => Ok(word),
+        None => refuse(
+            value,
+            construct,
+            format!("`{written}` is not true or false"),
+        ),
     }
 }
 
@@ -127,7 +151,7 @@ fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
 
 /// The number that YAML 1.1 reads in a plain scalar that starts with a zero,
 /// where an expression has none: `010` is eight.
-fn yaml_octal(written: &str) -> Option<i128> {
+pub(crate) fn yaml_octal(written: &str) -> Option<i128> {
     let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
     let octal = |digit| matches!(digit, b'0'..=b'7' | b'_');
     let [b'0', rest @ ..] = digits.as_bytes() else {
