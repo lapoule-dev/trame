@@ -1,0 +1,1588 @@
+//! Every construct of the grammar of Kaitai Struct, each in a description
+//! of its own, over the same bytes: what trame reads of it, what a plan
+//! can decide with it, and what is missing.
+//!
+//! The list follows what the compiler of Kaitai accepts: the keys of a
+//! description, the types, the operators and the methods of its
+//! expressions, its special names and its encodings, documented or not.
+//! What a construct gives was worked out by hand from the bytes.
+//!
+//! An expression is tried twice: as a computed instance, which the
+//! evaluator works out for the data, and as the condition of a field,
+//! which a plan decides.
+//!
+//! [`GAPS`] is what trame does not do yet, by name. It holds exactly that:
+//! a construct that starts to work must leave the list, and one that stops
+//! fails the test.
+
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use trame_cli::{Engine, Parser};
+use trame_core::model::Library;
+use trame_ksy::import::import;
+
+/// What the descriptions read: `AbcA`, four bytes, the float 1.5, `1234`,
+/// 2, -257, then `zyxw` eight times.
+fn input() -> Vec<u8> {
+    let mut bytes = b"AbcA\x05\x03\x01\x09\x00\x00\xc0\x3f1234\x02\x00\xff\xfe".to_vec();
+    bytes.extend(b"zyxw".repeat(8));
+    bytes
+}
+
+const HEAD: &str = "
+meta: {id: t, endian: le, encoding: UTF-8, bit-endian: be}
+enums: {e: {2: two, 3: three}}
+seq:
+  - {id: s, type: str, size: 4}
+  - {id: b, size: 4}
+  - {id: f, type: f4}
+  - {id: d, type: str, size: 4}
+  - {id: n, type: u2}
+  - {id: neg, type: s2}
+";
+
+const TYPES: &str = "
+types:
+  pt: {seq: [{id: x, type: u1}, {id: y, type: u1}]}
+  sub: {seq: [{id: q, type: u1}], instances: {pe: {value: q + 1}}}
+";
+
+const INSTANCES: &str = "
+instances:
+  arr: {pos: 4, type: u1, repeat: expr, repeat-expr: 3}
+  strs: {pos: 0, type: str, size: 2, repeat: expr, repeat-expr: 2}
+  flts: {pos: 8, type: f4, repeat: expr, repeat-expr: 1}
+  pts: {pos: 4, type: pt, repeat: expr, repeat-expr: 2}
+  en: {pos: 5, type: u1, enum: e}
+  sb: {pos: 4, type: sub, size: 3}
+";
+
+/// What is added to the description of the fields above.
+struct Whole {
+    name: &'static str,
+    seq: &'static str,
+    types: &'static str,
+    instances: &'static str,
+    /// A field or an instance, and its value in the data.
+    given: (&'static str, &'static str),
+}
+
+fn description(seq: &str, types: &str, instances: &str) -> String {
+    format!("{HEAD}{seq}{TYPES}{types}{INSTANCES}{instances}")
+}
+
+/// An expression as YAML holds it, whatever is in it.
+fn quoted(expr: &str) -> String {
+    format!("'{}'", expr.replace('\'', "''"))
+}
+
+/// Whether both engines read the description, and give the field this
+/// value.
+fn given(description: &str, input: &[u8], (field, value): (&str, &str)) -> Result<(), String> {
+    let library = Library::alone(import(description).map_err(|error| error.to_string())?);
+    let run = |engine| {
+        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
+        let data = parser.data(input).map_err(|error| error.to_string())?;
+        data.map(|data| data.json).ok_or("no match".to_string())
+    };
+    let one = run(Engine::Reference)?;
+    assert_eq!(run(Engine::Compiled).as_ref(), Ok(&one), "{description}");
+    let wanted = format!("\"{field}\":{value}");
+    let there = one.match_indices(&wanted).any(|(at, _)| {
+        let after = one[at + wanted.len()..].chars().next();
+        matches!(after, Some(',' | '}'))
+    });
+    match there {
+        true => Ok(()),
+        false => Err(format!("no {wanted} in {one}")),
+    }
+}
+
+/// The names of what does not work, those that start so in [`GAPS`]
+/// expected, with why each does not.
+fn hold(kind: &str, cases: Vec<Case>) {
+    let expected: BTreeSet<&str> = GAPS
+        .iter()
+        .filter(|gap| gap.starts_with(kind))
+        .copied()
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut wrong = Vec::new();
+    let mut found = BTreeSet::new();
+    for case in &cases {
+        let (name, (field, value)) = (&case.name, &case.given);
+        assert!(seen.insert(name.as_str()), "{name} is there twice");
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            given(&case.description, &case.input, (field, value))
+        }));
+        let ran = ran.unwrap_or_else(|_| panic!("{name} panicked"));
+        if let Err(why) = ran {
+            found.insert(name.as_str());
+            if !expected.contains(name.as_str()) {
+                wrong.push(format!("{name}: {why}"));
+            }
+        }
+    }
+    let works: Vec<_> = expected.difference(&found).collect();
+    assert!(wrong.is_empty(), "no longer works:\n{}", wrong.join("\n"));
+    assert!(works.is_empty(), "works, take it out of GAPS: {works:#?}");
+}
+
+/// One construct tried.
+struct Case {
+    name: String,
+    description: String,
+    input: Vec<u8>,
+    /// A field or an instance, and its value in the data.
+    given: (String, String),
+}
+
+impl Case {
+    fn new(name: String, description: String, given: (&str, &str)) -> Case {
+        let given = (given.0.to_string(), given.1.to_string());
+        Case {
+            name,
+            description,
+            input: input(),
+            given,
+        }
+    }
+}
+
+/// The expression as a computed instance: what the data says.
+#[test]
+fn an_expression_is_worked_out_in_the_data() {
+    let case = |expr: &str, value: &str| {
+        let instance = format!("  w: {{value: {}}}\n", quoted(expr));
+        let text = description("", "", &instance);
+        Case::new(format!("data: {expr}"), text, ("w", value))
+    };
+    let values = VALUES.iter().map(|(expr, value, _)| case(expr, value));
+    let holds = CONDITIONS.iter().map(|expr| case(expr, "true"));
+    hold("data: ", values.chain(holds).collect());
+}
+
+/// The expression as the condition of a field that follows the others: a
+/// plan decides with it.
+#[test]
+fn an_expression_decides_what_is_read() {
+    let case = |expr: &str, holds: &str| {
+        let field = format!("  - {{id: w, type: u1, if: {}}}\n", quoted(holds));
+        let text = description(&field, "", "");
+        Case::new(format!("plan: {expr}"), text, ("w", "122"))
+    };
+    let values = VALUES.iter();
+    let values = values.map(|(expr, _, same)| case(expr, &format!("({expr}) == {same}")));
+    let holds = CONDITIONS.iter().map(|expr| case(expr, expr));
+    hold("plan: ", values.chain(holds).collect());
+}
+
+#[test]
+fn a_construct_is_read() {
+    let case = |whole: &Whole| {
+        let text = description(whole.seq, whole.types, whole.instances);
+        Case::new(format!("read: {}", whole.name), text, whole.given)
+    };
+    hold("read: ", WHOLES.iter().map(case).collect());
+}
+
+#[test]
+fn a_text_is_read_in_its_encoding() {
+    let case = |(encoding, hex, text): &(&str, &str, &str)| {
+        let field = format!("{{id: z, type: str, size-eos: true, encoding: {encoding}}}");
+        let digits = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
+        let whole = format!("meta: {{id: t}}\nseq: [{field}]\n");
+        let text = format!("\"{text}\"");
+        Case {
+            input: (0..hex.len()).step_by(2).map(digits).collect(),
+            ..Case::new(format!("text: {encoding}"), whole, ("z", &text))
+        }
+    };
+    hold("text: ", ENCODINGS.iter().map(case).collect());
+}
+
+/// An expression, its value in the data, and its value as an expression that
+/// writes it.
+const VALUES: &[(&str, &str, &str)] = &[
+    ("s.length", "4", "4"),
+    ("s.reverse", r#""AcbA""#, r#""AcbA""#),
+    ("d.to_i", "1234", "1234"),
+    ("d.to_i(16)", "4660", "4660"),
+    ("s.substring(1,3)", r#""bc""#, r#""bc""#),
+    (r#"s.to_b("UTF-8")"#, r#""41626341""#, "[65, 98, 99, 65]"),
+    (
+        r#"s.to_b("UTF-16LE")"#,
+        r#""4100620063004100""#,
+        "[65, 0, 98, 0, 99, 0, 65, 0]",
+    ),
+    ("(s + d).length", "8", "8"),
+    ("n.to_s", r#""2""#, r#""2""#),
+    ("n.to_s.length", "1", "1"),
+    ("n.to_s + s", r#""2AbcA""#, r#""2AbcA""#),
+    ("s.substring(0,n)", r#""Ab""#, r#""Ab""#),
+    ("d.substring(0,2).to_i", "12", "12"),
+    ("(s+d).reverse", r#""4321AcbA""#, r#""4321AcbA""#),
+    ("(s + d).substring(3,5)", r#""A1""#, r#""A1""#),
+    ("s.substring(1,4).length", "3", "3"),
+    ("s.reverse.reverse", r#""AbcA""#, r#""AbcA""#),
+    ("b.length", "4", "4"),
+    ("b.size", "4", "4"),
+    ("b.first", "5", "5"),
+    ("b.last", "9", "9"),
+    ("b.min", "1", "1"),
+    ("b.max", "9", "9"),
+    ("b[n]", "1", "1"),
+    ("b[1]", "3", "3"),
+    ("b.index_of(3)", "1", "1"),
+    ("b.index_of(77)", "-1", "-1"),
+    (
+        r#"b.to_s("ASCII")"#,
+        r#""\u0005\u0003\u0001\t""#,
+        r#""\u0005\u0003\u0001\t""#,
+    ),
+    (r#"b.to_s("ASCII").length"#, "4", "4"),
+    ("f.to_i", "1", "1"),
+    ("(f * 2).to_i", "3", "3"),
+    ("(f > 1).to_i", "1", "1"),
+    ("true.to_i", "1", "1"),
+    ("neg", "-257", "-257"),
+    ("-neg", "257", "257"),
+    ("~n", "-3", "-3"),
+    ("neg / 10", "-26", "-26"),
+    ("neg % 10", "3", "3"),
+    ("n << 3", "16", "16"),
+    ("neg >> 1", "-129", "-129"),
+    ("n & 3 | 4 ^ 1", "7", "7"),
+    ("n / 2.0", "1", "1.0"),
+    (r#"n % 2 == 0 ? "e" : "o""#, r#""e""#, r#""e""#),
+    ("f + n", "3.5", "3.5"),
+    ("f / 2", "0.75", "0.75"),
+    ("f - 0.5", "1", "1.0"),
+    ("-f", "-1.5", "-1.5"),
+    ("arr.size", "3", "3"),
+    ("arr.first", "5", "5"),
+    ("arr.last", "1", "1"),
+    ("arr.min", "1", "1"),
+    ("arr.max", "5", "5"),
+    ("arr[n]", "1", "1"),
+    ("strs.min", r#""Ab""#, r#""Ab""#),
+    ("strs.max", r#""cA""#, r#""cA""#),
+    ("strs.first", r#""Ab""#, r#""Ab""#),
+    ("strs[1]", r#""cA""#, r#""cA""#),
+    ("strs[n-1]", r#""cA""#, r#""cA""#),
+    ("strs.last.length", "2", "2"),
+    ("strs.first + strs.last", r#""AbcA""#, r#""AbcA""#),
+    ("flts.max", "1.5", "1.5"),
+    ("flts.first", "1.5", "1.5"),
+    ("flts[0] + 1", "2.5", "2.5"),
+    ("pts[1].y", "9", "9"),
+    ("pts.last.x", "1", "1"),
+    ("pts[n-1].x", "1", "1"),
+    ("pts.first.y", "3", "3"),
+    ("pts.size", "2", "2"),
+    ("en.to_i", "3", "3"),
+    ("(n == 2 ? e::two : e::three).to_i", "2", "2"),
+    ("sb.q", "5", "5"),
+    ("sb.pe", "6", "6"),
+    ("sb._io.size", "3", "3"),
+    ("sb._io.pos", "1", "1"),
+    ("sb._io.eof", "false", "false"),
+    ("_io.size", "52", "52"),
+    ("sb._parent.n", "2", "2"),
+    ("_root.n", "2", "2"),
+    ("[1, 2, 3]", r#""010203""#, "[1, 2, 3]"),
+    ("[1, 2, 3].max", "3", "3"),
+    ("[n, 7].size", "2", "2"),
+    ("[300, n]", "[300,2]", "[300,2]"),
+    ("[300, n].max", "300", "300"),
+    (r#"["a","b"].size"#, "2", "2"),
+    (r#"["b", "a"].min"#, r#""a""#, r#""a""#),
+    (r#"["a", s].last"#, r#""AbcA""#, r#""AbcA""#),
+    ("[1.5, 2.5].max", "2.5", "2.5"),
+    ("[1, 2][n - 2]", "1", "1"),
+    (r#"["x","y"][n-1]"#, r#""y""#, r#""y""#),
+    ("[n, 7].first", "2", "2"),
+    (
+        r#"[1, 2, 3].to_s("ASCII")"#,
+        r#""\u0001\u0002\u0003""#,
+        r#""\u0001\u0002\u0003""#,
+    ),
+    (r#"[65, n + 64].to_s("ASCII")"#, r#""AB""#, r#""AB""#),
+    (r#"f"a{n}b{s}""#, r#""a2bAbcA""#, r#""a2bAbcA""#),
+    (r#"f"{n}".length"#, "1", "1"),
+    (r#""a" "b""#, r#""ab""#, r#""ab""#),
+    ("'x' + s", r#""xAbcA""#, r#""xAbcA""#),
+    (r#""abc".length"#, "3", "3"),
+    (r#""abc".reverse"#, r#""cba""#, r#""cba""#),
+    (r#""12".to_i"#, "12", "12"),
+    (r#""a".to_b("ASCII")"#, r#""61""#, "[97]"),
+    ("sizeof<u4>", "4", "4"),
+    ("sizeof<pt>", "2", "2"),
+    ("bitsizeof<pt>", "16", "16"),
+    ("bitsizeof<b3>", "3", "3"),
+    ("n._sizeof", "2", "2"),
+    ("sb.q._sizeof", "1", "1"),
+    ("n.as<u1>", "2", "2"),
+    ("n.as<s8>", "2", "2"),
+    ("arr.as<u1[]>.size", "3", "3"),
+    ("b.as<bytes>.length", "4", "4"),
+    ("s.as<str>.length", "4", "4"),
+    ("f.as<f8>", "1.5", "1.5"),
+    ("true and not false", "true", "true"),
+    ("n == 2 or f < 1", "true", "true"),
+    ("1_000", "1000", "1000"),
+    ("0b1010", "10", "10"),
+    ("0o17", "15", "15"),
+    ("0xFF_FF", "65535", "65535"),
+    ("1e3", "1000", "1000.0"),
+    (".5", "0.5", "0.5"),
+    ("n == 2 ? s : d", r#""AbcA""#, r#""AbcA""#),
+    ("(n == 2 ? s : d).length", "4", "4"),
+    (
+        "n == 2 ? b : [1,2].as<bytes>",
+        r#""05030109""#,
+        "[5, 3, 1, 9]",
+    ),
+    ("(n == 2 ? sb : sb).q", "5", "5"),
+    ("(n == 2 ? pts[0] : pts[1]).x", "5", "5"),
+    ("(n == 2 ? arr : arr)[1]", "3", "3"),
+    ("(n == 2 ? pts : pts)[1].y", "9", "9"),
+    ("(n == 2 ? strs : strs)[1]", r#""cA""#, r#""cA""#),
+    ("(n == 2 ? sb._io : _io).size", "3", "3"),
+    ("[pts[0], pts[1]][1].y", "9", "9"),
+    ("[pts[1], pts[0]].first.x", "1", "1"),
+    ("[[1, 2], [3]][0][1]", "2", "2"),
+    ("[[1, 2], [3]].size", "2", "2"),
+    ("[].as<bytes>.length", "0", "0"),
+    ("[].as<u1[]>.size", "0", "0"),
+    ("[sb, sb].last.pe", "6", "6"),
+    ("f % 1", "0.5", "0.5"),
+    ("+n", "2", "2"),
+    ("- n", "-2", "-2"),
+    ("e::two.to_i", "2", "2"),
+    ("sb._root.n", "2", "2"),
+    ("_root._io.size", "52", "52"),
+    ("sb.as<sub>.q", "5", "5"),
+    ("pts.last.as<pt>.y", "9", "9"),
+    (r#""\u0041\101\t""#, r#""AA\t""#, r#""AA\t""#),
+    (r"'a\n'", r#""a\\n""#, r#""a\\n""#),
+    (r#""\e""#, r#""\u001b""#, r#""\u001b""#),
+    (
+        r#""\a\b\f\v""#,
+        r#""\u0007\u0008\u000c\u000b""#,
+        r#""\u0007\u0008\u000c\u000b""#,
+    ),
+    ("42.", "42", "42.0"),
+    ("4.2e-1", "0.42", "0.42"),
+    (
+        r#"b.to_s("ascii")"#,
+        r#""\u0005\u0003\u0001\t""#,
+        r#""\u0005\u0003\u0001\t""#,
+    ),
+    ("d.to_i + n", "1236", "1236"),
+    (r#"(d + "5").to_i"#, "12345", "12345"),
+    ("d.reverse.to_i", "4321", "4321"),
+    ("s.length.to_s", r#""4""#, r#""4""#),
+    ("(n + 40).to_s + d", r#""421234""#, r#""421234""#),
+    ("neg.to_s", r#""-257""#, r#""-257""#),
+];
+
+/// Expressions that hold.
+const CONDITIONS: &[&str] = &[
+    r#"s == "AbcA""#,
+    "s != d",
+    r#"s < "B""#,
+    r#"s >= "Ab""#,
+    "s < d or s > d",
+    r#"s + d == "AbcA1234""#,
+    r#"s.reverse == "AcbA""#,
+    "s.reverse != s",
+    r#"n.to_s == "2""#,
+    r#"n.to_s + "x" == "2x""#,
+    "s.substring(0,1) == s.substring(3,4)",
+    "b == [5,3,1,9]",
+    "b != [5]",
+    "b < [6]",
+    "b > [5,3]",
+    "b == b",
+    r#"b.to_s("UTF-16LE").length == 2"#,
+    r#"s.to_b("UTF-8") == [65,98,99,65]"#,
+    r#"b == s.to_b("UTF-8") or true"#,
+    r#"b.to_s("ASCII") != s"#,
+    "[n, 3] == [2, 3]",
+    "[n+0] < [3]",
+    "arr[0] == 5",
+    r#"strs.first == "Ab""#,
+    "strs.first < strs.last",
+    r#"strs[n-1] == "cA""#,
+    "en == e::three",
+    "en != e::two",
+    "en.to_i > 2",
+    "f == 1.5",
+    "f != n",
+    "f > n - 1",
+    "f.to_i == 1",
+    "(f > 1) == true",
+    "true != false",
+    "_io.eof == false",
+    "sb._io.pos == 1",
+    "e::two == e::two",
+    r#"f"{n}" == "2""#,
+    r#"f"{s}{n}" == s + n.to_s"#,
+    r#"["a", s].last == s"#,
+    "(n == 2 ? s : d) == s",
+    r#"(n == 2 ? "a" : "b") == "a""#,
+    "_io.pos >= 0",
+    "n.to_s.to_i == n",
+    "d.to_i == 1234",
+    "d.to_i(8) == 668",
+    "s.length == b.length",
+    "b.index_of(1) == 2",
+    "(s + d).length == 8",
+    "flts.max > 1",
+    r#"strs.min == "Ab""#,
+    "strs.max.length == 2",
+    "sizeof<pt> == n",
+    "n._sizeof == n",
+];
+
+/// Constructs that take more than an expression.
+const WHOLES: &[Whole] = &[
+    // A field counts whatever its condition: so the compiler does.
+    Whole {
+        name: "_sizeof of a type with conditions",
+        seq: "  - {id: z, type: ch}",
+        types: "  ch: {seq: [{id: v, type: u1, if: _sizeof == 3}, {id: k, type: u2, if: v == 0}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "terminator consume false",
+        seq: r"  - {id: z, terminator: 0x78, consume: false}
+  - {id: z2, type: str, size: 1}",
+        types: "",
+        instances: "",
+        given: ("z2", r#""x""#),
+    },
+    Whole {
+        name: "terminator include",
+        seq: "  - {id: z, terminator: 0x78, include: true}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "terminator eos-error false",
+        seq: "  - {id: z, terminator: 0x01, eos-error: false}",
+        types: "",
+        instances: "",
+        given: (
+            "z",
+            r#""7a7978777a7978777a7978777a7978777a7978777a7978777a7978777a797877""#,
+        ),
+    },
+    Whole {
+        name: "size + terminator + pad",
+        seq: "  - {id: z, size: 8, terminator: 0x77, pad-right: 0x77}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "type with terminator",
+        seq: "  - {id: z, type: sub, terminator: 0x77}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":122,"pe":123}"#),
+    },
+    Whole {
+        name: "contents",
+        seq: "  - {id: z, contents: [zy, 0x78]}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "contents string",
+        seq: "  - {id: z, contents: zyx}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "switch no size",
+        seq: "  - {id: z, type: {switch-on: n, cases: {2: u1, _: u2}}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on string",
+        seq: r#"  - {id: z, type: {switch-on: s, cases: {'"AbcA"': u1, _: u2}}}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on made string",
+        seq: r#"  - {id: z, type: {switch-on: s + "x", cases: {'"AbcAx"': u1, _: u2}}}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on enum",
+        seq: r#"  - {id: z, type: {switch-on: en, cases: {"e::three": u1, _: u2}}}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on bytes",
+        seq: r#"  - {id: z, type: {switch-on: b, cases: {"[5,3,1,9]": u1, _: u2}}}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on bool",
+        seq: "  - {id: z, type: {switch-on: n == 2, cases: {true: u1, false: u2}}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch on float",
+        seq: "  - {id: z, type: {switch-on: f, cases: {1.5: u1, _: u2}}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch case computed",
+        seq: "  - {id: z, type: {switch-on: n, cases: {neg: u2, n: u1}}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch case computed string",
+        seq: "  - {id: z, type: {switch-on: s, cases: {d: u2, s: u1}}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch _on",
+        seq: r#"  - {id: z, type: {switch-on: n, cases: {2: "pa(_on)", _: u2}}}"#,
+        types: "  pa: {params: [{id: p, type: u2}], instances: {v: {value: p}}}",
+        instances: "",
+        given: ("z", r#"{"v":2}"#),
+    },
+    Whole {
+        name: "repeat until _",
+        seq: "  - {id: z, type: u1, repeat: until, repeat-until: _ == 0x78}",
+        types: "",
+        instances: "",
+        given: ("z", "[122,121,120]"),
+    },
+    Whole {
+        name: "repeat until _ string",
+        seq: r#"  - {id: z, type: str, size: 1, repeat: until, repeat-until: _ == "x"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#"["z","y","x"]"#),
+    },
+    Whole {
+        name: "repeat until _ struct",
+        seq: "  - {id: z, type: sub, repeat: until, repeat-until: _.pe == 0x79}",
+        types: "",
+        instances: "",
+        given: (
+            "z",
+            r#"[{"q":122,"pe":123},{"q":121,"pe":122},{"q":120,"pe":121}]"#,
+        ),
+    },
+    Whole {
+        name: "repeat until _index",
+        seq: "  - {id: z, type: u1, repeat: until, repeat-until: _index == 1}",
+        types: "",
+        instances: "",
+        given: ("z", "[122,121]"),
+    },
+    Whole {
+        name: "_index in size",
+        seq: "  - {id: z, size: _index + 1, repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: "",
+        given: ("z", r#"["7a","7978"]"#),
+    },
+    Whole {
+        name: "_index in args",
+        seq: "  - {id: z, type: pa(_index), repeat: expr, repeat-expr: 2}",
+        types: "  pa: {params: [{id: p, type: u2}], instances: {v: {value: p}}}",
+        instances: "",
+        given: ("z", r#"[{"v":0},{"v":1}]"#),
+    },
+    Whole {
+        name: "if with size-eos",
+        seq: "  - {id: z, size-eos: true, if: n == 2}",
+        types: "",
+        instances: "",
+        given: (
+            "z",
+            r#""7a7978777a7978777a7978777a7978777a7978777a7978777a7978777a797877""#,
+        ),
+    },
+    Whole {
+        name: "valid string",
+        seq: r#"  - {id: z, type: str, size: 1, valid: '"z"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "valid string other field",
+        seq: r"  - {id: z, type: str, size: 4}
+  - {id: z2, type: str, size: 4, valid: z}",
+        types: "",
+        instances: "",
+        given: ("z2", r#""zyxw""#),
+    },
+    Whole {
+        name: "valid string min",
+        seq: r#"  - {id: z, type: str, size: 1, valid: {min: '"a"'}}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "valid string any-of",
+        seq: r#"  - {id: z, type: str, size: 1, valid: {any-of: ['"a"', '"z"']}}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "valid string expr",
+        seq: "  - {id: z, type: str, size: 1, valid: {expr: _ != s}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "valid bytes",
+        seq: r#"  - {id: z, size: 2, valid: "[0x7a, 0x79]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "valid bytes other field",
+        seq: r"  - {id: z, size: 4}
+  - {id: z2, size: 4, valid: z}",
+        types: "",
+        instances: "",
+        given: ("z2", r#""7a797877""#),
+    },
+    Whole {
+        name: "valid bytes min",
+        seq: r#"  - {id: z, size: 2, valid: {min: "[0x7a]"}}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "valid float",
+        seq: "",
+        types: "",
+        instances: "  z: {pos: 8, type: f4, valid: {min: 0.5}}",
+        given: ("z", "1.5"),
+    },
+    Whole {
+        name: "valid enum",
+        seq: "",
+        types: "",
+        instances: r#"  z: {pos: 5, type: u1, enum: e, valid: {any-of: ["e::two", "e::three"]}}"#,
+        given: ("z", r#"{"name":"three","value":3}"#),
+    },
+    Whole {
+        name: "valid in-enum",
+        seq: "",
+        types: "",
+        instances: "  z: {pos: 5, type: u1, enum: e, valid: {in-enum: true}}",
+        given: ("z", r#"{"name":"three","value":3}"#),
+    },
+    Whole {
+        name: "valid eq expr",
+        seq: "  - {id: z, type: u1, valid: {eq: n + 120}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "param string",
+        seq: "  - {id: z, type: pa(s)}",
+        types: "  pa: {params: [{id: p, type: str}], instances: {v: {value: p.length}}}",
+        instances: "",
+        given: ("z", r#"{"v":4}"#),
+    },
+    Whole {
+        name: "param string made",
+        seq: "  - {id: z, type: pa(s + d)}",
+        types: "  pa: {params: [{id: p, type: str}], instances: {v: {value: p.length}}}",
+        instances: "",
+        given: ("z", r#"{"v":8}"#),
+    },
+    Whole {
+        name: "param string literal",
+        seq: r#"  - {id: z, type: 'pa("abc")'}"#,
+        types: "  pa: {params: [{id: p, type: str}], instances: {v: {value: p.length}}}",
+        instances: "",
+        given: ("z", r#"{"v":3}"#),
+    },
+    Whole {
+        name: "param string used in if",
+        seq: "  - {id: z, type: pa(s)}",
+        types: r#"  pa: {params: [{id: p, type: str}], seq: [{id: v, type: u1, if: p == "AbcA"}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param bytes",
+        seq: "  - {id: z, type: pa(b)}",
+        types: "  pa: {params: [{id: p, type: bytes}], seq: [{id: v, size: p.length}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a797877"}"#),
+    },
+    Whole {
+        name: "param bytes no type",
+        seq: "  - {id: z, type: pa(b)}",
+        types: "  pa: {params: [{id: p}], seq: [{id: v, size: p.length}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a797877"}"#),
+    },
+    Whole {
+        name: "param float",
+        seq: "  - {id: z, type: pa(f)}",
+        types: "  pa: {params: [{id: p, type: f8}], seq: [{id: v, type: u1, if: p > 1.0}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param bool",
+        seq: "  - {id: z, type: pa(n == 2)}",
+        types: "  pa: {params: [{id: p, type: bool}], seq: [{id: v, type: u1, if: p}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param enum",
+        seq: "  - {id: z, type: pa(en)}",
+        types: "  pa: {params: [{id: p, type: u1, enum: e}], seq: [{id: v, type: u1, if: p == e::three}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param struct",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: sub}], seq: [{id: v, type: u1, if: p.q == 5}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param struct any",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: struct}], seq: [{id: v, type: u1, if: p.as<sub>.q == 5}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param any",
+        seq: "  - {id: z, type: pa(n)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param io",
+        seq: "  - {id: z, type: pa(_io)}",
+        types: "  pa: {params: [{id: p, type: io}], seq: [{id: v, type: u1}], instances: {w: {io: p, pos: 0, type: u1}}}",
+        instances: "",
+        given: ("z", r#"{"v":122,"w":65}"#),
+    },
+    Whole {
+        name: "param io of sub",
+        seq: "  - {id: z, type: pa(sb._io)}",
+        types: "  pa: {params: [{id: p, type: io}], seq: [{id: v, type: u1}], instances: {w: {io: p, pos: 0, type: u1}}}",
+        instances: "",
+        given: ("z", r#"{"v":122,"w":5}"#),
+    },
+    Whole {
+        name: "param array int",
+        seq: "  - {id: z, type: pa(arr)}",
+        types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: 'p[1] == 3'}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param array str",
+        seq: "  - {id: z, type: pa(strs)}",
+        types: r#"  pa: {params: [{id: p, type: "str[]"}], seq: [{id: v, type: u1, if: 'p[0] == "Ab"'}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param array struct",
+        seq: "  - {id: z, type: pa(pts)}",
+        types: r#"  pa: {params: [{id: p, type: "pt[]"}], seq: [{id: v, type: u1, if: 'p[0].x == 5'}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param array list",
+        seq: r#"  - {id: z, type: "pa([300, 2])"}"#,
+        types: r#"  pa: {params: [{id: p, type: "u2[]"}], seq: [{id: v, type: u1, if: 'p[0] == 300'}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param array bytes",
+        seq: r#"  - {id: z, type: "pa([b, b])"}"#,
+        types: r#"  pa: {params: [{id: p, type: "bytes[]"}], seq: [{id: v, type: u1, if: 'p[0] == b0'}, {id: k, type: u1, if: p.size == 2}], instances: {b0: {value: "[5,3,1,9].as<bytes>"}}}"#,
+        instances: "",
+        given: ("z", r#"{"v":122,"k":121}"#),
+    },
+    Whole {
+        name: "parent false",
+        seq: "  - {id: z, type: sub, parent: false}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":122,"pe":123}"#),
+    },
+    Whole {
+        name: "parent expr",
+        seq: "  - {id: z, type: ch, parent: sb}",
+        types: "  ch: {seq: [{id: v, type: u1, if: _parent.q == 5}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "process xor const",
+        seq: "  - {id: z, size: 2, process: xor(0x01)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b78""#),
+    },
+    Whole {
+        name: "process xor field",
+        seq: "  - {id: z, size: 2, process: xor(b)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7f7a""#),
+    },
+    Whole {
+        name: "process xor list",
+        seq: r#"  - {id: z, size: 2, process: "xor([1, 2])"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7b7b""#),
+    },
+    Whole {
+        name: "process xor list computed",
+        seq: r#"  - {id: z, size: 2, process: "xor([n, 2])"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""787b""#),
+    },
+    Whole {
+        name: "process rol",
+        seq: "  - {id: z, size: 2, process: rol(n)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""e9e5""#),
+    },
+    Whole {
+        name: "process ror",
+        seq: "  - {id: z, size: 2, process: ror(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""3dbc""#),
+    },
+    Whole {
+        name: "process xor ternary",
+        seq: r#"  - {id: z, size: 2, process: "xor(n == 2 ? b : [1].as<bytes>)"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7f7a""#),
+    },
+    Whole {
+        name: "instance io",
+        seq: "  - {id: z, type: sub, size: 2}",
+        types: "",
+        instances: "  w: {io: z._io, pos: 1, type: u1}",
+        given: ("w", "121"),
+    },
+    Whole {
+        name: "instance io of processed",
+        seq: "  - {id: z, type: sub, size: 2, process: xor(1)}",
+        types: "",
+        instances: "  w: {io: z._io, pos: 1, type: u1}",
+        given: ("w", "120"),
+    },
+    Whole {
+        name: "instance io of element",
+        seq: "  - {id: z, type: sub, size: 2, repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: r#"  w: {io: "z[1]._io", pos: 1, type: u1}"#,
+        given: ("w", "119"),
+    },
+    Whole {
+        name: "instance io root",
+        seq: "",
+        types: "  ch: {seq: [{id: v, type: u1}], instances: {w: {io: _root._io, pos: 0, type: u1}}}",
+        instances: "  z: {pos: 20, type: ch, size: 1}",
+        given: ("z", r#"{"v":122,"w":65}"#),
+    },
+    Whole {
+        name: "instance io parent",
+        seq: "",
+        types: "  ch: {seq: [{id: v, type: u1}], instances: {w: {io: _parent._io, pos: 1, type: u1}}}",
+        instances: "  z: {pos: 20, type: ch, size: 1}",
+        given: ("z", r#"{"v":122,"w":98}"#),
+    },
+    Whole {
+        name: "instance io chosen",
+        seq: "  - {id: z, type: sub, size: 2}",
+        types: "",
+        instances: r#"  w: {io: "n == 2 ? z._io : _io", pos: 1, type: u1}"#,
+        given: ("w", "121"),
+    },
+    Whole {
+        name: "value instance of io",
+        seq: "",
+        types: "",
+        instances: r"  mio: {value: sb._io}
+  w: {io: mio, pos: 0, type: u1}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "instance no pos",
+        seq: "",
+        types: "",
+        instances: "  w: {type: u1}",
+        given: ("w", "122"),
+    },
+    Whole {
+        name: "instance repeat",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: 4, type: u1, repeat: until, repeat-until: _ == 1}",
+        given: ("w", "[5,3,1]"),
+    },
+    Whole {
+        name: "instance recursive",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: 4, type: t, if: false}",
+        given: ("n", "2"),
+    },
+    Whole {
+        name: "type self recursive",
+        seq: "  - {id: z, type: rec}",
+        types: "  rec: {seq: [{id: v, type: u1}, {id: nx, type: rec, if: v != 0x78}]}",
+        instances: "",
+        given: ("z", r#"{"v":122,"nx":{"v":121,"nx":{"v":120}}}"#),
+    },
+    Whole {
+        name: "endian switch",
+        seq: "  - {id: z, type: es}",
+        types: "  es: {meta: {endian: {switch-on: _root.n, cases: {2: be, _: le}}}, seq: [{id: v, type: u2}]}",
+        instances: "",
+        given: ("z", r#"{"v":31353}"#),
+    },
+    Whole {
+        name: "bits be",
+        seq: r"  - {id: z, type: b3}
+  - {id: z2, type: b5}",
+        types: "",
+        instances: "",
+        given: ("z2", "26"),
+    },
+    Whole {
+        name: "bits le",
+        seq: r"  - {id: z, type: b3le}
+  - {id: z2, type: b5le}",
+        types: "",
+        instances: "",
+        given: ("z2", "15"),
+    },
+    Whole {
+        name: "bits enum",
+        seq: "  - {id: z, type: b2, enum: e}",
+        types: "",
+        instances: "",
+        given: ("z", "1"),
+    },
+    Whole {
+        name: "enum bool b1",
+        seq: "  - {id: z, type: b1, enum: bb::eb}",
+        types: "  bb: {enums: {eb: {0: no, 1: yes}}}",
+        instances: "",
+        given: ("z", r#"{"name":"no","value":0}"#),
+    },
+    Whole {
+        name: "strz utf16",
+        seq: "  - {id: z, type: strz, encoding: UTF-16LE, eos-error: false}",
+        types: "",
+        instances: "",
+        given: ("z", r#""祺睸祺睸祺睸祺睸祺睸祺睸祺睸祺睸""#),
+    },
+    Whole {
+        name: "zero-copy",
+        seq: "",
+        types: "  zc: {meta: {ks-zero-copy-substream: false}, seq: [{id: v, type: u1}]}",
+        instances: "",
+        given: ("n", "2"),
+    },
+    Whole {
+        name: "to-string",
+        seq: "",
+        types: r"  ts: {to-string: v.to_s, seq: [{id: v, type: u1}]}
+",
+        instances: "",
+        given: ("n", "2"),
+    },
+    Whole {
+        name: "value struct",
+        seq: "",
+        types: "",
+        instances: "  w: {value: sb}",
+        given: ("w", r#"{"path":"sb"}"#),
+    },
+    Whole {
+        name: "value array",
+        seq: "",
+        types: "",
+        instances: "  w: {value: arr}",
+        given: ("w", "[5,3,1]"),
+    },
+    Whole {
+        name: "value if",
+        seq: "",
+        types: "",
+        instances: r"  w: {value: 1, if: n == 3}
+  w2: {value: 2, if: n == 2}",
+        given: ("w2", "2"),
+    },
+    Whole {
+        name: "value enum",
+        seq: "",
+        types: "",
+        instances: "  w: {value: n, enum: e}",
+        given: ("w", r#"{"name":"two","value":2}"#),
+    },
+    Whole {
+        name: "size-eos in sub",
+        seq: "  - {id: z, size: 3, type: se}",
+        types: "  se: {seq: [{id: v, type: str, size-eos: true}]}",
+        instances: "",
+        given: ("z", r#"{"v":"zyx"}"#),
+    },
+    Whole {
+        name: "repeat expr computed str",
+        seq: "  - {id: z, type: u1, repeat: expr, repeat-expr: d.to_i - 1232}",
+        types: "",
+        instances: "",
+        given: ("z", "[122,121]"),
+    },
+    Whole {
+        name: "value array used",
+        seq: r#"  - {id: z, type: u1, if: "va[1] == 3"}"#,
+        types: "",
+        instances: "  va: {value: arr}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "value struct used",
+        seq: r#"  - {id: z, type: u1, if: "vs.q == 5"}"#,
+        types: "",
+        instances: "  vs: {value: sb}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "value string used",
+        seq: r#"  - {id: z, size: "vt.length", if: "vt == s"}"#,
+        types: "",
+        instances: r#"  vt: {value: "s + d.substring(0, 0)"}"#,
+        given: ("z", r#""7a797877""#),
+    },
+    Whole {
+        name: "value bytes used",
+        seq: r#"  - {id: z, size: "vb.length - vb[1]", if: "vb == b"}"#,
+        types: "",
+        instances: "  vb: {value: b}",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "value float used",
+        seq: r#"  - {id: z, type: u1, if: "vf > 1"}"#,
+        types: "",
+        instances: "  vf: {value: f * 2}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "value list used",
+        seq: r#"  - {id: z, type: u1, if: "vl[n - 1] == 300"}"#,
+        types: "",
+        instances: r#"  vl: {value: "[n, 300]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "value io used",
+        seq: r#"  - {id: z, size: "vi.size"}"#,
+        types: "",
+        instances: "  vi: {value: sb._io}",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "value of element",
+        seq: r#"  - {id: z, type: u1, if: "ve.y == 9"}"#,
+        types: "",
+        instances: r#"  ve: {value: "pts[n - 1]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "unnamed field",
+        seq: r"  - {size: 1}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "custom keys",
+        seq: "  - {id: z, type: u1, -orig-id: Z, -x: {a: 1}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "switch with str",
+        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {2: str, _: sub}}, encoding: ASCII}",
+        types: "",
+        instances: "",
+        given: ("z", r#""zy""#),
+    },
+    Whole {
+        name: "switch else raw",
+        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {3: sub}}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "switch repeated on _index",
+        seq: "  - {id: z, type: {switch-on: _index, cases: {0: u1, _: u2}}, repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: "",
+        given: ("z", "[122,30841]"),
+    },
+    Whole {
+        name: "switch repeated on previous",
+        seq: r#"  - {id: z, type: {switch-on: "_index == 0 ? 0 : z.last", cases: {122: u2, _: u1}}, repeat: expr, repeat-expr: 2}"#,
+        types: "",
+        instances: "",
+        given: ("z", "[122,30841]"),
+    },
+    Whole {
+        name: "bits then bytes",
+        seq: r"  - {id: z, type: b4}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z2", "121"),
+    },
+    Whole {
+        name: "bits repeated",
+        seq: "  - {id: z, type: b4, repeat: expr, repeat-expr: 3}",
+        types: "",
+        instances: "",
+        given: ("z", "[7,10,7]"),
+    },
+    Whole {
+        name: "b1 as bool",
+        seq: r"  - {id: z, type: b1}
+  - {id: z2, type: b1}
+  - {id: z3, type: u1, if: z2 and not z}",
+        types: "",
+        instances: "",
+        given: ("z3", "121"),
+    },
+    Whole {
+        name: "b1 to_i",
+        seq: r"  - {id: z, type: b1}
+  - {id: z2, size: z.to_i + 1}",
+        types: "",
+        instances: "",
+        given: ("z2", r#""79""#),
+    },
+    Whole {
+        name: "instance if",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: 4, type: u1, if: n == 2}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "instance pos computed",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: n * 2, type: u1}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "instance size eos",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: 50, size-eos: true}",
+        given: ("w", r#""7877""#),
+    },
+    Whole {
+        name: "repeat eos in type",
+        seq: "  - {id: z, size: 3, type: se}",
+        types: "  se: {seq: [{id: v, type: u1, repeat: eos}]}",
+        instances: "",
+        given: ("z", r#"{"v":[122,121,120]}"#),
+    },
+    Whole {
+        name: "repeat until _io.eof",
+        seq: "  - {id: z, size: 3, type: se}",
+        types: "  se: {seq: [{id: v, type: u1, repeat: until, repeat-until: _io.eof}]}",
+        instances: "",
+        given: ("z", r#"{"v":[122,121,120]}"#),
+    },
+    Whole {
+        name: "valid on repeated",
+        seq: "  - {id: z, type: u1, repeat: expr, repeat-expr: 3, valid: {max: 122}}",
+        types: "",
+        instances: "",
+        given: ("z", "[122,121,120]"),
+    },
+    Whole {
+        name: "valid _ in expr",
+        seq: "  - {id: z, type: u1, valid: {expr: _ > 100 and _ < 200}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid min max computed",
+        seq: "  - {id: z, type: u1, valid: {min: n, max: n + 200}}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid on struct",
+        seq: "  - {id: z, type: sub, valid: {expr: _.q == 122}}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":122,"pe":123}"#),
+    },
+    Whole {
+        name: "valid on instance",
+        seq: "",
+        types: "",
+        instances: "  w: {pos: 4, type: u1, valid: 5}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "param int widths",
+        seq: r#"  - {id: z, type: "pa(true, neg, 7)"}"#,
+        types: "  pa: {params: [{id: p, type: bool}, {id: r, type: s8}, {id: t, type: b3}], seq: [{id: v, type: u1, if: p and r < 0 and t == 7}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param passed down",
+        seq: "  - {id: z, type: pa(n)}",
+        types: r"  pa: {params: [{id: p, type: u1}], seq: [{id: v, type: pb(p + 1)}]}
+  pb: {params: [{id: p, type: u1}], seq: [{id: v, size: p}]}",
+        instances: "",
+        given: ("z", r#"{"v":{"v":"7a7978"}}"#),
+    },
+    Whole {
+        name: "param string down",
+        seq: "  - {id: z, type: pa(s)}",
+        types: r#"  pa: {params: [{id: p, type: str}], seq: [{id: v, type: pb(p + "x")}]}
+  pb: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":{"v":"7a7978777a"}}"#),
+    },
+    Whole {
+        name: "param string as switch",
+        seq: "  - {id: z, type: pa(s)}",
+        types: r#"  pa: {params: [{id: p, type: str}], seq: [{id: v, type: {switch-on: p, cases: {'"AbcA"': u1, _: u2}}}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param bytes as key",
+        seq: "  - {id: z, type: pa(b)}",
+        types: "  pa: {params: [{id: p, type: bytes}], seq: [{id: v, size: 2, process: xor(p)}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7f7a"}"#),
+    },
+    Whole {
+        name: "param bytes as valid",
+        seq: r#"  - {id: z, type: "pa([0x7a, 0x79])"}"#,
+        types: "  pa: {params: [{id: p, type: bytes}], seq: [{id: v, size: 2, valid: p}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a79"}"#),
+    },
+    Whole {
+        name: "param struct member string",
+        seq: "  - {id: z, type: pa(_root)}",
+        types: r#"  pa: {params: [{id: p, type: t}], seq: [{id: v, type: u1, if: p.s == "AbcA"}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "strz include",
+        seq: "  - {id: z, type: strz, terminator: 0x78, include: true}",
+        types: "",
+        instances: "",
+        given: ("z", r#""zyx""#),
+    },
+    Whole {
+        name: "str size terminator pad",
+        seq: "  - {id: z, type: str, size: 8, terminator: 0x77}",
+        types: "",
+        instances: "",
+        given: ("z", r#""zyx""#),
+    },
+    Whole {
+        name: "process on type",
+        seq: "  - {id: z, type: sub, size: 1, process: xor(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":123,"pe":124}"#),
+    },
+    Whole {
+        name: "process repeated",
+        seq: "  - {id: z, size: 1, process: xor(1), repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: "",
+        given: ("z", r#"["7b","78"]"#),
+    },
+    Whole {
+        name: "process twice",
+        seq: "  - {id: z, type: se, size: 2, process: xor(1)}",
+        types: "  se: {seq: [{id: v, size: 2, process: xor(1)}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a79"}"#),
+    },
+    Whole {
+        name: "process with terminator",
+        seq: "  - {id: z, terminator: 0x77, process: xor(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b7879""#),
+    },
+    Whole {
+        name: "instance in processed type",
+        seq: "  - {id: z, type: se, size: 3, process: xor(1)}",
+        types: "  se: {seq: [{id: v, type: u1}], instances: {w: {pos: 2, type: u1}}}",
+        instances: "",
+        given: ("z", r#"{"v":123,"w":121}"#),
+    },
+    Whole {
+        name: "nested type path",
+        seq: r#"  - {id: z, type: "outer::inner"}"#,
+        types: "  outer: {types: {inner: {seq: [{id: v, type: u1}]}}}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "type array arg made",
+        seq: "  - {id: z, type: pa(n + 1)}",
+        types: "  pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a7978"}"#),
+    },
+];
+
+/// An encoding, bytes in it, and their text.
+const ENCODINGS: &[(&str, &str, &str)] = &[
+    ("ASCII", "4142", "AB"),
+    ("UTF-8", "c3a9", "é"),
+    ("UTF-16LE", "e900", "é"),
+    ("UTF-16BE", "00e9", "é"),
+    ("UTF-32LE", "e9000000", "é"),
+    ("UTF-32BE", "000000e9", "é"),
+    ("IBM437", "82", "é"),
+    ("IBM866", "80", "А"),
+    ("Shift_JIS", "83418341", "アア"),
+    ("Big5", "a4a4", "中"),
+    ("EUC-KR", "b0a1", "가"),
+    ("ISO-8859-1", "e9", "é"),
+    ("ISO-8859-2", "e9", "é"),
+    ("ISO-8859-3", "e9", "é"),
+    ("ISO-8859-4", "e9", "é"),
+    ("ISO-8859-5", "e9", "щ"),
+    ("ISO-8859-6", "e9", "ى"),
+    ("ISO-8859-7", "e9", "ι"),
+    ("ISO-8859-8", "e9", "י"),
+    ("ISO-8859-9", "e9", "é"),
+    ("ISO-8859-10", "e9", "é"),
+    ("ISO-8859-11", "e9", "้"),
+    ("ISO-8859-13", "e9", "é"),
+    ("ISO-8859-14", "e9", "é"),
+    ("ISO-8859-15", "e9", "é"),
+    ("ISO-8859-16", "e9", "é"),
+    ("windows-1250", "e9", "é"),
+    ("windows-1251", "e9", "й"),
+    ("windows-1252", "e9", "é"),
+    ("windows-1253", "e9", "ι"),
+    ("windows-1254", "e9", "é"),
+    ("windows-1255", "e9", "י"),
+    ("windows-1256", "e9", "é"),
+    ("windows-1257", "e9", "é"),
+    ("windows-1258", "e9", "é"),
+    ("windows-31j", "8341", "ア"),
+    ("GB2312", "b0a1", "啊"),
+    ("UTF-16", "00e9", "é"),
+    ("EUC-JP", "a4a2", "あ"),
+    ("cp1252", "e9", "é"),
+];
+/// What does not work yet.
+const GAPS: &[&str] = &[
+    r#"data: s.to_b("UTF-8")"#,
+    r#"data: s.to_b("UTF-16LE")"#,
+    "data: b.index_of(3)",
+    "data: b.index_of(77)",
+    "data: sb._io.pos",
+    "data: sb._io.eof",
+    r#"data: [65, n + 64].to_s("ASCII")"#,
+    r#"data: "a" "b""#,
+    r#"data: "a".to_b("ASCII")"#,
+    "data: .5",
+    "data: f % 1",
+    r#"data: s.to_b("UTF-8") == [65,98,99,65]"#,
+    r#"data: b == s.to_b("UTF-8") or true"#,
+    "data: [n+0] < [3]",
+    "data: sb._io.pos == 1",
+    "data: b.index_of(1) == 2",
+    r#"plan: s.to_b("UTF-8")"#,
+    r#"plan: s.to_b("UTF-16LE")"#,
+    "plan: (s + d).length",
+    "plan: n.to_s.length",
+    "plan: s.substring(0,n)",
+    "plan: d.substring(0,2).to_i",
+    "plan: (s + d).substring(3,5)",
+    "plan: s.substring(1,4).length",
+    "plan: b.index_of(3)",
+    "plan: b.index_of(77)",
+    r#"plan: b.to_s("ASCII").length"#,
+    "plan: strs.min",
+    "plan: strs.max",
+    "plan: strs[n-1]",
+    "plan: flts.max",
+    r#"plan: ["b", "a"].min"#,
+    r#"plan: ["x","y"][n-1]"#,
+    r#"plan: ["a", s].last == s"#,
+    "plan: [300, n]",
+    "plan: [1.5, 2.5].max",
+    r#"plan: [65, n + 64].to_s("ASCII")"#,
+    r#"plan: f"{n}".length"#,
+    r#"plan: "a" "b""#,
+    r#"plan: "a".to_b("ASCII")"#,
+    "plan: arr.as<u1[]>.size",
+    "plan: b.as<bytes>.length",
+    "plan: s.as<str>.length",
+    "plan: f.as<f8>",
+    "plan: .5",
+    "plan: n == 2 ? b : [1,2].as<bytes>",
+    "plan: (n == 2 ? arr : arr)[1]",
+    "plan: (n == 2 ? pts : pts)[1].y",
+    "plan: (n == 2 ? strs : strs)[1]",
+    "plan: [[1, 2], [3]][0][1]",
+    "plan: [].as<bytes>.length",
+    "plan: f % 1",
+    r#"plan: (d + "5").to_i"#,
+    "plan: d.reverse.to_i",
+    "plan: s.reverse != s",
+    "plan: s.substring(0,1) == s.substring(3,4)",
+    r#"plan: b.to_s("UTF-16LE").length == 2"#,
+    r#"plan: s.to_b("UTF-8") == [65,98,99,65]"#,
+    r#"plan: b == s.to_b("UTF-8") or true"#,
+    r#"plan: b.to_s("ASCII") != s"#,
+    "plan: [n, 3] == [2, 3]",
+    "plan: [n+0] < [3]",
+    "plan: strs.first < strs.last",
+    r#"plan: strs[n-1] == "cA""#,
+    r#"plan: f"{s}{n}" == s + n.to_s"#,
+    "plan: (n == 2 ? s : d) == s",
+    "plan: n.to_s.to_i == n",
+    "plan: b.index_of(1) == 2",
+    "plan: (s + d).length == 8",
+    "plan: flts.max > 1",
+    r#"plan: strs.min == "Ab""#,
+    "plan: strs.max.length == 2",
+    "read: _sizeof of a type with conditions",
+    "read: switch on float",
+    "read: switch case computed",
+    "read: switch case computed string",
+    "read: switch _on",
+    "read: valid string other field",
+    "read: valid bytes other field",
+    "read: param string",
+    "read: param string made",
+    "read: param string literal",
+    "read: param string used in if",
+    "read: param bytes",
+    "read: param bytes no type",
+    "read: param array bytes",
+    "read: process xor list computed",
+    "read: process xor ternary",
+    "read: instance io of processed",
+    "read: instance no pos",
+    "read: zero-copy",
+    "read: value string used",
+    "read: param string down",
+    "read: param string as switch",
+    "read: param bytes as key",
+    "read: param bytes as valid",
+    "text: UTF-32LE",
+    "text: UTF-32BE",
+    "text: IBM866",
+    "text: Big5",
+    "text: EUC-KR",
+    "text: ISO-8859-2",
+    "text: ISO-8859-3",
+    "text: ISO-8859-4",
+    "text: ISO-8859-5",
+    "text: ISO-8859-6",
+    "text: ISO-8859-7",
+    "text: ISO-8859-8",
+    "text: ISO-8859-9",
+    "text: ISO-8859-10",
+    "text: ISO-8859-11",
+    "text: ISO-8859-13",
+    "text: ISO-8859-14",
+    "text: ISO-8859-15",
+    "text: ISO-8859-16",
+    "text: windows-1250",
+    "text: windows-1253",
+    "text: windows-1254",
+    "text: windows-1255",
+    "text: windows-1256",
+    "text: windows-1257",
+    "text: windows-1258",
+    "text: windows-31j",
+    "text: GB2312",
+    "text: UTF-16",
+    "text: EUC-JP",
+];
