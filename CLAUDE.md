@@ -248,7 +248,8 @@ crates/
                 each concern (numbers, arrays, instances, bit fields,
                 casts, text, composites, ...), so that two workers seldom
                 meet in one file;
-                the instances a file was read without (`left_out`)
+                the instances a file was read without (`left_out`), and
+                why an instance that no plan reads is not read
     expr        expression language: parser, storage form and its
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels

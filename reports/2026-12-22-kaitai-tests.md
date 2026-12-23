@@ -85,6 +85,11 @@ nothing left unread.
 Then `rol` (3 descriptions) and `ror` (2), `zlib` (2), and constructs
 that stop one description each.
 
+Two of the 277 descriptions that are lowered leave an instance unread,
+one each, and the output now says what keeps it: a structure as a value
+in `enum_to_i_class_border_1`, a field that is not read yet in
+`instance_io_user`.
+
 Bit fields under a condition, repeated, or over more than eight bytes
 stood in the way of 2 descriptions each: all six are lowered, and no bit
 field is refused any more (brief, section 14, point 51). A structure

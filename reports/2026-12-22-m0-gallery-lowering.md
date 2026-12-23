@@ -80,11 +80,8 @@ when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
 expression needs it, and the plan says which: 29 of the 178 plans leave
-some unread. At the seventh measure, when they were 29 of 162, what kept
-them out was, most often first: an element of an array, an instance with
-no position, a value of a structure that is still being read, a division
-handed to another structure, a size that is not fixed, `zlib`, and more
-numbers to keep than a rule has slots for. The first of these is gone.
+some unread, 54 instances in all. What keeps each of them out is told
+by the lowering since, and counted below.
 
 ## What stands in the way
 
@@ -104,6 +101,47 @@ parameter, a part of a string, a string turned into a number. No bit
 field is refused any more. A rule has 16 slots for the
 numbers it keeps: `rpm` needs 18, and two descriptions that a cast no
 longer stops, `zchunk` and `gguf`, now stop there among other things.
+
+## What keeps instances unread
+
+For each instance it leaves unread, the lowering keeps what was refused
+when the plan was written with that instance added, alone, to those that
+are read. The second table of the output counts it, for the 29
+descriptions and their 54 instances:
+
+| Construct | Descriptions | Instances | Alone |
+|---|---:|---:|---:|
+| An instance with no position | 6 | 10 | 3 |
+| A field that is not read yet | 5 | 9 | 3 |
+| A division handed to another structure | 4 | 5 | 3 |
+| More than 16 numbers kept by a rule | 3 | 3 | 1 |
+| The size of what has no fixed size | 2 | 5 | 1 |
+| A structure as a value | 2 | 3 | 0 |
+| An element read again inside itself | 2 | 2 | 2 |
+| An instance defined by itself | 2 | 2 | 2 |
+| A stream that is not that of a structure | 2 | 4 | 2 |
+| A plan nested more than 32 deep | 2 | 2 | 0 |
+| A check on a structure | 1 | 6 | 1 |
+| The greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number, `zlib` | 1 each | 1 each | 5 in all |
+
+"Alone" counts the descriptions in which every unread instance is kept by
+that construct and no other: 23 of the 29. An instance kept by two
+constructs counts under both, which three are (in `sqlite3`, `dune_2_pak`
+and `mifare_classic`): the column sums to 57.
+
+A refusal is found where its construct is, and that is often not in the
+instance. `elf::endian_elf/section_names` is kept by a field of the
+header that is not read yet; the one instance of `dex` by a rule that
+would keep a seventeenth number; an instance of `mach_o` by a number of
+variable length nested too deep. An instance that needs another one that
+cannot be written is counted under what keeps that other: in `exif`, the
+sub-directory of a field under the stream of its data. Two of the lines
+are limits of a plan and not constructs of the grammar, 16 numbers and
+32 levels: which instance meets the first depends on the order in which
+they are tried.
+
+The six instances of `ubifs` wait for a check on a structure alone, and
+the one of `fallout2_dat` for `zlib`.
 
 ## Casts
 
