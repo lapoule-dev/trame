@@ -31,6 +31,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | The command writes to standard output only: writing a file is the shell's work | 5.9 |
 | Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
 | Writing files back comes later, after discovery (2026-12-23) | 11.1 |
+| A `process` written outside the description is accepted in Rust (2026-12-23) | 14, point 84 |
 | Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
 | How bit fields behave is read from the code and the tests of Kaitai: read, not ported | 5.2 |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |

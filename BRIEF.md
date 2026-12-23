@@ -3559,8 +3559,8 @@ Raised by the decision on what parsing gives (5.9):
 
     **Refused:**
     - `params` on the first type: nothing gives them a value;
-    - a `process` that calls code outside the description, and an opaque
-      type (`ks-opaque-types`): the code is not in the description;
+    - a `process` that calls code outside the description (decided
+      since, point 84), and an opaque type (`ks-opaque-types`);
     - a string or bytes handed to a type as a parameter;
     - `valid` on a string or on bytes, with other than a constant;
     - a question asked of a value that is made: `(a + b).length`,
@@ -3574,7 +3574,8 @@ Raised by the decision on what parsing gives (5.9):
     Order proposed, awaiting the maintainer: computed instances in the
     data and the `u8`, which are about the data being right; then the
     parameters of the first type, which the demonstration of 11.2 needs;
-    instances read when asked for; then the strings.
+    the functions of `process` (point 84); instances read when asked for;
+    then the strings.
 82. **Without writing, until it comes (6.1, 8.0 and 11.1).** The
     maintainer decided on 2026-12-23 that writing comes after discovery.
     What follows from it is a reading, to confirm:
@@ -3602,6 +3603,27 @@ Raised by the decision on what parsing gives (5.9):
     Parquet file in the corpus. `trame-codec` has gzip, Zstandard and
     LZ4, and no Snappy; a codec chosen by a value of the file is not
     possible yet: it is step 4 of 11.1.
+84. **A `process` written outside the description (5.2, points 44 and
+    57).** Decision of the maintainer (2026-12-23): such a function is
+    accepted in Rust, the language of trame.
+
+    What Kaitai says: a function is made with the arguments that
+    `process` gives, and has a `decode` that takes bytes and gives bytes,
+    as many or not (user guide, "Custom processing routines"). Its test
+    suite has the functions of four specifications in Rust.
+
+    Readings, to confirm:
+    - the function is given to the library, as a value, under the name
+      that the description uses. trame starts no program and loads no
+      code: a description only names a function;
+    - a function that is missing is told by name before anything is read;
+    - a function that fails is no match with its reason, as for a codec,
+      and what it gives counts in the bounds of a run;
+    - both engines call it the same way they call a codec.
+
+    Open: how the command `trame parse` is given such a function, since
+    it takes no code; and opaque types, which are the same idea for a type
+    that reads the stream itself.
 
 ## 15. References
 
