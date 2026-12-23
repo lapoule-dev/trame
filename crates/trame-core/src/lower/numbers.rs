@@ -13,6 +13,7 @@ use super::divisions::{sound, under};
 use super::fields::{integer, sort};
 use super::instances::circular;
 use super::names::Found;
+use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
@@ -101,7 +102,7 @@ impl Lowerer<'_> {
                 scope.only(mark, &refused);
                 let then = under(then, &cond);
                 let other = under(other, &refused);
-                other.clone() + (then - other) * cond
+                either(cond, then, other)
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
             Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
