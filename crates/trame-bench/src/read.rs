@@ -9,7 +9,10 @@
 //!
 //! For a file that does not match, the report says where the reference
 //! engine stopped and why ([`Parser::explain`]); for one that matches, how
-//! many of its bytes are given to a field ([`given`]).
+//! many of its bytes are given to a field ([`given`]), and how many
+//! instances were left out of it ([`Left`]): those that cannot be read in
+//! the file and that nothing asks for. A file read to its end with
+//! instances left out is counted apart from one read with none.
 //!
 //! The report holds no time, no date and no absolute path: the same corpus
 //! and descriptions give the same bytes.
@@ -20,7 +23,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
-use trame_cli::{Engine, Error, Failed, Parser};
+use trame_cli::{Engine, Error, Failed, LeftOut, Parser};
 use trame_core::plan;
 
 use crate::manifest::Entry;
@@ -156,6 +159,54 @@ impl fmt::Display for Data {
     }
 }
 
+/// The instances left out of a file, between the two engines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Not asked: the engines do not both say that the file matches.
+    NotTold,
+    /// Every run of the file leaves out the same instances: this many.
+    Same(usize),
+    /// Two runs do not leave out the same.
+    Differs,
+    /// No run could tell: the file was checked by the plan that records
+    /// nothing, the engine having given up on the one that does.
+    NotKnown(String),
+}
+
+/// What one run of a file that matches left out, or why it does not tell.
+pub type Told = Result<Vec<LeftOut>, String>;
+
+impl Left {
+    /// What the runs of a file that matches left out: the two engines
+    /// checking, and writing the data when they did. Those that tell must
+    /// tell the same.
+    pub fn compare(runs: &[Told]) -> Left {
+        let mut told = runs.iter().flatten();
+        match (told.next(), runs.first()) {
+            (Some(first), _) if told.all(|run| run == first) => Left::Same(first.len()),
+            (Some(_), _) => Left::Differs,
+            (None, Some(Err(why))) => Left::NotKnown(why.clone()),
+            (None, _) => Left::NotTold,
+        }
+    }
+
+    /// Whether instances were left out, the same by every run.
+    fn some(&self) -> bool {
+        matches!(self, Left::Same(1..))
+    }
+}
+
+impl fmt::Display for Left {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Left::NotTold => f.write_str("-"),
+            Left::Same(count) => write!(f, "{count}"),
+            Left::Differs => f.write_str("differs"),
+            Left::NotKnown(why) => write!(f, "not told: {why}"),
+        }
+    }
+}
+
 /// What reading one file of the manifest gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -166,6 +217,9 @@ pub struct Row {
     pub reference: Outcome,
     pub compiled: Outcome,
     pub data: Data,
+    /// The instances left out of this file. Not those the parser of the
+    /// type reads in no file: see `unread`.
+    pub left_out: Left,
     /// How many instances the parser of the type leaves unread, when there
     /// is a parser.
     pub unread: Option<usize>,
@@ -199,7 +253,7 @@ impl Row {
 
     /// Whether the engines gave two answers somewhere.
     fn disagree(&self) -> bool {
-        self.agree() == Some(false) || self.data == Data::Differs
+        self.agree() == Some(false) || self.data == Data::Differs || self.left_out == Left::Differs
     }
 
     /// Whether both engines read the file and agree on it. A file that does
@@ -267,8 +321,18 @@ fn held(store: &Path, entry: &Entry) -> Result<Vec<u8>, NotRun> {
 /// Reads one file with the parsers of its type.
 fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
     let size = input.len() as u64;
-    let check = |parser: &Result<Parser, NotRun>| match parser {
-        Ok(parser) => Outcome::of(parser.check(input), size),
+    // What each run of a file that matches left out.
+    let mut left = Vec::new();
+    let mut check = |parser: &Result<Parser, NotRun>| match parser {
+        Ok(parser) => {
+            let (checked, told) = match parser.check_told(input) {
+                Ok(Some(checked)) => (Ok(Some(checked.end)), Some(checked.left_out)),
+                Ok(None) => (Ok(None), None),
+                Err(error) => (Err(error), None),
+            };
+            left.extend(told.map(|told| told.map_err(|error| error.to_string())));
+            Outcome::of(checked, size)
+        }
         Err(why) => Outcome::NotRun(why.clone()),
     };
     let reference = check(&parsers.reference);
@@ -276,11 +340,26 @@ fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
     let data = match (&parsers.reference, &parsers.compiled) {
         (Ok(one), Ok(other)) if reference.matches() || compiled.matches() => {
             match size <= DATA_LIMIT {
-                true => Data::compare(&one.parse(input), &other.parse(input)),
+                true => {
+                    // Writing the data records every field, and checking
+                    // few: both must leave out the same.
+                    let mut parse = |parser: &Parser| {
+                        let data = parser.data(input)?;
+                        Ok(data.map(|data| {
+                            left.push(Ok(data.left_out));
+                            (data.end, data.json)
+                        }))
+                    };
+                    Data::compare(&parse(one), &parse(other))
+                }
                 false => Data::TooLarge,
             }
         }
         _ => Data::NotAsked,
+    };
+    let left_out = match reference.matches() && compiled.matches() {
+        true => Left::compare(&left),
+        false => Left::NotTold,
     };
     let why = match &parsers.reference {
         Ok(parser) if reference == Outcome::NoMatch => Some(match parser.explain(input) {
@@ -308,6 +387,7 @@ fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
         reference,
         compiled,
         data,
+        left_out,
         unread,
         why,
         given,
@@ -341,6 +421,7 @@ pub fn read(
                     reference: Outcome::NotRun(why.clone()),
                     compiled: Outcome::NotRun(why),
                     data: Data::NotAsked,
+                    left_out: Left::NotTold,
                     unread: None,
                     why: None,
                     given: None,
@@ -361,8 +442,12 @@ pub fn read(
         // What stopped a parser was said with its type.
         if !row.passed() && row.reference.ran() && row.compiled.ran() {
             let (reference, compiled, data) = (&row.reference, &row.compiled, &row.data);
+            let left = match row.left_out {
+                Left::Differs => "; instances left out differ",
+                _ => "",
+            };
             failed(&format!(
-                "{name}: reference {reference}; compiled {compiled}; data {data}"
+                "{name}: reference {reference}; compiled {compiled}; data {data}{left}"
             ));
         }
         rows.push(row);
@@ -429,6 +514,16 @@ In the table of types, a file on which the engines disagree counts under
 \"Disagree\" only, and one they did not both read under \"Not read\".
 \"Unread\" is the number of instances the parser of the type leaves out, `-`
 when there is no parser.
+
+An instance read at a position that cannot be read in a file, and that
+nothing the file needs asks for, is left out of its data: the file matches
+all the same. \"Instances left out\" lists the files where that happened,
+with how many instances; a file that matches and is not there has none.
+Checking and writing the data must leave out the same instances, with both
+engines: `differs` when they do not, which counts as a disagreement. `not
+told`: the engines gave up on the plan that says what was left out, and
+checked the file with the one that does not, which is less deep. These are
+not the instances of \"Unread\", which the parser reads in no file.
 
 \"Given\" is how many bytes of a file are given to a field: those covered
 by at least one field that holds no other, each counted once, wherever it
@@ -531,6 +626,35 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
     let both = count(&|row| row.agree().is_some());
     let agree = count(&|row| row.agree() == Some(true));
     writeln!(w, "\n- Engines agree: {agree} of {both} files both ran on").unwrap();
+    // A file read to its end is not all read when instances were left out.
+    let apart = |outcome: fn(&Outcome) -> bool, some: bool| {
+        count(&|row| {
+            let told = matches!(row.left_out, Left::Same(_)) && row.left_out.some() == some;
+            outcome(&row.reference) && outcome(&row.compiled) && told
+        })
+    };
+    for (what, outcome) in [TOTALS[0], TOTALS[1]] {
+        let (none, some) = (apart(outcome, false), apart(outcome, true));
+        writeln!(
+            w,
+            "- {what} by both: {none} with no instance left out, {some} with instances left out"
+        )
+        .unwrap();
+    }
+    let unknown = count(&|row| matches!(row.left_out, Left::NotKnown(_)));
+    let instances = |row: &Row| match row.left_out {
+        Left::Same(count) => count,
+        _ => 0,
+    };
+    let instances: usize = rows.iter().map(instances).sum();
+    let files = count(&|row| row.left_out.some());
+    let differ = count(&|row| row.left_out == Left::Differs);
+    writeln!(
+        w,
+        "- Instances left out: {instances} in {files} files; not told in {unknown} files; \
+         the runs differ in {differ} files"
+    )
+    .unwrap();
     let same = count(&|row| row.data == Data::Same);
     let differs = count(&|row| row.data == Data::Differs);
     let none = count(&|row| matches!(row.data, Data::NotGiven(_)));
@@ -602,6 +726,28 @@ pub fn render(rows: &[Row], source: &[String]) -> String {
             plain(&row.data.to_string()),
         )
         .unwrap();
+    }
+
+    writeln!(w, "\n## Instances left out\n").unwrap();
+    writeln!(
+        w,
+        "The files that match with instances left out of their data, and how many, \
+         or why that\nis not told.\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "| Type | File | Reference | Compiled | Left out |\n|---|---|---|---|---:|"
+    )
+    .unwrap();
+    for row in rows {
+        if !matches!(row.left_out, Left::NotTold | Left::Same(0)) {
+            let (kind, path) = (code(&row.kind), code(&row.path));
+            let reference = plain(&row.reference.to_string());
+            let compiled = plain(&row.compiled.to_string());
+            let left = &row.left_out;
+            writeln!(w, "| {kind} | {path} | {reference} | {compiled} | {left} |").unwrap();
+        }
     }
 
     writeln!(w, "\n## Where files that do not match stopped\n").unwrap();
