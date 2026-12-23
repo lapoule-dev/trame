@@ -289,11 +289,10 @@ impl<'a> Lowerer<'a> {
     fn in_text(&mut self, scope: &mut Scope, attr: &'a Attr, what: &'a What) -> Vec<Op> {
         let string = match what {
             What::Magic(_) => self.sort(scope.ty).text,
-            What::User { path, .. } => {
-                let ty = self.find_type(scope.ty, path);
+            _ => {
+                let ty = self.structure_of(scope.ty, what);
                 ty.is_some_and(|ty| self.sort(ty).wordless)
             }
-            _ => false,
         };
         if !string {
             return self.element(scope, attr, what, None);
@@ -303,7 +302,7 @@ impl<'a> Lowerer<'a> {
         match what {
             What::Magic(fixed) => ops.push(field(id, lit(fixed))),
             What::User { path, args } => ops.extend(self.user(scope, attr, id, path, args)),
-            _ => unreachable!("only these are strings"),
+            _ => ops.extend(self.of_use(scope, attr, what, Some(id))),
         }
         ops
     }
@@ -366,11 +365,12 @@ impl<'a> Lowerer<'a> {
                             held.left.push((&alternative.what, shown));
                         }
                     }
-                    What::User { path, .. } => match self.find_type(index, path) {
+                    // A type by its name, or one that a composite is or
+                    // is given.
+                    _ => match self.structure_of(index, what) {
                         Some(ty) => held.uses.push((ty, shown)),
                         None => held.plain = false,
                     },
-                    _ => held.plain = false,
                 }
             }
             all.push(held);
@@ -416,11 +416,10 @@ impl<'a> Lowerer<'a> {
         for (ty, place) in places {
             let string = match &self.attr_at(ty, place).what {
                 What::Magic(_) if self.sort(ty).text => Reading::Bytes(Cut::default()),
-                What::User { path, .. } => match self.find_type(ty, path) {
+                what => match self.structure_of(ty, what) {
                     Some(callee) if self.sort(callee).wordless => Reading::Structure,
                     _ => continue,
                 },
-                _ => continue,
             };
             let reading = self.string(ty);
             for &id in &self.field_ids[&(ty, place)] {
@@ -585,18 +584,20 @@ impl<'a> Lowerer<'a> {
         after
     }
 
-    /// Says again what `_parent` is in a type that a text reads: the only
-    /// type that reads it, in text or not.
+    /// Says again what `_parent` is in a type that is read otherwise than
+    /// by a field that names it: in text, as the use of a composite, or as
+    /// what a use gives. It is the only type that reads it, in whatever
+    /// way.
     pub(super) fn read_otherwise(&mut self) {
         let mut readers = vec![BTreeSet::new(); self.nodes.len()];
         let mut otherwise = BTreeSet::new();
         for (reader, node) in self.nodes.iter().enumerate() {
             for (what, in_text) in read(node.ty) {
-                let Some(ty) = self.type_of(reader, what) else {
+                let Some(ty) = self.structure_of(reader, what) else {
                     continue;
                 };
                 readers[ty].insert(reader);
-                if in_text {
+                if in_text || !matches!(what, What::User { .. }) {
                     otherwise.insert(ty);
                 }
             }
@@ -610,6 +611,8 @@ impl<'a> Lowerer<'a> {
     /// Whether the check of the model says that the field at this place is
     /// repeated and never moves forward.
     fn still(&mut self, ty: usize, place: usize) -> bool {
+        // A type of a use of a composite is what its composite is.
+        let ty = self.origin(ty);
         let library = self.library;
         let nodes = &self.nodes;
         let still = self.texts.still.get_or_insert_with(|| {

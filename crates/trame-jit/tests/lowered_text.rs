@@ -1,7 +1,10 @@
 //! Text lowered from the model, read by both engines: the same answer, the
 //! same fields, the same steps and the same data, on what follows each
-//! syntax and on what breaks it.
+//! syntax and on what breaks it. JSON written with a composite is among
+//! them.
 
+#[path = "../../trame-core/tests/composite_json/mod.rs"]
+mod composite_json;
 #[path = "../../trame-core/tests/text_inputs/mod.rs"]
 mod text_inputs;
 
@@ -78,6 +81,18 @@ fn both_engines_read_json_from_the_model_alike() {
     let mut both = Both::new(&known::json());
     let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
     // Seed 11, 100 texts.
+    for input in [json_known(), written.to_vec(), json_made(11, 100)].concat() {
+        both.agree_around(&input, b"\"\\,}]0 e");
+    }
+    assert_eq!((both.matched, both.not), (11_724, 33_211));
+}
+
+#[test]
+fn both_engines_read_json_written_with_a_composite_alike() {
+    let mut both = Both::new(&composite_json::json_with_a_composite());
+    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    // Seed 11, 100 texts: the inputs of JSON as the model writes it, and
+    // as many that match.
     for input in [json_known(), written.to_vec(), json_made(11, 100)].concat() {
         both.agree_around(&input, b"\"\\,}]0 e");
     }

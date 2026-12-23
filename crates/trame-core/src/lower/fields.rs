@@ -361,7 +361,7 @@ impl<'a> Lowerer<'a> {
             }
             What::Opaque => vec![self.no(scope, "enrich/opaque")],
             What::Text(text) => self.text(scope, attr, text),
-            What::Composite { .. } | What::TypeParam(_) => vec![self.no(scope, "enrich/composite")],
+            What::Composite { .. } | What::TypeParam(_) => self.of_use(scope, attr, what, None),
         }
     }
 
