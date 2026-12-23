@@ -36,28 +36,33 @@ first structure, then one more field, which matches only when the two
 sides are equal. The description that is judged is left as it is, so
 that `_root`, `_parent`, the size of a type and a cast mean there what
 they mean without the question (brief, section 14, point 62). That can
-be asked for 305 of the 331 asserts concerned; for the others the
+be asked for 305 of the 333 asserts concerned; for the others the
 output names the construct that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
 say that the bytes do not match. The output prints trame's reason beside
 the error expected: the 33 were read, and each reason fits.
 
+Four descriptions decode bytes with a function that Kaitai's users write
+beside the parser. The judge gives its own, in
+`crates/trame-bench/src/suite/functions.rs`, written from what the
+specifications expect.
+
 ## Result
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 309 |
-| refused: the description is not lowered | 6 |
-| not judged: what could be judged holds, an assert could not be | 3 |
+| passes | 312 |
+| refused: the description is not lowered | 2 |
+| not judged: what could be judged holds, an assert could not be | 4 |
 | fails | 0 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 393 asserts on bytes that were read, 1 383 hold. Of the 309 that
-pass, 275 pass on values and 34 on an error expected.
+Of the 1 405 asserts on bytes that were read, 1 393 hold. Of the 312 that
+pass, 278 pass on values and 34 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -134,6 +139,13 @@ The engines confirm 93 asserts more, in three steps: 249 with arrays as
 values (point 76), 287 with bytes and strings compared, 305 with floats
 (point 80).
 
+Three more pass since a `process` written outside the description is a
+function in Rust (point 84): `process_custom`, 3 asserts of 3,
+`process_custom_no_args`, 1 of 1, and `process_term_struct`, 3 of 3. A
+fourth, `process_repeat_usertype_dynarg_custom`, is judged in part, 3
+asserts of 5, as the two others that read an instance in the stream of
+another structure.
+
 ## What fails, by cause
 
 Two specifications contradict trame: one fault of trame, and one that
@@ -150,17 +162,8 @@ causes of the nine others are fixed, and kept in the table.
 
 ## What stands in the way
 
-9 specifications are refused by the lowering. All the lines, with the
-count of those that nothing else stops:
-
-| Construct | Specifications | Alone |
-|---|---:|---:|
-| A `process` written outside the description | 4 | 4 |
-| Bytes compared with bytes that are read | 2 | 2 |
-| A type that no description defines | 2 | 2 |
-| Bytes as a value | 1 | 1 |
-
-No `process` that Kaitai defines is refused any more.
+2 specifications are refused by the lowering, `opaque_external_type` and
+`type_ternary_opaque`: each names a type that no description defines. No `process` is refused any more.
 
 ## What the suite says of readings taken without proof
 
@@ -194,11 +197,11 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 6 of the 309 rest in part on the evaluator alone, for 16 asserts on a
+- 6 of the 312 rest in part on the evaluator alone, for 16 asserts on a
   computed value that no engine works out: the output lists them by
   construct.
-- 10 asserts in 3 specifications are not judged: an instance left
-  unread (7) and a cast to a type of a choice (3). Text in IBM437 and in Shift_JIS, which
+- 12 asserts in 4 specifications are not judged: an instance left
+  unread (9) and a cast to a type of a choice (3). Text in IBM437 and in Shift_JIS, which
   trame gave as bytes, is judged since point 71.
 - The 156 descriptions that a parser must refuse (`formats_err`) are not
   run.

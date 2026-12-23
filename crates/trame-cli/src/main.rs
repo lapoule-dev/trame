@@ -47,6 +47,11 @@
 //! deeper: the file is checked as deep as it ever was, and the line is
 //! then that what was left out is not told, and why.
 //!
+//! A description may decode bytes with a function that it names and does
+//! not define (`process: nested.custom_fx(7)`). The command has no way to
+//! be given one: it says which are missing, and that the library takes
+//! them.
+//!
 //! Both write to standard output and to no file: the shell sends that
 //! where it is wanted. What failed, and why, goes to standard error.
 //!
@@ -150,6 +155,10 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
 
 const NOT: &str = "not what the description says";
 
+/// Said after the functions that are missing.
+const TAKES_NONE: &str = "this command takes no function: the library `trame-cli` takes them, \
+                          written in Rust";
+
 /// The line of a file and what is said of the instances left out of it,
 /// or why it has none: one reason or more.
 fn line(parser: &Parser, check: bool, file: &Path) -> Result<(String, Vec<String>), Vec<String>> {
@@ -226,8 +235,10 @@ fn main() -> ExitCode {
         Ok(parser) => parser,
         Err(error) => {
             eprintln!("trame: {error}");
-            if matches!(error, Error::Params { .. }) {
-                eprintln!("each is given with --param NAME=VALUE");
+            match error {
+                Error::Params { .. } => eprintln!("each is given with --param NAME=VALUE"),
+                Error::NotGiven(_) => eprintln!("trame: {TAKES_NONE}"),
+                _ => {}
             }
             return ExitCode::from(2);
         }

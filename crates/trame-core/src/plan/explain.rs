@@ -31,6 +31,7 @@
 //!   decoded are a failure where they start. [`Stopped::stream`] is the
 //!   stream the run stopped in.
 
+use super::function::Functions;
 use super::run::{Bounds, Error, Parsed, Watch, run_watched};
 use super::{ByteSet, Plan, Stream, Undecoded};
 
@@ -114,7 +115,20 @@ pub fn run_explained(
     plan: &Plan,
     input: &[u8],
 ) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
-    let ran = run_watched(plan, input, Bounds::usual(input), Told::new());
+    run_explained_with(plan, input, &Functions::new())
+}
+
+/// As [`run_explained`], with the functions that the plan names.
+pub fn run_explained_with(
+    plan: &Plan,
+    input: &[u8],
+    functions: &Functions,
+) -> (Result<Option<Parsed>, Error>, Option<Stopped>) {
+    let bounds = Bounds {
+        functions,
+        ..Bounds::usual(input)
+    };
+    let ran = run_watched(plan, input, bounds, Told::new());
     let stopped = matches!(ran.answer, Ok(None)).then(|| {
         let mut stopped = ran.watch.best.stopped;
         // Streams stand in the order of their addresses, past the input.

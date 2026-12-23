@@ -23,6 +23,39 @@
 //! [`Parser::check_told`] say which those are, for this file: where each
 //! would be in the data, its name and why. They are not the instances
 //! that no file has, [`Parser::unread`], which the plan cannot read yet.
+//!
+//! A description may decode bytes with a function that it names and does
+//! not define (`process: nested.custom_fx(7)`). It is written in Rust and
+//! given to the parser by that name, with [`Parser::new_with`] or
+//! [`Parser::load_with`]: no program is started for it and no code is
+//! loaded. A parser that is not given one that its description names is
+//! not made, and the error says which and where it is used.
+//!
+//! ```
+//! use trame_cli::{Arg, Engine, Functions, Parser};
+//! # use trame_core::model::Library;
+//! # let source = "
+//! # meta: {id: t}
+//! # seq:
+//! #   - {id: key, type: u1}
+//! #   - {id: word, size: 4, process: 'my.shift(key, true)'}
+//! # ";
+//! # let library = Library {
+//! #     roots: vec![trame_ksy::import::import(source).unwrap()],
+//! #     imports: vec![Vec::new()],
+//! # };
+//! // - {id: key, type: u1}
+//! // - {id: word, size: 4, process: 'my.shift(key, true)'}
+//! let functions = Functions::new().with("my.shift", |args| match *args {
+//!     [Arg::Int(by), Arg::Bool(_)] => Ok(Box::new(move |bytes: &[u8]| {
+//!         Ok(bytes.iter().map(|byte| byte.wrapping_add(by as u8)).collect())
+//!     })),
+//!     _ => Err("it takes a number and a boolean".into()),
+//! });
+//! let parser = Parser::new_with(&library, &[], Engine::Tiered, &functions).unwrap();
+//! let (_, data) = parser.parse(b"\x01v`qo").unwrap().unwrap();
+//! assert_eq!(data, r#"{"key":1,"word":"77617270"}"#);
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +63,7 @@ mod marks;
 mod why;
 
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
+pub use trame_core::plan::{Arg, Function, Functions};
 pub use why::{Tried, Why};
 
 use std::fmt;
@@ -88,6 +122,39 @@ pub enum Error {
     Refused(Vec<Unsupported>),
     /// Its plan could not be compiled.
     Compile(CompileError),
+    /// It decodes with functions that the parser was not given: each, at
+    /// every place that calls it, those that only an instance calls
+    /// included.
+    NotGiven(Vec<NotGiven>),
+}
+
+/// A function that a description names and that a parser was not given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotGiven {
+    /// The name that `process` gives it.
+    pub function: String,
+    /// The field that it decodes, as `type/field`.
+    pub at: String,
+}
+
+impl fmt::Display for NotGiven {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.at, self.function)
+    }
+}
+
+/// The functions that a plan calls and that are not among those given.
+fn not_given(plan: &Plan, functions: &Functions) -> Vec<NotGiven> {
+    let called = plan.functions().into_iter();
+    let missing = called.filter(|called| !functions.has(called.function));
+    let told = missing.map(|called| NotGiven {
+        function: called.function.into(),
+        at: match called.field {
+            Some(field) => plan.fields[field as usize].clone(),
+            None => plan.rules[called.rule].name.clone(),
+        },
+    });
+    told.collect()
 }
 
 impl fmt::Display for Error {
@@ -104,6 +171,10 @@ impl fmt::Display for Error {
                 constructs
                     .iter()
                     .try_for_each(|construct| write!(f, "\n  {construct}"))
+            }
+            Error::NotGiven(missing) => {
+                write!(f, "functions of `process` that were not given:")?;
+                missing.iter().try_for_each(|one| write!(f, "\n  {one}"))
             }
         }
     }
@@ -135,16 +206,25 @@ impl std::error::Error for Failed {}
 enum Runner {
     Tiered(Tiered),
     Compiled(Program),
-    Reference(Plan),
+    Reference(Plan, Functions),
 }
 
 impl Runner {
     /// Code compiled for one plan serves the other where they are the same.
-    fn new(plan: Plan, engine: Engine, units: &Arc<Units>) -> Result<Runner, CompileError> {
+    fn new(
+        plan: Plan,
+        engine: Engine,
+        units: &Arc<Units>,
+        functions: &Functions,
+    ) -> Result<Runner, CompileError> {
+        let functions = functions.clone();
         Ok(match engine {
-            Engine::Reference => Runner::Reference(plan),
-            Engine::Compiled => Runner::Compiled(units.compile(&plan)?),
-            Engine::Tiered => Runner::Tiered(Tiered::new(plan, Arc::clone(units))?),
+            Engine::Reference => Runner::Reference(plan, functions),
+            Engine::Compiled => Runner::Compiled(units.compile(&plan)?.with_functions(functions)),
+            Engine::Tiered => {
+                let tiered = Tiered::new(plan, Arc::clone(units))?;
+                Runner::Tiered(tiered.with_functions(functions))
+            }
         })
     }
 
@@ -152,7 +232,9 @@ impl Runner {
         match self {
             Runner::Tiered(tiered) => tiered.run(input),
             Runner::Compiled(program) => program.run(input),
-            Runner::Reference(plan) => plan::run(plan, input),
+            Runner::Reference(plan, functions) => {
+                plan::run_with(plan, input, plan::most_steps(input.len()), functions).0
+            }
         }
     }
 }
@@ -197,6 +279,8 @@ pub struct Parser {
     bare: OnceLock<Option<Runner>>,
     engine: Engine,
     units: Arc<Units>,
+    /// Those that the description names, and any other it was given.
+    functions: Functions,
 }
 
 impl Parser {
@@ -225,8 +309,20 @@ impl Parser {
         params: &[(String, Value)],
         engine: Engine,
     ) -> Result<Parser, Error> {
+        Parser::load_with(description, dirs, params, engine, &Functions::new())
+    }
+
+    /// As [`Parser::load_from`], with all that a description may need from
+    /// outside: see [`Parser::new_with`].
+    pub fn load_with<D: AsRef<Path>>(
+        description: &Path,
+        dirs: &[D],
+        params: &[(String, Value)],
+        engine: Engine,
+        functions: &Functions,
+    ) -> Result<Parser, Error> {
         let library = load_from(description, dirs).map_err(Error::Load)?;
-        Parser::with_params(&library, params, engine)
+        Parser::new_with(&library, params, engine, functions)
     }
 
     /// The parser of the first description of a library.
@@ -243,6 +339,17 @@ impl Parser {
         params: &[(String, Value)],
         engine: Engine,
     ) -> Result<Parser, Error> {
+        Parser::new_with(library, params, engine, &Functions::new())
+    }
+
+    /// As [`Parser::with_params`], with the functions that `process` names.
+    /// One that is given and that no description names is passed over.
+    pub fn new_with(
+        library: &Library,
+        params: &[(String, Value)],
+        engine: Engine,
+        functions: &Functions,
+    ) -> Result<Parser, Error> {
         let given = Given::of(library, params).map_err(|unfit| {
             let first = library.roots.first();
             Error::Params {
@@ -251,8 +358,12 @@ impl Parser {
             }
         })?;
         let lowered = lower_given(&given).map_err(Error::Refused)?;
+        let missing = not_given(&lowered.plan, functions);
+        if !missing.is_empty() {
+            return Err(Error::NotGiven(missing));
+        }
         let units = Arc::new(Units::new());
-        let runner = |plan| Runner::new(plan, engine, &units).map_err(Error::Compile);
+        let runner = |plan| Runner::new(plan, engine, &units, functions).map_err(Error::Compile);
         let fields = runner(lowered.plan.clone())?;
         let marks = runner(marks::marks(&lowered))?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
@@ -264,6 +375,7 @@ impl Parser {
             bare: OnceLock::new(),
             engine,
             units,
+            functions: functions.clone(),
         })
     }
 
@@ -299,7 +411,7 @@ impl Parser {
         match &self.fields {
             Runner::Tiered(tiered) => tiered.compiled(),
             Runner::Compiled(_) => true,
-            Runner::Reference(_) => false,
+            Runner::Reference(..) => false,
         }
     }
 
@@ -338,6 +450,8 @@ impl Parser {
                     left_out: Ok(self.left_out(&parsed)),
                 }));
             }
+            // The other plan would call the function again.
+            Err(error @ plan::Error::Function(_)) => return Err(error),
             Err(error) => error,
         };
         let Some(bare) = self.bare() else {
@@ -355,7 +469,10 @@ impl Parser {
         if !self.leaves {
             return None;
         }
-        let bare = || Runner::new(self.lowered.plan.bare(), self.engine, &self.units).ok();
+        let bare = || {
+            let plan = self.lowered.plan.bare();
+            Runner::new(plan, self.engine, &self.units, &self.functions).ok()
+        };
         self.bare.get_or_init(bare).as_ref()
     }
 
@@ -365,7 +482,8 @@ impl Parser {
     /// the fields, as parsing does, so it may give up where checking does
     /// not.
     pub fn explain(&self, input: &[u8]) -> Result<Option<Why>, plan::Error> {
-        let (answer, stopped) = plan::run_explained(&self.lowered.plan, input);
+        let plan = &self.lowered.plan;
+        let (answer, stopped) = plan::run_explained_with(plan, input, &self.functions);
         answer?;
         Ok(stopped.map(|stopped| Why::new(&self.lowered, &stopped, input)))
     }
@@ -863,7 +981,7 @@ instances:
   far:
     pos: 0
     size: 1
-    process: mine
+    process: mine([])
 ";
         let library = Library {
             roots: vec![import(source).unwrap()],

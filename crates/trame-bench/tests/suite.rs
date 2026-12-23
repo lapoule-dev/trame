@@ -422,7 +422,7 @@ seq:
   - {id: n, type: u1}
 instances:
   itself: {value: itself}
-  zipped: {pos: 0, size: 1, process: mine}
+  zipped: {pos: 0, size: 1, process: 'mine([])'}
 ";
     let said = [
         ("n +", "1"),
@@ -772,8 +772,8 @@ fn one_of_each(test: &str) -> Suite {
         .add("b_fail", BYTE, &[1], &asserts(&[("x", "1"), ("x", "2")]))
         .add(
             "c_refused",
-            "seq:\n  - {id: x, size: 1, process: mine}\n  - {id: y, type: gone}\n  \
-             - {id: z, size: 1, process: mine}\n",
+            "seq:\n  - {id: x, size: 1, process: 'mine([])'}\n  - {id: y, type: gone}\n  \
+             - {id: z, size: 1, process: 'mine([])'}\n",
             &[1],
             &asserts(&[("x", "1")]),
         )
@@ -787,7 +787,7 @@ fn one_of_each(test: &str) -> Suite {
         .add("f_error", valid, &[2], "exception: NotOne\n")
         .add(
             "g_no_error",
-            &format!("{BYTE}instances:\n  z: {{pos: 0, size: 1, process: mine}}\n"),
+            &format!("{BYTE}instances:\n  z: {{pos: 0, size: 1, process: 'mine([])'}}\n"),
             &[2],
             "exception:\n  type: NotOne\n  message: it is two\n",
         )
@@ -826,7 +826,10 @@ fn each_specification_has_one_outcome() {
     ];
     assert_eq!(outcomes, expected.map(|(a, b, c)| (a, b.to_string(), c)));
 
-    let refused = Outcome::Refused(vec!["process/custom".into(), "type/not found".into()]);
+    let refused = Outcome::Refused(vec![
+        "process/argument that is an empty list".into(),
+        "type/not found".into(),
+    ]);
     assert_eq!(rows[2].outcome, refused);
     let why = "at byte 1, after x: a check does not hold".to_string();
     assert_eq!(rows[3].outcome, Outcome::NoMatch(why.clone()));
@@ -863,7 +866,7 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
         "| fails | 1 |",
         "| passes | 2 |",
         "| the engines disagree | 0 |",
-        "| `process/custom` | 1 | 0 |",
+        "| `process/argument that is an empty list` | 1 | 0 |",
         "| `type/not found` | 1 | 0 |",
         "| `b_fail` | `x` | `1` | `2` | - |",
         "- `d_no_match`: does not match: at byte 1, after x: a check does not hold",
@@ -873,7 +876,7 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
         "| `` evaluator: no `to_x` on int `` | 1 | 1 |",
         "| `a_pass` | passes | 1 of 1 | 0 |  |",
         "| `b_fail` | fails | 1 of 2 | 0 |  |",
-        "| `c_refused` | refused | - | 0 | `process/custom`, `type/not found` |",
+        "| `c_refused` | refused | - | 0 | `process/argument that is an empty list`, `type/not found` |",
         "| `e_left` | not judged | 1 of 2 | 0 | evaluator: no `to_x` on int |",
     ] {
         assert!(

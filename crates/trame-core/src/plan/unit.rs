@@ -11,7 +11,7 @@
 //! The key of a unit is the hash of a fixed writing of it, below. Changing
 //! that writing changes every key: caches then start again from nothing.
 
-use super::{ByteSet, Decoder, Num, NumOp, Op, Rule};
+use super::{ByteSet, Decoder, Given, Num, NumOp, Op, Rule};
 use crate::hash::Hash;
 use std::collections::HashMap;
 
@@ -258,10 +258,36 @@ impl Writing {
                         self.tag(4);
                         self.tag(*codec as u8);
                     }
+                    // A function is its name: what it does is not known.
+                    Decoder::Function { name, args } => {
+                        self.tag(5);
+                        self.bytes(name.as_bytes());
+                        self.count(args.len());
+                        args.iter().for_each(|arg| self.given(arg));
+                    }
                 }
                 self.op(body);
             }
         }
+    }
+
+    fn given(&mut self, given: &Given) {
+        match given {
+            Given::Int(_) => self.tag(0),
+            Given::Bool(_) => self.tag(1),
+            Given::Float(_) => self.tag(2),
+            Given::Str { of, .. } => {
+                self.tag(3);
+                self.count(of.len());
+                of.iter().for_each(|one| self.bytes(one.as_bytes()));
+            }
+            Given::Bytes { of, .. } => {
+                self.tag(4);
+                self.count(of.len());
+                of.iter().for_each(|one| self.bytes(one));
+            }
+        }
+        self.num(given.num());
     }
 
     fn num(&mut self, value: &Num) {

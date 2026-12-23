@@ -69,7 +69,7 @@ impl Lowerer<'_> {
     /// Whether an expression is written as a stream, or why not. What it
     /// names is looked for when its start is asked: a structure that is not
     /// found, or that has no stream, is refused there.
-    fn is_stream(&self, ty: usize, io: &Expr) -> Result<(), &'static str> {
+    pub(super) fn is_stream(&self, ty: usize, io: &Expr) -> Result<(), &'static str> {
         let described = self.nodes[ty].ty;
         let handed = |name: &str| {
             let mut params = described.params.iter();

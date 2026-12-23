@@ -215,6 +215,10 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         Reason::Undecoded(Undecoded::Key { len, .. }) => {
             format!("what follows is decoded with a key of {len} bytes, which is none")
         }
+        // What went wrong is said by who wrote the function.
+        Reason::Undecoded(Undecoded::Function { name, why }) => {
+            format!("the function `{name}` does not decode what follows: {why}")
+        }
     }
 }
 
@@ -348,6 +352,15 @@ mod tests {
                 Reason::Undecoded(Undecoded::Key { pos: 9, len: 0 }),
                 0,
                 "what follows is decoded with a key of 0 bytes, which is none",
+            ),
+            (
+                Reason::Undecoded(Undecoded::Function {
+                    name: "nested.custom_fx".into(),
+                    why: "an odd count of bytes".into(),
+                }),
+                0,
+                "the function `nested.custom_fx` does not decode what follows: \
+                 an odd count of bytes",
             ),
         ];
         for (why, at, words) in cases {

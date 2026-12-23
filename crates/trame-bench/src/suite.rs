@@ -23,6 +23,9 @@
 //!   left as it is. What cannot be lowered so is judged by the evaluator
 //!   alone, and counted as such.
 //!
+//! A few descriptions decode bytes with functions that they name and do not
+//! define: the parsers are given them ([`functions`]).
+//!
 //! When an error is expected, trame passes when it says that the bytes do
 //! not match: it has no other error for bytes that are wrong. Its reason is
 //! reported beside the error expected, and not compared with it.
@@ -43,8 +46,11 @@ use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
 use trame_ksy::load::{LoadError, load_from};
 use trame_ksy::yaml;
 
+use crate::read::not_given;
+
 pub mod asked;
 pub mod data;
+pub mod functions;
 
 use data::Data;
 
@@ -300,8 +306,9 @@ struct Both {
 
 impl Both {
     fn new(library: &Library) -> Result<Both, Outcome> {
+        let given = functions::functions();
         let parser = |engine| {
-            Parser::new(library, engine).map_err(|error| match error {
+            Parser::new_with(library, &[], engine, &given).map_err(|error| match error {
                 Error::Refused(constructs) => {
                     let names = constructs.into_iter().map(|one| one.construct);
                     let once: BTreeSet<String> = names.collect();
@@ -309,6 +316,7 @@ impl Both {
                 }
                 // A specification gives no value to the first type.
                 Error::Params { .. } => Outcome::Refused(vec![NEEDS_VALUES.to_string()]),
+                Error::NotGiven(missing) => Outcome::Refused(not_given(missing)),
                 error => Outcome::Disagree(format!("{} engine: {error}", engine.name())),
             })
         };

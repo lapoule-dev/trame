@@ -29,8 +29,12 @@ impl Dir {
         Units::with_store(&self.0).unwrap()
     }
 
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// The names of the files there are.
-    fn files(&self) -> Vec<String> {
+    pub(super) fn files(&self) -> Vec<String> {
         let files = std::fs::read_dir(&self.0).unwrap();
         files
             .map(|file| file.unwrap().file_name().into_string().unwrap())

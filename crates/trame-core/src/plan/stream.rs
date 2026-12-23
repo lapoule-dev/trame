@@ -4,6 +4,7 @@
 //! same steps and give up at the same point. The rules are stated in the
 //! module above.
 
+use super::function::{Arg, Broken, Functions, Given};
 use super::{Num, RUN_STEP};
 use std::ops::Range;
 pub use trame_codec::Codec;
@@ -43,17 +44,22 @@ pub enum Decoder {
     /// One stream of a codec, read at the start of the view. What the view
     /// holds after the end of that stream is not read.
     Codec(Codec),
+    /// What a function that is not in the plan makes of all the bytes of
+    /// the view: the engine is given it by this name, in [`Functions`]. It
+    /// is handed [`MAX_ARGS`](super::MAX_ARGS) arguments at most.
+    Function { name: String, args: Vec<Given> },
 }
 
 impl Decoder {
     /// The numbers it works out.
     pub fn nums(&self) -> impl Iterator<Item = &Num> {
-        let (first, second) = match self {
-            Decoder::Xor(value) | Decoder::Rotate(value) => (Some(value), None),
-            Decoder::XorAt { pos, len } => (Some(pos), Some(len)),
-            Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None),
+        let (first, second, args) = match self {
+            Decoder::Xor(value) | Decoder::Rotate(value) => (Some(value), None, &[][..]),
+            Decoder::XorAt { pos, len } => (Some(pos), Some(len), &[][..]),
+            Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None, &[][..]),
+            Decoder::Function { args, .. } => (None, None, &args[..]),
         };
-        first.into_iter().chain(second)
+        (first.into_iter().chain(second)).chain(args.iter().map(Given::num))
     }
 }
 
@@ -62,9 +68,18 @@ impl Decoder {
 pub enum How<'a> {
     Xor(i64),
     Key(&'a [u8]),
-    KeyAt { pos: i64, len: i64 },
+    KeyAt {
+        pos: i64,
+        len: i64,
+    },
     Rotate(i64),
     Codec(Codec),
+    Function {
+        /// Those the engine was given.
+        functions: &'a Functions,
+        name: &'a str,
+        args: &'a [Arg<'a>],
+    },
 }
 
 /// Bytes that a run decoded.
@@ -78,22 +93,27 @@ pub struct Stream {
 }
 
 /// Why bytes could not be decoded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undecoded {
     /// They are not what the codec reads.
     Codec(trame_codec::Error),
     /// The key is not bytes of the run, or is no byte at all: `len` bytes
     /// from the address `pos`.
     Key { pos: i64, len: i64 },
+    /// The function of that name says that they are not what it reads, or
+    /// that its arguments are not what it takes, in these words.
+    Function { name: String, why: String },
 }
 
 /// What ends a run where it decodes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Over {
     /// No step is left: all were taken.
     Steps,
     /// The streams would hold more than they may.
     Bytes,
+    /// A function that was not given, or that panicked.
+    Function(Broken),
 }
 
 /// The bytes from the address `start` to the address `end` of a run over
@@ -213,6 +233,25 @@ impl Streams {
                     }
                 };
                 return Ok(Ok(self.keep(out, pos..pos + used as u64, left)));
+            }
+            How::Function {
+                functions,
+                name,
+                args,
+            } => {
+                let given = functions.decode(name, args, raw);
+                let given = match given.map_err(Over::Function)? {
+                    Ok(given) => given,
+                    Err(why) => {
+                        let name = name.into();
+                        return Ok(Err(Undecoded::Function { name, why }));
+                    }
+                };
+                // How much it gives is known once it gave it.
+                if given.len() as u64 > room.min(paid) {
+                    return Err(over(left));
+                }
+                return Ok(Ok(self.keep(given, pos..limit, left)));
             }
             How::Rotate(_) => &[][..],
             How::Xor(key) => &[key as u8][..],

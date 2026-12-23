@@ -24,10 +24,16 @@
 //! to that directory can run code in this process**: it is trusted as the
 //! program itself is.
 //!
+//! A plan may name functions that decode and are not in it. The code names
+//! them too, and a program is given them apart
+//! ([`Program::with_functions`]): no code that is kept or that travels holds
+//! their addresses.
+//!
 //! This is the only crate of the workspace that generates code and calls
 //! it, and so the only one with `unsafe`. Each use says why it is sound.
 
 mod emit;
+mod function;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -52,8 +58,8 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Codec, Error, How, MAX_FIELDS, Op, Over, Parsed, Plan, PlanError, Rule, Span, Stream, Streams,
-    Unit, most_decoded, most_steps,
+    Broken, Codec, Error, Functions, How, MAX_FIELDS, Op, Over, Parsed, Plan, PlanError, Rule,
+    Span, Stream, Streams, Unit, most_decoded, most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -153,7 +159,7 @@ struct Code {
     /// Kept only to free the code when its last user is dropped.
     module: Option<JITModule>,
     start: *const u8,
-    /// One table of 256 bytes per byte set that needs one.
+    /// What the code reads and never writes: `emit::Tables`.
     tables: Vec<u8>,
 }
 
@@ -483,11 +489,15 @@ impl Units {
 
 type Entry = unsafe extern "C" fn(*mut Context, *const u64, i64, i64, i64) -> i64;
 
-/// What a run decodes with: its input and its streams. Generated code hands
-/// its address on to [`decode`] and reads nothing of it.
+/// What a run decodes with: its input, its streams and the functions it was
+/// given. Generated code hands its address on to [`decode`] and reads
+/// nothing of it.
 struct Host<'a> {
     input: &'a [u8],
     streams: Streams,
+    functions: &'a Functions,
+    /// The function that ended the run, and how.
+    broken: Option<Broken>,
 }
 
 /// What a run may not pass.
@@ -508,8 +518,11 @@ struct Bounds {
 ///
 /// `context` is the context of a run started by [`Program::run_within`],
 /// which no one else reads or writes during the call, and `host` in it is
-/// the [`Host`] of that run. For [`decoding::KEY`], `a` is the address of
-/// `b` bytes that may be read during the call.
+/// the [`Host`] of that run. For [`decoding::KEY`] and for
+/// [`decoding::FUNCTION`], `a` is the address of `b` bytes that may be read
+/// during the call, and that nothing writes meanwhile. For the second, they
+/// are what [`function::written`] wrote, and `given` in the context holds a
+/// number for each argument they say.
 unsafe extern "C" fn decode(
     context: *mut Context,
     pos: i64,
@@ -524,6 +537,7 @@ unsafe extern "C" fn decode(
     // SAFETY: `run_within` put there the address of a `Host` that lives
     // as long as the run and that it does not touch until the run is over.
     let host = unsafe { &mut *context.host.cast::<Host<'_>>() };
+    let (named, args);
     let how = match kind {
         decoding::XOR => How::Xor(a),
         decoding::ROTATE => How::Rotate(a),
@@ -534,6 +548,29 @@ unsafe extern "C" fn decode(
         // there until its function returns, after this call.
         decoding::KEY => {
             How::Key(unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) })
+        }
+        decoding::FUNCTION => {
+            // SAFETY: for this kind generated code hands the address and
+            // the length of what `emit::Tables` holds for this call, in the
+            // tables of its unit: `Emit::function`. The program keeps them,
+            // and nothing writes them, as long as it runs.
+            let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
+            let given = context.given.as_ptr().cast::<i64>();
+            // SAFETY: just before this call the code wrote there a number for
+            // each argument it says in `written`, at the place of the
+            // argument. No other place is asked for, and a checked plan has
+            // fewer of them than there are places.
+            let number = |index: usize| unsafe { given.add(index).read() };
+            // As for the number of a codec below: there is no other.
+            match function::read(written, number) {
+                Some(read) => (named, args) = read,
+                None => return emit::FAIL,
+            }
+            How::Function {
+                functions: host.functions,
+                name: named,
+                args: &args,
+            }
         }
         // The number of a codec is its place among all of them.
         _ => match usize::try_from(a)
@@ -560,6 +597,10 @@ unsafe extern "C" fn decode(
         Ok(Err(_)) => emit::FAIL,
         Err(Over::Steps) => emit::TOO_LONG,
         Err(Over::Bytes) => emit::TOO_MUCH,
+        Err(Over::Function(broken)) => {
+            host.broken = Some(broken);
+            emit::BROKEN
+        }
     }
 }
 
@@ -570,6 +611,8 @@ pub struct Program {
     /// One record per rule, one after the other, that of the first rule
     /// first. Never changed or moved once the program is put together.
     records: Vec<u64>,
+    /// What `Op::Decode` calls by name.
+    functions: Functions,
 }
 
 impl Program {
@@ -622,7 +665,19 @@ impl Program {
                 };
             }
         }
-        Program { codes, records }
+        Program {
+            codes,
+            records,
+            functions: Functions::new(),
+        }
+    }
+
+    /// The same program, given the functions that the plan names. The code
+    /// is what it was: it holds their names. A run that comes to one that
+    /// was not given ends with [`Error::Function`], as in the reference
+    /// engine (`trame_core::plan::run_with`).
+    pub fn with_functions(self, functions: Functions) -> Program {
+        Program { functions, ..self }
     }
 
     /// Runs the program over an input. `Ok(None)` means the input does not
@@ -695,6 +750,8 @@ impl Program {
             let mut host = Host {
                 input,
                 streams: Streams::new(input.len(), bounds.decoded),
+                functions: &self.functions,
+                broken: None,
             };
             let mut context = Context {
                 input: input.as_ptr(),
@@ -727,8 +784,12 @@ impl Program {
             // `Op::Decode` calls `context.decode`, which is `decode` above,
             // with the context it was handed, and for a constant key the
             // address and the size of a slot of its frame that it has just
-            // filled. When that call gives a stream, the context says where
-            // its bytes are, the address of the first and how many: a buffer
+            // filled. For a function that is not in the plan, these are the
+            // address and the length of what `emit` wrote for that call in
+            // the tables of the unit, and the code has just written in
+            // `given` a number for each argument that says. When that call
+            // gives a stream, the context says where its bytes are, the
+            // address of the first and how many: a buffer
             // that `host` keeps, and never changes, until this function has
             // the answer, so past every read. The body then runs from that
             // first address to the end of the stream as the whole run does
@@ -739,16 +800,17 @@ impl Program {
             // `span_cap`, the capacity of `spans` at most, and what a rule
             // gives back only in `given`, at the index of each number: a
             // checked rule gives `MAX_SLOTS` at most. `given` starts with
-            // nothing written, and nothing here ever reads it: generated
-            // code reads there, after a call that matched and before any
-            // other, one number for each place the call has. A checked plan
-            // gives a call as many places as the rule it calls gives
-            // numbers, and that rule wrote each of them before it returned.
+            // nothing written. Generated code reads there, after a call that
+            // matched and before any other, one number for each place the
+            // call has; `decode` reads what was written for it, above. A
+            // checked plan gives a call as many places as the rule it calls
+            // gives numbers, and that rule wrote each of them before it
+            // returned.
             // The steps left are a number of the context, read and written
             // there alone. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
-            // it reads only at `256 * index + byte` for the indices `emit`
-            // handed out, all inside them; the code and the record of each
+            // it reads only at a place `emit` put the 256 bytes of a set,
+            // plus a byte, all inside them; the code and the record of each
             // rule it calls, both kept by this program as long as it lives,
             // the code having the signature the call gives it since a
             // checked plan passes each rule as many arguments as it takes;
@@ -782,6 +844,10 @@ impl Program {
                     most: bounds.decoded,
                 }),
                 emit::FAIL => Ok(None),
+                // `decode` says which function it was where it gives this.
+                emit::BROKEN => host
+                    .broken
+                    .map_or(Ok(None), |broken| Err(Error::Function(broken))),
                 end => {
                     // SAFETY: the code wrote the four fields of every span
                     // below `span_len`, which it never raises past

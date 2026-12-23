@@ -4,6 +4,7 @@
 //! not to be fast. Generated code is checked against it.
 
 use super::explain::{Reason, Step as Named};
+use super::function::{Broken, Functions};
 use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
 use super::{
     Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, PlanError, Rule,
@@ -142,6 +143,8 @@ pub enum Error {
     /// The streams of the run were to hold more than their bound, `most`,
     /// in bytes.
     TooMuchDecoded { most: u64 },
+    /// The run came to a function that it was not given, or that panicked.
+    Function(Broken),
 }
 
 impl fmt::Display for Error {
@@ -152,6 +155,7 @@ impl fmt::Display for Error {
             Error::TooManyFields => write!(f, "more than {MAX_FIELDS} fields"),
             Error::TooManySteps { most } => write!(f, "more than {most} steps"),
             Error::TooMuchDecoded { most } => write!(f, "more than {most} bytes decoded"),
+            Error::Function(broken) => write!(f, "{broken}"),
         }
     }
 }
@@ -192,31 +196,46 @@ pub fn run_bounded(
     input: &[u8],
     most: u64,
 ) -> (Result<Option<Parsed>, Error>, Work, u64) {
+    run_with(plan, input, most, &Functions::new())
+}
+
+/// As [`run_bounded`], with the functions that the plan names: a run that
+/// comes to one that is not there ends with [`Error::Function`].
+pub fn run_with(
+    plan: &Plan,
+    input: &[u8],
+    most: u64,
+    functions: &Functions,
+) -> (Result<Option<Parsed>, Error>, Work, u64) {
     let bounds = Bounds {
         steps: most,
+        functions,
         ..Bounds::usual(input)
     };
     let ran = run_watched(plan, input, bounds, Plain);
     (ran.answer, ran.work, ran.steps)
 }
 
-/// What a run may not pass.
+/// What a run may not pass, and the functions it may call.
 #[derive(Clone, Copy)]
-pub(super) struct Bounds {
+pub(super) struct Bounds<'a> {
     /// Fields recorded at once.
     pub fields: usize,
     pub steps: u64,
     /// Bytes that the streams hold, all together.
     pub decoded: u64,
+    pub functions: &'a Functions,
 }
 
-impl Bounds {
-    /// Those of a run whose caller gives none.
-    pub fn usual(input: &[u8]) -> Bounds {
+impl Bounds<'_> {
+    /// Those of a run whose caller gives none, which has no function.
+    pub fn usual(input: &[u8]) -> Bounds<'static> {
+        static NONE: Functions = Functions::new();
         Bounds {
             fields: MAX_FIELDS,
             steps: most_steps(input.len()),
             decoded: most_decoded(input.len()),
+            functions: &NONE,
         }
     }
 }
@@ -233,7 +252,12 @@ pub(super) struct Ran<W> {
 
 /// The one run of a plan, watched or not: a run that is watched does what
 /// the plain one does and no other thing, so both give the same answer.
-pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, watch: W) -> Ran<W> {
+pub(super) fn run_watched<W: Watch>(
+    plan: &Plan,
+    input: &[u8],
+    bounds: Bounds<'_>,
+    watch: W,
+) -> Ran<W> {
     let depths = match plan.depths() {
         Ok(depths) => depths,
         Err(error) => {
@@ -260,6 +284,8 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
         work: Work::default(),
         watch,
         streams: Streams::new(input.len(), bounds.decoded),
+        functions: bounds.functions,
+        broken: None,
         here: Here {
             stream: None,
             start: 0,
@@ -275,6 +301,7 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
         slots => machine.rule::<false, [i64]>(first, &mut vec![0; slots], 0, end, 0),
     };
     let mut streams = machine.streams.into_list();
+    let broken = machine.broken.map(Error::Function);
     let answer = match step {
         Ok(end) => Ok(Some(Parsed {
             end,
@@ -288,6 +315,8 @@ pub(super) fn run_watched<W: Watch>(plan: &Plan, input: &[u8], bounds: Bounds, w
         Err(Stop::TooMuch) => Err(Error::TooMuchDecoded {
             most: bounds.decoded,
         }),
+        // It is kept where the run is abandoned so, and nowhere else.
+        Err(Stop::Broken) => broken.map_or(Ok(None), Err),
     };
     Ran {
         answer,
@@ -356,6 +385,9 @@ enum Stop {
     TooLong,
     /// The whole run is abandoned: its streams would hold too much.
     TooMuch,
+    /// The whole run is abandoned: a function ended it, as
+    /// [`Machine::broken`] says.
+    Broken,
 }
 
 type Step = Result<usize, Stop>;
@@ -454,6 +486,9 @@ struct Machine<'a, W> {
     work: Work,
     watch: W,
     streams: Streams,
+    functions: &'a Functions,
+    /// The function that ended the run, and how.
+    broken: Option<Broken>,
     here: Here,
 }
 
@@ -781,26 +816,8 @@ impl<W: Watch> Machine<'_, W> {
         slots: &mut F,
         at: Place,
     ) -> Step {
-        let how = match decoder {
-            Decoder::Xor(key) => How::Xor(self.num::<S, F>(key, slots, at)),
-            Decoder::XorBytes(key) => How::Key(key),
-            Decoder::XorAt { pos, len } => How::KeyAt {
-                pos: self.num::<S, F>(pos, slots, at),
-                len: self.num::<S, F>(len, slots, at),
-            },
-            Decoder::Rotate(by) => How::Rotate(self.num::<S, F>(by, slots, at)),
-            Decoder::Codec(codec) => How::Codec(*codec),
-        };
+        let index = self.stream::<S, F>(decoder, slots, at)?;
         let (pos, limit) = (at.pos as u64, at.limit as u64);
-        let decoded = self
-            .streams
-            .decode(self.input, how, pos, limit, &mut self.left);
-        let index = match decoded {
-            Ok(Ok(index)) => index,
-            Ok(Err(why)) => return self.fail(at.pos, || Reason::Undecoded(why)),
-            Err(Over::Steps) => return Err(Stop::TooLong),
-            Err(Over::Bytes) => return Err(Stop::TooMuch),
-        };
         let stream = self.streams.get(index);
         let (start, len) = (stream.start as usize, stream.bytes.len());
         self.work.bytes += (limit - pos) + len as u64;
@@ -828,6 +845,50 @@ impl<W: Watch> Machine<'_, W> {
         self.here = outer;
         step?;
         Ok(at.limit)
+    }
+
+    /// Decodes a view into a new stream and gives its place in the list.
+    /// Out of line, as [`Machine::give`] is: the frame of
+    /// [`Machine::decode`] holds nothing of this while its body runs.
+    #[inline(never)]
+    fn stream<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        decoder: &Decoder,
+        slots: &F,
+        at: Place,
+    ) -> Step {
+        let num = |value: &Num| self.num::<S, F>(value, slots, at);
+        let args: Vec<_>;
+        let how = match decoder {
+            Decoder::Xor(key) => How::Xor(num(key)),
+            Decoder::XorBytes(key) => How::Key(key),
+            Decoder::XorAt { pos, len } => How::KeyAt {
+                pos: num(pos),
+                len: num(len),
+            },
+            Decoder::Rotate(by) => How::Rotate(num(by)),
+            Decoder::Codec(codec) => How::Codec(*codec),
+            Decoder::Function { name, args: given } => {
+                args = given.iter().map(|arg| arg.arg(num(arg.num()))).collect();
+                How::Function {
+                    functions: self.functions,
+                    name,
+                    args: &args,
+                }
+            }
+        };
+        let (pos, limit) = (at.pos as u64, at.limit as u64);
+        let decoded = (self.streams).decode(self.input, how, pos, limit, &mut self.left);
+        match decoded {
+            Ok(Ok(index)) => Ok(index),
+            Ok(Err(why)) => self.fail(at.pos, || Reason::Undecoded(why)),
+            Err(Over::Steps) => Err(Stop::TooLong),
+            Err(Over::Bytes) => Err(Stop::TooMuch),
+            Err(Over::Function(broken)) => {
+                self.broken = Some(broken);
+                Err(Stop::Broken)
+            }
+        }
     }
 
     /// The bytes of a view: those of the stream being read.

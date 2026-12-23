@@ -1133,7 +1133,7 @@ fn a_report_tells_apart_what_needs_values() {
     let plain = "meta:\n  id: plain\nseq:\n  - id: a\n    type: u1\n";
     let takes = "meta:\n  id: takes\nparams:\n  - id: n\n    type: u1\nseq:\n  - id: a\n";
     let sized = format!("{takes}    size: n\n");
-    let own = "    size: 1\n    process: mine\n";
+    let own = "    size: 1\n    process: mine([])\n";
     let refused = format!("{}{own}", plain.replace("    type: u1\n", ""));
     let both = format!("{takes}{own}");
     let files = [
@@ -1166,7 +1166,7 @@ fn a_report_tells_apart_what_needs_values() {
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `process/custom` | 1 | 1 | 1 |
+| `process/argument that is an empty list` | 1 | 1 | 1 |
 
 ## Descriptions
 
@@ -1174,8 +1174,8 @@ fn a_report_tells_apart_what_needs_values() {
 |---|---:|---:|---:|---|
 | `a.ksy` | 1 | 1 | 0 | |
 | `b.ksy` | | | | needs values for its parameters |
-| `c.ksy` | | | | `process/custom` |
-| `d.ksy` | | | | needs values for its parameters, `process/custom` |
+| `c.ksy` | | | | `process/argument that is an empty list` |
+| `d.ksy` | | | | needs values for its parameters, `process/argument that is an empty list` |
 ";
     assert_eq!(report(&dir.0), expected);
     // Nothing is said of them when there are none.

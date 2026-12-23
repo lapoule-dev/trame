@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1393, of which 1383 hold
-- Asserts that the data alone does not settle: 331, of which the engines confirm 305
+- Asserts judged on bytes that were read: 1405, of which 1393 hold
+- Asserts that the data alone does not settle: 333, of which the engines confirm 305
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 6 |
-| not judged | 3 |
-| passes | 309 |
+| refused | 2 |
+| not judged | 4 |
+| passes | 312 |
 
 ## What stands in the way
 
@@ -35,7 +35,6 @@ be lowered.
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `process/custom` | 4 | 4 |
 | `type/not found` | 2 | 2 |
 
 ## The engines disagree
@@ -98,7 +97,7 @@ None.
 
 | What is not evaluated | Specifications | Asserts |
 |---|---:|---:|
-| `instance that the parser leaves unread` | 2 | 7 |
+| `instance that the parser leaves unread` | 3 | 9 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_dir` | 1 | 1 |
 
@@ -106,7 +105,7 @@ None.
 
 | Construct | Specifications | Asserts |
 |---|---:|---:|
-| `process/decoded bytes read from outside` | 2 | 7 |
+| `process/decoded bytes read from outside` | 3 | 9 |
 | `expr/array: max of strings` | 2 | 2 |
 | `expr/array: min of strings` | 2 | 2 |
 | `expr/element of a list of floats written out` | 1 | 4 |
@@ -314,16 +313,16 @@ that the engines do not confirm, for the constructs named after.
 | `process_coerce_switch` | passes | 3 of 3 | 0 |  |
 | `process_coerce_usertype1` | passes | 4 of 4 | 0 |  |
 | `process_coerce_usertype2` | passes | 4 of 4 | 0 |  |
-| `process_custom` | refused | - | 0 | `process/custom` |
-| `process_custom_no_args` | refused | - | 0 | `process/custom` |
+| `process_custom` | passes | 3 of 3 | 0 |  |
+| `process_custom_no_args` | passes | 1 of 1 | 0 |  |
 | `process_repeat_bytes` | passes | 2 of 2 | 0 |  |
 | `process_repeat_usertype` | passes | 4 of 4 | 0 |  |
-| `process_repeat_usertype_dynarg_custom` | refused | - | 0 | `process/custom` |
+| `process_repeat_usertype_dynarg_custom` | not judged | 3 of 5 | 0 | instance that the parser leaves unread |
 | `process_repeat_usertype_dynarg_rotate` | not judged | 6 of 11 | 0 | instance that the parser leaves unread |
 | `process_repeat_usertype_dynarg_xor` | not judged | 3 of 5 | 0 | instance that the parser leaves unread |
 | `process_rotate` | passes | 3 of 3 | 0 |  |
 | `process_struct_pad_term` | passes | 4 of 4 | 0 |  |
-| `process_term_struct` | refused | - | 0 | `process/custom` |
+| `process_term_struct` | passes | 3 of 3 | 0 |  |
 | `process_to_user` | passes | 1 of 1 | 0 |  |
 | `process_xor4_const` | passes | 2 of 2 | 0 |  |
 | `process_xor4_value` | passes | 2 of 2 | 0 |  |
