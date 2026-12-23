@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 183 (94.3 %)
-- Lowered with nothing left unread: 175 (90.2 %)
-- Refused: 11
+- Lowered: 184 (94.8 %)
+- Lowered with nothing left unread: 178 (91.8 %)
+- Refused: 10
 - Not read: 0
 
 ## What stands in the way
@@ -14,13 +14,11 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/parameters on the first type` | 3 | 3 | 2 |
+| `type/parameters on the first type` | 3 | 3 | 3 |
 | `expr/element of bytes` | 2 | 2 | 1 |
-| `expr/member of a parameter` | 2 | 2 | 0 |
 | `expr/method: substring` | 2 | 3 | 0 |
 | `expr/string: to_i` | 2 | 30 | 1 |
 | `expr/a float as a value` | 1 | 1 | 1 |
-| `expr/a structure as a value` | 1 | 1 | 0 |
 | `expr/bytes as a value` | 1 | 1 | 0 |
 | `expr/bytes: first` | 1 | 1 | 0 |
 | `expr/bytes: last` | 1 | 1 | 0 |
@@ -37,12 +35,10 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `expr/a structure as a value` | 2 | 3 | 1 |
 | `type/more than 32 values kept` | 2 | 6 | 1 |
 | `expr/array: max` | 1 | 1 | 1 |
 | `expr/element of an array` | 1 | 1 | 1 |
 | `expr/field that is not read yet` | 1 | 1 | 0 |
-| `expr/member of a parameter` | 1 | 1 | 0 |
 | `expr/string: length` | 1 | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 | 1 |
 
@@ -81,7 +77,7 @@
 | `common/vlq_base128_le.ksy` | 2 | 4 | 0 | |
 | `database/dbf.ksy` | 7 | 41 | 0 | |
 | `database/gettext_mo.ksy` | 9 | 28 | 0 | |
-| `database/sqlite3.ksy` | 3 | 33 | 1 | `expr/a structure as a value`, `expr/member of a parameter` |
+| `database/sqlite3.ksy` | 14 | 64 | 0 | |
 | `database/tsm.ksy` | 7 | 20 | 0 | |
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
 | `executable/dex.ksy` | 24 | 118 | 0 | |
@@ -143,7 +139,7 @@
 | `geospatial/shapefile_main.ksy` | 21 | 132 | 0 | |
 | `hardware/dtb.ksy` | 9 | 30 | 0 | |
 | `hardware/edid.ksy` | 4 | 55 | 0 | |
-| `hardware/mifare/mifare_classic.ksy` | 13 | 36 | 2 | `expr/a structure as a value` |
+| `hardware/mifare/mifare_classic.ksy` | 15 | 39 | 0 | |
 | `image/bmp.ksy` | 16 | 66 | 0 | |
 | `image/dicom.ksy` | 5 | 33 | 0 | |
 | `image/exif.ksy` | 33 | 59 | 0 | |
@@ -175,7 +171,7 @@
 | `macos/mac_os_resource_snd.ksy` | 9 | 45 | 0 | |
 | `macos/resource_compression/dcmp_0.ksy` | 12 | 27 | 0 | |
 | `macos/resource_compression/dcmp_1.ksy` | 9 | 14 | 0 | |
-| `macos/resource_compression/dcmp_2.ksy` | | | | `expr/member of a parameter`, `type/parameters on the first type` |
+| `macos/resource_compression/dcmp_2.ksy` | | | | `type/parameters on the first type` |
 | `macos/resource_compression/dcmp_variable_length_integer.ksy` | 1 | 3 | 0 | |
 | `macos/resource_fork.ksy` | 14 | 57 | 0 | |
 | `media/android_opengl_shaders_cache.ksy` | 5 | 19 | 0 | |
@@ -192,7 +188,7 @@
 | `media/quicktime_mov.ksy` | 9 | 48 | 0 | |
 | `media/standard_midi_file.ksy` | 16 | 39 | 0 | |
 | `media/stl.ksy` | 3 | 11 | 0 | |
-| `media/tracker_modules/fasttracker_xm_module.ksy` | | | | `expr/a structure as a value`, `expr/member of a parameter` |
+| `media/tracker_modules/fasttracker_xm_module.ksy` | 15 | 84 | 0 | |
 | `media/tracker_modules/s3m.ksy` | 13 | 72 | 0 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 21 | 84 | 0 | |

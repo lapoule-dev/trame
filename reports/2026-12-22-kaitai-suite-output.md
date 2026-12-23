@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1319, of which 1299 hold
-- Asserts that the data alone does not settle: 304, of which the engines confirm 145
+- Asserts judged on bytes that were read: 1364, of which 1345 hold
+- Asserts that the data alone does not settle: 331, of which the engines confirm 154
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 25 |
-| not judged | 7 |
-| passes | 286 |
+| refused | 12 |
+| not judged | 6 |
+| passes | 300 |
 
 ## What stands in the way
 
@@ -35,22 +35,13 @@ be lowered.
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| `expr/a structure as a value` | 5 | 3 |
-| `expr/an array as a value` | 4 | 1 |
 | `process/custom` | 4 | 4 |
-| `expr/array` | 3 | 1 |
 | `expr/bytes: length` | 3 | 1 |
 | `expr/bytes as a value` | 2 | 1 |
-| `expr/element of a parameter` | 2 | 0 |
-| `expr/member of a parameter` | 2 | 0 |
-| `expr/stream of a structure, other than its size` | 2 | 1 |
 | `type/not found` | 2 | 2 |
-| `expr/a stream as a value` | 1 | 0 |
 | `expr/bytes compared with no constant` | 1 | 0 |
 | `expr/bytes: size` | 1 | 1 |
-| `expr/cast to an array` | 1 | 0 |
 | `expr/element of bytes` | 1 | 1 |
-| `expr/parameter that is not an integer` | 1 | 0 |
 
 ## The engines disagree
 
@@ -111,7 +102,7 @@ None.
 
 | What is not evaluated | Specifications | Asserts |
 |---|---:|---:|
-| `instance that the parser leaves unread` | 3 | 8 |
+| `instance that the parser leaves unread` | 2 | 7 |
 | `` evaluator: no `to_s` on array `` | 2 | 4 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_dir` | 1 | 1 |
@@ -126,9 +117,10 @@ None.
 | Construct | Specifications | Asserts |
 |---|---:|---:|
 | `expr/a computed value compared with a string` | 9 | 28 |
+| `expr/element of an array` | 7 | 21 |
 | `expr/float` | 6 | 20 |
+| `expr/method: size` | 4 | 7 |
 | `expr/method: to_i` | 4 | 7 |
-| `expr/element of an array` | 3 | 7 |
 | `expr/method: to_s` | 3 | 7 |
 | `expr/method: length` | 3 | 4 |
 | `expr/string: length` | 3 | 3 |
@@ -140,7 +132,6 @@ None.
 | `expr/method: first` | 2 | 4 |
 | `expr/method: last` | 2 | 4 |
 | `expr/method: min` | 2 | 4 |
-| `expr/method: size` | 2 | 4 |
 | `expr/element of bytes` | 2 | 2 |
 | `expr/method: reverse` | 2 | 2 |
 | `expr/order of bytes` | 1 | 6 |
@@ -152,17 +143,16 @@ None.
 | `expr/bytes compared with no constant` | 1 | 2 |
 | `expr/bytes: last` | 1 | 2 |
 | `expr/bytes: max` | 1 | 2 |
+| `expr/cast to an array` | 1 | 2 |
 | `expr/element that is a float` | 1 | 2 |
 | `expr/element that is a string` | 1 | 2 |
 | `process/bytes compared with a constant` | 1 | 2 |
 | `expr/a string compared with no constant` | 1 | 1 |
-| `expr/a structure as a value` | 1 | 1 |
 | `expr/array` | 1 | 1 |
 | `expr/bytes: first` | 1 | 1 |
 | `expr/bytes: min` | 1 | 1 |
 | `expr/bytes: size` | 1 | 1 |
 | `expr/cast to bytes` | 1 | 1 |
-| `expr/member of a parameter` | 1 | 1 |
 | `expr/string` | 1 | 1 |
 | `expr/string: reverse` | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 |
@@ -238,7 +228,7 @@ that the engines do not confirm, for the constructs named after.
 | `enum_negative` | passes | 2 of 2 | 0 |  |
 | `enum_of_value_inst` | passes | 4 of 4 | 0 |  |
 | `enum_to_i` | passes | 8 of 8 | 1 | `expr/method: to_i` |
-| `enum_to_i_class_border_1` | not judged | 2 of 3 | 0 | instance that the parser leaves unread |
+| `enum_to_i_class_border_1` | passes | 3 of 3 | 0 |  |
 | `enum_to_i_invalid` | passes | 8 of 8 | 1 | `expr/method: to_i` |
 | `eof_exception_bits_be` | passes | - | 0 |  |
 | `eof_exception_bits_be2` | passes | - | 0 |  |
@@ -292,12 +282,12 @@ that the engines do not confirm, for the constructs named after.
 | `imports_abs` | passes | 2 of 2 | 0 |  |
 | `imports_abs_abs` | passes | 3 of 3 | 0 |  |
 | `imports_abs_rel` | passes | 3 of 3 | 0 |  |
-| `imports_cast_to_imported` | refused | - | 0 | `expr/a structure as a value` |
-| `imports_cast_to_imported2` | refused | - | 0 | `expr/a structure as a value` |
+| `imports_cast_to_imported` | passes | 2 of 2 | 0 |  |
+| `imports_cast_to_imported2` | passes | 2 of 2 | 0 |  |
 | `imports_circular_a` | passes | 5 of 5 | 0 |  |
-| `imports_params_def_array_usertype_imported` | refused | - | 0 | `expr/an array as a value` |
+| `imports_params_def_array_usertype_imported` | passes | 5 of 5 | 0 |  |
 | `imports_params_def_enum_imported` | passes | 4 of 4 | 2 | `enum/value not found` |
-| `imports_params_def_usertype_imported` | refused | - | 0 | `expr/a structure as a value` |
+| `imports_params_def_usertype_imported` | passes | 2 of 2 | 0 |  |
 | `imports_rel_1` | passes | 3 of 3 | 0 |  |
 | `index_sizes` | passes | 7 of 7 | 0 |  |
 | `index_to_param_eos` | passes | 7 of 7 | 0 |  |
@@ -314,7 +304,7 @@ that the engines do not confirm, for the constructs named after.
 | `integers` | passes | 20 of 20 | 0 |  |
 | `integers_double_overflow` | passes | 8 of 8 | 0 |  |
 | `integers_min_max` | passes | 28 of 28 | 0 |  |
-| `io_local_var` | refused | - | 0 | `expr/stream of a structure, other than its size` |
+| `io_local_var` | passes | 2 of 2 | 0 |  |
 | `js_signed_right_shift` | passes | 2 of 2 | 0 |  |
 | `meta_tags` | passes | - | 0 |  |
 | `meta_xref` | passes | - | 0 |  |
@@ -345,15 +335,15 @@ that the engines do not confirm, for the constructs named after.
 | `params_call` | passes | 3 of 3 | 0 |  |
 | `params_call_extra_parens` | passes | 1 of 1 | 0 |  |
 | `params_enum` | passes | 2 of 2 | 0 |  |
-| `params_pass_array_int` | refused | - | 0 | `expr/an array as a value`, `expr/cast to an array` |
-| `params_pass_array_io` | refused | - | 0 | `expr/array`, `expr/element of a parameter` |
-| `params_pass_array_str` | refused | - | 0 | `expr/an array as a value`, `expr/array` |
-| `params_pass_array_struct` | refused | - | 0 | `expr/array` |
-| `params_pass_array_usertype` | refused | - | 0 | `expr/an array as a value`, `expr/element of a parameter` |
+| `params_pass_array_int` | passes | 7 of 7 | 7 | `expr/cast to an array`, `expr/element of an array` |
+| `params_pass_array_io` | passes | 2 of 2 | 0 |  |
+| `params_pass_array_str` | passes | 7 of 7 | 7 | `expr/element of an array`, `expr/method: size` |
+| `params_pass_array_struct` | passes | 3 of 3 | 3 | `expr/element of an array`, `expr/method: size` |
+| `params_pass_array_usertype` | passes | 5 of 5 | 2 | `expr/element of an array` |
 | `params_pass_bool` | passes | 14 of 14 | 0 |  |
-| `params_pass_io` | refused | - | 0 | `expr/a stream as a value`, `expr/member of a parameter`, `expr/stream of a structure, other than its size` |
-| `params_pass_struct` | refused | - | 0 | `expr/a structure as a value`, `expr/parameter that is not an integer` |
-| `params_pass_usertype` | refused | - | 0 | `expr/a structure as a value`, `expr/member of a parameter` |
+| `params_pass_io` | passes | 2 of 2 | 0 |  |
+| `params_pass_struct` | passes | 4 of 4 | 0 |  |
+| `params_pass_usertype` | passes | 2 of 2 | 0 |  |
 | `position_abs` | passes | 2 of 2 | 0 |  |
 | `position_in_seq` | passes | 1 of 1 | 0 |  |
 | `position_to_end` | passes | 2 of 2 | 0 |  |

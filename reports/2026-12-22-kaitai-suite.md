@@ -36,7 +36,7 @@ first structure, then one more field, which matches only when the two
 sides are equal. The description that is judged is left as it is, so
 that `_root`, `_parent`, the size of a type and a cast mean there what
 they mean without the question (brief, section 14, point 62). That can
-be asked for 145 of the 304 asserts concerned; for the others the
+be asked for 154 of the 331 asserts concerned; for the others the
 output names the construct that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
@@ -47,17 +47,17 @@ the error expected: the 33 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 286 |
-| refused: the description is not lowered | 25 |
-| not judged: what could be judged holds, an assert could not be | 7 |
+| passes | 300 |
+| refused: the description is not lowered | 12 |
+| not judged: what could be judged holds, an assert could not be | 6 |
 | fails | 0 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 319 asserts on bytes that were read, 1 299 hold. Of the 286 that
-pass, 253 pass on values and 33 on an error expected.
+Of the 1 364 asserts on bytes that were read, 1 345 hold. Of the 300 that
+pass, 267 pass on values and 33 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -101,7 +101,20 @@ and compared with a constant (point 71): `str_encodings` and
 `str_encodings_default`, each not judged for two asserts of four whose
 text trame gave as bytes, and `valid_eq_str_encodings`, which was
 refused. Of `expr_str_encodings`, 6 asserts of 7 hold where 2 did,
-and the seventh is not judged.
+and the seventh is not judged. Fourteen more pass since a structure,
+a stream or an array is handed whole to a type, and the stream of a
+structure says where it stands (point 73). Thirteen were refused:
+the eight `params_pass_` specifications that hand a structure, a user
+type, a stream or an array; `imports_cast_to_imported` and
+`imports_cast_to_imported2`; `imports_params_def_usertype_imported`
+and `imports_params_def_array_usertype_imported`; and `io_local_var`.
+The fourteenth is `enum_to_i_class_border_1`, 3 asserts of 3, where
+one was not judged for an instance left unread. Three of the fourteen
+pass on the evaluator alone: every assert of
+`params_pass_array_int`, `params_pass_array_str` and
+`params_pass_array_struct` is on an element or on the size of an
+array, which no engine works out yet; the engines say only that the
+bytes match.
 
 ## What fails, by cause
 
@@ -119,15 +132,15 @@ causes of the nine others are fixed, and kept in the table.
 
 ## What stands in the way
 
-25 specifications are refused by the lowering. The first lines, with the
+12 specifications are refused by the lowering. The first lines, with the
 count of those that nothing else stops:
 
 | Construct | Specifications | Alone |
 |---|---:|---:|
-| A structure as a value | 5 | 3 |
-| An array as a value | 4 | 1 |
 | A `process` written outside the description | 4 | 4 |
-| A method of an array, the length of bytes | 3 each | 1 each |
+| The length of bytes | 3 | 1 |
+| Bytes as a value | 2 | 1 |
+| A type that no description defines | 2 | 2 |
 
 No `process` that Kaitai defines is refused any more.
 
@@ -163,10 +176,10 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 25 of the 286 rest in part on the evaluator alone, for a computed value
+- 29 of the 300 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
-- 20 asserts in 7 specifications are not judged: an instance left
-  unread (8); a text made from a list of numbers, which the evaluator
+- 19 asserts in 6 specifications are not judged: an instance left
+  unread (7); a text made from a list of numbers, which the evaluator
   does not do (4); a cast to a type of a choice (3); the order of bytes
   against a written list (5). Text in IBM437 and in Shift_JIS, which
   trame gave as bytes, is judged since point 71.

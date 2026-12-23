@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 305 (90.0 %)
-- Lowered with nothing left unread: 302 (89.1 %)
-- Refused: 34
+- Lowered: 318 (93.8 %)
+- Lowered with nothing left unread: 316 (93.2 %)
+- Refused: 21
 - Not read: 0
 
 ## What stands in the way
@@ -15,22 +15,13 @@
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
 | `type/parameters on the first type` | 7 | 7 | 7 |
-| `expr/a structure as a value` | 5 | 5 | 3 |
-| `expr/an array as a value` | 4 | 4 | 1 |
 | `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
-| `expr/array` | 3 | 3 | 1 |
 | `expr/bytes: length` | 3 | 3 | 1 |
 | `expr/bytes as a value` | 2 | 2 | 1 |
-| `expr/element of a parameter` | 2 | 3 | 0 |
-| `expr/member of a parameter` | 2 | 2 | 0 |
-| `expr/stream of a structure, other than its size` | 2 | 2 | 1 |
-| `expr/a stream as a value` | 1 | 1 | 0 |
 | `expr/bytes compared with no constant` | 1 | 1 | 0 |
 | `expr/bytes: size` | 1 | 1 | 1 |
-| `expr/cast to an array` | 1 | 1 | 0 |
 | `expr/element of bytes` | 1 | 1 | 1 |
-| `expr/parameter that is not an integer` | 1 | 1 | 0 |
 
 ## What keeps instances unread
 
@@ -39,7 +30,6 @@
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | `process/decoded bytes read from outside` | 2 | 7 | 2 |
-| `expr/a structure as a value` | 1 | 1 | 1 |
 
 ## Descriptions
 
@@ -111,7 +101,7 @@
 | `enum_negative.ksy` | 1 | 2 | 0 | |
 | `enum_of_value_inst.ksy` | 1 | 2 | 0 | |
 | `enum_to_i.ksy` | 1 | 2 | 0 | |
-| `enum_to_i_class_border_1.ksy` | 1 | 2 | 1 | `expr/a structure as a value` |
+| `enum_to_i_class_border_1.ksy` | 3 | 3 | 0 | |
 | `enum_to_i_class_border_2.ksy` | | | | `type/parameters on the first type` |
 | `enum_to_i_invalid.ksy` | 1 | 2 | 0 | |
 | `eof_exception_bits_be.ksy` | 1 | 2 | 0 | |
@@ -168,13 +158,13 @@
 | `imports_abs.ksy` | 3 | 6 | 0 | |
 | `imports_abs_abs.ksy` | 3 | 5 | 0 | |
 | `imports_abs_rel.ksy` | 3 | 5 | 0 | |
-| `imports_cast_to_imported.ksy` | | | | `expr/a structure as a value` |
-| `imports_cast_to_imported2.ksy` | | | | `expr/a structure as a value` |
+| `imports_cast_to_imported.ksy` | 3 | 3 | 0 | |
+| `imports_cast_to_imported2.ksy` | 3 | 3 | 0 | |
 | `imports_circular_a.ksy` | 2 | 4 | 0 | |
 | `imports_circular_b.ksy` | 2 | 4 | 0 | |
-| `imports_params_def_array_usertype_imported.ksy` | | | | `expr/an array as a value` |
+| `imports_params_def_array_usertype_imported.ksy` | 3 | 4 | 0 | |
 | `imports_params_def_enum_imported.ksy` | 3 | 4 | 0 | |
-| `imports_params_def_usertype_imported.ksy` | | | | `expr/a structure as a value` |
+| `imports_params_def_usertype_imported.ksy` | 3 | 3 | 0 | |
 | `imports_rel_1.ksy` | 3 | 5 | 0 | |
 | `index_sizes.ksy` | 1 | 5 | 0 | |
 | `index_to_param_eos.ksy` | 2 | 6 | 0 | |
@@ -191,7 +181,7 @@
 | `integers.ksy` | 1 | 27 | 0 | |
 | `integers_double_overflow.ksy` | 2 | 12 | 0 | |
 | `integers_min_max.ksy` | 3 | 18 | 0 | |
-| `io_local_var.ksy` | | | | `expr/stream of a structure, other than its size` |
+| `io_local_var.ksy` | 3 | 5 | 0 | |
 | `js_signed_right_shift.ksy` | 1 | 0 | 0 | |
 | `ks_path/for_abs_imports/imported_and_abs.ksy` | 2 | 3 | 0 | |
 | `ks_path/for_abs_imports/imported_and_rel.ksy` | 2 | 3 | 0 | |
@@ -232,15 +222,15 @@
 | `params_def_enum_imported.ksy` | | | | `type/parameters on the first type` |
 | `params_def_usertype_imported.ksy` | | | | `type/parameters on the first type` |
 | `params_enum.ksy` | 2 | 2 | 0 | |
-| `params_pass_array_int.ksy` | | | | `expr/an array as a value`, `expr/cast to an array` |
-| `params_pass_array_io.ksy` | | | | `expr/array`, `expr/element of a parameter` |
-| `params_pass_array_str.ksy` | | | | `expr/an array as a value`, `expr/array` |
-| `params_pass_array_struct.ksy` | | | | `expr/array` |
-| `params_pass_array_usertype.ksy` | | | | `expr/an array as a value`, `expr/element of a parameter` |
+| `params_pass_array_int.ksy` | 2 | 4 | 0 | |
+| `params_pass_array_io.ksy` | 3 | 4 | 0 | |
+| `params_pass_array_str.ksy` | 2 | 4 | 0 | |
+| `params_pass_array_struct.ksy` | 4 | 5 | 0 | |
+| `params_pass_array_usertype.ksy` | 3 | 6 | 0 | |
 | `params_pass_bool.ksy` | 3 | 10 | 0 | |
-| `params_pass_io.ksy` | | | | `expr/a stream as a value`, `expr/member of a parameter`, `expr/stream of a structure, other than its size` |
-| `params_pass_struct.ksy` | | | | `expr/a structure as a value`, `expr/parameter that is not an integer` |
-| `params_pass_usertype.ksy` | | | | `expr/a structure as a value`, `expr/member of a parameter` |
+| `params_pass_io.ksy` | 4 | 4 | 0 | |
+| `params_pass_struct.ksy` | 4 | 5 | 0 | |
+| `params_pass_usertype.ksy` | 3 | 4 | 0 | |
 | `position_abs.ksy` | 3 | 3 | 0 | |
 | `position_in_seq.ksy` | 3 | 4 | 0 | |
 | `position_to_end.ksy` | 3 | 3 | 0 | |
