@@ -1,8 +1,9 @@
 //! The remainder of floats in a plan: its one definition, held against
-//! results worked out apart from this crate and against the remainder of
-//! integers, the key of a unit that holds it, and the reference engine on
-//! bytes.
+//! results worked out apart from this crate, against the remainder of
+//! integers and against the expression language; the key of a unit that
+//! holds it; and the reference engine on bytes.
 
+use trame_core::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use trame_core::plan::build::*;
 use trame_core::plan::{NAN, NumOp, Op, Plan, Rule, float_remainder, run};
 use trame_core::prim::Prim;
@@ -98,6 +99,46 @@ fn the_remainder_of_floats_rounds_as_that_of_integers() {
             assert_eq!(left * 16.0, NumOp::Rem.apply(a, b) as f64, "{a} % {b}");
         }
     }
+}
+
+struct Nothing;
+
+impl Env for Nothing {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        Err(EvalError::UnknownName(name.into()))
+    }
+}
+
+#[test]
+fn the_expression_language_leaves_the_same_of_a_float() {
+    let left = |a: Expr, b: Expr| {
+        let rem = Expr::Binary(BinOp::Rem, Box::new(a), Box::new(b));
+        match eval(&rem, &Nothing) {
+            Ok(Value::Float(left)) if left.is_nan() => NAN as u64,
+            Ok(Value::Float(left)) => left.to_bits(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let above = [0.0, 1.0, 0.1, 2.5, 7.0, 1e300, LEAST, INF];
+    let floats = above.into_iter().chain(above.map(|float| -float));
+    let floats: Vec<f64> = floats.chain([f64::NAN]).collect();
+    for a in &floats {
+        for b in &floats {
+            let said = left(Expr::Float(*a), Expr::Float(*b));
+            assert_eq!(said, apply(*a, *b), "{a} % {b}");
+        }
+        // An integer beside a float is the float nearest to it, 0 too.
+        for integer in [-7_i32, 0, 3] {
+            let float = f64::from(integer);
+            let int = || Expr::Int(integer.into());
+            assert_eq!(left(int(), Expr::Float(*a)), apply(float, *a));
+            assert_eq!(left(Expr::Float(*a), int()), apply(*a, float));
+        }
+    }
+    // Two integers have the remainder of integers, and none by zero.
+    let rem = |a, b| Expr::Binary(BinOp::Rem, Box::new(Expr::Int(a)), Box::new(Expr::Int(b)));
+    assert_eq!(eval(&rem(-7, 3), &Nothing), Ok(Value::Int(2)));
+    assert_eq!(eval(&rem(7, 0), &Nothing), Err(EvalError::DivisionByZero));
 }
 
 fn rule(op: NumOp) -> Rule {

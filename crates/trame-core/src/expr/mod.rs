@@ -15,7 +15,8 @@
 //! `.as<type>`).
 //!
 //! Integers are exact (`i128`, every operation checked). `/` and `%` on
-//! integers are floored: the remainder has the sign of the divisor.
+//! integers are floored: the remainder has the sign of the divisor, and so
+//! has that of floats, which never fails.
 
 /// Deepest expression tree the parser builds and the evaluator walks. Both
 /// recurse, so this bound keeps hostile input from overflowing the stack.

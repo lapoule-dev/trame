@@ -1521,7 +1521,6 @@ const GAPS: &[&str] = &[
     r#"data: "a" "b""#,
     r#"data: "a".to_b("ASCII")"#,
     "data: .5",
-    "data: f % 1",
     r#"data: s.to_b("UTF-8") == [65,98,99,65]"#,
     r#"data: b == s.to_b("UTF-8") or true"#,
     "data: [n+0] < [3]",
