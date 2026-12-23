@@ -4,12 +4,13 @@
 //!
 //! What a hash covers is the parameters, the sequence and the instances of
 //! a type, in order, with every name that an expression or the data can
-//! use. It does not cover the id of the type, the ids of types and enums
-//! (a reference is written as what it refers to), the types and enums that
-//! nothing refers to, the imports, or the file a type stands in. What a
-//! type inherits (byte order, bit order, encoding) is written where it is
-//! used. A byte order chosen by a value is also written for the type that
-//! declares it, which reads nothing when no case holds.
+//! use. It does not cover the evidence for any node, the id of the type,
+//! the ids of types and enums (a reference is written as what it refers
+//! to), the types and enums that nothing refers to, the imports, or the
+//! file a type stands in. What a type inherits (byte order, bit order,
+//! encoding) is written where it is used. A byte order chosen by a value is
+//! also written for the type that declares it, which reads nothing when no
+//! case holds.
 //!
 //! Types that refer to each other, in cycles, form a component, and
 //! components are hashed callees first. The hash of a type is that of the
@@ -23,19 +24,24 @@
 //! writing recurses over the nesting of one expression, which the parser of
 //! [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`], and of one switch,
 //! whose cases are never switches. A structure built by hand that nests
-//! either deeper is recursed over as deep.
+//! either deeper is recursed over as deep. Text that nests in one field
+//! ([`super::Text`]) is recursed over to [`MAX_TEXT_DEPTH`]; what is deeper
+//! is put aside and written after the type, in the order it was met.
 //!
 //! The writing is fixed: one byte says what comes, and whatever has a
 //! length is preceded by it, so no two structures are written the same way.
 //! Changing it changes every hash: what was cached then starts again from
 //! nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
+use super::enrich::to_bitmap;
+use super::store::MAX_TEXT_DEPTH;
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path, Process,
-    Repeat, Size, Switch, Terminator, Valid, ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
+    Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat, Setting,
+    Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -59,6 +65,8 @@ impl Hashes {
                     ty,
                     enums: &mut enums,
                     writing: Writing::default(),
+                    depth: 0,
+                    deeper: VecDeque::new(),
                 };
                 writer.ty();
                 writer.writing
@@ -75,6 +83,13 @@ impl Hashes {
 
     pub fn get(&self, ty: usize) -> Hash {
         self.of[ty]
+    }
+
+    /// The description whose root has this hash: what a
+    /// [`super::What::Composite`] refers to.
+    pub fn root(&self, tree: &Tree, hash: Hash) -> Option<usize> {
+        let is = |&root: &usize| self.of[root] == hash;
+        tree.roots().iter().copied().find(is)
     }
 }
 
@@ -98,6 +113,8 @@ pub(super) fn cast_target(tree: &Tree, ty: usize, written: &str) -> Option<usize
         ty,
         enums: &mut HashMap::new(),
         writing: Writing::default(),
+        depth: 0,
+        deeper: VecDeque::new(),
     };
     writer.cast(written);
     writer.writing.holes.first().map(|&(_, target)| target)
@@ -110,6 +127,8 @@ pub(super) fn sizeof_target(tree: &Tree, ty: usize, name: &str) -> Option<usize>
         ty,
         enums: &mut HashMap::new(),
         writing: Writing::default(),
+        depth: 0,
+        deeper: VecDeque::new(),
     };
     writer.named(name)
 }
@@ -240,9 +259,13 @@ struct Writer<'w, 'a> {
     /// The hash of each enum met, by its address in the library.
     enums: &'w mut HashMap<usize, Hash>,
     writing: Writing,
+    /// How deep the text being written is in the texts of its field.
+    depth: usize,
+    /// Texts at [`MAX_TEXT_DEPTH`], still to be written.
+    deeper: VecDeque<&'a Text>,
 }
 
-impl Writer<'_, '_> {
+impl<'a> Writer<'_, 'a> {
     fn ty(&mut self) {
         let ty = self.tree.nodes()[self.ty].ty;
         // A type that declares how the order is chosen chooses it, whatever
@@ -257,6 +280,9 @@ impl Writer<'_, '_> {
         self.list(&ty.params, Self::param);
         self.list(&ty.seq, Self::attr);
         self.list(&ty.instances, Self::instance);
+        while let Some(text) = self.deeper.pop_front() {
+            self.content(text);
+        }
     }
 
     // Pieces.
@@ -269,9 +295,12 @@ impl Writer<'_, '_> {
         self.tag(u8::from(flag));
     }
 
+    fn word(&mut self, word: u64) {
+        self.writing.out.extend_from_slice(&word.to_le_bytes());
+    }
+
     fn count(&mut self, count: usize) {
-        let word = (count as u64).to_le_bytes();
-        self.writing.out.extend_from_slice(&word);
+        self.word(count as u64);
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -283,7 +312,11 @@ impl Writer<'_, '_> {
         self.bytes(text.as_bytes());
     }
 
-    fn option<T: ?Sized>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+    fn option<'x, T: ?Sized>(
+        &mut self,
+        value: Option<&'x T>,
+        write: impl FnOnce(&mut Self, &'x T),
+    ) {
         match value {
             None => self.tag(0),
             Some(value) => {
@@ -293,7 +326,7 @@ impl Writer<'_, '_> {
         }
     }
 
-    fn list<T>(&mut self, items: &[T], mut write: impl FnMut(&mut Self, &T)) {
+    fn list<'x, T>(&mut self, items: &'x [T], mut write: impl FnMut(&mut Self, &'x T)) {
         self.count(items.len());
         items.iter().for_each(|item| write(self, item));
     }
@@ -354,6 +387,8 @@ impl Writer<'_, '_> {
             ty: self.ty,
             enums: &mut *self.enums,
             writing: Writing::default(),
+            depth: 0,
+            deeper: VecDeque::new(),
         };
         writer.bytes(b"trame enum 1\n");
         writer.list(&values, |writer, (value, label)| {
@@ -438,7 +473,7 @@ impl Writer<'_, '_> {
         }
     }
 
-    fn attr(&mut self, attr: &Attr) {
+    fn attr(&mut self, attr: &'a Attr) {
         let Attr {
             id,
             what,
@@ -449,7 +484,17 @@ impl Writer<'_, '_> {
             repeat,
             cond,
             parent,
+            relation,
+            layers,
+            evidence: _,
         } = attr;
+        // What Kaitai cannot say comes first, under a tag that starts no
+        // field without it: such a field is written as it always was.
+        if relation.is_some() || !layers.is_empty() {
+            self.tag(2);
+            self.option(relation.as_ref(), Self::relation);
+            self.list(layers, Self::layer);
+        }
         self.option(id.as_deref(), Self::text);
         self.what(what);
         self.option(extent.as_ref(), Self::extent);
@@ -461,7 +506,7 @@ impl Writer<'_, '_> {
         self.option(parent.as_ref(), Self::expr);
     }
 
-    fn what(&mut self, what: &What) {
+    fn what(&mut self, what: &'a What) {
         match what {
             What::Magic(fixed) => {
                 self.tag(0);
@@ -493,14 +538,55 @@ impl Writer<'_, '_> {
                 self.type_ref(path);
                 self.list(args, Self::expr);
             }
+            // As a use of a type that is written here is, its hash filled.
+            What::Composite { hash, args } => {
+                self.writing.out.extend_from_slice(&[5, 0, 0]);
+                self.writing.out.extend_from_slice(hash.bytes());
+                self.list(args, Self::expr);
+            }
             What::Switch(choice) => {
                 self.tag(6);
                 self.switch(choice, Self::what);
             }
+            What::Opaque => self.tag(7),
+            What::Text(text) => {
+                self.tag(8);
+                if self.depth < MAX_TEXT_DEPTH {
+                    self.content(text);
+                } else {
+                    self.tag(4);
+                    self.deeper.push_back(text);
+                }
+            }
         }
     }
 
-    fn switch<T>(&mut self, choice: &Switch<T>, mut write: impl FnMut(&mut Self, &T)) {
+    fn content(&mut self, text: &'a Text) {
+        self.depth += 1;
+        match text {
+            Text::Run { set, min, max } => {
+                self.tag(0);
+                self.writing.out.extend_from_slice(&to_bitmap(*set));
+                self.word(*min);
+                self.option(max.as_ref(), |writer, max| writer.word(*max));
+            }
+            Text::Choice(alternatives) => {
+                self.tag(1);
+                self.list(alternatives, Self::attr);
+            }
+            Text::Ahead(what) => {
+                self.tag(2);
+                self.what(what);
+            }
+            Text::Not(what) => {
+                self.tag(3);
+                self.what(what);
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn switch<'x, T>(&mut self, choice: &'x Switch<T>, mut write: impl FnMut(&mut Self, &'x T)) {
         let Switch { on, cases } = choice;
         self.expr(on);
         self.list(cases, |writer, (key, case)| {
@@ -646,10 +732,108 @@ impl Writer<'_, '_> {
                 self.tag(2);
                 self.expr(ended);
             }
+            Repeat::Many { min } => {
+                self.tag(3);
+                self.word(*min);
+            }
         }
     }
 
-    fn instance(&mut self, instance: &Instance) {
+    fn relation(&mut self, relation: &Relation) {
+        let Relation {
+            of,
+            value,
+            evidence: _,
+        } = relation;
+        self.list(of, Self::quantity);
+        self.expr(value);
+    }
+
+    fn quantity(&mut self, quantity: &Quantity) {
+        match quantity {
+            Quantity::Len(region) => {
+                self.tag(0);
+                self.region(region);
+            }
+            Quantity::Count(of) => {
+                self.tag(1);
+                self.expr(of);
+            }
+            Quantity::Offset(of) => {
+                self.tag(2);
+                self.expr(of);
+            }
+            Quantity::Checksum { algorithm, region } => {
+                self.tag(3);
+                self.tag(match algorithm {
+                    Algorithm::Crc32 => 0,
+                    Algorithm::Adler32 => 1,
+                    Algorithm::Sum => 2,
+                });
+                self.region(region);
+            }
+        }
+    }
+
+    fn layer(&mut self, layer: &Layer) {
+        let Layer {
+            codec,
+            level,
+            evidence: _,
+        } = layer;
+        self.codec(*codec);
+        match level {
+            Level::Exact(settings) => {
+                self.tag(0);
+                self.list(settings, Self::setting);
+            }
+            Level::Tree => self.tag(1),
+            Level::Frozen => self.tag(2),
+        }
+    }
+
+    fn codec(&mut self, codec: Codec) {
+        self.tag(match codec {
+            Codec::Base64(_) => 0,
+            Codec::Hex => 1,
+            Codec::Zlib => 2,
+            Codec::Gzip => 3,
+            Codec::Deflate => 4,
+            Codec::Lz4 => 5,
+            Codec::Zstd => 6,
+            Codec::Json => 7,
+            Codec::Yaml => 8,
+        });
+        if let Codec::Base64(alphabet) = codec {
+            self.tag(match alphabet {
+                Alphabet::Standard => 0,
+                Alphabet::Url => 1,
+            });
+        }
+    }
+
+    fn setting(&mut self, setting: &Setting) {
+        let Setting { knob, value } = setting;
+        self.tag(match knob {
+            Knob::Padding => 0,
+            Knob::LineWidth => 1,
+            Knob::LineEnd => 2,
+            Knob::Upper => 3,
+            Knob::Effort => 4,
+            Knob::Window => 5,
+            Knob::Memory => 6,
+            Knob::Strategy => 7,
+        });
+        self.option(value.as_ref(), Self::expr);
+    }
+
+    fn region(&mut self, region: &Region) {
+        let Region { first, last } = region;
+        self.expr(first);
+        self.expr(last);
+    }
+
+    fn instance(&mut self, instance: &'a Instance) {
         let Instance { id, body } = instance;
         self.text(id);
         match body {
@@ -657,6 +841,7 @@ impl Writer<'_, '_> {
                 value,
                 enum_name,
                 cond,
+                evidence: _,
             } => {
                 self.tag(0);
                 self.expr(value);
@@ -853,20 +1038,10 @@ mod tests {
         let path = path.iter().map(|part| part.to_string()).collect();
         Type {
             id: id.into(),
-            seq: vec![Attr {
-                id: None,
-                what: What::User {
-                    path,
-                    args: Vec::new(),
-                },
-                extent: None,
-                process: None,
-                enum_name: None,
-                valid: None,
-                repeat: None,
-                cond: None,
-                parent: None,
-            }],
+            seq: vec![Attr::new(What::User {
+                path,
+                args: Vec::new(),
+            })],
             types,
             ..Type::default()
         }

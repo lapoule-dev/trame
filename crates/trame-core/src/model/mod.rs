@@ -17,16 +17,24 @@
 //! What the model keeps is structure. Documentation, titles, licences and
 //! cross-references of a description are not part of it.
 //!
-//! The enrichments of the brief (section 5.2: stated relations, checksums,
-//! opaque regions, text, layers, composites, evidence) are not here yet.
+//! What Kaitai's grammar cannot say (brief, section 5.2) is in [`enrich`]. A
+//! structure that uses none of it means what it means in Kaitai.
 
 use crate::expr::Expr;
+use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
 pub mod deps;
+pub mod enrich;
 pub mod hash;
+pub mod known;
 pub mod store;
 pub mod tree;
+
+pub use enrich::{
+    Algorithm, Alphabet, Codec, Evidence, Knob, Layer, Level, Quantity, Region, Relation, Setting,
+    Text,
+};
 
 /// A description and those it imports, directly or not.
 ///
@@ -34,7 +42,9 @@ pub mod tree;
 /// descriptions it imports, by the name of their root type.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Library {
-    /// The first is the description that is read with.
+    /// The first is the description that is read with. The others are read
+    /// through it: those it imports, by name, and the composites, by their
+    /// hash ([`What::Composite`]).
     pub roots: Vec<Type>,
     /// For each description, where those it imports are in `roots`.
     pub imports: Vec<Vec<usize>>,
@@ -47,6 +57,24 @@ impl Library {
             roots: vec![root],
             imports: vec![Vec::new()],
         }
+    }
+
+    /// Keeps a composite: a structure with a name and parameters, for any
+    /// structure of the library to use by the hash this gives. One that is
+    /// there already, under whatever name, is not kept twice, and keeps the
+    /// evidence it had.
+    ///
+    /// It stands alone. The names it uses are its own, and it takes nothing
+    /// from the structure around a use but its arguments.
+    pub fn define(&mut self, composite: Type) -> Hash {
+        let hash = Library::alone(composite.clone()).hash();
+        let tree = tree::Tree::new(self);
+        let known = hash::Hashes::of(&tree).root(&tree, hash).is_some();
+        if !known {
+            self.roots.push(composite);
+            self.imports.resize(self.roots.len(), Vec::new());
+        }
+        hash
     }
 }
 
@@ -75,6 +103,7 @@ pub struct Type {
     pub instances: Vec<Instance>,
     pub types: Vec<Type>,
     pub enums: Vec<Enum>,
+    pub evidence: Option<Evidence>,
 }
 
 /// A byte order, fixed or chosen by a value.
@@ -169,6 +198,33 @@ pub struct Attr {
     /// What `_parent` is inside the user type read here, when it is not the
     /// type that reads it.
     pub parent: Option<Expr>,
+    /// What the number read is, when it follows from the structure.
+    pub relation: Option<Relation>,
+    /// The layers over the bytes the extent gives, the outer one first.
+    /// `what` reads what comes out of the last. A `process`, which is what
+    /// a Kaitai description says, is undone before them.
+    pub layers: Vec<Layer>,
+    pub evidence: Option<Evidence>,
+}
+
+impl Attr {
+    /// A field of which nothing more is said.
+    pub fn new(what: What) -> Attr {
+        Attr {
+            id: None,
+            what,
+            extent: None,
+            process: None,
+            enum_name: None,
+            valid: None,
+            repeat: None,
+            cond: None,
+            parent: None,
+            relation: None,
+            layers: Vec::new(),
+            evidence: None,
+        }
+    }
 }
 
 /// What stands in the bytes of a field.
@@ -194,8 +250,21 @@ pub enum What {
         path: Path,
         args: Vec<Expr>,
     },
+    /// A composite: a description of the library, by its content hash. So
+    /// another composite of the same name is not taken for it, and none can
+    /// hold itself this way.
+    Composite {
+        hash: Hash,
+        args: Vec<Expr>,
+    },
     /// `switch-on`. A case is never itself a switch.
     Switch(Switch<What>),
+    /// Bytes left unexplained, and said to be: not a field that holds bytes
+    /// but a part of the file nothing is known of. The extent of the field
+    /// says how far they go.
+    Opaque,
+    /// Content as a syntax writes it.
+    Text(Text),
 }
 
 /// How far a field goes.
@@ -279,6 +348,9 @@ pub enum Repeat {
     ToEnd,
     /// Until this holds of the last one read, written `_`.
     Until(Expr),
+    /// As long as an element reads and moves forward, `min` times at least.
+    /// What stops it is not an error, and is read by what follows.
+    Many { min: u64 },
 }
 
 /// A value found on demand.
@@ -295,6 +367,7 @@ pub enum InstanceBody {
         value: Expr,
         enum_name: Option<Path>,
         cond: Option<Expr>,
+        evidence: Option<Evidence>,
     },
     /// Read like a field, at a position when one is given, in another stream
     /// when one is given.

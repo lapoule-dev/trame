@@ -6,9 +6,11 @@ use trame_core::expr::{Expr, parse};
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat,
-    Size, Switch, Type, Valid, ValueType, What,
+    Algorithm, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer, Level,
+    Library, Number, Param, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch,
+    Text, Type, Valid, ValueType, What,
 };
+use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
 
 fn ty(id: &str) -> Type {
@@ -38,17 +40,7 @@ fn e(text: &str) -> Expr {
 }
 
 fn attr(what: What) -> Attr {
-    Attr {
-        id: None,
-        what,
-        extent: None,
-        process: None,
-        enum_name: None,
-        valid: None,
-        repeat: None,
-        cond: None,
-        parent: None,
-    }
+    Attr::new(what)
 }
 
 fn user(name: &str) -> Attr {
@@ -73,6 +65,7 @@ fn value(id: &str, text: &str) -> Instance {
             value: e(text),
             enum_name: None,
             cond: None,
+            evidence: None,
         },
     }
 }
@@ -143,6 +136,7 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
                 value: e("p.as<near>.as<part[]>"),
                 enum_name: Some(path("far")),
                 cond: Some(e("bitsizeof<a::near> > 0")),
+                evidence: None,
             },
         },
     ];
@@ -226,6 +220,7 @@ fn every_expression_of_a_type_is_read() {
             value: nested,
             enum_name: None,
             cond: None,
+            evidence: None,
         },
     }];
     root.types = names.iter().map(|name| ty(name)).collect();
@@ -240,6 +235,178 @@ fn every_expression_of_a_type_is_read() {
         })
         .collect();
     assert_eq!(targets, (1..=19).collect::<Vec<usize>>());
+}
+
+/// The types a root refers to, in the order it names them, when they are
+/// `count` types nested in it and named `t0`, `t1`, and so on.
+fn targets(mut root: Type, count: usize) -> Vec<usize> {
+    root.types = (0..count).map(|at| ty(&format!("t{at}"))).collect();
+    let library = Library::alone(root);
+    let tree = Tree::new(&library);
+    let target = |one: &Ref| match one.target {
+        Target::Type(ty) => ty,
+        Target::Enum { .. } => panic!("an enum"),
+    };
+    Deps::of(&tree).refs(0).iter().map(target).collect()
+}
+
+#[test]
+fn every_expression_of_a_relation_is_read() {
+    let s = |at: usize| e(&format!("sizeof<t{at}>"));
+    let region = |at: usize| Region {
+        first: s(at),
+        last: s(at + 1),
+    };
+    let mut field = attr(What::Bytes);
+    field.relation = Some(Relation {
+        of: vec![
+            Quantity::Len(region(0)),
+            Quantity::Count(s(2)),
+            Quantity::Offset(s(3)),
+            Quantity::Checksum {
+                algorithm: Algorithm::Crc32,
+                region: region(4),
+            },
+        ],
+        value: s(6),
+        evidence: None,
+    });
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 7), (1..=7).collect::<Vec<usize>>());
+}
+
+#[test]
+fn the_settings_of_every_layer_are_read() {
+    let setting = |knob, at: usize| Setting {
+        knob,
+        value: Some(e(&format!("sizeof<t{at}>"))),
+    };
+    let unsaid = Setting {
+        knob: Knob::Window,
+        value: None,
+    };
+    let layer = Layer::new;
+    let exact = |settings| layer(Codec::Zlib, Level::Exact(settings));
+    let mut field = attr(What::Bytes);
+    field.layers = vec![
+        exact(vec![
+            setting(Knob::Effort, 0),
+            unsaid,
+            setting(Knob::Memory, 1),
+        ]),
+        layer(Codec::Gzip, Level::Frozen),
+        layer(Codec::Json, Level::Tree),
+        exact(vec![setting(Knob::Strategy, 2)]),
+    ];
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 3), [1, 2, 3]);
+}
+
+#[test]
+fn a_composite_is_found_by_its_hash_wherever_it_is_used() {
+    let mut library = Library::alone(ty("root"));
+    let mut pair = ty("pair");
+    pair.seq = vec![attr(What::Bytes), attr(What::Bytes)];
+    let hash = library.define(pair);
+    let unknown = Library::alone(ty("nowhere")).hash();
+    let composite = |hash, args| What::Composite { hash, args };
+    let mut inner = ty("inner");
+    inner.seq = vec![attr(What::Text(Text::Choice(vec![attr(composite(
+        hash,
+        Vec::new(),
+    ))])))];
+    library.roots[0].seq = vec![
+        attr(composite(hash, vec![e("sizeof<inner>")])),
+        attr(composite(unknown, vec![e("sizeof<inner>")])),
+    ];
+    library.roots[0].types = vec![inner];
+    let tree = Tree::new(&library);
+    let deps = Deps::of(&tree);
+    assert_eq!(
+        refs(&tree, &deps, "root"),
+        [
+            "Seq(0) Composite pair",
+            "Seq(0) SizeOf root::inner",
+            "Seq(1) SizeOf root::inner",
+        ]
+    );
+    assert_eq!(refs(&tree, &deps, "root::inner"), ["Seq(0) Composite pair"]);
+    let lost = Missing {
+        ty: at(&tree, "root"),
+        place: Place::Seq(1),
+        via: Via::Composite,
+        name: vec![unknown.to_string()],
+    };
+    assert_eq!(deps.missing(), [lost]);
+    assert!(!Via::Composite.names_enum());
+    // The composite is read before what uses it.
+    let pair = at(&tree, "pair");
+    assert!(deps.component(pair) < deps.component(at(&tree, "root::inner")));
+    assert_eq!(
+        deps.reachable(at(&tree, "root")),
+        [at(&tree, "root::inner"), pair]
+    );
+}
+
+fn named(at: usize) -> What {
+    What::User {
+        path: path(&format!("t{at}")),
+        args: Vec::new(),
+    }
+}
+
+#[test]
+fn what_text_holds_is_read_in_the_order_it_is_written() {
+    let s = |at: usize| Some(e(&format!("sizeof<t{at}>")));
+    let text = |text: Text| attr(What::Text(text));
+    let mut first = attr(named(0));
+    first.cond = s(1);
+    let mut second = text(Text::Ahead(Box::new(named(2))));
+    second.cond = s(3);
+    let third = text(Text::Not(Box::new(named(4))));
+    let mut field = text(Text::Choice(vec![first, second, third]));
+    field.repeat = Some(Repeat::Many { min: 1 });
+    field.cond = s(5);
+    let run = text(Text::Run {
+        set: ByteSet::EMPTY,
+        min: 0,
+        max: None,
+    });
+    let mut last = attr(named(6));
+    last.cond = s(7);
+    let mut root = ty("root");
+    root.seq = vec![field, run, last];
+    assert_eq!(targets(root, 8), (1..=8).collect::<Vec<usize>>());
+}
+
+#[test]
+fn text_held_in_text_is_walked_without_recursion() {
+    const DEEP: usize = 2_000;
+    // Each way text holds text, alone and then one in the other.
+    for kinds in [[0, 0, 0], [1, 1, 1], [2, 2, 2], [0, 1, 2]] {
+        let mut what = named(0);
+        for at in 0..DEEP {
+            what = What::Text(match kinds[at % 3] {
+                0 => Text::Ahead(Box::new(what)),
+                1 => Text::Not(Box::new(what)),
+                _ => Text::Choice(vec![attr(what)]),
+            });
+        }
+        let mut root = ty("root");
+        root.seq = vec![attr(what)];
+        root.types = vec![ty("t0")];
+        let library = Library::alone(root);
+        let tree = Tree::new(&library);
+        // Far less stack than a call for each text would take.
+        let found = thread::scope(|scope| {
+            let thread = thread::Builder::new().stack_size(128 * 1024);
+            let walk = || Deps::of(&tree).refs(0).len();
+            thread.spawn_scoped(scope, walk).unwrap().join().unwrap()
+        });
+        assert_eq!(found, 1, "{kinds:?}");
+    }
 }
 
 #[test]

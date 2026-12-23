@@ -35,7 +35,7 @@ For each description, read with those it imports:
 
 | | Count |
 |---|---:|
-| Bytes stored | 1 337 146 |
+| Bytes stored | 1 425 614 |
 | Types hashed | 2 155 |
 | Distinct hashes | 1 593 |
 
@@ -48,12 +48,15 @@ wherever they stand (brief, section 14, point 32).
 
 ## What this does not say
 
-- The stored form holds the grammar of Kaitai Struct as the model has it
-  today. The enrichments of section 5.2 are not in the model yet; when
-  they are, the writing changes and takes a new version line.
-- The hash resolves every reference to a type or an enum on its own way.
-  The model does not yet give, as a list, what each node depends on: that
-  part of step 1 is still to do.
+- The figures are those of the second version of the stored form
+  (`trame model 2`), which also holds the enrichments of section 5.2
+  ([report](2026-12-22-model-enrich.md)). A description of the gallery
+  uses none of them, and its hashes are those of the first version; the
+  bytes stored were 1 337 146 then: each field now says that it has no
+  relation, no layer and no evidence, and each type that it has no
+  evidence.
+- What each type depends on is given as a list since
+  ([report](2026-12-22-model-deps.md)).
 - Equal hashes after the round trip follow from an equal model. The hash is
   compared all the same, since the gate is stated in hashes; what the
   hashes do not cover, the names of types among other things, is covered

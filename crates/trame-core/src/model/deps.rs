@@ -7,17 +7,18 @@
 //! types nested in it are theirs, and those of a byte order chosen by value
 //! are those of the type that declares the choice.
 //!
-//! Nothing recurses over the graph of the types or over their nesting. An
-//! expression is recursed over as deep as it nests, which the parser of
-//! [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
+//! Nothing recurses over the graph of the types, over their nesting or over
+//! text held in text. An expression is recursed over as deep as it nests,
+//! which the parser of [`crate::expr`] bounds by [`crate::expr::MAX_DEPTH`].
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use super::hash::{cast_target, components, sizeof_target};
+use super::hash::{Hashes, cast_target, components, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Path, Process, Repeat, Size, Switch,
-    Type, ValueType, What,
+    Attr, Endian, Enum, Extent, InstanceBody, Level, Library, Number, Path, Process, Quantity,
+    Relation, Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -50,6 +51,9 @@ pub enum Via {
     EnumOf,
     /// `enum::label` in an expression.
     Label,
+    /// A composite, which a field, an instance, a case or a text uses by
+    /// the hash of its description.
+    Composite,
 }
 
 impl Via {
@@ -75,13 +79,15 @@ pub struct Ref<'a> {
     pub target: Target<'a>,
 }
 
-/// A name of a type or of an enum that names nothing.
+/// A name of a type or of an enum that names nothing, or the hash of a
+/// composite that the library does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// The type that writes it.
     pub ty: usize,
     pub place: Place,
     pub via: Via,
+    /// The name as it is written; for a composite, its hash in hexadecimal.
     pub name: Path,
 }
 
@@ -131,11 +137,14 @@ impl<'a> Deps<'a> {
             }
         }
         let (mut refs, mut missing, mut outside) = (Vec::new(), Vec::new(), Vec::new());
+        // Worked out when the first composite is met.
+        let hashes = OnceCell::new();
         for ty in 0..tree.nodes().len() {
             let mut reader = Reader {
                 tree,
                 ty,
                 declared: &declared,
+                hashes: &hashes,
                 place: Place::Endian,
                 refs: Vec::new(),
                 missing: &mut missing,
@@ -234,11 +243,24 @@ fn split(name: &str) -> Path {
     name.split("::").map(str::to_string).collect()
 }
 
+/// What is left to read of a field.
+enum Left<'w> {
+    /// What a field, a case or a text holds, and what makes it a reference
+    /// when it is a type.
+    What(&'w What, Via),
+    /// The key of a case.
+    Key(&'w Option<Expr>),
+    /// What a field says beside what it holds.
+    Around(&'w Attr),
+}
+
 /// Reads one type.
 struct Reader<'r, 'a> {
     tree: &'r Tree<'a>,
     ty: usize,
     declared: &'r HashMap<*const Enum, usize>,
+    /// The hash of each type, for the composites, which are used by it.
+    hashes: &'r OnceCell<Hashes>,
     place: Place,
     refs: Vec<Ref<'a>>,
     missing: &'r mut Vec<Missing>,
@@ -273,6 +295,7 @@ impl<'a> Reader<'_, 'a> {
                     value,
                     enum_name,
                     cond,
+                    evidence: _,
                 } => {
                     self.expr(value);
                     self.enum_of(enum_name);
@@ -345,10 +368,25 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
+    /// A field: what it holds, then what else it says. Text holds fields
+    /// that hold text, as deep as it is written, so what is left to read is
+    /// kept in a list, last first, and nothing recurses.
     fn attr(&mut self, attr: &Attr, via: Via) {
+        let mut left = vec![Left::Around(attr), Left::What(&attr.what, via)];
+        while let Some(next) = left.pop() {
+            match next {
+                Left::What(what, via) => self.what(what, via, &mut left),
+                Left::Key(key) => self.option(key),
+                Left::Around(attr) => self.around(attr),
+            }
+        }
+    }
+
+    /// What a field says beside what it holds.
+    fn around(&mut self, attr: &Attr) {
         let Attr {
             id: _,
-            what,
+            what: _,
             extent,
             process,
             enum_name,
@@ -356,8 +394,10 @@ impl<'a> Reader<'_, 'a> {
             repeat,
             cond,
             parent,
+            relation,
+            layers,
+            evidence: _,
         } = attr;
-        self.what(what, via);
         match extent {
             Some(Extent::Sized {
                 size: Size::Bytes(len),
@@ -384,15 +424,44 @@ impl<'a> Reader<'_, 'a> {
         }
         match repeat {
             Some(Repeat::Times(expr) | Repeat::Until(expr)) => self.expr(expr),
-            Some(Repeat::ToEnd) | None => {}
+            Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
         }
         self.option(cond);
         self.option(parent);
+        if let Some(relation) = relation {
+            self.relation(relation);
+        }
+        // A layer names what its settings do, when the structure states
+        // them.
+        for layer in layers {
+            let settings = match &layer.level {
+                Level::Exact(settings) => settings.as_slice(),
+                Level::Tree | Level::Frozen => &[],
+            };
+            for setting in settings {
+                self.option(&setting.value);
+            }
+        }
     }
 
-    fn what(&mut self, what: &What, via: Via) {
+    /// A relation names fields, and types and enums where its expressions
+    /// do.
+    fn relation(&mut self, relation: &Relation) {
+        for quantity in &relation.of {
+            match quantity {
+                Quantity::Len(region) | Quantity::Checksum { region, .. } => {
+                    self.expr(&region.first);
+                    self.expr(&region.last);
+                }
+                Quantity::Count(field) | Quantity::Offset(field) => self.expr(field),
+            }
+        }
+        self.expr(&relation.value);
+    }
+
+    fn what<'w>(&mut self, what: &'w What, via: Via, left: &mut Vec<Left<'w>>) {
         match what {
-            What::Magic(_) | What::Bytes => {}
+            What::Magic(_) | What::Bytes | What::Opaque => {}
             What::Str { encoding: None, .. } => {
                 let from = self.said_around(|ty| ty.encoding.is_some());
                 self.outside.encoding = self.outside.encoding.or(from);
@@ -414,11 +483,27 @@ impl<'a> Reader<'_, 'a> {
             }
             What::Switch(Switch { on, cases }) => {
                 self.expr(on);
-                for (key, case) in cases {
-                    self.option(key);
-                    self.what(case, Via::Case);
+                for (key, case) in cases.iter().rev() {
+                    left.push(Left::What(case, Via::Case));
+                    left.push(Left::Key(key));
                 }
             }
+            What::Composite { hash, args } => {
+                let hashes = self.hashes.get_or_init(|| Hashes::of(self.tree));
+                match hashes.root(self.tree, *hash) {
+                    Some(root) => self.found(Via::Composite, Target::Type(root)),
+                    None => self.lost(Via::Composite, vec![hash.to_string()]),
+                }
+                self.exprs(args);
+            }
+            What::Text(Text::Run { .. }) => {}
+            What::Text(Text::Choice(alternatives)) => {
+                for alternative in alternatives.iter().rev() {
+                    left.push(Left::Around(alternative));
+                    left.push(Left::What(&alternative.what, via));
+                }
+            }
+            What::Text(Text::Ahead(what) | Text::Not(what)) => left.push(Left::What(what, via)),
         }
     }
 

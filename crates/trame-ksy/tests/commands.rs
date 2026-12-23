@@ -159,7 +159,7 @@ fn ksy_store_says_whether_every_description_comes_back_the_same() {
     let user = "meta:\n  id: user\n  imports:\n    - /b/good\nseq:\n  - id: a\n    type: good\n";
     let dir = directory("store", &[("b/good.ksy", GOOD), ("a/user.ksy", user)]);
     let (code, out, err) = run(command, &[dir.to_str().unwrap(), "somewhere"]);
-    // 130 bytes for the one that stands alone, 270 for the other with it.
+    // 141 bytes for the one that stands alone, 292 for the other with it.
     let expected = "\
 # Descriptions stored and read back
 
@@ -168,7 +168,7 @@ fn ksy_store_says_whether_every_description_comes_back_the_same() {
 - Stored and read back the same, hashes included: 2
 - Not the same: 0
 - Not read: 0
-- Bytes stored: 400
+- Bytes stored: 433
 - Types hashed: 3
 - Distinct hashes: 2
 

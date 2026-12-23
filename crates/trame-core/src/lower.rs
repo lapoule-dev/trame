@@ -965,6 +965,7 @@ impl<'a> Lowerer<'a> {
         let fixed = |count: &Expr| u64::try_from(self.constant(ty, count)?).ok();
         let count = match (&attr.cond, &attr.repeat) {
             (Some(_), _) | (_, Some(Repeat::ToEnd | Repeat::Until(_))) => return None,
+            (None, Some(Repeat::Many { .. })) => return None,
             (None, Some(Repeat::Times(count))) => fixed(count)?,
             (None, None) => 1,
         };
@@ -985,6 +986,7 @@ impl<'a> Lowerer<'a> {
                 (bits % 8 == 0).then_some(bits)?
             }
             (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
+            (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
         };
         count.checked_mul(one)
     }
@@ -1478,6 +1480,16 @@ impl<'a> Lowerer<'a> {
         if attr.parent.is_some() {
             self.refuse(scope, "attr/parent");
         }
+        if let Some(relation) = &attr.relation {
+            let sum = relation.is_checksum();
+            self.refuse(
+                scope,
+                ["enrich/relation", "enrich/checksum"][usize::from(sum)],
+            );
+        }
+        if !attr.layers.is_empty() {
+            self.refuse(scope, "enrich/layer");
+        }
         if let Some(process) = &attr.process {
             let name = match process {
                 Process::Xor(_) => "xor",
@@ -1613,6 +1625,7 @@ impl<'a> Lowerer<'a> {
                 ops.push(field(id, many(Op::Seq(round))));
                 ops.push(check(slot(flag).is_not(0)));
             }
+            Some(Repeat::Many { .. }) => ops = vec![self.no(scope, "enrich/text")],
         }
         (scope.stream, scope.ahead) = (None, true);
         if let Some(Away { pos, end, good, .. }) = away {
@@ -1708,6 +1721,9 @@ impl<'a> Lowerer<'a> {
                 ops.push(switch_or(on, cases, default));
                 ops
             }
+            What::Opaque => vec![self.no(scope, "enrich/opaque")],
+            What::Text(_) => vec![self.no(scope, "enrich/text")],
+            What::Composite { .. } => vec![self.no(scope, "enrich/composite")],
         }
     }
 
@@ -3566,12 +3582,12 @@ fn integer(what: &What) -> bool {
 fn sort(what: &What) -> Option<&'static str> {
     let float = |kind: Kind| (kind == Kind::Float).then_some("a float");
     match what {
-        What::Magic(_) | What::Bytes => Some("bytes"),
+        What::Magic(_) | What::Bytes | What::Opaque | What::Text(_) => Some("bytes"),
         What::Str { .. } => Some("a string"),
         What::Number(Number::Exact(prim)) => float(prim.kind()),
         What::Number(Number::Default { kind, .. }) => float(*kind),
         What::Bits { .. } => None,
-        What::User { .. } => Some("a structure"),
+        What::User { .. } | What::Composite { .. } => Some("a structure"),
         What::Switch(choice) => {
             let cases = &choice.cases;
             let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));

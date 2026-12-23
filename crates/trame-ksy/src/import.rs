@@ -534,6 +534,9 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             repeat: None,
             cond: None,
             parent: None,
+            relation: None,
+            layers: Vec::new(),
+            evidence: None,
         },
         pos: None,
         io: None,
@@ -720,6 +723,7 @@ fn instance(name: &Yaml, body: &Yaml) -> Res<Instance> {
                 value,
                 enum_name: path_of("enum")?,
                 cond: expr_of("if", "attr/if")?,
+                evidence: None,
             },
         });
     }
@@ -912,6 +916,9 @@ enums:
             repeat: None,
             cond: None,
             parent: None,
+            relation: None,
+            layers: Vec::new(),
+            evidence: None,
         }
     }
 
@@ -1120,6 +1127,7 @@ enums:
             value: e("len_name + 1"),
             enum_name: Some(vec!["sample".into(), "kinds".into()]),
             cond: Some(e("version == 1")),
+            evidence: None,
         };
         let far = InstanceBody::Read {
             pos: Some(e("16")),

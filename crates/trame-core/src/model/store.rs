@@ -5,17 +5,18 @@
 //! of who imports whom. All is written, in the order of the model: what the
 //! content hash ([`super::hash`]) leaves out too. One byte says what comes,
 //! whatever has a length is preceded by it, and numbers have one width (8
-//! bytes, 16 for the values of an enum), little endian. A text is its length
-//! and its UTF-8. An expression is the text of its storage form
-//! ([`crate::expr`]), which keeps a float to the bit.
+//! bytes, 16 for the values of an enum, 2 for a confidence), little endian.
+//! A text is its length and its UTF-8. An expression is the text of its
+//! storage form ([`crate::expr`]), which keeps a float to the bit.
 //!
 //! One library has one writing: [`parse`] accepts only what [`to_bytes`]
 //! writes, so no two byte strings read as the same library.
 //!
 //! The bytes read are not trusted. Nothing is reserved from a length that
 //! they give, and what nests is bounded: types by [`MAX_TYPE_DEPTH`], arrays
-//! of value types by [`MAX_ARRAY_DEPTH`], expressions by
-//! [`crate::expr::MAX_DEPTH`], and a case of a switch is never a switch.
+//! of value types by [`MAX_ARRAY_DEPTH`], text in one field by
+//! [`MAX_TEXT_DEPTH`], expressions by [`crate::expr::MAX_DEPTH`], and a case
+//! of a switch is never a switch.
 //!
 //! Writing never fails. A model built by hand can hold what cannot be read
 //! back: nesting beyond those bounds, a number the table of primitives does
@@ -28,14 +29,17 @@
 
 use std::fmt;
 
+use super::enrich::{from_bitmap, to_bitmap};
 use super::{
-    Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Path, Process,
-    Repeat, Size, Switch, Terminator, Type, Valid, ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Evidence, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat,
+    Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
+use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
-const VERSION: &[u8] = b"trame model 1\n";
+const VERSION: &[u8] = b"trame model 2\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
@@ -46,6 +50,9 @@ pub const MAX_TYPE_DEPTH: usize = 64;
 
 /// How many arrays of arrays a value type may be.
 pub const MAX_ARRAY_DEPTH: usize = 32;
+
+/// How many [`Text`] nodes may be inside one another in one field.
+pub const MAX_TEXT_DEPTH: usize = 32;
 
 /// Why bytes are not a stored library, and where in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,18 +81,22 @@ pub enum ErrorKind {
     Expr(ParseError),
     /// The text of an expression that reads, but is not how it is written.
     ExprWriting,
-    /// Types or arrays nested beyond their bound, or a switch in a switch.
+    /// Types, arrays or text nested beyond their bound, or a switch in a
+    /// switch.
     Nesting(Nesting),
     /// A name that no number has.
     NumberName,
     /// A number of a kind and width that no primitive has in both orders.
     Number { kind: Kind, bytes: u64 },
+    /// A confidence above [`Evidence::CERTAIN`].
+    Confidence(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nesting {
     Types,
     Arrays,
+    Texts,
     Switches,
 }
 
@@ -94,7 +105,7 @@ impl fmt::Display for Error {
         match &self.kind {
             ErrorKind::NotAModel => f.write_str("not a stored model"),
             ErrorKind::Version(found) => {
-                write!(f, "a stored model of version `{found}`, not 1")
+                write!(f, "a stored model of version `{found}`, not 2")
             }
             ErrorKind::Truncated => f.write_str("the input is cut short"),
             ErrorKind::Trailing => f.write_str("bytes after the end"),
@@ -111,10 +122,19 @@ impl fmt::Display for Error {
             ErrorKind::Nesting(Nesting::Arrays) => {
                 write!(f, "arrays nested more than {MAX_ARRAY_DEPTH} deep")
             }
+            ErrorKind::Nesting(Nesting::Texts) => {
+                write!(
+                    f,
+                    "text nested more than {MAX_TEXT_DEPTH} deep in one field"
+                )
+            }
             ErrorKind::Nesting(Nesting::Switches) => f.write_str("a switch in a case of a switch"),
             ErrorKind::NumberName => f.write_str("a name no number has"),
             ErrorKind::Number { kind, bytes } => {
                 write!(f, "no number of kind {kind:?} and {bytes} bytes")
+            }
+            ErrorKind::Confidence(of) => {
+                write!(f, "a confidence of {of}, above {}", Evidence::CERTAIN)
             }
         }?;
         write!(f, ", at byte {}", self.at)
@@ -128,6 +148,7 @@ pub fn to_bytes(library: &Library) -> Vec<u8> {
     let Library { roots, imports } = library;
     let mut writer = Writer {
         out: VERSION.to_vec(),
+        depth: 0,
     };
     writer.list(roots, |writer, root| writer.ty(root, 1));
     writer.list(imports, |writer, of| {
@@ -138,7 +159,11 @@ pub fn to_bytes(library: &Library) -> Vec<u8> {
 
 /// The library that bytes hold.
 pub fn parse(bytes: &[u8]) -> Result<Library, Error> {
-    let mut reader = Reader { bytes, at: 0 };
+    let mut reader = Reader {
+        bytes,
+        at: 0,
+        depth: 0,
+    };
     reader.version()?;
     let roots = reader.list(|reader| reader.ty(1))?;
     let imports = reader.list(|reader| reader.list(Reader::index))?;
@@ -187,6 +212,8 @@ fn shallow(expr: &Expr) -> bool {
 
 struct Writer {
     out: Vec<u8>,
+    /// How deep what is written is in the texts of its field.
+    depth: usize,
 }
 
 impl Writer {
@@ -200,9 +227,12 @@ impl Writer {
         self.tag(u8::from(flag));
     }
 
+    fn word(&mut self, word: u64) {
+        self.out.extend_from_slice(&word.to_le_bytes());
+    }
+
     fn count(&mut self, count: usize) {
-        let word = (count as u64).to_le_bytes();
-        self.out.extend_from_slice(&word);
+        self.word(count as u64);
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -259,6 +289,7 @@ impl Writer {
             instances,
             types,
             enums,
+            evidence,
         } = ty;
         self.text(id);
         self.option(endian.as_ref(), Self::endian);
@@ -273,6 +304,22 @@ impl Writer {
             types.iter().for_each(|inner| self.ty(inner, depth + 1));
         }
         self.list(enums, Self::enumeration);
+        self.option(evidence.as_ref(), Self::evidence);
+    }
+
+    fn evidence(&mut self, evidence: &Evidence) {
+        let Evidence {
+            support,
+            cost,
+            trials,
+            confidence,
+        } = *evidence;
+        self.word(support);
+        self.word(cost);
+        self.word(trials);
+        self.option(confidence.as_ref(), |writer, confidence| {
+            writer.out.extend_from_slice(&confidence.to_le_bytes());
+        });
     }
 
     fn endian(&mut self, endian: &Endian) {
@@ -370,6 +417,9 @@ impl Writer {
             repeat,
             cond,
             parent,
+            relation,
+            layers,
+            evidence,
         } = attr;
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -380,6 +430,9 @@ impl Writer {
         self.option(repeat.as_ref(), Self::repeat);
         self.option(cond.as_ref(), Self::expr);
         self.option(parent.as_ref(), Self::expr);
+        self.option(relation.as_ref(), Self::relation);
+        self.list(layers, Self::layer);
+        self.option(evidence.as_ref(), Self::evidence);
     }
 
     fn what(&mut self, what: &What) {
@@ -418,6 +471,44 @@ impl Writer {
                     What::Switch(_) => writer.tag(6),
                     case => writer.what(case),
                 });
+            }
+            What::Opaque => self.tag(7),
+            What::Composite { hash, args } => {
+                self.tag(9);
+                self.out.extend_from_slice(hash.bytes());
+                self.list(args, Self::expr);
+            }
+            What::Text(text) => {
+                self.tag(8);
+                // Beyond the bound, it is left at its tag, which is refused.
+                if self.depth < MAX_TEXT_DEPTH {
+                    self.depth += 1;
+                    self.content(text);
+                    self.depth -= 1;
+                }
+            }
+        }
+    }
+
+    fn content(&mut self, text: &Text) {
+        match text {
+            Text::Run { set, min, max } => {
+                self.tag(0);
+                self.out.extend_from_slice(&to_bitmap(*set));
+                self.word(*min);
+                self.option(max.as_ref(), |writer, max| writer.word(*max));
+            }
+            Text::Choice(alternatives) => {
+                self.tag(1);
+                self.list(alternatives, Self::attr);
+            }
+            Text::Ahead(what) => {
+                self.tag(2);
+                self.what(what);
+            }
+            Text::Not(what) => {
+                self.tag(3);
+                self.what(what);
             }
         }
     }
@@ -511,7 +602,107 @@ impl Writer {
                 self.tag(2);
                 self.expr(ended);
             }
+            Repeat::Many { min } => {
+                self.tag(3);
+                self.word(*min);
+            }
         }
+    }
+
+    fn relation(&mut self, relation: &Relation) {
+        let Relation {
+            of,
+            value,
+            evidence,
+        } = relation;
+        self.list(of, Self::quantity);
+        self.expr(value);
+        self.option(evidence.as_ref(), Self::evidence);
+    }
+
+    fn quantity(&mut self, quantity: &Quantity) {
+        match quantity {
+            Quantity::Len(region) => {
+                self.tag(0);
+                self.region(region);
+            }
+            Quantity::Count(of) => {
+                self.tag(1);
+                self.expr(of);
+            }
+            Quantity::Offset(of) => {
+                self.tag(2);
+                self.expr(of);
+            }
+            Quantity::Checksum { algorithm, region } => {
+                self.tag(3);
+                self.tag(match algorithm {
+                    Algorithm::Crc32 => 0,
+                    Algorithm::Adler32 => 1,
+                    Algorithm::Sum => 2,
+                });
+                self.region(region);
+            }
+        }
+    }
+
+    fn layer(&mut self, layer: &Layer) {
+        let Layer {
+            codec,
+            level,
+            evidence,
+        } = layer;
+        self.codec(*codec);
+        match level {
+            Level::Exact(settings) => {
+                self.tag(0);
+                self.list(settings, Self::setting);
+            }
+            Level::Tree => self.tag(1),
+            Level::Frozen => self.tag(2),
+        }
+        self.option(evidence.as_ref(), Self::evidence);
+    }
+
+    fn codec(&mut self, codec: Codec) {
+        self.tag(match codec {
+            Codec::Base64(_) => 0,
+            Codec::Hex => 1,
+            Codec::Zlib => 2,
+            Codec::Gzip => 3,
+            Codec::Deflate => 4,
+            Codec::Lz4 => 5,
+            Codec::Zstd => 6,
+            Codec::Json => 7,
+            Codec::Yaml => 8,
+        });
+        if let Codec::Base64(alphabet) = codec {
+            self.tag(match alphabet {
+                Alphabet::Standard => 0,
+                Alphabet::Url => 1,
+            });
+        }
+    }
+
+    fn setting(&mut self, setting: &Setting) {
+        let Setting { knob, value } = setting;
+        self.tag(match knob {
+            Knob::Padding => 0,
+            Knob::LineWidth => 1,
+            Knob::LineEnd => 2,
+            Knob::Upper => 3,
+            Knob::Effort => 4,
+            Knob::Window => 5,
+            Knob::Memory => 6,
+            Knob::Strategy => 7,
+        });
+        self.option(value.as_ref(), Self::expr);
+    }
+
+    fn region(&mut self, region: &Region) {
+        let Region { first, last } = region;
+        self.expr(first);
+        self.expr(last);
     }
 
     fn instance(&mut self, instance: &Instance) {
@@ -522,11 +713,13 @@ impl Writer {
                 value,
                 enum_name,
                 cond,
+                evidence,
             } => {
                 self.tag(0);
                 self.expr(value);
                 self.option(enum_name.as_ref(), Self::path);
                 self.option(cond.as_ref(), Self::expr);
+                self.option(evidence.as_ref(), Self::evidence);
             }
             InstanceBody::Read { pos, io, attr } => {
                 self.tag(1);
@@ -550,6 +743,8 @@ impl Writer {
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// How deep what is read is in the texts of its field.
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -712,6 +907,22 @@ impl<'a> Reader<'a> {
             instances: self.list(Self::instance)?,
             types: self.types(depth)?,
             enums: self.list(Self::enumeration)?,
+            evidence: self.option(Self::evidence)?,
+        })
+    }
+
+    fn evidence(&mut self) -> Result<Evidence, Error> {
+        Ok(Evidence {
+            support: self.word()?,
+            cost: self.word()?,
+            trials: self.word()?,
+            confidence: self.option(|reader| {
+                let at = reader.at;
+                let of = u16::from_le_bytes(reader.array()?);
+                let kind = ErrorKind::Confidence(of);
+                let possible = of <= Evidence::CERTAIN;
+                possible.then_some(of).ok_or(Error { at, kind })
+            })?,
         })
     }
 
@@ -844,6 +1055,9 @@ impl<'a> Reader<'a> {
             repeat: self.option(Self::repeat)?,
             cond: self.option(Self::expr)?,
             parent: self.option(Self::expr)?,
+            relation: self.option(Self::relation)?,
+            layers: self.list(Self::layer)?,
+            evidence: self.option(Self::evidence)?,
         })
     }
 
@@ -870,7 +1084,36 @@ impl<'a> Reader<'a> {
                 return self.fail(ErrorKind::Nesting(Nesting::Switches));
             }
             6 => What::Switch(self.switch(|reader| reader.what(true))?),
+            7 => What::Opaque,
+            8 if self.depth == MAX_TEXT_DEPTH => {
+                self.at -= 1;
+                return self.fail(ErrorKind::Nesting(Nesting::Texts));
+            }
+            8 => {
+                self.depth += 1;
+                let text = self.content()?;
+                self.depth -= 1;
+                What::Text(text)
+            }
+            9 => What::Composite {
+                hash: Hash::from_bytes(self.array()?),
+                args: self.list(Self::expr)?,
+            },
             tag => return self.unknown("what a field holds", tag),
+        })
+    }
+
+    fn content(&mut self) -> Result<Text, Error> {
+        Ok(match self.byte()? {
+            0 => Text::Run {
+                set: from_bitmap(self.array()?),
+                min: self.word()?,
+                max: self.option(Self::word)?,
+            },
+            1 => Text::Choice(self.list(Self::attr)?),
+            2 => Text::Ahead(Box::new(self.what(false)?)),
+            3 => Text::Not(Box::new(self.what(false)?)),
+            tag => return self.unknown("a text", tag),
         })
     }
 
@@ -929,8 +1172,87 @@ impl<'a> Reader<'a> {
             0 => Ok(Repeat::Times(self.expr()?)),
             1 => Ok(Repeat::ToEnd),
             2 => Ok(Repeat::Until(self.expr()?)),
+            3 => Ok(Repeat::Many { min: self.word()? }),
             tag => self.unknown("a repetition", tag),
         }
+    }
+
+    fn relation(&mut self) -> Result<Relation, Error> {
+        Ok(Relation {
+            of: self.list(Self::quantity)?,
+            value: self.expr()?,
+            evidence: self.option(Self::evidence)?,
+        })
+    }
+
+    fn quantity(&mut self) -> Result<Quantity, Error> {
+        Ok(match self.byte()? {
+            0 => Quantity::Len(self.region()?),
+            1 => Quantity::Count(self.expr()?),
+            2 => Quantity::Offset(self.expr()?),
+            3 => Quantity::Checksum {
+                algorithm: match self.byte()? {
+                    0 => Algorithm::Crc32,
+                    1 => Algorithm::Adler32,
+                    2 => Algorithm::Sum,
+                    tag => return self.unknown("a checksum", tag),
+                },
+                region: self.region()?,
+            },
+            tag => return self.unknown("a quantity", tag),
+        })
+    }
+
+    fn layer(&mut self) -> Result<Layer, Error> {
+        Ok(Layer {
+            codec: match self.byte()? {
+                0 => Codec::Base64(match self.byte()? {
+                    0 => Alphabet::Standard,
+                    1 => Alphabet::Url,
+                    tag => return self.unknown("an alphabet", tag),
+                }),
+                1 => Codec::Hex,
+                2 => Codec::Zlib,
+                3 => Codec::Gzip,
+                4 => Codec::Deflate,
+                5 => Codec::Lz4,
+                6 => Codec::Zstd,
+                7 => Codec::Json,
+                8 => Codec::Yaml,
+                tag => return self.unknown("a codec", tag),
+            },
+            level: match self.byte()? {
+                0 => Level::Exact(self.list(Self::setting)?),
+                1 => Level::Tree,
+                2 => Level::Frozen,
+                tag => return self.unknown("a level of round trip", tag),
+            },
+            evidence: self.option(Self::evidence)?,
+        })
+    }
+
+    fn setting(&mut self) -> Result<Setting, Error> {
+        Ok(Setting {
+            knob: match self.byte()? {
+                0 => Knob::Padding,
+                1 => Knob::LineWidth,
+                2 => Knob::LineEnd,
+                3 => Knob::Upper,
+                4 => Knob::Effort,
+                5 => Knob::Window,
+                6 => Knob::Memory,
+                7 => Knob::Strategy,
+                tag => return self.unknown("a setting", tag),
+            },
+            value: self.option(Self::expr)?,
+        })
+    }
+
+    fn region(&mut self) -> Result<Region, Error> {
+        Ok(Region {
+            first: self.expr()?,
+            last: self.expr()?,
+        })
     }
 
     fn instance(&mut self) -> Result<Instance, Error> {
@@ -941,6 +1263,7 @@ impl<'a> Reader<'a> {
                     value: self.expr()?,
                     enum_name: self.option(Self::path)?,
                     cond: self.option(Self::expr)?,
+                    evidence: self.option(Self::evidence)?,
                 },
                 1 => InstanceBody::Read {
                     pos: self.option(Self::expr)?,
