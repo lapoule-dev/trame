@@ -415,7 +415,7 @@ fn index_into(base: Value, index: Value) -> Result<Value, EvalError> {
 }
 
 /// What a method gives on a value that is no object.
-fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, EvalError> {
+pub(crate) fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, EvalError> {
     use Value::*;
     let empty = |len: usize| EvalError::IndexOutOfRange { index: 0, len };
     Ok(match (&base, name, args) {

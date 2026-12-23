@@ -638,7 +638,7 @@ fn too_deep(entries: &[Vec<Entry>]) -> Vec<Fault> {
 // Expressions.
 
 /// What an expression is made of, in the order it is written.
-fn parts(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn parts(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::Int(_)
         | Expr::Float(_)

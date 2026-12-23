@@ -1,0 +1,282 @@
+//! What is said of the instances that could not be worked out, and going
+//! through those of a file.
+
+use std::fmt;
+use std::rc::Rc;
+
+use super::names::Member;
+use super::{At, Evaluated, Handle, Held, Holding, Source, Spans, Values, unsupported};
+use crate::expr::{EvalError, Value};
+use crate::model::InstanceBody;
+
+/// A field, by its name in the structure that has it, and for an instance
+/// read at a position its place among those of the type.
+pub(crate) type Named<'n> = (&'n str, Option<usize>);
+
+/// A computed instance that is not in the data of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uncomputed {
+    /// Where it would be in the data, as [`crate::lower::LeftOut::path`]
+    /// says it.
+    pub path: String,
+    /// The instance, as `type/instance`.
+    pub name: String,
+    pub why: EvalError,
+    /// In how many other structures of the file the same instance is not
+    /// there for the same reason. Those that a value of the file is the
+    /// reason of are told one by one, and this is 0 for them.
+    pub others: usize,
+}
+
+impl fmt::Display for Uncomputed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Uncomputed { path, name, .. } = self;
+        write!(f, "{path} ({name}): ")?;
+        match &self.why {
+            EvalError::TooDeep => f.write_str("it is computed from itself")?,
+            EvalError::Invalid(what) => write!(f, "it cannot be worked out: {what}")?,
+            why if of_the_file(why) => write!(f, "it cannot be worked out: {why}")?,
+            EvalError::Unsupported(what) => write!(f, "not known how to work it out: {what}")?,
+            why => write!(f, "not known how to work it out: {why}")?,
+        }
+        match self.others {
+            0 => Ok(()),
+            1 => f.write_str(", and so is 1 other"),
+            others => write!(f, ", and so are {others} others"),
+        }
+    }
+}
+
+/// Whether a value of the file is why something cannot be worked out:
+/// another file may do.
+pub(crate) fn of_the_file(why: &EvalError) -> bool {
+    matches!(
+        why,
+        EvalError::Overflow
+            | EvalError::DivisionByZero
+            | EvalError::IndexOutOfRange { .. }
+            | EvalError::Invalid(_)
+    )
+}
+
+/// What a file computes takes more steps than there are for it
+/// ([`super::most_work`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooMuch {
+    pub steps: u64,
+}
+
+impl fmt::Display for TooMuch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let TooMuch { steps } = self;
+        write!(f, "what is computed from it takes more than {steps} steps")
+    }
+}
+
+impl std::error::Error for TooMuch {}
+
+/// The most characters that are kept of what is told of a value.
+const TOLD: usize = 120;
+
+/// An error with no more than so much of the value it is about, which may
+/// be as long as the file.
+pub(crate) fn brief(why: EvalError) -> EvalError {
+    match why {
+        EvalError::Invalid(what) => EvalError::Invalid(match what.char_indices().nth(TOLD) {
+            Some((end, _)) => format!("{}...", &what[..end]),
+            None => what,
+        }),
+        why => why,
+    }
+}
+
+impl<'a> Values<'a, Spans<'a>> {
+    /// Says what the structure at a place is: what this field of the
+    /// structure at `by` holds, or its element of this number. What holds it
+    /// is said before it is. Gives whether it computes something, or nothing
+    /// when that is known not to be and it was not said what it is: it is
+    /// `always` when what it holds needs it.
+    pub(crate) fn enter(
+        &self,
+        at: At,
+        by: At,
+        named: Named,
+        index: Option<usize>,
+        always: bool,
+    ) -> Result<Option<bool>, EvalError> {
+        let Some(held) = self.holding(by, named, index) else {
+            return unsupported("structure whose type is not known");
+        };
+        let said = match self.source.held(at) {
+            Some(Held::Structure(ty)) => ty,
+            _ => None,
+        };
+        if !always && !self.may_compute(said, held) {
+            return Ok(None);
+        }
+        self.settle(|| self.open(at, held, said))?;
+        Ok(Some(self.known.computes(self.structure(at).ty)))
+    }
+
+    /// What is held by this field of the structure at `by`.
+    fn holding(
+        &self,
+        by: At,
+        (name, instance): Named,
+        index: Option<usize>,
+    ) -> Option<Holding<'a>> {
+        let ty = self.structure(by).ty;
+        let after = self.ty(ty).seq.len();
+        let unnamed = || name.strip_prefix("_unnamed")?.parse::<usize>().ok();
+        let place = match (instance, self.table(ty).get(name)) {
+            (Some(instance), _) => after + instance,
+            (None, Some(Member::Field(place))) if place < after => place,
+            _ => unnamed()?,
+        };
+        Some(Holding {
+            by,
+            attr: self.attr_at(ty, place)?,
+            place,
+            index,
+        })
+    }
+
+    /// Every computed instance that what this field holds may have, for
+    /// when its type is not known: where it would be, and its name.
+    pub(crate) fn may_have(
+        &self,
+        by: At,
+        named: Named,
+        index: Option<usize>,
+    ) -> Vec<(String, String)> {
+        let (Some(held), Ok(mut path)) = (self.holding(by, named, index), self.path(by)) else {
+            return Vec::new();
+        };
+        let index = index.map(|index| index.to_string());
+        for name in [Some(named.0), index.as_deref()].into_iter().flatten() {
+            path.push_str(if path.is_empty() { "" } else { "/" });
+            path.push_str(name);
+        }
+        let mut types: Vec<usize> = self.choices(held).iter().map(|(ty, _)| *ty).collect();
+        types.sort_unstable();
+        types.dedup();
+        let mut found = Vec::new();
+        for ty in types {
+            for one in &self.ty(ty).instances {
+                if matches!(one.body, InstanceBody::Value { .. }) {
+                    let id = &one.id;
+                    found.push((
+                        format!("{path}/{id}"),
+                        format!("{}/{id}", self.tree.path(ty)),
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the structure at a place is known not to compute anything,
+    /// without a word of what holds it.
+    pub(crate) fn computes_nothing(&self, at: At) -> bool {
+        match self.source.held(at) {
+            Some(Held::Structure(Some(ty))) => !self.known.computes(ty),
+            _ => false,
+        }
+    }
+
+    /// The computed instances of a structure that was entered, by their
+    /// places among those of its type.
+    pub(crate) fn computed_of(&self, at: At) -> Rc<[usize]> {
+        let ty = self.structure(at).ty;
+        let new = || {
+            let instances = self.ty(ty).instances.iter().enumerate();
+            let computed =
+                instances.filter(|(_, one)| matches!(one.body, InstanceBody::Value { .. }));
+            computed.map(|(index, _)| index).collect()
+        };
+        Rc::clone(self.of_types.borrow_mut().entry(ty).or_insert_with(new))
+    }
+
+    /// The name of an instance of a structure that was entered.
+    pub(crate) fn name_of(&self, at: At, index: usize) -> &'a str {
+        &self.ty(self.structure(at).ty).instances[index].id
+    }
+
+    /// The same, after that of its type: `type/instance`.
+    pub(crate) fn full_name(&self, at: At, index: usize) -> String {
+        let ty = self.tree.path(self.structure(at).ty);
+        format!("{ty}/{}", self.name_of(at, index))
+    }
+
+    /// The value of a computed instance, places as they are handed out.
+    pub(crate) fn computed_at(&self, at: At, index: usize) -> Evaluated {
+        let named = self.known.names(self.name_of(at, index));
+        self.settle(|| match named {
+            true => self.instance(at, index),
+            // Nothing else asks for it: it is not kept.
+            false => self.compute(at, index),
+        })
+    }
+
+    /// The way in the data to a structure that a value is, as
+    /// [`crate::lower::LeftOut::path`] says it: the first structure is at
+    /// no name.
+    pub(crate) fn path(&self, mut at: At) -> Result<String, EvalError> {
+        let mut names = Vec::new();
+        while let Some(held) = self.structure(at).held {
+            self.spend(1)?;
+            names.extend(held.index.map(|index| index.to_string()));
+            let ty = self.ty(self.structure(held.by).ty);
+            names.push(super::names::name_of(ty, held.place).into_owned());
+            at = held.by;
+        }
+        names.reverse();
+        Ok(names.join("/"))
+    }
+
+    /// The same for a computed instance.
+    pub(crate) fn path_of(&self, at: At, index: usize) -> Result<String, EvalError> {
+        let mut path = self.path(at)?;
+        path.push_str(if path.is_empty() { "" } else { "/" });
+        path.push_str(self.name_of(at, index));
+        Ok(path)
+    }
+
+    /// Takes the steps of so many bytes that are written.
+    pub(crate) fn wrote(&self, bytes: usize) -> Result<(), EvalError> {
+        self.spend(bytes)
+    }
+
+    /// What a value that was handed out is.
+    pub(crate) fn seen(&self, object: u64) -> Result<Seen, EvalError> {
+        Ok(match Handle::of(object) {
+            Handle::Nothing => Seen::Nothing,
+            Handle::Structure(at) => Seen::Structure(self.path(at)?),
+            Handle::Array(at) => Seen::Array(self.source.count(at)),
+            Handle::Leaf(at) => Seen::Field(at),
+            Handle::Kept(at) => Seen::Kept(self.kept(at)),
+            Handle::Stream(_) => return unsupported("a stream as a value"),
+        })
+    }
+
+    /// An element of an array that was handed out.
+    pub(crate) fn nth(&self, object: u64, index: usize) -> Evaluated {
+        match Handle::of(object) {
+            Handle::Array(at) => self.settle(|| self.element_of(at, index)),
+            _ => Ok(Value::Obj(object)),
+        }
+    }
+}
+
+/// What a handle is, for what writes it.
+pub(crate) enum Seen {
+    Nothing,
+    /// A structure, by the way to it.
+    Structure(String),
+    /// An array of so many elements.
+    Array(usize),
+    /// The field at this place, as it was read.
+    Field(At),
+    /// An array that was worked out.
+    Kept(Rc<Value>),
+}

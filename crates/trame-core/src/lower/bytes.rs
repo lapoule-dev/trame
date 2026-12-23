@@ -112,6 +112,11 @@ fn width(byte: u8, unit: u8) -> u8 {
     }
 }
 
+/// How many bytes a terminator is in a string in this encoding.
+pub(crate) fn ender_width(byte: u8, encoding: Option<&str>) -> u8 {
+    width(byte, unit(encoding))
+}
+
 /// What reads a value up to its terminator, and what follows the value when
 /// the terminator is not part of it. Nothing for a terminator that is part
 /// of the value and left for the next field.
@@ -179,7 +184,7 @@ pub(super) fn measured(cut: &Cut, end: usize) -> Op {
 /// What is taken off the end of bytes that have this extent, or of a string
 /// that a zero ends when nothing else is said to. `unit` is how many bytes
 /// the zero that ends a string is, 1 for bytes.
-pub(super) fn cut(extent: &Extent, zero_ended: bool, unit: u8) -> Cut {
+pub(crate) fn cut(extent: &Extent, zero_ended: bool, unit: u8) -> Cut {
     let (terminator, pad) = match extent {
         Extent::Sized {
             terminator,
