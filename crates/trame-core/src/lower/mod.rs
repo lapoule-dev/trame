@@ -585,6 +585,8 @@ struct Lowerer<'a> {
     inside: Vec<Option<usize>>,
     /// The type that `_parent` is in each type, when it is of one type.
     above: Vec<Option<usize>>,
+    /// How many places read each type: see `holders`.
+    readers: Vec<usize>,
 
     // What is learnt from one pass to the next.
     /// Fields whose number is kept in a slot, as a type and a name.
@@ -695,6 +697,7 @@ impl<'a> Lowerer<'a> {
             roots,
             inside: Vec::new(),
             above: Vec::new(),
+            readers: Vec::new(),
             kept: BTreeSet::new(),
             needs: HashMap::new(),
             gives: HashMap::new(),
@@ -734,6 +737,7 @@ impl<'a> Lowerer<'a> {
         lowerer.read_again();
         lowerer.above = lowerer.parents();
         lowerer.read_otherwise();
+        lowerer.count_readers();
         lowerer
     }
 

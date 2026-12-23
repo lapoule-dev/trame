@@ -54,12 +54,24 @@ impl Lowerer<'_> {
             return None;
         }
         // Nothing else reads the type: the structure named is this one.
-        let reads = |reader: usize| {
-            let read = read(self.nodes[reader].ty);
-            let this = |(what, _): &&(&What, bool)| self.structure_of(reader, what) == Some(ty);
-            read.iter().filter(this).count()
-        };
-        let readers: usize = (0..self.nodes.len()).map(reads).sum();
-        (readers == 1).then(|| members(rest))
+        (self.readers[ty] == 1).then(|| members(rest))
+    }
+
+    /// How many times each type is read, by any field of any type: once
+    /// for each place that reads it. The types of a library and what
+    /// their fields read are the same for as long as it is lowered, so
+    /// they are counted once: counting them again for each value that
+    /// names a structure above took most of the time of a description
+    /// with many such values.
+    pub(super) fn count_readers(&mut self) {
+        let mut readers = vec![0; self.nodes.len()];
+        for (reader, node) in self.nodes.iter().enumerate() {
+            for (what, _) in read(node.ty) {
+                if let Some(ty) = self.structure_of(reader, what) {
+                    readers[ty] += 1;
+                }
+            }
+        }
+        self.readers = readers;
     }
 }
