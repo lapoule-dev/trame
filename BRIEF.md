@@ -1299,7 +1299,7 @@ Raised by the decision on what parsing gives (5.9):
     part are written, stored and hashed; they have not been run on
     bytes. Not there, and needed by step 4: a check that a relation, a
     region or a setting makes sense (the fields exist and come in order,
-    the setting suits the codec); a way to say that a structure of
+    the setting suits the codec), which is point 43; a way to say that a structure of
     unnamed pieces is one string, as a key of JSON is; a stream made of
     several fields, for compressed data cut over several chunks. For
     step 5: a place for the settings and the frozen bytes recorded with
@@ -1389,6 +1389,65 @@ Raised by the decision on what parsing gives (5.9):
     its constant pool again from the start for each name it looks up: no
     time was measured on a large class. A `long` of that pool is followed
     by an entry of no byte, which the rule of point 38 stops.
+43. **What cannot mean anything in the enrichments (5.2, 8.0, point
+    40).** As built, to confirm. `model::check` lists, from the structure
+    alone, every enrichment that cannot mean anything, with its type,
+    its place and what is wrong; a library with none is one an engine
+    may be asked to read and a search may propose. Readings:
+    - what nests deeper than the stored form keeps is a fault, and then
+      the only kind listed for the library: what lies under it shows
+      once it is cut;
+    - a field that a relation measures is named as `a`, `a[i]`, `a.b`
+      through one type or one composite, after `_parent` any number of
+      times, or after `_root`. A cast, what a switch or a text holds,
+      and a type read with `parent` set are not followed, which is a
+      fault of its own. The id of an alternative is no field of the
+      type;
+    - with `_parent`, every type that reads this one must have the
+      field. Set aside: one of them;
+    - a region whose ends are named from two bases is a fault even when
+      both name one field: it can be written from one base. The order of
+      two elements picked by values of the file is not judged;
+    - a whole number is a number that is no float, a bit field, even of
+      one bit, or a switch whose cases all are. A number written as text, as the
+      octal sizes of tar are, is not one: it cannot carry a relation
+      yet;
+    - an alternative is never reached after one that always reads,
+      followed through types, after the same alternative, or when its
+      fixed bytes start with those of an earlier one. Classes of bytes
+      that overlap are not judged;
+    - a repetition to the end of the stream, or as many as read, of what
+      never moves forward is a fault. With the depth, it is the one rule
+      that touches plain Kaitai;
+    - what each codec can be told is one table: padding, line width and
+      line end for base64; line width, line end and case for hex;
+      effort 0 to 9, memory 1 to 9, strategy 0 to 4 and a window of 9 to
+      15 bits for deflate, gzip and zlib, 8 for zlib alone; effort to 12
+      for LZ4; effort -131072 to 22 and a window of 10 to 31 bits for
+      Zstandard; none for JSON and YAML. The bounds of zlib were tried
+      against zlib; those of LZ4 and Zstandard are from their
+      documentation as remembered;
+    - under a syntax a field holds a type, a composite, or a switch of
+      these, with no sequence and no instance but through `io`: bytes or
+      an opaque region there are faults, and an empty type says "JSON,
+      nothing known inside". A layer over a tree is a fault;
+    - a composite may not take `_parent`, a byte order or an encoding
+      from around its use: a number or a string in it with none said is
+      a fault, listed at each use.
+
+    Left out, each for its reason: something measured and not used, or a
+    value that uses nothing measured, which means something and is for
+    the judge to price; checksums that depend on each other in a circle
+    (the order of relations is step 5); the kind of a value, which needs
+    expressions that know their type; `_io["key"]` where the stream is
+    no tree; names of types that name nothing, which `model::deps` lists.
+
+    Raised. `Library::define` does not keep a composite equal to a
+    description already there: when the first description is a
+    placeholder replaced later, as `model::known` writes its structures,
+    a composite equal to the placeholder is lost and its use names
+    nothing. No known structure is affected; defining should not depend
+    on what stands first.
 
 ## 15. References
 

@@ -78,6 +78,33 @@ and with each byte replaced by a few others: more than 1 000 inputs that
 match and more than 1 000 that do not for JSON, 500 and 500 for YAML, 100
 and 100 for lines, which the tests assert.
 
+## What cannot mean anything
+
+The model can hold a relation over a field that is not there, a region
+that ends before it starts, a setting its codec does not have.
+`model::check::faults` lists each of these in a library, from the
+structure alone: the type, the place in it, the way into the field, and
+what is wrong. No file is read, and what depends on a value of a file is
+not said to be wrong.
+
+| About | What is a fault |
+|---|---|
+| Nesting | Text held in text more than 32 deep, a switch as a case of a switch, an expression deeper than the evaluator goes: a fault, not a crash, and then the only ones listed |
+| Relations | A name that no field has; a form of name that is not followed; `_parent` where nothing is around; a parameter or a computed instance measured; an element or a count of a field that is not repeated; `_index` outside a repetition; `_[i]` outside what is measured; `_` as anything else; a value that uses its own field; a field that holds no whole number |
+| Regions | One that ends before it starts; ends that are not in one run of bytes (an instance, two bases, a layer or a `process` between them); a region or an offset that cuts a byte two bit fields share; a checksum over its own field |
+| Opaque and text | No end said for an opaque region, for the bytes under a layer, for bytes or a string inside text; a run whose greatest length is under its least; a run or a negation that can never read; a choice of nothing; an alternative that one before it always reads for; a repetition of what never moves forward |
+| Layers | A setting the codec does not have, given twice, or with a constant it does not take; the level "lossless tree" on a codec that gives bytes; bytes read where a syntax gives a tree |
+| Composites | A hash no description of the library has; the wrong number of arguments; a composite that takes its parent, its byte order or its encoding from around its use |
+| Evidence | A confidence above certainty |
+
+The tests are in `crates/trame-core/tests/check.rs`, 46 of them, one or
+more for each line. The seven structures of `model::known` have no fault
+(`the_known_structures_have_no_fault`). Neither have the 194
+descriptions of the gallery: that was checked once with a program that
+is not in the repository, and says little, since they hold no
+enrichment and only two rules touch plain Kaitai, the depth and a
+repetition to the end of the stream of what never moves forward.
+
 ## What this does not say
 
 - No engine reads an enrichment. The lowering refuses each by name
@@ -88,8 +115,10 @@ and 100 for lines, which the tests assert.
   nodes of text are enough to say JSON, YAML and lines.
 - The PNG, the record in JSON, the composite and the file known in part
   are written, stored and hashed. They have not been run on bytes.
-- Nothing checks that a relation, a region or a setting makes sense: that
-  the fields it names exist and come in order, that a setting suits its
-  codec.
+- The check is of the structure alone. It does not say that a value is
+  of the right kind for its field, that checksums do not depend on each
+  other in a circle, or that the order of two elements picked by values
+  of the file is the right one. What it leaves out and why is in the
+  brief, section 14, point 43.
 - The readings taken on the way, and what steps 4 and 5 still need, are in
   the brief, section 14, point 40.

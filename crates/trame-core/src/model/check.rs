@@ -1,0 +1,1501 @@
+//! What cannot mean anything in the enrichments of a library
+//! ([`super::enrich`]): a relation over a field that is not there, a region
+//! that ends before it starts, a setting its codec does not have. A library
+//! with none is one an engine may be asked to read.
+//!
+//! It is a check of the structure alone: no file is read. What depends on a
+//! value of the file is not said to be wrong, and what Kaitai's grammar says
+//! by itself is not looked at, but for how deep it nests and for what is
+//! repeated to the end of the stream without moving forward.
+//!
+//! # How a field is named
+//!
+//! What a relation measures is named by an expression of one of these forms,
+//! and is followed through them:
+//!
+//! - `data`: a field of the sequence, or an instance that is read;
+//! - `entries[i]`: an element of a repeated field, `i` any expression;
+//! - `_parent.data`: the same in the type around, `_parent._parent.data` in
+//!   the one around that. When several types read the type, the name must
+//!   mean something in each;
+//! - `_root.data`: the same in the first type of the description;
+//! - `header.size`: a field of the type another field reads, when that is
+//!   one type or one composite, and not a list.
+//!
+//! Any other form is a fault of its own, [`Wrong::NotFollowed`]: `x.as<y>`,
+//! a field of what a switch or a text holds, `_parent` where a use of the
+//! type sets it (`parent`). The id of an alternative is no name of a field
+//! of the type.
+//!
+//! # What bounds it
+//!
+//! Text in one field, and expressions, may nest as deep as the stored form
+//! keeps them ([`MAX_TEXT_DEPTH`], [`MAX_DEPTH`]). That is looked at first,
+//! and nothing recurses to do it. A library that nests deeper has these
+//! faults and no other listed. Nothing recurses over the types.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use super::deps::{Deps, Missing, Place, Target, Via};
+use super::store::MAX_TEXT_DEPTH;
+use super::tree::Tree;
+use super::{
+    Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
+    Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, What,
+};
+use crate::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval};
+use crate::hash::Hash;
+use crate::prim::Kind;
+
+/// Something that cannot mean anything, and where it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// The type that writes it, by its index in the tree.
+    pub ty: usize,
+    /// Where in the type; `None` for the type itself.
+    pub place: Option<Place>,
+    /// Where in the field, from the outside inwards; empty for the field
+    /// itself.
+    pub inside: Vec<Step>,
+    pub wrong: Wrong,
+}
+
+/// One step into a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The case of a switch at an index.
+    Case(usize),
+    /// The alternative of a [`Text::Choice`] at an index.
+    Alternative(usize),
+    /// What a [`Text::Ahead`] or a [`Text::Not`] holds.
+    Held,
+    /// The relation, and the value it gives.
+    Relation,
+    /// The thing at an index among those a relation measures.
+    Measured(usize),
+    /// The layer at an index.
+    Layer(usize),
+    /// The setting at an index in a layer.
+    Setting(usize),
+}
+
+/// What is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    /// It nests deeper than the stored form keeps: a text in too many
+    /// others, a switch in a case of a switch, or an expression.
+    TooDeep,
+
+    /// No field, instance or parameter has this name, or what is named is
+    /// an element before the first.
+    NoField(String),
+    /// A field is named in a way that is not followed.
+    NotFollowed,
+    /// `_parent` in a type that is read with nothing around it: the first
+    /// of the library, or one that no type reads.
+    NoParent,
+    /// What is measured is a parameter or a computed instance, which takes
+    /// no bytes.
+    NotRead(String),
+    /// The elements of a field that is not repeated: one is picked, or they
+    /// are counted.
+    NotRepeated(String),
+    /// `_index` where neither the field nor one that holds it is repeated.
+    NoIndex,
+    /// `_[i]` where `i` is not written as a number, or where nothing is
+    /// measured at that index.
+    NotMeasured,
+    /// `_` where it stands for nothing: it is only used as `_[i]`, in the
+    /// value of a relation.
+    Underscore,
+    /// The value of a relation uses the field it is the value of.
+    OwnValue,
+    /// A relation on a field that does not hold a whole number.
+    NotWhole,
+    /// A region whose first field comes after its last.
+    Backwards,
+    /// A region whose two ends do not follow each other in one run of
+    /// bytes: one is read at a position of its own, they are named from two
+    /// types, or a layer or a `process` stands between them.
+    Apart,
+    /// A region or an offset that starts or ends inside a byte, between two
+    /// bit fields.
+    MidByte,
+    /// A checksum over a region that holds the field of the checksum.
+    HoldsItself,
+
+    /// Bytes nothing says the end of: an opaque region, the bytes under a
+    /// layer, bytes or a string in a text.
+    NoExtent,
+
+    /// A run whose maximum is under its minimum.
+    RunBounds,
+    /// A text that never reads: a run of no byte at all, or not what always
+    /// reads.
+    NeverReads,
+    /// A choice with no alternative.
+    NoAlternative,
+    /// An alternative never reached: one before it reads wherever it would.
+    NeverReached,
+    /// As many as there are, or up to the end of the stream, of what never
+    /// moves forward.
+    NeverMoves,
+
+    /// A setting the codec does not have.
+    ForeignSetting(Knob),
+    /// A setting given twice in one layer.
+    SettingTwice(Knob),
+    /// A setting whose value is written and is not one the codec takes.
+    SettingValue(Knob),
+    /// A lossless tree kept by a codec that gives bytes.
+    NoTree,
+    /// Bytes read where a syntax gives a tree: by what the field holds, by
+    /// the type it reads there, or by a layer over the tree.
+    BytesOfTree,
+
+    /// No description of the library has this hash.
+    UnknownComposite(Hash),
+    /// A composite given more or fewer arguments than it takes.
+    Arguments { given: usize, wanted: usize },
+    /// A composite that takes something from around its use other than its
+    /// arguments.
+    Takes(Taken),
+
+    /// A confidence above [`Evidence::CERTAIN`].
+    Confidence,
+}
+
+/// What a composite takes from around a use, and must not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// `_parent`, past the composite itself.
+    Parent,
+    /// The byte order of a number, which nothing in the composite says.
+    ByteOrder,
+    /// The encoding of a string, likewise.
+    Encoding,
+}
+
+/// Every enrichment of a library that cannot mean anything.
+///
+/// They come type by type as the tree lists them; in a type, what is said of
+/// the type itself, then the byte order, the sequence and the instances; in
+/// a field, what is said of it, then of what it holds. What is said of one
+/// field comes in the order [`Attr`] writes it: what it holds, how far it
+/// goes, its repetition, its relation, its layers, its evidence. For each
+/// expression only the first fault is listed.
+pub fn faults(tree: &Tree) -> Vec<Fault> {
+    let entries: Vec<Vec<Entry>> = tree.nodes().iter().map(|node| entries(node.ty)).collect();
+    let deep = too_deep(&entries);
+    if !deep.is_empty() {
+        return deep;
+    }
+    let mut checker = Checker::new(tree, &entries);
+    for (ty, node) in tree.nodes().iter().enumerate() {
+        checker.ty = ty;
+        if doubtful(&node.ty.evidence) {
+            checker.add(None, Vec::new(), Wrong::Confidence);
+        }
+        for entry in &entries[ty] {
+            if doubtful(entry.evidence) {
+                checker.add(Some(entry.place), Vec::new(), Wrong::Confidence);
+            }
+            for piece in &entry.pieces {
+                checker.piece(entry.place, piece);
+            }
+        }
+    }
+    checker.faults
+}
+
+// What a codec can be told.
+
+/// The values of a setting.
+#[derive(Clone, Copy)]
+enum Values {
+    Flag,
+    /// At least one byte.
+    Bytes,
+    /// A whole number between two, both included.
+    Between(i128, i128),
+}
+
+const BASE64: [Codec; 2] = [
+    Codec::Base64(Alphabet::Standard),
+    Codec::Base64(Alphabet::Url),
+];
+const DIGITS: [Codec; 3] = [BASE64[0], BASE64[1], Codec::Hex];
+const DEFLATE: [Codec; 3] = [Codec::Zlib, Codec::Gzip, Codec::Deflate];
+
+/// What each codec can be told, and the values it takes. The bounds are
+/// those of zlib, of the reference encoder of LZ4 and of that of zstd. A
+/// window of 256 bytes is one that only the header of zlib can state.
+const SETTINGS: &[(&[Codec], Knob, Values)] = &[
+    (&BASE64, Knob::Padding, Values::Flag),
+    (
+        &DIGITS,
+        Knob::LineWidth,
+        Values::Between(0, i64::MAX as i128),
+    ),
+    (&DIGITS, Knob::LineEnd, Values::Bytes),
+    (&[Codec::Hex], Knob::Upper, Values::Flag),
+    (&DEFLATE, Knob::Effort, Values::Between(0, 9)),
+    (&DEFLATE, Knob::Memory, Values::Between(1, 9)),
+    (&DEFLATE, Knob::Strategy, Values::Between(0, 4)),
+    (&[Codec::Zlib], Knob::Window, Values::Between(8, 15)),
+    (
+        &[Codec::Gzip, Codec::Deflate],
+        Knob::Window,
+        Values::Between(9, 15),
+    ),
+    (
+        &[Codec::Lz4],
+        Knob::Effort,
+        Values::Between(i32::MIN as i128, 12),
+    ),
+    (&[Codec::Zstd], Knob::Effort, Values::Between(-131_072, 22)),
+    (&[Codec::Zstd], Knob::Window, Values::Between(10, 31)),
+];
+
+fn values(codec: Codec, knob: Knob) -> Option<Values> {
+    let is = |(codecs, one, _): &&(&[Codec], Knob, Values)| *one == knob && codecs.contains(&codec);
+    SETTINGS.iter().find(is).map(|(_, _, values)| *values)
+}
+
+impl Values {
+    fn has(self, value: &Value) -> bool {
+        match (self, value) {
+            (Values::Flag, Value::Bool(_)) => true,
+            (Values::Bytes, Value::Str(end)) => !end.is_empty(),
+            (Values::Bytes, Value::Array(end)) => !end.is_empty(),
+            (Values::Between(lo, hi), Value::Int(value)) => (lo..=hi).contains(value),
+            _ => false,
+        }
+    }
+}
+
+/// Whether a codec gives a tree, and not bytes.
+fn is_syntax(codec: Codec) -> bool {
+    matches!(codec, Codec::Json | Codec::Yaml)
+}
+
+// What a type says, place by place.
+
+/// What stands at one place of a type.
+struct Entry<'a> {
+    place: Place,
+    /// The expressions that are not those of a field.
+    exprs: Vec<&'a Expr>,
+    /// The evidence for a computed instance.
+    evidence: &'a Option<Evidence>,
+    /// The field, then what it holds, each before what it holds in turn.
+    pieces: Vec<Piece<'a>>,
+}
+
+/// A field, a case, an alternative, or what a text holds.
+#[derive(Clone)]
+struct Piece<'a> {
+    inside: Vec<Step>,
+    what: &'a What,
+    /// The field or the alternative, when it is one.
+    attr: Option<&'a Attr>,
+    /// The alternatives before it, when it is one.
+    before: &'a [Attr],
+    /// Whether something says how far its bytes go.
+    bounded: bool,
+    /// Whether it reads the tree of a syntax.
+    of_tree: bool,
+    /// Whether what it reads is given another `_parent`.
+    parent_set: bool,
+    /// Whether it is repeated, or stands in a field that is.
+    repeated: bool,
+}
+
+impl<'a> Piece<'a> {
+    fn field(attr: &'a Attr) -> Piece<'a> {
+        Piece {
+            inside: Vec::new(),
+            what: &attr.what,
+            attr: Some(attr),
+            before: &[],
+            bounded: attr.extent.is_some() || !attr.layers.is_empty(),
+            of_tree: attr.layers.last().is_some_and(|one| is_syntax(one.codec)),
+            parent_set: attr.parent.is_some(),
+            repeated: attr.repeat.is_some(),
+        }
+    }
+
+    fn step(&self, step: Step) -> Vec<Step> {
+        let mut inside = self.inside.clone();
+        inside.push(step);
+        inside
+    }
+
+    /// What it holds, in order.
+    fn below(&self) -> Vec<Piece<'a>> {
+        match self.what {
+            What::Switch(Switch { cases, .. }) => {
+                let case = |(index, (_, what)): (usize, &'a (_, What))| Piece {
+                    inside: self.step(Step::Case(index)),
+                    what,
+                    attr: None,
+                    before: &[],
+                    ..self.clone()
+                };
+                cases.iter().enumerate().map(case).collect()
+            }
+            What::Text(Text::Choice(alternatives)) => {
+                let one = |(index, attr): (usize, &'a Attr)| {
+                    let piece = Piece::field(attr);
+                    Piece {
+                        inside: self.step(Step::Alternative(index)),
+                        before: &alternatives[..index],
+                        parent_set: self.parent_set || piece.parent_set,
+                        repeated: self.repeated || piece.repeated,
+                        ..piece
+                    }
+                };
+                alternatives.iter().enumerate().map(one).collect()
+            }
+            What::Text(Text::Ahead(what) | Text::Not(what)) => vec![Piece {
+                inside: self.step(Step::Held),
+                what,
+                attr: None,
+                before: &[],
+                bounded: false,
+                of_tree: false,
+                parent_set: self.parent_set,
+                repeated: self.repeated,
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many texts it is held by.
+    fn texts(&self) -> usize {
+        let text = |step: &&Step| matches!(step, Step::Alternative(_) | Step::Held);
+        self.inside.iter().filter(text).count()
+    }
+
+    fn too_deep(&self) -> bool {
+        match self.what {
+            What::Text(_) => self.texts() == MAX_TEXT_DEPTH,
+            What::Switch(_) => matches!(self.inside.last(), Some(Step::Case(_))),
+            _ => false,
+        }
+    }
+
+    /// The expressions it writes, but for those of what it holds.
+    fn exprs(&self) -> Vec<&'a Expr> {
+        let mut found = Vec::new();
+        match self.what {
+            What::User { args, .. } | What::Composite { args, .. } => found.extend(args),
+            What::Switch(Switch { on, cases }) => {
+                found.push(on);
+                found.extend(cases.iter().filter_map(|(key, _)| key.as_ref()));
+            }
+            _ => {}
+        }
+        if let Some(attr) = self.attr {
+            around(attr, &mut found);
+        }
+        found
+    }
+}
+
+/// The expressions a field writes beside what it holds.
+fn around<'a>(attr: &'a Attr, found: &mut Vec<&'a Expr>) {
+    if let Some(Extent::Sized {
+        size: Size::Bytes(size),
+        ..
+    }) = &attr.extent
+    {
+        found.push(size);
+    }
+    match &attr.process {
+        Some(Process::Xor(by) | Process::Rol(by) | Process::Ror(by)) => found.push(by),
+        Some(Process::Custom { args, .. }) => found.extend(args),
+        Some(Process::Zlib) | None => {}
+    }
+    if let Some(valid) = &attr.valid {
+        found.extend(
+            [&valid.eq, &valid.min, &valid.max, &valid.expr]
+                .into_iter()
+                .flatten(),
+        );
+        found.extend(&valid.any_of);
+    }
+    match &attr.repeat {
+        Some(Repeat::Times(expr) | Repeat::Until(expr)) => found.push(expr),
+        Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
+    }
+    found.extend([&attr.cond, &attr.parent].into_iter().flatten());
+    if let Some(relation) = &attr.relation {
+        for quantity in &relation.of {
+            match quantity {
+                Quantity::Len(region) | Quantity::Checksum { region, .. } => {
+                    found.extend([&region.first, &region.last]);
+                }
+                Quantity::Count(field) | Quantity::Offset(field) => found.push(field),
+            }
+        }
+        found.push(&relation.value);
+    }
+    for layer in &attr.layers {
+        if let Level::Exact(settings) = &layer.level {
+            found.extend(settings.iter().filter_map(|setting| setting.value.as_ref()));
+        }
+    }
+}
+
+/// A field and all it holds. Text holds text as deep as it is written, so
+/// what is left to read is kept in a list, last first; what is too deep is
+/// listed, and not what it holds.
+fn pieces(attr: &Attr) -> Vec<Piece<'_>> {
+    let mut found = Vec::new();
+    let mut left = vec![Piece::field(attr)];
+    while let Some(piece) = left.pop() {
+        if !piece.too_deep() {
+            left.extend(piece.below().into_iter().rev());
+        }
+        found.push(piece);
+    }
+    found
+}
+
+fn entries(ty: &Type) -> Vec<Entry<'_>> {
+    let at = |place, exprs, pieces| Entry {
+        place,
+        exprs,
+        evidence: &None,
+        pieces,
+    };
+    let mut found = Vec::new();
+    if let Some(Endian::Switch(Switch { on, cases })) = &ty.endian {
+        let keys = cases.iter().filter_map(|(key, _)| key.as_ref());
+        let exprs = std::iter::once(on).chain(keys).collect();
+        found.push(at(Place::Endian, exprs, Vec::new()));
+    }
+    for (index, attr) in ty.seq.iter().enumerate() {
+        found.push(at(Place::Seq(index), Vec::new(), pieces(attr)));
+    }
+    for (index, instance) in ty.instances.iter().enumerate() {
+        let place = Place::Instance(index);
+        found.push(match &instance.body {
+            InstanceBody::Value {
+                value,
+                enum_name: _,
+                cond,
+                evidence,
+            } => Entry {
+                evidence,
+                ..at(place, [value].into_iter().chain(cond).collect(), Vec::new())
+            },
+            InstanceBody::Read { pos, io, attr } => {
+                at(place, pos.iter().chain(io).collect(), pieces(attr))
+            }
+        });
+    }
+    found
+}
+
+/// What nests deeper than the rest of the check may recurse, and than the
+/// stored form keeps.
+fn too_deep(entries: &[Vec<Entry>]) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    for (ty, entries) in entries.iter().enumerate() {
+        for entry in entries {
+            let mut add = |inside: &[Step]| {
+                faults.push(Fault {
+                    ty,
+                    place: Some(entry.place),
+                    inside: inside.to_vec(),
+                    wrong: Wrong::TooDeep,
+                });
+            };
+            if entry.exprs.iter().any(|expr| nests_too_deep(expr)) {
+                add(&[]);
+            }
+            for piece in &entry.pieces {
+                if piece.too_deep() || piece.exprs().into_iter().any(nests_too_deep) {
+                    add(&piece.inside);
+                }
+            }
+        }
+    }
+    faults
+}
+
+// Expressions.
+
+/// What an expression is made of, in the order it is written.
+fn parts(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Name(_)
+        | Expr::EnumLit { .. }
+        | Expr::SizeOf { .. } => Vec::new(),
+        Expr::Array(items) => items.iter().collect(),
+        Expr::Unary(_, inner) | Expr::Member(inner, _) | Expr::Cast(inner, _) => vec![inner],
+        Expr::Binary(_, a, b) | Expr::Index(a, b) => vec![a, b],
+        Expr::Ternary(cond, then, other) => vec![cond, then, other],
+        Expr::Call(base, _, args) => std::iter::once(&**base).chain(args).collect(),
+    }
+}
+
+fn nests_too_deep(expr: &Expr) -> bool {
+    let mut left = vec![(expr, 1)];
+    while let Some((expr, depth)) = left.pop() {
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        left.extend(parts(expr).into_iter().map(|part| (part, depth + 1)));
+    }
+    false
+}
+
+/// The value of an expression that needs nothing of the file.
+fn constant(expr: &Expr) -> Option<Value> {
+    struct Nothing;
+    impl Env for Nothing {
+        fn name(&self, name: &str) -> Result<Value, EvalError> {
+            Err(EvalError::UnknownName(name.into()))
+        }
+    }
+    eval(expr, &Nothing).ok()
+}
+
+fn whole_constant(expr: &Expr) -> Option<i128> {
+    match constant(expr) {
+        Some(Value::Int(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// Where a name is looked up from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Base {
+    /// So many types outwards: 0 is the type itself.
+    Up(usize),
+    /// `_root`.
+    Root,
+}
+
+/// `_parent`, `_parent._parent`, `_root` and the like.
+fn base(expr: &Expr) -> Option<Base> {
+    let (from, name) = match expr {
+        Expr::Name(name) => (Base::Up(0), name),
+        Expr::Member(inner, name) => (base(inner)?, name),
+        _ => return None,
+    };
+    match (name.as_str(), from) {
+        ("_root", _) => Some(Base::Root),
+        ("_parent", Base::Up(up)) => Some(Base::Up(up + 1)),
+        _ => None,
+    }
+}
+
+/// How many types outwards an expression goes at most.
+fn reaches_up(expr: &Expr) -> usize {
+    let (mut most, mut left) = (0, vec![expr]);
+    while let Some(expr) = left.pop() {
+        if let Some(Base::Up(up)) = base(expr) {
+            most = most.max(up);
+        }
+        left.extend(parts(expr));
+    }
+    most
+}
+
+/// A name of the language, which no field has.
+fn of_the_language(name: &str) -> bool {
+    name.starts_with('_')
+}
+
+/// A field as an expression names it: names one inside the other, each with
+/// the element picked when one is.
+struct Named<'e> {
+    base: Base,
+    names: Vec<(&'e str, Option<&'e Expr>)>,
+}
+
+fn named(expr: &Expr) -> Option<Named<'_>> {
+    let (mut names, mut index, mut at) = (Vec::new(), None, expr);
+    let base = loop {
+        match at {
+            Expr::Index(inner, element) if index.is_none() => {
+                index = Some(&**element);
+                at = inner;
+            }
+            Expr::Member(inner, name) if !of_the_language(name) => {
+                names.push((name.as_str(), index.take()));
+                at = inner;
+            }
+            Expr::Name(name) if !of_the_language(name) => {
+                names.push((name.as_str(), index.take()));
+                break Base::Up(0);
+            }
+            _ => break base(at)?,
+        }
+    };
+    names.reverse();
+    (index.is_none() && !names.is_empty()).then_some(Named { base, names })
+}
+
+/// What a name is in a type.
+enum Found<'a> {
+    Read(Place, &'a Attr),
+    /// A parameter or a computed instance.
+    Given,
+}
+
+fn find<'a>(ty: &'a Type, name: &str) -> Option<Found<'a>> {
+    let field = |attr: &Attr| attr.id.as_deref() == Some(name);
+    if let Some(at) = ty.seq.iter().position(field) {
+        return Some(Found::Read(Place::Seq(at), &ty.seq[at]));
+    }
+    if let Some(at) = ty.instances.iter().position(|one| one.id == name) {
+        return Some(match &ty.instances[at].body {
+            InstanceBody::Read { attr, .. } => Found::Read(Place::Instance(at), attr),
+            InstanceBody::Value { .. } => Found::Given,
+        });
+    }
+    let given = ty.params.iter().any(|param| param.id == name);
+    given.then_some(Found::Given)
+}
+
+/// A field met on the way to the one that is named, which is the last.
+struct Spot<'a, 'e> {
+    /// The type the field stands in.
+    ty: usize,
+    place: Place,
+    attr: &'a Attr,
+    element: Option<&'e Expr>,
+}
+
+/// The way to a field.
+type Way<'a, 'e> = Vec<Spot<'a, 'e>>;
+
+/// Whether two fields come one after the other, or one holds the other, in
+/// one run of bytes.
+fn follow_each_other(first: &[Spot], last: &[Spot]) -> Result<(), Wrong> {
+    // Where the two ways part: at the end of the shorter one, if not before.
+    let mut parted = first.len().min(last.len()) - 1;
+    for (at, (a, b)) in first.iter().zip(last).enumerate() {
+        let after = match (a.place, b.place) {
+            (a_place, b_place) if a_place == b_place => {
+                if a.element == b.element {
+                    continue;
+                }
+                let number = |spot: &Spot| spot.element.and_then(whole_constant);
+                matches!((number(a), number(b)), (Some(a), Some(b)) if a > b)
+            }
+            (Place::Seq(a), Place::Seq(b)) => a > b,
+            _ => return Err(Wrong::Apart),
+        };
+        if after {
+            return Err(Wrong::Backwards);
+        }
+        parted = at;
+        break;
+    }
+    let decoded = |spot: &Spot| spot.attr.process.is_some() || !spot.attr.layers.is_empty();
+    let through = |way: &[Spot]| way[parted..way.len() - 1].iter().any(decoded);
+    match through(first) || through(last) {
+        true => Err(Wrong::Apart),
+        false => Ok(()),
+    }
+}
+
+/// Whether the field of a sequence at an index takes bits of the byte that
+/// those before it started. It is not said when a field before may be absent
+/// or is repeated: how many bits it takes is then not known.
+fn shares_a_byte(ty: &Type, at: usize) -> bool {
+    let width = |attr: &Attr| match attr.what {
+        What::Bits { width, .. } => Some(usize::from(width)),
+        _ => None,
+    };
+    if ty.seq.get(at).and_then(width).is_none() {
+        return false;
+    }
+    let mut taken = 0;
+    for attr in ty.seq[..at].iter().rev() {
+        let Some(width) = width(attr) else { break };
+        if attr.cond.is_some() || attr.repeat.is_some() {
+            return false;
+        }
+        taken += width;
+    }
+    taken % 8 != 0
+}
+
+/// Whether what the field holds is read as a whole number.
+fn is_whole(what: &What) -> bool {
+    match what {
+        What::Number(Number::Exact(prim)) => prim.kind() != Kind::Float,
+        What::Number(Number::Default { kind, .. }) => *kind != Kind::Float,
+        What::Bits { .. } => true,
+        What::Switch(Switch { cases, .. }) => {
+            !cases.is_empty() && cases.iter().all(|(_, case)| is_whole(case))
+        }
+        _ => false,
+    }
+}
+
+fn doubtful(evidence: &Option<Evidence>) -> bool {
+    let confidence = evidence.and_then(|evidence| evidence.confidence);
+    confidence.is_some_and(|confidence| confidence > Evidence::CERTAIN)
+}
+
+// How text reads.
+
+/// What is known of the types without a file: that they always read, that
+/// they never move forward. What is not known is said to be false.
+struct Reads<'r, 'a> {
+    tree: &'r Tree<'a>,
+    /// The type each composite in use is.
+    composites: HashMap<Hash, usize>,
+    always: Vec<bool>,
+    still: Vec<bool>,
+}
+
+impl<'r, 'a> Reads<'r, 'a> {
+    fn of(tree: &'r Tree<'a>, deps: &Deps, composites: HashMap<Hash, usize>) -> Self {
+        let count = tree.nodes().len();
+        let mut reads = Reads {
+            tree,
+            composites,
+            always: vec![false; count],
+            still: vec![false; count],
+        };
+        // Each type after those it refers to. In a cycle, until nothing more
+        // is found: what is found is never taken back. A type alone is read
+        // once: what it says of itself through itself is not known.
+        for members in deps.components() {
+            let mut more = true;
+            while more {
+                more = false;
+                for &ty in members {
+                    let seq = &tree.nodes()[ty].ty.seq;
+                    let always = seq.iter().all(|attr| reads.always(ty, attr));
+                    let still = seq.iter().all(|attr| reads.still(ty, attr));
+                    let known = (reads.always[ty], reads.still[ty]);
+                    more |= members.len() > 1 && (always, still) != known;
+                    (reads.always[ty], reads.still[ty]) = (always, still);
+                }
+            }
+        }
+        reads
+    }
+
+    fn target(&self, from: usize, what: &What) -> Option<usize> {
+        match what {
+            What::User { path, .. } => self.tree.find_type(from, path),
+            What::Composite { hash, .. } => self.composites.get(hash).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether a field that is there reads whatever the bytes are.
+    fn always(&self, ty: usize, attr: &Attr) -> bool {
+        match &attr.repeat {
+            None => {}
+            Some(Repeat::Many { min }) => return *min == 0,
+            Some(Repeat::Times(times)) => return whole_constant(times) == Some(0),
+            Some(Repeat::ToEnd | Repeat::Until(_)) => return false,
+        }
+        if attr.valid.is_some() || attr.process.is_some() || !attr.layers.is_empty() {
+            return false;
+        }
+        match &attr.extent {
+            None => self.always_reads(ty, &attr.what),
+            Some(Extent::Sized {
+                size: Size::ToEnd,
+                terminator: None,
+                ..
+            }) => matches!(attr.what, What::Bytes | What::Opaque),
+            Some(_) => false,
+        }
+    }
+
+    fn always_reads(&self, ty: usize, what: &What) -> bool {
+        match what {
+            What::Magic(bytes) => bytes.is_empty(),
+            What::Text(Text::Run { min, .. }) => *min == 0,
+            What::Text(Text::Ahead(what)) => self.always_reads(ty, what),
+            What::Text(Text::Choice(alternatives)) => {
+                alternatives.iter().any(|one| self.always_taken(ty, one))
+            }
+            What::User { .. } | What::Composite { .. } => {
+                self.target(ty, what).is_some_and(|ty| self.always[ty])
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an alternative reads whenever it is reached.
+    fn always_taken(&self, ty: usize, one: &Attr) -> bool {
+        one.cond.is_none() && self.always(ty, one)
+    }
+
+    /// Whether a field takes no byte, whatever the bytes are.
+    fn still(&self, ty: usize, attr: &Attr) -> bool {
+        match &attr.extent {
+            None => self.stays(ty, &attr.what),
+            Some(Extent::Sized {
+                size: Size::Bytes(size),
+                ..
+            }) => whole_constant(size) == Some(0),
+            Some(_) => false,
+        }
+    }
+
+    fn stays(&self, ty: usize, what: &What) -> bool {
+        match what {
+            What::Magic(bytes) => bytes.is_empty(),
+            What::Text(Text::Run { set, max, .. }) => set.is_empty() || *max == Some(0),
+            What::Text(Text::Ahead(_) | Text::Not(_)) => true,
+            What::Text(Text::Choice(alternatives)) => {
+                alternatives.iter().all(|one| self.still(ty, one))
+            }
+            What::Switch(Switch { cases, .. }) => {
+                cases.iter().all(|(_, case)| self.stays(ty, case))
+            }
+            What::User { .. } | What::Composite { .. } => {
+                self.target(ty, what).is_some_and(|ty| self.still[ty])
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The bytes an alternative requires, when it reads wherever they are.
+fn literal(one: &Attr) -> Option<&[u8]> {
+    match &one.what {
+        What::Magic(bytes)
+            if one.extent.is_none()
+                && one.process.is_none()
+                && one.valid.is_none()
+                && one.repeat.is_none()
+                && one.layers.is_empty() =>
+        {
+            Some(bytes)
+        }
+        _ => None,
+    }
+}
+
+/// Whether two alternatives read alike, but for the condition they are
+/// under.
+fn alike(a: &Attr, b: &Attr) -> bool {
+    a.what == b.what
+        && a.extent == b.extent
+        && a.process == b.process
+        && a.enum_name == b.enum_name
+        && a.valid == b.valid
+        && a.repeat == b.repeat
+        && a.parent == b.parent
+        && a.relation == b.relation
+        && a.layers == b.layers
+}
+
+// The check.
+
+/// A type read by a field of another.
+struct Use {
+    by: usize,
+    place: Place,
+    to: usize,
+    /// Whether the type is given another `_parent` than the one that reads
+    /// it.
+    parent_set: bool,
+}
+
+/// The field an enrichment stands on.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    place: Place,
+    attr: &'a Attr,
+    /// Whether it has an `_index`.
+    repeated: bool,
+}
+
+struct Checker<'r, 'a> {
+    tree: &'r Tree<'a>,
+    entries: &'r [Vec<Entry<'a>>],
+    reads: Reads<'r, 'a>,
+    uses: Vec<Use>,
+    /// Where in `uses` each type reads another.
+    reading: Vec<Vec<usize>>,
+    /// Where in `uses` each type is read.
+    read_by: Vec<Vec<usize>>,
+    /// What each composite met so far takes.
+    taken: HashMap<usize, Vec<Taken>>,
+    /// The type looked at.
+    ty: usize,
+    faults: Vec<Fault>,
+}
+
+/// The type each composite in use is, as [`Deps`] found it: it lists those
+/// of a type in the order of the pieces of its fields.
+fn composites(deps: &Deps, entries: &[Vec<Entry>]) -> HashMap<Hash, usize> {
+    let lost = |one: &&Missing| one.via == Via::Composite;
+    let lost = deps.missing().iter().filter(lost).flat_map(|one| &one.name);
+    let lost: HashSet<&String> = lost.collect();
+    let mut found = HashMap::new();
+    for (ty, entries) in entries.iter().enumerate() {
+        let used = entries.iter().flat_map(|entry| &entry.pieces);
+        let used = used.filter_map(|piece| match piece.what {
+            What::Composite { hash, .. } => Some(*hash),
+            _ => None,
+        });
+        let known = used.filter(|hash| !lost.contains(&hash.to_string()));
+        let targets = deps.refs(ty).iter().filter(|one| one.via == Via::Composite);
+        for (hash, one) in known.zip(targets) {
+            if let Target::Type(target) = one.target {
+                found.insert(hash, target);
+            }
+        }
+    }
+    found
+}
+
+impl<'r, 'a> Checker<'r, 'a> {
+    fn new(tree: &'r Tree<'a>, entries: &'r [Vec<Entry<'a>>]) -> Self {
+        let deps = Deps::of(tree);
+        let reads = Reads::of(tree, &deps, composites(&deps, entries));
+        let mut uses = Vec::new();
+        let mut reading = vec![Vec::new(); entries.len()];
+        let mut read_by = vec![Vec::new(); entries.len()];
+        for (by, entries) in entries.iter().enumerate() {
+            for entry in entries {
+                for piece in &entry.pieces {
+                    let Some(to) = reads.target(by, piece.what) else {
+                        continue;
+                    };
+                    reading[by].push(uses.len());
+                    read_by[to].push(uses.len());
+                    uses.push(Use {
+                        by,
+                        place: entry.place,
+                        to,
+                        parent_set: piece.parent_set,
+                    });
+                }
+            }
+        }
+        Checker {
+            tree,
+            entries,
+            reads,
+            uses,
+            reading,
+            read_by,
+            taken: HashMap::new(),
+            ty: 0,
+            faults: Vec::new(),
+        }
+    }
+
+    fn node(&self, ty: usize) -> &'a Type {
+        self.tree.nodes()[ty].ty
+    }
+
+    fn add(&mut self, place: Option<Place>, inside: Vec<Step>, wrong: Wrong) {
+        self.faults.push(Fault {
+            ty: self.ty,
+            place,
+            inside,
+            wrong,
+        });
+    }
+
+    fn piece(&mut self, place: Place, piece: &Piece<'a>) {
+        let mut wrong = Vec::new();
+        self.what(piece, &mut wrong);
+        for one in wrong {
+            self.add(Some(place), piece.inside.clone(), one);
+        }
+        let Some(attr) = piece.attr else { return };
+        let here = Here {
+            place,
+            attr,
+            repeated: piece.repeated,
+        };
+        let endless = matches!(attr.repeat, Some(Repeat::Many { .. } | Repeat::ToEnd));
+        if endless && self.reads.still(self.ty, attr) {
+            self.add(Some(place), piece.inside.clone(), Wrong::NeverMoves);
+        }
+        if let Some(relation) = &attr.relation {
+            self.relation(here, piece, relation);
+        }
+        if attr.extent.is_none() && !attr.layers.is_empty() {
+            self.add(Some(place), piece.step(Step::Layer(0)), Wrong::NoExtent);
+        }
+        for (index, layer) in attr.layers.iter().enumerate() {
+            let inside = piece.step(Step::Layer(index));
+            if index > 0 && is_syntax(attr.layers[index - 1].codec) {
+                self.add(Some(place), inside.clone(), Wrong::BytesOfTree);
+            }
+            self.layer(here, inside, layer);
+        }
+        if doubtful(&attr.evidence) {
+            self.add(Some(place), piece.inside.clone(), Wrong::Confidence);
+        }
+    }
+
+    /// What is wrong with what a field holds, but for what is held in turn.
+    fn what(&mut self, piece: &Piece<'a>, wrong: &mut Vec<Wrong>) {
+        if let Some(one) = piece.attr
+            && piece
+                .before
+                .iter()
+                .any(|before| self.reads_first(before, one))
+        {
+            wrong.push(Wrong::NeverReached);
+        }
+        let bytes = match piece.what {
+            What::Opaque => true,
+            What::Bytes
+            | What::Str {
+                zero_ended: false, ..
+            } => piece.texts() > 0,
+            _ => false,
+        };
+        if bytes && !piece.bounded {
+            wrong.push(Wrong::NoExtent);
+        }
+        match piece.what {
+            What::Text(Text::Run { set, min, max }) => {
+                if max.is_some_and(|max| max < *min) {
+                    wrong.push(Wrong::RunBounds);
+                } else if set.is_empty() && *min > 0 {
+                    wrong.push(Wrong::NeverReads);
+                }
+            }
+            What::Text(Text::Choice(alternatives)) if alternatives.is_empty() => {
+                wrong.push(Wrong::NoAlternative);
+            }
+            What::Text(Text::Not(held)) if self.reads.always_reads(self.ty, held) => {
+                wrong.push(Wrong::NeverReads);
+            }
+            What::Composite { hash, args } => self.composite(*hash, args.len(), wrong),
+            _ => {}
+        }
+        if piece.of_tree && self.reads_bytes(piece.what) {
+            wrong.push(Wrong::BytesOfTree);
+        }
+    }
+
+    /// Whether an alternative before another reads wherever that one would.
+    fn reads_first(&self, before: &Attr, one: &Attr) -> bool {
+        let starts = matches!((literal(before), literal(one)),
+            (Some(start), Some(bytes)) if bytes.starts_with(start));
+        let alike = before.cond.is_none() && (starts || alike(before, one));
+        alike || self.reads.always_taken(self.ty, before)
+    }
+
+    // Layers.
+
+    fn layer(&mut self, here: Here<'a>, inside: Vec<Step>, layer: &'a Layer) {
+        let place = Some(here.place);
+        let settings = match &layer.level {
+            Level::Exact(settings) => settings.as_slice(),
+            Level::Tree if !is_syntax(layer.codec) => {
+                self.add(place, inside.clone(), Wrong::NoTree);
+                &[]
+            }
+            Level::Tree | Level::Frozen => &[],
+        };
+        for (index, setting) in settings.iter().enumerate() {
+            let knob = setting.knob;
+            let mut wrong = Vec::new();
+            let values = values(layer.codec, knob);
+            if values.is_none() {
+                wrong.push(Wrong::ForeignSetting(knob));
+            }
+            if settings[..index].iter().any(|before| before.knob == knob) {
+                wrong.push(Wrong::SettingTwice(knob));
+            }
+            if let Some(value) = &setting.value {
+                wrong.extend(self.expression(here, value, None).err());
+                let written = values.zip(constant(value));
+                if written.is_some_and(|(values, value)| !values.has(&value)) {
+                    wrong.push(Wrong::SettingValue(knob));
+                }
+            }
+            for one in wrong {
+                let mut inside = inside.clone();
+                inside.push(Step::Setting(index));
+                self.add(place, inside, one);
+            }
+        }
+        if doubtful(&layer.evidence) {
+            self.add(place, inside, Wrong::Confidence);
+        }
+    }
+
+    /// Whether what stands under a syntax reads bytes there. A type does
+    /// when it has a sequence, or an instance that names no other stream. A
+    /// type that is not in the library is not looked at, and the cases of a
+    /// switch are looked at in their turn.
+    fn reads_bytes(&self, what: &What) -> bool {
+        match what {
+            What::Switch(_) => false,
+            What::User { .. } | What::Composite { .. } => {
+                let Some(ty) = self.reads.target(self.ty, what) else {
+                    return false;
+                };
+                let ty = self.node(ty);
+                let here = |one: &Instance| matches!(one.body, InstanceBody::Read { io: None, .. });
+                !ty.seq.is_empty() || ty.instances.iter().any(here)
+            }
+            _ => true,
+        }
+    }
+
+    // Composites.
+
+    fn composite(&mut self, hash: Hash, given: usize, wrong: &mut Vec<Wrong>) {
+        let Some(&root) = self.reads.composites.get(&hash) else {
+            wrong.push(Wrong::UnknownComposite(hash));
+            return;
+        };
+        let wanted = self.node(root).params.len();
+        if given != wanted {
+            wrong.push(Wrong::Arguments { given, wanted });
+        }
+        if !self.taken.contains_key(&root) {
+            let taken = self.takes(root);
+            self.taken.insert(root, taken);
+        }
+        wrong.extend(self.taken[&root].iter().copied().map(Wrong::Takes));
+    }
+
+    /// What a composite takes from around its uses: its own type, and those
+    /// it reads. The composites it uses are looked at where it uses them.
+    fn takes(&self, root: usize) -> Vec<Taken> {
+        let (mut parent, mut order, mut encoding) = (false, false, false);
+        let mut seen = HashSet::from([root]);
+        // How many types stand between each and what is around the root, at
+        // the least: the nearest come first.
+        let mut left = VecDeque::from([(root, 0)]);
+        while let Some((ty, inside)) = left.pop_front() {
+            let entries = &self.entries[ty];
+            let loose = entries.iter().flat_map(|entry| entry.exprs.iter().copied());
+            let pieces = || entries.iter().flat_map(|entry| &entry.pieces);
+            let held = pieces().flat_map(|piece| piece.exprs());
+            parent |= loose.chain(held).any(|expr| reaches_up(expr) > inside);
+            for piece in pieces() {
+                match piece.what {
+                    What::Number(Number::Default { bytes, .. }) if *bytes > 1 => {
+                        order |= self.tree.endian(ty).is_none();
+                    }
+                    What::Str { encoding: None, .. } => {
+                        encoding |= self.tree.encoding(ty).is_none();
+                    }
+                    What::User { .. } => {
+                        let target = self.reads.target(ty, piece.what);
+                        if let Some(target) = target.filter(|&target| seen.insert(target)) {
+                            left.push_back((target, inside + 1));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let all = [
+            (parent, Taken::Parent),
+            (order, Taken::ByteOrder),
+            (encoding, Taken::Encoding),
+        ];
+        all.into_iter()
+            .filter_map(|(is, one)| is.then_some(one))
+            .collect()
+    }
+
+    // Relations.
+
+    fn relation(&mut self, here: Here<'a>, piece: &Piece<'a>, relation: &'a Relation) {
+        let place = Some(here.place);
+        let inside = piece.step(Step::Relation);
+        if !is_whole(piece.what) {
+            self.add(place, inside.clone(), Wrong::NotWhole);
+        }
+        for (index, quantity) in relation.of.iter().enumerate() {
+            if let Err(wrong) = self.quantity(here, quantity) {
+                let mut inside = inside.clone();
+                inside.push(Step::Measured(index));
+                self.add(place, inside, wrong);
+            }
+        }
+        if let Err(wrong) = self.expression(here, &relation.value, Some(relation.of.len())) {
+            self.add(place, inside.clone(), wrong);
+        }
+        if doubtful(&relation.evidence) {
+            self.add(place, inside, Wrong::Confidence);
+        }
+    }
+
+    fn quantity(&self, here: Here<'a>, quantity: &'a Quantity) -> Result<(), Wrong> {
+        match quantity {
+            Quantity::Len(region) => self.region(here, region, false),
+            Quantity::Checksum { region, .. } => self.region(here, region, true),
+            Quantity::Count(field) => {
+                for last in self
+                    .ways(here, field)?
+                    .1
+                    .iter()
+                    .filter_map(|way| way.last())
+                {
+                    if last.attr.repeat.is_none() || last.element.is_some() {
+                        let name = last.attr.id.clone().unwrap_or_default();
+                        return Err(Wrong::NotRepeated(name));
+                    }
+                }
+                Ok(())
+            }
+            Quantity::Offset(field) => {
+                let starts = |way: &Way| self.starts_whole(way);
+                match self.ways(here, field)?.1.iter().all(starts) {
+                    true => Ok(()),
+                    false => Err(Wrong::MidByte),
+                }
+            }
+        }
+    }
+
+    /// Whether a field starts at a whole byte, as far as it can be told.
+    fn starts_whole(&self, way: &Way) -> bool {
+        self.whole_at(way, 0)
+    }
+
+    /// Whether a byte starts so many fields after the last of a way.
+    fn whole_at(&self, way: &Way, after: usize) -> bool {
+        way.last().is_none_or(|spot| match spot.place {
+            Place::Seq(at) => !shares_a_byte(self.node(spot.ty), at + after),
+            _ => true,
+        })
+    }
+
+    fn region(&self, here: Here<'a>, region: &'a Region, checksum: bool) -> Result<(), Wrong> {
+        let (base, firsts) = self.ways(here, &region.first)?;
+        let (last_base, lasts) = self.ways(here, &region.last)?;
+        if base != last_base {
+            return Err(Wrong::Apart);
+        }
+        // One pair for each type the names are looked up from.
+        for (first, last) in firsts.iter().zip(&lasts) {
+            follow_each_other(first, last)?;
+            if !self.starts_whole(first) || !self.whole_at(last, 1) {
+                return Err(Wrong::MidByte);
+            }
+            if checksum && self.holds(here, base, first, last) {
+                return Err(Wrong::HoldsItself);
+            }
+        }
+        Ok(())
+    }
+
+    /// The types a name is looked up from.
+    fn tops(&self, base: Base) -> Result<BTreeSet<usize>, Wrong> {
+        let up = match base {
+            Base::Root => {
+                let file = self.tree.nodes()[self.ty].file;
+                return Ok(BTreeSet::from([self.tree.roots()[file]]));
+            }
+            Base::Up(up) => up,
+        };
+        let mut tops = BTreeSet::from([self.ty]);
+        for _ in 0..up {
+            let mut around = BTreeSet::new();
+            for ty in tops {
+                let uses = &self.read_by[ty];
+                // The first type of the library is read with nothing around
+                // it, whatever else reads it.
+                if uses.is_empty() || self.tree.roots().first() == Some(&ty) {
+                    return Err(Wrong::NoParent);
+                }
+                for &at in uses {
+                    if self.uses[at].parent_set {
+                        return Err(Wrong::NotFollowed);
+                    }
+                    around.insert(self.uses[at].by);
+                }
+            }
+            tops = around;
+        }
+        Ok(tops)
+    }
+
+    /// The way to a field from each type its name is looked up from.
+    fn ways<'e>(&self, here: Here<'a>, expr: &'e Expr) -> Result<(Base, Vec<Way<'a, 'e>>), Wrong> {
+        let Named { base, names } = named(expr).ok_or(Wrong::NotFollowed)?;
+        for element in names.iter().filter_map(|(_, element)| *element) {
+            self.expression(here, element, None)?;
+        }
+        let way = |top| self.way(top, &names);
+        let ways: Result<Vec<_>, _> = self.tops(base)?.into_iter().map(way).collect();
+        Ok((base, ways?))
+    }
+
+    fn way<'e>(
+        &self,
+        top: usize,
+        names: &[(&'e str, Option<&'e Expr>)],
+    ) -> Result<Way<'a, 'e>, Wrong> {
+        let (mut ty, mut way) = (top, Vec::new());
+        for (index, &(name, element)) in names.iter().enumerate() {
+            let last = index + 1 == names.len();
+            let (place, attr) = match find(self.node(ty), name) {
+                None => return Err(Wrong::NoField(name.into())),
+                Some(Found::Given) if last => return Err(Wrong::NotRead(name.into())),
+                Some(Found::Given) => return Err(Wrong::NotFollowed),
+                Some(Found::Read(place, attr)) => (place, attr),
+            };
+            if element.is_some() && attr.repeat.is_none() {
+                return Err(Wrong::NotRepeated(name.into()));
+            }
+            if element.and_then(whole_constant).is_some_and(|at| at < 0) {
+                return Err(Wrong::NoField(name.into()));
+            }
+            way.push(Spot {
+                ty,
+                place,
+                attr,
+                element,
+            });
+            if !last {
+                let a_list = attr.repeat.is_some() && element.is_none();
+                let target = self.reads.target(ty, &attr.what);
+                ty = target.filter(|_| !a_list).ok_or(Wrong::NotFollowed)?;
+            }
+        }
+        Ok(way)
+    }
+
+    /// Whether a region holds the field looked at, in one of the ways its
+    /// type is read from the one the region is named from.
+    fn holds(&self, here: Here, base: Base, first: &[Spot], last: &[Spot]) -> bool {
+        let depth = match base {
+            Base::Up(up) => Some(up),
+            Base::Root => None,
+        };
+        // A type, how deep it is read, and whether it is the one that the
+        // way to each end goes through there: if not, it is past the start,
+        // or before the end.
+        let start = (first[0].ty, 0, true, true);
+        let (mut seen, mut left) = (HashSet::from([start]), vec![start]);
+        while let Some((ty, at, on_first, on_last)) = left.pop() {
+            let within = |place: Place| {
+                let first = side(first, at, on_first, place, |here, end| here > end)?;
+                let last = side(last, at, on_last, place, |here, end| here < end)?;
+                Some((first, last))
+            };
+            let arrived = ty == self.ty && depth.is_none_or(|depth| depth == at);
+            if arrived && within(here.place).is_some() {
+                return true;
+            }
+            if depth == Some(at) {
+                continue;
+            }
+            for &index in &self.reading[ty] {
+                let Use { place, to, .. } = self.uses[index];
+                let Some((on_first, on_last)) = within(place) else {
+                    continue;
+                };
+                // Past both ways, how deep no longer counts for a name from
+                // the root: types that read each other are met once.
+                let free = depth.is_none() && !on_first && !on_last;
+                let at = if free { usize::MAX } else { at + 1 };
+                let next = (to, at, on_first, on_last);
+                if seen.insert(next) {
+                    left.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// The first fault of an expression. `measured` is how many things are
+    /// measured, in the value of a relation. The names looked up are those
+    /// of the type and those after `_parent` and `_root`.
+    fn expression(
+        &self,
+        here: Here<'a>,
+        expr: &Expr,
+        measured: Option<usize>,
+    ) -> Result<(), Wrong> {
+        let mut left = vec![expr];
+        while let Some(expr) = left.pop() {
+            if let Some(base) = base(expr) {
+                self.tops(base)?;
+                continue;
+            }
+            match expr {
+                Expr::Index(of, index) if is_underscore(of) => {
+                    let measured = measured.ok_or(Wrong::Underscore)?;
+                    match **index {
+                        Expr::Int(at) if (0..measured as i128).contains(&at) => continue,
+                        _ => return Err(Wrong::NotMeasured),
+                    }
+                }
+                Expr::Name(name) => self.name(here, name, measured.is_some())?,
+                Expr::Member(of, name) if !of_the_language(name) => {
+                    if let Some(base) = base(of) {
+                        for top in self.tops(base)? {
+                            find(self.node(top), name)
+                                .ok_or_else(|| Wrong::NoField(name.clone()))?;
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            left.extend(parts(expr).into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// A name alone. `is_value` in the value of a relation, which may use
+    /// its own field only for another element of it.
+    fn name(&self, here: Here<'a>, name: &str, is_value: bool) -> Result<(), Wrong> {
+        let once = !here.repeated;
+        match name {
+            "_" => Err(Wrong::Underscore),
+            "_index" if once => Err(Wrong::NoIndex),
+            _ if of_the_language(name) => Ok(()),
+            _ if is_value && once && here.attr.id.as_deref() == Some(name) => Err(Wrong::OwnValue),
+            _ => match find(self.node(self.ty), name) {
+                Some(_) => Ok(()),
+                None => Err(Wrong::NoField(name.into())),
+            },
+        }
+    }
+}
+
+fn is_underscore(expr: &Expr) -> bool {
+    matches!(expr, Expr::Name(name) if name == "_")
+}
+
+/// Whether a place, so deep on the way to an end of a region, is still on
+/// that way; `None` when it is on the wrong side of the end.
+fn side(
+    way: &[Spot],
+    at: usize,
+    on_way: bool,
+    place: Place,
+    inside: impl Fn(usize, usize) -> bool,
+) -> Option<bool> {
+    if !on_way {
+        return Some(false);
+    }
+    match (place, way[at].place) {
+        (place, end) if place == end => Some(at + 1 < way.len()),
+        (Place::Seq(place), Place::Seq(end)) if inside(place, end) => Some(false),
+        _ => None,
+    }
+}
