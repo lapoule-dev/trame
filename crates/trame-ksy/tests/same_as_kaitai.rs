@@ -4,6 +4,7 @@
 
 use trame_core::expr::Expr;
 use trame_core::model::{InstanceBody, Process, Type, What};
+use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
 
 #[track_caller]
@@ -225,5 +226,148 @@ fn a_type_is_given_a_value_at_least_between_parentheses() {
     for written in ["u()", "u( )", "u(,)", "u1()"] {
         let source = field(&format!("type: '{written}'"));
         assert_eq!(refused(&source), ("type/arguments".into(), 3), "{written}");
+    }
+}
+
+#[test]
+fn documentation_goes_with_what_has_some() {
+    let keys = |meta: &str, choice: &str| {
+        format!(
+            "
+meta: {{id: t{meta}}}
+doc: a
+params: [{{id: p, type: u1, doc: a, doc-ref: a}}]
+seq:
+  - {{id: a, doc: a, doc-ref: [a], type: {{switch-on: p, cases: {{1: u1}}{choice}}}}}
+instances: {{i: {{value: 1, doc: a}}}}
+enums: {{e: {{1: {{id: one, doc: a}}}}}}
+"
+        )
+    };
+    read(&keys(", -doc: a", ", -doc: a"));
+    for key in ["doc", "doc-ref"] {
+        let more = format!(", {key}: a");
+        let meta = (format!("unknown key/meta: {key}"), 2);
+        assert_eq!(refused(&keys(&more, "")), meta);
+        let choice = (format!("unknown key/switch: {key}"), 6);
+        assert_eq!(refused(&keys("", &more)), choice);
+    }
+}
+
+#[test]
+fn a_key_that_only_some_fields_take_is_refused_on_the_others() {
+    let choice = "type: {switch-on: 1, cases: {1: u}}, size: 1";
+    for (keys, construct) in [
+        // An encoding goes with a string, and a choice is none.
+        (format!("{choice}, encoding: ASCII"), "attr/encoding"),
+        // An enum names integers.
+        (format!("{choice}, enum: e"), "attr/enum"),
+        (
+            "type: {switch-on: 1, cases: {1: u1}}, enum: e".into(),
+            "attr/enum",
+        ),
+        // Bytes are decoded.
+        ("type: str, size: 1, process: zlib".into(), "attr/process"),
+        ("type: strz, process: zlib".into(), "attr/process"),
+        ("type: u1, process: zlib".into(), "attr/process"),
+        ("type: b3, process: zlib".into(), "attr/process"),
+        // A structure is given another one as the one above.
+        ("type: str, size: 1, parent: _root".into(), "attr/parent"),
+        ("type: u1, parent: _root".into(), "attr/parent"),
+        ("type: b3, parent: _root".into(), "attr/parent"),
+        // What is decoded is counted first.
+        ("type: u, process: zlib".into(), "process/with no size"),
+        (
+            "type: {switch-on: 1, cases: {1: u1, 2: u}}, process: zlib".into(),
+            "process/with no size",
+        ),
+        // `contents` is what is valid.
+        ("contents: a, valid: 1".into(), "attr/contents with valid"),
+    ] {
+        assert_eq!(refused(&field(&keys)), (construct.into(), 3), "{keys}");
+    }
+    for keys in [
+        "type: u1, enum: e",
+        "type: s8, enum: e",
+        "type: b1, enum: e",
+        "type: b3, enum: e",
+        "size: 1, process: zlib, parent: _root",
+        "contents: a, process: zlib, parent: _root",
+        "type: u, size: 1, process: zlib, parent: _root",
+        "type: u, size-eos: true, process: zlib",
+        "type: u, terminator: 1, process: zlib",
+        "type: {switch-on: 1, cases: {1: u}}, size: 1, process: zlib, parent: _root",
+        "type: {switch-on: 1, cases: {1: u1}}, process: zlib",
+    ] {
+        read(&field(keys));
+    }
+}
+
+#[test]
+fn an_enum_names_a_field_that_is_an_integer() {
+    let with = |keys: &str| {
+        let more = "types: {u: {seq: []}}\nenums: {e: {1: a}}\n";
+        check_alone(&format!(
+            "meta: {{id: t, endian: le, encoding: ASCII}}\nseq:\n  - {{id: a, {keys}, enum: e}}\n{more}"
+        ))
+    };
+    for keys in ["type: u1", "type: s8", "type: b1", "type: b3"] {
+        assert!(with(keys).is_ok(), "{keys}");
+    }
+    for (keys, is) in [
+        ("size: 1", "bytes"),
+        ("contents: a", "bytes"),
+        ("type: str, size: 1", "a string"),
+        ("type: u", "a structure of the type `t::u`"),
+        ("type: f4be", "a float"),
+        ("type: f8", "a float"),
+    ] {
+        let said = with(keys).unwrap_err().msg;
+        let wrong = format!("/seq/0/enum: an enum names whole numbers, and this is {is}");
+        assert_eq!(said, wrong, "{keys}");
+    }
+}
+
+#[test]
+fn an_enum_names_a_parameter_that_is_an_integer() {
+    let with = |ty: &str| format!("meta: {{id: t}}\nparams:\n  - {{id: a{ty}, enum: e}}\n");
+    for ty in ["u1", "s4", "b2", "b64"] {
+        assert_eq!(read(&with(&format!(", type: {ty}"))).params.len(), 1);
+    }
+    for ty in [
+        "b1", "bool", "f4", "f8", "str", "bytes", "any", "u", "'u1[]'",
+    ] {
+        let source = with(&format!(", type: {ty}"));
+        assert_eq!(refused(&source), ("param/enum".into(), 3), "{ty}");
+    }
+    assert_eq!(refused(&with("")), ("param/enum".into(), 3));
+}
+
+#[test]
+fn what_is_valid_is_said_in_one_way() {
+    for (valid, construct) in [
+        ("{}", "valid/empty"),
+        ("{-note: 1}", "valid/empty"),
+        ("{eq: 1, min: 1}", "valid/several ways"),
+        ("{max: 1, any-of: [1]}", "valid/several ways"),
+        ("{any-of: [1], expr: 'true'}", "valid/several ways"),
+        ("{in-enum: true, eq: 1}", "valid/several ways"),
+        ("{min: 1, max: 2, expr: 'true'}", "valid/several ways"),
+        ("{eq: 1, doc: a}", "unknown key/valid: doc"),
+    ] {
+        let source = field(&format!("type: u1, valid: {valid}"));
+        assert_eq!(refused(&source), (construct.into(), 3), "{valid}");
+    }
+    let ways = [
+        "1",
+        "{eq: 1}",
+        "{min: 1}",
+        "{max: 2, -note: a, min: 1}",
+        "{any-of: [1, 2]}",
+        "{in-enum: true}",
+        "{expr: _ == 1}",
+    ];
+    for valid in ways {
+        read(&field(&format!("type: u1, valid: {valid}")));
     }
 }

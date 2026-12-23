@@ -4,6 +4,7 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
+use trame_core::expr;
 use trame_core::lower::{Cut, Ender, Field, Lowered, MAX_KEPT, Reading, Unsupported, lower};
 use trame_core::model::{Extent, Library, Size};
 use trame_core::plan::build::{
@@ -1022,7 +1023,6 @@ seq:
         2: sub
         3: u2be
         4: u2
-    enum: kinds
   - id: real
     type: f4
   - size: 1
@@ -1115,14 +1115,13 @@ enums:
         ("t/items", Reading::Array, None),
         ("t/items", Reading::Structure, None),
         // One field of the plan for each way the field is read.
-        // Integers have names. A structure has none, nor an array: its
-        // elements do.
-        ("t/either", Reading::Number(Prim::U16Le), Some(0)),
+        ("t/either", Reading::Number(Prim::U16Le), None),
         ("t/either", Reading::Structure, None),
-        ("t/either", Reading::Number(Prim::U16Be), Some(0)),
+        ("t/either", Reading::Number(Prim::U16Be), None),
         ("t/real", Reading::Number(Prim::F32Le), None),
         ("t/_unnamed13", Reading::Bytes(whole), None),
         ("t/again", Reading::Number(Prim::U8), Some(0)),
+        // Integers have names. An array has none: its elements do.
         ("t/codes", Reading::Array, None),
         ("t/codes", Reading::Number(Prim::U8), Some(0)),
         ("t::sub/n", Reading::Number(Prim::S16Le), None),
@@ -3040,11 +3039,19 @@ fn bytes_and_strings_are_checked_where_they_are_read() {
     let any = of("    type: strz\n    valid:\n      any-of: ['\"MZ\"', '\"ZM\"']");
     yes(&any, &[b"MZ\0", b"ZM\0"]);
     no(&any, &[b"MZ", b"MM\0", b"MZM\0", b"M\0"]);
-    // Both, when both are written.
-    let both = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[1]', '[2]']");
+    // Both, when a structure says both, which no description does.
+    let of_both = |any_of: &[u8]| {
+        let source = "meta:\n  id: t\nseq:\n  - id: x\n    size: 1\n    valid: '[1]'\n";
+        let mut library = library(&[source], &[&[]]);
+        let valid = library.roots[0].seq[0].valid.as_mut().unwrap();
+        let bytes = any_of.iter().map(|byte| format!("[{byte}]"));
+        valid.any_of = bytes.map(|bytes| expr::parse(&bytes).unwrap()).collect();
+        lower(&library).unwrap().plan
+    };
+    let both = of_both(&[1, 2]);
     yes(&both, &[b"\x01"]);
     no(&both, &[b"\x02"]);
-    let neither = of("    size: 1\n    valid:\n      eq: '[1]'\n      any-of: ['[2]']");
+    let neither = of_both(&[2]);
     no(&neither, &[b"\x01", b"\x02"]);
     // The value is checked, not the bytes it stands in.
     let padded = of("    type: str\n    size: 3\n    pad-right: 0\n    valid: '\"a\"'");
@@ -3355,10 +3362,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: missing::one", "enum/value not found"),
         (
             "    size: 1\n    valid: 1",
-            "valid/on bytes with other than a constant",
-        ),
-        (
-            "    contents: a\n    valid: '\"a\"'",
             "valid/on bytes with other than a constant",
         ),
         (

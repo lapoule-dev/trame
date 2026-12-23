@@ -1348,7 +1348,7 @@ const WHOLES: &[Whole] = &[
     },
     Whole {
         name: "switch with str",
-        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {2: str, _: sub}}, encoding: ASCII}",
+        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {2: str, _: sub}}}",
         types: "",
         instances: "",
         given: ("z", r#""zy""#),

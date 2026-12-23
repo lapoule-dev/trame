@@ -75,9 +75,18 @@ seq:
     type: u2
     valid:
       eq: 11
+  - id: between
+    type: u2
+    valid:
       min: 12
       max: 13
+  - id: either
+    type: u2
+    valid:
       any-of: [14, 15]
+  - id: other
+    type: u2
+    valid:
       expr: _ != 16
   - id: text
     type: str
@@ -152,7 +161,7 @@ const EDITS: &[(&str, &str)] = &[
     // Parameters.
     ("- id: p\n", "- id: p2\n"),
     ("type: u4\n    enum: colours", "type: u2\n    enum: colours"),
-    ("type: u4\n    enum: colours", "enum: colours"),
+    ("    type: u4\n    enum: colours\n", ""),
     ("type: u4\n    enum: colours\nseq", "type: u4\nseq"),
     ("seq:\n  - id: magic", "  - id: more\nseq:\n  - id: magic"),
     // Fields.
@@ -173,16 +182,19 @@ const EDITS: &[(&str, &str)] = &[
     ),
     ("in-enum: true", "in-enum: false"),
     ("eq: 11", "eq: 21"),
-    ("      eq: 11\n", ""),
+    ("    valid:\n      eq: 11\n", ""),
     ("min: 12", "min: 22"),
     ("      min: 12\n", ""),
     ("max: 13", "max: 23"),
     ("      max: 13\n", ""),
-    ("eq: 11\n      min: 12", "eq: 12\n      min: 11"),
+    ("min: 12\n      max: 13", "min: 13\n      max: 12"),
+    ("eq: 11", "min: 11"),
+    ("eq: 11", "expr: 11"),
+    ("eq: 11", "any-of: [11]"),
     ("any-of: [14, 15]", "any-of: [14]"),
     ("any-of: [14, 15]", "any-of: [15, 14]"),
     ("expr: _ != 16", "expr: _ != 26"),
-    ("      expr: _ != 16\n", ""),
+    ("    valid:\n      expr: _ != 16\n", ""),
     ("type: str\n    size: n", "size: n"),
     (
         "type: str\n    size: n",
@@ -348,7 +360,7 @@ fn the_writing_of_a_type_is_frozen() {
     );
     assert_eq!(
         alone(BASE).hash().to_string(),
-        "20366754691da55d5b61c6a353e72718ddab4c1a2207c0d8ac2e4a7c059039bd"
+        "ab07163a7d6f642f01e010c2b777082cd44352ea721df97a6b04666370324031"
     );
     // Every parameter type, a byte order chosen by a value, and a cycle.
     let other = hash(

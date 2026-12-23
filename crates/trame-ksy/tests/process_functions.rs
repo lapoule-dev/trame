@@ -121,7 +121,7 @@ const TYPES: &str = "
     params:
       - {id: given, type: bool}
       - {id: bit, type: b1}
-      - {id: named, type: b1, enum: yes_no}
+      - {id: named, type: u1, enum: yes_no}
       - {id: many, type: u1}
     seq:
       - {id: x, size: 1, process: 'said(given, bit, named, many)', type: words}
@@ -510,8 +510,6 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
     assert_eq!(found[0].to_string(), "t/x: process/function with no name");
     // What cannot be decoded at all, by a function as by anything else.
     for (keys, construct) in [
-        ("type: str, size: 1", "process/on a string"),
-        ("type: u1", "process/on a number"),
         ("contents: [1]", "process/on contents"),
         ("size: 1, valid: '[1]'", "process/bytes with valid"),
     ] {
