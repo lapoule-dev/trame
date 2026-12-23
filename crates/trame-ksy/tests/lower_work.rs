@@ -254,38 +254,55 @@ fn in_all() -> String {
     format!("work/more than {MAX_WORK} steps in all")
 }
 
-/// The instances `v0` to `v{length - 1}`, each the next one `wide` times
-/// over, joined by `op`; the last is the field `a` as many times.
-fn values(length: usize, wide: usize, op: &str) -> String {
+/// Each value is the next one five times over: five times as many numbers
+/// to write it out.
+const FIVE: &str = "V + V + V + V + V";
+/// Each value is the next one, named three times and five.
+const SAME: &str = "V + V - V";
+const XOR: &str = "V ^ V ^ V ^ V ^ V";
+/// Each value names the next one four times and divides by it: nothing
+/// is there to work out where the next one is zero, so it is written out
+/// at each place, and is 2 wherever `n` is not zero.
+const DIVIDED: &str = "V / V + V / V";
+
+/// The instances `v0` to `v{length - 1}`, each written as `shape` with
+/// the next one for `V`, and the field `n` in the last.
+fn values(length: usize, shape: &str) -> String {
     let mut source = String::new();
     for at in 0..length {
-        let named = match at + 1 == length {
-            true => "a".to_string(),
+        let next = match at + 1 == length {
+            true => "n".to_string(),
             false => format!("v{}", at + 1),
         };
-        let value = vec![named; wide].join(op);
-        source += &format!("  v{at}:\n    value: '{value}'\n");
+        source += &format!("  v{at}:\n    value: '{}'\n", shape.replace('V', &next));
     }
     source
 }
 
 /// A field whose length is the first of a chain of [`values`].
-fn chain(length: usize, wide: usize) -> String {
-    let values = values(length, wide, " + ");
-    format!(
-        "meta:\n  id: t\nseq:\n  - id: a\n    type: u1\n  - id: x\n    size: v0\ninstances:\n{values}"
-    )
+fn chain(length: usize, shape: &str) -> String {
+    format!("{}instances:\n{}", sized("v0"), values(length, shape))
 }
 
 /// `count` instances read at the start of the file, each of a length that
 /// is the first of a chain of [`values`], after one field.
-fn placed(count: usize, length: usize, wide: usize) -> String {
-    let mut source = String::from("meta:\n  id: t\nseq:\n  - id: a\n    type: u1\ninstances:\n");
-    source += &values(length, wide, " + ");
+fn placed(count: usize, length: usize, shape: &str) -> String {
+    let mut source = String::from("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\ninstances:\n");
+    source += &values(length, shape);
     for at in 0..count {
         source += &format!("  at{at}:\n    pos: 0\n    size: v0\n");
     }
     source
+}
+
+/// The slots of the rule of the first type.
+fn slots(source: &str) -> usize {
+    let plan = lowered(source).plan;
+    plan.rules
+        .iter()
+        .find(|rule| rule.name == "t")
+        .unwrap()
+        .slots
 }
 
 #[test]
@@ -300,17 +317,22 @@ fn the_bounds_are_what_is_said_of_them() {
 
 #[test]
 fn a_chain_of_values_written_out_past_the_bound_is_refused_by_name() {
-    // Twelve values, each the next five times over: 5^12 times the field.
-    assert_eq!(refused(&chain(12, 5)), [format!("t/x: {}", one_try())]);
+    // Twelve values, each the next four times over: 4^12 times the field.
+    assert_eq!(
+        refused(&chain(12, DIVIDED)),
+        [format!("t/x: {}", one_try())]
+    );
+    // It took the steps of one try, and no more.
+    assert_eq!(steps(&chain(12, DIVIDED)), MAX_TRY);
 }
 
 #[test]
 fn an_instance_past_the_bound_is_left_unread_for_it() {
     // The field is read, and the instance alone is given up: the bound is
     // of one try, and the next try starts again from all of it.
-    let lowered = lowered(&placed(1, 12, 5));
+    let lowered = lowered(&placed(1, 12, DIVIDED));
     assert_eq!(unread(&lowered), [format!("t/at0: t/at0: {}", one_try())]);
-    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/a 0..1");
+    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
 }
 
 #[test]
@@ -319,7 +341,7 @@ fn instances_past_the_bound_end_on_the_bound_of_the_lowering() {
     // by halves: eight tries take all a lowering may, and the instances
     // that were not tried by then are left unread without a try.
     let count = 12;
-    let (lowered, steps) = lower_in_time(&placed(count, 12, 5));
+    let (lowered, steps) = lower_in_time(&placed(count, 12, DIVIDED));
     let lowered = lowered.unwrap();
     let unread = unread(&lowered);
     assert_eq!(unread.len(), count);
@@ -329,19 +351,25 @@ fn instances_past_the_bound_end_on_the_bound_of_the_lowering() {
     assert_eq!(alone + untried, count, "{unread:?}");
     assert!(alone > 0 && untried > 0, "{unread:?}");
     assert_eq!(steps, MAX_WORK);
-    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/a 0..1");
+    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
 }
 
 #[test]
 fn a_chain_of_values_within_the_bound_is_lowered() {
-    // Short of the bound, the same chain is a plan that reads: four
-    // values, each the next five times over, are 625 times the field.
-    let plan = lowered(&chain(4, 5)).plan;
+    // Four values, each the next five times over, are 625 times the field.
+    let plan = lowered(&chain(4, FIVE)).plan;
     let none = [&[0][..], &[b'x'; 4]].concat();
-    assert_eq!(read(&plan, &none), "1: t/a 0..1, t/x 1..1");
+    assert_eq!(read(&plan, &none), "1: t/n 0..1, t/x 1..1");
     let input = [&[1][..], &[b'x'; 625]].concat();
-    assert_eq!(read(&plan, &input), "626: t/a 0..1, t/x 1..626");
+    assert_eq!(read(&plan, &input), "626: t/n 0..1, t/x 1..626");
     assert_eq!(read(&plan, &input[..625]), "no match");
+    // Values that are written out at each place: 2 where the field is
+    // not zero, and nothing to read where it is.
+    let plan = lowered(&chain(4, DIVIDED)).plan;
+    for n in 1..=255 {
+        assert_eq!(read(&plan, &[n, 0, 0]), "3: t/n 0..1, t/x 1..3", "{n}");
+    }
+    assert_eq!(read(&plan, &[0, 0, 0]), "no match");
 }
 
 /// The steps of lowering one type that reads a byte `n`, then as many
@@ -420,14 +448,186 @@ fn the_steps_of_conditions_grow_as_their_number() {
 fn a_step_is_counted_for_each_instance_read() {
     // Each instance is a try more, which writes everything again, and in
     // each try a step for each instance it reads.
-    let taken = |count: usize| steps(&placed(count, 1, 1));
+    let taken = |count: usize| steps(&placed(count, 1, "V"));
     assert_eq!([taken(1), taken(2), taken(3)], [18, 30, 42]);
 }
 
 #[test]
 fn the_steps_of_what_is_written_out_grow_as_what_is_written() {
-    // A chain one value longer is five times the numbers: the steps say
+    // A chain one value longer is four times the numbers: the steps say
     // what the plan costs, where the description is a line longer.
-    let taken: Vec<usize> = (2..=5).map(|length| steps(&chain(length, 5))).collect();
-    assert_eq!(taken, [214, 1064, 5314, 26564]);
+    let taken: Vec<usize> = (2..=5)
+        .map(|length| steps(&chain(length, DIVIDED)))
+        .collect();
+    assert_eq!(taken, [140, 556, 2220, 8876]);
+}
+
+/// What stops a chain of values that is not written out: an expression
+/// is followed sixty-four deep through the values it names.
+const DEEP: [&str; 1] = ["t/x: expr/nested more than 64 deep"];
+
+#[test]
+fn a_chain_of_values_is_lowered_whatever_its_length() {
+    // Each value names the next several times and is the same number: the
+    // first one is the field, however long the chain.
+    for (shape, most) in [(SAME, 21), (XOR, 12)] {
+        for length in [1, 2, 4, 5, 9, most] {
+            let plan = lowered(&chain(length, shape)).plan;
+            assert_eq!(plan.check(), Ok(()), "{shape}: {length}");
+            reads(&plan, |n| n, &format!("{shape}: {length}"));
+        }
+        assert_eq!(refused(&chain(most + 1, shape)), DEEP, "{shape}");
+    }
+    // Twelve values, each the next five times over, are 5^12 times the
+    // field: nothing where it is 0, and more than any file elsewhere.
+    let plan = lowered(&chain(12, FIVE)).plan;
+    assert_eq!(read(&plan, &[0, 9]), "1: t/n 0..1, t/x 1..1");
+    assert_eq!(read(&plan, &[1, 9]), "no match");
+    assert_eq!(refused(&chain(13, FIVE)), DEEP);
+}
+
+#[test]
+fn the_steps_of_a_chain_of_values_grow_as_its_length() {
+    // A value is kept at each fourth of those that name the next five
+    // times, and at each fifth of those that name it three times: as
+    // many values more are then as many steps more, and a slot.
+    for (shape, each) in [(FIVE, 4), (XOR, 4), (SAME, 5)] {
+        let taken = [1, 2, 3].map(|times| steps(&chain(times * each, shape)));
+        assert_eq!(taken[1] - taken[0], taken[2] - taken[1], "{shape}");
+        assert!(taken[2] < 20_000, "{shape}: {taken:?}");
+        let kept = [1, 2, 3].map(|times| slots(&chain(times * each, shape)));
+        assert_eq!(kept, [2, 3, 4], "{shape}");
+        // One value fewer than the first that is kept: the field alone.
+        assert_eq!(slots(&chain(each - 1, shape)), 1, "{shape}");
+    }
+}
+
+/// `count` times this, as a sum that nests no deeper than it must.
+fn sum(of: &str, count: usize) -> String {
+    match count {
+        1 => of.to_string(),
+        _ => format!("({} + {})", sum(of, count / 2), sum(of, count - count / 2)),
+    }
+}
+
+/// A value of 259 numbers, the lightest that is kept: 65 times the low
+/// two bits of `n`.
+fn heavy() -> String {
+    sum("(n & 3)", 65)
+}
+
+#[test]
+fn a_value_is_kept_from_256_numbers_on() {
+    // Each term is three numbers, and a sum joins them: 64 terms are 255
+    // numbers, written out where they are named, and 65 are 259.
+    for (terms, kept) in [(1, 1), (64, 1), (65, 2), (66, 2)] {
+        let value = sum("(n & 3)", terms);
+        let source = format!("{}instances:\n  w:\n    value: '{value}'\n", sized("w"));
+        assert_eq!(slots(&source), kept, "{terms}");
+        let plan = lowered(&source).plan;
+        reads(&plan, |n| terms * (n & 3), &format!("{terms} terms"));
+    }
+}
+
+/// One type that reads a byte `n`, then these fields, with the value `w`
+/// of [`heavy`] and these other instances.
+fn with_heavy(seq: &str, instances: &str) -> String {
+    let w = format!("  w:\n    value: '{}'\n", heavy());
+    format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{seq}instances:\n{w}{instances}")
+}
+
+/// A first byte and four hundred more.
+fn file(n: u8) -> Vec<u8> {
+    [&[n][..], &[b'x'; 400]].concat()
+}
+
+#[test]
+fn a_value_that_is_kept_is_the_same_wherever_it_is_named() {
+    // Two fields name it: it is worked out before the first, once.
+    let two = with_heavy("  - id: x\n    size: w\n  - id: y\n    size: w\n", "");
+    assert_eq!(slots(&two), 2);
+    let plan = lowered(&two).plan;
+    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1, t/x 1..1, t/y 1..1");
+    assert_eq!(
+        read(&plan, &file(1)),
+        "131: t/n 0..1, t/x 1..66, t/y 66..131"
+    );
+    assert_eq!(
+        read(&plan, &file(7)),
+        "391: t/n 0..1, t/x 1..196, t/y 196..391"
+    );
+    assert_eq!(read(&plan, &file(7)[..390]), "no match");
+    // The first field that names it is not read: the next one finds it.
+    let absent = "  - id: x\n    size: w\n    if: n > 200\n  - id: y\n    size: w\n";
+    let plan = lowered(&with_heavy(absent, "")).plan;
+    assert_eq!(read(&plan, &file(1)), "66: t/n 0..1, t/y 1..66");
+    assert_eq!(
+        read(&plan, &file(201)),
+        "131: t/n 0..1, t/x 1..66, t/y 66..131"
+    );
+    // A condition, a number of elements and a length name it.
+    let all = "    size: w - 64\n    if: w == 65\n    repeat: expr\n    repeat-expr: w - 63\n";
+    let plan = lowered(&with_heavy(&format!("  - id: x\n{all}"), "")).plan;
+    assert_eq!(read(&plan, &file(2)), "1: t/n 0..1");
+    let twice = "3: t/n 0..1, t/x 1..3, t/x 1..2, t/x 2..3";
+    assert_eq!(read(&plan, &file(1)), twice);
+    // An instance read at a position names it first, and another after.
+    let placed = "  at:\n    pos: w - 64\n    size: w\n  next:\n    pos: 1\n    size: w\n";
+    let plan = lowered(&with_heavy("", placed)).plan;
+    assert_eq!(
+        read(&plan, &file(1)),
+        "1: t/n 0..1, t/at 1..66, t/next 1..66"
+    );
+    assert_eq!(
+        read(&plan, &file(3)),
+        "1: t/n 0..1, t/at 131..326, t/next 1..196"
+    );
+}
+
+#[test]
+fn a_value_is_written_out_where_keeping_it_would_be_another_number() {
+    // What is checked of a field names the field: a value of it cannot
+    // be worked out before the field is read.
+    let own = format!("  own:\n    value: '{}'\n", sum("(x & 3)", 65));
+    let checked = "  - id: x\n    type: u1\n    valid:\n      expr: own == 130\n";
+    let plan = lowered(&with_heavy(checked, &own)).plan;
+    assert_eq!(read(&plan, &[0, 2]), "2: t/n 0..1, t/x 1..2");
+    assert_eq!(read(&plan, &[2, 6]), "2: t/n 0..1, t/x 1..2");
+    assert_eq!(read(&plan, &[2, 1]), "no match");
+    // A value that depends on where the stream is, named where an
+    // instance is read: it is worked out there, not before.
+    let here = format!("  p:\n    value: '{}'\n", sum("(_io.pos & 3)", 65));
+    let placed = format!("{here}  at:\n    pos: 6\n    size: p\n");
+    let plan = lowered(&with_heavy("", &placed)).plan;
+    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1, t/at 6..136");
+    // A value that divides by what may be zero is worked out only where
+    // it is used: a file in which the field is not read matches.
+    let divided = format!("  d:\n    value: '{}'\n", sum("(6 / n)", 65));
+    let used = "  - id: x\n    size: d\n    if: n != 0\n";
+    let plan = lowered(&with_heavy(used, &divided)).plan;
+    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1");
+    assert_eq!(read(&plan, &file(1)), "391: t/n 0..1, t/x 1..391");
+    assert_eq!(read(&plan, &file(4)), "66: t/n 0..1, t/x 1..66");
+    assert_eq!(read(&plan, &file(7)), "1: t/n 0..1, t/x 1..1");
+}
+
+#[test]
+fn a_value_given_back_to_what_reads_the_structure_is_the_same() {
+    // The value is worked out where the rule of its type ends, for the
+    // type that reads it: nothing is put before a field there.
+    let seq = "seq:\n      - id: n\n        type: u1\n";
+    let w = format!("instances:\n      w:\n        value: '{}'\n", heavy());
+    let header = format!("types:\n  header:\n    {seq}    {w}");
+    let fields = "seq:\n  - id: h\n    type: header\n  - id: x\n    size: h.w\n";
+    let plan = lowered(&format!("meta:\n  id: t\n{fields}{header}")).plan;
+    for n in 0..=255usize {
+        let end = 1 + 65 * (n & 3);
+        let input = file(n as u8);
+        let found = read(&plan, &input);
+        assert!(found.starts_with(&format!("{end}: ")), "{n}: {found}");
+        assert!(found.ends_with(&format!("t/x 1..{end}")), "{n}: {found}");
+        if end > 1 {
+            assert_eq!(read(&plan, &input[..end - 1]), "no match", "{n}");
+        }
+    }
 }
