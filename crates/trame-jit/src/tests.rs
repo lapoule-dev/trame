@@ -4,10 +4,11 @@
 //! of `trame_core::plan::run`? On the real files, on damaged copies of them,
 //! on plans and inputs drawn at random, at the bounds.
 
-use crate::emit::{few_ranges, ranges, record};
+use crate::emit::{Context, few_ranges, ranges, record};
 use crate::tier::{compiling, due, reference};
 use crate::{Bounds, CompileError, Program, Tiered, Units, ir, more_room, units};
 use std::collections::HashMap;
+use std::mem::offset_of;
 use std::sync::Arc;
 use std::time::Duration;
 use trame_core::hash::Hash;
@@ -2366,8 +2367,13 @@ fn generated_code_takes_the_short_way() {
         count(&one(0, seq([])), "brif")
     );
     // What can record no span leaves the count of spans alone.
-    // It is at 16 in the context; the steps that are left are at 168.
-    let span_count = |plan: &Plan| count(plan, "v0+16") - count(plan, "v0+168");
+    let place = format!("v0+{}", offset_of!(Context, span_len));
+    let span_count = |plan: &Plan| {
+        let text = text(plan);
+        text.split_whitespace()
+            .filter(|word| *word == place)
+            .count()
+    };
     let quiet = [
         choice([lit(b"a"), lit(b"b")]),
         many(byte(any)),

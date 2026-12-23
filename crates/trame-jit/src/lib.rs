@@ -579,10 +579,10 @@ unsafe extern "C" fn decode(
         decoding::XOR => How::Xor(a),
         decoding::ROTATE => How::Rotate(a),
         decoding::KEY_AT => How::KeyAt { pos: a, len: b },
-        // SAFETY: for this kind generated code hands the address of a slot
-        // of its own frame and the size of that slot, in which it has just
-        // written the bytes of a constant key: `Emit::key`. The frame is
-        // there until its function returns, after this call.
+        // SAFETY: for this kind generated code hands the address and the
+        // length of a constant key, which stands among the tables of its
+        // unit: `Emit::constant`. The program keeps them, and nothing writes
+        // them, as long as it runs.
         decoding::KEY => {
             How::Key(unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) })
         }
