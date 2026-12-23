@@ -16,14 +16,17 @@
 //! further name of the path. So it grows with how deep the type is nested,
 //! which the stored form bounds ([`super::store::MAX_TYPE_DEPTH`]), and
 //! with how long the path is written, and hardly with how many types stand
-//! beside each other.
+//! beside each other. A path of several names may have to be looked up
+//! from other types, when its first way in leads nowhere: from each once,
+//! and from [`MAX_LOOKED_FROM`] at most.
 //!
 //! Sorting is done once, when the tree is made, by the standard stable
 //! sort: for `n` types beside each other it compares in proportion to
 //! `n log n`. Both counts are given for the tests of the work
 //! ([`Tree::new_counted`], [`Tree::find_type_counted`]).
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashSet};
 
 use super::{Attr, Endian, Enum, InstanceBody, Library, Path, Type, ValueType, What};
 use crate::prim::Order;
@@ -36,6 +39,61 @@ pub(crate) fn from_top(path: &[String]) -> (bool, &[String]) {
         [top, names @ ..] if top.is_empty() && !names.is_empty() => (true, names),
         names => (false, names),
     }
+}
+
+/// From how many types a path is looked up, beside once for each of its
+/// names: what is not found from so many names nothing. It is far more than
+/// a description needs, whose types nest a few deep and whose paths have a
+/// few names.
+pub const MAX_LOOKED_FROM: usize = 1 << 10;
+
+/// What the names of a path lead to, as Kaitai looks for it: the first name
+/// from a type outwards, and each further one from the type found so far,
+/// outwards too. When that leads nowhere, the name before it is looked for
+/// further out, and so on back to the first.
+///
+/// `parent` is the type around a type, and `inside` the one of a name
+/// nested in it. From a type with nothing around it, `beyond` is the one of
+/// a name that no type of the description has. `last` is what the last
+/// name is in a type.
+pub(crate) fn look_up<T>(
+    from: usize,
+    names: &[String],
+    parent: impl Fn(usize) -> Option<usize>,
+    inside: impl Fn(usize, &str) -> Option<usize>,
+    beyond: impl Fn(usize, &str) -> Option<usize>,
+    last: impl Fn(usize, &str) -> Option<T>,
+) -> Option<T> {
+    // Types, each with how many names led to it, and whether what is nested
+    // in it was looked at: the last is the next one to look from.
+    let mut todo = vec![(from, 0, false)];
+    // Those that led nowhere, or are being looked from, but for the types
+    // around the first: each of these comes once.
+    let mut seen = HashSet::new();
+    while let Some((ty, done, inwards)) = todo.pop() {
+        let name = names.get(done)?;
+        if inwards {
+            match parent(ty) {
+                Some(around) => todo.push((around, done, false)),
+                None if done + 1 == names.len() => {}
+                None => todo.extend(beyond(ty, name).map(|found| (found, done + 1, false))),
+            }
+            continue;
+        }
+        if done > 0 && !seen.insert((ty, done)) {
+            continue;
+        }
+        if seen.len() > names.len() + MAX_LOOKED_FROM {
+            return None;
+        }
+        todo.push((ty, done, true));
+        if done + 1 < names.len() {
+            todo.extend(inside(ty, name).map(|found| (found, done + 1, false)));
+        } else if let Some(found) = last(ty, name) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// A type in the list.
@@ -242,15 +300,16 @@ impl<'a> Tree<'a> {
     /// The type a path names, looked up from a type outwards, then among
     /// the descriptions that its own imports.
     ///
-    /// The first name is that of a type nested in the type it is looked up
-    /// from, or else in the nearest type around that has one of that name.
-    /// The first type of a description is known by its own name in all of
-    /// the description, after the types nested in it. A name that nothing
+    /// A name is that of a type nested in the type it is looked up from, or
+    /// else in the nearest type around that has one of that name. The first
+    /// type of a description is known by its own name in all of the
+    /// description, after the types nested in it. A name that nothing
     /// around has is that of the first type of a description that the
-    /// description of the type imports. Each further name is that of a
-    /// type nested in the type found so far, and nowhere else. Of two
-    /// types of one name beside each other, it is the first written; of
-    /// two descriptions imported, the first imported.
+    /// description of the type imports. Each further name is looked up in
+    /// the same way from the type found so far, outwards too; when that
+    /// leads nowhere, the name before it is looked up further out: see
+    /// [`look_up`]. Of two types of one name beside each other, it is the
+    /// first written; of two descriptions imported, the first imported.
     ///
     /// A path that starts with an empty name (`::a::b`) is looked up from
     /// the first type of the description, whichever type writes it.
@@ -268,60 +327,66 @@ impl<'a> Tree<'a> {
     }
 
     fn find(&self, from: usize, path: &[String], steps: &mut usize) -> Option<usize> {
-        let (top, path) = from_top(path);
-        let mut at = match top {
-            true => self.roots.get(self.nodes[from].file).copied(),
-            false => Some(from),
+        let steps = Cell::from_mut(steps);
+        let inside = |ty: usize, name: &str| self.named(&self.nested[ty], name, steps);
+        let beyond = |ty: usize, name: &str| self.beyond(ty, name, steps);
+        self.look(from, path, inside, beyond, |ty, name| {
+            let around = || self.nodes[ty].parent.is_none().then(|| beyond(ty, name));
+            inside(ty, name).or_else(|| around()?)
+        })
+    }
+
+    fn look<T>(
+        &self,
+        from: usize,
+        path: &[String],
+        inside: impl Fn(usize, &str) -> Option<usize>,
+        beyond: impl Fn(usize, &str) -> Option<usize>,
+        last: impl Fn(usize, &str) -> Option<T>,
+    ) -> Option<T> {
+        let (top, names) = from_top(path);
+        let from = match top {
+            true => *self.roots.get(self.nodes[from].file)?,
+            false => from,
         };
-        let (first, rest) = path.split_first()?;
-        let mut found = None;
-        while let (None, Some(index)) = (found, at) {
-            let node = &self.nodes[index];
-            found = self.named(&self.nested[index], first, steps);
-            // A root is known inside itself by its own name.
-            if found.is_none() && node.parent.is_none() {
-                *steps += 1;
-                found = (node.ty.id == *first).then_some(index);
-            }
-            at = node.parent;
+        let parent = |ty: usize| self.nodes[ty].parent;
+        look_up(from, names, parent, inside, beyond, last)
+    }
+
+    /// What a name is that no type of a description has, from its first
+    /// type: its own name, which is known inside itself, or else that of a
+    /// description it imports.
+    fn beyond(&self, top: usize, name: &str, steps: &Cell<usize>) -> Option<usize> {
+        let node = &self.nodes[top];
+        steps.set(steps.get() + 1);
+        match node.ty.id == name {
+            true => Some(top),
+            false => self.named(&self.imported[node.file], name, steps),
         }
-        if found.is_none() {
-            let imported = &self.imported[self.nodes[from].file];
-            found = self.named(imported, first, steps);
-        }
-        rest.iter()
-            .try_fold(found?, |ty, part| self.named(&self.nested[ty], part, steps))
     }
 
     /// The first written of the types of a name, among types sorted by
     /// name as the tree keeps them.
-    fn named(&self, sorted: &[usize], name: &str, steps: &mut usize) -> Option<usize> {
+    fn named(&self, sorted: &[usize], name: &str, steps: &Cell<usize>) -> Option<usize> {
         let id = |ty: usize| self.nodes[ty].ty.id.as_str();
         let at = sorted.partition_point(|&ty| {
-            *steps += 1;
+            steps.set(steps.get() + 1);
             id(ty) < name
         });
         let found = *sorted.get(at)?;
-        *steps += 1;
+        steps.set(steps.get() + 1);
         (id(found) == name).then_some(found)
     }
 
-    /// The enum a path names: in the type the path leads to, or, with a
-    /// bare name, in the nearest type around that has one.
+    /// The enum a path names: its last name is that of an enum, which is
+    /// looked for outwards as each type before it is.
     pub fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum> {
-        let (name, types) = path.split_last()?;
-        let named = |ty: usize| self.nodes[ty].ty.enums.iter().find(|one| one.id == *name);
-        if !types.is_empty() {
-            return named(self.find_type(from, types)?);
-        }
-        let mut at = Some(from);
-        while let Some(ty) = at {
-            if let Some(found) = named(ty) {
-                return Some(found);
-            }
-            at = self.nodes[ty].parent;
-        }
-        None
+        let steps = Cell::new(0);
+        let inside = |ty: usize, name: &str| self.named(&self.nested[ty], name, &steps);
+        let beyond = |ty: usize, name: &str| self.beyond(ty, name, &steps);
+        self.look(from, path, inside, beyond, |ty, name| {
+            self.nodes[ty].ty.enums.iter().find(|one| one.id == name)
+        })
     }
 
     /// Which type parameter a name is, from a type: one of those the first
@@ -524,7 +589,11 @@ mod tests {
         same(found("main::b", "::a::near"), &a.enums[0]);
         same(found("main::b", "near"), &main.enums[1]);
         same(found("main", "a::near"), &a.enums[0]);
-        assert!(found("main", "a::far").is_none());
+        // Outwards from the type that the names before it lead to.
+        same(found("main", "a::far"), &main.enums[0]);
+        same(found("main::b::deep", "a::x::near"), &a.enums[0]);
+        same(found("main", "b::near"), &main.enums[1]);
+        assert!(found("other::part", "far").is_none());
         assert!(found("main", "nowhere::near").is_none());
         assert!(found("main", "missing").is_none());
         assert!(tree.find_enum(0, &[]).is_none());

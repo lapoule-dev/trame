@@ -3356,7 +3356,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "process/argument that is an empty list",
         ),
         ("    type: u1\n    enum: missing", "enum/not found"),
-        ("    type: u1\n    enum: pair::kinds", "enum/not found"),
+        ("    type: u1\n    enum: pair::nope", "enum/not found"),
         ("    type: u1\n    enum: missing::kinds", "enum/not found"),
         ("    size: kinds::two", "enum/value not found"),
         ("    size: missing::one", "enum/value not found"),

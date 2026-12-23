@@ -2,7 +2,7 @@
 //! structure or the array that an expression names.
 
 use crate::expr::Expr;
-use crate::model::tree::from_top;
+use crate::model::tree::{from_top, look_up};
 use crate::model::{Attr, Enum, InstanceBody, What};
 
 use super::Lowerer;
@@ -28,40 +28,19 @@ pub(super) enum Found {
 
 impl<'a> Lowerer<'a> {
     /// The type a path names, looked up from a type outwards, then among
-    /// the descriptions that its own imports. A path that starts with an
-    /// empty name is looked up from the first type of the description.
+    /// the descriptions that its own imports: see [`look_up`]. A path that
+    /// starts with an empty name is looked up from the first type of the
+    /// description.
     pub(super) fn find_type(&self, from: usize, path: &[String]) -> Option<usize> {
-        let (top, path) = from_top(path);
-        let mut at = Some(if top { self.top(from) } else { from });
-        let (first, rest) = path.split_first()?;
-        let named = |nodes: &[usize]| {
-            let is = |&&node: &&usize| self.nodes[node].ty.id == *first;
-            nodes.iter().find(is).copied()
-        };
-        let mut found = None;
-        while let (None, Some(index)) = (found, at) {
-            let node = &self.nodes[index];
-            // A root is known inside itself by its own name: read there,
-            // it is the type that is read again.
-            let itself = node.parent.is_none() && node.ty.id == *first;
-            let itself = itself.then(|| self.inner(index));
-            found = named(&node.children).or(itself);
-            at = node.parent;
-        }
-        let imported = || {
-            let imports = self.library.imports.get(self.nodes[from].file)?;
-            let roots: Vec<usize> = imports
-                .iter()
-                .filter_map(|&file| self.roots.get(file).copied())
-                .collect();
-            named(&roots)
-        };
-        let inside = |ty: usize, part: &String| {
-            let is = |&&nested: &&usize| self.nodes[nested].ty.id == *part;
-            self.nodes[ty].children.iter().find(is).copied()
-        };
-        let start = found.or_else(imported);
-        let found = start.and_then(|start| rest.iter().try_fold(start, inside));
+        let found = self.look(from, path, |ty, name| {
+            let around = || {
+                self.nodes[ty]
+                    .parent
+                    .is_none()
+                    .then(|| self.beyond(ty, name))
+            };
+            self.inside(ty, name).or_else(|| around()?)
+        });
         found.or_else(|| self.not_defined(from, path))
     }
 
@@ -73,22 +52,46 @@ impl<'a> Lowerer<'a> {
         file.opaque_types.then_some(opaque)
     }
 
-    /// The enum a path names: in the type the path leads to, or, with a
-    /// bare name, in the nearest type around that has one.
+    /// The enum a path names: its last name is that of an enum, which is
+    /// looked for outwards as each type before it is.
     pub(super) fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum> {
-        let (name, types) = path.split_last()?;
-        let named = |ty: usize| self.nodes[ty].ty.enums.iter().find(|one| one.id == *name);
-        if !types.is_empty() {
-            return named(self.find_type(from, types)?);
+        self.look(from, path, |ty, name| {
+            self.nodes[ty].ty.enums.iter().find(|one| one.id == name)
+        })
+    }
+
+    fn look<T>(
+        &self,
+        from: usize,
+        path: &[String],
+        last: impl Fn(usize, &str) -> Option<T>,
+    ) -> Option<T> {
+        let (top, names) = from_top(path);
+        let from = if top { self.top(from) } else { from };
+        let parent = |ty: usize| self.nodes[ty].parent;
+        let inside = |ty: usize, name: &str| self.inside(ty, name);
+        let beyond = |ty: usize, name: &str| self.beyond(ty, name);
+        look_up(from, names, parent, inside, beyond, last)
+    }
+
+    /// The type of a name nested in a type.
+    fn inside(&self, ty: usize, name: &str) -> Option<usize> {
+        let mut nested = self.nodes[ty].children.iter().copied();
+        nested.find(|&nested| self.nodes[nested].ty.id == name)
+    }
+
+    /// What a name is that no type of a description has, from its first
+    /// type. A root is known inside itself by its own name: read there, it
+    /// is the type that is read again. Any other name is that of a
+    /// description that is imported.
+    fn beyond(&self, top: usize, name: &str) -> Option<usize> {
+        let node = &self.nodes[top];
+        if node.ty.id == name {
+            return Some(self.inner(top));
         }
-        let mut at = Some(from);
-        while let Some(ty) = at {
-            if let Some(found) = named(ty) {
-                return Some(found);
-            }
-            at = self.nodes[ty].parent;
-        }
-        None
+        let imports = self.library.imports.get(node.file)?;
+        let mut roots = imports.iter().filter_map(|&file| self.roots.get(file));
+        roots.find(|&&root| self.nodes[root].ty.id == name).copied()
     }
 
     /// The field that names lead to from a type, each a field of the

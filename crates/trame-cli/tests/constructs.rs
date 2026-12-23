@@ -1211,6 +1211,13 @@ const WHOLES: &[Whole] = &[
         given: ("z", r#"{"name":"false","value":0}"#),
     },
     Whole {
+        name: "a path of types that goes outwards",
+        seq: "  - {id: z, type: \"pt::sub\"}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":122,"pe":123}"#),
+    },
+    Whole {
         name: "strz utf16",
         seq: "  - {id: z, type: strz, encoding: UTF-16LE, eos-error: false}",
         types: "",
