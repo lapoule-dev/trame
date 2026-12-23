@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1319, of which 1291 hold
-- Asserts that the data alone does not settle: 308, of which the engines confirm 143
+- Asserts judged on bytes that were read: 1319, of which 1299 hold
+- Asserts that the data alone does not settle: 304, of which the engines confirm 145
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 26 |
-| not judged | 9 |
-| passes | 283 |
+| refused | 25 |
+| not judged | 7 |
+| passes | 286 |
 
 ## What stands in the way
 
@@ -45,8 +45,6 @@ be lowered.
 | `expr/member of a parameter` | 2 | 0 |
 | `expr/stream of a structure, other than its size` | 2 | 1 |
 | `type/not found` | 2 | 2 |
-| `encoding/IBM437` | 1 | 0 |
-| `encoding/SJIS` | 1 | 0 |
 | `expr/a stream as a value` | 1 | 0 |
 | `expr/bytes compared with no constant` | 1 | 0 |
 | `expr/bytes: size` | 1 | 1 |
@@ -114,9 +112,7 @@ None.
 | What is not evaluated | Specifications | Asserts |
 |---|---:|---:|
 | `instance that the parser leaves unread` | 3 | 8 |
-| `text in IBM437, which trame gives as bytes` | 3 | 5 |
-| `text in SJIS, which trame gives as bytes` | 3 | 4 |
-| `` evaluator: no `to_s` on array `` | 1 | 3 |
+| `` evaluator: no `to_s` on array `` | 2 | 4 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_dir` | 1 | 1 |
 | `` evaluator: `<=` does not apply to bytes and array `` | 1 | 1 |
@@ -135,8 +131,6 @@ None.
 | `expr/element of an array` | 3 | 7 |
 | `expr/method: to_s` | 3 | 7 |
 | `expr/method: length` | 3 | 4 |
-| `encoding/IBM437` | 3 | 3 |
-| `encoding/SJIS` | 3 | 3 |
 | `expr/string: length` | 3 | 3 |
 | `expr/method: substring` | 2 | 8 |
 | `expr/a float as a value` | 2 | 7 |
@@ -283,7 +277,7 @@ that the engines do not confirm, for the constructs named after.
 | `expr_sizeof_type_1` | passes | 2 of 2 | 0 |  |
 | `expr_sizeof_value_0` | passes | 5 of 5 | 0 |  |
 | `expr_sizeof_value_sized` | passes | 5 of 5 | 0 |  |
-| `expr_str_encodings` | not judged | 2 of 7 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
+| `expr_str_encodings` | not judged | 6 of 7 | 2 | `expr/a string compared with no constant`, `expr/order of a string`, evaluator: no `to_s` on array |
 | `expr_str_ops` | passes | 18 of 18 | 17 | `expr/a computed value compared with a string`, `expr/method: length`, `expr/method: reverse`, `expr/method: substring`, `expr/method: to_i`, `expr/string: length`, `expr/string: reverse`, `expr/string: to_i` |
 | `expr_to_i_trailing` | passes | 3 of 3 | 1 | `expr/method: to_i` |
 | `fixed_contents` | passes | - | 0 |  |
@@ -410,8 +404,8 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_until_sized` | passes | 7 of 7 | 0 |  |
 | `repeat_until_term_bytes` | refused | - | 0 | `expr/bytes compared with no constant`, `expr/bytes: length` |
 | `repeat_until_term_struct` | refused | - | 0 | `expr/bytes as a value`, `expr/bytes: length` |
-| `str_encodings` | not judged | 2 of 4 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
-| `str_encodings_default` | not judged | 2 of 4 | 0 | text in IBM437, which trame gives as bytes, text in SJIS, which trame gives as bytes |
+| `str_encodings` | passes | 4 of 4 | 0 |  |
+| `str_encodings_default` | passes | 4 of 4 | 0 |  |
 | `str_encodings_escaping_enc` | passes | - | 0 |  |
 | `str_encodings_escaping_to_s` | passes | - | 0 |  |
 | `str_encodings_utf16` | passes | 6 of 6 | 0 |  |
@@ -469,7 +463,7 @@ that the engines do not confirm, for the constructs named after.
 | `type_ternary_2nd_falsy` | passes | 13 of 13 | 6 | `expr/a computed value compared with a string`, `expr/float`, `expr/method: length` |
 | `type_ternary_opaque` | refused | - | 0 | `type/not found` |
 | `user_type` | passes | 2 of 2 | 0 |  |
-| `valid_eq_str_encodings` | refused | - | 0 | `encoding/IBM437`, `encoding/SJIS` |
+| `valid_eq_str_encodings` | passes | - | 0 |  |
 | `valid_fail_anyof_int` | passes | - | 0 |  |
 | `valid_fail_contents` | passes | - | 0 |  |
 | `valid_fail_contents_inst` | refused | - | 0 | `expr/bytes: size` |

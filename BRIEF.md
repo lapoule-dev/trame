@@ -1041,7 +1041,8 @@ Raised by the decision on what parsing gives (5.9):
     value comes with its place. A field of one bit is `true` or `false`.
     A float that is not finite is a string. Text in an encoding other
     than ASCII, UTF-8, UTF-16 and ISO-8859-1, or not valid in its own, is
-    given as its bytes with the name of the encoding. A field that was
+    given as its bytes with the name of the encoding (four code pages
+    are text too since point 71). A field that was
     not read is absent. Instances are not written yet.
 27. **The checking command.** Reading to confirm: `trame check format.ksy
     file...` says for each file whether it is what the description says,
@@ -1534,7 +1535,8 @@ Raised by the decision on what parsing gives (5.9):
       nothing unread, and 282 specifications pass (point 65). The
       eighth: 169 of the gallery leave nothing unread, and 283
       specifications pass (point 66). The ninth: 183 of the gallery
-      are lowered, of which 175 leave nothing unread (point 70);
+      are lowered, of which 175 leave nothing unread (point 70). The
+      tenth: 305 lowered, and 286 specifications pass (point 71);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2159,7 +2161,8 @@ Raised by the decision on what parsing gives (5.9):
       `max` of "P1"). What is ordered is the value without its
       terminator and its padding. A string is ordered against
       constants written in ASCII, in an encoding that writes ASCII as
-      itself (ASCII, UTF-8): any other is refused, `valid/min or max
+      itself (ASCII, UTF-8, and four code pages since point 71): any
+      other is refused, `valid/min or max
       on a string that is not ASCII`. A bound holds 64 bytes at most,
       refused beyond, `valid/min or max of more than 64 bytes`;
     - **`valid` on a float**, all its forms but `in-enum`: a float that
@@ -2828,6 +2831,84 @@ Raised by the decision on what parsing gives (5.9):
     - the bound of the lowering names a number, 32, that no need
       sets: `rpm` and `dex` need 18, and `elf` more than 256. It
       goes up, or away, once the lowering has a bound on its work.
+
+71. **Text in more encodings (5.2, 5.9, points 26, 31 and 46).** As
+    built, to confirm. The data gave text as text in ASCII, UTF-8,
+    UTF-16 in either order and ISO-8859-1; in any other encoding it
+    was an object with its bytes. The descriptions of the gallery and
+    of the suite name four more, counted by the worker: code page 437
+    (`IBM437` four times in the suite, `CP437` once in the gallery),
+    Shift_JIS (`SJIS`, four times in the suite), Windows-1251
+    (`CP1251`, once in the gallery) and Windows-1252 (once). In these
+    four:
+    - text is given as text. One module holds what a name means, the
+      text that bytes are and the bytes of a text
+      (`trame_core::encoding`), for the JSON, for the judge of the
+      suite and for the lowering;
+    - a constant string is compared with a field (`valid`, `==`, a
+      choice of types), where the lowering refused it by the name of
+      the encoding.
+
+    Chosen by the worker where the user guide is silent: it says only
+    that a string has an encoding, and lists no name. To confirm:
+    - **the names**, matched whole and whatever their case: those
+      above, and `WINDOWS-1251`, `CP1252` and `SHIFT_JIS`, which no
+      description uses. `UTF-16` with no order stays bytes, nothing
+      saying which order it is in; so do four names that the suite
+      makes up to be unknown;
+    - **what a code page is**: the table Microsoft registered with
+      Unicode (`CP437.TXT`, `CP1251.TXT`, `CP1252.TXT`, `CP932.TXT`).
+      `SJIS` is code page 932 and not JIS X 0208 proper: 0x5C is a
+      backslash;
+    - **a byte that the table leaves undefined is not text**, and the
+      value is then given as bytes with its encoding, as any text
+      that is not text in its own: 0x98 in Windows-1251, five bytes
+      of Windows-1252, and in code page 932 the bytes 0x80, 0xA0 and
+      0xFD to 0xFF and the pairs left to each user. The Encoding
+      Standard, which browsers follow, decodes most of these;
+    - **the three pages of one byte are tables of trame's own**, 128
+      numbers each, and **Shift_JIS is decoded by a crate**,
+      `encoding_rs` 0.8.44, with a filter for what the table leaves
+      undefined. Its licence is (Apache-2.0 OR MIT) AND BSD-3-Clause,
+      and three crates come with it into the lock file. The other
+      way is a table of 7 724 pairs written here. The two were not
+      measured against one another;
+    - the decoders are a module of `trame-core` and not codecs behind
+      the interface of point 47: no engine decodes text;
+    - **a constant is compared as bytes, so it is written only when
+      one run of bytes and no other is that text.** Code page 932
+      has 396 characters at two or three places of its table: a
+      constant that holds one is refused (`encoding/cannot write a
+      constant`), as is one that its code page does not have;
+    - ISO-8859-1 is still refused in a comparison: it was not asked;
+    - `min` and `max` against bounds in ASCII (point 58) are accepted
+      on a string in one of the four: a byte from 0x80 on is, or
+      starts, a character above ASCII, so bytes are ordered there as
+      characters are.
+
+    **Checked**: every byte of the three pages and all 65 536 pairs
+    of code page 932 against the four tables, by a test that is
+    ignored unless the tables are given, since they are not in the
+    repository. Run by the worker and by the integrator: it passes.
+
+    **Measured**: of Kaitai's tests, 305 descriptions are lowered,
+    where 304 were, `valid_eq_str_encodings`. Of the suite, 286
+    specifications pass, where 283 did: `str_encodings`,
+    `str_encodings_default` and `valid_eq_str_encodings`; 1 299
+    asserts of 1 319 hold, where 1 291 did; 20 asserts in 7
+    specifications are not judged, where 28 in 9 were. The outputs
+    for the gallery and for the corpus are the same bytes. In the
+    data of two files of the corpus, a label in code page 437 is now
+    text (seen by the worker with `trame parse`).
+
+    Raised:
+    - Shift_JIS read as text does not give its bytes back for those
+      396 characters. The JSON already drops padding and terminators;
+      step 5, data that loses nothing, will meet it;
+    - one assert of `expr_str_encodings` is still not judged: the
+      evaluator makes no text from a list of numbers, and decodes
+      ASCII and UTF-8 only;
+    - the judge tells a string with no encoding as "text in null".
 
 ## 15. References
 
