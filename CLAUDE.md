@@ -170,6 +170,10 @@ cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
 cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
 ```
 
+`corpus read corpus/manifest.tsv <store> <descriptions>` then reads each
+file with the description of its type, by both engines, and writes the
+report.
+
 The other engineering rules are in section 13 of the brief.
 
 ## Layout
@@ -202,8 +206,8 @@ crates/
   trame-cli     a parser from a description (`Parser`: description, plan,
                 engine, data) and the `trame` command: `parse`, `check`
   trame-bench   the benchmark; for now the corpus only: its manifest, and
-                the `corpus` command that fetches the files into a store
-                and checks it
+                the `corpus` command that fetches the files into a store,
+                checks it, and reads each file with both engines
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 reports/        dated Markdown reports, with the command behind every number
 ```
