@@ -576,6 +576,7 @@ impl<'a> Lowerer<'a> {
             texts: text::Texts::default(),
         };
         lowerer.above = lowerer.parents();
+        lowerer.read_otherwise();
         lowerer
     }
 

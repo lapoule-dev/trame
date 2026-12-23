@@ -88,6 +88,13 @@ fn many(min: u64, attr: Attr) -> Attr {
     }
 }
 
+fn times(count: &str, attr: Attr) -> Attr {
+    Attr {
+        repeat: Some(Repeat::Times(parse(count).unwrap())),
+        ..attr
+    }
+}
+
 fn when(cond: &str, attr: Attr) -> Attr {
     Attr {
         cond: Some(parse(cond).unwrap()),
@@ -1157,4 +1164,47 @@ fn fixed_bytes_that_have_a_name_are_a_string_in_text() {
     let seq = vec![named("open", lit(b"[")), named("n", byte())];
     let library = holding(seq, vec![]);
     assert_eq!(data(&library, b"[\x07"), r#"{"open":"5b","n":7}"#);
+}
+
+#[test]
+fn the_parent_of_a_type_is_the_only_type_that_reads_it_text_or_not() {
+    // The cells are as many as an element of an array of the parent says:
+    // which element, another value of the parent says.
+    let size = "_parent.items[_parent.rec.x - 1]";
+    let inner = || ty("inner", &[], vec![sized(named("cells", What::Bytes), size)]);
+    let rec = || ty("rec", &[], vec![named("x", byte())]);
+    let wide = What::Number(Number::Exact(Prim::U16Le));
+    let library = |by_name: bool| {
+        let mut a = vec![
+            times("2", named("items", byte())),
+            named("rec", user("rec", &[])),
+        ];
+        if by_name {
+            a.push(named("inner", user("inner", &[])));
+        }
+        let chosen = choice([named("inner", user("inner", &[])), plain(lit(b"-"))]);
+        let b = vec![
+            times("2", named("items", wide.clone())),
+            named("rec", user("rec", &[])),
+            named("chosen", chosen),
+        ];
+        let seq = vec![named("a", user("a", &[])), named("b", user("b", &[]))];
+        let types = vec![inner(), rec(), ty("a", &[], a), ty("b", &[], b)];
+        holding(seq, types)
+    };
+    // Read by a text only, the type has that parent: the second element
+    // of its array is two bytes wide, and says three.
+    assert_eq!(
+        data(&library(false), b"\x01\x02\x02\x01\0\x03\0\x02\xcc\xdd\xee"),
+        concat!(
+            r#"{"a":{"items":[1,2],"rec":{"x":2}},"#,
+            r#""b":{"items":[1,3],"rec":{"x":2},"chosen":{"inner":{"cells":"ccddee"}}}}"#,
+        )
+    );
+    // Read by name too, where the elements are one byte wide, it has no
+    // one parent: an element is not read as that of the other.
+    assert_eq!(
+        refused(&library(true)),
+        ["t::inner/cells: expr/element of an array"]
+    );
 }

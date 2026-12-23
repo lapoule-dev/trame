@@ -18,6 +18,9 @@
 //! not put back: a number kept by an alternative that then failed stays.
 //! Nothing names what an alternative holds, so no expression sees it.
 //!
+//! A type that a text reads is read by the type that holds the text:
+//! `_parent` is that type there, when no other type reads it.
+//!
 //! Two numbers come out of text. `spaces.length` is how many bytes a run
 //! took, for a field of the sequence that is a run, read ahead or not: it
 //! is kept in a slot when an expression asks. `next.spaces.length`, where
@@ -44,7 +47,7 @@ use crate::model::check::{Fault, Wrong, faults};
 use crate::model::deps::Place;
 use crate::model::store::MAX_TEXT_DEPTH;
 use crate::model::tree::Tree;
-use crate::model::{Attr, Process, Repeat, Text, What};
+use crate::model::{Attr, InstanceBody, Process, Repeat, Text, Type, What};
 use crate::plan::build::{ahead, byte, check, choice, field, lit, not, num, set, slot, sub};
 use crate::plan::{ByteSet, Num, Op, Rule};
 
@@ -188,6 +191,33 @@ fn one(mut ops: Vec<Op>) -> Op {
         1 => ops.remove(0),
         _ => Op::Seq(ops),
     }
+}
+
+/// What the fields of a type read, wherever it is written: as a field, as
+/// a case of a choice of types, or in text. Each comes with whether text
+/// holds it.
+pub(super) fn read(ty: &Type) -> Vec<(&What, bool)> {
+    let placed = ty.instances.iter().filter_map(|one| match &one.body {
+        InstanceBody::Read { attr, .. } => Some(&**attr),
+        InstanceBody::Value { .. } => None,
+    });
+    let fields = ty.seq.iter().chain(placed);
+    let mut left: Vec<(&What, bool)> = fields.map(|attr: &Attr| (&attr.what, false)).collect();
+    let mut found = Vec::new();
+    while let Some((what, in_text)) = left.pop() {
+        match what {
+            What::Switch(choice) => {
+                left.extend(choice.cases.iter().map(|(_, what)| (what, in_text)));
+            }
+            What::Text(Text::Ahead(held) | Text::Not(held)) => left.push((held, true)),
+            What::Text(Text::Choice(alternatives)) => {
+                let held = alternatives.iter();
+                left.extend(held.map(|alternative| (&alternative.what, true)));
+            }
+            _ => found.push((what, in_text)),
+        }
+    }
+    found
 }
 
 impl<'a> Lowerer<'a> {
@@ -553,6 +583,28 @@ impl<'a> Lowerer<'a> {
         let body = Box::new(one(round));
         after.insert(0, field(id, Op::Many { min, body }));
         after
+    }
+
+    /// Says again what `_parent` is in a type that a text reads: the only
+    /// type that reads it, in text or not.
+    pub(super) fn read_otherwise(&mut self) {
+        let mut readers = vec![BTreeSet::new(); self.nodes.len()];
+        let mut otherwise = BTreeSet::new();
+        for (reader, node) in self.nodes.iter().enumerate() {
+            for (what, in_text) in read(node.ty) {
+                let Some(ty) = self.type_of(reader, what) else {
+                    continue;
+                };
+                readers[ty].insert(reader);
+                if in_text {
+                    otherwise.insert(ty);
+                }
+            }
+        }
+        for ty in otherwise {
+            let only = readers[ty].first().copied();
+            self.above[ty] = only.filter(|_| readers[ty].len() == 1);
+        }
     }
 
     /// Whether the check of the model says that the field at this place is
