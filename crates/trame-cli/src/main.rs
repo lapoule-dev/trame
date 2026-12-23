@@ -22,6 +22,21 @@
 //! standard error says where it stopped, in which field and why, one line
 //! for each thing that could not go on at that place.
 //!
+//! An instance read at a position that cannot be read in a file, and
+//! that nothing the file needs asks for, is left out of its data: the
+//! file is what the description says all the same. Both commands say so
+//! on standard error, one line for each: where the instance would be in
+//! the data, its type and its name, and why.
+//!
+//! ```text
+//! trame: FILE: left out: entries/2/body (archive::entry/body): its position is not in its stream
+//! ```
+//!
+//! `check` runs a plan that keeps only the fields that say so, and one
+//! with no field at all where the engine gives up on the first, which is
+//! deeper: the file is checked as deep as it ever was, and the line is
+//! then that what was left out is not told, and why.
+//!
 //! Both write to standard output and to no file: the shell sends that
 //! where it is wanted. What failed, and why, goes to standard error.
 //!
@@ -35,7 +50,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, LeftOut, Parser};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR] DESCRIPTION FILE...
@@ -104,27 +119,36 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
 
 const NOT: &str = "not what the description says";
 
-/// The line of a file, or why it has none: one reason or more.
-fn line(parser: &Parser, check: bool, file: &Path) -> Result<String, Vec<String>> {
+/// The line of a file and what is said of the instances left out of it,
+/// or why it has none: one reason or more.
+fn line(parser: &Parser, check: bool, file: &Path) -> Result<(String, Vec<String>), Vec<String>> {
     let one = |why: String| vec![why];
+    let left = |left_out: Vec<LeftOut>| {
+        let told = left_out.iter().map(|left| format!("left out: {left}"));
+        told.collect::<Vec<_>>()
+    };
     let input = fs::read(file).map_err(|error| one(error.to_string()))?;
     if !check {
-        let parsed = parser
-            .parse(&input)
+        let data = parser
+            .data(&input)
             .map_err(|error| one(error.to_string()))?;
-        return Ok(parsed.ok_or_else(|| one(NOT.into()))?.1);
+        let data = data.ok_or_else(|| one(NOT.into()))?;
+        return Ok((data.json, left(data.left_out)));
     }
-    let read = parser
-        .check(&input)
+    let checked = parser
+        .check_told(&input)
         .map_err(|error| one(error.to_string()))?;
-    let Some(read) = read else {
+    let Some(checked) = checked else {
         return Err(not(parser, &input));
     };
+    let read = checked.end;
     let mut line = format!("{}: ok, {read} of {} bytes", file.display(), input.len());
     if read < input.len() {
         line.push_str(&last(parser, &input));
     }
-    Ok(line)
+    // Checked by the plan that keeps no field, which goes deeper.
+    let not_told = |error| one(format!("what was left out is not told: {error}"));
+    Ok((line, checked.left_out.map_or_else(not_told, left)))
 }
 
 /// That a file is not what the description says, then where and why.
@@ -184,7 +208,13 @@ fn main() -> ExitCode {
     let mut all = true;
     for file in &args.files {
         let printed = match line(&parser, args.check, file) {
-            Ok(line) => writeln!(out, "{line}"),
+            Ok((line, left_out)) => {
+                // The file is what the description says all the same.
+                for left in left_out {
+                    eprintln!("trame: {}: {left}", file.display());
+                }
+                writeln!(out, "{line}")
+            }
             Err(reasons) => {
                 all = false;
                 for why in reasons {
