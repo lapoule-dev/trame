@@ -44,6 +44,14 @@
 //! keeps what was refused when it was added, alone, to those that are
 //! read.
 //!
+//! The work of all this has a bound, counted in steps as the plan is
+//! written (`work`): [`MAX_TRY`] for one try, [`MAX_WORK`] for a lowering.
+//! A try that would pass it is refused as `work/more than ... steps`, as
+//! one is that meets a construct no plan can say. A description can ask
+//! in a few lines for a plan that takes a power of their number to write:
+//! it is then refused by name, or its instance left unread, and not
+//! worked on for as long as that takes.
+//!
 //! A plan says where each field is, not what it is. [`Lowered::fields`] says
 //! that for each field of the plan: a structure, an array, or bytes read
 //! as a number, as bits, as text or as they are. A field of the
@@ -276,6 +284,7 @@ mod left_out;
 mod lists;
 mod names;
 mod numbers;
+mod once;
 mod order;
 mod params;
 mod parents;
@@ -291,6 +300,7 @@ mod structures;
 mod text;
 mod unplaced;
 mod valid;
+mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -298,6 +308,7 @@ use std::fmt;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
+pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;
 use crate::model::{Library, Type};
@@ -306,6 +317,7 @@ use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
 use constants::Fixed;
+use work::out_of_work;
 
 pub use left_out::LeftOut;
 
@@ -439,11 +451,25 @@ impl fmt::Display for Unsupported {
 /// The plan that reads the first description of the library, or every
 /// construct that cannot be written as a plan yet, sorted.
 pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
+    lower_counted(library).0
+}
+
+/// What [`lower`] gives, with the steps it took, all its tries together:
+/// [`MAX_WORK`] at most.
+pub fn lower_counted(library: &Library) -> (Result<Lowered, Vec<Unsupported>>, usize) {
+    // The steps that the tries may still take, all together.
+    let mut work = MAX_WORK;
+    let lowered = lower_within(library, &mut work);
+    (lowered, MAX_WORK - work)
+}
+
+/// [`lower`], within these steps: they are left with as many fewer.
+fn lower_within(library: &Library, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
     let mut out: BTreeMap<(usize, usize), Vec<Unsupported>> = BTreeMap::new();
-    let (mut lowered, mut aside) = settle(library, &read)?;
+    let (mut lowered, mut aside) = settle(library, &read, work)?;
     // Each instance is kept or left out once. One that is kept may bring
     // types whose own instances are then to be tried. They are tried
     // together, and by halves where that fails.
@@ -462,7 +488,7 @@ pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
         while let Some(group) = groups.pop() {
             let mut more = read.clone();
             more.extend(group);
-            match settle(library, &more) {
+            match settle(library, &more, work) {
                 Ok(found) => ((lowered, aside), read) = (found, more),
                 Err(refused) if group.len() == 1 => {
                     out.insert(group[0], refused);
@@ -486,16 +512,38 @@ type Aside = BTreeMap<(usize, usize), String>;
 /// The plan that reads these instances and those that expressions need, with
 /// the instances it leaves aside. Its `unread` is empty: [`lower`] writes it
 /// once every instance was tried.
-fn settle(library: &Library, read: &Instances) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+///
+/// It is one try: it takes [`MAX_TRY`] steps at most, or what is left of
+/// `work` when that is less, and `work` is left with as many fewer.
+fn settle(
+    library: &Library,
+    read: &Instances,
+    work: &mut usize,
+) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+    let granted = MAX_TRY.min(*work);
+    if granted == 0 {
+        let at = library.roots.first().map_or("", |root| &root.id);
+        return Err(vec![out_of_work(at, granted)]);
+    }
     let mut lowerer = Lowerer::new(library);
     lowerer.wanted.clone_from(read);
+    lowerer.left = granted;
     let Some(&root) = lowerer.roots.first() else {
         return Err(vec![unsupported("", "library/no description")]);
     };
+    let mut settled = false;
     for _ in 0..PASSES {
-        if lowerer.pass(root) {
-            return lowerer.finish();
+        settled = lowerer.pass(root);
+        if settled || lowerer.is_stopped() {
+            break;
         }
+    }
+    *work -= granted - lowerer.left;
+    if let Some(at) = &lowerer.stopped {
+        return Err(vec![out_of_work(at, granted)]);
+    }
+    if settled {
+        return lowerer.finish();
     }
     let at = &lowerer.nodes[root].path;
     Err(vec![unsupported(at, "type/values that do not settle")])
@@ -537,6 +585,8 @@ struct Lowerer<'a> {
     inside: Vec<Option<usize>>,
     /// The type that `_parent` is in each type, when it is of one type.
     above: Vec<Option<usize>>,
+    /// How many places read each type: see `holders`.
+    readers: Vec<usize>,
 
     // What is learnt from one pass to the next.
     /// Fields whose number is kept in a slot, as a type and a name.
@@ -577,6 +627,13 @@ struct Lowerer<'a> {
     /// place of the field in it: which type was read is kept.
     told_apart: BTreeSet<(usize, usize)>,
     changed: bool,
+    /// The steps this try may still take, and where it stood when it had
+    /// none left: see `work`.
+    left: usize,
+    stopped: Option<String>,
+    /// How many numbers the expressions inside the one being written were
+    /// written as, so far.
+    written: usize,
 
     // What one pass writes.
     rules: Vec<Option<Rule>>,
@@ -640,6 +697,7 @@ impl<'a> Lowerer<'a> {
             roots,
             inside: Vec::new(),
             above: Vec::new(),
+            readers: Vec::new(),
             kept: BTreeSet::new(),
             needs: HashMap::new(),
             gives: HashMap::new(),
@@ -654,6 +712,9 @@ impl<'a> Lowerer<'a> {
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
             changed: false,
+            left: MAX_TRY,
+            stopped: None,
+            written: 0,
             rules: Vec::new(),
             index: HashMap::new(),
             queue: Vec::new(),
@@ -676,6 +737,7 @@ impl<'a> Lowerer<'a> {
         lowerer.read_again();
         lowerer.above = lowerer.parents();
         lowerer.read_otherwise();
+        lowerer.count_readers();
         lowerer
     }
 
@@ -710,6 +772,11 @@ impl<'a> Lowerer<'a> {
         let first = self.rule(key);
         while let Some((key, index)) = self.queue.pop() {
             self.rules[index] = Some(self.body(key));
+            // A try that met its bound writes no more: it is given up.
+            if self.is_stopped() {
+                self.queue.clear();
+                return false;
+            }
         }
         if given > 0 {
             // What the first type gives back, it gives to itself.

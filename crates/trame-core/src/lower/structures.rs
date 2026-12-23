@@ -144,7 +144,14 @@ impl Lowerer<'_> {
             }
             _ => (false, key, expr),
         };
-        let known = scope.handed.iter().find(|(known, ..)| known == expr);
+        // It is looked for among those already handed: a step for it, and
+        // one for each that it is compared with.
+        let known = scope.handed.iter().position(|(known, ..)| known == expr);
+        let compared = known.map_or(scope.handed.len(), |at| at + 1);
+        if !self.spend(&scope.at, 1 + compared) {
+            return num(0);
+        }
+        let known = known.map(|at| &scope.handed[at]);
         let known = known.map(|(_, value, sure)| (value.clone(), sure.clone()));
         let (value, sure) = known.unwrap_or_else(|| {
             let outer_ops = std::mem::take(&mut scope.before);
@@ -307,11 +314,18 @@ impl Lowerer<'_> {
             scope.demand(there, Vec::new());
         }
         let params = self.nodes[scope.ty].ty.params.len();
+        // It is looked for among those the rule is given already: a step
+        // for each that it is compared with.
         let needs = self.needs.entry(scope.key).or_default();
-        if let Some(index) = needs.iter().position(|need| *need == value) {
+        let known = needs.iter().position(|need| *need == value);
+        let compared = known.map_or(needs.len(), |at| at + 1);
+        if !self.spend(&scope.at, compared) {
+            return num(0);
+        }
+        if let Some(index) = known {
             return slot(params + index);
         }
-        needs.push(value);
+        self.needs.entry(scope.key).or_default().push(value);
         self.changed = true;
         num(0)
     }

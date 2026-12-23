@@ -10,6 +10,7 @@ use crate::plan::{Case, Num, NumOp, Op};
 
 use super::divisions::{divides, under};
 use super::fields::nothing;
+use super::once::kept_once;
 use super::paths::chain;
 use super::scope::{It, Scope};
 use super::{Field, Lowerer, Missing, Reading};
@@ -66,6 +67,9 @@ impl Lowerer<'_> {
         }
         if let Some(construct) = circular(&scope.expanding, &instance.id) {
             self.refuse(scope, construct);
+            return;
+        }
+        if !self.spend(&scope.at, 1) {
             return;
         }
         if self.wanted.insert((self.first_of(scope.ty), index)) {
@@ -381,6 +385,16 @@ impl Lowerer<'_> {
             }
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
+            scope.first([set(kept, value)]);
+            return slot(kept);
+        }
+        // A heavy one is kept too, where that is the same number: it is
+        // written once, and not at each place that names it.
+        if let Some(index) = index
+            && kept_once(scope, &value, mark)
+        {
+            let kept = scope.hold(Some(&instance.id));
+            scope.done.insert(index);
             scope.first([set(kept, value)]);
             return slot(kept);
         }

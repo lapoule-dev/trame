@@ -13,6 +13,7 @@ use super::divisions::{sound, under};
 use super::fields::{integer, sort};
 use super::instances::circular;
 use super::names::Found;
+use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
@@ -33,6 +34,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn num(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        // One step of the work of the try, and nothing once it has none
+        // left.
+        if !self.spend(&scope.at, 1) {
+            return num(0);
+        }
         if scope.depth >= expr::MAX_DEPTH {
             let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
             return self.bad(scope, construct);
@@ -56,9 +62,10 @@ impl Lowerer<'_> {
             return self.at_home(scope, expr);
         }
         scope.depth += 1;
+        let around = std::mem::take(&mut self.written);
         let value = self.value(scope, expr);
         scope.depth -= 1;
-        value
+        self.weighed(scope, value, around)
     }
 
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
@@ -101,7 +108,7 @@ impl Lowerer<'_> {
                 scope.only(mark, &refused);
                 let then = under(then, &cond);
                 let other = under(other, &refused);
-                other.clone() + (then - other) * cond
+                either(cond, then, other)
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
             Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
