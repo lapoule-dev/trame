@@ -25,7 +25,9 @@ use trame_core::model::check::{Fault, Step, Wrong, faults};
 use trame_core::model::deps::{Deps, Place};
 use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Codec, Extent, Layer, Level, Library, Number, Size, Type, What};
+use trame_core::model::{
+    Attr, Codec, Extent, Layer, Level, Library, Number, Size, Text, Type, What,
+};
 use trame_core::prim::Prim;
 
 // Structures.
@@ -1016,6 +1018,49 @@ fn times_on_types_beside_each_other() {
             let (_, check) = timed(|| faults(&tree));
             let (_, lowering) = timed(|| lower(&library).is_ok());
             println!("| {count} | {shape} | {built} | {deps} | {hashes} | {check} | {lowering} |");
+        }
+    }
+}
+
+/// Prints how long the check takes on one choice of many alternatives,
+/// where no name is looked up among many. It checks nothing: `cargo test
+/// --release -p trame-core --test tree_index -- --ignored --nocapture
+/// times_of_the_check_on_a_choice`.
+#[test]
+#[ignore = "a measure: it prints times and checks nothing"]
+fn times_of_the_check_on_a_choice() {
+    let literal = |at: usize| Attr::new(What::Magic(format!("{at:06}").into_bytes()));
+    let choice = |alternatives: Vec<Attr>| Attr::new(What::Text(Text::Choice(alternatives)));
+    // One choice of so many fixed bytes, none of which starts another.
+    let literals = |count: usize| {
+        let root = Type {
+            seq: vec![choice((0..count).map(literal).collect())],
+            ..named("r", vec![])
+        };
+        Library::alone(root)
+    };
+    // One choice of so many types, each of which reads its own bytes.
+    let types = |count: usize| {
+        let one = |at: usize| Type {
+            seq: vec![literal(at)],
+            ..named(&name(at), vec![])
+        };
+        let root = Type {
+            seq: vec![choice((0..count).map(|at| user(&name(at))).collect())],
+            ..named("r", (0..count).map(one).collect())
+        };
+        Library::alone(root)
+    };
+    let shapes: [(&str, &dyn Fn(usize) -> Library); 2] =
+        [("fixed bytes", &literals), ("types", &types)];
+    println!("| Alternatives | Each is | Check |");
+    println!("|---:|---|---:|");
+    for count in sizes() {
+        for (shape, library) in shapes {
+            let library = library(count);
+            let tree = Tree::new(&library);
+            let (_, check) = timed(|| faults(&tree));
+            println!("| {count} | {shape} | {check} |");
         }
     }
 }
