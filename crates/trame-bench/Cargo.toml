@@ -1,0 +1,17 @@
+[package]
+name = "trame-bench"
+version = "0.0.0"
+description = "The benchmark: for now the corpus, its manifest and its store"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "corpus"
+path = "src/main.rs"
+
+[dependencies]
+trame-core = { path = "../trame-core" }
