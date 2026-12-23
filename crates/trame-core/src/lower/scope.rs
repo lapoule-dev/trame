@@ -66,6 +66,18 @@ pub(super) struct Scope {
     /// What reads the instances that the field being written needs, before
     /// it.
     pub(super) early: Vec<Op>,
+    /// While an instance is written: what reads those it needs, in place
+    /// of `early`. It comes before the instance and stands by itself.
+    pub(super) needed: Option<Vec<Op>>,
+    /// Whether the instance being written is left out of a file where it
+    /// cannot be read: nothing asks for it where the sequence is read.
+    pub(super) leaving: bool,
+    /// The instances written that way, by their places among the
+    /// instances of the type.
+    pub(super) left: BTreeSet<usize>,
+    /// The slot that says whether each of them was read, once something
+    /// asks: the same wherever the instance is written in the rule.
+    pub(super) flags: HashMap<usize, usize>,
     /// Where the instance about to be written is read.
     pub(super) away: Option<Away>,
     /// Whether what is being written runs where the type is, before the
@@ -202,6 +214,14 @@ impl Scope {
         self.spare.append(&mut self.lasting);
         self.spare.append(&mut self.busy);
         self.handed.clear();
+    }
+
+    /// Puts before the field being written what it needs read first.
+    pub(super) fn first(&mut self, ops: impl IntoIterator<Item = Op>) {
+        match &mut self.needed {
+            Some(needed) => needed.extend(ops),
+            None => self.early.extend(ops),
+        }
     }
 
     /// Writes what must run before the next operation.

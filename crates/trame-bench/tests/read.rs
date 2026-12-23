@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use trame_bench::manifest::HEADER;
-use trame_bench::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, given, render};
+use trame_bench::read::{DATA_LIMIT, Data, Left, NotRun, Outcome, Row, given, render};
 use trame_cli::Failed;
 use trame_core::hash::Hash;
 use trame_core::plan;
@@ -207,6 +207,9 @@ Each file is checked by both engines.";
 | Not run: not compiled | 0 | 0 |
 
 - Engines agree: 4 of 4 files both ran on
+- Read whole by both: 1 with no instance left out, 0 with instances left out
+- Read in part by both: 2 with no instance left out, 0 with instances left out
+- Instances left out: 0 in 0 files; not told in 0 files; the runs differ in 0 files
 - Data: 3 same, 0 differ, 0 not written, 0 over 1 MiB
 - Explained whole: 1 of 3 files that match and are at most 1 MiB
 - Bytes given to a field, in those files: 5 of 8
@@ -226,6 +229,14 @@ Each file is checked by both engines.";
 | `t/far.ksy` | `a\\|far` | 2 | part: 1 | part: 1 | yes | same | 1 |
 | `t/pair.ksy` | `a/part` | 4 | part: 2 | part: 2 | yes | same | 2 |
 | `t/pair.ksy` | `a/none` | 2 | no match | no match | yes | - | - |
+
+## Instances left out
+
+The files that match with instances left out of their data, and how many, or why that
+is not told.
+
+| Type | File | Reference | Compiled | Left out |
+|---|---|---|---|---:|
 
 ## Where files that do not match stopped
 
@@ -417,6 +428,7 @@ fn row(reference: Outcome, compiled: Outcome, data: Data) -> Row {
         reference,
         compiled,
         data,
+        left_out: Left::NotTold,
         unread: Some(0),
         why: None,
         given: None,

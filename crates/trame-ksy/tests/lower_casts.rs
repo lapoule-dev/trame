@@ -854,7 +854,13 @@ types:
     let span = parsed.spans.last().unwrap();
     assert_eq!(plan.fields[span.field as usize], "t/x");
     assert_eq!((span.start, span.end), (2, 4));
-    assert_eq!(plan::run(plan, b"\x02abcd").unwrap(), None);
+    assert!(lowered.left_out(&parsed).is_empty());
+    // Read as nothing, the body has no stream: nothing asks for the
+    // instance, and the file is without it.
+    let parsed = plan::run(plan, b"\x02abcd").unwrap().unwrap();
+    let left = lowered.left_out(&parsed);
+    let told: Vec<_> = left.iter().map(|left| left.to_string()).collect();
+    assert_eq!(told, ["x (t/x): its position cannot be worked out"]);
 
     // The instance itself may be the choice.
     let source = "meta:

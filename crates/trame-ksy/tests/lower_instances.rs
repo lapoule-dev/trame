@@ -4,7 +4,7 @@
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
 use trame_core::model::Library;
-use trame_core::plan::build::{at, call, field, prim as number, slot};
+use trame_core::plan::build::{ahead, at, call, field, prim as number, slot};
 use trame_core::plan::{self, Num, Op};
 use trame_core::prim::Prim;
 use trame_ksy::import::import;
@@ -77,25 +77,39 @@ instances:
     );
     let found = lowered(&source);
     assert_eq!(found.unread, Vec::<String>::new());
-    assert_eq!(found.plan.fields, ["t/a", "t/far", "t/near"]);
+    // Nothing asks for them: each has, after the field of what it reads,
+    // the two that say it was left out of a file.
+    let fields = [
+        "t/a", "t/far", "t/far", "t/far", "t/near", "t/near", "t/near",
+    ];
+    assert_eq!(found.plan.fields, fields);
     let places: Vec<_> = found.fields.iter().map(|field| field.instance).collect();
-    assert_eq!(places, [None, Some(0), Some(1)]);
+    let (far, near) = (Some(0), Some(1));
+    assert_eq!(places, [None, far, far, far, near, near, near]);
     // The stream of the first type starts where the plan does, and ends
-    // where its view does. A position that is not a constant is checked.
+    // where its view does. A position that is not a constant is checked:
+    // before the start of the stream, it is before that of the input.
     let end = || Num::Pos + Num::Left;
+    let nothing = || Op::Seq(Vec::new());
+    // What is read there, or else which of the two is wrong: the place is
+    // in the stream and the bytes are not those, or it is not.
+    let tried = |pos: Num, first: u32, read: Op| {
+        let there = ahead(at(pos.clone(), end(), nothing()));
+        let ways = vec![
+            at(pos, end(), read),
+            Op::Seq(vec![there, field(first + 1, nothing())]),
+            field(first + 2, nothing()),
+        ];
+        at(Num::Pos, end(), Op::Choice(ways))
+    };
     let expected = Op::Seq(vec![
         field(0, plan::build::keep(Prim::U8, 1)),
-        plan::build::check(slot(1).at_least(0)),
-        at(
-            slot(0) + slot(1),
-            end(),
-            Op::Seq(vec![field(1, number(Prim::U16Le))]),
+        tried(
+            slot(1) + slot(0) * slot(1).at_least(0),
+            1,
+            field(1, number(Prim::U16Le)),
         ),
-        at(
-            slot(0) + 0,
-            end(),
-            Op::Seq(vec![field(2, number(Prim::U8))]),
-        ),
+        tried(slot(0) + 0, 4, field(4, number(Prim::U8))),
     ]);
     assert_eq!(found.plan.rules[0].body, call(1, [Num::Pos]));
     assert_eq!(found.plan.rules[1].body, expected);
@@ -106,9 +120,30 @@ instances:
     // The plan goes on from where it stood.
     assert_eq!(parsed.end, 1);
     assert_eq!(data(&source, &input), r#"{"a":2,"far":513,"near":2}"#);
-    // Kaitai fails there too, but only when it is asked.
-    assert_eq!(data(&source, &[3, 9, 1, 2]), "no match");
-    assert_eq!(data(&source, &[5, 9, 1, 2]), "no match");
+    // Kaitai fails there too, but only when it is asked: nothing asks, and
+    // the file is without it.
+    assert_eq!(data(&source, &[3, 9, 1, 2]), r#"{"a":3,"near":3}"#);
+    assert_eq!(data(&source, &[5, 9, 1, 2]), r#"{"a":5,"near":5}"#);
+    // The same instance, asked for by the sequence, is checked first and
+    // read as it was: a file in which it cannot be read does not match.
+    let asked = source.replace("instances:", "  - id: x\n    size: far\ninstances:");
+    let found = lowered(&asked);
+    assert_eq!(
+        found.plan.fields,
+        ["t/a", "t/x", "t/far", "t/near", "t/near", "t/near"]
+    );
+    let Op::Seq(ops) = &found.plan.rules[1].body else {
+        panic!("not a sequence");
+    };
+    let read = Op::Seq(vec![field(2, plan::build::keep(Prim::U16Le, 2))]);
+    assert_eq!(ops[1], plan::build::check(slot(1).at_least(0)));
+    assert_eq!(ops[2], at(slot(0) + slot(1), end(), read));
+    assert_eq!(
+        data(&asked, &[1, 0, 0, 2]),
+        r#"{"a":1,"x":"","far":0,"near":1}"#
+    );
+    assert_eq!(data(&asked, &[3, 9, 1, 2]), "no match");
+    assert_eq!(data(&asked, &[5, 9, 1, 2]), "no match");
 }
 
 #[test]
@@ -419,10 +454,40 @@ types:
             r#""boxed":{"at":1,"far":20,"left":"141e"},"rest":"28"}"#
         )
     );
-    // It ends with them too, and there is nothing before its start.
-    for at in [3, 4, -1, -2] {
+    // It ends with them too, and there is nothing before its start:
+    // nothing asks for these, and the structure is without them. At the
+    // end of the stream no byte is left to read, and no byte is all that
+    // is left.
+    let cases = [
+        (3, r#"{"at":3,"left":""}"#),
+        (4, r#"{"at":4}"#),
+        (-1, r#"{"at":-1}"#),
+        (-2, r#"{"at":-2}"#),
+    ];
+    for (at, boxed) in cases {
         let input = [9, 4, at as u8, 20, 30, 40];
-        assert_eq!(data(&source, &input), "no match", "{at}");
+        let whole = r#"{"at":4,"far":30,"left":"1e28"}"#;
+        let expected = format!(r#"{{"skipped":"09","whole":{whole},"boxed":{boxed},"rest":"28"}}"#);
+        assert_eq!(data(&source, &input), expected, "{at}");
+    }
+    // Asked for, they must be there.
+    let asked = source.replace(
+        "  - id: rest\n    size: 1\n",
+        "  - id: rest\n    size: boxed.far\n",
+    );
+    assert_eq!(
+        data(&asked, &[9, 4, 1, 1, 30, 40]),
+        concat!(
+            r#"{"skipped":"09","whole":{"at":4,"far":30,"left":"1e28"},"#,
+            r#""boxed":{"at":1,"far":1,"left":"011e"},"rest":"28"}"#
+        )
+    );
+    for at in [3, 4, -1, -2] {
+        assert_eq!(
+            data(&asked, &[9, 4, at as u8, 1, 30, 40]),
+            "no match",
+            "{at}"
+        );
     }
 }
 
@@ -491,14 +556,26 @@ types:
             r#""word":"!Ce"}"#
         )
     );
-    // Its condition is what says whether it is read.
+    // Its condition is what says whether it is read: where it holds, the
+    // instance is not in the file, and the file is without it.
     let mut other = input;
     other[0] = 1;
-    assert_eq!(data(&source, &other), "no match");
+    let read = lowered(&source);
+    let left = |input: &[u8]| {
+        let parsed = plan::run(&read.plan, input).unwrap().unwrap();
+        let left = read.left_out(&parsed);
+        let names: Vec<_> = left.iter().map(|left| left.name.clone()).collect();
+        names.join(", ")
+    };
+    assert_eq!(left(&input), "");
+    assert_eq!(left(&other), "t/absent");
+    assert!(data(&source, &other).starts_with(r#"{"n":1,"some":[33],"#));
     // What it must be is checked.
     other[0] = 4;
-    assert_eq!(data(&source, &other), "no match");
+    assert_eq!(left(&other), "t/checked");
+    assert!(data(&source, &other).ends_with(r#""kind":0,"word":"!Ce"}"#));
     other[0] = 3;
+    assert_eq!(left(&other), "");
     assert!(data(&source, &other).contains(r#""kind":101,"checked":3"#));
 }
 
@@ -967,7 +1044,8 @@ fn what_is_too_much_is_left_out_or_refused_and_does_not_crash() {
     }
     let found = lowered(&described(&source));
     assert_eq!(found.unread.len(), 133);
-    assert_eq!(found.plan.fields.len(), 67);
+    // Each of the others, and the two fields that say it was left out.
+    assert_eq!(found.plan.fields.len(), 3 * 67);
 }
 
 #[test]

@@ -12,21 +12,30 @@
 //! A file that is not what the description says is explained by
 //! [`Parser::explain`]: where the reference engine stopped, in which field
 //! and why.
+//!
+//! An instance read at a position that cannot be read in a file, and that
+//! nothing the file needs asks for, is not in the data of the file, and
+//! the file is still what the description says. [`Parser::data`] and
+//! [`Parser::check_told`] say which those are, for this file: where each
+//! would be in the data, its name and why. They are not the instances
+//! that no file has, [`Parser::unread`], which the plan cannot read yet.
 
 #![forbid(unsafe_code)]
 
+mod marks;
 mod why;
 
+pub use trame_core::lower::{LeftOut, Missing};
 pub use why::{Tried, Why};
 
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use trame_core::json::{Malformed, json};
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Field, Lowered, Reading, Unsupported, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, Parsed, Plan};
+use trame_core::plan::{self, Parsed, Plan, Span};
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
 use trame_ksy::load::{LoadError, load_from};
@@ -133,14 +142,46 @@ impl Runner {
     }
 }
 
+/// What a file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Data {
+    /// How many bytes of the file the description reads.
+    pub end: usize,
+    /// The data, as JSON.
+    pub json: String,
+    /// The instances that are not in the data: they could not be read in
+    /// this file, and nothing asked for them. In the order of the data.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What checking a file gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// How many bytes of the file the description reads.
+    pub end: usize,
+    /// The instances left out of the file, in the order of its data. Or
+    /// why they are not told: the fields that say where they are make a
+    /// plan deeper, the engine gave up on it, and the plan with no field
+    /// says that the file matches.
+    pub left_out: Result<Vec<LeftOut>, plan::Error>,
+}
+
 /// The parser of one description.
 pub struct Parser {
     lowered: Lowered,
+    /// Whether an instance may be left out of a file.
+    leaves: bool,
     /// Runs the plan of the description.
     fields: Runner,
-    /// Runs the same plan without its fields: checking records nothing,
-    /// however many fields a file has.
-    bare: Runner,
+    /// Runs the same plan with only the fields that say which instances
+    /// were left out and where: checking records nothing else, however
+    /// many fields a file has.
+    marks: Runner,
+    /// Runs it with no field at all, for a file on which the one above
+    /// gave up: made when one first does.
+    bare: OnceLock<Option<Runner>>,
+    engine: Engine,
+    units: Arc<Units>,
 }
 
 impl Parser {
@@ -168,25 +209,41 @@ impl Parser {
         let units = Arc::new(Units::new());
         let runner = |plan| Runner::new(plan, engine, &units).map_err(Error::Compile);
         let fields = runner(lowered.plan.clone())?;
-        let bare = runner(lowered.plan.bare())?;
+        let marks = runner(marks::marks(&lowered))?;
+        let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
+            leaves: lowered.fields.iter().any(mark),
             lowered,
             fields,
-            bare,
+            marks,
+            bare: OnceLock::new(),
+            engine,
+            units,
         })
     }
 
     /// Instances read at a position, as `type/instance`: the parser does
-    /// not read them.
+    /// not read them, in any file.
     pub fn unread(&self) -> &[String] {
         &self.lowered.unread
+    }
+
+    /// The instances left out of a file by a run that gave these fields
+    /// ([`Parser::fields`]): those that could not be read in it, and that
+    /// nothing asked for.
+    pub fn left_out(&self, parsed: &Parsed) -> Vec<LeftOut> {
+        match self.leaves {
+            true => self.lowered.left_out(parsed),
+            false => Vec::new(),
+        }
     }
 
     /// Says how many bytes the parser will read in all, for the engine that
     /// decides when compiling pays.
     pub fn expect(&self, bytes: u64) {
-        for runner in [&self.fields, &self.bare] {
-            if let Runner::Tiered(tiered) = runner {
+        let bare = self.bare.get().and_then(Option::as_ref);
+        for runner in [Some(&self.fields), Some(&self.marks), bare] {
+            if let Some(Runner::Tiered(tiered)) = runner {
                 tiered.expect(bytes);
             }
         }
@@ -208,12 +265,53 @@ impl Parser {
     }
 
     /// Whether a file is what the description says: how many of its bytes
-    /// the description reads, or nothing. No field is recorded, so this
-    /// takes no more memory for a file with many fields. It runs a plan
-    /// that is less deep than the one that records fields: at the bound
-    /// on depth, a file may be checked and not parsed.
+    /// the description reads, or nothing. See [`Parser::check_told`].
     pub fn check(&self, input: &[u8]) -> Result<Option<usize>, plan::Error> {
-        Ok(self.bare.run(input)?.map(|parsed| parsed.end))
+        Ok(self.check_told(input)?.map(|checked| checked.end))
+    }
+
+    /// Whether a file is what the description says: how many of its bytes
+    /// the description reads and the instances left out of it, or nothing.
+    ///
+    /// The only fields recorded are those that say which instances were
+    /// left out and where: the marks, the structures that may hold one,
+    /// and the elements of an array that such a structure is in. A
+    /// description none of whose instances may be left out records
+    /// nothing, however many fields a file has. It runs a plan that is
+    /// less deep than the one that records every field: at the bound on
+    /// depth, a file may be checked and not parsed.
+    ///
+    /// A field is one level of nesting. Where the engine gives up on the
+    /// plan that keeps those few, the file is checked by the plan that
+    /// keeps none, as deep as a file ever was: the answer is the same, and
+    /// what was left out is not told.
+    pub fn check_told(&self, input: &[u8]) -> Result<Option<Checked>, plan::Error> {
+        let gave_up = match self.marks.run(input) {
+            Ok(parsed) => {
+                return Ok(parsed.map(|parsed| Checked {
+                    end: parsed.end,
+                    left_out: Ok(self.left_out(&parsed)),
+                }));
+            }
+            Err(error) => error,
+        };
+        let Some(bare) = self.bare() else {
+            return Err(gave_up);
+        };
+        Ok(bare.run(input)?.map(|parsed| Checked {
+            end: parsed.end,
+            left_out: Err(gave_up),
+        }))
+    }
+
+    /// What runs the plan with no field at all, when that is not the plan
+    /// that checks.
+    fn bare(&self) -> Option<&Runner> {
+        if !self.leaves {
+            return None;
+        }
+        let bare = || Runner::new(self.lowered.plan.bare(), self.engine, &self.units).ok();
+        self.bare.get_or_init(bare).as_ref()
     }
 
     /// Why a file is not what the description says: how far it was read
@@ -231,20 +329,70 @@ impl Parser {
     /// ([`Parser::fields`]), as a path, and where it ends; see
     /// [`Parsed::last`]. Nothing when no field was read.
     pub fn last_read(&self, parsed: &Parsed) -> Option<(String, u64)> {
-        let last = parsed.last()?;
+        // The mark of an instance left out is no field of the data. A
+        // file that has none is looked at as it is.
+        let last = match self.leaves && parsed.spans.iter().any(|span| self.is_mark(span)) {
+            true => {
+                let (read, places) = self.unmarked(parsed);
+                places[read.last()?]
+            }
+            false => parsed.last()?,
+        };
         let path = why::path(&self.lowered, &parsed.path(last));
         Some((path, parsed.spans[last].end))
     }
 
+    /// Whether a field found is the mark of an instance left out.
+    fn is_mark(&self, span: &Span) -> bool {
+        let field = self.lowered.fields.get(span.field as usize);
+        field.is_some_and(|field| matches!(field.reading, Reading::LeftOut(_)))
+    }
+
+    /// The fields without the marks of the instances left out, and the
+    /// place each had among them all.
+    fn unmarked(&self, parsed: &Parsed) -> (Parsed, Vec<usize>) {
+        let mark = |span: &Span| self.is_mark(span);
+        // How many marks stand before each place.
+        let mut before = Vec::with_capacity(parsed.spans.len() + 1);
+        before.push(0u32);
+        for span in &parsed.spans {
+            before.push(before[before.len() - 1] + u32::from(mark(span)));
+        }
+        let (mut spans, mut places) = (Vec::new(), Vec::new());
+        for (index, span) in parsed.spans.iter().enumerate() {
+            if mark(span) {
+                continue;
+            }
+            let end = (index + 1 + span.inside as usize).min(parsed.spans.len());
+            spans.push(Span {
+                inside: span.inside - (before[end] - before[index + 1]),
+                ..*span
+            });
+            places.push(index);
+        }
+        let end = parsed.end;
+        (Parsed { end, spans }, places)
+    }
+
     /// What a file holds: how many of its bytes the description reads and
     /// its data as JSON, or nothing when the file is not what the
-    /// description says.
+    /// description says. See [`Parser::data`].
     pub fn parse(&self, input: &[u8]) -> Result<Option<(usize, String)>, Failed> {
+        Ok(self.data(input)?.map(|data| (data.end, data.json)))
+    }
+
+    /// What a file holds, with the instances that are not in its data, or
+    /// nothing when the file is not what the description says.
+    pub fn data(&self, input: &[u8]) -> Result<Option<Data>, Failed> {
         let Some(parsed) = self.fields(input).map_err(Failed::Run)? else {
             return Ok(None);
         };
-        let data = json(&self.lowered, &parsed, input).map_err(Failed::Fields)?;
-        Ok(Some((parsed.end, data)))
+        let json = json(&self.lowered, &parsed, input).map_err(Failed::Fields)?;
+        Ok(Some(Data {
+            end: parsed.end,
+            json,
+            left_out: self.left_out(&parsed),
+        }))
     }
 }
 
@@ -375,9 +523,10 @@ mod tests {
                     "or at byte 0, in all: 1 byte left where the end should be",
                 ],
             ),
+            // An instance that the sequence asks for.
             (
-                "seq:\n  - id: a\n    type: u1\n\
-                 instances:\n  far:\n    pos: a\n    size: 1\n",
+                "seq:\n  - id: a\n    type: u1\n  - id: x\n    size: far\n\
+                 instances:\n  far:\n    pos: a\n    type: u1\n",
                 b"\x09",
                 &["at byte 1, after a: far is read at byte 9, past the end of the file at byte 1"],
             ),
@@ -394,9 +543,10 @@ mod tests {
             ),
             // Where an instance is read, and in what.
             (
-                "seq:\n  - id: a\n    type: u1\n\
+                "seq:\n  - id: a\n    type: u1\n  - id: x\n    size: far.n\n\
                  instances:\n  far:\n    pos: 1\n    type: pair\n\
-                 types:\n  pair:\n    seq:\n      - id: m\n        contents: z\n",
+                 types:\n  pair:\n    seq:\n      - id: m\n        contents: z\n\
+                 \x20     - id: n\n        type: u1\n",
                 b"abc",
                 &["at byte 1, in far/m: expected the bytes 7a (\"z\"), found 62 (\"b\")"],
             ),
@@ -585,11 +735,25 @@ types:
             let data = parser.parse(&input).unwrap();
             assert_eq!(data, Some((9, expected.to_string())), "{engine:?}");
             assert_eq!(parser.check(&input), Ok(Some(9)), "{engine:?}");
-            // A body past the end of the file.
+            // A body past the end of the file: nothing asks for it, and
+            // the file is without it.
             let mut past = input;
             past[1] = 9;
-            assert_eq!(parser.parse(&past), Ok(None), "{engine:?}");
-            assert_eq!(parser.check(&past), Ok(None), "{engine:?}");
+            let without =
+                expected.replace(r#"{"at":5,"len":3,"body":"616263","#, r#"{"at":9,"len":3,"#);
+            let left_out = vec![LeftOut {
+                path: "entries/0/body".into(),
+                name: "t::entry/body".into(),
+                why: Missing::NoMatch,
+            }];
+            let data = parser.data(&past).unwrap().expect("no match");
+            assert_eq!((data.end, data.json), (9, without), "{engine:?}");
+            assert_eq!(data.left_out, left_out, "{engine:?}");
+            let checked = Checked {
+                end: 9,
+                left_out: Ok(left_out),
+            };
+            assert_eq!(parser.check_told(&past), Ok(Some(checked)), "{engine:?}");
         }
     }
 

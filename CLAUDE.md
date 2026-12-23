@@ -246,7 +246,8 @@ crates/
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name; a module for
                 each concern (numbers, arrays, instances, bit fields,
-                casts, ...), so that two workers seldom meet in one file
+                casts, ...), so that two workers seldom meet in one file;
+                the instances a file was read without (`left_out`)
     expr        expression language: parser, storage form and its
                 reader, evaluator
     prim        primitive types: one macro table gives readers, writers, kernels
@@ -272,14 +273,17 @@ crates/
                 store, what the types of descriptions depend on, and the
                 specifications of Kaitai's test suite (`kst`)
   trame-cli     a parser from a description (`Parser`: description, plan,
-                engine, data; where and why a file does not match) and
-                the `trame` command: `parse`, `check`
+                engine, data; where and why a file does not match; the
+                instances left out of a file, which checking keeps the
+                fields of: `marks`) and the `trame` command: `parse`,
+                `check`
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
                 those that do not match stop, how many bytes are given
-                to a field; and the `suite` command, which reads Kaitai's
-                test suite and judges the values it expects
+                to a field, how many instances each was read without; and
+                the `suite` command, which reads Kaitai's test suite and
+                judges the values it expects
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite

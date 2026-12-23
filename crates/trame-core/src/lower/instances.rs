@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 
 use crate::expr::Expr;
 use crate::model::{Instance, InstanceBody};
-use crate::plan::build::{check, set, slot};
-use crate::plan::{Num, NumOp, Op};
+use crate::plan::build::{ahead, at, check, field, set, slot};
+use crate::plan::{Case, Num, NumOp, Op};
 
-use super::Lowerer;
 use super::divisions::{divides, under};
+use super::fields::nothing;
 use super::paths::{START, chain};
 use super::scope::{It, Scope};
+use super::{Field, Lowerer, Missing, Reading};
 
 /// Where an instance is read.
 pub(super) struct Away {
@@ -23,15 +24,43 @@ pub(super) struct Away {
     pub(super) stream: Option<Num>,
 }
 
+/// What reads an instance, taken apart: `first`, then at `pos` in a
+/// stream that ends at `end`, `body`. Under a condition, `cond` chooses,
+/// and `placed` comes after it and before the place is gone to.
+struct Written {
+    first: Vec<Op>,
+    cond: Option<(Num, Vec<Case>)>,
+    placed: Vec<Op>,
+    pos: Num,
+    end: Num,
+    body: Op,
+}
+
 impl Lowerer<'_> {
-    /// Writes what reads an instance, once, before the field being written.
+    /// Writes what reads an instance that an expression names, once, before
+    /// the field being written.
     pub(super) fn reach(&mut self, scope: &mut Scope, index: usize) {
+        self.read_at(scope, index, true);
+    }
+
+    /// Writes what reads an instance, once, before the field being written.
+    ///
+    /// Kaitai reads an instance when something asks for it. One that an
+    /// expression names (`named`) where the sequence is read, or in an
+    /// instance that is itself asked for, must be there: a file in which it
+    /// cannot be read does not match. Any other is tried: where it cannot
+    /// be read the file does without it, a field that covers no byte says
+    /// so, and whoever names it later is not there either.
+    pub(super) fn read_at(&mut self, scope: &mut Scope, index: usize, named: bool) {
         let ty = self.nodes[scope.ty].ty;
         let instance = &ty.instances[index];
         let InstanceBody::Read { pos, io, attr } = &instance.body else {
             unreachable!("only what is read is reached");
         };
         if scope.done.contains(&index) {
+            if named && scope.left.contains(&index) {
+                self.there(scope, index);
+            }
             return;
         }
         if scope.expanding.contains(&instance.id) {
@@ -49,6 +78,24 @@ impl Lowerer<'_> {
         }
         // An instance starts at a whole byte, and nothing goes on after it.
         let bits = self.alone(scope.ty, attr);
+        // A value worked out whether it is used or not asks for nothing:
+        // whoever uses it does. The elements of an array are found again
+        // without a word to this place, so an array that an expression
+        // names is read as one that is asked for.
+        let place = (scope.ty, ty.seq.len() + index);
+        let found_again = attr.repeat.is_some()
+            && (self.counted.contains(&place) || self.placed.contains(&place));
+        let leaving = (!named || scope.leaving || scope.doubt.is_some()) && !found_again;
+        let asks = named || self.flagged.contains(&(scope.ty, index));
+        let flag = match scope.flags.get(&index) {
+            Some(&flag) => Some(flag),
+            None if leaving && asks => {
+                let flag = scope.take();
+                scope.flags.insert(index, flag);
+                Some(flag)
+            }
+            None => None,
+        };
         let path = &self.nodes[scope.ty].path;
         // The instance is written from the same rule, and as if nothing
         // else was being written.
@@ -65,7 +112,11 @@ impl Lowerer<'_> {
             read: scope.read,
             reading: Some(ty.seq.len() + index),
             done: std::mem::take(&mut scope.done),
-            early: std::mem::take(&mut scope.early),
+            early: Vec::new(),
+            needed: Some(Vec::new()),
+            leaving,
+            left: std::mem::take(&mut scope.left),
+            flags: std::mem::take(&mut scope.flags),
             away: None,
             ahead: true,
             stream: None,
@@ -95,13 +146,29 @@ impl Lowerer<'_> {
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());
         scope.away = self.away(scope, pos.as_ref(), io.as_ref());
-        if scope.away.is_some() {
-            let ops = self.attr(scope, attr);
-            scope.early.extend(ops);
+        let place = scope
+            .away
+            .as_ref()
+            .map(|away| (away.pos.clone(), away.end.clone()));
+        let mut ops = Vec::new();
+        if let Some(place) = place {
+            // What it is known to be read as, where nothing says otherwise.
+            ops.extend(flag.map(|flag| set(flag, 1)));
+            // What the instance needs was put aside: this is what reads it.
+            let own = self.attr(scope, attr);
+            match leaving {
+                true => ops.push(self.or_left(scope, index, own, place, flag)),
+                false => ops.extend(own),
+            }
         }
         scope.expanding.pop();
         scope.done.insert(index);
+        match leaving {
+            true => scope.left.insert(index),
+            false => scope.left.remove(&index),
+        };
         scope.release();
+        let needed = scope.needed.take().unwrap_or_default();
         let inner = std::mem::replace(scope, outer);
         scope.slots = inner.slots;
         scope.shared = inner.shared;
@@ -110,11 +177,100 @@ impl Lowerer<'_> {
         scope.kinds = inner.kinds;
         scope.which = inner.which;
         scope.done = inner.done;
-        scope.early = inner.early;
+        scope.left = inner.left;
+        scope.flags = inner.flags;
         scope.expanding = inner.expanding;
         scope.spare = inner.spare;
         scope.places = inner.places;
         scope.counts = inner.counts;
+        // What it needs is read first and stands by itself: it is there
+        // whether this one is or not.
+        scope.first(needed);
+        scope.first(ops);
+        if named && leaving {
+            self.there(scope, index);
+        }
+    }
+
+    /// Says that what is being written needs an instance that a file may
+    /// be without: it is no match where the instance was left out, or not
+    /// there for a value that may not be used. Asking is what makes the
+    /// rule keep whether the instance was read, the next time everything
+    /// is written.
+    fn there(&mut self, scope: &mut Scope, index: usize) {
+        match scope.flags.get(&index) {
+            Some(&flag) => scope.demand(slot(flag), Vec::new()),
+            None => self.changed |= self.flagged.insert((scope.ty, index)),
+        }
+    }
+
+    /// The field that says, in a file, that the instance being written was
+    /// left out and why. It covers no byte and holds nothing.
+    fn mark(&mut self, scope: &Scope, index: usize, why: Missing) -> u32 {
+        let shape = Field {
+            name: self.nodes[scope.ty].ty.instances[index].id.clone(),
+            reading: Reading::LeftOut(why),
+            names: None,
+            instance: Some(index),
+        };
+        let ids = self.field_ids.entry((scope.ty, scope.place())).or_default();
+        if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {
+            return id;
+        }
+        let id = self.fields.len() as u32;
+        ids.push(id);
+        self.fields.push(scope.at.clone());
+        self.shapes.push(shape);
+        id
+    }
+
+    /// What reads an instance where it can be read, and says that it was
+    /// left out where it cannot: `own` reads it, at `place`.
+    ///
+    /// The fields of an alternative that fails are put back, so an instance
+    /// read in part is left out whole. A plan does not say why an
+    /// alternative failed: what the instance needs before it reads is tried
+    /// again, as far as its place and then without it, and how far that
+    /// goes is the reason told. All of it stands where a failure that is
+    /// caught is forgotten: it is not why a file does not match.
+    fn or_left(
+        &mut self,
+        scope: &Scope,
+        index: usize,
+        own: Vec<Op>,
+        place: (Num, Num),
+        flag: Option<usize>,
+    ) -> Op {
+        let Some(written) = Written::of(own.clone(), place) else {
+            self.refuse(scope, "instance/read in a way that cannot be left out");
+            return Op::Seq(own);
+        };
+        let mut told = |why, tried: Option<Vec<Op>>| {
+            let tried = tried.map(|tried| ahead(together(tried)));
+            let mut ops: Vec<Op> = tried.into_iter().collect();
+            ops.push(field(self.mark(scope, index, why), nothing()));
+            ops.extend(flag.map(|flag| set(flag, 0)));
+            together(ops)
+        };
+        let (pos, end) = (&written.pos, &written.end);
+        let there = written.with(vec![at(pos.clone(), end.clone(), nothing())]);
+        // A division by zero stops what works out the place: it is worked
+        // out with what the place needs.
+        let same = |value: &Num| value.clone().is(value.clone());
+        let divided = (divides(pos) || divides(end)).then(|| check(same(pos) & same(end)));
+        let needs = written.with(divided.into_iter().collect());
+        let mut ways = vec![
+            together(written.with(vec![at(pos.clone(), end.clone(), written.body.clone())])),
+            told(Missing::NoMatch, Some(there)),
+        ];
+        match needs.is_empty() {
+            true => ways.push(told(Missing::Outside, None)),
+            false => {
+                ways.push(told(Missing::Outside, Some(needs)));
+                ways.push(told(Missing::Unplaced, None));
+            }
+        }
+        at(Num::Pos, Num::Pos + Num::Left, Op::Choice(ways))
     }
 
     /// Where an instance is read: its position in the stream of its type,
@@ -125,14 +281,20 @@ impl Lowerer<'_> {
             return None;
         };
         let pos = self.num(scope, pos);
-        let good = match pos {
-            Num::Const(0..) => None,
-            _ => Some(check(pos.clone().at_least(0))),
+        let checked = !matches!(pos, Num::Const(0..));
+        // What may be left out is one operation less deep: its position
+        // says by itself that it is before the start of its stream, by
+        // being before that of the input.
+        let folded = checked && scope.leaving;
+        let good = (checked && !folded).then(|| check(pos.clone().at_least(0)));
+        let from = |start: Num| match folded {
+            true => pos.clone() + start * pos.clone().at_least(0),
+            false => start + pos.clone(),
         };
         let plain = io.and_then(|io| self.uncast(scope.ty, io));
         let Some(io) = self.other_stream(scope.ty, plain.as_ref().or(io)) else {
             return Some(Away {
-                pos: self.start(scope) + pos,
+                pos: from(self.start(scope)),
                 end: Num::Pos + Num::Left,
                 good,
                 stream: None,
@@ -156,7 +318,7 @@ impl Lowerer<'_> {
         let start = self.num(scope, &of(START));
         let size = self.num(scope, &of("size"));
         Some(Away {
-            pos: start.clone() + pos,
+            pos: from(start.clone()),
             end: start.clone() + size,
             good,
             stream: Some(start),
@@ -220,7 +382,7 @@ impl Lowerer<'_> {
             }
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
-            scope.early.push(set(kept, value));
+            scope.first([set(kept, value)]);
             return slot(kept);
         }
         value
@@ -251,5 +413,74 @@ fn moved(op: &Op) -> bool {
         Op::Let { value, .. } | Op::Check(value) => moves(value),
         Op::At { pos, end, .. } => moves(pos) || moves(end),
         _ => false,
+    }
+}
+
+/// Operations one after the other: one alone is itself, which is less deep.
+fn together(mut ops: Vec<Op>) -> Op {
+    match ops.len() {
+        1 => ops.remove(0),
+        _ => Op::Seq(ops),
+    }
+}
+
+impl Written {
+    /// Takes apart what reads an instance at this place. Nothing when it
+    /// is not written as an instance is.
+    fn of(mut own: Vec<Op>, place: (Num, Num)) -> Option<Written> {
+        // The body alone is less deep than a sequence of one.
+        let found = |last: Option<Op>| match last {
+            Some(Op::At { pos, end, body }) if (&pos, &end) == (&place.0, &place.1) => {
+                Some(match *body {
+                    Op::Seq(mut items) if items.len() == 1 => items.remove(0),
+                    body => body,
+                })
+            }
+            _ => None,
+        };
+        let (cond, placed, body) = match own.pop() {
+            Some(Op::Switch {
+                on,
+                cases,
+                default: Some(default),
+            }) => {
+                let Op::Seq(mut placed) = *default else {
+                    return None;
+                };
+                let body = found(placed.pop())?;
+                (Some((on, cases)), placed, body)
+            }
+            last => (None, Vec::new(), found(last)?),
+        };
+        let (pos, end) = place;
+        Some(Written {
+            first: own,
+            cond,
+            placed,
+            pos,
+            end,
+            body,
+        })
+    }
+
+    /// The same with this in place of what is read at the place. Where
+    /// nothing is left that a condition decides, the condition is not
+    /// worked out, unless that may stop.
+    fn with(&self, inside: Vec<Op>) -> Vec<Op> {
+        let mut ops = self.first.clone();
+        let Some((on, cases)) = &self.cond else {
+            ops.extend(inside);
+            return ops;
+        };
+        let mut under = self.placed.clone();
+        under.extend(inside);
+        if !under.is_empty() || divides(on) {
+            ops.push(Op::Switch {
+                on: on.clone(),
+                cases: cases.clone(),
+                default: Some(Box::new(together(under))),
+            });
+        }
+        ops
     }
 }
