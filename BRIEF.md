@@ -3492,6 +3492,32 @@ Raised by the decision on what parsing gives (5.9):
       integer of a float that 64 bits do not hold is the nearest one;
     - the versions of the store do not change: the key and the code of a
       unit without floats are what they were.
+80. **Floats as values (5.2, points 22 and 79).** As built in
+    `lower/floats.rs`, to confirm. Lowered: a float written out, a field,
+    a parameter or an element of an array that is one, `+ - * /`, the
+    comparisons with floats and with integers, `to_i`, a choice between
+    two numbers, a float handed to a structure or given back by one.
+    Nothing in a slot says that it holds a float: the lowering tells it
+    from the description, and lets a float through only where what takes
+    it knows that it is one.
+
+    **Refused by name**: a float where an integer is wanted (a size, a
+    count, a place, a condition); an integer handed to a parameter that
+    is a float, and the other way; the remainder of a float; a float in
+    an operation on bits or on conditions; a cast of a float; any method
+    of a float but `to_i`; `_` for a float that has no name; the least
+    and the greatest of floats.
+
+    To confirm:
+    - an integer that meets a float becomes the nearest float;
+    - `to_i` cuts toward zero, and a float that no integer of 64 bits
+      holds, or that is no number, is no match where it is looked for;
+    - a division by zero is an infinity, not an error.
+
+    Raised, not changed: the walks that tell what an expression is are
+    not counted in the work of a lowering (point 74). Their length is
+    bounded by the depth of an expression, and they are only done for a
+    description that has floats.
 
 ## 15. References
 
