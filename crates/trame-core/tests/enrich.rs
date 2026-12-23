@@ -1,5 +1,6 @@
-//! What the model says that Kaitai's grammar cannot: stored, hashed, and
-//! refused by name by the lowering, which does not read it yet.
+//! What the model says that Kaitai's grammar cannot: stored, hashed, and,
+//! but for text, refused by name by the lowering, which does not read it
+//! yet.
 
 use trame_core::expr::{Expr, parse as e};
 use trame_core::hash::Hash;
@@ -376,15 +377,13 @@ fn text_beyond_the_bound_is_hashed_whole_without_recursion() {
 }
 
 #[test]
-fn the_lowering_refuses_text_by_name() {
+fn the_lowering_reads_text_and_refuses_it_too_deep_by_name() {
     let run = run(ByteSet::of(b"a"), 0, None);
-    assert_eq!(
-        refused(&holding(vec![text(run)])),
-        ["t/_unnamed0: enrich/text"]
-    );
-    let many = holding(vec![many(0, number())]);
-    assert_eq!(refused(&many), ["t/n: enrich/text"]);
-    refused(&deep(2_000, b"x"));
+    assert!(lower(&holding(vec![text(run)])).is_ok());
+    assert!(lower(&holding(vec![many(0, number())])).is_ok());
+    let deep = refused(&deep(2_000, b"x"));
+    let bound = "t/_unnamed0: text/nested more than 32 deep".to_string();
+    assert!(deep.contains(&bound), "{deep:?}");
 }
 
 fn under(layers: Vec<Layer>) -> Library {

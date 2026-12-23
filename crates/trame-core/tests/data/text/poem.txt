@@ -1,0 +1,7 @@
+Lines written for the tests.
+
+	A line that starts with a tab,
+and one with a ~ and a { in it.
+
+
+The last line has no end
