@@ -392,6 +392,7 @@ mod tests {
                 .collect(),
             enums: enums.iter().map(named).collect(),
             unread: Vec::new(),
+            why_unread: Vec::new(),
         }
     }
 

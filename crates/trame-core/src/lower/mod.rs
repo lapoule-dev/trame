@@ -38,7 +38,9 @@
 //! when no expression needs it, and [`Lowered::unread`] lists it. Which
 //! ones can is found by trying: the plan is written with none but those
 //! that are needed, then again with more of them as long as it can be
-//! written.
+//! written. For each one that is left unread, [`Lowered::why_unread`]
+//! keeps what was refused when it was added, alone, to those that are
+//! read.
 //!
 //! A plan says where each field is, not what it is. [`Lowered::fields`] says
 //! that for each field of the plan: a structure, an array, or bytes read
@@ -254,7 +256,7 @@ mod structures;
 mod text;
 mod valid;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
@@ -287,6 +289,15 @@ pub struct Lowered {
     /// are in the data of no file. Those that one file is without are
     /// another thing: see [`Lowered::left_out`].
     pub unread: Vec<String>,
+    /// Why each instance of `unread` is not read, in the same order: every
+    /// construct that was refused when the plan was written with the
+    /// instances read so far and that one more. A refusal is found where
+    /// its construct is, which need not be in the instance: in a type
+    /// that the instance reads, or in a rule that has one value too many
+    /// to keep once the instance is read with the others. An instance set
+    /// aside because it needs another one that cannot be written has the
+    /// refusals of that other, found in that other.
+    pub why_unread: Vec<Vec<Unsupported>>,
 }
 
 /// What a field of a plan is.
@@ -391,14 +402,22 @@ impl fmt::Display for Unsupported {
 /// construct that cannot be written as a plan yet, sorted.
 pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
     let mut read = Instances::new();
-    let mut out = Instances::new();
+    // The instances that are left out, each with what was refused when it
+    // was added alone to those that are read.
+    let mut out: BTreeMap<(usize, usize), Vec<Unsupported>> = BTreeMap::new();
     let (mut lowered, mut aside) = settle(library, &read)?;
     // Each instance is kept or left out once. One that is kept may bring
     // types whose own instances are then to be tried. They are tried
     // together, and by halves where that fails.
     loop {
-        let left: Vec<_> = aside.difference(&out).copied().collect();
+        let untried = |one: &&(usize, usize)| !out.contains_key(*one);
+        let left: Vec<_> = aside.keys().filter(untried).copied().collect();
         if left.is_empty() {
+            // What is left unread, sorted by name, each with its refusals.
+            let why = |(one, name)| (name, out.remove(&one).unwrap_or_default());
+            let mut unread: Vec<(String, Vec<Unsupported>)> = aside.into_iter().map(why).collect();
+            unread.sort();
+            (lowered.unread, lowered.why_unread) = unread.into_iter().unzip();
             return Ok(lowered);
         }
         let mut groups = vec![&left[..]];
@@ -407,7 +426,9 @@ pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
             more.extend(group);
             match settle(library, &more) {
                 Ok(found) => ((lowered, aside), read) = (found, more),
-                Err(_) if group.len() == 1 => out.extend(group),
+                Err(refused) if group.len() == 1 => {
+                    out.insert(group[0], refused);
+                }
                 Err(_) => {
                     let (first, second) = group.split_at(group.len() / 2);
                     groups.extend([second, first]);
@@ -420,9 +441,14 @@ pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
 /// Instances, each as a type and its place among the instances of the type.
 type Instances = BTreeSet<(usize, usize)>;
 
+/// The instances that a plan leaves aside, each with its name:
+/// `type/instance`.
+type Aside = BTreeMap<(usize, usize), String>;
+
 /// The plan that reads these instances and those that expressions need, with
-/// the instances it leaves aside.
-fn settle(library: &Library, read: &Instances) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+/// the instances it leaves aside. Its `unread` is empty: [`lower`] writes it
+/// once every instance was tried.
+fn settle(library: &Library, read: &Instances) -> Result<(Lowered, Aside), Vec<Unsupported>> {
     let mut lowerer = Lowerer::new(library);
     lowerer.wanted.clone_from(read);
     let Some(&root) = lowerer.roots.first() else {
@@ -651,7 +677,7 @@ impl<'a> Lowerer<'a> {
         !self.changed
     }
 
-    fn finish(mut self) -> Result<(Lowered, Instances), Vec<Unsupported>> {
+    fn finish(mut self) -> Result<(Lowered, Aside), Vec<Unsupported>> {
         self.refuse_endless();
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
@@ -668,14 +694,14 @@ impl<'a> Lowerer<'a> {
             let node: &Node = &self.nodes[ty];
             format!("{}/{}", node.path, node.ty.instances[index].id)
         };
-        let mut unread: Vec<String> = self.aside.iter().map(named).collect();
-        unread.sort();
+        let aside = self.aside.iter().map(|one| (*one, named(one))).collect();
         let lowered = Lowered {
             plan,
             fields: self.shapes,
             enums: self.enums,
-            unread,
+            unread: Vec::new(),
+            why_unread: Vec::new(),
         };
-        Ok((lowered, self.aside))
+        Ok((lowered, aside))
     }
 }
