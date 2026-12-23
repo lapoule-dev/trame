@@ -4,7 +4,7 @@
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
 - Lowered: 304 (89.7 %)
-- Lowered with nothing left unread: 300 (88.5 %)
+- Lowered with nothing left unread: 301 (88.8 %)
 - Refused: 35
 - Not read: 0
 
@@ -42,7 +42,6 @@
 |---|---:|---:|---:|
 | `process/decoded bytes read from outside` | 2 | 7 | 2 |
 | `expr/a structure as a value` | 1 | 1 | 1 |
-| `expr/field that is not read yet` | 1 | 1 | 1 |
 
 ## Descriptions
 
@@ -186,7 +185,7 @@
 | `instance_in_repeat_expr.ksy` | 3 | 5 | 0 | |
 | `instance_in_repeat_until.ksy` | 2 | 3 | 0 | |
 | `instance_in_sized.ksy` | 5 | 12 | 0 | |
-| `instance_io_user.ksy` | 3 | 8 | 1 | `expr/field that is not read yet` |
+| `instance_io_user.ksy` | 4 | 9 | 0 | |
 | `instance_io_user_earlier.ksy` | 5 | 14 | 0 | |
 | `instance_std.ksy` | 2 | 1 | 0 | |
 | `instance_std_array.ksy` | 2 | 5 | 0 | |

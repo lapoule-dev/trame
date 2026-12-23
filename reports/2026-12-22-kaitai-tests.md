@@ -52,7 +52,7 @@ use a type no description defines.
 | Imported into the model | 194 | 337 | 339 |
 | Read with what they import, stored and read back the same | 194 | 333 | 339 |
 | Lowered to a plan | 181 | 257 | 304 |
-| of which nothing is left unread | 160 | 255 | 300 |
+| of which nothing is left unread | 169 | 255 | 301 |
 
 The column of the gallery is that of its own reports
 ([import](2026-12-22-m0-gallery-import.md),
@@ -89,13 +89,14 @@ one each: the six are lowered (brief, section 14, point 58). The
 stream of an instance taken by a condition stood alone in the way of
 `instance_io_user_earlier`, which is lowered (point 65).
 
-Four of the 304 descriptions that are lowered leave instances unread,
+Three of the 304 descriptions that are lowered leave instances unread,
 and the output says what keeps them: a structure as a value in
-`enum_to_i_class_border_1`, a field that is not read yet in
-`instance_io_user`, one instance each; and decoded bytes read from
+`enum_to_i_class_border_1`, one instance; and decoded bytes read from
 outside the structure that decodes them, five instances in
 `process_repeat_usertype_dynarg_rotate` and two in
-`process_repeat_usertype_dynarg_xor`.
+`process_repeat_usertype_dynarg_xor`. The one of `instance_io_user`,
+which asks for a field read after the structure it is in, is read
+(point 66).
 
 Bit fields under a condition, repeated, or over more than eight bytes
 stood in the way of 2 descriptions each: all six are lowered, and no bit

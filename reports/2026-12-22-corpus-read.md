@@ -32,7 +32,7 @@ descriptions are copied into this repository: each has its own licence.
 **The two engines agree on every file they both read**: 268 of the 303,
 the same answer for each, and the same data, as JSON, for the 229 files
 that match their description and are at most 1 MiB. The 11 larger ones
-are checked and not written out. 14 files match without one instance or
+are checked and not written out. 16 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
@@ -44,17 +44,17 @@ description and that the model has no structure for: `text/base64`,
 description either: since the eleventh measure they are read with the
 structures the model holds for those syntaxes.
 
-Twelve measures were taken, each with the commands above:
+Thirteen measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows | With instances and their streams | With values handed between structures |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 | 126 | 126 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 | 114 | 114 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 | 26 | 26 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 | 21 | 21 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 | 14 | 14 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -240,7 +240,10 @@ cargo run --release -p trame-cli -- check -I kaitai/formats \
 
 That is 66 instances in 14 files. In each file they are where the cause
 found by hand at the second measure was; `mm2flash.s3m` has more of them
-than was seen then. Three things to read with these figures:
+than was seen then. Two files more have instances left out since the
+thirteenth measure, 558 instances, because more of them is read: they
+are in the section on values handed between structures, below. Three
+things to read with these figures:
 
 - `gpt_in_mbr.raw` is read "in part, 0 bytes": the description has no
   sequence, only the two instances, and neither is where it looks. A file
@@ -365,6 +368,49 @@ stream of the file or in its own, by a condition: the stream an
 instance is read in may now be one of two. Both engines give the same
 data for the four.
 
+## What values handed between structures bring
+
+At the thirteenth measure no answer of the output changes either (brief,
+section 14, point 66). The plans of six descriptions leave fewer
+instances unread: `pcf_font` none where it left 3, and `chrome_pak`,
+`ext2`, `microsoft_pe` and `vfat` none where they left 1. `elf` leaves 6
+where it left 2, because more of it is lowered: its plan has 53 rules
+where it had 23, and the six instances it leaves each need one number
+more than the 16 a rule keeps. `gguf` stays refused, for that limit
+alone. Six files give more bytes to a field:
+
+| File | Bytes given to a field, before | After |
+|---|---:|---:|
+| `hello_world.out` (`elf`) | 645 of 996 | 977 |
+| `elf-NetBSD-x86_64-echo` | 6 405 of 9 552 | 9 263 |
+| `gcc-amd64-mingw-exec` (`microsoft_pe`) | 272 124 of 273 083 | 272 131 |
+| `v4.pak` | 39 of 63 | 63, every byte |
+| `v5-utf16.pak` | 30 of 50 | 50, every byte |
+| `v5.pak` | 40 of 64 | 64, every byte |
+
+The resources of a `.pak` each end where the next begins: an element
+asks for the one after it.
+
+Two files have instances left out that had none, and `trame check`
+says which:
+
+- `gcc-amd64-mingw-exec`: the `data` of 557 of its 1 788 symbols, "its
+  position cannot be worked out". The description reads them in the
+  section the symbol names, `sections[section_number - 1]`, and the
+  file has 17 sections: in the data both engines give, those 557 are
+  the symbols whose number names none (0 for 485 of them, 65534 for 42,
+  65535 for 23, another number for 7), and the 1 231 others have their
+  `data`.
+- `fat12.raw`: `root_dir`, "the bytes at its position do not match". The
+  directory has records that are not used, with a date of day 0 and
+  month 0, and `dos_datetime` asks for a day and a month of 1 at least.
+  With a copy of that description that asks nothing of them, made
+  outside the repository, the instance is read.
+
+Both were unread by the plan before, and so not tried. A parser that
+reads an instance when it is asked for fails on them too, when they are
+asked for.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -396,17 +442,17 @@ counted for the 229 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 129 of 229 |
-| Bytes given to a field, in those 229 files | 4 104 829 of 7 220 849 |
+| Files of which every byte is given to a field | 132 of 229 |
+| Bytes given to a field, in those 229 files | 4 108 094 of 7 220 849 |
 
-That is 56.8 % of the bytes, where the seventh measure had 60.6 % of
+That is 56.9 % of the bytes, where the seventh measure had 60.6 % of
 those of 203 files: twelve files more were then read without the
 instances that held most of their bytes, 230 860 given of 834 504. The
 six files of the ninth measure add 1 900 bytes given of 1 952, the two
 of the tenth 86 of 862, the six of text of the eleventh 11 064 of
-12 042; at the twelfth four files give 250 bytes more. The table of
-types gives both for each type. A file read whole is not always one of
-the 129: bytes of a sized field that nothing inside reads belong to no
+12 042; at the twelfth four files give 250 bytes more, at the
+thirteenth six give 3 265 more. The table of types gives both for each
+type. A file read whole is not always one of the 132: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.
@@ -447,5 +493,5 @@ read is beyond it.
   right to be refused; four say what those structures lack: UTF-8 in
   plain text, and the block scalars, the flow style and the several
   documents of YAML (brief, section 14, point 63).
-- The gate of the corpus asks for every byte given to a field: 129 files
-  of the 229 measured are there, and 56.8 % of their bytes.
+- The gate of the corpus asks for every byte given to a field: 132 files
+  of the 229 measured are there, and 56.9 % of their bytes.

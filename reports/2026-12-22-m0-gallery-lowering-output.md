@@ -4,7 +4,7 @@
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
 - Lowered: 181 (93.3 %)
-- Lowered with nothing left unread: 160 (82.5 %)
+- Lowered with nothing left unread: 169 (87.1 %)
 - Refused: 13
 - Not read: 0
 
@@ -14,7 +14,7 @@
 
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
-| `type/more than 16 values kept` | 3 | 6 | 1 |
+| `type/more than 16 values kept` | 3 | 6 | 2 |
 | `type/parameters on the first type` | 3 | 3 | 2 |
 | `expr/element of bytes` | 2 | 2 | 0 |
 | `expr/member of a parameter` | 2 | 2 | 0 |
@@ -28,7 +28,6 @@
 | `expr/bytes: max` | 1 | 3 | 0 |
 | `expr/bytes: min` | 1 | 1 | 0 |
 | `expr/bytes: size` | 1 | 4 | 0 |
-| `expr/division handed to another structure` | 1 | 1 | 0 |
 | `expr/element read again inside itself` | 1 | 1 | 0 |
 | `expr/method: to_s` | 1 | 2 | 0 |
 | `expr/string: length` | 1 | 1 | 0 |
@@ -39,19 +38,14 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `type/more than 16 values kept` | 5 | 5 | 3 |
-| `expr/division handed to another structure` | 4 | 5 | 3 |
-| `expr/field that is not read yet` | 4 | 7 | 3 |
-| `expr/_sizeof of what has no fixed size` | 2 | 5 | 1 |
+| `type/more than 16 values kept` | 5 | 11 | 4 |
 | `expr/a structure as a value` | 2 | 3 | 0 |
-| `expr/element read again inside itself` | 2 | 2 | 2 |
 | `plan/nested more than 32 deep` | 2 | 2 | 2 |
 | `expr/array: max` | 1 | 1 | 1 |
 | `expr/element of an array` | 1 | 1 | 1 |
 | `expr/member of a parameter` | 1 | 1 | 0 |
 | `expr/string: length` | 1 | 1 | 1 |
 | `expr/string: to_i` | 1 | 1 | 1 |
-| `instance/asked for by what is read in it` | 1 | 1 | 0 |
 
 ## Descriptions
 
@@ -93,11 +87,11 @@
 | `executable/android_nanoapp_header.ksy` | 1 | 9 | 0 | |
 | `executable/dex.ksy` | 24 | 117 | 1 | `type/more than 16 values kept` |
 | `executable/dos_mz.ksy` | 5 | 22 | 0 | |
-| `executable/elf.ksy` | 23 | 137 | 2 | `expr/_sizeof of what has no fixed size`, `expr/field that is not read yet`, `instance/asked for by what is read in it`, `type/more than 16 values kept` |
+| `executable/elf.ksy` | 53 | 237 | 6 | `type/more than 16 values kept` |
 | `executable/java_class.ksy` | 29 | 93 | 0 | |
 | `executable/mach_o.ksy` | 78 | 306 | 1 | `plan/nested more than 32 deep` |
 | `executable/mach_o_fat.ksy` | 80 | 316 | 1 | `plan/nested more than 32 deep` |
-| `executable/microsoft_pe.ksy` | 15 | 103 | 1 | `expr/field that is not read yet` |
+| `executable/microsoft_pe.ksy` | 15 | 104 | 0 | |
 | `executable/python_pyc_27.ksy` | 13 | 36 | 0 | |
 | `executable/swf.ksy` | 11 | 38 | 0 | |
 | `executable/uefi_te.ksy` | 6 | 27 | 0 | |
@@ -107,31 +101,31 @@
 | `filesystem/apple_single_double.ksy` | 5 | 18 | 0 | |
 | `filesystem/btrfs_stream.ksy` | 8 | 20 | 0 | |
 | `filesystem/cramfs.ksy` | 7 | 26 | 0 | |
-| `filesystem/ext2.ksy` | 1 | 0 | 1 | `expr/division handed to another structure` |
+| `filesystem/ext2.ksy` | 10 | 91 | 0 | |
 | `filesystem/gpt_partition_table.ksy` | 4 | 24 | 0 | |
 | `filesystem/iso9660.ksy` | 14 | 83 | 0 | |
 | `filesystem/luks.ksy` | 4 | 21 | 0 | |
 | `filesystem/lvm2.ksy` | 12 | 36 | 0 | |
 | `filesystem/mbr_partition_table.ksy` | 3 | 13 | 0 | |
-| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | `expr/field that is not read yet` |
+| `filesystem/tplink_minifs.ksy` | 13 | 43 | 2 | `type/more than 16 values kept` |
 | `filesystem/tr_dos_image.ksy` | 9 | 35 | 0 | |
 | `filesystem/ubifs.ksy` | 23 | 152 | 0 | |
-| `filesystem/vdi.ksy` | 11 | 43 | 1 | `expr/division handed to another structure` |
-| `filesystem/vfat.ksy` | 6 | 42 | 1 | `expr/division handed to another structure` |
+| `filesystem/vdi.ksy` | 13 | 47 | 0 | |
+| `filesystem/vfat.ksy` | 12 | 66 | 0 | |
 | `filesystem/vmware_vmdk.ksy` | 3 | 26 | 0 | |
 | `filesystem/zx_spectrum_tap.ksy` | 6 | 19 | 0 | |
 | `firmware/andes_firmware.ksy` | 2 | 9 | 0 | |
-| `firmware/broadcom_trx.ksy` | 9 | 32 | 1 | `expr/element read again inside itself` |
+| `firmware/broadcom_trx.ksy` | 9 | 33 | 0 | |
 | `firmware/dfu.ksy` | 6 | 34 | 0 | |
 | `firmware/ines.ksy` | 8 | 35 | 0 | |
 | `firmware/uf2.ksy` | | | | `expr/bytes: first`, `expr/bytes: last` |
 | `firmware/uimage.ksy` | 5 | 24 | 0 | |
 | `font/grub2_font.ksy` | 15 | 28 | 0 | |
-| `font/pcf_font.ksy` | 12 | 53 | 3 | `expr/field that is not read yet` |
+| `font/pcf_font.ksy` | 12 | 56 | 0 | |
 | `font/ttf.ksy` | 4 | 14 | 1 | `expr/array: max` |
 | `game/allegro_dat.ksy` | 11 | 41 | 0 | |
 | `game/doom_wad.ksy` | 20 | 77 | 0 | |
-| `game/dune_2_pak.ksy` | 4 | 6 | 1 | `type/more than 16 values kept` |
+| `game/dune_2_pak.ksy` | 4 | 7 | 0 | |
 | `game/fallout2_dat.ksy` | 6 | 16 | 0 | |
 | `game/fallout_dat.ksy` | 5 | 22 | 0 | |
 | `game/ftl_dat.ksy` | 4 | 9 | 0 | |
@@ -150,7 +144,7 @@
 | `geospatial/shapefile_main.ksy` | 21 | 132 | 0 | |
 | `hardware/dtb.ksy` | 9 | 30 | 0 | |
 | `hardware/edid.ksy` | 4 | 55 | 0 | |
-| `hardware/mifare/mifare_classic.ksy` | 11 | 32 | 4 | `expr/a structure as a value`, `expr/division handed to another structure`, `type/more than 16 values kept` |
+| `hardware/mifare/mifare_classic.ksy` | 12 | 34 | 3 | `expr/a structure as a value`, `type/more than 16 values kept` |
 | `image/bmp.ksy` | 16 | 66 | 0 | |
 | `image/dicom.ksy` | 5 | 33 | 0 | |
 | `image/exif.ksy` | 33 | 59 | 0 | |
@@ -172,7 +166,7 @@
 | `log/aix_utmp.ksy` | 3 | 15 | 0 | |
 | `log/glibc_utmp.ksy` | 3 | 15 | 0 | |
 | `log/hashcat_restore.ksy` | 1 | 10 | 0 | |
-| `log/mcap.ksy` | 30 | 111 | 4 | `expr/_sizeof of what has no fixed size` |
+| `log/mcap.ksy` | 30 | 115 | 0 | |
 | `log/sudoers_ts.ksy` | 6 | 27 | 0 | |
 | `log/systemd_journal.ksy` | 5 | 52 | 0 | |
 | `log/windows_evt_log.ksy` | 6 | 45 | 0 | |
@@ -203,7 +197,7 @@
 | `media/tracker_modules/s3m.ksy` | 13 | 72 | 0 | |
 | `media/vp8_duck_ivf.ksy` | 3 | 16 | 0 | |
 | `media/wav.ksy` | 21 | 84 | 0 | |
-| `ml/gguf.ksy` | | | | `expr/division handed to another structure`, `type/more than 16 values kept` |
+| `ml/gguf.ksy` | | | | `type/more than 16 values kept` |
 | `network/bitcoin_transaction.ksy` | 6 | 32 | 0 | |
 | `network/dime_message.ksy` | 6 | 26 | 0 | |
 | `network/dns_packet.ksy` | 15 | 51 | 0 | |
@@ -238,7 +232,7 @@
 | `security/ssh_public_key.ksy` | 8 | 18 | 0 | |
 | `serialization/asn1/asn1_der.ksy` | 7 | 17 | 0 | |
 | `serialization/bson.ksy` | 15 | 45 | 0 | |
-| `serialization/chrome_pak.ksy` | 4 | 15 | 1 | `expr/element read again inside itself` |
+| `serialization/chrome_pak.ksy` | 5 | 16 | 0 | |
 | `serialization/google_protobuf.ksy` | 5 | 12 | 0 | |
 | `serialization/microsoft_cfb.ksy` | 5 | 41 | 0 | |
 | `serialization/msgpack.ksy` | 3 | 48 | 0 | |
