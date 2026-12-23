@@ -14,9 +14,11 @@
 //! [`Typing::kind`] gives it, or the first thing wrong in the expression.
 //!
 //! What cannot be told is [`Kind::Unknown`], and nothing is wrong with it:
-//! what comes from a description that the library lacks, what a composite or
-//! a type parameter holds, and a value of which the fault is told where it
-//! is written.
+//! what comes from a description that the library lacks, a type that nothing
+//! defines where the description says that it may name some
+//! ([`Type::opaque_types`](crate::model::Type::opaque_types)), what a
+//! composite or a type parameter holds, and a value of which the fault is
+//! told where it is written.
 //!
 //! # Names
 //!

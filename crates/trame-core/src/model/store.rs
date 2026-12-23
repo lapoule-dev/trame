@@ -11,7 +11,8 @@
 //!
 //! What concerns the type parameters of composites is written only where
 //! there are any, under tags of its own: a structure without them takes no
-//! byte for them.
+//! byte for them. So is it of a description that may name types which it
+//! does not define: a tag of its own says so, and nothing says the other.
 //!
 //! One library has one writing: [`parse`] accepts only what [`to_bytes`]
 //! writes, so no two byte strings read as the same library.
@@ -48,6 +49,10 @@ const VERSION: &[u8] = b"trame model 3\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
+
+/// The tag of a type whose description may name types that nothing defines.
+/// It comes before the tag of the evidence, and is none of those.
+const OPAQUE_TYPES: u8 = 3;
 
 /// How many types may be inside one another, the root of a description
 /// included.
@@ -313,6 +318,7 @@ impl Writer {
             instances,
             types,
             enums,
+            opaque_types,
             evidence,
         } = ty;
         self.text(id);
@@ -332,6 +338,9 @@ impl Writer {
         if !type_params.is_empty() {
             self.tag(2);
             self.list(type_params, |writer, name| writer.text(name));
+        }
+        if *opaque_types {
+            self.tag(OPAQUE_TYPES);
         }
         self.option(evidence.as_ref(), Self::evidence);
     }
@@ -954,8 +963,17 @@ impl<'a> Reader<'a> {
             types: self.types(depth)?,
             enums: self.list(Self::enumeration)?,
             type_params: self.type_params()?,
+            opaque_types: self.opaque_types(),
             evidence: self.option(Self::evidence)?,
         })
+    }
+
+    /// Whether the tag of opaque types is there. If it is not, what is
+    /// there is left for what comes next.
+    fn opaque_types(&mut self) -> bool {
+        let there = self.bytes.get(self.at) == Some(&OPAQUE_TYPES);
+        self.at += usize::from(there);
+        there
     }
 
     /// The names of the type parameters, when their tag is there. If it is

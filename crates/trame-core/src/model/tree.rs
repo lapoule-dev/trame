@@ -23,7 +23,9 @@
 //! `n log n`. Both counts are given for the tests of the work
 //! ([`Tree::new_counted`], [`Tree::find_type_counted`]).
 
-use super::{Endian, Enum, Library, Type};
+use std::collections::BTreeMap;
+
+use super::{Attr, Endian, Enum, InstanceBody, Library, Path, Type, ValueType, What};
 use crate::prim::Order;
 
 /// The names of a path, and whether they are looked up from the first type
@@ -61,7 +63,28 @@ pub struct Tree<'a> {
     /// For each description, the root types of those it imports, sorted by
     /// name. Those of one name stay in the order they are imported in.
     imported: Vec<Vec<usize>>,
+    /// The types that stand for those that descriptions name and do not
+    /// define, by the whole name as it is written: see
+    /// [`Tree::with_opaque`].
+    opaque: BTreeMap<Path, usize>,
 }
+
+/// What stands in a tree for a type that nothing defines: it says nothing.
+static OPAQUE: Type = Type {
+    id: String::new(),
+    endian: None,
+    bit_endian: None,
+    encoding: None,
+    imports: Vec::new(),
+    params: Vec::new(),
+    type_params: Vec::new(),
+    seq: Vec::new(),
+    instances: Vec::new(),
+    types: Vec::new(),
+    enums: Vec::new(),
+    opaque_types: false,
+    evidence: None,
+};
 
 impl<'a> Tree<'a> {
     pub fn new(library: &'a Library) -> Tree<'a> {
@@ -115,8 +138,81 @@ impl<'a> Tree<'a> {
             roots,
             nested,
             imported,
+            opaque: BTreeMap::new(),
         };
         (tree, steps)
+    }
+
+    /// The same, with one type more, after all the others, for each name
+    /// that leads to no type where a field reads it or a parameter is of
+    /// it, in a description that says it may name such types
+    /// ([`Type::opaque_types`]), in the order of the names. A name leads
+    /// there only when it leads nowhere else: a type that a description
+    /// defines or imports comes first, as in Kaitai. The same name is the
+    /// same type wherever it is written.
+    pub fn with_opaque(library: &'a Library) -> Tree<'a> {
+        let mut tree = Tree::new(library);
+        for name in tree.not_defined() {
+            tree.opaque.insert(name, tree.nodes.len());
+            tree.nodes.push(Node {
+                ty: &OPAQUE,
+                parent: None,
+                file: 0,
+                children: Vec::new(),
+            });
+            tree.nested.push(Vec::new());
+        }
+        tree
+    }
+
+    /// The names that [`Tree::with_opaque`] has a type for, in its order,
+    /// from a tree made without.
+    pub fn not_defined(&self) -> Vec<Path> {
+        let mut found = Vec::new();
+        for (ty, node) in self.nodes.iter().enumerate() {
+            if !self.may_be_opaque(ty) {
+                continue;
+            }
+            let read = node.ty.instances.iter().filter_map(|one| match &one.body {
+                InstanceBody::Read { attr, .. } => Some(&**attr),
+                InstanceBody::Value { .. } => None,
+            });
+            let mut names: Vec<&Path> = Vec::new();
+            node.ty
+                .seq
+                .iter()
+                .chain(read)
+                .for_each(|attr| types_of(attr, &mut names));
+            for param in &node.ty.params {
+                let mut value = param.ty.as_ref();
+                while let Some(ValueType::Array(item)) = value {
+                    value = Some(item);
+                }
+                if let Some(ValueType::User(name)) = value {
+                    names.push(name);
+                }
+            }
+            let not = |name: &&Path| self.find_type(ty, name).is_none();
+            found.extend(names.into_iter().filter(not).cloned());
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Whether the description that a type comes from says that it may name
+    /// types which nothing defines.
+    pub fn may_be_opaque(&self, ty: usize) -> bool {
+        let root = self.roots.get(self.nodes[ty].file);
+        root.is_some_and(|&root| self.nodes[root].ty.opaque_types)
+    }
+
+    /// The name of the type that nothing defines and that this one stands
+    /// for, when it is one of those.
+    pub fn opaque(&self, ty: usize) -> Option<&Path> {
+        // They come after all the others, in the order of the names.
+        let first = self.nodes.len() - self.opaque.len();
+        self.opaque.keys().nth(ty.checked_sub(first)?)
     }
 
     pub fn nodes(&self) -> &[Node<'a>] {
@@ -130,6 +226,9 @@ impl<'a> Tree<'a> {
 
     /// The name of a type from its root: `root::nested::type`.
     pub fn path(&self, ty: usize) -> String {
+        if let Some(name) = self.opaque(ty) {
+            return name.join("::");
+        }
         let mut ids = Vec::new();
         let mut at = Some(ty);
         while let Some(index) = at {
@@ -164,7 +263,8 @@ impl<'a> Tree<'a> {
     pub fn find_type_counted(&self, from: usize, path: &[String]) -> (Option<usize>, usize) {
         let mut steps = 0;
         let found = self.find(from, path, &mut steps);
-        (found, steps)
+        let opaque = || self.opaque.get(path).filter(|_| self.may_be_opaque(from));
+        (found.or_else(|| opaque().copied()), steps)
     }
 
     fn find(&self, from: usize, path: &[String], steps: &mut usize) -> Option<usize> {
@@ -268,6 +368,20 @@ impl<'a> Tree<'a> {
             at = node.parent;
         }
         None
+    }
+}
+
+/// The names of the types that a field reads: one, or each of those that a
+/// value chooses from.
+fn types_of<'n>(attr: &'n Attr, names: &mut Vec<&'n Path>) {
+    let mut one = |what: &'n What| {
+        if let What::User { path, .. } = what {
+            names.push(path);
+        }
+    };
+    match &attr.what {
+        What::Switch(choice) => choice.cases.iter().for_each(|(_, what)| one(what)),
+        what => one(what),
     }
 }
 

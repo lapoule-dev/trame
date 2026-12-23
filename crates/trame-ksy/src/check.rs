@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use trame_core::model::{Library, Type};
 use trame_core::typing::{self, Kind, Scope, Typing, Wrong};
 
-use crate::import::{ImportError, import_read, yaml_boolean};
+use crate::import::{ImportError, import_read};
 use crate::load::{LoadError, walk};
 use crate::shape::{Shape, Shown, Step, look, path};
 use crate::yaml::{self, Yaml, YamlError};
@@ -249,9 +249,6 @@ fn meant(library: &Library, files: &[Read], shapes: &[Shape]) -> Vec<Fault> {
         let Some(read) = files.get(fault.file) else {
             continue;
         };
-        if matches!(fault.wrong, Wrong::NoType(_)) && says_opaque(&read.doc) {
-            continue;
-        }
         let (at, line) = place(&read.doc, &fault.at);
         faults.push(Fault {
             file: read.file.clone(),
@@ -278,12 +275,6 @@ fn meant(library: &Library, files: &[Read], shapes: &[Shape]) -> Vec<Fault> {
         }));
     }
     faults
-}
-
-/// Whether a description says that some of its types are defined elsewhere.
-fn says_opaque(doc: &Yaml) -> bool {
-    let said = doc.get("meta").and_then(|meta| meta.get("ks-opaque-types"));
-    said.and_then(yaml_boolean) == Some(true)
 }
 
 /// The way of keys to a place of the model, as far as the text has it, and

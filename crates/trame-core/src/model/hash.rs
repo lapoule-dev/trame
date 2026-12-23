@@ -391,7 +391,9 @@ impl<'a> Writer<'_, 'a> {
         self.writing.holes.push((at, target));
     }
 
-    /// A type by its path, or the path itself when it names none.
+    /// A type by its path, or the path itself when it names none: one that
+    /// is read by a function where the description says that it may be, and
+    /// one that cannot be read where it does not.
     fn type_ref(&mut self, path: &[String]) {
         match self.tree.find_type(self.ty, path) {
             Some(target) => {
@@ -399,7 +401,7 @@ impl<'a> Writer<'_, 'a> {
                 self.hole(target);
             }
             None => {
-                self.tag(1);
+                self.tag(1 + u8::from(self.tree.may_be_opaque(self.ty)));
                 self.list(path, |writer, part| writer.text(part));
             }
         }

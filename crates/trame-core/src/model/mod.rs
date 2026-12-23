@@ -109,6 +109,12 @@ pub struct Type {
     pub instances: Vec<Instance>,
     pub types: Vec<Type>,
     pub enums: Vec<Enum>,
+    /// Whether the description may name types that nothing defines
+    /// (`ks-opaque-types`): each is then read by a function that whoever
+    /// reads the file gives ([`crate::plan::Reader`]). It is the first type
+    /// of a description that says it, for all of that description: said by
+    /// a type nested in it, it is kept and means nothing.
+    pub opaque_types: bool,
     pub evidence: Option<Evidence>,
 }
 

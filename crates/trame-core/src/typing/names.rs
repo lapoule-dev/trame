@@ -186,7 +186,7 @@ impl<'a> Typing<'a> {
     pub(super) fn type_named(&self, ty: usize, path: &[String]) -> Result<Kind<'a>, Wrong> {
         match self.tree.find_type(ty, path) {
             Some(found) => Ok(Kind::Struct(found)),
-            None if self.lacks(ty) => Ok(Kind::Unknown),
+            None if self.lacks(ty) || self.tree.may_be_opaque(ty) => Ok(Kind::Unknown),
             None => Err(Wrong::NoType(path.join("::"))),
         }
     }
