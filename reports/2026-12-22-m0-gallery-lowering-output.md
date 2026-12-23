@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_formats
 - Revision: `8654656f8d7e1248714618d9c174d7a2d7f4d1c9`
 - Descriptions read: 194
-- Lowered: 189 (97.4 %)
-- Lowered with nothing left unread: 186 (95.9 %)
-- Refused: 5
+- Lowered: 191 (98.5 %)
+- Lowered with nothing left unread: 189 (97.4 %)
+- Refused: 3
 - Not read: 0
 
 ## What stands in the way
@@ -15,8 +15,6 @@
 | Construct | Descriptions | Places | Alone |
 |---|---:|---:|---:|
 | `type/parameters on the first type` | 3 | 3 | 3 |
-| `expr/a float as a value` | 1 | 1 | 1 |
-| `expr/order of bytes` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -25,7 +23,6 @@
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | `type/more than 32 values kept` | 2 | 6 | 1 |
-| `expr/array: max` | 1 | 1 | 1 |
 | `expr/field that is not read yet` | 1 | 1 | 0 |
 
 ## Descriptions
@@ -43,7 +40,7 @@
 | `archive/gzip.ksy` | 6 | 27 | 0 | |
 | `archive/lzh.ksy` | 8 | 28 | 0 | |
 | `archive/mozilla_mar.ksy` | 8 | 28 | 0 | |
-| `archive/nix_nar.ksy` | | | | `expr/order of bytes` |
+| `archive/nix_nar.ksy` | 11 | 34 | 0 | |
 | `archive/phar_without_stub.ksy` | 22 | 75 | 0 | |
 | `archive/rar.ksy` | 8 | 33 | 0 | |
 | `archive/respack.ksy` | 2 | 6 | 0 | |
@@ -103,7 +100,7 @@
 | `firmware/uimage.ksy` | 5 | 24 | 0 | |
 | `font/grub2_font.ksy` | 15 | 28 | 0 | |
 | `font/pcf_font.ksy` | 12 | 56 | 0 | |
-| `font/ttf.ksy` | 4 | 14 | 1 | `expr/array: max` |
+| `font/ttf.ksy` | 35 | 318 | 0 | |
 | `game/allegro_dat.ksy` | 11 | 41 | 0 | |
 | `game/doom_wad.ksy` | 20 | 77 | 0 | |
 | `game/dune_2_pak.ksy` | 4 | 7 | 0 | |
@@ -206,7 +203,7 @@
 | `network/websocket.ksy` | 4 | 17 | 0 | |
 | `scientific/nt_mdt/nt_mdt.ksy` | 28 | 192 | 0 | |
 | `scientific/nt_mdt/nt_mdt_pal.ksy` | 4 | 26 | 0 | |
-| `scientific/spectroscopy/avantes_roh60.ksy` | | | | `expr/a float as a value` |
+| `scientific/spectroscopy/avantes_roh60.ksy` | 1 | 17 | 0 | |
 | `scientific/spectroscopy/specpr.ksy` | 10 | 55 | 0 | |
 | `security/efivar_signature_list.ksy` | 4 | 21 | 0 | |
 | `security/openpgp_message.ksy` | 32 | 85 | 0 | |

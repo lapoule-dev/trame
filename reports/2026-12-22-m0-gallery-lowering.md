@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **189** | **97.4 %** |
-| of which nothing is left unread | 186 | 95.9 % |
-| Refused | 5 | 2.6 % |
+| **Lowered to a plan** | **191** | **98.5 %** |
+| of which nothing is left unread | 189 | 97.4 % |
+| Refused | 3 | 1.5 % |
 
-Seventeen measures were taken, each with the command above:
+Twenty measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -55,6 +55,9 @@ Seventeen measures were taken, each with the command above:
 | With more numbers kept by a rule, and deeper nesting | 183 (94.3 %) | 175 |
 | With a structure, a stream or an array handed to a type | 184 (94.8 %) | 178 |
 | With what bytes and strings are asked for | 189 (97.4 %) | 186 |
+| With what an array is asked for as a whole | 189 (97.4 %) | 187 |
+| With bytes and strings compared with each other | 190 (97.9 %) | 188 |
+| With floats as values | 191 (98.5 %) | 189 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -102,7 +105,12 @@ more are lowered, `zchunk`, `uf2`, `nitf`, `png` and
 `phar_without_stub`, `riff` and `icc_4`: what an expression asks of
 bytes or of a string, its length, one of its bytes, the number it
 writes, a part of it, is a number kept where the field is read
-(point 75).
+(point 75). At the eighteenth `ttf` leaves nothing unread, the greatest
+of an array being kept as the array is read: its plan has 35 rules and
+318 fields where it had 4 and 14 (point 76). At the nineteenth `nix_nar`
+is lowered, which puts the names of two entries in order (point 78), and
+at the twentieth `avantes_roh60`, which turns a float into an integer
+(point 80).
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -116,24 +124,23 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 3 of the 189 plans leave
+expression needs it, and the plan says which: 2 of the 191 plans leave
 some unread, 7 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
 
-The first lines of the output decide the next steps:
+One line is left in the output:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | Parameters on the first type | 3 | 3 |
-| A float as a value | 1 | 1 |
-| An order between bytes | 1 | 1 |
 
-These are all five. The three descriptions that take parameters on
-their first type are written to be used by another description, and
-nobody calls them here. `avantes_roh60` turns a float into an integer,
-and `nix_nar` asks whether the names of two entries are in order. An
+The three descriptions, `bcd`, `dcmp_2` and `protocol_body`, are written
+to be used by another description, and nobody calls them here. A float
+as a value stood in the way of `avantes_roh60` until the twentieth
+measure, and an order between bytes in that of `nix_nar` until the
+nineteenth. An
 element of bytes, a string turned into a number and a part of a string
 stood in the way of 2 descriptions each, until the seventeenth
 measure. A member of a parameter stood in the way of 2 and a
@@ -147,18 +154,17 @@ of bytes alone.
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 3
-descriptions and their 7 instances, `elf`, `rpm` and `ttf`:
+are read. The second table of the output counts it, for the 2
+descriptions and their 7 instances, `elf` and `rpm`:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
 | More than 32 numbers kept by a rule | 2 | 6 | 1 |
-| The greatest of an array | 1 | 1 | 1 |
 | A field that is not read yet | 1 | 1 | 0 |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 2 of the 3. An instance kept by two
-constructs counts under both: the column sums to 8. An element of an
+that construct and no other: 1 of the 2. The greatest of an array kept
+one instance of `ttf` until the eighteenth measure. An element of an
 array, the length of a string and a string turned into a number kept
 one instance each, of `riff`, `icc_4` and `phar_without_stub`, until
 the seventeenth measure. A structure as a

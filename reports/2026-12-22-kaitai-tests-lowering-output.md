@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 321 (94.7 %)
-- Lowered with nothing left unread: 319 (94.1 %)
-- Refused: 18
+- Lowered: 324 (95.6 %)
+- Lowered with nothing left unread: 322 (95.0 %)
+- Refused: 15
 - Not read: 0
 
 ## What stands in the way
@@ -17,8 +17,6 @@
 | `type/parameters on the first type` | 7 | 7 | 7 |
 | `process/custom` | 4 | 8 | 4 |
 | `type/not found` | 4 | 5 | 4 |
-| `expr/bytes compared with no constant` | 2 | 2 | 2 |
-| `expr/bytes as a value` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -276,8 +274,8 @@
 | `repeat_until_complex.ksy` | 3 | 12 | 0 | |
 | `repeat_until_s4.ksy` | 1 | 3 | 0 | |
 | `repeat_until_sized.ksy` | 2 | 4 | 0 | |
-| `repeat_until_term_bytes.ksy` | | | | `expr/bytes compared with no constant` |
-| `repeat_until_term_struct.ksy` | | | | `expr/bytes compared with no constant` |
+| `repeat_until_term_bytes.ksy` | 1 | 6 | 0 | |
+| `repeat_until_term_struct.ksy` | 2 | 7 | 0 | |
 | `str_encodings.ksy` | 1 | 8 | 0 | |
 | `str_encodings_default.ksy` | 2 | 9 | 0 | |
 | `str_encodings_escaping_enc.ksy` | 5 | 12 | 0 | |
@@ -300,7 +298,7 @@
 | `struct_pad_term_equal.ksy` | 2 | 5 | 0 | |
 | `switch_bytearray.ksy` | 4 | 6 | 0 | |
 | `switch_cast.ksy` | 4 | 6 | 0 | |
-| `switch_else_only.ksy` | | | | `expr/bytes as a value` |
+| `switch_else_only.ksy` | 2 | 5 | 0 | |
 | `switch_integers.ksy` | 2 | 7 | 0 | |
 | `switch_integers2.ksy` | 1 | 7 | 0 | |
 | `switch_manual_enum.ksy` | 4 | 6 | 0 | |

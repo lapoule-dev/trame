@@ -3,8 +3,8 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Specifications: 320
-- Asserts judged on bytes that were read: 1372, of which 1356 hold
-- Asserts that the data alone does not settle: 331, of which the engines confirm 212
+- Asserts judged on bytes that were read: 1393, of which 1383 hold
+- Asserts that the data alone does not settle: 331, of which the engines confirm 305
 
 `passes`: the two engines agree and every assert holds, or an error is
 expected and trame says that the bytes do not match. `fails`: an assert does
@@ -25,9 +25,9 @@ be lowered.
 | error expected, none given | 0 |
 | the engines give up | 1 |
 | specification not read | 0 |
-| refused | 9 |
-| not judged | 5 |
-| passes | 304 |
+| refused | 6 |
+| not judged | 3 |
+| passes | 309 |
 
 ## What stands in the way
 
@@ -36,9 +36,7 @@ be lowered.
 | Construct | Specifications | Alone |
 |---|---:|---:|
 | `process/custom` | 4 | 4 |
-| `expr/bytes compared with no constant` | 2 | 2 |
 | `type/not found` | 2 | 2 |
-| `expr/bytes as a value` | 1 | 1 |
 
 ## The engines disagree
 
@@ -103,47 +101,23 @@ None.
 | `instance that the parser leaves unread` | 2 | 7 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_meta` | 1 | 2 |
 | `cast to switch_manual_int_size_eos::chunk::chunk_body::chunk_dir` | 1 | 1 |
-| `` evaluator: `<=` does not apply to bytes and array `` | 1 | 1 |
-| `` evaluator: `<` does not apply to bytes and array `` | 1 | 1 |
-| `` evaluator: `>=` does not apply to bytes and array `` | 1 | 1 |
-| `` evaluator: `>` does not apply to array and bytes `` | 1 | 1 |
-| `` evaluator: `>` does not apply to bytes and array `` | 1 | 1 |
-| `` evaluator: no `to_s` on array `` | 1 | 1 |
 
 ## Computed values that no engine works out
 
 | Construct | Specifications | Asserts |
 |---|---:|---:|
-| `expr/float` | 6 | 20 |
-| `expr/element of an array` | 6 | 19 |
-| `expr/a computed value compared with a string` | 3 | 13 |
-| `expr/method: size` | 3 | 6 |
-| `expr/method: to_s` | 3 | 6 |
-| `expr/a float as a value` | 2 | 7 |
-| `expr/order of a string` | 2 | 7 |
 | `process/decoded bytes read from outside` | 2 | 7 |
-| `expr/method: to_i` | 2 | 2 |
-| `expr/order of bytes` | 1 | 6 |
-| `expr/array: max` | 1 | 3 |
-| `expr/array: min` | 1 | 3 |
+| `expr/array: max of strings` | 2 | 2 |
+| `expr/array: min of strings` | 2 | 2 |
+| `expr/element of a list of floats written out` | 1 | 4 |
 | `expr/cast to a type that is not found` | 1 | 3 |
-| `expr/method: first` | 1 | 3 |
-| `expr/method: last` | 1 | 3 |
-| `expr/method: max` | 1 | 3 |
-| `expr/method: min` | 1 | 3 |
 | `enum/value not found` | 1 | 2 |
-| `expr/cast to an array` | 1 | 2 |
-| `expr/element that is a float` | 1 | 2 |
-| `expr/element that is a string` | 1 | 2 |
 | `process/bytes compared with a constant` | 1 | 2 |
-| `expr/a string compared with no constant` | 1 | 1 |
-| `expr/a string joined to another` | 1 | 1 |
+| `encoding/two for strings compared with each other` | 1 | 1 |
 | `expr/array` | 1 | 1 |
-| `expr/cast to bytes` | 1 | 1 |
-| `expr/element of bytes at a place that is not a constant` | 1 | 1 |
-| `expr/method: length` | 1 | 1 |
-| `expr/method: substring` | 1 | 1 |
-| `expr/string` | 1 | 1 |
+| `expr/array: max of floats` | 1 | 1 |
+| `expr/array: min of floats` | 1 | 1 |
+| `process/decoded bytes: element` | 1 | 1 |
 
 ## Specifications
 
@@ -152,8 +126,8 @@ that the engines do not confirm, for the constructs named after.
 
 | Specification | Outcome | Asserts that hold | By the evaluator alone | Why |
 |---|---|---:|---:|---|
-| `bcd_user_type_be` | passes | 6 of 6 | 3 | `expr/a computed value compared with a string` |
-| `bcd_user_type_le` | passes | 6 of 6 | 3 | `expr/a computed value compared with a string` |
+| `bcd_user_type_be` | passes | 6 of 6 | 0 |  |
+| `bcd_user_type_le` | passes | 6 of 6 | 0 |  |
 | `bits_byte_aligned` | passes | 12 of 12 | 0 |  |
 | `bits_byte_aligned_eof_be` | passes | 2 of 2 | 0 |  |
 | `bits_byte_aligned_eof_le` | passes | 2 of 2 | 0 |  |
@@ -215,9 +189,9 @@ that the engines do not confirm, for the constructs named after.
 | `enum_long_range_u` | passes | 4 of 4 | 0 |  |
 | `enum_negative` | passes | 2 of 2 | 0 |  |
 | `enum_of_value_inst` | passes | 4 of 4 | 0 |  |
-| `enum_to_i` | passes | 8 of 8 | 1 | `expr/method: to_i` |
+| `enum_to_i` | passes | 8 of 8 | 0 |  |
 | `enum_to_i_class_border_1` | passes | 3 of 3 | 0 |  |
-| `enum_to_i_invalid` | passes | 8 of 8 | 1 | `expr/method: to_i` |
+| `enum_to_i_invalid` | passes | 8 of 8 | 0 |  |
 | `eof_exception_bits_be` | passes | - | 0 |  |
 | `eof_exception_bits_be2` | passes | - | 0 |  |
 | `eof_exception_bits_le` | passes | - | 0 |  |
@@ -232,17 +206,17 @@ that the engines do not confirm, for the constructs named after.
 | `expr_0` | passes | 2 of 2 | 0 |  |
 | `expr_1` | passes | 4 of 4 | 0 |  |
 | `expr_2` | passes | 17 of 17 | 0 |  |
-| `expr_3` | passes | 12 of 12 | 5 | `expr/order of a string` |
-| `expr_array` | passes | 15 of 15 | 10 | `expr/array: max`, `expr/array: min`, `expr/element that is a float`, `expr/element that is a string`, `expr/float` |
+| `expr_3` | passes | 12 of 12 | 0 |  |
+| `expr_array` | passes | 15 of 15 | 4 | `expr/array: max of floats`, `expr/array: max of strings`, `expr/array: min of floats`, `expr/array: min of strings` |
 | `expr_bits` | passes | 10 of 10 | 0 |  |
-| `expr_bytes_cmp` | not judged | 5 of 10 | 1 | `expr/order of bytes`, evaluator: `<=` does not apply to bytes and array, evaluator: `<` does not apply to bytes and array, evaluator: `>=` does not apply to bytes and array, evaluator: `>` does not apply to array and bytes, evaluator: `>` does not apply to bytes and array |
-| `expr_bytes_non_literal` | passes | 3 of 3 | 3 | `expr/cast to bytes`, `expr/element of an array` |
-| `expr_bytes_ops` | passes | 16 of 16 | 4 | `expr/method: to_s` |
-| `expr_calc_array_ops` | passes | 18 of 18 | 18 | `expr/element of an array`, `expr/float`, `expr/method: first`, `expr/method: last`, `expr/method: max`, `expr/method: min`, `expr/method: size` |
+| `expr_bytes_cmp` | passes | 10 of 10 | 0 |  |
+| `expr_bytes_non_literal` | passes | 3 of 3 | 0 |  |
+| `expr_bytes_ops` | passes | 16 of 16 | 0 |  |
+| `expr_calc_array_ops` | passes | 18 of 18 | 6 | `expr/array: max of strings`, `expr/array: min of strings`, `expr/element of a list of floats written out` |
 | `expr_enum` | passes | 3 of 3 | 0 |  |
-| `expr_fstring_0` | passes | 9 of 9 | 7 | `expr/a computed value compared with a string` |
+| `expr_fstring_0` | passes | 9 of 9 | 0 |  |
 | `expr_if_int_eq` | passes | 10 of 10 | 0 |  |
-| `expr_if_int_ops` | passes | 4 of 4 | 1 | `expr/element of bytes at a place that is not a constant` |
+| `expr_if_int_ops` | passes | 4 of 4 | 1 | `process/decoded bytes: element` |
 | `expr_int_div` | passes | 6 of 6 | 0 |  |
 | `expr_io_eof` | passes | 4 of 4 | 0 |  |
 | `expr_io_eof_bits` | passes | 5 of 5 | 0 |  |
@@ -250,18 +224,18 @@ that the engines do not confirm, for the constructs named after.
 | `expr_io_pos_bits` | passes | 4 of 4 | 0 |  |
 | `expr_io_ternary` | passes | 3 of 3 | 0 |  |
 | `expr_mod` | passes | 6 of 6 | 0 |  |
-| `expr_ops_parens` | passes | 9 of 9 | 6 | `expr/a string joined to another`, `expr/float`, `expr/method: length`, `expr/method: substring`, `expr/method: to_s`, `expr/string` |
+| `expr_ops_parens` | passes | 9 of 9 | 0 |  |
 | `expr_sizeof_type_0` | passes | 1 of 1 | 0 |  |
 | `expr_sizeof_type_1` | passes | 2 of 2 | 0 |  |
 | `expr_sizeof_value_0` | passes | 5 of 5 | 0 |  |
 | `expr_sizeof_value_sized` | passes | 5 of 5 | 0 |  |
-| `expr_str_encodings` | not judged | 6 of 7 | 2 | `expr/a string compared with no constant`, `expr/order of a string`, evaluator: no `to_s` on array |
+| `expr_str_encodings` | passes | 7 of 7 | 1 | `encoding/two for strings compared with each other` |
 | `expr_str_ops` | passes | 18 of 18 | 0 |  |
 | `expr_to_i_trailing` | passes | 3 of 3 | 0 |  |
 | `fixed_contents` | passes | - | 0 |  |
 | `fixed_struct` | passes | 20 of 20 | 0 |  |
-| `float_to_i` | passes | 13 of 13 | 9 | `expr/a float as a value`, `expr/float` |
-| `floating_points` | passes | 8 of 8 | 3 | `expr/a float as a value`, `expr/float` |
+| `float_to_i` | passes | 13 of 13 | 0 |  |
+| `floating_points` | passes | 8 of 8 | 0 |  |
 | `hello_world` | passes | 1 of 1 | 0 |  |
 | `if_instances` | passes | 1 of 1 | 0 |  |
 | `if_struct` | passes | 10 of 10 | 0 |  |
@@ -323,11 +297,11 @@ that the engines do not confirm, for the constructs named after.
 | `params_call` | passes | 3 of 3 | 0 |  |
 | `params_call_extra_parens` | passes | 1 of 1 | 0 |  |
 | `params_enum` | passes | 2 of 2 | 0 |  |
-| `params_pass_array_int` | passes | 7 of 7 | 7 | `expr/cast to an array`, `expr/element of an array` |
+| `params_pass_array_int` | passes | 7 of 7 | 0 |  |
 | `params_pass_array_io` | passes | 2 of 2 | 0 |  |
-| `params_pass_array_str` | passes | 7 of 7 | 7 | `expr/element of an array`, `expr/method: size` |
-| `params_pass_array_struct` | passes | 3 of 3 | 3 | `expr/element of an array`, `expr/method: size` |
-| `params_pass_array_usertype` | passes | 5 of 5 | 2 | `expr/element of an array` |
+| `params_pass_array_str` | passes | 7 of 7 | 0 |  |
+| `params_pass_array_struct` | passes | 3 of 3 | 0 |  |
+| `params_pass_array_usertype` | passes | 5 of 5 | 0 |  |
 | `params_pass_bool` | passes | 14 of 14 | 0 |  |
 | `params_pass_io` | passes | 2 of 2 | 0 |  |
 | `params_pass_struct` | passes | 4 of 4 | 0 |  |
@@ -380,8 +354,8 @@ that the engines do not confirm, for the constructs named after.
 | `repeat_until_complex` | passes | 15 of 15 | 0 |  |
 | `repeat_until_s4` | passes | 2 of 2 | 0 |  |
 | `repeat_until_sized` | passes | 7 of 7 | 0 |  |
-| `repeat_until_term_bytes` | refused | - | 0 | `expr/bytes compared with no constant` |
-| `repeat_until_term_struct` | refused | - | 0 | `expr/bytes compared with no constant` |
+| `repeat_until_term_bytes` | passes | 9 of 9 | 0 |  |
+| `repeat_until_term_struct` | passes | 9 of 9 | 0 |  |
 | `str_encodings` | passes | 4 of 4 | 0 |  |
 | `str_encodings_default` | passes | 4 of 4 | 0 |  |
 | `str_encodings_escaping_enc` | passes | - | 0 |  |
@@ -402,9 +376,9 @@ that the engines do not confirm, for the constructs named after.
 | `struct_pad_term` | passes | 4 of 4 | 0 |  |
 | `struct_pad_term_equal` | passes | 4 of 4 | 0 |  |
 | `switch_bytearray` | passes | 9 of 9 | 0 |  |
-| `switch_else_only` | refused | - | 0 | `expr/bytes as a value` |
+| `switch_else_only` | passes | 3 of 3 | 0 |  |
 | `switch_integers` | passes | 9 of 9 | 0 |  |
-| `switch_integers2` | passes | 5 of 5 | 1 | `expr/method: to_s` |
+| `switch_integers2` | passes | 5 of 5 | 0 |  |
 | `switch_manual_enum` | passes | 9 of 9 | 0 |  |
 | `switch_manual_enum_invalid` | passes | 5 of 5 | 0 |  |
 | `switch_manual_enum_invalid_else` | passes | 5 of 5 | 0 |  |
@@ -438,7 +412,7 @@ that the engines do not confirm, for the constructs named after.
 | `ts_packet_header` | passes | 7 of 7 | 0 |  |
 | `type_int_unary_op` | passes | 4 of 4 | 0 |  |
 | `type_ternary` | passes | 1 of 1 | 0 |  |
-| `type_ternary_2nd_falsy` | passes | 13 of 13 | 2 | `expr/float` |
+| `type_ternary_2nd_falsy` | passes | 13 of 13 | 0 |  |
 | `type_ternary_opaque` | refused | - | 0 | `type/not found` |
 | `user_type` | passes | 2 of 2 | 0 |  |
 | `valid_eq_str_encodings` | passes | - | 0 |  |

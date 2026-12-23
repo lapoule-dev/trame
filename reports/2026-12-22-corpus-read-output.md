@@ -49,22 +49,22 @@ sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 137 | 137 |
+| Read whole | 140 | 140 |
 | Read in part | 117 | 117 |
 | Does not match | 30 | 30 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 14 | 14 |
-| Not run: description refused | 3 | 3 |
+| Not run: description refused | 0 | 0 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 286 of 286 files both ran on
-- Read whole by both: 137 with no instance left out, 0 with instances left out
+- Engines agree: 289 of 289 files both ran on
+- Read whole by both: 140 with no instance left out, 0 with instances left out
 - Read in part by both: 98 with no instance left out, 18 with instances left out
 - Instances left out: 630 in 18 files; not told in 1 files; the runs differ in 0 files
-- Data: 242 same, 0 differ, 0 not written, 12 over 1 MiB
-- Explained whole: 140 of 242 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4888168 of 7989521
+- Data: 245 same, 0 differ, 0 not written, 12 over 1 MiB
+- Explained whole: 143 of 245 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 5110229 of 7992913
 
 ## Types
 
@@ -77,7 +77,7 @@ sizes.
 | `archive/gzip.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 93 of 96 |
 | `archive/lzh.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 0 | 6853 of 6865 |
 | `archive/mozilla_mar.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2247 of 2257 |
-| `archive/nix_nar.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `archive/nix_nar.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 3392 of 3392 |
 | `archive/rar.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 53 of 53 |
 | `archive/rpm.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 15695 of 19695 |
 | `archive/xar.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1080 of 1132 |
@@ -115,7 +115,7 @@ sizes.
 | `firmware/uf2.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 61904 of 108544 |
 | `font/grub2_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 214585 of 214597 |
 | `font/pcf_font.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 18836 of 333416 |
-| `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 852 of 372120 |
+| `font/ttf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 219521 of 372120 |
 | `game/allegro_dat.ksy` | 3 | 0 | 0 | 3 | 0 | 0 | 0 | - | - |
 | `game/doom_wad.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 154251 of 154251 |
 | `game/minecraft_nbt.ksy` | 3 | 1 | 0 | 1 | 1 | 0 | 0 | 1 | 1544 of 1544 |
@@ -216,9 +216,9 @@ sizes.
 | `archive/lzh.ksy` | `test/archives/lha255e/subdir.lzh` | 72 | no match | no match | yes | - | - |
 | `archive/mozilla_mar.ksy` | `tests/test-bz2.mar` | 1201 | part: 392 | part: 392 | yes | same | 1196 |
 | `archive/mozilla_mar.ksy` | `tests/test-xz.mar` | 1056 | part: 128 | part: 128 | yes | same | 1051 |
-| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
-| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | not run: description refused: expr/order of bytes | not run: description refused: expr/order of bytes | - | - | - |
+| `archive/nix_nar.ksy` | `src/libutil-tests/data/nars/regular-one-byte-zero-padding.nar` | 120 | whole | whole | yes | same | 120 |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/simple.nar` | 856 | whole | whole | yes | same | 856 |
+| `archive/nix_nar.ksy` | `src/libutil-tests/fuzz/data/nars/case.nar` | 2416 | whole | whole | yes | same | 2416 |
 | `archive/rar.ksy` | `rar14.rar` | 29 | no match | no match | yes | - | - |
 | `archive/rar.ksy` | `rar4.rar` | 53 | whole | whole | yes | same | 53 |
 | `archive/rar.ksy` | `rar5.rar` | 65 | no match | no match | yes | - | - |
@@ -304,9 +304,9 @@ sizes.
 | `font/pcf_font.ksy` | `Tests/fonts/ter-x20b.pcf` | 281696 | part: 152 | part: 152 | yes | same | 13836 |
 | `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1.pcf` | 25860 | part: 152 | part: 152 | yes | same | 2500 |
 | `font/pcf_font.ksy` | `Tests/fonts/10x20-ISO8859-1-fewer-characters.pcf` | 25860 | part: 152 | part: 152 | yes | same | 2500 |
-| `font/ttf.ksy` | `Tests/fonts/ArefRuqaa-Regular.ttf` | 113020 | part: 252 | part: 252 | yes | same | 252 |
-| `font/ttf.ksy` | `Tests/fonts/BungeeColor-Regular_colr_Windows.ttf` | 75348 | part: 252 | part: 252 | yes | same | 252 |
-| `font/ttf.ksy` | `Tests/fonts/AdobeVFPrototype.ttf` | 183752 | part: 348 | part: 348 | yes | same | 348 |
+| `font/ttf.ksy` | `Tests/fonts/ArefRuqaa-Regular.ttf` | 113020 | part: 252 | part: 252 | yes | same | 36984 |
+| `font/ttf.ksy` | `Tests/fonts/BungeeColor-Regular_colr_Windows.ttf` | 75348 | part: 252 | part: 252 | yes | same | 32783 |
+| `font/ttf.ksy` | `Tests/fonts/AdobeVFPrototype.ttf` | 183752 | part: 348 | part: 348 | yes | same | 149754 |
 | `game/allegro_dat.ksy` | `examples/example.dat` | 10362 | no match | no match | yes | - | - |
 | `game/allegro_dat.ksy` | `examples/running.dat` | 38688 | no match | no match | yes | - | - |
 | `game/allegro_dat.ksy` | `demos/skater/level.dat` | 45148 | no match | no match | yes | - | - |
