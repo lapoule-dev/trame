@@ -3914,6 +3914,43 @@ Raised by the decision on what parsing gives (5.9):
     toward zero, C++ has none. Chosen: rounded down, 0 or of the sign of
     the divisor, as for integers. By zero or of an infinity it is not a
     number, and no error.
+91. **A plan makes bytes and text (5.2, 5.8, points 75, 78 and 88).** As
+    built in `plan/make.rs`, to confirm. A plan kept numbers only, so a
+    string that is made, joined or cut had no place to stand: this is what
+    most of the gaps of point 88 come from. `Op::Make` joins pieces
+    (constant bytes, bytes of the run wherever they stand, one byte that
+    is a number, a number in decimal), then changes the whole (from an
+    encoding to another, its characters in the other order, some of its
+    characters), and keeps the result as a stream of the run. Two slots
+    take its address and its length: from there on it is read as any bytes
+    are. Text that is made is UTF-8, so two texts are the same when their
+    bytes are, and stand in the order of their characters.
+
+    Both engines make them in one place, `Streams::make`. It costs one
+    step, one for each 16 bytes joined and one for each 16 bytes that a
+    change gives, within the bounds on steps and on decoded bytes.
+
+    **Measured by the worker** on a machine shared with others (release,
+    best of 9, `cargo test --release -p trame-jit --lib made::one --
+    --ignored --nocapture`): four bytes of the input kept as a stream take
+    60 ns compiled and 74 ns by the reference; two pieces and a dash 80 and
+    88; the same to UTF-16, 254 and 217. Four bytes that a `process` xors
+    take 49 and 79.
+
+    Chosen by the worker, to confirm:
+    - a made stream says that it was decoded from no byte
+      (`Stream::is_made`), and a field found there ends nowhere in the
+      file;
+    - an operation has 64 pieces and 16 changes at most; what needs more
+      joins streams that were made before;
+    - it fails, as a check that does not hold, for a number that is not a
+      byte, a piece that is not whole in one stream, bytes that are not
+      text, a text that the encoding cannot write or writes in two ways,
+      characters that the text does not have;
+    - an encoding is its first name in the keys of units and in stored
+      code: that name does not change.
+
+    The lowering does not use it yet: that is the next step.
 
 ## 15. References
 
