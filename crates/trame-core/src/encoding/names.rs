@@ -10,7 +10,7 @@ use super::Encoding;
 
 /// The names of each encoding, in capitals: those of the parts of ISO 8859
 /// that are written with its number are read by [`part`].
-const NAMES: [(Encoding, &[&str]); 36] = [
+const NAMES: [(Encoding, &[&str]); 42] = [
     (
         Encoding::Ascii,
         &[
@@ -209,8 +209,38 @@ const NAMES: [(Encoding, &[&str]); 36] = [
             "SJIS",
             "PCK",
             "CSSHIFTJIS",
+            "WINDOWS-31J",
+            "CSWINDOWS31J",
+            "CP932",
+            "MS932",
+            "WINDOWS-932",
         ],
     ),
+    (
+        Encoding::EucJp,
+        &["EUC-JP", "EUCJP", "EUC_JP", "CSEUCPKDFMTJAPANESE"],
+    ),
+    (
+        Encoding::EucKr,
+        &[
+            "EUC-KR",
+            "EUCKR",
+            "EUC_KR",
+            "CSEUCKR",
+            "KOREAN",
+            "ISO-IR-149",
+        ],
+    ),
+    (Encoding::Big5, &["BIG5", "CSBIG5"]),
+    (
+        Encoding::Gb2312,
+        &["GB2312", "CSGB2312", "EUC-CN", "EUC_CN", "EUCCN"],
+    ),
+    (
+        Encoding::Gbk,
+        &["GBK", "CP936", "MS936", "WINDOWS-936", "CSGBK"],
+    ),
+    (Encoding::Gb18030, &["GB18030", "CSGB18030"]),
 ];
 
 /// The parts of ISO 8859: the number of each, and the number that it has

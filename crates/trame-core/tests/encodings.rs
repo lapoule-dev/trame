@@ -125,7 +125,7 @@ fn a_name_is_known_whatever_its_case_and_no_other_is() {
         "UTF-8\\'x",
         "SJIS\\\"x",
         "IBM437\\nx",
-        "CP932",
+        "CP950",
         "ÀSCII",
     ];
     for name in unknown {
@@ -925,7 +925,7 @@ fn the_data_holds_text_as_text_and_what_is_not_text_as_bytes_with_the_name_said(
     // An encoding that is not known, whatever its bytes: a name that the
     // suite makes up, the name of no encoding here.
     assert_eq!(text("IBM437\\nx", &[0xb0]), raw("IBM437\\\\nx", "b0"));
-    assert_eq!(text("CP932", b"a"), raw("CP932", "61"));
+    assert_eq!(text("CP950", b"a"), raw("CP950", "61"));
     assert_eq!(
         written(None, whole, &[0xb0]),
         "{\"encoding\":null,\"bytes\":\"b0\"}"

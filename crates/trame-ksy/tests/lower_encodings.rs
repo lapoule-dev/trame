@@ -408,7 +408,7 @@ fn a_constant_written_in_too_many_ways_is_refused() {
 #[test]
 fn a_constant_in_another_encoding_is_still_refused_by_the_name_of_the_encoding() {
     // Names that are not known.
-    for name in ["KOI8-U", "CP932", "IBM4370"] {
+    for name in ["KOI8-U", "CP950", "IBM4370"] {
         let expected = [format!("t/x: encoding/{name}")];
         assert_eq!(refused(&equal(1, name, "a")), expected, "{name}");
         let ordered = held(1, name, "      min: '\"a\"'");
@@ -453,7 +453,7 @@ fn two_strings_are_not_compared_where_a_text_has_two_writings() {
         refused(&format!("meta:\n  id: t\nseq:\n{fields}{same}"))
     };
     // The same text in either order; one character at two places.
-    for name in ["UTF-16", "utf32", "SJIS"] {
+    for name in ["UTF-16", "utf32", "SJIS", "windows-31j", "Big5"] {
         let same = [format!(
             "t/same: encoding/{name} for strings compared with each other"
         )];
@@ -469,6 +469,9 @@ fn two_strings_are_not_compared_where_a_text_has_two_writings() {
         ("UTF-16BE", Some("UTF-16BE")),
         ("UTF-32LE", Some("UTF-32LE")),
         ("UTF-32BE", None),
+        ("GB2312", Some("GB2312")),
+        ("GB18030", Some("GB18030")),
+        ("EUC-JP", Some("EUC-JP")),
     ] {
         assert_eq!(refused(name, "=="), ["lowered"]);
         let expected = match expected {

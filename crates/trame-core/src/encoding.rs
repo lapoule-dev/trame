@@ -13,7 +13,9 @@
 //! | ISO-8859-1 to ISO-8859-16, but ISO-8859-12 | a byte that the table has no character for: none in most of them |
 //! | Windows-1250 to Windows-1258 | the same: 0x98 in Windows-1251; 0x81, 0x8D, 0x8F, 0x90 and 0x9D in Windows-1252 |
 //! | Code pages 437 and 866, KOI8-R | none |
-//! | Shift_JIS | 0x80, 0xA0, 0xFD, 0xFE, 0xFF; a first byte of two (0x81 to 0x9F, 0xE0 to 0xFC) that nothing follows, or that a byte outside 0x40 to 0x7E and 0x80 to 0xFC follows; a pair to which the table gives no character, those that start with 0xF0 to 0xF9 among them |
+//! | Shift_JIS, Windows-31J | 0x80, 0xA0, 0xFD, 0xFE, 0xFF; a first byte of two (0x81 to 0x9F, 0xE0 to 0xFC) that nothing follows, or that a byte outside 0x40 to 0x7E and 0x80 to 0xFC follows; a pair to which the table gives no character, those that start with 0xF0 to 0xF9 among them |
+//! | EUC-JP, EUC-KR, Big5, GB2312, GBK | the same, by the bytes and the table of each: a byte that is no character alone, a character cut short, a pair that has none |
+//! | GB18030 | 0x80 and 0xFF; a character cut short; four bytes that are the number of no character |
 //!
 //! UTF-16 and UTF-32 are read in the order that the name says, and a mark
 //! of order at the start is then a character as any other (U+FEFF). When
@@ -29,14 +31,18 @@
 //! Their lower half is ASCII, and so is that of code page 932, the
 //! backslash and the tilde included.
 //!
-//! Shift_JIS is code page 932, as in the Encoding Standard
-//! (`https://encoding.spec.whatwg.org/#shift_jis`), which names it `sjis`
-//! too: the pairs of its index are those of `WINDOWS/CP932.TXT` under
-//! `https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/`. It is
-//! decoded by `encoding_rs`, which follows that standard. Two things that
-//! the standard decodes and that the table leaves undefined are not text
-//! here: the byte 0x80, and the pairs that start with 0xF0 to 0xF9, which
-//! stand for characters that each user defines.
+//! The encodings of one byte or several, those of Chinese, Japanese and
+//! Korean, are in the module `several`, which says what table each has
+//! where tools do not agree. Shift_JIS is code page 932, that is
+//! Windows-31J, as in the Encoding Standard
+//! (`https://encoding.spec.whatwg.org/#shift_jis`), in JavaScript, Go, Rust
+//! and C#: the pairs of its index are those of `WINDOWS/CP932.TXT` under
+//! `https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/`. Python,
+//! Java, Ruby and Perl read the characters of JIS X 0208 alone under this
+//! name, five marks of which are others (0x8160 is U+301C there and U+FF5E
+//! here), and have code page 932 under its own. GB2312 is that standard
+//! and no more, as in Python and Java; the Encoding Standard reads GBK
+//! under this name.
 //!
 //! Decoding takes a time that grows as the number of bytes, and nothing in
 //! it calls itself: the text of `n` bytes is at most `3 n` bytes of UTF-8.
@@ -45,17 +51,16 @@
 //! then bytes are the text exactly when they are those bytes, and a
 //! comparison of text is a comparison of bytes. That is every text an
 //! encoding has, except in code page 932, where 396 characters stand at
-//! two places of the table or at three: a text that holds one of them is
-//! not written. Neither is any text in an encoding that says no order: it
-//! may have the mark of one order before it, that of the other, or none.
-//! All that a text can be is then asked for ([`Encoding::writings`]): bytes
-//! are the text when they are one of these.
+//! two places of the table or at three, and in Big5, where four do: a text
+//! that holds one of them is not written. Neither is any text in an
+//! encoding that says no order: it may have the mark of one order before
+//! it, that of the other, or none. All that a text can be is then asked
+//! for ([`Encoding::writings`]): bytes are the text when they are one of
+//! these.
 
 mod names;
 mod pages;
-
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+mod several;
 
 use pages::{High, byte_of, char_of};
 
@@ -102,8 +107,14 @@ pub enum Encoding {
     /// Code page 866, Cyrillic.
     Ibm866,
     Koi8R,
-    /// Code page 932.
+    /// Code page 932, by the name of Shift_JIS or by its own.
     ShiftJis,
+    EucJp,
+    EucKr,
+    Big5,
+    Gb2312,
+    Gbk,
+    Gb18030,
 }
 
 impl Encoding {
@@ -122,7 +133,13 @@ impl Encoding {
             Encoding::Utf32Be => Form::Utf32(Order::Big),
             Encoding::Utf16 => Form::Marked(&UTF_16),
             Encoding::Utf32 => Form::Marked(&UTF_32),
-            Encoding::ShiftJis => Form::ShiftJis,
+            Encoding::ShiftJis
+            | Encoding::EucJp
+            | Encoding::EucKr
+            | Encoding::Big5
+            | Encoding::Gb2312
+            | Encoding::Gbk
+            | Encoding::Gb18030 => Form::Several,
             _ => Form::Page(pages::page(self)),
         }
     }
@@ -135,7 +152,11 @@ impl Encoding {
     /// Whether no text has two writings in it: two strings are then the
     /// same when their bytes are, and only then.
     pub(crate) fn writes_once(self) -> bool {
-        !matches!(self.form(), Form::Marked(_) | Form::ShiftJis)
+        match self.form() {
+            Form::Marked(_) => false,
+            Form::Several => !several::writes_twice(self),
+            _ => true,
+        }
     }
 
     /// The text that these bytes are, or nothing when they are not text in
@@ -152,7 +173,7 @@ impl Encoding {
                     ways.find_map(|(mark, order)| Some((bytes.strip_prefix(*mark)?, order)))?;
                 order.decode(rest)
             }
-            Form::ShiftJis => shift_jis(bytes),
+            Form::Several => several::decode(self, bytes),
         }
     }
 
@@ -160,8 +181,8 @@ impl Encoding {
     /// encoding. Nothing when the encoding cannot write the text, or can
     /// write it in more than one way.
     ///
-    /// Code page 932 writes 396 characters in more than one way, and an
-    /// encoding that says no order every text.
+    /// Code page 932 and Big5 write some characters in more than one way,
+    /// and an encoding that says no order every text.
     pub fn encode(self, text: &str) -> Option<Vec<u8>> {
         match self.form() {
             Form::Page(high) => text.chars().map(|c| byte_of(high, c)).collect(),
@@ -176,10 +197,10 @@ impl Encoding {
             }
             // With the mark of an order, that of the other, or none.
             Form::Marked(_) => None,
-            Form::ShiftJis => {
+            Form::Several => {
                 let mut bytes = Vec::new();
                 for c in text.chars() {
-                    match &shift_jis_units().get(&c)?[..] {
+                    match &several::writings(self, c)[..] {
                         [only] => bytes.extend(only),
                         _ => return None,
                     }
@@ -191,10 +212,11 @@ impl Encoding {
 
     /// All the bytes that are a text: none when the encoding cannot write
     /// it. Nothing when there are more than `most`: a text of `n`
-    /// characters that each stand at two places has 2 to the `n`.
+    /// characters that each stand at two places has 2 to the `n`. It takes
+    /// a time that grows as the text does, and as `most`.
     pub fn writings(self, text: &str, most: usize) -> Option<Vec<Vec<u8>>> {
         match self.form() {
-            Form::ShiftJis => {}
+            Form::Several => {}
             Form::Marked(ways) => {
                 let way = |(mark, order): &(&[u8], Encoding)| {
                     let written = [mark, &order.encode(text)?[..]].concat();
@@ -210,15 +232,18 @@ impl Encoding {
                 return Some(only).filter(|only| only.len() <= most);
             }
         }
-        let units = |c: char| shift_jis_units().get(&c);
-        if text.chars().any(|c| units(c).is_none()) {
+        let units: Vec<_> = text.chars().map(|c| several::writings(self, c)).collect();
+        if units.iter().any(Vec::is_empty) {
             return Some(Vec::new());
         }
-        let ways = text.chars().filter_map(units).map(Vec::len);
-        let mut ways = std::iter::once(1).chain(ways);
+        let mut ways = std::iter::once(1).chain(units.iter().map(Vec::len));
         ways.try_fold(1, |all, here| Some(all * here).filter(|all| *all <= most))?;
         let mut writings = vec![Vec::new()];
-        for units in text.chars().filter_map(units) {
+        for units in units {
+            if let [only] = &units[..] {
+                writings.iter_mut().for_each(|written| written.extend(only));
+                continue;
+            }
             let then = |before: &Vec<u8>| {
                 let before = before.clone();
                 units.iter().map(move |unit| [&before[..], unit].concat())
@@ -241,7 +266,8 @@ enum Form {
     /// In an order that a mark at the start says: each mark, with the
     /// encoding of what follows it, the first that is there being taken.
     Marked(&'static Marks),
-    ShiftJis,
+    /// One byte or several, by tables of their own.
+    Several,
 }
 
 /// The marks of order of an encoding, then no mark.
@@ -310,35 +336,4 @@ fn utf32(bytes: &[u8], order: Order) -> Option<String> {
     let characters = units.iter().map(|unit| char::from_u32(order.four(*unit)));
     let text: Option<String> = characters.collect();
     text.filter(|_| rest.is_empty())
-}
-
-/// The text of bytes in code page 932.
-fn shift_jis(bytes: &[u8]) -> Option<String> {
-    let text = encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)?;
-    // What the standard gives where the table says nothing: the byte 0x80
-    // as the character of its number, and the pairs left to each user as
-    // private characters.
-    let made_up = |c: char| c == '\u{80}' || ('\u{e000}'..='\u{e757}').contains(&c);
-    Some(text.into_owned()).filter(|text| !text.contains(made_up))
-}
-
-/// The bytes of each character of code page 932, one or two, at each place
-/// of the table where it stands. They are found by decoding every byte and
-/// every pair, once.
-fn shift_jis_units() -> &'static BTreeMap<char, Vec<Vec<u8>>> {
-    static UNITS: OnceLock<BTreeMap<char, Vec<Vec<u8>>>> = OnceLock::new();
-    UNITS.get_or_init(|| {
-        let mut units: BTreeMap<char, Vec<Vec<u8>>> = BTreeMap::new();
-        let all = || 0..=u8::MAX;
-        let pairs = all().flat_map(|first| all().map(move |second| vec![first, second]));
-        for unit in all().map(|byte| vec![byte]).chain(pairs) {
-            let text = shift_jis(&unit).unwrap_or_default();
-            let mut chars = text.chars();
-            // Two bytes that are two characters are no pair.
-            if let (Some(c), None) = (chars.next(), chars.next()) {
-                units.entry(c).or_default().push(unit);
-            }
-        }
-        units
-    })
 }

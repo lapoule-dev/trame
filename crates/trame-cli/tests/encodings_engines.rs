@@ -170,6 +170,19 @@ const WIDE: &[(&str, &str, &str)] = &[
     ("UTF-16", "fffefffe6100", "\u{feff}a"),
 ];
 
+/// The encodings of one byte to a character or several, by a name of each.
+const SEVERAL: &[(&str, &str, &str)] = &[
+    ("SJIS", "61b1889f628740", "aｱ亜b①"),
+    ("windows-31j", "93fa967b816079", "日本～y"),
+    ("EUC-JP", "618eb1c6fc8fb0a162", "aｱ日丂b"),
+    ("eucJP", "8fb0a1a1c1", "丂〜"),
+    ("EUC-KR", "c7d161f9d362", "한a漢b"),
+    ("Big5", "a4a461bb4fa374", "中a臺ㄅ"),
+    ("GB2312", "d6d061b0a1", "中a啊"),
+    ("GBK", "b7b161814062", "繁a丂b"),
+    ("GB18030", "d6d06181308b329439fc363062", "中aö😀0b"),
+];
+
 #[test]
 fn what_a_plan_asks_of_a_string_in_an_encoding_of_one_byte_is_true_of_its_text() {
     for (name, digits, text) in PAGES {
@@ -349,5 +362,70 @@ fn a_string_in_an_encoding_of_one_byte_ends_at_one_zero() {
         let size = input.len();
         let fields = format!("{ended}    size: {size}\n");
         ask(&fields, &input, &asked[..2]);
+    }
+}
+
+#[test]
+fn a_string_in_an_encoding_of_several_bytes_is_compared_with_constants() {
+    for (name, digits, text) in SEVERAL {
+        let bytes = hex(digits);
+        let field = string("s", name, bytes.len(), "");
+        ask(&field, &bytes, &constants(text));
+        hold(name, &bytes, text);
+        // It ends at one zero byte, which is no part of a character.
+        let input = [&bytes[..], &[0, 7]].concat();
+        let ended = format!(
+            "  - id: s\n    type: strz\n    encoding: {name}\n  - id: rest\n    size-eos: true\n"
+        );
+        let mut asked = constants(text);
+        asked.push(("rest.size == 1".to_string(), true));
+        ask(&ended, &input, &asked);
+        // One byte that is another one is no longer the text.
+        let keys = format!("    valid: '\"{text}\"'\n");
+        let source = string("s", name, bytes.len(), &keys);
+        let source = format!("meta:\n  id: t\nseq:\n{source}");
+        for at in 0..bytes.len() {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            assert_eq!(data(&source, &other), None, "{name} {other:02x?}");
+        }
+    }
+}
+
+#[test]
+fn a_constant_at_two_places_of_a_table_is_found_at_each() {
+    // As many texts as there are bytes that are this constant.
+    for (name, constant, places) in [
+        ("Big5", "十", ["a2cc", "a451"]),
+        ("Big5", "／", ["a1fe", "a241"]),
+        ("windows-31j", "ⅰ", ["eeef", "fa40"]),
+    ] {
+        for place in places {
+            let bytes = hex(place);
+            ask(&string("s", name, 2, ""), &bytes, &constants(constant));
+            hold(name, &bytes, constant);
+        }
+    }
+}
+
+#[test]
+fn two_strings_of_several_bytes_are_the_same_when_their_bytes_are() {
+    for (name, digits, _) in SEVERAL {
+        // Two strings are not compared where a character has two places.
+        if ["SJIS", "windows-31j", "Big5"].contains(name) {
+            continue;
+        }
+        let bytes = hex(digits);
+        let fields = ["s", "t"]
+            .map(|id| string(id, name, bytes.len(), ""))
+            .concat();
+        let source =
+            format!("meta:\n  id: t\nseq:\n{fields}  - id: same\n    size: 0\n    if: s == t\n");
+        let mut other = bytes.clone();
+        other[0] ^= 1;
+        for (second, is) in [(&bytes, true), (&other, false)] {
+            let found = data(&source, &[&bytes[..], second].concat()).unwrap();
+            assert_eq!(found.contains("same"), is, "{name}");
+        }
     }
 }

@@ -47,7 +47,25 @@ const NAMES: &[&[&str]] = &[
         "SJIS",
         "PCK",
         "csShiftJIS",
+        "windows-31j",
+        "csWindows31J",
+        "cp932",
+        "MS932",
+        "windows-932",
     ],
+    &["EUC-JP", "eucJP", "EUC_JP", "csEUCPkdFmtJapanese"],
+    &[
+        "EUC-KR",
+        "EUCKR",
+        "EUC_KR",
+        "csEUCKR",
+        "korean",
+        "iso-ir-149",
+    ],
+    &["Big5", "csBig5"],
+    &["GB2312", "csGB2312", "EUC-CN", "EUC_CN", "eucCN"],
+    &["GBK", "cp936", "MS936", "windows-936", "csGBK"],
+    &["GB18030", "csGB18030"],
 ];
 
 /// The names of an encoding whose units have an order: `#` stands for 16 or
