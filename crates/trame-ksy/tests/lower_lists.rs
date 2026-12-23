@@ -173,7 +173,8 @@ fn what_a_list_cannot_give_is_refused_by_name() {
         let refusals = refused(&table(list));
         assert_eq!(refusals, [format!("t/body: {expected}")], "{list}");
     }
-    // What is asked of an element of a list is not read.
-    let source = table("[1, n]").replace("[kind]", "[kind].to_s.length");
+    // What is asked of an element of a list is not read, but for the
+    // number it is written as text.
+    let source = table("[1, n]").replace("[kind]", "[kind].to_x");
     assert!(!refused(&source).is_empty());
 }

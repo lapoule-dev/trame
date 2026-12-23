@@ -1096,7 +1096,7 @@ fn two_strings_joined_are_a_constant_when_they_are_its_head_and_its_tail() {
             "expr/a computed value compared with a string",
         ),
         (r#"a + b < "abc""#, "expr/a string joined to another"),
-        ("(a + b).length == 3", "expr/method: length"),
+        ("(a + b).size == 3", "expr/method: size"),
     ] {
         let refusal = refused(&made("UTF-8", cond));
         assert_eq!(refusal, format!("t/same: {expected}"), "{cond}");
@@ -1243,8 +1243,8 @@ fn what_is_made_of_constants_alone_is_a_constant() {
     let lacking = lowered(&made("UTF-8", r#"("ab" + "cd").substring(1, 9) == "bcd""#));
     assert_eq!(data_of(&lacking, b"\0\0\0r"), "no match");
     // Bytes that are not text in the encoding are not made.
-    let refusal = refused(&made("UTF-8", r#"[0xc3].to_s("UTF-8").length == 1"#));
-    assert_eq!(refusal, "t/same: expr/method: length");
+    let no_text = lowered(&made("UTF-8", r#"[0xc3].to_s("UTF-8").length == 1"#));
+    assert_eq!(data_of(&no_text, b"\0\0\0r"), "no match");
 }
 
 /// Instances that each join the one below so many times, the first of
@@ -1265,14 +1265,18 @@ fn joined_over(leaf: &str, levels: usize, times: usize) -> String {
 #[test]
 fn a_constant_is_made_of_so_many_pieces_and_no_more() {
     // Thirty-two strings and the thirty-one joins between them are what
-    // is looked at; one more string is two more.
+    // is looked at; one more string is two more, and the plan then joins
+    // them.
     assert_eq!(MAX_PIECES, 64);
     let long = |strings: usize| {
         let joined = vec!["\"a\""; strings].join(" + ");
         made("UTF-8", &format!("({joined}).length == {strings}"))
     };
-    assert_eq!(holds_in(&lowered(&long(32)), b"\0\0\0r"), Some(true));
-    assert_eq!(refused(&long(33)), "t/same: expr/method: length");
+    for (strings, slots) in [(32, 0), (33, 3)] {
+        let long = lowered(&long(strings));
+        assert_eq!(long.plan.rules[0].slots, slots);
+        assert_eq!(holds_in(&long, b"\0\0\0r"), Some(true));
+    }
     // Far more pieces than could be looked at one by one: 16 to the power
     // of 8.
     let deep = |cond: &str| {
@@ -1281,9 +1285,11 @@ fn a_constant_is_made_of_so_many_pieces_and_no_more() {
             "seq:\n  - id: same\n    size: 0\n    if: '{cond}'\n{instances}"
         ))
     };
+    // Each is made once, and what they make is more than a run may.
+    let made = lowered(&deep("p7.length == 1"));
     assert_eq!(
-        refused(&deep("p7.length == 1")),
-        "t/same: expr/method: length"
+        plan::run(&made.plan, b""),
+        Err(plan::Error::TooManySteps { most: 1 << 18 })
     );
     assert_eq!(
         refused(&deep("p7 == \"a\"")),
@@ -1747,8 +1753,8 @@ fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
     // is.
     assert_eq!(of("_parent.n.foo(1) == 1"), "t/box: expr/method: foo");
     assert_eq!(
-        of("_parent.name.substring(0, 1).length == 1"),
-        "t/box: expr/method: length"
+        of("_parent.name.substring(0, 1).size == 1"),
+        "t/box: expr/method: size"
     );
     assert_eq!(
         of("_parent.name.to_i(40) == 1"),

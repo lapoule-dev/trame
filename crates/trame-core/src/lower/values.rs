@@ -1,0 +1,737 @@
+//! Bytes and strings as values: where they are, whether they were read or
+//! made.
+//!
+//! A plan keeps integers only. A value that is bytes or a string is two of
+//! them: one more than the address of its first byte in the stream it is
+//! in, or 0 for a value that is not there, and how many bytes it is. What
+//! a field reads has them already ([`BEGIN`], [`BYTES`]): nothing is made
+//! of it. What an expression makes is written by the plan in a stream of
+//! its own ([`Op::Make`]), where the expression is used, and is asked and
+//! compared there as what is read is.
+//!
+//! A string that is made is UTF-8. So is any string whose encoding is not
+//! known where it is used, or that is used with one in another encoding:
+//! it is then the text that its bytes are, written again ([`IN_UTF8`]).
+//! What a field reads in ASCII or in UTF-8 is that already.
+//!
+//! What is made:
+//!
+//! - strings joined, or a string with values inside, from the pieces that
+//!   are read and written;
+//! - a number written in decimal (`to_s`);
+//! - bytes read as text, and a string written as bytes, in an encoding
+//!   (`to_s`, `to_b`): bytes that are not text there, and a character that
+//!   the encoding lacks or writes in several ways, are no match;
+//! - a string reversed, and a part of one (`substring`), counted in
+//!   characters: a part that the string does not have whole is no match.
+//!
+//! A value is made each time it is used, but for the two numbers that say
+//! where it is, which are worked out together. One that is made in a loop
+//! is made in each round. All the bytes that a run makes are bounded with
+//! those that it decodes ([`plan`](crate::plan)).
+//!
+//! Where Kaitai's documentation says nothing, this is what is taken: a
+//! value that was not read, its `if` not holding, can be part of nothing
+//! that is made, which is no match.
+
+use crate::encoding::Encoding;
+use crate::expr::{self, BinOp, Expr};
+use crate::model::{Attr, InstanceBody, Param, ValueType, What};
+use crate::plan::build::{at, case, held, make, num, seq, set, slot, switch_or};
+use crate::plan::{Change, MAX_CHANGES, Num, Op, Piece};
+
+use super::Lowerer;
+use super::cases::once;
+use super::casts::{Cast, seen};
+use super::compared::{BEGIN, BYTES, MAX_PIECES};
+use super::constants::Fixed;
+use super::instances::circular;
+use super::later::IN_THE_END;
+use super::once::either;
+use super::scope::{It, Scope};
+use super::strings::{ALIASES, Asked, Named, worked_out};
+
+/// The member of a string that is the same string in UTF-8. No description
+/// can write it.
+pub(super) const IN_UTF8: &str = "its text in UTF-8";
+
+/// At how many expressions it is looked to say what one of them is, those
+/// that computed instances stand for included.
+const LOOKS: usize = 2 * MAX_PIECES;
+
+/// Where bytes or a string are: one more than the address of the first
+/// byte, or 0 when they are not there, and how many bytes they are.
+pub(super) type Place = (Num, Num);
+
+/// What an expression is, as far as the description says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Sort {
+    Bytes,
+    Text,
+    /// A structure of this type.
+    Structure(usize),
+    /// An array or a list, by what its elements are.
+    Many(Box<Sort>),
+    /// A number, or something that nothing here says more of.
+    Other,
+}
+
+/// What a value is made of, as [`Op::Make`] makes it.
+#[derive(Default)]
+struct Recipe {
+    /// Where it is already, when nothing has to be made.
+    place: Option<Place>,
+    pieces: Vec<Piece>,
+    changes: Vec<Change>,
+}
+
+impl Recipe {
+    fn of(piece: Piece) -> Recipe {
+        Recipe {
+            pieces: vec![piece],
+            ..Recipe::default()
+        }
+    }
+
+    /// A value that is somewhere already.
+    fn at(place: Place) -> Recipe {
+        let piece = held(place.0.clone() - 1, place.1.clone());
+        Recipe {
+            place: Some(place),
+            ..Recipe::of(piece)
+        }
+    }
+
+    fn changed(mut self, change: Change) -> Recipe {
+        self.changes.push(change);
+        self.place = None;
+        self
+    }
+}
+
+/// A value that was made for the operation being written, and the last
+/// thing that was written for it: as long as that is there, it is made.
+pub(super) struct Known {
+    value: Expr,
+    last: (usize, Op),
+    place: Place,
+}
+
+impl Known {
+    /// Whether what made the value still comes before what is written next.
+    fn holds(&self, scope: &Scope) -> bool {
+        let (at, op) = &self.last;
+        scope.before.get(*at) == Some(op)
+    }
+}
+
+impl Lowerer<'_> {
+    /// What an expression is where it is written.
+    pub(super) fn sort_here(&self, scope: &Scope, expr: &Expr) -> Sort {
+        let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
+        self.sort_in(scope.ty, it, expr, &mut { LOOKS })
+    }
+
+    /// Whether an expression is bytes or a string, and which.
+    pub(super) fn is_value(&self, scope: &Scope, expr: &Expr) -> Option<Sort> {
+        let sort = self.sort_here(scope, expr);
+        matches!(sort, Sort::Bytes | Sort::Text).then_some(sort)
+    }
+
+    /// What an expression is, as a type writes it: `it` is the place of the
+    /// field that `_` stands for. Nothing more is said of it once `left`
+    /// expressions were looked at.
+    fn sort_in(&self, ty: usize, it: Option<usize>, expr: &Expr, left: &mut usize) -> Sort {
+        let Some(less) = left.checked_sub(1) else {
+            return Sort::Other;
+        };
+        *left = less;
+        let one = |sort: Sort| Sort::Many(Box::new(sort));
+        match expr {
+            Expr::Str(_) | Expr::Interp(_) => Sort::Text,
+            Expr::Array(items) => match (Fixed::of(expr), items.first()) {
+                (Some(_), _) => Sort::Bytes,
+                (None, Some(item)) => one(self.sort_in(ty, it, item, left)),
+                (None, None) => Sort::Other,
+            },
+            // Only strings are joined.
+            Expr::Binary(BinOp::Add, a, b) => {
+                let text = self.sort_in(ty, it, a, left) == Sort::Text
+                    || self.sort_in(ty, it, b, left) == Sort::Text;
+                if text { Sort::Text } else { Sort::Other }
+            }
+            Expr::Ternary(_, then, other) => match self.sort_in(ty, it, then, left) {
+                Sort::Other => self.sort_in(ty, it, other, left),
+                sort => sort,
+            },
+            Expr::Cast(_, written) => match self.cast(ty, written) {
+                Cast::Type(of) => Sort::Structure(of),
+                _ => Sort::Other,
+            },
+            Expr::Name(name) => match (name.as_str(), it) {
+                ("_", Some(place)) => self.sort_read(ty, self.attr_at(ty, place), true),
+                _ => self.sort_named(ty, name, left),
+            },
+            Expr::Index(array, _) => match self.sort_in(ty, it, array, left) {
+                Sort::Many(one) => *one,
+                _ => Sort::Other,
+            },
+            Expr::Member(base, name) => {
+                if let Some(of) = seen(name) {
+                    return Sort::Structure(of);
+                }
+                let base = self.sort_in(ty, it, base, left);
+                match (base, name.as_str()) {
+                    (base, IN_THE_END) => base,
+                    (Sort::Structure(of), name) => self.sort_named(of, name, left),
+                    (Sort::Many(one), "first" | "last" | "min" | "max") => *one,
+                    (Sort::Text, "reverse" | IN_UTF8) => Sort::Text,
+                    (Sort::Other, "to_s") => Sort::Text,
+                    _ => Sort::Other,
+                }
+            }
+            Expr::Call(base, name, _) => match (self.sort_in(ty, it, base, left), name.as_str()) {
+                (Sort::Text, "substring") => Sort::Text,
+                (Sort::Text, "to_b") => Sort::Bytes,
+                (Sort::Bytes | Sort::Many(_), "to_s") => Sort::Text,
+                _ => Sort::Other,
+            },
+            _ => Sort::Other,
+        }
+    }
+
+    /// What a name is in a type: a parameter before a field, a field before
+    /// an instance.
+    fn sort_named(&self, ty: usize, name: &str, left: &mut usize) -> Sort {
+        match name {
+            "_root" => return Sort::Structure(self.top(ty)),
+            "_parent" => return self.above[ty].map_or(Sort::Other, Sort::Structure),
+            _ => {}
+        }
+        let node = self.nodes[ty].ty;
+        if let Some(param) = node.params.iter().find(|param| param.id == name) {
+            return self.sort_handed(ty, param);
+        }
+        let is = |attr: &&Attr| attr.id.as_deref() == Some(name);
+        if let Some(attr) = node.seq.iter().find(is) {
+            return self.sort_read(ty, attr, false);
+        }
+        let instance = node.instances.iter().find(|one| one.id == name);
+        match instance.map(|one| &one.body) {
+            Some(InstanceBody::Read { attr, .. }) => self.sort_read(ty, attr, false),
+            Some(InstanceBody::Value { value, .. }) => self.sort_in(ty, None, value, left),
+            None => Sort::Other,
+        }
+    }
+
+    /// What a field reads: `one` for a single element of it.
+    fn sort_read(&self, ty: usize, attr: &Attr, one: bool) -> Sort {
+        let sort = match &attr.what {
+            What::Bytes | What::Magic(_) => Sort::Bytes,
+            What::Str { .. } => Sort::Text,
+            what => self.type_of(ty, what).map_or(Sort::Other, Sort::Structure),
+        };
+        match attr.repeat.is_some() && !one {
+            true => Sort::Many(Box::new(sort)),
+            false => sort,
+        }
+    }
+
+    /// What a parameter is, by the type that it is given.
+    fn sort_handed(&self, ty: usize, param: &Param) -> Sort {
+        let one = |of: &ValueType| match of {
+            ValueType::Bytes => Sort::Bytes,
+            ValueType::Str => Sort::Text,
+            ValueType::User(path) => self
+                .find_type(ty, path)
+                .map_or(Sort::Other, Sort::Structure),
+            _ => Sort::Other,
+        };
+        match &param.ty {
+            Some(ValueType::Array(of)) => Sort::Many(Box::new(one(of))),
+            of => of.as_ref().map_or(Sort::Other, one),
+        }
+    }
+
+    /// Whether bytes or a string are worked out by the rule being written,
+    /// and not asked of the structure that has them: what is written or
+    /// made, whatever it is made of.
+    fn made_here(&self, scope: &Scope, expr: &Expr) -> bool {
+        match expr {
+            Expr::Name(name) => self.computed_as(scope, name).is_some(),
+            Expr::Member(base, name) if name == IN_UTF8 => {
+                self.read_here(scope, base).is_some() || self.made_here(scope, base)
+            }
+            Expr::Member(base, _) => {
+                matches!(self.sort_here(scope, base), Sort::Text | Sort::Other)
+            }
+            Expr::Str(_)
+            | Expr::Interp(_)
+            | Expr::Array(_)
+            | Expr::Binary(..)
+            | Expr::Ternary(..)
+            | Expr::Call(..) => true,
+            _ => false,
+        }
+    }
+
+    /// The field that reads bytes or a string, and the type it stands in,
+    /// when an expression names one that is asked what it reads.
+    fn read_here(&self, scope: &Scope, expr: &Expr) -> Option<(usize, &Attr)> {
+        match self.text_named(scope, expr, ALIASES) {
+            Some(Named::Read(place, _)) => Some((scope.ty, self.attr_at(scope.ty, place))),
+            Some(Named::Fixed(_)) => None,
+            None => self.field_held(scope, expr),
+        }
+    }
+
+    /// What a member asks of bytes or of a string that the rule being
+    /// written makes, or a method given arguments. Nothing for anything
+    /// else: what is read is asked where it is read.
+    pub(super) fn of_made(
+        &mut self,
+        scope: &mut Scope,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+    ) -> Option<Num> {
+        let sort = self.is_value(scope, base)?;
+        if !self.made_here(scope, base) || self.of_a_float(scope, base) {
+            return None;
+        }
+        // One that is named, or chosen, is asked as what it stands for.
+        let place_asked = matches!(name, BEGIN | BYTES);
+        if !place_asked && matches!(base, Expr::Name(_) | Expr::Ternary(..)) {
+            return None;
+        }
+        let asked = match self.what_asks(scope, sort == Sort::Bytes, name, args)? {
+            Ok(asked) => asked,
+            Err(refused) => return Some(refused),
+        };
+        let place = self.place_of(scope, base);
+        Some(self.measured_of(scope, place, asked))
+    }
+
+    /// Whether an expression is a float written as text, which is refused
+    /// by what a float is asked.
+    fn of_a_float(&mut self, scope: &Scope, expr: &Expr) -> bool {
+        matches!(expr, Expr::Member(of, name) if name == "to_s" && self.is_float(scope, of))
+    }
+
+    /// What is asked of bytes or of a string that a computed instance
+    /// names, by a method or by a place: the same asked of what the
+    /// instance stands for, as `ask` writes it. Nothing for anything else.
+    pub(super) fn of_what_stands(
+        &mut self,
+        scope: &mut Scope,
+        base: &Expr,
+        ask: impl Fn(Expr) -> Expr,
+    ) -> Option<Num> {
+        self.is_value(scope, base)?;
+        let Expr::Name(name) = base else {
+            return None;
+        };
+        let (value, cond) = self.computed_as(scope, name)?;
+        let asked = ask(value.clone());
+        Some(self.expanded(scope, name, &asked, cond))
+    }
+
+    /// One byte of bytes that the rule being written makes, by its place.
+    /// Nothing for anything else.
+    pub(super) fn byte_made(&mut self, scope: &mut Scope, base: &Expr, at: &Expr) -> Option<Num> {
+        let made = self.is_value(scope, base)? == Sort::Bytes && self.made_here(scope, base);
+        if !made {
+            return None;
+        }
+        let (start, size) = self.place_of(scope, base);
+        let at = self.num(scope, at);
+        Some(self.byte_within(scope, (start, size), at))
+    }
+
+    /// What is asked of a value, from where it is. A string is one in
+    /// UTF-8.
+    fn measured_of(&mut self, scope: &mut Scope, (start, size): Place, asked: Asked) -> Num {
+        let (measure, none) = match asked {
+            Asked::Start => return start,
+            Asked::Size => return size,
+            asked => asked.measure(),
+        };
+        let kept = scope.borrow();
+        let ops = worked_out(measure, kept, Some(Encoding::Utf8));
+        let from = start.clone() - 1;
+        let looked = at(from.clone(), from + size, Op::Seq(ops));
+        scope.demand(start.is_not(0), vec![looked]);
+        if let Some(none) = none {
+            scope.demand(slot(kept).is_not(none), Vec::new());
+        }
+        slot(kept)
+    }
+
+    /// Where bytes or a string are, a string being in UTF-8 there.
+    pub(super) fn place_of(&mut self, scope: &mut Scope, expr: &Expr) -> Place {
+        let known = |known: &&Known| known.value == *expr && known.holds(scope);
+        if let Some(known) = scope.made.iter().find(known) {
+            return known.place.clone();
+        }
+        if !self.spend(&scope.at, 1) {
+            return nowhere();
+        }
+        if scope.depth >= expr::MAX_DEPTH {
+            let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
+            self.refuse(scope, construct);
+            return nowhere();
+        }
+        if scope.home.is_some() {
+            let place = self.carried_home(scope, expr, Self::place_of);
+            return place.unwrap_or_else(nowhere);
+        }
+        scope.depth += 1;
+        let place = self.placed(scope, expr);
+        scope.depth -= 1;
+        if let Some(last) = scope.before.last() {
+            let last = (scope.before.len() - 1, last.clone());
+            let (value, place) = (expr.clone(), place.clone());
+            scope.made.push(Known { value, last, place });
+        }
+        place
+    }
+
+    fn placed(&mut self, scope: &mut Scope, mut expr: &Expr) -> Place {
+        while let Expr::Member(of, name) = expr
+            && name == IN_UTF8
+        {
+            expr = of;
+        }
+        if let Some((place, from)) = self.read_place(scope, expr) {
+            let Some(from) = from else {
+                return place;
+            };
+            // What was not read is not there either once it is recoded.
+            let mark = scope.mark();
+            let start = place.0.clone();
+            let recoded = Recipe::at(place).changed(recoded(from, Encoding::Utf8));
+            let place = self.made(scope, recoded);
+            scope.only(mark, &start);
+            return place;
+        }
+        if let Some(Named::Fixed(_)) = self.text_named(scope, expr, ALIASES) {
+            let recipe = self.recipe(scope, expr);
+            return self.made(scope, recipe);
+        }
+        if !self.made_here(scope, expr) {
+            let of = match self.sort_here(scope, expr) {
+                Sort::Text => member(expr, IN_UTF8),
+                _ => expr.clone(),
+            };
+            return self.asked_place(scope, &of);
+        }
+        match expr {
+            Expr::Name(name) => self.place_named(scope, name),
+            // One or the other: only that one is worked out.
+            Expr::Ternary(cond, then, other) => {
+                let cond = self.num(scope, cond);
+                let cond = once(scope, cond);
+                let then = self.only_when(scope, &cond, |own, scope| own.place_of(scope, then));
+                let refused = cond.clone().is(0);
+                let other =
+                    self.only_when(scope, &refused, |own, scope| own.place_of(scope, other));
+                let start = either(cond.clone(), then.0, other.0);
+                let size = either(cond, then.1, other.1);
+                (once(scope, start), once(scope, size))
+            }
+            _ => {
+                let recipe = self.recipe(scope, expr);
+                self.made(scope, recipe)
+            }
+        }
+    }
+
+    /// Where the value of a computed instance is: nowhere when its `if`
+    /// does not hold.
+    fn place_named(&mut self, scope: &mut Scope, name: &str) -> Place {
+        let Some((value, cond)) = self.computed_as(scope, name) else {
+            return nowhere();
+        };
+        if let Some(construct) = circular(&scope.expanding, name) {
+            self.refuse(scope, construct);
+            return nowhere();
+        }
+        scope.expanding.push(name.to_string());
+        let holds = cond.map(|cond| {
+            let holds = self.num(scope, cond);
+            once(scope, holds)
+        });
+        let place = match holds {
+            None => self.place_of(scope, value),
+            Some(holds) => {
+                let (start, size) =
+                    self.only_when(scope, &holds, |own, scope| own.place_of(scope, value));
+                (once(scope, start * holds), size)
+            }
+        };
+        scope.expanding.pop();
+        place
+    }
+
+    /// The other of the two numbers of a value that is made, where one of
+    /// them was just asked: they are worked out together, and whoever is
+    /// handed one is handed the other. Nothing for anything else.
+    pub(super) fn beside_it(&self, scope: &Scope, asked: &Expr) -> Option<(Expr, Num)> {
+        let Expr::Member(of, name) = asked else {
+            return None;
+        };
+        let known = |known: &&Known| known.value == **of && known.holds(scope);
+        let mut made = scope.made.iter().filter(known);
+        let (start, size) = made.next().map(|known| known.place.clone())?;
+        match name.as_str() {
+            BEGIN => Some((member(of, BYTES), size)),
+            BYTES => Some((member(of, BEGIN), start)),
+            _ => None,
+        }
+    }
+
+    /// Where a value is, as whoever has it says.
+    fn asked_place(&mut self, scope: &mut Scope, of: &Expr) -> Place {
+        let start = self.num(scope, &member(of, BEGIN));
+        let size = self.num(scope, &member(of, BYTES));
+        (start, size)
+    }
+
+    /// Where what a field reads is, and the encoding to read it in where it
+    /// is not UTF-8 as it stands. Nothing for what no field reads.
+    fn read_place(&mut self, scope: &mut Scope, expr: &Expr) -> Option<(Place, Option<Encoding>)> {
+        let (ty, attr) = self.read_here(scope, expr)?;
+        let from = match &attr.what {
+            What::Magic(fixed) => {
+                let written = Recipe::of(Piece::Const(fixed.clone()));
+                return Some((self.made(scope, written), None));
+            }
+            What::Str { encoding, .. } => {
+                let encoding = encoding.clone().or_else(|| self.encoding(ty));
+                match read_in(encoding.as_deref()) {
+                    Ok(Encoding::Ascii | Encoding::Utf8) => None,
+                    Ok(from) => Some(from),
+                    Err(construct) => {
+                        self.refuse(scope, construct);
+                        return Some((nowhere(), None));
+                    }
+                }
+            }
+            _ => None,
+        };
+        Some((self.asked_place(scope, expr), from))
+    }
+
+    /// What makes bytes or a string: the pieces it is joined from, and what
+    /// is changed in them. A string is in UTF-8.
+    fn recipe(&mut self, scope: &mut Scope, expr: &Expr) -> Recipe {
+        if !self.spend(&scope.at, 1) {
+            return Recipe::default();
+        }
+        match self.text_named(scope, expr, ALIASES) {
+            Some(Named::Fixed(Fixed::Bytes(bytes))) => return Recipe::of(Piece::Const(bytes)),
+            Some(Named::Fixed(Fixed::Text(text))) => {
+                return Recipe::of(Piece::Const(text.into_bytes()));
+            }
+            _ => {}
+        }
+        match expr {
+            Expr::Interp(parts) => {
+                let mut whole = Recipe::default();
+                for part in parts {
+                    let part = match self.sort_here(scope, part) {
+                        Sort::Text => self.recipe(scope, part),
+                        _ => self.in_decimal(scope, part),
+                    };
+                    self.join(scope, &mut whole, part);
+                }
+                whole
+            }
+            Expr::Binary(BinOp::Add, a, b) => {
+                let mut whole = Recipe::default();
+                for side in [a, b] {
+                    let side = self.string_made(scope, side);
+                    self.join(scope, &mut whole, side);
+                }
+                whole
+            }
+            Expr::Member(of, name) if name == "reverse" => {
+                let text = self.string_made(scope, of);
+                self.change(scope, text, Change::Reversed)
+            }
+            Expr::Member(of, name) if name == "to_s" => self.in_decimal(scope, of),
+            Expr::Call(of, name, args) => match (name.as_str(), &args[..]) {
+                ("substring", [from, to]) => {
+                    let text = self.string_made(scope, of);
+                    let (from, to) = (self.num(scope, from), self.num(scope, to));
+                    self.change(scope, text, Change::Between { from, to })
+                }
+                ("to_s", [Expr::Str(name)]) => {
+                    let bytes = self.bytes_made(scope, of);
+                    match read_in(Some(name)) {
+                        Ok(from) => self.change(scope, bytes, recoded(from, Encoding::Utf8)),
+                        Err(construct) => self.none(scope, construct),
+                    }
+                }
+                ("to_b", [Expr::Str(name)]) => {
+                    let text = self.string_made(scope, of);
+                    match read_in(Some(name)) {
+                        // It is that already.
+                        Ok(Encoding::Utf8) => text,
+                        Ok(to) => self.change(scope, text, recoded(Encoding::Utf8, to)),
+                        Err(construct) => self.none(scope, construct),
+                    }
+                }
+                ("to_s" | "to_b", [_]) => self.none(
+                    scope,
+                    format!("expr/{name} in an encoding that is not written"),
+                ),
+                _ => self.none(scope, format!("expr/method: {name}")),
+            },
+            _ => match self.read_place(scope, expr) {
+                Some((place, from)) => {
+                    let read = Recipe::at(place);
+                    match from {
+                        Some(from) => self.change(scope, read, recoded(from, Encoding::Utf8)),
+                        None => read,
+                    }
+                }
+                None => Recipe::at(self.place_of(scope, expr)),
+            },
+        }
+    }
+
+    /// What makes a string, or a refusal of what is none.
+    fn string_made(&mut self, scope: &mut Scope, expr: &Expr) -> Recipe {
+        match self.sort_here(scope, expr) {
+            Sort::Text => self.recipe(scope, expr),
+            sort => self.none(
+                scope,
+                format!("expr/{} where a string is taken", said(&sort)),
+            ),
+        }
+    }
+
+    /// What makes bytes that are then read as text: bytes, or a list of
+    /// numbers that are each worked out, and no match where one is no byte.
+    fn bytes_made(&mut self, scope: &mut Scope, expr: &Expr) -> Recipe {
+        match self.sort_here(scope, expr) {
+            Sort::Bytes => self.recipe(scope, expr),
+            sort => match self.listed(scope, expr) {
+                Some(items) if items.len() <= MAX_PIECES => {
+                    let byte = |item: &Expr| Piece::Byte(self.num(scope, item));
+                    Recipe {
+                        pieces: items.iter().map(byte).collect(),
+                        ..Recipe::default()
+                    }
+                }
+                Some(_) => self.none(
+                    scope,
+                    format!("expr/bytes made of a list of more than {MAX_PIECES} numbers"),
+                ),
+                None => self.none(scope, format!("expr/{} where bytes are taken", said(&sort))),
+            },
+        }
+    }
+
+    /// A number as `to_s` writes it.
+    fn in_decimal(&mut self, scope: &mut Scope, of: &Expr) -> Recipe {
+        let sort = self.sort_here(scope, of);
+        if sort != Sort::Other {
+            return self.none(scope, format!("expr/{} written as a number", said(&sort)));
+        }
+        let (value, negative) = self.number_to_write(scope, of);
+        let written = |signed| Piece::Decimal {
+            value: value.clone(),
+            signed,
+        };
+        let Some(negative) = negative else {
+            return Recipe::of(written(true));
+        };
+        if let Num::Const(negative) = negative {
+            return Recipe::of(written(negative != 0));
+        }
+        // Read with a sign where it is below zero, and without one
+        // otherwise.
+        let kept = (scope.borrow(), scope.borrow());
+        let make = |signed| make([written(signed)], [], kept.0, kept.1);
+        let either = switch_or(negative, [case(0, make(false))], make(true));
+        scope.before.push(either);
+        let piece = held(slot(kept.0), slot(kept.1));
+        Recipe::of(piece)
+    }
+
+    /// Joins what makes a string to what comes before it.
+    fn join(&mut self, scope: &mut Scope, whole: &mut Recipe, next: Recipe) {
+        let next = match next.changes.is_empty() {
+            true => next,
+            false => Recipe::at(self.made(scope, next)),
+        };
+        whole.pieces.extend(next.pieces);
+        whole.place = None;
+        if whole.pieces.len() > MAX_PIECES {
+            let construct = format!("expr/a string joined from more than {MAX_PIECES} pieces");
+            *whole = self.none(scope, construct);
+        }
+    }
+
+    /// Changes what is made: in a stream of its own once there are as many
+    /// changes as are made at once.
+    fn change(&mut self, scope: &mut Scope, recipe: Recipe, change: Change) -> Recipe {
+        let recipe = match recipe.changes.len() < MAX_CHANGES {
+            true => recipe,
+            false => Recipe::at(self.made(scope, recipe)),
+        };
+        recipe.changed(change)
+    }
+
+    /// Writes what makes a value before the operation being written, and
+    /// says where it will be. What cannot be made is no match.
+    fn made(&mut self, scope: &mut Scope, recipe: Recipe) -> Place {
+        if let Some(place) = recipe.place {
+            return place;
+        }
+        let (start, size) = (scope.borrow(), scope.borrow());
+        let made = make(recipe.pieces, recipe.changes, start, size);
+        let there = set(start, slot(start) + 1);
+        scope.attempt(seq([made, there]), [set(start, 0), set(size, 0)]);
+        (slot(start), slot(size))
+    }
+
+    /// Refuses a construct where a value was to be made.
+    fn none(&mut self, scope: &Scope, construct: impl Into<String>) -> Recipe {
+        self.refuse(scope, construct);
+        Recipe::default()
+    }
+}
+
+/// A value that is nowhere.
+fn nowhere() -> Place {
+    (num(0), num(0))
+}
+
+/// This member of a value.
+fn member(of: &Expr, name: &str) -> Expr {
+    Expr::Member(Box::new(of.clone()), name.into())
+}
+
+fn recoded(from: Encoding, to: Encoding) -> Change {
+    Change::Encoding { from, to }
+}
+
+/// The encoding of a string that is made or recoded, or why it is not.
+fn read_in(name: Option<&str>) -> Result<Encoding, String> {
+    let name = name.ok_or("encoding/none for a string that is compared")?;
+    Encoding::named(name).ok_or_else(|| format!("encoding/{name}"))
+}
+
+/// How a refusal names what an expression is.
+fn said(sort: &Sort) -> &'static str {
+    match sort {
+        Sort::Bytes => "bytes",
+        Sort::Text => "a string",
+        Sort::Structure(_) => "a structure",
+        Sort::Many(_) => "an array",
+        Sort::Other => "a number",
+    }
+}

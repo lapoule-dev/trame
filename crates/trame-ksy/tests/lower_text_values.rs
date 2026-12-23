@@ -1063,7 +1063,7 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
         (r#"raw.last.to_x == "5""#, "expr/method: to_x"),
         (r#"x.to_s == "5""#, "expr/string: to_s"),
         (r#"x.upcase == "A""#, "expr/string: upcase"),
-        (r#"x.substring(0, 1).length == 1"#, "expr/method: length"),
+        (r#"x.substring(0, 1).size == 1"#, "expr/method: size"),
         (
             r#"(n + 1) == "a""#,
             "expr/a computed value compared with a string",

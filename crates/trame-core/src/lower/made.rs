@@ -1,9 +1,9 @@
 //! Strings made of others: two that are joined, a string with values
 //! inside, and what is made of what a description writes alone.
 //!
-//! A plan keeps no string. A string that is made is compared with
-//! constants only, and which constant it is is known from what it is made
-//! of (`strings`).
+//! A string that is made is compared with constants without being made:
+//! which constant it is is known from what it is made of (`strings`). What
+//! else is asked of it is asked of the string itself (`values`).
 //!
 //! What is made of constants alone is a constant: strings joined, a
 //! string reversed, a part of one, bytes read as text. It is worked out
@@ -41,7 +41,7 @@ use super::strings::sum;
 /// are cut in two, at most.
 pub const MAX_CUTS: usize = 256;
 
-impl Lowerer<'_> {
+impl<'a> Lowerer<'a> {
     /// The bytes or the string that an expression makes of what the
     /// description writes alone. Nothing for anything else, or once
     /// `left` expressions were looked at, those inside it and the values
@@ -196,13 +196,22 @@ impl Lowerer<'_> {
 
     /// The value of a computed instance of the type being written, by its
     /// name: nothing for a name that is read, or given.
-    fn computed(&self, scope: &Scope, name: &str) -> Option<&Expr> {
+    fn computed(&self, scope: &Scope, name: &str) -> Option<&'a Expr> {
+        self.computed_as(scope, name).map(|(value, _)| value)
+    }
+
+    /// The same, with the condition under which it has that value.
+    pub(super) fn computed_as(
+        &self,
+        scope: &Scope,
+        name: &str,
+    ) -> Option<(&'a Expr, Option<&'a Expr>)> {
         let ty = self.nodes[scope.ty].ty;
         let read = ty.params.iter().any(|param| param.id == name)
             || ty.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
         let instance = ty.instances.iter().find(|one| one.id == name)?;
         match &instance.body {
-            InstanceBody::Value { value, .. } if !read => Some(value),
+            InstanceBody::Value { value, cond, .. } if !read => Some((value, cond.as_ref())),
             _ => None,
         }
     }

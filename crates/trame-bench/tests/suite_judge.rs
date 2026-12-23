@@ -241,8 +241,8 @@ fn a_division_is_asked_from_around_and_what_cannot_be_said_is_refused() {
     assert_eq!(denied[0].engines, Engines::Deny, "{denied:?}");
     // What the lowering cannot say is told by the construct that stands
     // in the way, in the first type.
-    let text = "  text: {value: n.to_s}\n";
-    let neither = [("ratio + text.length", "4")];
+    let text = "  text: {value: d.to_s.to_i(n)}\n";
+    let neither = [("ratio + text", "5")];
     let neither = judged(
         "division-text",
         &format!("{description}{text}"),
@@ -250,7 +250,8 @@ fn a_division_is_asked_from_around_and_what_cannot_be_said_is_refused() {
         &neither,
     );
     assert_eq!(neither[0].verdict, Verdict::Holds, "{neither:?}");
-    assert_eq!(refused(&neither[0]), ["expr/method: to_s"]);
+    let radix = "expr/string: to_i in a radix that is not a constant from 2 to 36";
+    assert_eq!(refused(&neither[0]), [radix]);
 
     // A first type that is read again: from around, the first structure
     // alone is asked, and the second has another ratio.

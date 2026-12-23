@@ -177,6 +177,7 @@ impl Lowerer<'_> {
             home: None,
             doubt: None,
             handed: Vec::new(),
+            made: Vec::new(),
         };
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());

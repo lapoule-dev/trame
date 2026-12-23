@@ -759,7 +759,7 @@ fn a_list_is_looked_for_through_so_many_instances_at_most() {
     // So many instances, each the one before it, and the first a list.
     let through = |count: usize| {
         let mut source = showing("", &format!("list{count}[1]"), "instances:\n");
-        source.push_str("  list1:\n    value: '[1, 200]'\n");
+        source.push_str("  list1:\n    value: '[1000, 200]'\n");
         for at in 2..=count {
             source.push_str(&format!("  list{at}:\n    value: list{}\n", at - 1));
         }

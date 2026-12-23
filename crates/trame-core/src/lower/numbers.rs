@@ -130,12 +130,28 @@ impl Lowerer<'_> {
                     ("index_of", [wanted]) => self.index_of(scope, base, wanted),
                     _ => self.call_on_text(scope, base, name, args),
                 };
-                value.unwrap_or_else(|| self.bad(scope, format!("expr/method: {name}")))
+                if let Some(value) = value.or_else(|| self.of_made(scope, base, name, args)) {
+                    return value;
+                }
+                let ask = |of: Expr| Expr::Call(Box::new(of), name.clone(), args.clone());
+                match self.of_what_stands(scope, base, ask) {
+                    Some(value) => value,
+                    None => self.bad(scope, format!("expr/method: {name}")),
+                }
             }
-            Expr::Index(base, index) => match self.byte_of(scope, base, index) {
-                Some(value) => value,
-                None => self.element_of(scope, expr),
-            },
+            Expr::Index(base, index) => {
+                if let Some(value) = self.byte_of(scope, base, index) {
+                    return value;
+                }
+                let ask = |of: Expr| Expr::Index(Box::new(of), index.clone());
+                if let Some(value) = self.of_what_stands(scope, base, ask) {
+                    return value;
+                }
+                match self.byte_made(scope, base, index) {
+                    Some(value) => value,
+                    None => self.element_of(scope, expr),
+                }
+            }
             Expr::Cast(base, written) => match self.cast(scope.ty, written) {
                 Cast::Integer { bits, signed } => {
                     if let Some(value) = self.seen_as_integer(scope, base, (bits, signed)) {
@@ -357,6 +373,9 @@ impl Lowerer<'_> {
         if let Some(value) = self.member_of_text(scope, base, name) {
             return value;
         }
+        if let Some(value) = self.of_made(scope, base, name, &[]) {
+            return value;
+        }
         if name == "size" && self.found_again(scope, base) {
             return self.name(scope, "_index");
         }
@@ -395,7 +414,10 @@ impl Lowerer<'_> {
         }
         // An integer, an enum or a condition as an integer: itself. What
         // a string of another structure writes is asked of that structure.
-        if name == "to_i" && self.text_held(scope, base).is_none() {
+        if name == "to_i"
+            && self.text_held(scope, base).is_none()
+            && self.is_value(scope, base).is_none()
+        {
             return self.num(scope, base);
         }
         if let Some(names) = chain(whole) {

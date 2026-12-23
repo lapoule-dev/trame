@@ -125,6 +125,7 @@ impl<'a> Lowerer<'a> {
             home: None,
             doubt: None,
             handed: Vec::new(),
+            made: Vec::new(),
         };
         self.enter(&mut scope, entered);
         let mut body = match &ty.endian {
