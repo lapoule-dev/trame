@@ -767,3 +767,190 @@ fn a_list_is_looked_for_through_so_many_instances_at_most() {
     assert_eq!(itself("a[1]"), ["t/x: expr/element of an array"]);
     assert_eq!(itself("a.size"), ["t/x: instance/defined by itself"]);
 }
+
+/// A number, an array of two bytes and two structures of one byte, then
+/// structures that are handed arrays, one that holds others, and what
+/// they make of them.
+const HELD: &str = "  - id: n
+    type: u1
+  - id: ints
+    type: u1
+    repeat: expr
+    repeat-expr: 2
+  - id: one
+    type: piece
+  - id: two
+    type: piece
+  - id: of_read
+    type: wanna(ints)
+  - id: of_made
+    type: wanna(made)
+  - id: of_both
+    type: pieces(both, both)
+  - id: outer
+    type: outer
+";
+
+const HOLDERS: &str = "instances:
+  made:
+    value: '[n + 1, 7, 250].as<u1[]>'
+  both:
+    value: '[one, two]'
+  placed:
+    pos: 0
+    type: outer
+types:
+  piece:
+    seq:
+      - id: v
+        type: u1
+    instances:
+      twice:
+        value: '[v, v * 2, 300]'
+      raw:
+        value: '[v, 3].as<bytes>'
+  wanna:
+    params:
+      - id: nums
+        type: u1[]
+  pieces:
+    params:
+      - id: all
+        type: piece[]
+      - id: any
+        type: struct[]
+  outer:
+    seq:
+      - id: inner
+        type: piece
+      - id: many
+        type: piece
+        repeat: expr
+        repeat-expr: 2
+    instances:
+      words:
+        value: '[\"aB\", \"Cd\"]'
+";
+
+/// What an expression gives of the structures that fields hold, in eight
+/// bytes: nothing where they do not match.
+fn of_held(value: &str, input: &[u8; 8]) -> Option<u64> {
+    shown(&lowered(&showing(HELD, value, HOLDERS)), input)
+}
+
+#[test]
+fn the_structure_that_a_field_holds_gives_an_element_at_a_written_place() {
+    for (value, expected) in [
+        // Of an array that it is handed: one that is read, one that an
+        // expression makes.
+        ("of_read.nums[0]", Some(4)),
+        ("of_read.nums[1]", Some(9)),
+        ("of_made.nums[0]", Some(3)),
+        ("of_made.nums[2] - 240", Some(10)),
+        ("of_read.nums[0].as<u1>", Some(4)),
+        // Of a list that it makes of what it reads.
+        ("one.twice[1]", Some(10)),
+        ("two.twice[0]", Some(6)),
+        ("one.twice[2] - 290", Some(10)),
+        ("one.raw[0] + one.raw[1]", Some(8)),
+        ("one.as<piece>.twice[1]", Some(10)),
+        // An element that is a structure, a string.
+        ("of_both.all[0].v", Some(5)),
+        ("of_both.all[1].v", Some(6)),
+        ("of_both.any[1].as<piece>.v", Some(6)),
+        ("outer.words[1] == \"Cd\" ? 3 : 4", Some(3)),
+        ("outer.words[0] == \"Cd\" ? 3 : 4", Some(4)),
+        // Through a structure that it holds itself.
+        ("outer.inner.twice[1]", Some(16)),
+        ("outer.inner.raw[0]", Some(8)),
+        ("outer.as<outer>.inner.twice[1]", Some(16)),
+        // One read at a position is read for that.
+        ("placed.inner.twice[0]", Some(2)),
+        // A place that the array does not have is no match.
+        ("of_read.nums[2]", None),
+        ("of_made.nums[3]", None),
+        ("one.twice[3]", None),
+        ("one.raw[2]", None),
+        ("of_both.all[2].v", None),
+    ] {
+        let found = of_held(value, &[2, 4, 9, 5, 6, 8, 3, 1]);
+        assert_eq!(found, expected, "{value}");
+    }
+    // A list is built whole where it is handed: an element that is asked
+    // of the structure is no match when another cannot be worked out.
+    let input = [255, 4, 9, 5, 6, 8, 3, 1];
+    assert_eq!(of_held("of_read.nums[1]", &input), Some(9));
+    assert_eq!(of_held("of_made.nums[1]", &input), None);
+    assert_eq!(of_held("1", &input), Some(1));
+}
+
+#[test]
+fn the_element_that_a_repetition_just_read_gives_an_element_too() {
+    // Structures of one byte, until the list of one says three.
+    let fields = "  - id: a\n    type: piece\n    repeat: until\n    repeat-until: \
+                  _.twice[1] == 6\n";
+    let found = shown(&lowered(&showing(fields, "a.size", HOLDERS)), &[1, 2, 3, 4]);
+    assert_eq!(found, Some(3));
+}
+
+#[test]
+fn what_the_structure_of_a_field_cannot_give_is_refused_by_name() {
+    const PLACE: &str = "expr/element of an array that another structure does not read, \
+                         at a place that is not a constant";
+    const ELEMENT: &str = "expr/element of an array that an element of an array does not read";
+    for (value, at, construct) in [
+        // The place is worked out here, and the array is known there.
+        ("one.twice[n]", "t/x", PLACE),
+        ("of_read.nums[n]", "t/x", PLACE),
+        ("outer.inner.twice[n]", "t/x", PLACE),
+        ("of_both.all[n].v", "t/x", PLACE),
+        ("one.as<piece>.raw[n - 1]", "t/x", PLACE),
+        ("one.twice[n][0]", "t/x", PLACE),
+        // An element of an array gives no element of what it makes.
+        ("outer.many[1].twice[1]", "t::outer", ELEMENT),
+        ("outer.many.last.raw[0]", "t::outer", ELEMENT),
+        ("outer.many[n].twice[1]", "t/x", ELEMENT),
+        ("outer.many[1].twice[n]", "t/x", ELEMENT),
+        // What is no array has no element, here or there.
+        ("one[0]", "t/x", "expr/element of an array"),
+        ("one[0].v", "t/x", "expr/element of an array"),
+        ("nope.twice[0]", "t/x", "expr/element of an array"),
+        ("ints[0].twice[1]", "t/x", "expr/element of an array"),
+        ("one.v[0]", "t::piece", "expr/element of an array"),
+        ("one.nope[0]", "t::piece", "expr/element of an array"),
+        ("outer.inner[0].v", "t::outer", "expr/element of an array"),
+        // What is asked of an element is asked there.
+        ("one.twice[0].foo", "t::piece", "expr/method: foo"),
+    ] {
+        let found = refused(&showing(HELD, value, HOLDERS));
+        assert_eq!(found, [format!("{at}: {construct}")], "{value}");
+    }
+    // A structure that is read after gives nothing yet.
+    let fields = "  - id: early\n    size: late.twice[0]\n  - id: late\n    type: piece\n";
+    assert_eq!(
+        refused(&showing(fields, "1", HOLDERS)),
+        ["t/early: expr/field that is not read yet"]
+    );
+}
+
+#[test]
+fn an_element_asked_of_a_structure_costs_what_it_costs_there() {
+    // The slots of every rule, and the operations of a run.
+    let cost = |value: &str| {
+        let plan = lowered(&showing(HELD, value, HOLDERS)).plan;
+        let input = [&[2, 4, 9, 5, 6, 8, 3, 1][..], &[0; 300]].concat();
+        let (answer, work) = plan::run_counted(&plan, &input);
+        assert!(answer.unwrap().is_some());
+        let slots: usize = plan.rules.iter().map(|rule| rule.slots).sum();
+        (slots, work.ops)
+    };
+    // It is handed as any value of the structure is: nothing is read
+    // again, and the field keeps it in one slot.
+    assert_eq!(cost("one.twice[1]"), cost("one.v * 2"));
+    // The other numbers of the list are worked out there, each time the
+    // structure is read, which is eight times here: one slot, and one
+    // operation in a sequence.
+    let ((slots, ops), (plain_slots, plain_ops)) = (cost("one.twice[0]"), cost("one.v"));
+    assert_eq!(slots, plain_slots + 1);
+    assert_eq!(ops, plain_ops + 8 * 2);
+}

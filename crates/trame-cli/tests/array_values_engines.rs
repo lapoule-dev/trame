@@ -378,12 +378,20 @@ fn the_engines_hold_what_the_suite_says_of_lists_that_expressions_make() {
         ],
         r#"{"one":255,"two":1,"#,
     );
-    // How many elements a parameter has: a list for one field, an array
-    // that is read for another.
+    // What a parameter holds: a list for one field, an array that is
+    // read for another.
     held(
         "params_pass_array_int",
         "position_to_end.bin",
-        &["pass_ints.nums.size == 3", "pass_ints_calc.nums.size == 2"],
+        &[
+            "pass_ints.nums.size == 3",
+            "pass_ints.nums[0] == 513",
+            "pass_ints.nums[1] == 1027",
+            "pass_ints.nums[2] == 1541",
+            "pass_ints_calc.nums.size == 2",
+            "pass_ints_calc.nums[0] == 27643",
+            "pass_ints_calc.nums[1] == 7",
+        ],
         r#"{"ints":[513,1027,1541],"pass_ints":{},"pass_ints_calc":{},"#,
     );
     held(
@@ -398,7 +406,80 @@ fn the_engines_hold_what_the_suite_says_of_lists_that_expressions_make() {
     held(
         "params_pass_array_struct",
         "position_to_end.bin",
-        &["pass_structs.structs.size == 2"],
+        &[
+            "pass_structs.structs.size == 2",
+            "pass_structs.structs[0].as<foo>.f == 1",
+            "pass_structs.structs[1].as<bar>.b == 2",
+        ],
         r#"{"one":{"f":1},"two":{"b":2},"pass_structs":{},"#,
     );
+    held(
+        "params_pass_array_usertype",
+        "position_to_end.bin",
+        &[
+            "pass_blocks.bar.size == 2",
+            "pass_blocks.bar[0].foo == 1",
+            "pass_blocks.bar[1].foo == 2",
+        ],
+        r#"{"blocks":[{"foo":1},{"foo":2}],"pass_blocks":{"one":"03","two":"0405"},"#,
+    );
+}
+
+#[test]
+fn the_engines_ask_the_structure_of_a_field_for_an_element_the_same() {
+    // An array of two bytes and a structure of one, a structure that is
+    // handed the array and one that is handed a list, then a field of as
+    // many bytes as each element asked of them says.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: ints
+    type: u1
+    repeat: expr
+    repeat-expr: 2
+  - id: one
+    type: piece
+  - id: of_read
+    type: wanna(ints)
+  - id: of_made
+    type: wanna([one.v, 2])
+  - id: read
+    size: of_read.nums[1]
+  - id: made
+    size: of_made.nums[0]
+  - id: twice
+    size: one.twice[1]
+  - id: word
+    size: 1
+    if: one.words[1] == 'Cd'
+types:
+  piece:
+    seq:
+      - id: v
+        type: u1
+    instances:
+      twice:
+        value: '[v, v * 2]'
+      words:
+        value: '[\"aB\", \"Cd\"]'
+  wanna:
+    params:
+      - id: nums
+        type: u1[]
+";
+    let parsers = parsers(source);
+    for word in words(&[0, 1, 2], 3) {
+        let Ok([a, b, v]) = <[u8; 3]>::try_from(&word[..]) else {
+            continue;
+        };
+        let input = [&word[..], &[0xee; 12]].concat();
+        let expected = format!(
+            r#"{{"ints":[{a},{b}],"one":{{"v":{v}}},"of_read":{{}},"of_made":{{}},"read":{},"made":{},"twice":{},"word":"ee"}}"#,
+            filler(b),
+            filler(v),
+            filler(2 * v),
+        );
+        assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
+    }
 }

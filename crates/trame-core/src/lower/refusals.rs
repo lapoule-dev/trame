@@ -68,7 +68,7 @@ impl Lowerer<'_> {
             Expr::Name(name) if ty.params.iter().any(|param| param.id == *name) => {
                 "expr/element of a parameter".into()
             }
-            _ => "expr/element of an array".into(),
+            _ => self.no_array(scope, base).into(),
         }
     }
 

@@ -65,6 +65,17 @@ const ALIASES: usize = 8;
 const PLACE_READ: &str = "expr/element of a list at a place that is not a constant, \
                           asked for more than its number";
 
+/// An element of an array that the structure of a field makes or is
+/// handed, at a place that is read here: that structure is asked for one
+/// number, and which one it is has to be written.
+const PLACE_ELSEWHERE: &str = "expr/element of an array that another structure does not read, \
+                               at a place that is not a constant";
+
+/// An element of an array that an element of an array makes or is handed:
+/// an element that is read again gives fields and what is computed of
+/// them, and no element of those.
+const OF_AN_ELEMENT: &str = "expr/element of an array that an element of an array does not read";
+
 /// The least or the greatest element of an array.
 #[derive(Clone, Copy)]
 enum Extreme {
@@ -231,6 +242,27 @@ impl Lowerer<'_> {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Why what an expression names has no element that the plan can
+    /// read, when it is no array that this type reads: said more exactly
+    /// where the structure of a field, or an element of an array, is the
+    /// one that knows the array.
+    pub(super) fn no_array(&self, scope: &Scope, base: &Expr) -> &'static str {
+        let of_structures = |array: &Expr| match self.find(scope, array) {
+            Some(Found::Array(array)) => {
+                sort(&self.attr_at(array.owner, array.field).what) == Some("a structure")
+            }
+            _ => false,
+        };
+        if (self.pick(scope, base)).is_some_and(|(array, ..)| of_structures(array)) {
+            return OF_AN_ELEMENT;
+        }
+        // One at a written place would have been handed.
+        match self.holder(scope, base) {
+            Some(_) => PLACE_ELSEWHERE,
+            None => "expr/element of an array",
         }
     }
 

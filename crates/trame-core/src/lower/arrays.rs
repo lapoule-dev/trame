@@ -278,6 +278,11 @@ impl<'a> Lowerer<'a> {
                 return self.of_parameter(scope, whole);
             }
             _ => {
+                // So may a structure that a field holds.
+                let held = (fixed && handed_whole(base)).then(|| self.held_by(scope, whole));
+                if let Some(value) = held.flatten() {
+                    return value;
+                }
                 let construct = self.no_element(scope, base);
                 return self.bad(scope, construct);
             }
@@ -346,22 +351,11 @@ impl<'a> Lowerer<'a> {
             let written = rest
                 .iter()
                 .fold(element, |base, name| named_in(Some(base), name));
-            let first = anchor(&written).to_string();
-            if let "_parent" | "_root" = first.as_str() {
+            if let "_parent" | "_root" = anchor(&written) {
                 return self.outside(scope, &written);
             }
-            let inside = strip(&written);
-            if let Some(field) = self.structure(scope, &first, anchor(&inside)) {
-                let after = self.nodes[scope.ty].ty.seq.len();
-                if first != "_" && field >= after {
-                    self.reach(scope, field - after);
-                } else if first != "_" && field >= scope.read {
-                    return match self.later(scope) {
-                        Some(later) => later,
-                        None => self.bad(scope, NOT_YET),
-                    };
-                }
-                return self.given_as(scope, field, inside);
+            if let Some(value) = self.held_by(scope, &written) {
+                return value;
             }
         }
         let index = match pick {
@@ -389,6 +383,36 @@ impl<'a> Lowerer<'a> {
         };
         scope.among = among;
         value
+    }
+
+    /// The field that holds one structure, for a value named through such
+    /// a field, and the value as that structure writes it. Nothing for a
+    /// value that is not named so.
+    pub(super) fn holder(&self, scope: &Scope, written: &Expr) -> Option<(usize, Expr)> {
+        let inside = strip(written);
+        // A name alone is no structure that anything is asked of.
+        if inside == *written {
+            return None;
+        }
+        let field = self.structure(scope, anchor(written), anchor(&inside))?;
+        Some((field, inside))
+    }
+
+    /// A value named through a field that holds one structure, asked of
+    /// that structure. Nothing for a value that is not named so.
+    fn held_by(&mut self, scope: &mut Scope, written: &Expr) -> Option<Num> {
+        let (field, inside) = self.holder(scope, written)?;
+        let first = anchor(written);
+        let after = self.nodes[scope.ty].ty.seq.len();
+        if first != "_" && field >= after {
+            self.reach(scope, field - after);
+        } else if first != "_" && field >= scope.read {
+            return Some(match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            });
+        }
+        Some(self.given_as(scope, field, inside))
     }
 
     /// The number of the last element that was read, or of the one before
