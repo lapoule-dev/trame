@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, Endian, InstanceBody, Repeat, What};
 use crate::plan::build::{ahead, at, num, set, slot, times};
-use crate::plan::{MAX_SLOTS, Num, Op, Rule};
+use crate::plan::{MAX_SLOTS, Num, Op};
 
 use super::bits::in_bits;
 use super::casts::seen;
@@ -21,7 +21,7 @@ use super::paths::{
     END, PLACE, START, WHICH, anchor, handed_whole, members, named_in, of_io, past_its_stream,
     strip, there,
 };
-use super::refusals::{NEVER, UNNAMED};
+use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::scope::{Frame, It, Scope};
 use super::{Asked, Lowerer, unsupported};
 
@@ -210,12 +210,21 @@ impl<'a> Lowerer<'a> {
     pub(super) fn part(&mut self, scope: &mut Scope, field: usize, name: &str) -> Num {
         let (owner, of) = (scope.ty, None);
         let Some(stage) = self.arrive(scope, &Array { owner, field, of }) else {
-            return self.bad(scope, "expr/field that is not read yet");
+            return match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            };
         };
         let key = (scope.ty, field);
         if name == PLACE {
             self.changed |= self.placed.insert(key);
             return scope.places.get(&field).map_or(num(0), |kept| slot(*kept));
+        }
+        // Asked for later, it is how many there are in the end, not so far.
+        if let Stage::Before | Stage::After = stage
+            && self.in_the_end(scope)
+        {
+            return self.count_in_the_end(scope, field);
         }
         match stage {
             Stage::Again | Stage::Before => self.name(scope, "_index"),
@@ -224,6 +233,27 @@ impl<'a> Lowerer<'a> {
                 self.changed |= self.counted.insert(key);
                 scope.counts.get(&field).cloned().unwrap_or(num(0))
             }
+        }
+    }
+
+    /// How many elements the array being read has in the end, for a rule
+    /// that asks for it later: the count it is read with when that is
+    /// said before the first element, and what the run ahead finds
+    /// otherwise.
+    fn count_in_the_end(&mut self, scope: &mut Scope, field: usize) -> Num {
+        let attr = self.attr_at(scope.ty, field);
+        let said = match (&attr.repeat, &attr.cond) {
+            (Some(Repeat::Times(count)), None) => Some(count),
+            _ => None,
+        };
+        // The count is worked out again: the same, unless it depends on
+        // where it is worked out.
+        let around = self.looking();
+        let count = said.map(|count| self.num(scope, count));
+        let late = self.found_late(around);
+        match count {
+            Some(count) if !late && !reads_here(&count) => count,
+            _ => self.later(scope).unwrap_or(num(0)),
         }
     }
 
@@ -279,8 +309,17 @@ impl<'a> Lowerer<'a> {
         }
         let member = (!rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
         let Some(stage) = self.arrive(scope, &array) else {
-            return self.bad(scope, "expr/field that is not read yet");
+            return match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            };
         };
+        // Asked for later, an element is one of the array read to its end.
+        if let Stage::Before | Stage::After = stage
+            && self.in_the_end(scope)
+        {
+            return self.later(scope).unwrap_or(num(0));
+        }
         let before = matches!(pick, Pick::At(index) if is_before(index));
         let last = matches!(pick, Pick::Last);
         match stage {
@@ -317,7 +356,10 @@ impl<'a> Lowerer<'a> {
                 if first != "_" && field >= after {
                     self.reach(scope, field - after);
                 } else if first != "_" && field >= scope.read {
-                    return self.bad(scope, "expr/field that is not read yet");
+                    return match self.later(scope) {
+                        Some(later) => later,
+                        None => self.bad(scope, NOT_YET),
+                    };
                 }
                 return self.given_as(scope, field, inside);
             }
@@ -588,24 +630,10 @@ impl<'a> Lowerer<'a> {
     /// inside that element: reading each one again would read again those
     /// inside it, and so on.
     pub(super) fn refuse_endless(&mut self) {
-        let called = |rule: &Option<Rule>| {
-            let mut found = Vec::new();
-            rule.iter().for_each(|rule| calls(&rule.body, &mut found));
-            found
-        };
-        let called: Vec<Vec<usize>> = self.rules.iter().map(called).collect();
-        for (reader, element, at) in std::mem::take(&mut self.again) {
-            let (mut seen, mut todo) = (BTreeSet::new(), vec![element]);
-            while let Some(rule) = todo.pop() {
-                if seen.insert(rule) {
-                    todo.extend(&called[rule]);
-                }
-            }
-            if seen.contains(&reader) {
-                let construct = "expr/element read again inside itself";
-                self.refused.insert(unsupported(&at, construct));
-            }
+        for (_, _, at) in self.endless() {
+            self.refused.insert(unsupported(&at, AGAIN_INSIDE));
         }
+        self.again.clear();
     }
 }
 
@@ -613,33 +641,4 @@ impl<'a> Lowerer<'a> {
 fn is_before(index: &Expr) -> bool {
     matches!(index, Expr::Binary(BinOp::Sub, a, b)
         if matches!(&**a, Expr::Name(name) if name == "_index") && **b == Expr::Int(1))
-}
-
-/// Adds the rules that an operation calls.
-fn calls(op: &Op, found: &mut Vec<usize>) {
-    match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter().for_each(|item| calls(item, found)),
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Field { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body) => calls(body, found),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().for_each(|case| calls(&case.body, found));
-            default.iter().for_each(|body| calls(body, found));
-        }
-        Op::Call { rule, .. } => found.push(*rule),
-        Op::Lit(_)
-        | Op::Byte(_)
-        | Op::Run { .. }
-        | Op::Prim { .. }
-        | Op::Skip(_)
-        | Op::Let { .. }
-        | Op::Check(_)
-        | Op::End => {}
-    }
 }

@@ -147,6 +147,7 @@ impl<'a> Lowerer<'a> {
             scope.flush(&mut whole);
             body = Op::Seq(whole);
         }
+        body = self.ahead_first(&mut scope, params, body);
         guard(&mut body);
         if gives.len() > MAX_SLOTS {
             let construct = format!("type/more than {MAX_SLOTS} values given back");

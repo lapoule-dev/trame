@@ -953,11 +953,91 @@ types:
 }
 
 #[test]
-fn an_instance_asked_for_by_what_is_read_in_it_is_refused_by_a_name_of_its_own() {
-    // `name` is read with the header, which is read by `hdr`: the stream
-    // it names is at a position that the header says. Kaitai reads `name`
-    // when it is asked for, once the header is whole; a plan reads it
-    // with the header.
+fn an_instance_asked_for_by_what_is_read_in_it_is_read_once_it_is_whole() {
+    // `name` is an instance of the header, which is read by `hdr`: the
+    // stream it names is at a position that the header says. Kaitai reads
+    // `name` when it is asked for, once the header is whole; the header is
+    // handed what `name` needs once it is read to its end.
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+instances:
+  hdr:
+    pos: 1
+    type: hdr
+  names:
+    pos: hdr.at
+    size: 2
+    type: raw
+types:
+  raw:
+    seq:
+      - id: data
+        size-eos: true
+  hdr:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      name:
+        io: _parent.names._io
+        pos: 0
+        size: 1
+",
+    );
+    assert_eq!(unread(&source), [""; 0]);
+    assert_eq!(
+        found_in(&source, &[9, 2, 12, 13]),
+        r#"{"lead":9,"hdr":{"at":2,"name":"0c"},"names":{"data":"0c0d"}}"#
+    );
+    // The same through a computed instance that stands for the header.
+    let through = source
+        .replace("    pos: hdr.at\n", "    pos: it.at\n")
+        .replace("types:\n", "  it:\n    value: hdr\ntypes:\n");
+    assert_eq!(unread(&through), [""; 0]);
+    assert_eq!(
+        found_in(&through, &[9, 2, 12, 13]),
+        r#"{"lead":9,"hdr":{"at":2,"name":"0c"},"names":{"data":"0c0d"}}"#
+    );
+    // A computed instance that stands for the header is asked for first,
+    // and then again by what the header reads.
+    let standing = described(
+        "
+seq:
+  - id: lead
+    type: u1
+  - id: x
+    size: it.at
+instances:
+  hdr:
+    pos: 1
+    type: hdr
+  it:
+    value: hdr
+types:
+  hdr:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      name:
+        pos: _parent.it.at
+        type: u1
+",
+    );
+    assert_eq!(unread(&standing), [""; 0]);
+    assert_eq!(
+        found_in(&standing, &[9, 2, 12, 13]),
+        r#"{"lead":9,"x":"020c","hdr":{"at":2,"name":12}}"#
+    );
+}
+
+#[test]
+fn an_instance_asked_for_by_a_sequence_read_in_it_is_refused_by_a_name_of_its_own() {
+    // When the sequence of the header asks for `name`, Kaitai cannot read
+    // it either: the header is not read at all.
     let source = described(
         "
 seq:
@@ -988,55 +1068,6 @@ types:
 ",
     );
     let inside = "instance/asked for by what is read in it";
-    assert_eq!(
-        unread(&source),
-        [format!("t::hdr/name <- t/names: {inside}")]
-    );
-    // The rest is read.
-    assert_eq!(
-        found_in(&source, &[9, 2, 12, 13]),
-        r#"{"lead":9,"hdr":{"at":2},"names":{"data":"0c0d"}}"#
-    );
-    // The same through a computed instance that stands for the header.
-    let through = source
-        .replace("    pos: hdr.at\n", "    pos: it.at\n")
-        .replace("types:\n", "  it:\n    value: hdr\ntypes:\n");
-    assert_eq!(
-        unread(&through),
-        [format!("t::hdr/name <- t/names: {inside}")]
-    );
-    // A computed instance that stands for the header is asked for first,
-    // and then again by what the header reads.
-    let standing = described(
-        "
-seq:
-  - id: lead
-    type: u1
-  - id: x
-    size: it.at
-instances:
-  hdr:
-    pos: 1
-    type: hdr
-  it:
-    value: hdr
-types:
-  hdr:
-    seq:
-      - id: at
-        type: u1
-    instances:
-      name:
-        pos: _parent.it.at
-        type: u1
-",
-    );
-    assert_eq!(
-        unread(&standing),
-        [format!("t::hdr/name <- t/hdr: {inside}")]
-    );
-    // And when the sequence of the header asks, which Kaitai cannot read
-    // either: the header is not read at all.
     let eager = source.replace(
         "    instances:\n      name:",
         "      - id: x\n        size: 'name == [1] ? 1 : 0'\n    instances:\n      name:",

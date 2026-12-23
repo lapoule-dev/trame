@@ -9,6 +9,7 @@ use crate::plan::{Num, Op};
 use super::casts::seen;
 use super::fields::sort;
 use super::instances::INSIDE;
+use super::later::FOR_VALUES;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
 use super::refusals::NEVER;
 use super::scope::{It, Scope};
@@ -72,7 +73,12 @@ impl Lowerer<'_> {
         scope.expanding.push(INSIDE.into());
         for need in self.needs.get(&key).cloned().unwrap_or_default() {
             scope.among = self.among_of(callee, &need);
+            let before_it = self.handing(scope, callee, &need);
             let value = match anchor(&need) {
+                FOR_VALUES => self.for_values(scope),
+                // What an element uses in no value it gives back, it has
+                // no use for when it is read again.
+                _ if scope.home.is_some() && !self.uses_now(callee, &need) => num(0),
                 // Where the stream of the callee starts: here, or where
                 // this one does.
                 "_io" if narrowed => Num::Pos,
@@ -84,6 +90,7 @@ impl Lowerer<'_> {
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.handed(scope, callee, &need, &need),
             };
+            self.handed_on(before_it);
             scope.flush(&mut before);
             scope.among.clear();
             given.push(scope.hoisted(value, narrowed, &mut before));
@@ -139,15 +146,30 @@ impl Lowerer<'_> {
         let (value, sure) = known.unwrap_or_else(|| {
             let outer_ops = std::mem::take(&mut scope.before);
             let outer = scope.doubt.replace(None);
-            let value = self.num(scope, expr);
+            let around = self.looking();
+            let written = self.written(expr);
+            let value = self.worked_out(scope, written);
+            let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
             let ops = std::mem::replace(&mut scope.before, outer_ops);
-            let sure = sure.map_or(num(1), |kept| {
-                self.changed |= self.doubtful.insert((ty, key.to_string()));
-                scope.before.push(set(kept, 1));
-                slot(kept)
-            });
-            scope.before.extend(ops);
+            let (value, sure) = match (late, sure) {
+                // Not known yet, and asked for later: what was written
+                // for it is dropped, and the rule reads itself ahead.
+                (true, _) => {
+                    self.changed |= self.doubtful.insert((ty, key.to_string()));
+                    self.ahead_of_itself(scope, written)
+                }
+                (false, Some(kept)) => {
+                    self.changed |= self.doubtful.insert((ty, key.to_string()));
+                    scope.before.push(set(kept, 1));
+                    scope.before.extend(ops);
+                    (value, slot(kept))
+                }
+                (false, None) => {
+                    scope.before.extend(ops);
+                    (value, num(1))
+                }
+            };
             let known = (expr.clone(), value.clone(), sure.clone());
             scope.handed.push(known);
             (value, sure)
@@ -274,7 +296,8 @@ impl Lowerer<'_> {
 
     /// The slot of a value the rule is given. Asking for a new one is what
     /// makes callers pass it, the next time everything is written.
-    fn need(&mut self, scope: &mut Scope, value: Expr) -> Num {
+    pub(super) fn need(&mut self, scope: &mut Scope, value: Expr) -> Num {
+        let value = self.asks(scope, value);
         self.hand_on(scope, scope.ty, &value);
         if self.doubtful.contains(&(scope.ty, value.to_string())) {
             let there = self.need(scope, there(value.clone()));
