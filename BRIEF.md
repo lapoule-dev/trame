@@ -2684,6 +2684,57 @@ Raised by the decision on what parsing gives (5.9):
     by a probe that is not committed, and the measures of the reports
     are the same bytes.
 
+69. **Rules of the codecs that tests now hold (point 47).** The
+    mutation run over `trame-codec` left 18 breaks: 13 that no test
+    caught and 5 that ran out of time. Made again by hand: ten of the
+    13 fail a new test; three change nothing that can be seen, each
+    with the reason and a probe that never fired; the 5 out of time
+    are hangs, loops that never end and take no memory, each run for
+    1 800 s, and two new tests with a limit of 20 s of their own fail
+    under them. They still show as out of time in a mutation run: the
+    tests that hang first have no limit of their own.
+
+    The three that cannot be seen:
+    - `all << 8 | byte` with `^`: the low eight bits are zero after the
+      shift, so both give the same number;
+    - the guard on the kind of an error of LZ4 made always true: with
+      the reader the crate uses, every such error is of that kind (the
+      guard does nothing; whether it goes is not decided);
+    - `digits % 4 + pads > 4` with `*`: for the counts that reach it,
+      the sum and the product pass 4 together.
+
+    Readings that follow from what was built and are now stated by a
+    test, to confirm:
+    - a refusal of a setting is written `this encoder has no setting
+      <setting>` or `this encoder does not take this value of
+      <setting>`;
+    - a frame of Zstandard whose dictionary field is 0 is read as one
+      with no dictionary (RFC 8878, section 5);
+    - the decoder of Zstandard keeps a window of the smallest power of
+      two that holds the bound on what comes out, 128 KiB at least,
+      whatever window the frame states: a bomb is stopped at the first
+      block that neither takes. Where it is stopped follows from how
+      the crate used keeps its window, and would move with it;
+    - the bytes deflate writes at effort 6 for one file of the tests
+      are held by their length and a hash, at two settings of memory;
+    - a stream of deflate that holds hundreds of times its size is
+      read in less than four times the time of one turn. This one is
+      held by the clock alone, the shortest of 25 calls of each: the
+      break it catches changes no result, only the time.
+
+    Found on the way, and not changed:
+    - **at efforts 5 and 6 the bytes the encoder of deflate writes
+      follow the room it makes**: for one file of the tests, 5 818
+      bytes where one call with room for all writes 5 817. The
+      encoder used keeps a match it has seen in a variable that is
+      lost when a block finds no room. The documentation of the
+      setting claims the bytes of zlib-ng at efforts 2 to 4 and 7 to 9
+      only, so nothing stated is broken; whether room is made for all
+      at these efforts is not decided;
+    - at effort 0 with gzip, the room made first counts the wrapper of
+      zlib and may not hold everything: no difference was seen on 114
+      calls, a third of them gzip.
+
 ## 15. References
 
 The research behind this brief is summarised in
