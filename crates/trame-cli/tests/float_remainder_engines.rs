@@ -125,7 +125,7 @@ fn a_remainder_of_floats_is_a_float_wherever_it_stands() {
     };
     for size in ["a % 2", "n % b", "7.5 % 2", "(a % 2) + 1"] {
         let why = refused(size);
-        let wanted = "expr/a float where an integer is wanted";
+        let wanted = "/seq/3/size: a whole number is wanted, and this is a float";
         assert!(why.contains(wanted), "{size}: {why}");
     }
     for size in ["(a % 2).to_i", "(n % b + 1).to_i", "a % 2 > 1 ? 1 : 0"] {

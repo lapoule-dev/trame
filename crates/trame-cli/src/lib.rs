@@ -13,6 +13,12 @@
 //! parser is made ([`Parser::with_params`]), by name; without them there is
 //! no parser, and the error says what each takes.
 //!
+//! A description that means nothing somewhere gives no parser either: a
+//! condition that is a number, a field that is not there. The error says all
+//! that is wrong and where ([`Error::Faults`]). What is only unusual, as the
+//! name of an encoding that nobody else writes so, is told by
+//! [`Parser::warnings`].
+//!
 //! A file that is not what the description says is explained by
 //! [`Parser::explain`]: where the reference engine stopped, in which field
 //! and why.
@@ -71,10 +77,11 @@ mod why;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions};
+pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
@@ -83,9 +90,11 @@ use trame_core::json::{Malformed, Unwritten, Written, json, with_computed};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
 use trame_core::plan::{self, Parsed, Plan, Span};
+use trame_core::typing::{self, Wrong};
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
-use trame_ksy::load::{LoadError, load_from};
+use trame_ksy::check::{Refused, check_from};
+use trame_ksy::load::LoadError;
 
 /// What runs the plan of a description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +129,14 @@ impl Engine {
 pub enum Error {
     /// It could not be read.
     Load(LoadError),
+    /// It means nothing somewhere.
+    Faults {
+        /// All that is wrong, each thing with its place.
+        faults: Vec<Fault>,
+        /// What the importer says of the first file that it does not take
+        /// in, when it refuses one.
+        load: Option<LoadError>,
+    },
     /// Its first type has parameters, and the values given are not one
     /// that each takes: every name that does not fit, and why.
     Params {
@@ -152,6 +169,23 @@ impl fmt::Display for NotGiven {
     }
 }
 
+/// What is wrong in a library that comes from no file: a description is
+/// named by its first type. A type that is not there is left to the lowering
+/// to tell: a library may use some that are defined elsewhere.
+fn faults(library: &Library) -> Vec<Fault> {
+    let found = typing::faults(library).into_iter();
+    let told = found.filter(|one| !matches!(one.wrong, Wrong::NoType(_)));
+    let fault = |one: typing::Fault| Fault {
+        file: PathBuf::from(&library.roots[one.file].id),
+        line: 0,
+        column: 0,
+        at: Some(one.path()),
+        warning: one.is_warning(),
+        said: one.wrong.to_string(),
+    };
+    told.map(fault).collect()
+}
+
 /// The functions that a plan calls and that are not among those given.
 fn not_given(plan: &Plan, functions: &Functions) -> Vec<NotGiven> {
     let called = plan.functions().into_iter();
@@ -170,6 +204,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Load(error) => write!(f, "{error}"),
+            Error::Faults { faults, .. } => {
+                write!(f, "wrong in the description:")?;
+                faults.iter().try_for_each(|one| write!(f, "\n  {one}"))
+            }
             Error::Compile(error) => write!(f, "{error}"),
             Error::Params { ty, unfit } => {
                 write!(f, "the parameters of {ty}:")?;
@@ -285,6 +323,7 @@ pub struct Parser {
     /// first type was.
     library: Library,
     given: Vec<expr::Value>,
+    warnings: Vec<Fault>,
     /// What is known of what the description computes, when it computes
     /// something: found out for the first data that is written.
     known: OnceLock<Option<Arc<Known>>>,
@@ -343,8 +382,11 @@ impl Parser {
         engine: Engine,
         functions: &Functions,
     ) -> Result<Parser, Error> {
-        let library = load_from(description, dirs).map_err(Error::Load)?;
-        Parser::new_with(&library, params, engine, functions)
+        let checked = check_from(description, dirs).map_err(|refused| match refused {
+            Refused::Load { error, .. } => Error::Load(error),
+            Refused::Faults { faults, load } => Error::Faults { faults, load },
+        })?;
+        Parser::made(checked.library, checked.warnings, params, engine, functions)
     }
 
     /// The parser of the first description of a library.
@@ -372,7 +414,23 @@ impl Parser {
         engine: Engine,
         functions: &Functions,
     ) -> Result<Parser, Error> {
-        let given = Given::of(library, params).map_err(|unfit| {
+        let (warnings, faults): (Vec<_>, _) =
+            faults(library).into_iter().partition(|one| one.warning);
+        if !faults.is_empty() {
+            return Err(Error::Faults { faults, load: None });
+        }
+        Parser::made(library.clone(), warnings, params, engine, functions)
+    }
+
+    /// The parser of a library that means something.
+    fn made(
+        library: Library,
+        warnings: Vec<Fault>,
+        params: &[(String, Value)],
+        engine: Engine,
+        functions: &Functions,
+    ) -> Result<Parser, Error> {
+        let given = Given::of(&library, params).map_err(|unfit| {
             let first = library.roots.first();
             Error::Params {
                 ty: first.map_or_else(String::new, |first| first.id.clone()),
@@ -390,8 +448,9 @@ impl Parser {
         let marks = runner(marks::marks(&lowered))?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
-            library: library.clone(),
             given: given.values().to_vec(),
+            library,
+            warnings,
             known: OnceLock::new(),
             leaves: lowered.fields.iter().any(mark),
             lowered,
@@ -402,6 +461,11 @@ impl Parser {
             units,
             functions: functions.clone(),
         })
+    }
+
+    /// What is unusual in the description, and refuses nothing.
+    pub fn warnings(&self) -> &[Fault] {
+        &self.warnings
     }
 
     /// Instances read at a position, as `type/instance`: the parser does
