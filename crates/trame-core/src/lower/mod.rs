@@ -183,6 +183,11 @@
 //! What `valid` says bytes or a string must be is looked for in the bytes
 //! ahead too, and no number is kept for it.
 //!
+//! Nobody hands the first type its parameters: a description whose first
+//! type has some is refused, by that name ([`NEEDS_VALUES`]), until each is
+//! given a value from outside ([`Given`]). The value is then a constant of
+//! the plan ([`lower_given`]).
+//!
 //! Text is what Kaitai cannot say (`text`): the longest run of a class of
 //! bytes, the first alternative that reads, what is read ahead or must not
 //! be there, and as many of a field as read. Each is an operation of a
@@ -288,6 +293,7 @@ mod constants;
 mod divisions;
 mod fields;
 mod floats;
+mod given;
 mod holders;
 mod instances;
 mod later;
@@ -321,6 +327,7 @@ use std::fmt;
 
 pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
+pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
@@ -458,6 +465,11 @@ pub struct Unsupported {
     pub construct: String,
 }
 
+/// The construct of a first type that has parameters: a plan of it needs a
+/// value for each ([`Given`]), and [`lower`] has none. It is no construct
+/// that a plan cannot say.
+pub const NEEDS_VALUES: &str = "type/parameters on the first type";
+
 impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.at, self.construct)
@@ -475,17 +487,37 @@ pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
 pub fn lower_counted(library: &Library) -> (Result<Lowered, Vec<Unsupported>>, usize) {
     // The steps that the tries may still take, all together.
     let mut work = MAX_WORK;
-    let lowered = lower_within(library, &mut work);
+    let again = None;
+    let lowered = lower_within(Source { library, again }, &mut work);
     (lowered, MAX_WORK - work)
 }
 
+/// As [`lower`], for a library whose first type has a value for each of its
+/// parameters.
+pub fn lower_given(given: &Given) -> Result<Lowered, Vec<Unsupported>> {
+    let source = Source {
+        library: given.library(),
+        again: given.again(),
+    };
+    lower_within(source, &mut { MAX_WORK })
+}
+
+/// What is lowered.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    library: &'a Library,
+    /// The first type as its own description reads it again, when that is
+    /// not the type the library has: see `given`.
+    again: Option<&'a Type>,
+}
+
 /// [`lower`], within these steps: they are left with as many fewer.
-fn lower_within(library: &Library, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
+fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
     let mut out: BTreeMap<(usize, usize), Vec<Unsupported>> = BTreeMap::new();
-    let (mut lowered, mut aside) = settle(library, &read, work)?;
+    let (mut lowered, mut aside) = settle(source, &read, work)?;
     // Each instance is kept or left out once. One that is kept may bring
     // types whose own instances are then to be tried. They are tried
     // together, and by halves where that fails.
@@ -504,7 +536,7 @@ fn lower_within(library: &Library, work: &mut usize) -> Result<Lowered, Vec<Unsu
         while let Some(group) = groups.pop() {
             let mut more = read.clone();
             more.extend(group);
-            match settle(library, &more, work) {
+            match settle(source, &more, work) {
                 Ok(found) => ((lowered, aside), read) = (found, more),
                 Err(refused) if group.len() == 1 => {
                     out.insert(group[0], refused);
@@ -532,16 +564,16 @@ type Aside = BTreeMap<(usize, usize), String>;
 /// It is one try: it takes [`MAX_TRY`] steps at most, or what is left of
 /// `work` when that is less, and `work` is left with as many fewer.
 fn settle(
-    library: &Library,
+    source: Source,
     read: &Instances,
     work: &mut usize,
 ) -> Result<(Lowered, Aside), Vec<Unsupported>> {
     let granted = MAX_TRY.min(*work);
     if granted == 0 {
-        let at = library.roots.first().map_or("", |root| &root.id);
+        let at = source.library.roots.first().map_or("", |root| &root.id);
         return Err(vec![out_of_work(at, granted)]);
     }
-    let mut lowerer = Lowerer::new(library);
+    let mut lowerer = Lowerer::new(source);
     lowerer.wanted.clone_from(read);
     lowerer.left = granted;
     let Some(&root) = lowerer.roots.first() else {
@@ -685,7 +717,8 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(library: &'a Library) -> Lowerer<'a> {
+    fn new(source: Source<'a>) -> Lowerer<'a> {
+        let library = source.library;
         let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
         for (file, root) in library.roots.iter().enumerate() {
             // Types nest as deep as a description says: no recursion here.
@@ -756,7 +789,7 @@ impl<'a> Lowerer<'a> {
         // The types of every use of a composite are types like the others
         // from here on.
         lowerer.find_uses();
-        lowerer.read_again();
+        lowerer.read_again(source.again);
         lowerer.above = lowerer.parents();
         lowerer.read_otherwise();
         lowerer.count_readers();
@@ -778,11 +811,10 @@ impl<'a> Lowerer<'a> {
         self.again.clear();
         self.later.again();
         self.written_again();
-        // Nobody calls the first type: nothing can be handed to it.
+        // Nobody calls the first type: nothing hands it what it takes.
         if !self.nodes[root].ty.params.is_empty() {
             let at = self.nodes[root].path.clone();
-            let construct = "type/parameters on the first type";
-            self.refused.insert(unsupported(&at, construct));
+            self.refused.insert(unsupported(&at, NEEDS_VALUES));
         }
         let key = self.key(root, None);
         // A root that is given something is given where its stream starts:

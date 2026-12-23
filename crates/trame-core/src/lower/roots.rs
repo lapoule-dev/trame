@@ -12,8 +12,12 @@
 //!
 //! Read from another description, a first type is the outermost structure
 //! of its own: an import starts a root, as in Kaitai.
+//!
+//! The parameters of the first type of a library are given from outside to
+//! the outermost structure alone (`given`). The other rule is that of the
+//! type as it is declared: whoever reads it hands it its parameters.
 
-use crate::model::{Attr, InstanceBody, What};
+use crate::model::{Attr, InstanceBody, Type, What};
 
 use super::{Lowerer, Node};
 
@@ -48,7 +52,9 @@ impl<'a> Lowerer<'a> {
 
     /// Gives each description whose first type is read from inside it the
     /// type as it is read there: a type of its own, nested in the first.
-    pub(super) fn read_again(&mut self) {
+    /// `declared` is the first type of the library as it is read there,
+    /// when it is not written as the outermost one is.
+    pub(super) fn read_again(&mut self, declared: Option<&'a Type>) {
         self.inside = vec![None; self.roots.len()];
         for file in 0..self.roots.len() {
             let root = self.roots[file];
@@ -62,7 +68,7 @@ impl<'a> Lowerer<'a> {
             }
             let first = &self.nodes[root];
             let again = Node {
-                ty: first.ty,
+                ty: declared.filter(|_| file == 0).unwrap_or(first.ty),
                 parent: Some(root),
                 file,
                 path: first.path.clone(),
@@ -88,8 +94,8 @@ impl<'a> Lowerer<'a> {
     /// itself, or the first type for the one that is read again.
     pub(super) fn first_of(&self, ty: usize) -> usize {
         let node = &self.nodes[ty];
-        let same = |parent: &usize| std::ptr::eq(self.nodes[*parent].ty, node.ty);
-        node.parent.filter(same).unwrap_or(ty)
+        let again = self.inside.get(node.file).copied().flatten() == Some(ty);
+        node.parent.filter(|_| again).unwrap_or(ty)
     }
 
     /// The name of the rule of a type: that of a first type as it is read
