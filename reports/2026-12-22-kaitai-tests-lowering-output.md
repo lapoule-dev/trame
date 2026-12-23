@@ -3,9 +3,9 @@
 - Source: https://github.com/kaitai-io/kaitai_struct_tests
 - Revision: `8c9dc3dca19b865ab2be69e26decebd7cb693be1`
 - Descriptions read: 339
-- Lowered: 303 (89.4 %)
-- Lowered with nothing left unread: 299 (88.2 %)
-- Refused: 36
+- Lowered: 304 (89.7 %)
+- Lowered with nothing left unread: 300 (88.5 %)
+- Refused: 35
 - Not read: 0
 
 ## What stands in the way
@@ -33,7 +33,6 @@
 | `expr/cast to an array` | 1 | 1 | 0 |
 | `expr/element of bytes` | 1 | 1 | 1 |
 | `expr/parameter that is not an integer` | 1 | 1 | 0 |
-| `instance/io that is not the stream of a structure` | 1 | 1 | 1 |
 
 ## What keeps instances unread
 
@@ -41,7 +40,7 @@
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `instance/io that is not the stream of a structure` | 2 | 7 | 2 |
+| `process/decoded bytes read from outside` | 2 | 7 | 2 |
 | `expr/a structure as a value` | 1 | 1 | 1 |
 | `expr/field that is not read yet` | 1 | 1 | 1 |
 
@@ -188,7 +187,7 @@
 | `instance_in_repeat_until.ksy` | 2 | 3 | 0 | |
 | `instance_in_sized.ksy` | 5 | 12 | 0 | |
 | `instance_io_user.ksy` | 3 | 8 | 1 | `expr/field that is not read yet` |
-| `instance_io_user_earlier.ksy` | | | | `instance/io that is not the stream of a structure` |
+| `instance_io_user_earlier.ksy` | 5 | 14 | 0 | |
 | `instance_std.ksy` | 2 | 1 | 0 | |
 | `instance_std_array.ksy` | 2 | 5 | 0 | |
 | `instance_user_array.ksy` | 3 | 7 | 0 | |
@@ -258,8 +257,8 @@
 | `process_repeat_bytes.ksy` | 1 | 2 | 0 | |
 | `process_repeat_usertype.ksy` | 2 | 4 | 0 | |
 | `process_repeat_usertype_dynarg_custom.ksy` | | | | `process/custom` |
-| `process_repeat_usertype_dynarg_rotate.ksy` | 4 | 7 | 5 | `instance/io that is not the stream of a structure` |
-| `process_repeat_usertype_dynarg_xor.ksy` | 4 | 5 | 2 | `instance/io that is not the stream of a structure` |
+| `process_repeat_usertype_dynarg_rotate.ksy` | 4 | 7 | 5 | `process/decoded bytes read from outside` |
+| `process_repeat_usertype_dynarg_xor.ksy` | 4 | 5 | 2 | `process/decoded bytes read from outside` |
 | `process_rotate.ksy` | 1 | 4 | 0 | |
 | `process_struct_pad_term.ksy` | 2 | 5 | 0 | |
 | `process_term_struct.ksy` | | | | `process/custom` |

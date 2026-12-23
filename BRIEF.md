@@ -1183,12 +1183,15 @@ Raised by the decision on what parsing gives (5.9):
     expressions first name it, even when the `if` of that field does not
     hold. In the data it comes after the fields of the sequence. Its
     position counts from the start of the stream of its type, or of the
-    one `io` names; with no `pos` it is left unread. Which instances can
+    one `io` names; with no `pos` it is left unread (since point 65,
+    read where it stands when it takes no byte). Which instances can
     be written is found by trying, so one that nothing needs and that
     would pass a limit of the plan is left unread without a word of why.
-    In an instance read in another stream, `_io` means that stream in its
-    size and arguments, which is refused, and the stream of the type in
-    its `pos` and `if`. A computed instance that names the place in the
+    In an instance read in another stream, `_io` was taken to mean that
+    stream in its size and arguments, which was refused, and the stream
+    of the type in its `pos` and `if`: Kaitai's suite says that it is
+    the stream of the type in a size too, and point 65 follows it. A
+    computed instance that names the place in the
     stream keeps the value of its first use before a field. An instance
     with the name of a field is read and cannot be named; the data then
     has that name twice.
@@ -1526,7 +1529,9 @@ Raised by the decision on what parsing gives (5.9):
       297 lowered, 180 of the gallery, and 271 specifications pass
       (point 57). The sixth: 303 lowered, 181 of the gallery, and 277
       specifications pass (point 58). With the judge of the suite
-      asking from around the description, 280 pass (point 62);
+      asking from around the description, 280 pass (point 62). The
+      seventh: 304 lowered, 181 of the gallery of which 160 leave
+      nothing unread, and 282 specifications pass (point 65);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2373,6 +2378,94 @@ Raised by the decision on what parsing gives (5.9):
       `null == 5` finds `null`, where `_root.null == 5` holds;
     - an instance whose value names what the description does not have
       does not get the description refused: its assert is not judged.
+65. **Instances with no position, and more of their streams (5.2,
+    points 36 and 58).** As built in the lowering, with no change to a
+    plan or to an engine. Kaitai's behaviour is taken from the guide
+    (4.13, 4.14, 5.4, 5.5) and the suite; where both are silent the
+    worker chose, and each choice is a reading to confirm.
+
+    **An instance with no `pos`.** The guide shows instances with
+    `pos` or `value` only, and says that an instance is read when it
+    is first asked for; the suite has none that is read without `pos`.
+    Chosen: it is read where its stream stands when it is asked for. A
+    plan does not know that moment, so such an instance is lowered
+    only where the place cannot matter, when it takes no byte: a size
+    of 0, a type whose sequence is empty, a choice of such types, once
+    or a number of times. That is what the six descriptions of the
+    gallery that write one mean by it. With `io`, the structure read
+    stands at the start of that stream, which is its own. One that
+    would take bytes stays refused (`instance/with no position`), and
+    one repeated to the end of its stream or until a condition is
+    refused by a name of its own. A count of nothing that no byte
+    bounds ends at the bound on the work of a run, tested with every
+    engine.
+
+    **The stream of an instance.** `io` may be the stream of a
+    structure however the structure is named, an element of an array
+    included; one of two streams, by a condition; or a computed
+    instance that stands for one. A stream that is a parameter is
+    refused by a name of its own: streams are not handed as values.
+
+    **`_io` inside an instance read in another stream** is the stream
+    of the type that has the instance. The suite says so for a size
+    (`instance_io_user_earlier`: `_io.pos != 0x0e ? 4 : 0` is 0 for
+    the one structure whose own stream stands at 14), which
+    contradicts what point 36 had taken. Chosen: the same for every
+    key worked out in the other stream, the arguments of a type, the
+    number of times, a terminator. Its value is worked out before the
+    plan goes to the other stream, and kept. An element of such an
+    instance that is read again, to find a value an expression names,
+    has nothing kept: what it asks of the stream of its type stays
+    refused.
+
+    **An instance asked for while it is read.** Three things were
+    refused as `instance/defined by itself`:
+    - one whose own keys ask for it: it stays refused under that name;
+    - one that only looked so: inside the type that the instance `x`
+      reads, `_root.x.y` is that type's own `y`. It is lowered: a
+      structure is named through the instance that reads it as through
+      the field that holds it (point 58), and that reading, extended,
+      is to confirm with it;
+    - one that Kaitai reads and a plan cannot: an instance of a
+      structure read inside `x` asks for `x`. Kaitai reads an instance
+      when it is asked for, so it reads `x` whole first; a plan reads
+      the instances of a structure with the structure. Refused by a
+      name of its own, `instance/asked for by what is read in it`:
+      `elf` has one.
+
+    **A member of one of two things**, `(c ? a : b).x`, is `c ? a.x :
+    b.x` wherever a number is written, not for streams alone.
+
+    Readings to confirm, besides those above:
+    - the position and the end of the stream of the type, asked inside
+      an instance read elsewhere, are those when the plan reads the
+      instance: before the field that first names it, or after the
+      sequence. Kaitai's moment is when the instance is asked for,
+      which can be later;
+    - when `io` names the very stream the type is read in, the value
+      is still the one before going there.
+
+    Four cases of one existing test counted on refusals that are
+    lifted, and now expect a plan.
+
+    Measured, by the commands of the reports, at the head of the
+    branch: of the gallery, 160 descriptions are lowered with nothing
+    left unread, where 154 were, and 21 leave 31 instances unread,
+    where 27 left 46; none more is lowered, 181. Of the descriptions
+    of the suite 304 are lowered, where 303 were, and 282
+    specifications pass, where 280 did: `instance_io_user_earlier`,
+    16 asserts of 16, and `expr_io_ternary`, 3 of 3. Of the corpus,
+    the same files are read and the engines agree on all 268; 129 give
+    every byte to a field, where 128 did, and four files give 250
+    bytes more. No line moves the wrong way.
+
+    Left, with what each would take: decoded bytes read from outside
+    the structure that decodes them (a plan that goes to a place in
+    another stream of the run, in both engines); an instance asked for
+    by what is read in it (instances read after the structure that
+    holds them is whole); an instance with no position that takes
+    bytes (when it is read is to be said; none is left in the
+    gallery); a stream as a parameter (streams as values).
 
 ## 15. References
 

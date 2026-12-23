@@ -727,23 +727,15 @@ types:
         ("one._io", "    size: 1", "lowered"),
         ("part", "    size: 1", stream),
         ("nope", "    size: 1", stream),
-        ("'part.a == 1 ? _io : part._io'", "    size: 1", stream),
+        ("'part.a == 1 ? _io : part._io'", "    size: 1", "lowered"),
         ("part._io.size", "    size: 1", stream),
         ("nope._io", "    size: 1", "expr/name not found"),
         ("one", "    size: 1", "expr/name not found"),
-        ("'many[0]._io'", "    size: 1", stream),
+        ("'many[0]._io'", "    size: 1", "lowered"),
         ("many._io", "    size: 1", "expr/array: _io"),
         ("raw._io", "    size: 1", "expr/bytes: _io"),
-        (
-            "part._io",
-            "    size: _io.size",
-            "expr/_io in what is read in another stream",
-        ),
-        (
-            "part._io",
-            "    size: _io.size - _io.pos",
-            "expr/_io in what is read in another stream",
-        ),
+        ("part._io", "    size: _io.size", "lowered"),
+        ("part._io", "    size: _io.size - _io.pos", "lowered"),
         ("part._io", "    size: 1\n    if: _io.eof", "lowered"),
     ];
     for (io, lines, expected) in cases {

@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 
 use crate::expr::Expr;
-use crate::model::{Instance, InstanceBody};
+use crate::model::{Attr, Instance, InstanceBody};
 use crate::plan::build::{ahead, at, check, field, set, slot};
 use crate::plan::{Case, Num, NumOp, Op};
 
 use super::divisions::{divides, under};
 use super::fields::nothing;
-use super::paths::{START, chain};
+use super::paths::chain;
 use super::scope::{It, Scope};
 use super::{Field, Lowerer, Missing, Reading};
 
@@ -63,8 +63,8 @@ impl Lowerer<'_> {
             }
             return;
         }
-        if scope.expanding.contains(&instance.id) {
-            self.refuse(scope, "instance/defined by itself");
+        if let Some(construct) = circular(&scope.expanding, &instance.id) {
+            self.refuse(scope, construct);
             return;
         }
         if self.wanted.insert((self.first_of(scope.ty), index)) {
@@ -145,7 +145,7 @@ impl Lowerer<'_> {
         };
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());
-        scope.away = self.away(scope, pos.as_ref(), io.as_ref());
+        scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr);
         let place = scope
             .away
             .as_ref()
@@ -274,11 +274,23 @@ impl Lowerer<'_> {
     }
 
     /// Where an instance is read: its position in the stream of its type,
-    /// or in the one that `io` names, up to the end of that stream.
-    fn away(&mut self, scope: &mut Scope, pos: Option<&Expr>, io: Option<&Expr>) -> Option<Away> {
+    /// or in the one that `io` names, up to the end of that stream. With no
+    /// position it is read where it stands, when that takes no byte.
+    fn away(
+        &mut self,
+        scope: &mut Scope,
+        pos: Option<&Expr>,
+        io: Option<&Expr>,
+        attr: &Attr,
+    ) -> Option<Away> {
+        let plain = io.and_then(|io| self.uncast(scope.ty, io));
+        let io = self.other_stream(scope.ty, plain.as_ref().or(io));
         let Some(pos) = pos else {
-            self.refuse(scope, "instance/with no position");
-            return None;
+            let stream = match io {
+                Some(io) => Some(self.named_stream(scope, io)?),
+                None => None,
+            };
+            return self.wherever(scope, stream, attr);
         };
         let pos = self.num(scope, pos);
         let checked = !matches!(pos, Num::Const(0..));
@@ -291,8 +303,7 @@ impl Lowerer<'_> {
             true => pos.clone() + start * pos.clone().at_least(0),
             false => start + pos.clone(),
         };
-        let plain = io.and_then(|io| self.uncast(scope.ty, io));
-        let Some(io) = self.other_stream(scope.ty, plain.as_ref().or(io)) else {
+        let Some(io) = io else {
             return Some(Away {
                 pos: from(self.start(scope)),
                 end: Num::Pos + Num::Left,
@@ -300,23 +311,7 @@ impl Lowerer<'_> {
                 stream: None,
             });
         };
-        // A stream is named as one, or by a computed instance.
-        let stands = |name: &str| {
-            let mut instances = self.nodes[scope.ty].ty.instances.iter();
-            instances.any(|one| one.id == name && matches!(one.body, InstanceBody::Value { .. }))
-        };
-        let named = match chain(io).as_deref() {
-            Some([.., "_io"]) => true,
-            Some([name]) => stands(name),
-            _ => false,
-        };
-        if !named {
-            self.refuse(scope, "instance/io that is not the stream of a structure");
-            return None;
-        }
-        let of = |member: &str| Expr::Member(Box::new(io.clone()), member.into());
-        let start = self.num(scope, &of(START));
-        let size = self.num(scope, &of("size"));
+        let (start, size) = self.named_stream(scope, io)?;
         Some(Away {
             pos: from(start.clone()),
             end: start.clone() + size,
@@ -350,8 +345,8 @@ impl Lowerer<'_> {
         {
             return slot(*kept);
         }
-        if scope.expanding.contains(&instance.id) {
-            return self.bad(scope, "instance/defined by itself");
+        if let Some(construct) = circular(&scope.expanding, &instance.id) {
+            return self.bad(scope, construct);
         }
         scope.expanding.push(instance.id.clone());
         let (mark, casts) = (scope.mark(), self.casts);
@@ -387,6 +382,28 @@ impl Lowerer<'_> {
         }
         value
     }
+}
+
+/// What stands in [`Scope::expanding`] while a structure that is read is
+/// handed the values it asks for from outside: no instance has this name.
+pub(super) const INSIDE: &str = "what is read in it";
+
+/// Why an instance that is being written cannot be asked for, when it is.
+///
+/// Kaitai works an instance out when it is asked for. One whose own keys
+/// ask for it, straight or through other instances, never ends: it is
+/// defined by itself. One that a structure read in it asks for is another
+/// matter: where the one that asks is an instance of that structure,
+/// Kaitai works it out later, when the outer one is read whole. A plan
+/// reads the instances of a structure with the structure, so it would need
+/// the outer one while it reads it: refused too, by a name of its own.
+pub(super) fn circular(expanding: &[String], id: &str) -> Option<&'static str> {
+    let at = expanding.iter().position(|one| one == id)?;
+    let inside = expanding[at..].iter().any(|one| one == INSIDE);
+    Some(match inside {
+        true => "instance/asked for by what is read in it",
+        false => "instance/defined by itself",
+    })
 }
 
 /// Whether a number changes as the plan reads on in the same view: it

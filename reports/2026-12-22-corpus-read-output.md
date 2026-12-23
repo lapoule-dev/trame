@@ -63,8 +63,8 @@ sizes.
 - Read in part by both: 99 with no instance left out, 14 with instances left out
 - Instances left out: 66 in 14 files; not told in 1 files; the runs differ in 0 files
 - Data: 229 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 128 of 229 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4104579 of 7220849
+- Explained whole: 129 of 229 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4104829 of 7220849
 
 ## Types
 
@@ -92,10 +92,10 @@ sizes.
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
 | `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
-| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 6 | 1 | 7126 of 10624 |
+| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 1 | 7126 of 10624 |
 | `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
-| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 2 | 1 | 2948 of 54298 |
-| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 156222 of 537387 |
+| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 1 | 1 | 2948 of 54298 |
+| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 156222 of 537387 |
 | `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 274660 of 276423 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 398 of 688 |
 | `executable/swf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 820 of 820 |
@@ -127,12 +127,12 @@ sizes.
 | `hardware/edid.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 162 of 384 |
 | `image/bmp.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 139940 of 139940 |
 | `image/dicom.ksy` | 2 | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 2672 of 2672 |
-| `image/exif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 322 of 1622 |
+| `image/exif.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 1 | 552 of 1622 |
 | `image/gif.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 104 of 104 |
 | `image/gimp_brush.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 16563 of 16563 |
 | `image/icc_4.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 1 | 1 | 372 of 61092 |
 | `image/ico.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 5114 of 5114 |
-| `image/jpeg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 2 | 3 | 20999 of 20999 |
+| `image/jpeg.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 20999 of 20999 |
 | `image/nitf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
 | `image/pcx.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 991 of 15285 |
 | `image/pcx_dcx.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 86 of 55024 |
@@ -147,8 +147,8 @@ sizes.
 | `log/systemd_journal.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `log/windows_evt_log.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 | - | - |
 | `machine_code/code_6502.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 65536 of 65536 |
-| `macos/ds_store.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 1309 of 6148 |
-| `macos/resource_fork.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 3 | 1446 of 1446 |
+| `macos/ds_store.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 1329 of 6148 |
+| `macos/resource_fork.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 1446 of 1446 |
 | `media/au.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 34 of 28144 |
 | `media/avi.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 20288 of 20288 |
 | `media/blender_blend.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | 515918 of 522112 |
@@ -337,9 +337,9 @@ sizes.
 | `image/bmp.ksy` | `fixture/fixture.bmp` | 79856 | whole | whole | yes | same | 79856 |
 | `image/dicom.ksy` | `dicom.dcm` | 254 | no match | no match | yes | - | - |
 | `image/dicom.ksy` | `src/pydicom/data/test_files/rtplan.dcm` | 2672 | whole | whole | yes | same | 2672 |
-| `image/exif.ksy` | `format/tiff/testdata/4x4.tiff` | 264 | part: 8 | part: 8 | yes | same | 134 |
-| `image/exif.ksy` | `format/tiff/testdata/sub_ifd_valid.tiff` | 32 | part: 8 | part: 8 | yes | same | 22 |
-| `image/exif.ksy` | `Lib/test/test_email/data/python.tiff` | 1326 | part: 8 | part: 8 | yes | same | 166 |
+| `image/exif.ksy` | `format/tiff/testdata/4x4.tiff` | 264 | part: 8 | part: 8 | yes | same | 239 |
+| `image/exif.ksy` | `format/tiff/testdata/sub_ifd_valid.tiff` | 32 | part: 8 | part: 8 | yes | same | 32 |
+| `image/exif.ksy` | `Lib/test/test_email/data/python.tiff` | 1326 | part: 8 | part: 8 | yes | same | 281 |
 | `image/gif.ksy` | `gif.gif` | 14 | whole | whole | yes | same | 14 |
 | `image/gif.ksy` | `gif-transparent.gif` | 42 | whole | whole | yes | same | 42 |
 | `image/gif.ksy` | `format/gif/testdata/local_color_table.gif` | 48 | whole | whole | yes | same | 48 |
@@ -385,7 +385,7 @@ sizes.
 | `log/systemd_journal.ksy` | `test_data/systemd.journal` | 8388608 | part: 3836520 | part: 3836520 | yes | over 1 MiB | - |
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | 2031616 | no match | no match | yes | - | - |
 | `machine_code/code_6502.ksy` | `bin_files/6502_functional_test.bin` | 65536 | whole | whole | yes | same | 65536 |
-| `macos/ds_store.ksy` | `samples/.DS_Store.ctf` | 6148 | part: 36 | part: 36 | yes | same | 1309 |
+| `macos/ds_store.ksy` | `samples/.DS_Store.ctf` | 6148 | part: 36 | part: 36 | yes | same | 1329 |
 | `macos/resource_fork.ksy` | `tests/data/testfile.rsrc` | 558 | part: 256 | part: 256 | yes | same | 558 |
 | `macos/resource_fork.ksy` | `tests/data/empty.rsrc` | 286 | part: 256 | part: 256 | yes | same | 286 |
 | `macos/resource_fork.ksy` | `tests/data/unicode.textClipping.rsrc` | 602 | part: 256 | part: 256 | yes | same | 602 |

@@ -11,10 +11,12 @@ use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::under;
 use super::fields::{integer, sort};
+use super::instances::circular;
 use super::names::Found;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::NEVER;
 use super::scope::{It, Scope};
+use super::streams::spread;
 
 impl Lowerer<'_> {
     /// A number that is known without reading anything.
@@ -261,6 +263,9 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Num {
+        if let Some(either) = spread(whole) {
+            return self.num(scope, &either);
+        }
         // A size is known without reading: nothing is asked of any rule.
         if name == "_sizeof" {
             let bits = self.bits_of(scope.ty, base);
@@ -299,8 +304,8 @@ impl Lowerer<'_> {
             return self.outside(scope, whole);
         }
         if matches!(base, Expr::Name(io) if io == "_io") {
-            if scope.stream.is_some() {
-                return self.bad(scope, "expr/_io in what is read in another stream");
+            if let Some(value) = self.elsewhere(scope, whole, base, name) {
+                return value;
             }
             return match name {
                 START => self.start(scope),
@@ -348,8 +353,8 @@ impl Lowerer<'_> {
             if let (false, Some(instance)) = (shadowed, instance)
                 && let InstanceBody::Value { value, .. } = &instance.body
             {
-                if scope.expanding.iter().any(|id| named(id)) {
-                    return self.bad(scope, "instance/defined by itself");
+                if let Some(construct) = circular(&scope.expanding, first) {
+                    return self.bad(scope, construct);
                 }
                 let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
                 let written = rest.iter().fold(value.clone(), member);
