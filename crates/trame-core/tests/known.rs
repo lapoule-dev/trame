@@ -264,10 +264,10 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         ("yaml", &[]),
         ("lines", &[]),
         ("record in json", &["enrich/layer"]),
-        ("names", &["enrich/composite"]),
+        ("names", &["enrich/relation"]),
         ("part known", &["enrich/opaque"]),
-        ("lists", &["enrich/composite"]),
-        ("records", &["enrich/composite"]),
+        ("lists", &["enrich/relation"]),
+        ("records", &["enrich/relation"]),
     ] {
         let all = known::all();
         let (_, library) = all.iter().find(|(known, _)| *known == name).unwrap();

@@ -555,9 +555,9 @@ fn composites_and_their_arguments_count_in_the_hash() {
 }
 
 #[test]
-fn the_lowering_refuses_a_composite_by_name() {
+fn the_lowering_refuses_a_composite_that_is_not_there_by_name() {
     let one = holding(vec![composite(Hash::of(b"a"), &[])]);
-    assert_eq!(refused(&one), ["t/_unnamed0: enrich/composite"]);
+    assert_eq!(refused(&one), ["t/_unnamed0: composite/not found"]);
 }
 
 /// Every node that may have evidence, each with it or not.

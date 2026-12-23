@@ -165,6 +165,25 @@
 //! names: nothing that Kaitai's grammar says is one. A field that holds no
 //! name at all is read as text, not as a structure ([`Reading::Text`]).
 //!
+//! A composite is a description used by its hash, which may be given
+//! types as well as values (`composite`). Each distinct list of types that
+//! a composite is given is a use: its types are written again as types of
+//! their own, named after the composite and what it is given
+//! (`list<u4be>`), with their rules and their fields. The same composite
+//! given the same types is one use wherever it is written, and its rules
+//! are called again. What is given is settled where the use is written,
+//! before anything is read: a number with the byte order of the type that
+//! writes the use, a type by what its name means there, with arguments
+//! that are constants, another composite as the use it is, a type
+//! parameter as what the use around was itself given. A composite takes
+//! nothing else from the structure around it: `_parent` is refused in its
+//! first type, and it starts at a whole byte. In a type that is given,
+//! `_parent` is the use that reads it. Every use is found before the
+//! first rule is written: composites are given to one another no more
+//! than [`MAX_GIVEN_DEPTH`] deep in a field, a library has no more than
+//! [`MAX_USES`] uses, and what is past either is refused by name. No
+//! expression names what a composite holds yet, nor its size.
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -218,6 +237,7 @@ mod bits;
 mod bytes;
 mod casts;
 mod choices;
+mod composites;
 mod constants;
 mod divisions;
 mod fields;
@@ -236,6 +256,8 @@ mod valid;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+
+pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 
 use crate::expr::Expr;
 use crate::model::{Library, Type};
@@ -513,6 +535,8 @@ struct Lowerer<'a> {
     casts: usize,
     /// What is kept while text is written.
     texts: text::Texts,
+    /// The composites of the library, and their uses.
+    composites: composites::Composites,
 }
 
 impl<'a> Lowerer<'a> {
@@ -574,7 +598,11 @@ impl<'a> Lowerer<'a> {
             again: BTreeSet::new(),
             casts: 0,
             texts: text::Texts::default(),
+            composites: composites::Composites::default(),
         };
+        // The types of every use of a composite are types like the others
+        // from here on.
+        lowerer.find_uses();
         lowerer.above = lowerer.parents();
         lowerer.read_otherwise();
         lowerer
