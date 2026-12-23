@@ -127,9 +127,10 @@ keeps the stack in order.
   source of its compiler is not ported, and how bit fields behave is read
   from its code and its tests. A worker reports what it read there, and
   what it chose where nothing settles a behaviour.
-- The integrator reads every diff, runs `cargo-mutants`, one run at a
-  time, rebases the branch on the top of the stack, writes the documents
-  and opens the PR. The PR is a draft until its mutation run is in.
+- The integrator reads every diff, rebases the branch on the top of the
+  stack, writes the documents and opens the PR. A PR that touches an engine
+  is a draft until its mutation run is in (see Tests); the integrator makes
+  those runs, one at a time.
 - What a worker had to decide is reported, and goes to section 14 of the
   brief as a reading to confirm.
 - Each worker has a worktree of its own, and each worktree a build
@@ -158,9 +159,11 @@ cargo test
 
 - A behaviour comes with its test. Break the behaviour once and watch the
   test fail; say in the PR which behaviours were checked this way.
-- For code, `cargo-mutants` does the breaking. In the files a PR touches,
-  every break it makes is caught by a test or stopped as a hang, or the PR
-  says why not.
+- For the two engines, `cargo-mutants` does the breaking: the files of
+  `trame-core/src/plan/` and of `trame-jit/src/`, and no others (decision of
+  the maintainer, 2026-12-23). In those a PR touches, every break it makes
+  is caught by a test or stopped as a hang, or the PR says why not. All
+  other code is broken by hand, as above.
 
   ```sh
   cargo install cargo-mutants --locked   # once
@@ -168,13 +171,8 @@ cargo test
   ```
 
   It does not reach rules that are held in data, such as a grammar written
-  as a plan: those are broken by hand.
-
-  `trame_core::lower` is tested from `trame-ksy`, where a structure can be
-  written as a description: add `--test-package trame-core --test-package
-  trame-ksy` to break it, with `-f 'crates/trame-core/src/lower/*.rs'`. Run `cargo test` first: before it starts, the run
-  only checks the tests of the package it breaks, and a test of the other
-  package that already fails counts every break as caught.
+  as a plan: those are broken by hand. Run `cargo test` first: a test that
+  already fails counts every break as caught.
 - A test ends on its own whatever the code does: a search has a limit.
 - Parsers and engines are tested on real bytes, not only synthetic ones.
 - Anything that recurses over untrusted input has a stated bound and a test
