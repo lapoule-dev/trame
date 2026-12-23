@@ -109,6 +109,7 @@ pub(super) fn guard(op: &mut Op) {
         }
         Op::Call { args, .. } => args.iter().for_each(|arg| divisors(arg, &mut found)),
         Op::Skip(value) | Op::Check(value) | Op::Let { value, .. } => divisors(value, &mut found),
+        Op::Make { make, .. } => make.nums().for_each(|value| divisors(value, &mut found)),
         Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => {}
     }
     if !found.is_empty() {
@@ -121,7 +122,8 @@ pub(super) fn guard(op: &mut Op) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::build::{at, num, skip, slot};
+    use crate::plan::Change;
+    use crate::plan::build::{at, decimal, held, make, num, skip, slot};
 
     /// Both numbers of a place are guarded before it is gone to, and what is
     /// read there is guarded there.
@@ -136,6 +138,22 @@ mod tests {
             at(slot(0) / slot(1), slot(2) % slot(3), inside),
         ]);
         assert_eq!(op, expected);
+    }
+
+    /// So is every number that bytes are made with.
+    #[test]
+    fn a_division_is_guarded_where_a_plan_makes_bytes() {
+        let part = Change::Between {
+            from: num(0),
+            to: slot(4) / slot(5),
+        };
+        let pieces = [held(slot(0), slot(1) / slot(2)), decimal(slot(0) % slot(3))];
+        let made = make(pieces, [part], 0, 1);
+        let mut op = made.clone();
+        guard(&mut op);
+        let nonzero = |kept| check(slot(kept).is_not(0));
+        let checks = [2, 3, 5].map(nonzero).into_iter();
+        assert_eq!(op, Op::Seq(checks.chain([made]).collect()));
     }
 
     /// A divisor that is 1 where it would be zero has nothing to check, and

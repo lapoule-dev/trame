@@ -26,7 +26,8 @@
 //! the function whose address the context holds, which makes the stream
 //! and says in the context where it is. The code holds no address of it. A
 //! function that is not in the plan is named, never pointed at: see
-//! `crate::function`.
+//! `crate::function`. Bytes are made by the host too, for `Op::Make`: see
+//! `crate::make`.
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -38,8 +39,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::collections::HashMap;
 use std::mem::{MaybeUninit, offset_of, size_of};
 use trame_core::plan::{
-    ByteSet, Decoder, Given, MAX_ARGS, MAX_DEPTH, MAX_SLOTS, NAN, Num, NumOp, Op, RUN_STEP, Rule,
-    Span, Unit,
+    ByteSet, Decoder, Given, MAX_ARGS, MAX_CHANGES, MAX_DEPTH, MAX_PIECES, MAX_SLOTS, Make, NAN,
+    Num, NumOp, Op, RUN_STEP, Rule, Span, Unit,
 };
 use trame_core::prim::{Kind, Order, Prim};
 
@@ -60,13 +61,13 @@ pub(crate) const BROKEN: i64 = -6;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 6;
+pub(crate) const LAYOUT: u32 = 7;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 7;
+pub(crate) const CODE: u32 = 8;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -91,6 +92,8 @@ pub(crate) struct Context {
     pub host: *mut (),
     /// What `NumOp::FRem` calls.
     pub remainder: Remainder,
+    /// What `Op::Make` calls.
+    pub make: Making,
     /// What the rule that last matched gives back to the one that called
     /// it. It comes last, so that no other place depends on how many numbers
     /// a rule may give. Nothing is written there before a run: a rule that
@@ -98,8 +101,8 @@ pub(crate) struct Context {
     /// those and no other.
     ///
     /// It is also where the numbers handed to a function that decodes are
-    /// left for the host ([`decoding::FUNCTION`]): what a rule gave was
-    /// taken from here before.
+    /// left for the host ([`decoding::FUNCTION`]), and those that bytes are
+    /// made with ([`Making`]): what a rule gave was taken from here before.
     pub given: MaybeUninit<[i64; MAX_SLOTS]>,
 }
 
@@ -116,6 +119,16 @@ pub(crate) type Decode = unsafe extern "C" fn(*mut Context, i64, i64, i64, i64, 
 /// The function of the host that works out `NumOp::FRem` of two numbers:
 /// Cranelift has no instruction for it. It touches nothing else.
 pub(crate) type Remainder = extern "C" fn(i64, i64) -> i64;
+
+/// The function of the host that makes bytes, `(context, address, length)
+/// -> result`. What it makes is said by so many bytes at that address of the
+/// memory of the process, which `crate::make::written` wrote and which stand
+/// among the tables of the unit; the numbers it works with are the first of
+/// `given`, in the order of `Make::nums`. It makes a stream, takes the steps
+/// that costs from `steps`, leaves how many bytes it made in the first place
+/// of `given`, and gives the address the stream starts at; or one of the
+/// negative codes. The stream being read is the same after as before.
+pub(crate) type Making = unsafe extern "C" fn(*mut Context, i64, i64) -> i64;
 
 /// What generated code asks the host to decode with.
 pub(crate) mod decoding {
@@ -189,6 +202,7 @@ const STEPS: i32 = offset_of!(Context, steps) as i32;
 const BASE: i32 = offset_of!(Context, base) as i32;
 const DECODE: i32 = offset_of!(Context, decode) as i32;
 const REMAINDER: i32 = offset_of!(Context, remainder) as i32;
+const MAKE: i32 = offset_of!(Context, make) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -202,8 +216,10 @@ const I64: types::Type = types::I64;
 const WIDE: i64 = 16;
 const _: () = assert!(WIDE as u64 == RUN_STEP);
 
-// The numbers that a function is handed have their places in `given`.
+// The numbers that a function is handed, and those that bytes are made with,
+// two for each piece and each change at most, have their places in `given`.
 const _: () = assert!(MAX_ARGS <= MAX_SLOTS);
+const _: () = assert!(2 * (MAX_PIECES + MAX_CHANGES) <= MAX_SLOTS);
 
 /// The most ranges a vector of bytes is compared with.
 const MAX_RANGES: usize = 4;
@@ -247,8 +263,9 @@ pub(crate) fn few_ranges(set: ByteSet) -> Option<(Vec<(u8, u8)>, bool)> {
 }
 
 /// What the code of a unit reads and never writes: a table for each byte set
-/// that is tested through one, and what is constant in each call of a
-/// function that decodes. They stand in the order the code refers to them.
+/// that is tested through one, what is constant in each call of a function
+/// that decodes, and what is constant in bytes to make. They stand in the
+/// order the code refers to them.
 #[derive(Default)]
 pub(crate) struct Tables {
     /// The sets, each with the place of its table.
@@ -866,6 +883,21 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let value = self.num(value, limit);
                 self.b.def_var(self.slots[*slot], value);
             }
+            Op::Make { make, pos, len } => {
+                let (address, size) = self.making(make, limit);
+                let mut signature = Signature::new(self.conv);
+                signature.params.extend([AbiParam::new(I64); 3]);
+                signature.returns.push(AbiParam::new(I64));
+                let signature = self.b.import_signature(signature);
+                let host = (self.b.ins()).load(I64, field(), self.context, MAKE);
+                let values = [self.context, address, size];
+                let call = self.b.ins().call_indirect(signature, host, &values);
+                let start = self.b.inst_results(call)[0];
+                self.settle(start, fail);
+                let made = (self.b.ins()).load(I64, field(), self.context, GIVEN);
+                self.b.def_var(self.slots[*pos], start);
+                self.b.def_var(self.slots[*len], made);
+            }
             Op::Check(value) => {
                 let value = self.num(value, limit);
                 self.guard(value, fail);
@@ -911,12 +943,25 @@ impl<'a, 'b> Emit<'a, 'b> {
     /// among the tables of the unit.
     fn function(&mut self, name: &str, args: &[Given], limit: Value) -> (Value, Value) {
         // A checked plan hands `MAX_ARGS` arguments at most.
-        for (index, arg) in args.iter().enumerate() {
-            let value = self.num(arg.num(), limit);
+        self.leave_numbers(args.iter().map(Given::num), limit);
+        self.constant(&crate::function::written(name, args))
+    }
+
+    /// The same for bytes to make.
+    fn making(&mut self, make: &Make, limit: Value) -> (Value, Value) {
+        // A checked plan has `MAX_PIECES` pieces and `MAX_CHANGES` changes
+        // at most, with two numbers each.
+        self.leave_numbers(make.nums(), limit);
+        self.constant(&crate::make::written(make))
+    }
+
+    /// Leaves these numbers in the context for the host, in their order.
+    fn leave_numbers<'n>(&mut self, nums: impl Iterator<Item = &'n Num>, limit: Value) {
+        for (index, num) in nums.enumerate() {
+            let value = self.num(num, limit);
             let place = GIVEN + 8 * index as i32;
             self.b.ins().store(field(), value, self.context, place);
         }
-        self.constant(&crate::function::written(name, args))
     }
 
     /// Makes the stream that was read before an `Op::Decode` the one being

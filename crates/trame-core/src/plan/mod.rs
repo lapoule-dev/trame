@@ -20,15 +20,27 @@
 //!   narrows it for its body. [`Op::At`] gives its body another one,
 //!   anywhere in the stream being read: it is the one operation that reads
 //!   outside the view it is in.
-//! - A **stream** is bytes that stand one after the other: the input, and
-//!   each buffer that [`Op::Decode`] fills with the bytes of its view once
-//!   decoded. A position is an **address**, and no two bytes of a run have
-//!   the same: the input has the addresses from 0 to its length, the end
-//!   included, and each stream starts one past the end of what came before
-//!   it, in the order the streams are decoded. So a span says by itself
-//!   which stream its field is in, and a place of one stream is never
-//!   taken for a place of another. A run keeps every stream it decoded,
-//!   those of what failed later included: [`Parsed::streams`].
+//! - A **stream** is bytes that stand one after the other: the input, each
+//!   buffer that [`Op::Decode`] fills with the bytes of its view once
+//!   decoded, and each that [`Op::Make`] fills. A position is an
+//!   **address**, and no two bytes of a run have the same: the input has
+//!   the addresses from 0 to its length, the end included, and each stream
+//!   starts one past the end of what came before it, in the order the run
+//!   comes to them. So a span says by itself which stream its field is in,
+//!   and a place of one stream is never taken for a place of another. A run
+//!   keeps every stream it decoded or made, those of what failed later
+//!   included: [`Parsed::streams`].
+//! - **Bytes and strings are values as two numbers**: an address and a
+//!   length, whether they were read, decoded or made. [`Op::Make`] makes
+//!   bytes while the run goes on: it joins pieces, which are constant bytes,
+//!   bytes of the run wherever they stand, one byte that is a number and
+//!   numbers written in decimal ([`Piece`]); then it changes the whole, as
+//!   often as it says: from an encoding to another, its characters in the
+//!   other order, some of its characters ([`Change`]). The result is a new
+//!   stream, and two slots take its address and its length. It reads
+//!   nothing of its view and does not move. When there is nothing to do,
+//!   as for one piece that is bytes of the run, the stream is made all the
+//!   same. A made stream was decoded from no bytes: [`Stream::is_made`].
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
 //! - A float is such a number: the 64 bits of a float of eight bytes. The
@@ -81,6 +93,18 @@
 //!   One that was not given to the engine, and one that panics, end the
 //!   run with an error, [`Error::Function`]: a choice does not go on past
 //!   it, since it says nothing of the bytes.
+//! - **Making bytes costs steps as decoding does**: one for the stream,
+//!   one for each [`RUN_STEP`] whole bytes that are joined, all pieces
+//!   together, and one for each [`RUN_STEP`] whole bytes that each change
+//!   gives. Bytes are paid for as those of a decoder that says how much it
+//!   gives: before a piece is copied, and once a change gave them, which
+//!   are a few times what it was given at most. What does not fit ends the
+//!   run, for either bound, though only the result is held once the
+//!   operation is over. It fails, with a reason ([`Unmade`]), where a piece
+//!   is not bytes of the run or not a byte, where bytes are not text in
+//!   the encoding they are read in, where an encoding cannot write a text,
+//!   and where a text has not the characters asked for. It has then cost
+//!   what was joined and changed before.
 //! - The streams of a run hold so many bytes at most, all together: the
 //!   bound of its caller, or [`most_decoded`]. A stream that would pass it
 //!   ends the run with an error, [`Error::TooMuchDecoded`]. When a stream
@@ -97,6 +121,7 @@ mod check;
 mod explain;
 mod function;
 pub mod known;
+mod make;
 mod moves;
 mod run;
 mod stream;
@@ -107,6 +132,7 @@ mod unit;
 pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
+pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
 pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Span, Work, most_steps, run, run_bounded, run_counted,
     run_with,
@@ -284,6 +310,15 @@ pub enum Op {
     /// the body must match exactly that stream: it is its view. Moves to
     /// the end of the view. Fails when the bytes cannot be decoded.
     Decode { decoder: Decoder, body: Box<Op> },
+    /// Makes bytes, which are a stream of their own, and sets two slots:
+    /// `pos` to the address of the first, then `len` to how many there are.
+    /// Does not move. Fails when they cannot be made ([`Unmade`]), and sets
+    /// neither.
+    Make {
+        make: Box<Make>,
+        pos: usize,
+        len: usize,
+    },
     /// Another rule, with its arguments. `into` has a place for each number
     /// the rule gives back: the slot that takes it, or nothing.
     Call {
@@ -355,6 +390,7 @@ impl Op {
             }
             Op::Call { args, .. } => deepest(args.iter().map(num).max()),
             Op::Let { value, .. } | Op::Skip(value) | Op::Check(value) => num(value),
+            Op::Make { make, .. } => deepest(make.nums().map(num).max()),
             // Named one by one: an operation added later that holds a
             // number must say so here.
             Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => 0,
@@ -448,6 +484,7 @@ impl Op {
             | Op::Skip(_)
             | Op::Call { .. }
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => self.clone(),
         }

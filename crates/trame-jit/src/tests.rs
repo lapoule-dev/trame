@@ -22,6 +22,7 @@ mod decode;
 mod floats;
 mod functions;
 mod limits;
+mod made;
 mod remainder;
 mod store;
 mod unsigned;

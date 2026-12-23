@@ -491,6 +491,7 @@ pub(super) fn moved(op: &Op) -> bool {
                 || default.iter().any(|body| moved(body))
         }
         Op::Let { value, .. } | Op::Check(value) => moves(value),
+        Op::Make { make, .. } => make.nums().any(moves),
         Op::At { pos, end, .. } => moves(pos) || moves(end),
         _ => false,
     }
@@ -562,5 +563,24 @@ impl Written {
             });
         }
         ops
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::build::{decimal, held, make, num, seq, slot};
+
+    /// Bytes made of numbers that change as the plan reads on are made
+    /// where they stand, and making them may fail.
+    #[test]
+    fn what_makes_bytes_is_moved_by_its_numbers() {
+        let made = |piece| make([held(slot(0), 1), piece], [], 0, 1);
+        assert!(moved(&made(held(Num::Pos, 1))));
+        assert!(moved(&seq([made(decimal(num(1) + Num::Left))])));
+        assert!(!moved(&made(decimal(slot(1) + 1))));
+        for may_check in [false, true] {
+            assert!(!fills(&made(decimal(1)), may_check));
+        }
     }
 }

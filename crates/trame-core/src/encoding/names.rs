@@ -8,8 +8,9 @@
 
 use super::Encoding;
 
-/// The names of each encoding, in capitals: those of the parts of ISO 8859
-/// that are written with its number are read by [`part`].
+/// The names of each encoding, in capitals. The first stands for it
+/// ([`first`]); the other names of the parts of ISO 8859 that are written
+/// with a number are read by [`part`].
 const NAMES: [(Encoding, &[&str]); 42] = [
     (
         Encoding::Ascii,
@@ -88,6 +89,7 @@ const NAMES: [(Encoding, &[&str]); 42] = [
     (
         Encoding::Latin1,
         &[
+            "ISO-8859-1",
             "CSISOLATIN1",
             "ISO-IR-100",
             "IBM819",
@@ -97,19 +99,26 @@ const NAMES: [(Encoding, &[&str]); 42] = [
     ),
     (
         Encoding::Iso8859_2,
-        &["CSISOLATIN2", "ISO-IR-101", "IBM1111", "WINDOWS-28592"],
+        &[
+            "ISO-8859-2",
+            "CSISOLATIN2",
+            "ISO-IR-101",
+            "IBM1111",
+            "WINDOWS-28592",
+        ],
     ),
     (
         Encoding::Iso8859_3,
-        &["CSISOLATIN3", "ISO-IR-109", "WINDOWS-28593"],
+        &["ISO-8859-3", "CSISOLATIN3", "ISO-IR-109", "WINDOWS-28593"],
     ),
     (
         Encoding::Iso8859_4,
-        &["CSISOLATIN4", "ISO-IR-110", "WINDOWS-28594"],
+        &["ISO-8859-4", "CSISOLATIN4", "ISO-IR-110", "WINDOWS-28594"],
     ),
     (
         Encoding::Iso8859_5,
         &[
+            "ISO-8859-5",
             "CYRILLIC",
             "CSISOLATINCYRILLIC",
             "ISO-IR-144",
@@ -119,6 +128,7 @@ const NAMES: [(Encoding, &[&str]); 42] = [
     (
         Encoding::Iso8859_6,
         &[
+            "ISO-8859-6",
             "ARABIC",
             "CSISOLATINARABIC",
             "ISO-IR-127",
@@ -130,6 +140,7 @@ const NAMES: [(Encoding, &[&str]); 42] = [
     (
         Encoding::Iso8859_7,
         &[
+            "ISO-8859-7",
             "GREEK",
             "GREEK8",
             "CSISOLATINGREEK",
@@ -141,21 +152,39 @@ const NAMES: [(Encoding, &[&str]); 42] = [
     ),
     (
         Encoding::Iso8859_8,
-        &["HEBREW", "CSISOLATINHEBREW", "ISO-IR-138", "WINDOWS-28598"],
+        &[
+            "ISO-8859-8",
+            "HEBREW",
+            "CSISOLATINHEBREW",
+            "ISO-IR-138",
+            "WINDOWS-28598",
+        ],
     ),
     (
         Encoding::Iso8859_9,
-        &["CSISOLATIN5", "ISO-IR-148", "WINDOWS-28599"],
+        &["ISO-8859-9", "CSISOLATIN5", "ISO-IR-148", "WINDOWS-28599"],
     ),
-    (Encoding::Iso8859_10, &["CSISOLATIN6", "ISO-IR-157"]),
-    (Encoding::Iso8859_11, &["THAI", "CSTIS620", "TIS-620"]),
-    (Encoding::Iso8859_13, &["CSISO885913", "WINDOWS-28603"]),
+    (
+        Encoding::Iso8859_10,
+        &["ISO-8859-10", "CSISOLATIN6", "ISO-IR-157"],
+    ),
+    (
+        Encoding::Iso8859_11,
+        &["ISO-8859-11", "THAI", "CSTIS620", "TIS-620"],
+    ),
+    (
+        Encoding::Iso8859_13,
+        &["ISO-8859-13", "CSISO885913", "WINDOWS-28603"],
+    ),
     (
         Encoding::Iso8859_14,
-        &["CSISO885914", "ISO-IR-199", "ISO-CELTIC"],
+        &["ISO-8859-14", "CSISO885914", "ISO-IR-199", "ISO-CELTIC"],
     ),
-    (Encoding::Iso8859_15, &["CSISO885915", "WINDOWS-28605"]),
-    (Encoding::Iso8859_16, &["CSISO885916"]),
+    (
+        Encoding::Iso8859_15,
+        &["ISO-8859-15", "CSISO885915", "WINDOWS-28605"],
+    ),
+    (Encoding::Iso8859_16, &["ISO-8859-16", "CSISO885916"]),
     (
         Encoding::Windows1250,
         &["WINDOWS-1250", "CP1250", "CSWINDOWS1250"],
@@ -268,6 +297,18 @@ pub(super) fn named(name: &str) -> Option<Encoding> {
     let said = |names: &[&str]| names.iter().any(|known| known.eq_ignore_ascii_case(name));
     let known = NAMES.iter().find(|(_, names)| said(names));
     known.map(|(encoding, _)| *encoding).or_else(|| part(name))
+}
+
+/// Every encoding.
+pub(super) fn all() -> impl Iterator<Item = Encoding> {
+    NAMES.iter().map(|(encoding, _)| *encoding)
+}
+
+/// The first name of an encoding.
+pub(super) fn first(encoding: Encoding) -> &'static str {
+    let own = |(known, _): &&(Encoding, &[&'static str])| *known == encoding;
+    let found = NAMES.iter().find(own);
+    found.expect("every encoding has a name").1[0]
 }
 
 /// The part of ISO 8859 that a name says by its number: `ISO-8859-2` with

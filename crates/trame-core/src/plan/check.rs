@@ -1,6 +1,9 @@
 //! What a plan must respect before either engine runs it.
 
-use super::{Decoder, Given, MAX_ARGS, MAX_KEY, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Rule};
+use super::{
+    Decoder, Given, MAX_ARGS, MAX_CHANGES, MAX_KEY, MAX_NESTING, MAX_PIECES, MAX_SLOTS, Num, Op,
+    Plan, Rule,
+};
 use std::cell::Cell;
 use std::fmt;
 
@@ -161,6 +164,18 @@ impl Plan {
             Op::Let { slot: index, value } => {
                 slot(*index)?;
                 num(value)
+            }
+            Op::Make { make, pos, len } => {
+                let (pieces, changes) = (make.pieces.len(), make.changes.len());
+                if pieces > MAX_PIECES {
+                    return Err(format!("made of {pieces} pieces, at most {MAX_PIECES}"));
+                }
+                if changes > MAX_CHANGES {
+                    return Err(format!("changed {changes} times, at most {MAX_CHANGES}"));
+                }
+                slot(*pos)?;
+                slot(*len)?;
+                make.nums().try_for_each(num)
             }
         }
     }

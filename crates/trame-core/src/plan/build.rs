@@ -1,6 +1,6 @@
 //! Short names to write plans by hand.
 
-use super::{ByteSet, Case, Decoder, Num, NumOp, Op};
+use super::{ByteSet, Case, Change, Decoder, Make, Num, NumOp, Op, Piece};
 use crate::prim::Prim;
 use std::ops;
 
@@ -162,6 +162,41 @@ pub fn field(field: u32, body: Op) -> Op {
     Op::Field {
         field,
         body: Box::new(body),
+    }
+}
+
+/// Bytes joined from pieces and then changed: a slot takes their address,
+/// another how many they are.
+pub fn make(
+    pieces: impl Into<Vec<Piece>>,
+    changes: impl Into<Vec<Change>>,
+    pos: usize,
+    len: usize,
+) -> Op {
+    let make = Make {
+        pieces: pieces.into(),
+        changes: changes.into(),
+    };
+    Op::Make {
+        make: Box::new(make),
+        pos,
+        len,
+    }
+}
+
+/// The bytes that stand at an address of the run, to make others of.
+pub fn held(pos: impl Into<Num>, len: impl Into<Num>) -> Piece {
+    Piece::At {
+        pos: pos.into(),
+        len: len.into(),
+    }
+}
+
+/// A number in decimal, read with a sign.
+pub fn decimal(value: impl Into<Num>) -> Piece {
+    Piece::Decimal {
+        value: value.into(),
+        signed: true,
     }
 }
 

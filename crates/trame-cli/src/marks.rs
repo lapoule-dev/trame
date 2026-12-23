@@ -98,6 +98,7 @@ impl Keeps<'_> {
             | Op::Prim { .. }
             | Op::Skip(_)
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -175,6 +176,7 @@ impl Keeps<'_> {
             | Op::Skip(_)
             | Op::Call { .. }
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => op.clone(),
         }
@@ -189,7 +191,7 @@ fn still(op: &Op) -> bool {
             cases.iter().all(|case| still(&case.body)) && default.as_deref().is_none_or(still)
         }
         Op::Field { body, .. } => still(body),
-        Op::At { .. } | Op::Ahead(_) | Op::Let { .. } | Op::Check(_) => true,
+        Op::At { .. } | Op::Ahead(_) | Op::Let { .. } | Op::Make { .. } | Op::Check(_) => true,
         // Whatever may move, and what is not looked into.
         Op::Lit(_)
         | Op::Byte(_)
