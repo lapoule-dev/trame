@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use trame_core::expr::Expr;
 use trame_core::json::json;
@@ -1125,4 +1126,60 @@ fn the_descriptions_of_the_gallery_are_lowered_with_their_values() {
         unfit(&dcmp, &values(&[("len_decompressed", "4")])),
         "header_parameters_with_io: a structure (bytes_with_io) cannot be given from outside"
     );
+}
+
+#[test]
+fn a_report_tells_apart_what_needs_values() {
+    let plain = "meta:\n  id: plain\nseq:\n  - id: a\n    type: u1\n";
+    let takes = "meta:\n  id: takes\nparams:\n  - id: n\n    type: u1\nseq:\n  - id: a\n";
+    let sized = format!("{takes}    size: n\n");
+    let own = "    size: 1\n    process: mine\n";
+    let refused = format!("{}{own}", plain.replace("    type: u1\n", ""));
+    let both = format!("{takes}{own}");
+    let files = [
+        ("a.ksy", plain),
+        ("b.ksy", &sized),
+        ("c.ksy", &refused),
+        ("d.ksy", &both),
+    ];
+    let dir = Files::new("report", &files);
+    let report = |dir: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ksy-lower"));
+        let output = command.arg(dir).arg("somewhere").output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let expected = "\
+# Descriptions lowered to plans
+
+- Source: somewhere
+- Descriptions read: 4
+- Lowered: 1 (25.0 %)
+- Lowered with nothing left unread: 1 (25.0 %)
+- Refused: 1
+- Needing values for the parameters of their first type: 2
+- Not read: 0
+
+## What stands in the way
+
+\"Alone\" counts the descriptions that nothing else stops.
+
+| Construct | Descriptions | Places | Alone |
+|---|---:|---:|---:|
+| `process/custom` | 1 | 1 | 1 |
+
+## Descriptions
+
+| Description | Rules | Fields | Instances unread | In the way |
+|---|---:|---:|---:|---|
+| `a.ksy` | 1 | 1 | 0 | |
+| `b.ksy` | | | | needs values for its parameters |
+| `c.ksy` | | | | `process/custom` |
+| `d.ksy` | | | | needs values for its parameters, `process/custom` |
+";
+    assert_eq!(report(&dir.0), expected);
+    // Nothing is said of them when there are none.
+    fs::remove_file(dir.0.join("b.ksy")).unwrap();
+    fs::remove_file(dir.0.join("d.ksy")).unwrap();
+    assert!(!report(&dir.0).contains("values"));
 }

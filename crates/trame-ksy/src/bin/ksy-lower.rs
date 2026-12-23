@@ -2,6 +2,8 @@
 //! lowered and what stood in the way, in Markdown. The directory is also
 //! where imports that start with `/` are read from, after the directories
 //! given with `-I`, in the order they are given ([`trame_ksy::args`]).
+//! It has no value to give to the parameters of a first type: a description
+//! whose first type has some is told apart from those that are refused.
 //!
 //! ```sh
 //! cargo run -p trame-ksy --bin ksy-lower -- [-I <directory>]... <directory> [where it came from]

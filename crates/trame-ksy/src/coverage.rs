@@ -2,12 +2,13 @@
 //! imported ([`render`]) and once lowered to plans ([`lowering`]). Each
 //! says how many made it, what they hold, and what stood in the way of the
 //! others, by construct. The second says too what keeps instances unread
-//! in those that are lowered.
+//! in those that are lowered, and tells apart those whose first type needs
+//! values for its parameters, which a report has none to give.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use trame_core::lower::{Field, Lowered, Reading, Unsupported};
+use trame_core::lower::{Field, Lowered, NEEDS_VALUES, Reading, Unsupported};
 use trame_core::model::Type;
 
 use crate::import::ImportError;
@@ -80,6 +81,11 @@ pub type Outcome = Result<Result<Lowered, Vec<Unsupported>>, LoadError>;
 
 /// The report for these descriptions, each with its name and what lowering
 /// it gave. `source` lines say where the descriptions came from.
+///
+/// A description whose first type has parameters is neither lowered nor
+/// refused: it needs values. What else is in its way is told with it and
+/// counted with nothing, since some of it may come from there being no
+/// value.
 pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
     let count = |of: fn(&Outcome) -> bool| outcomes.iter().filter(|(_, one)| of(one)).count();
     let lowered = count(|one| matches!(one, Ok(Ok(_))));
@@ -97,14 +103,22 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
         share(whole)
     )
     .unwrap();
-    writeln!(out, "- Refused: {}", count(|one| matches!(one, Ok(Err(_))))).unwrap();
+    writeln!(out, "- Refused: {}", count(|one| refusals(one).is_some())).unwrap();
+    // Said when there are some.
+    let needing = count(needs_values);
+    if needing > 0 {
+        let of = "values for the parameters of their first type";
+        writeln!(out, "- Needing {of}: {needing}").unwrap();
+    }
     writeln!(out, "- Not read: {}", count(|one| one.is_err())).unwrap();
 
     // For each construct: the descriptions it is in the way of, the places
     // it is found at, and the descriptions nothing else stops.
     let mut by_construct: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     for (_, outcome) in outcomes {
-        let Ok(Err(refused)) = outcome else { continue };
+        let Some(refused) = refusals(outcome) else {
+            continue;
+        };
         let constructs = constructs_of(refused);
         for construct in &constructs {
             let entry = by_construct.entry(construct).or_default();
@@ -186,8 +200,15 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
                 .unwrap();
             }
             Ok(Err(refused)) => {
-                let way = named(&constructs_of(refused));
-                writeln!(out, "| `{name}` | | | | {way} |").unwrap();
+                let mut constructs = constructs_of(refused);
+                let mut way = Vec::new();
+                if constructs.remove(NEEDS_VALUES) {
+                    way.push("needs values for its parameters".to_string());
+                }
+                if !constructs.is_empty() {
+                    way.push(named(&constructs));
+                }
+                writeln!(out, "| `{name}` | | | | {} |", way.join(", ")).unwrap();
             }
             Err(error) => {
                 let why = format!("{}: {}", error.error.construct, error.error.msg);
@@ -197,6 +218,18 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
         }
     }
     out
+}
+
+/// Whether the first type of a description has parameters, to which
+/// nothing gives a value here.
+fn needs_values(outcome: &Outcome) -> bool {
+    matches!(outcome, Ok(Err(refused)) if refused.iter().any(|one| one.construct == NEEDS_VALUES))
+}
+
+/// What a description is refused for, when it is not for want of values.
+fn refusals(outcome: &Outcome) -> Option<&Vec<Unsupported>> {
+    let refused = outcome.as_ref().ok()?.as_ref().err()?;
+    (!needs_values(outcome)).then_some(refused)
 }
 
 /// The constructs of these refusals, each once, sorted.
