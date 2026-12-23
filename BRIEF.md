@@ -153,6 +153,13 @@ adopt the `.ksy` file format as its representation.
   - layers (section 5.6) and composite nodes (section 5.7);
   - two-way semantics: every construct must serialize as well as parse;
   - evidence on every node: support, cost, trials, confidence.
+- **Kaitai's own definitions are the ground truth.** Its two public
+  repositories, the gallery of formats and its test suite, are git
+  submodules of this repository under `kaitai/`, pinned at a revision:
+  nothing of them is copied (decision of the maintainer, 2026-12-22). Every
+  definition they hold is to be read and lowered, and where the test suite
+  states the values a parser must find in given bytes, trame must find
+  them. They are used as data: definitions, bytes, values.
 - **`.ksy` is a doorway.** An importer loads gallery descriptions, which give
   ground truth for M0 and the benchmark. An exporter comes later for
   interoperability and is lossy: enrichments are dropped, or carried in
@@ -748,7 +755,7 @@ holds.
 | Step | What | Gate |
 |---|---|---|
 | 1. Model: foundations | Content hash of every node; references resolved, and what each node depends on; trame's own stored form, versioned | The 194 descriptions of the gallery, stored and read back, give the same hashes |
-| 2. Plan: all of Kaitai, read | Reading at a position, streams as values; instances in the data; bytes, strings, floats and arrays as values; division, casts; bit fields whose place depends on a value; the simple `process` | 194 descriptions of 194 lowered, all with nothing left unread, all compiled, both engines giving the same |
+| 2. Plan: all of Kaitai, read | Reading at a position, streams as values; instances in the data; bytes, strings, floats and arrays as values; division, casts; bit fields whose place depends on a value; the simple `process` | Every description of Kaitai's two repositories, the gallery (194) and the test suite (339), imported and lowered, with nothing left unread, compiled, both engines giving the same; the values the test suite states, found |
 | 3. Model: the enrichments | Stated relations, checksums, opaque regions, text, layers with their level of round trip, composites, evidence | Each enrichment of 5.2 is a node, stored and hashed |
 | 4. The enrichments, read | Relations and checksums checked; layers decoded and read again; text lowered from the model; composites called by hash | A PNG read with its checksums and its compressed data; JSON and YAML read from the model as the plans written by hand read them |
 | 5. Writing | Data that loses nothing; the reference writer; derived fields and checksums worked out again; layers at their three levels; the compiled writer | Every file of the corpus is written back byte for byte, by both engines |
@@ -1480,6 +1487,31 @@ Raised by the decision on what parsing gives (5.9):
     a composite equal to the placeholder is lost and its use names
     nothing. No known structure is affected; defining should not depend
     on what stands first.
+44. **Kaitai's repositories as the ground truth (5.2, step 2 of 11.1).**
+    Decided (2026-12-22): they are submodules, and every definition is to
+    be parsed. Readings to confirm:
+    - "parsed" is read at three levels: the description is imported into
+      the model; it is lowered to a plan that both engines run; and the
+      values the test suite states for it are found. The first measure
+      on the test suite is the report of 2026-12-22 on Kaitai's tests:
+      337 of 339 imported, 333 read with their imports, 257 lowered;
+    - of the test repository, trame's commands use the descriptions, the
+      files of bytes and the specifications of expected values. The rest
+      is tests written for each language and code of Kaitai's tools:
+      read for bit fields as 5.2 says, never run by trame;
+    - the submodules are pinned at the revisions the reports used; moving
+      one is a change of its own, with the reports made again.
+
+    Raised. Eight descriptions of the suite need what no description
+    holds: four name a `process` written outside (code that Kaitai's
+    users write in the language they generate), four a type that no
+    description defines (`ks-opaque-types`). To settle: such a `process`
+    could be a codec the caller gives by name (5.6), and such a type a
+    description found by its name; or they are listed and not counted.
+    The suite holds 156 descriptions that a parser must refuse: whether
+    trame refuses each, and where, is not measured yet. An import that
+    starts with `/` is looked for in one directory, where the suite needs
+    several.
 
 ## 15. References
 

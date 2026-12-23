@@ -13,10 +13,9 @@ right: nothing here compares the data with what another parser gives.
 ## Reproduce
 
 ```sh
-git clone https://github.com/kaitai-io/kaitai_struct_formats gallery
-git -C gallery checkout 8654656f8d7e1248714618d9c174d7a2d7f4d1c9
+git submodule update --init kaitai/formats
 cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
-cargo run -p trame-bench --bin corpus -- read corpus/manifest.tsv <store> gallery \
+cargo run -p trame-bench --bin corpus -- read corpus/manifest.tsv <store> kaitai/formats \
   > reports/2026-12-22-corpus-read-output.md
 ```
 

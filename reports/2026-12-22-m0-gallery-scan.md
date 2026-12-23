@@ -9,9 +9,8 @@ with these descriptions yet.
 ## Reproduce
 
 ```sh
-git clone https://github.com/kaitai-io/kaitai_struct_formats gallery
-git -C gallery checkout 8654656f8d7e1248714618d9c174d7a2d7f4d1c9
-cargo run -p trame-ksy --bin ksy-scan -- gallery \
+git submodule update --init kaitai/formats
+cargo run -p trame-ksy --bin ksy-scan -- kaitai/formats \
   https://github.com/kaitai-io/kaitai_struct_formats \
   > reports/2026-12-22-m0-gallery-census.md
 ```

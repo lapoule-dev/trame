@@ -39,9 +39,21 @@ pub fn name(root: &Path, path: &Path) -> String {
     parts.join("/")
 }
 
-/// The commit checked out in `root`, when it is a git work tree.
+/// The commit checked out in the git work tree that `root` is the top of,
+/// or stands directly in, as the descriptions of a repository that keeps
+/// them in one directory do. No further up: a directory that a build made
+/// somewhere inside a work tree is not at the revision of that tree. In a
+/// submodule or a linked work tree `.git` is a file that says where the
+/// directory of git is, and that is followed.
 pub fn git_revision(root: &Path) -> Option<String> {
-    let git = root.join(".git");
+    let tree = root
+        .ancestors()
+        .take(2)
+        .find(|dir| dir.join(".git").exists())?;
+    let mut git = tree.join(".git");
+    if let Ok(pointer) = fs::read_to_string(&git) {
+        git = tree.join(pointer.trim().strip_prefix("gitdir: ")?);
+    }
     let head = fs::read_to_string(git.join("HEAD")).ok()?;
     let head = head.trim();
     let Some(reference) = head.strip_prefix("ref: ") else {
@@ -144,6 +156,34 @@ mod tests {
         // A commit checked out by itself.
         write(&root.join(".git/HEAD"), "def456\n");
         assert_eq!(git_revision(&root).as_deref(), Some("def456"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_revision_of_a_submodule_is_read_where_its_git_file_points() {
+        let root = fresh("submodule");
+        let inner = root.join("kept/inside");
+        // The directory of git is elsewhere, said from the work tree.
+        write(&inner.join(".git"), "gitdir: ../../.git/modules/inside\n");
+        assert_eq!(git_revision(&inner), None);
+        write(&root.join(".git/modules/inside/HEAD"), "789abc\n");
+        assert_eq!(git_revision(&inner).as_deref(), Some("789abc"));
+        // The work tree around it has a revision of its own.
+        write(&root.join(".git/HEAD"), "000111\n");
+        assert_eq!(git_revision(&root).as_deref(), Some("000111"));
+        assert_eq!(git_revision(&inner).as_deref(), Some("789abc"));
+        // A directory that stands directly in a work tree has the revision
+        // of that tree, and one further down has none.
+        let formats = inner.join("formats");
+        let deeper = formats.join("more");
+        fs::create_dir_all(&deeper).unwrap();
+        assert_eq!(git_revision(&formats).as_deref(), Some("789abc"));
+        assert_eq!(git_revision(&deeper), None);
+        assert_eq!(git_revision(&root.join("kept")).as_deref(), Some("000111"));
+        // A file that says nothing of the kind is no git work tree.
+        write(&inner.join(".git"), "elsewhere\n");
+        assert_eq!(git_revision(&inner), None);
+        assert_eq!(git_revision(&formats), None);
         fs::remove_dir_all(&root).unwrap();
     }
 }
