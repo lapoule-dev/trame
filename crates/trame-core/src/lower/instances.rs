@@ -10,7 +10,7 @@ use crate::plan::{Case, Num, NumOp, Op};
 
 use super::divisions::{divides, under};
 use super::fields::nothing;
-use super::paths::{START, chain};
+use super::paths::chain;
 use super::scope::{It, Scope};
 use super::{Field, Lowerer, Missing, Reading};
 
@@ -300,23 +300,7 @@ impl Lowerer<'_> {
                 stream: None,
             });
         };
-        // A stream is named as one, or by a computed instance.
-        let stands = |name: &str| {
-            let mut instances = self.nodes[scope.ty].ty.instances.iter();
-            instances.any(|one| one.id == name && matches!(one.body, InstanceBody::Value { .. }))
-        };
-        let named = match chain(io).as_deref() {
-            Some([.., "_io"]) => true,
-            Some([name]) => stands(name),
-            _ => false,
-        };
-        if !named {
-            self.refuse(scope, "instance/io that is not the stream of a structure");
-            return None;
-        }
-        let of = |member: &str| Expr::Member(Box::new(io.clone()), member.into());
-        let start = self.num(scope, &of(START));
-        let size = self.num(scope, &of("size"));
+        let (start, size) = self.named_stream(scope, io)?;
         Some(Away {
             pos: from(start.clone()),
             end: start.clone() + size,

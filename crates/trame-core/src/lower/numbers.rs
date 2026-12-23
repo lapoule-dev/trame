@@ -15,6 +15,7 @@ use super::names::Found;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::NEVER;
 use super::scope::{It, Scope};
+use super::streams::spread;
 
 impl Lowerer<'_> {
     /// A number that is known without reading anything.
@@ -261,6 +262,9 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Num {
+        if let Some(either) = spread(whole) {
+            return self.num(scope, &either);
+        }
         // A size is known without reading: nothing is asked of any rule.
         if name == "_sizeof" {
             let bits = self.bits_of(scope.ty, base);

@@ -15,10 +15,10 @@
 //! One that an expression names is read before the field where it is first
 //! named. Its position counts from the start of the stream its type is read
 //! in, or of the one that `io` names: the stream of a structure above
-//! (`_root._io`, `_parent._io`), or that of a structure read before it
-//! (`header._io`). It is a field like another, that holds what is found
-//! there ([`Field::instance`]). Two fields may cover the same bytes: nothing
-//! is checked of that.
+//! (`_root._io`, `_parent._io`), that of a structure read before it
+//! (`header._io`), or one of two by a condition. It is a field like
+//! another, that holds what is found there ([`Field::instance`]). Two
+//! fields may cover the same bytes: nothing is checked of that.
 //!
 //! Kaitai reads an instance when it is asked for. One that an expression
 //! names where the sequence is read, or in an instance that is itself
@@ -264,6 +264,7 @@ mod roots;
 mod rules;
 mod scope;
 mod sizes;
+mod streams;
 mod structures;
 mod text;
 mod valid;
