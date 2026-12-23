@@ -1,7 +1,8 @@
 //! What a collection of descriptions gives, as Markdown reports: once
 //! imported ([`render`]) and once lowered to plans ([`lowering`]). Each
 //! says how many made it, what they hold, and what stood in the way of the
-//! others, by construct.
+//! others, by construct. The second says too what keeps instances unread
+//! in those that are lowered.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -104,7 +105,7 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
     let mut by_construct: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     for (_, outcome) in outcomes {
         let Ok(Err(refused)) = outcome else { continue };
-        let constructs: BTreeSet<&str> = refused.iter().map(|one| one.construct.as_str()).collect();
+        let constructs = constructs_of(refused);
         for construct in &constructs {
             let entry = by_construct.entry(construct).or_default();
             entry.0 += 1;
@@ -126,6 +127,35 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
         }
     }
 
+    // For each construct, among the descriptions that are lowered: those
+    // in which it keeps an instance unread, the instances it keeps, and
+    // the descriptions in which it is all that keeps every unread instance.
+    let mut keeping: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for (_, outcome) in outcomes {
+        let Ok(Ok(plan)) = outcome else { continue };
+        // What keeps each unread instance.
+        let kept: Vec<BTreeSet<&str>> = plan.why_unread.iter().map(constructs_of).collect();
+        let found: BTreeSet<&str> = kept.iter().flatten().copied().collect();
+        for construct in &found {
+            let only = |by: &BTreeSet<&str>| by.len() == 1 && by.contains(construct);
+            let entry = keeping.entry(construct).or_default();
+            entry.0 += 1;
+            entry.1 += kept.iter().filter(|by| by.contains(construct)).count();
+            entry.2 += usize::from(kept.iter().all(only));
+        }
+    }
+    if !keeping.is_empty() {
+        let alone = "the descriptions in which nothing else keeps an instance unread";
+        out.push_str("\n## What keeps instances unread\n\n");
+        writeln!(out, "\"Alone\" counts {alone}.\n").unwrap();
+        out.push_str("| Construct | Descriptions | Instances | Alone |\n|---|---:|---:|---:|\n");
+        let mut rows: Vec<_> = keeping.into_iter().collect();
+        rows.sort_by_key(|&(construct, (files, ..))| (std::cmp::Reverse(files), construct));
+        for (construct, (files, instances, alone)) in rows {
+            writeln!(out, "| `{construct}` | {files} | {instances} | {alone} |").unwrap();
+        }
+    }
+
     out.push_str("\n## Descriptions\n\n");
     out.push_str("| Description | Rules | Fields | Instances unread | In the way |\n");
     out.push_str("|---|---:|---:|---:|---|\n");
@@ -135,25 +165,29 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
                 plan,
                 fields,
                 unread,
+                why_unread,
                 ..
             })) => {
                 // What says that an instance was left out of a file is a
                 // field of the plan and holds no data: it is not counted.
                 let data = |field: &&Field| !matches!(field.reading, Reading::LeftOut(_));
                 let (rules, fields) = (plan.rules.len(), fields.iter().filter(data).count());
+                // What keeps its unread instances, when it has some.
+                let kept = constructs_of(why_unread.iter().flatten());
+                let way = match kept.is_empty() {
+                    true => String::new(),
+                    false => format!("{} ", named(&kept)),
+                };
                 writeln!(
                     out,
-                    "| `{name}` | {rules} | {fields} | {} | |",
+                    "| `{name}` | {rules} | {fields} | {} | {way}|",
                     unread.len()
                 )
                 .unwrap();
             }
             Ok(Err(refused)) => {
-                let constructs: BTreeSet<&str> =
-                    refused.iter().map(|one| one.construct.as_str()).collect();
-                let constructs: Vec<String> =
-                    constructs.iter().map(|one| format!("`{one}`")).collect();
-                writeln!(out, "| `{name}` | | | | {} |", constructs.join(", ")).unwrap();
+                let way = named(&constructs_of(refused));
+                writeln!(out, "| `{name}` | | | | {way} |").unwrap();
             }
             Err(error) => {
                 let why = format!("{}: {}", error.error.construct, error.error.msg);
@@ -163,6 +197,18 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
         }
     }
     out
+}
+
+/// The constructs of these refusals, each once, sorted.
+fn constructs_of<'a>(refused: impl IntoIterator<Item = &'a Unsupported>) -> BTreeSet<&'a str> {
+    let construct = |one: &'a Unsupported| one.construct.as_str();
+    refused.into_iter().map(construct).collect()
+}
+
+/// Constructs as a cell of a table names them.
+fn named(constructs: &BTreeSet<&str>) -> String {
+    let named: Vec<String> = constructs.iter().map(|one| format!("`{one}`")).collect();
+    named.join(", ")
 }
 
 #[cfg(test)]
@@ -289,12 +335,20 @@ mod tests {
 | `process/xor` | 3 | 4 | 2 |
 | `process/zlib` | 2 | 2 | 1 |
 
+## What keeps instances unread
+
+\"Alone\" counts the descriptions in which nothing else keeps an instance unread.
+
+| Construct | Descriptions | Instances | Alone |
+|---|---:|---:|---:|
+| `instance/io that is not the stream of a structure` | 1 | 1 | 1 |
+
 ## Descriptions
 
 | Description | Rules | Fields | Instances unread | In the way |
 |---|---:|---:|---:|---|
 | `whole.ksy` | 1 | 1 | 0 | |
-| `partly.ksy` | 1 | 1 | 1 | |
+| `partly.ksy` | 1 | 1 | 1 | `instance/io that is not the stream of a structure` |
 | `masked.ksy` | | | | `process/xor` |
 | `both.ksy` | | | | `process/xor`, `process/zlib` |
 | `zipped.ksy` | | | | `process/zlib` |
@@ -308,6 +362,12 @@ mod tests {
         // Nothing in the way: no table of it. Nothing read: no share.
         let report = lowering(&outcomes[..2], &[]);
         assert!(report.contains("- Lowered: 2 (100.0 %)\n"), "{report}");
+        assert!(
+            report.contains("- Refused: 0\n- Not read: 0\n\n## What keeps instances unread\n"),
+            "{report}"
+        );
+        // No instance unread: no table of that either.
+        let report = lowering(&outcomes[..1], &[]);
         assert!(
             report.contains("- Refused: 0\n- Not read: 0\n\n## Descriptions\n"),
             "{report}"
@@ -323,5 +383,100 @@ mod tests {
             report.ends_with("| not read: unknown key/attribute: sise: a\\|b c |\n"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn the_lowering_report_counts_what_keeps_instances_unread() {
+        use trame_core::lower::lower;
+        use trame_core::model::Library;
+
+        let nowhere = "    type: u1\n";
+        let elsewhere = "    io: a\n    pos: 0\n    type: u1\n";
+        let zlib = "    size: 1\n    process: zlib\n";
+        let packed = "        size: 1\n        process: zlib\n";
+        let inner =
+            format!("types:\n  inner:\n    seq:\n      - id: b\n{packed}      - id: c\n{packed}");
+        let files = [
+            ("whole", String::new()),
+            ("nowhere", format!("instances:\n  far:\n{nowhere}")),
+            // Two instances that one construct keeps.
+            (
+                "twice",
+                format!("instances:\n  far:\n{nowhere}  near:\n{nowhere}"),
+            ),
+            // Two instances, each kept by a construct of its own.
+            (
+                "mixed",
+                format!("instances:\n  far:\n{nowhere}  near:\n{elsewhere}"),
+            ),
+            // One instance that two constructs keep.
+            (
+                "double",
+                format!("instances:\n  far:\n    pos: nope\n{zlib}"),
+            ),
+            // One instance that one construct keeps, found at two places.
+            (
+                "inside",
+                format!("instances:\n  far:\n    pos: 0\n    type: inner\n{inner}"),
+            ),
+            // An instance kept by what keeps the one it needs.
+            (
+                "needing",
+                format!("instances:\n  far:\n{nowhere}  near:\n    pos: far\n    type: u1\n"),
+            ),
+            // What stops a description keeps no instance unread.
+            ("zipped", format!("  - id: b\n{zlib}")),
+        ];
+        let lowered = |(name, rest): &(&str, String)| {
+            let source = format!("meta:\n  id: {name}\nseq:\n  - id: a\n    type: u1\n{rest}");
+            let library = Library {
+                roots: vec![import(&source).unwrap()],
+                imports: vec![Vec::new()],
+            };
+            (format!("{name}.ksy"), Ok(lower(&library)))
+        };
+        let outcomes: Vec<(String, Outcome)> = files.iter().map(lowered).collect();
+        let expected = "\
+# Descriptions lowered to plans
+
+- Descriptions read: 8
+- Lowered: 7 (87.5 %)
+- Lowered with nothing left unread: 1 (12.5 %)
+- Refused: 1
+- Not read: 0
+
+## What stands in the way
+
+\"Alone\" counts the descriptions that nothing else stops.
+
+| Construct | Descriptions | Places | Alone |
+|---|---:|---:|---:|
+| `process/zlib` | 1 | 1 | 1 |
+
+## What keeps instances unread
+
+\"Alone\" counts the descriptions in which nothing else keeps an instance unread.
+
+| Construct | Descriptions | Instances | Alone |
+|---|---:|---:|---:|
+| `instance/with no position` | 4 | 6 | 3 |
+| `process/zlib` | 2 | 2 | 1 |
+| `expr/name not found` | 1 | 1 | 0 |
+| `instance/io that is not the stream of a structure` | 1 | 1 | 0 |
+
+## Descriptions
+
+| Description | Rules | Fields | Instances unread | In the way |
+|---|---:|---:|---:|---|
+| `whole.ksy` | 1 | 1 | 0 | |
+| `nowhere.ksy` | 1 | 1 | 1 | `instance/with no position` |
+| `twice.ksy` | 1 | 1 | 2 | `instance/with no position` |
+| `mixed.ksy` | 1 | 1 | 2 | `instance/io that is not the stream of a structure`, `instance/with no position` |
+| `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/zlib` |
+| `inside.ksy` | 1 | 1 | 1 | `process/zlib` |
+| `needing.ksy` | 1 | 1 | 2 | `instance/with no position` |
+| `zipped.ksy` | | | | `process/zlib` |
+";
+        assert_eq!(lowering(&outcomes, &[]), expected);
     }
 }
