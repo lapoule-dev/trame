@@ -1757,8 +1757,6 @@ const GAPS: &[&str] = &[
     "read: param bytes",
     "read: param bytes no type",
     "read: param array bytes",
-    "read: process xor list computed",
-    "read: process xor ternary",
     "read: value string used",
     "read: param string down",
     "read: param string as switch",

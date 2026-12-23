@@ -259,6 +259,65 @@ fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
     }
 }
 
+/// The key that a file gives: the bytes of the drawn fields are at known
+/// places.
+type Keyed = (&'static str, fn(&[u8]) -> Vec<u8>);
+
+/// Bytes decoded with a key that is made, or that is one of two.
+#[test]
+fn bytes_are_decoded_with_the_key_that_the_file_gives() {
+    let keys: [Keyed; 5] = [
+        ("[n, m]", |file| vec![file[0], file[1]]),
+        ("[n, 7, b[1], m]", |file| {
+            vec![file[0], 7, file[17], file[1]]
+        }),
+        ("n < 2 ? b : [m, 9]", |file| match file[0] < 2 {
+            true => file[16..19].to_vec(),
+            false => vec![file[1], 9],
+        }),
+        ("n == 0 ? [m] : n == 1 ? b : [b[2], 5]", |file| {
+            match file[0] {
+                0 => vec![file[1]],
+                1 => file[16..19].to_vec(),
+                _ => vec![file[18], 5],
+            }
+        }),
+        ("n > 0 ? [1, 2, u[0]] : b", |file| match file[0] > 0 {
+            true => vec![1, 2, file[20]],
+            false => file[16..19].to_vec(),
+        }),
+    ];
+    let mut drawn = Drawn(0x5a5a_0011_2233_4455);
+    for (key, of) in keys {
+        let parsers = parsers(&format!(
+            "{FIELDS}  - {{id: z, size: 5, process: 'xor({key})'}}\n"
+        ));
+        let mut read = 0;
+        for _ in 0..200 {
+            let mut input = drawn.input();
+            input.truncate(20 + usize::from(input[19]));
+            let secret: Vec<u8> = (0..5).map(|_| drawn.below(256) as u8).collect();
+            input.extend(&secret);
+            let Some(data) = agreed(&parsers, &input) else {
+                // The one key that asks for an element that may not be.
+                assert!(key.contains("u[0]") && input[0] > 0 && input[19] == 0);
+                continue;
+            };
+            let key = of(&input);
+            let decoded = secret.iter().zip(key.iter().cycle());
+            let decoded: String = decoded
+                .map(|(byte, key)| format!("{:02x}", byte ^ key))
+                .collect();
+            assert!(
+                data.contains(&format!(r#""z":"{decoded}""#)),
+                "{key:?} on {input:02x?}: {data}"
+            );
+            read += 1;
+        }
+        assert!(read > 100, "{key}: {read}");
+    }
+}
+
 /// The data says where the stream stands after a number of a choice: right
 /// after it, whatever its field says of its bytes.
 #[test]

@@ -83,17 +83,27 @@ impl Lowerer<'_> {
         if self.seen_as_array(scope, list) {
             return None;
         }
-        let holds = |nature| match nature {
-            Nature::Integer(span) | Nature::Integers(span) => span.within(Span::BYTE),
-            _ => false,
-        };
         let each = match items.is_empty() {
-            true => holds(self.nature_here(scope, list)),
-            false => (items.iter()).all(|item| {
-                self.byte_of_bytes(scope, item) || holds(self.nature_here(scope, item))
-            }),
+            true => match self.nature_here(scope, list) {
+                Nature::Integers(span) => span.within(Span::BYTE),
+                _ => false,
+            },
+            false => items.iter().all(|item| self.is_byte(scope, item)),
         };
         each.then_some(items)
+    }
+
+    /// Whether an expression is a number that a byte holds, whatever is
+    /// read.
+    fn is_byte(&mut self, scope: &Scope, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ternary(_, one, other) => self.is_byte(scope, one) && self.is_byte(scope, other),
+            _ if self.byte_of_bytes(scope, expr) => true,
+            _ => match self.nature_here(scope, expr) {
+                Nature::Integer(span) => span.within(Span::BYTE),
+                _ => false,
+            },
+        }
     }
 
     /// Whether a list is seen as an array of a type, where it is written or
@@ -146,7 +156,7 @@ impl Lowerer<'_> {
     }
 
     /// The bytes that a field reads when the description writes them.
-    fn bytes_written(&self, scope: &Scope, bytes: &Expr) -> Option<Vec<u8>> {
+    pub(super) fn bytes_written(&self, scope: &Scope, bytes: &Expr) -> Option<Vec<u8>> {
         let attr = match self.text_named(scope, bytes, ALIASES) {
             Some(Named::Read(place, _)) => self.attr_at(scope.ty, place),
             Some(Named::Fixed(_)) => return None,

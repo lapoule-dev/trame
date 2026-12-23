@@ -832,6 +832,7 @@ instances:
             "[b[0], q.b[1], some.last.first].index_of(6) == 1",
             Some(true),
         ),
+        ("[n < 9 ? b[0] : n, 6].index_of(5) == 0", Some(true)),
         ("[].as<bytes>.index_of(1) == -1", Some(true)),
         ("[].as<bytes>.length == 0", Some(true)),
         ("[].as<bytes>.size == 0", Some(true)),
@@ -847,6 +848,8 @@ instances:
         "n.index_of(1)",
         "[].index_of(1)",
         "[n, 2].as<u1[]>.index_of(1)",
+        "[[n], [1]].index_of(1)",
+        "[n < 9 ? b[0] : 300, 2].index_of(1)",
         "b.index_of(1, 2)",
     ] {
         let why = refused(&asking(fields, more, &format!("{asked} == 0")));
@@ -1058,6 +1061,161 @@ fn a_choice_between_arrays_of_two_sorts_of_numbers_keeps_what_each_is() {
         ("(n == 3 ? s : w).last < 0", Some(true)),
     ];
     all_hold(fields, "", &input, &conds);
+}
+
+/// Four bytes that are decoded with a key, after what the key names.
+fn keyed(key: &str, more: &str) -> String {
+    format!(
+        "meta: {{id: t, endian: le}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: salt, size: 2}}
+  - {{id: ended, terminator: 0}}
+  - {{id: p, type: held}}
+  - {{id: gone, size: 1, if: n == 9}}
+  - {{id: name, type: str, size: 1, encoding: ASCII}}
+  - {{id: fixed, contents: [6, 7]}}
+  - {{id: z, size: 4, process: 'xor({key})'{more}}}
+types:
+  held: {{seq: [{{id: k, size: 3}}]}}
+  two: {{seq: [{{id: a, type: u1}}, {{id: b, type: u2}}]}}
+instances:
+  list: {{value: '[n, 3]'}}
+  either: {{value: 'n == 2 ? salt : [n]'}}
+"
+    )
+}
+
+/// What `z` is with such a key: nothing when there is no match.
+#[track_caller]
+fn unlocked(key: &str, n: u8) -> Option<[u8; 4]> {
+    let mut input = vec![n, 0x10, 0x20, 0x31, 0x41, 0x51, 0, 0x02, 0x12, 0x22];
+    input.extend((n == 9).then_some(0x77));
+    input.extend([b'a', 6, 7, 0, 0, 0, 0]);
+    let data = read(&keyed(key, ""), &input)?;
+    let at = data.find(r#""z":""#).unwrap() + 5;
+    let byte = |at| u8::from_str_radix(&data[at..at + 2], 16).unwrap();
+    Some([0, 2, 4, 6].map(|more| byte(at + more)))
+}
+
+/// The bytes that are decoded are zeros: what is found is the key, used
+/// again from its start.
+#[test]
+fn a_key_may_be_made_of_bytes_that_are_read() {
+    for (key, wanted) in [
+        ("[n, 3]", [2, 3, 2, 3]),
+        ("[3, n, 4]", [3, 2, 4, 3]),
+        ("[n]", [2; 4]),
+        ("[1, 2, n, 5, 6]", [1, 2, 2, 5]),
+        (
+            "[salt[1], p.k.last, ended[n], fixed[1]]",
+            [0x20, 0x22, 0x51, 7],
+        ),
+        ("[n, 300 & 255].as<bytes>", [2, 44, 2, 44]),
+        ("list", [2, 3, 2, 3]),
+        // Numbers that may be none of a byte, and are.
+        ("[n + 1, n * 100]", [3, 200, 3, 200]),
+        ("[_io.pos, 1]", [17, 1, 17, 1]),
+    ] {
+        assert_eq!(unlocked(key, 2), Some(wanted), "{key}");
+    }
+    // One that is no byte in the file is no key.
+    assert_eq!(unlocked("[n * 100, 1]", 3), None);
+    assert_eq!(unlocked("[2 - n, 1]", 3), None);
+    assert_eq!(unlocked("[2 - n, 1]", 2), Some([0, 1, 0, 1]));
+    // Nor is there one where an item is not there.
+    assert_eq!(unlocked("[1, salt[n - 1]]", 2), Some([1, 0x20, 1, 0x20]));
+    assert_eq!(unlocked("[1, salt[n - 1]]", 3), None);
+}
+
+#[test]
+fn a_key_may_be_one_of_two() {
+    let salt = [0x10, 0x20, 0x10, 0x20];
+    for (key, two, three) in [
+        ("n == 2 ? salt : [1, 2]", salt, [1, 2, 1, 2]),
+        ("n == 3 ? [n, 1] : salt", salt, [3, 1, 3, 1]),
+        ("n == 2 ? [7].as<bytes> : [n]", [7; 4], [3; 4]),
+        ("either", salt, [3; 4]),
+        // Bytes that are not as they stand, of another structure, and
+        // those that the description says.
+        (
+            "n == 2 ? ended : p.k",
+            [0x31, 0x41, 0x51, 0x31],
+            [0x02, 0x12, 0x22, 0x02],
+        ),
+        ("n == 2 ? fixed : salt", [6, 7, 6, 7], salt),
+        // One of three.
+        ("n == 2 ? [n, 1] : n == 3 ? salt : [9]", [2, 1, 2, 1], salt),
+        ("n == 2 ? (n < 1 ? [9] : [n, 1]) : salt", [2, 1, 2, 1], salt),
+        // Where the stream is once the bytes are read.
+        ("_io.pos == 17 ? salt : [n]", salt, salt),
+        ("_io.pos == 13 ? salt : [n]", [2; 4], [3; 4]),
+    ] {
+        assert_eq!(unlocked(key, 2), Some(two), "{key}");
+        assert_eq!(unlocked(key, 3), Some(three), "{key}");
+    }
+    // What the side that is not taken would need is not looked for.
+    for key in [
+        "n == 3 ? salt : [salt[n - 1]]",
+        "n == 2 ? [salt[n - 1]] : n == 3 ? salt : [salt[n - 1]]",
+    ] {
+        assert_eq!(unlocked(key, 2), Some([0x20; 4]), "{key}");
+        assert_eq!(unlocked(key, 3), Some(salt), "{key}");
+        assert_eq!(unlocked(key, 9), None, "{key}");
+    }
+    // Bytes that were not read are no key, nor are none.
+    assert_eq!(unlocked("n > 2 ? gone : salt", 2), Some(salt));
+    assert_eq!(unlocked("n > 2 ? gone : salt", 3), None);
+    assert_eq!(unlocked("n > 2 ? gone : salt", 9), Some([0x77; 4]));
+}
+
+/// A type is read in what such a key gives, each element of a field that is
+/// repeated has the key made again, and so does an instance.
+#[test]
+fn what_is_decoded_with_a_key_that_is_made_is_read_as_any_bytes() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: z, size: 3, process: 'xor([n, 1])', type: two}
+  - {id: s, size: 1, process: 'xor([n + 0 == 2 ? n : s.last[0]])', repeat: expr, repeat-expr: 2}
+types:
+  two: {seq: [{id: a, type: u1}, {id: b, type: u2}]}
+instances:
+  x: {pos: 1, size: 2, process: 'xor([n, z.a])'}
+";
+    assert_eq!(
+        read(source, &[2, 7, 1, 2, 8, 9]),
+        Some(r#"{"n":2,"z":{"a":5,"b":0},"s":["0a","0b"],"x":"0504"}"#.into())
+    );
+}
+
+#[test]
+fn a_key_that_no_plan_makes_is_refused_by_name() {
+    let long = vec!["n, 1"; 33].join(", ");
+    for (key, construct) in [
+        ("[300, n]", "key that is a list of other than bytes"),
+        ("[n, -1]", "key that is a list of other than bytes"),
+        ("[n, name]", "key that is a list of other than bytes"),
+        ("[n, salt]", "key that is a list of other than bytes"),
+        ("[n, 1.5]", "key that is a list of other than bytes"),
+        ("[[n], [1]]", "key that is a list of other than bytes"),
+        ("n == 2 ? salt : name", "key that is a string"),
+        ("n == 2 ? salt : [].as<bytes>", "key of no byte"),
+        ("n == 2 ? salt : 5", "key that is bytes or something else"),
+        (
+            "n == 2 ? [300, n] : salt",
+            "key that is bytes or something else",
+        ),
+        (&format!("[{long}]"), "key of more bytes than a plan makes"),
+    ] {
+        assert_eq!(
+            refused(&keyed(key, "")),
+            [format!("t/z: process/{construct}")],
+            "{key}"
+        );
+    }
+    let most = vec!["n, 1"; 32].join(", ");
+    assert_eq!(unlocked(&format!("[{most}]"), 2), Some([2, 1, 2, 1]));
 }
 
 /// The place in a choice is written for each side, so a choice in the place
