@@ -31,10 +31,12 @@
 //! with, or 0, or -1 when the string has no such part.
 //!
 //! A constant that an instance names (`ack` for `[65, 67, 75]`) is that
-//! constant where it is compared with what is read. Two values that are
-//! read are compared with each other, or put in order, from where each
-//! is: the module `compared` says how. Two that are joined are refused
-//! unless they are compared that way.
+//! constant where it is compared with what is read, and so is one made of
+//! constants alone. Two values that are read are compared with each
+//! other, or put in order, from where each is: the module `compared` says
+//! how. Two strings that are joined, or a string with values inside, are
+//! a constant when their pieces are those of the constant: the module
+//! `made` says how.
 //!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
@@ -62,7 +64,7 @@ use crate::plan::build::{
 use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::{measured, text};
-use super::compared::{BEGIN, BYTES};
+use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, encoded};
 use super::fields::sort;
 use super::names::Found;
@@ -267,11 +269,9 @@ impl Lowerer<'_> {
             BinOp::Add => |sort| format!("expr/{sort} joined to another"),
             _ => return self.on_text(scope, op, a, b),
         };
-        let named = |side: &Expr| match side {
-            Expr::Name(_) => match self.text_named(scope, side, ALIASES)? {
-                Named::Fixed(fixed) => Some(literal(fixed)),
-                Named::Read(..) => None,
-            },
+        // A constant that is named or made, as it would be written.
+        let named = |side: &Expr| match self.text_named(scope, side, ALIASES)? {
+            Named::Fixed(fixed) if Fixed::of(side).is_none() => Some(literal(fixed)),
             _ => None,
         };
         // Against what is read: two constants are not compared here.
@@ -344,12 +344,16 @@ impl Lowerer<'_> {
                     let rest = |made: &str| Ok(made.strip_suffix(&last).map(fixed_text));
                     Some(self.which_from(scope, a, rest))
                 }
+                _ if self.is_string(scope, a) || self.is_string(scope, b) => {
+                    Some(self.which_joined(scope, a, b))
+                }
                 _ => {
                     let sort = self.text_held(scope, a);
                     let sort = sort.or_else(|| self.text_held(scope, b))?;
                     Some(self.bad(scope, format!("expr/{sort} joined to another")))
                 }
             },
+            Expr::Interp(parts) => Some(self.which_filled(scope, parts)),
             _ => None,
         }
     }
@@ -632,7 +636,11 @@ impl Lowerer<'_> {
                     _ => None,
                 }
             }
-            _ => None,
+            // What is made of what the description writes alone.
+            _ => {
+                let made = self.written_by(scope, expr, &mut { MAX_PIECES });
+                made.map(Named::Fixed)
+            }
         }
     }
 
@@ -897,7 +905,7 @@ fn fixed_text(text: &str) -> Fixed {
 }
 
 /// The sum of numbers, by halves: a plan nests a number only so deep.
-fn sum(mut terms: Vec<Num>) -> Num {
+pub(super) fn sum(mut terms: Vec<Num>) -> Num {
     while terms.len() > 1 {
         let pair = |pair: &[Num]| pair.iter().cloned().reduce(|a, b| a + b);
         terms = terms.chunks(2).filter_map(pair).collect();

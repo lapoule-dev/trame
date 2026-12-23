@@ -1051,10 +1051,10 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             "expr/a string compared with bytes",
         ),
         (r#"x.reverse == [65]"#, "expr/a string compared with bytes"),
-        (r#"(x + y) == "ab""#, "expr/a string joined to another"),
+        (r#"(x + y) < "ab""#, "expr/a string joined to another"),
         (
-            r#"(x + raw.to_s("ASCII")) == "ab""#,
-            "expr/a string joined to another",
+            r#"(x + raw.to_s("ASCII")) >= "ab""#,
+            "expr/order of a string",
         ),
         (r#"raw.to_s("KOI8-R") == "a""#, "encoding/KOI8-R"),
         (

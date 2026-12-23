@@ -243,12 +243,12 @@ fn the_specifications_of_the_suite_on_text_in_sjis_and_ibm437_are_judged() {
             assert_eq!(one.verdict, Verdict::Holds, "{one:?}");
         }
     }
-    // Seven comparisons of those strings, each a computed value. Six are
+    // Seven comparisons of those strings, each a computed value. All are
     // judged and hold. The last one makes a string of bytes, which the
-    // evaluator does not do: that is all that keeps the specification from
-    // passing.
+    // evaluator does not do: the engines do, the bytes being written in
+    // the description.
     let row = row("expr_str_encodings");
-    assert_eq!(row.outcome, Outcome::NotJudged, "{row:?}");
+    assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
     let verdict = |one: &Judged| match &one.verdict {
         Verdict::Holds => format!("{} holds", one.actual),
         Verdict::Fails(found) => format!("{} fails: {found}", one.actual),
@@ -262,7 +262,7 @@ fn the_specifications_of_the_suite_on_text_in_sjis_and_ibm437_are_judged() {
         "str3_eq_str2 holds",
         "str4_eq holds",
         "str4_gt_str_calc holds",
-        "str4_gt_str_from_bytes: evaluator: no `to_s` on array",
+        "str4_gt_str_from_bytes holds",
     ];
     assert_eq!(verdicts, expected);
     // The engines work out the two comparisons with a constant in SJIS
@@ -273,6 +273,7 @@ fn the_specifications_of_the_suite_on_text_in_sjis_and_ibm437_are_judged() {
     };
     assert_eq!(*engines("str3_eq"), Engines::Hold);
     assert_eq!(*engines("str4_eq"), Engines::Hold);
+    assert_eq!(*engines("str4_gt_str_from_bytes"), Engines::Hold);
     // The description that holds each string to a constant is read: it
     // has no asserts, and passes.
     let held = rows.iter().find(|row| row.name == "valid_eq_str_encodings");

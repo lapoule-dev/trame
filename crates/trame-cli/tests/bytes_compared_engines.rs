@@ -291,6 +291,55 @@ fn the_engines_read_a_last_element_of_no_byte_the_same() {
     }
 }
 
+#[test]
+fn the_engines_find_which_constant_a_made_string_is() {
+    // Two strings and a byte, and a field of no byte for each thing that
+    // is said of what is made of them.
+    type Said = (&'static str, fn(&str, &str, u8) -> bool);
+    let said: [Said; 8] = [
+        (r#"a + b == "ab""#, |a, b, _| format!("{a}{b}") == "ab"),
+        (r#"a + b != "ba""#, |a, b, _| format!("{a}{b}") != "ba"),
+        (r#"(a + b).reverse == "abb""#, |a, b, _| {
+            format!("{a}{b}") == "bba"
+        }),
+        (r#"a + b + a == "aba""#, |a, b, _| {
+            format!("{a}{b}{a}") == "aba"
+        }),
+        (r#"f"{a}{b}" == "ba""#, |a, b, _| format!("{a}{b}") == "ba"),
+        (r#"f"{a}-{n}" == "a-7""#, |a, _, n| {
+            format!("{a}-{n}") == "a-7"
+        }),
+        (r#"n.to_s + b == "12b""#, |_, b, n| {
+            format!("{n}{b}") == "12b"
+        }),
+        (r#"n.to_s + n.to_s == "11""#, |_, _, n| {
+            format!("{n}{n}") == "11"
+        }),
+    ];
+    let fields: String = (said.iter().zip(0..))
+        .map(|((cond, _), at)| format!("  - id: s{at}\n    size: 0\n    if: '{cond}'\n"))
+        .collect();
+    let source = described_in(
+        "ASCII",
+        &format!(
+            "seq:\n  - id: a\n    type: strz\n  - id: b\n    type: strz\n  - id: n\n    type: u1\n{fields}"
+        ),
+    );
+    let parsers = parsers(&source);
+    let words = words(b"ab", 2);
+    for (a, b) in words.iter().flat_map(|a| words.iter().map(move |b| (a, b))) {
+        for n in [1, 7, 12] {
+            let data =
+                agreed(&parsers, &[&a[..], &[0], &b[..], &[0, n]].concat()).expect("two strings");
+            let (a, b) = (str::from_utf8(a).unwrap(), str::from_utf8(b).unwrap());
+            for ((cond, holds), at) in said.iter().zip(0..) {
+                let found = data.contains(&format!("\"s{at}\":"));
+                assert_eq!(found, holds(a, b, n), "{cond} of {a:?}, {b:?}, {n}: {data}");
+            }
+        }
+    }
+}
+
 /// The directory of the submodules of Kaitai Struct, when both are there.
 fn kaitai() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
@@ -343,6 +392,40 @@ fn the_engines_read_the_files_of_the_suite_the_same() {
     assert!(
         held.ends_with(r#""records3":[{"value":"aaaa"},{"value":""}]}"#),
         "{held}"
+    );
+    // The digits of four bytes written out and joined, and a string with
+    // a number and a string inside, in descriptions written for this
+    // test, on the files that the suite reads with `bcd_user_type_be` and
+    // `expr_fstring_0`.
+    let digits: String = (1..=8)
+        .map(|digit| {
+            let (byte, shift) = ((digit + 1) / 2, 4 * (digit % 2));
+            format!("      d{digit}:\n        value: (b{byte} >> {shift}) & 15\n")
+        })
+        .collect();
+    let joined: Vec<String> = (1..=8).map(|digit| format!("d{digit}.to_s")).collect();
+    let bytes: String = (1..=4)
+        .map(|byte| format!("      - id: b{byte}\n        type: u1\n"))
+        .collect();
+    let source = described_in(
+        "ASCII",
+        &format!(
+            "seq:\n  - id: ltr\n    type: digits\n  - id: same\n    size: 0\n    if: 'ltr.as_str == \"12345678\"'\n  - id: other\n    size: 0\n    if: 'ltr.as_str == \"12345679\"'\n  - id: rest\n    size-eos: true\ntypes:\n  digits:\n    seq:\n{bytes}    instances:\n{digits}      as_str:\n        value: {}\n",
+            joined.join(" + ")
+        ),
+    );
+    let input = std::fs::read(kaitai.join("tests/src/bcd_user_type_be.bin")).unwrap();
+    let data = agreed(&parsers(&source), &input).expect("twelve bytes");
+    assert!(data.contains(r#""b4":120},"same":"","rest":"#), "{data}");
+    let source = described_in(
+        "ASCII",
+        "seq:\n  - id: seq_str\n    type: str\n    size: 5\n  - id: seq_int\n    type: u1\n  - id: int\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=97\"'\n  - id: str\n    size: 0\n    if: 'f\"abc={seq_str}\" == \"abc=foo|b\"'\n  - id: other\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=foo|b\"'\n  - id: rest\n    size-eos: true\n",
+    );
+    let input = std::fs::read(kaitai.join("tests/src/term_strz.bin")).unwrap();
+    let data = agreed(&parsers(&source), &input).expect("twelve bytes");
+    assert!(
+        data.starts_with(r#"{"seq_str":"foo|b","seq_int":97,"int":"","str":"","rest":"#),
+        "{data}"
     );
     // What the suite says of that file, in a description written for
     // this test: one byte, then three, and how they stand.

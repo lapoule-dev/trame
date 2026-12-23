@@ -293,6 +293,7 @@ mod instances;
 mod later;
 mod left_out;
 mod lists;
+mod made;
 mod names;
 mod numbers;
 mod once;
@@ -320,6 +321,7 @@ use std::fmt;
 
 pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
+pub use made::MAX_CUTS;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
 pub use work::{MAX_TRY, MAX_WORK};

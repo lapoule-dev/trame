@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_KEPT, MAX_PIECES, lower};
+use trame_core::lower::{Lowered, MAX_CUTS, MAX_KEPT, MAX_PIECES, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -949,6 +949,481 @@ seq:
         refused(&described(bytes)),
         "t/same: expr/a string compared with bytes"
     );
+}
+
+/// Strings `a` and `b`, each ended by a zero, a byte `n` and a byte
+/// `raw`, then a field `same` that is read when a condition holds. `k` is
+/// a string made of two that are written.
+fn made(encoding: &str, cond: &str) -> String {
+    let cond = cond.replace('\'', "''");
+    described_in(
+        encoding,
+        &format!(
+            "seq:\n  - id: a\n    type: strz\n  - id: b\n    type: strz\n  - id: n\n    type: u1\n  - id: raw\n    size: 1\n  - id: same\n    size: 0\n    if: '{cond}'\ninstances:\n  k:\n    value: '\"hel\" + \"lo\"'\n"
+        ),
+    )
+}
+
+/// Whether a condition holds of two strings and a byte.
+fn of_made(cond: &str, a: &str, b: &str, n: u8) -> Option<bool> {
+    let lowered = lowered(&made("UTF-8", cond));
+    let input = [a.as_bytes(), &[0], b.as_bytes(), &[0, n, b'r']].concat();
+    holds_in(&lowered, &input)
+}
+
+#[test]
+fn two_strings_joined_are_a_constant_when_they_are_its_head_and_its_tail() {
+    let is = |a: &str, b: &str| of_made(r#"a + b == "abc""#, a, b, 0);
+    assert_eq!(is("ab", "c"), Some(true));
+    assert_eq!(is("a", "bc"), Some(true));
+    assert_eq!(is("abc", ""), Some(true));
+    assert_eq!(is("", "abc"), Some(true));
+    assert_eq!(is("ab", "d"), Some(false));
+    assert_eq!(is("ab", ""), Some(false));
+    assert_eq!(is("abc", "c"), Some(false));
+    assert_eq!(is("b", "c"), Some(false));
+    assert_eq!(is("bc", "a"), Some(false));
+    assert_eq!(is("", ""), Some(false));
+    assert_eq!(of_made(r#"a + b == """#, "", "", 0), Some(true));
+    assert_eq!(of_made(r#"a + b == """#, "a", "", 0), Some(false));
+    assert_eq!(of_made(r#"a + b != "abc""#, "ab", "c", 0), Some(false));
+    assert_eq!(of_made(r#"a + b != "abc""#, "ab", "d", 0), Some(true));
+    assert_eq!(of_made(r#""abc" == a + b"#, "a", "bc", 0), Some(true));
+    // Each piece is the head of one constant and the tail of another.
+    let either = r#"a + b == "ab" or a + b == "ba""#;
+    assert_eq!(of_made(either, "a", "b", 0), Some(true));
+    assert_eq!(of_made(either, "b", "a", 0), Some(true));
+    assert_eq!(of_made(either, "a", "a", 0), Some(false));
+    assert_eq!(of_made(either, "ba", "", 0), Some(true));
+    // More than two, joined either way round, and a piece that is written.
+    assert_eq!(of_made(r#"a + b + a == "abcab""#, "ab", "c", 0), Some(true));
+    assert_eq!(
+        of_made(r#"a + b + a == "abcab""#, "ab", "d", 0),
+        Some(false)
+    );
+    assert_eq!(
+        of_made(r#"a + (b + a) == "abcab""#, "ab", "c", 0),
+        Some(true)
+    );
+    assert_eq!(
+        of_made(r#"a + (b + a) == "abcab""#, "a", "c", 0),
+        Some(false)
+    );
+    assert_eq!(
+        of_made(r#"a + "-" + b == "ab-c""#, "ab", "c", 0),
+        Some(true)
+    );
+    assert_eq!(
+        of_made(r#"a + "-" + b == "ab-c""#, "ab-", "c", 0),
+        Some(false)
+    );
+    // What is done with the two joined.
+    assert_eq!(
+        of_made(r#"(a + b).reverse == "cba""#, "ab", "c", 0),
+        Some(true)
+    );
+    assert_eq!(
+        of_made(r#"(a + b).reverse == "cba""#, "c", "ba", 0),
+        Some(false)
+    );
+    // A constant made of constants, and one that an instance names.
+    assert_eq!(of_made("a + b == k", "he", "llo", 0), Some(true));
+    assert_eq!(of_made("a + b == k", "he", "lo", 0), Some(false));
+    // A constant is cut between two characters, not between two bytes.
+    assert_eq!(of_made(r#"a + b == "éa""#, "é", "a", 0), Some(true));
+    assert_eq!(of_made(r#"a + b == "éa""#, "", "éa", 0), Some(true));
+    let halves = lowered(&made("UTF-8", r#"a + b == "éa""#));
+    assert_eq!(holds_in(&halves, b"\xc3\0\xa9a\0\0r"), Some(false));
+    // The fields say which constant they are: nothing else is kept.
+    assert_eq!(halves.plan.rules[0].slots, 2);
+    // Three pieces: which constant the first two are is kept once.
+    let three = lowered(&made("UTF-8", r#"a + b + a == "abcab""#));
+    assert_eq!(three.plan.rules[0].slots, 3);
+    // Not where it is looked at once: no constant is cut in one way only
+    // but the one of no character.
+    let none = lowered(&made("UTF-8", r#"a + b + a == """#));
+    assert_eq!(holds_in(&none, b"\0\0\0r"), Some(true));
+    assert_eq!(holds_in(&none, b"\0b\0\0r"), Some(false));
+    assert_eq!(none.plan.rules[0].slots, 2);
+    // Pieces that are made themselves.
+    let is = |cond: &str| of_made(cond, "ab", "c", 0);
+    assert_eq!(is(r#"raw.to_s("ASCII") + a == "rab""#), Some(true));
+    assert_eq!(is(r#"raw.to_s("ASCII") + a == "ab""#), Some(false));
+    assert_eq!(is(r#"a.substring(0, 1) + b == "ac""#), Some(true));
+    assert_eq!(is(r#"a.substring(0, 1) + b == "abc""#), Some(false));
+    assert_eq!(is(r#"a.reverse + b == "bac""#), Some(true));
+    let twice = r#"raw.to_s("ASCII") + raw.to_s("ASCII") == "rr""#;
+    assert_eq!(is(twice), Some(true));
+    let parts = r#"a.substring(1, 2) + a.substring(0, 1) == "ba""#;
+    assert_eq!(is(parts), Some(true));
+    assert_eq!(is(r#"a.reverse + a.reverse == "baba""#), Some(true));
+    // A choice of types is made on the two joined.
+    let choice = |cases: &str| {
+        described(&format!(
+            "seq:\n  - id: a\n    type: strz\n  - id: b\n    type: strz\n  - id: body\n    type:\n      switch-on: a + b\n      cases:\n{cases}"
+        ))
+    };
+    let chosen = lowered(&choice("        '\"ab\"': u1\n        '\"abc\"': u2\n"));
+    assert_eq!(
+        data_of(&chosen, b"a\0b\x007"),
+        r#"{"a":"a","b":"b","body":55}"#
+    );
+    assert_eq!(
+        data_of(&chosen, b"a\0bc\x0078"),
+        r#"{"a":"a","b":"bc","body":14391}"#
+    );
+    assert_eq!(data_of(&chosen, b"a\0c\x0078"), r#"{"a":"a","b":"c"}"#);
+    // What two strings joined are not compared with, and what is not two
+    // strings.
+    assert_eq!(
+        refused(&choice("        '[97]': u1\n")),
+        "t/body: expr/a string compared with bytes"
+    );
+    for (cond, expected) in [
+        ("a + b == [97]", "expr/a string compared with bytes"),
+        (r#"a + raw == "abr""#, "expr/bytes compared with a string"),
+        (r#"a + n == "ab""#, "expr/a number compared with a string"),
+        (r#"raw + raw == "rr""#, "expr/bytes joined to another"),
+        (
+            r#"n + n == "2""#,
+            "expr/a computed value compared with a string",
+        ),
+        (r#"a + b < "abc""#, "expr/a string joined to another"),
+        ("(a + b).length == 3", "expr/method: length"),
+    ] {
+        let refusal = refused(&made("UTF-8", cond));
+        assert_eq!(refusal, format!("t/same: {expected}"), "{cond}");
+    }
+}
+
+#[test]
+fn numbers_written_as_text_are_joined() {
+    let is = |cond: &str, n: u8| of_made(cond, "", "", n);
+    assert_eq!(is(r#"n.to_s + n.to_s == "9999""#, 99), Some(true));
+    assert_eq!(is(r#"n.to_s + n.to_s == "9999""#, 9), Some(false));
+    assert_eq!(is(r#"n.to_s + n.to_s == "99""#, 9), Some(true));
+    // One constant, cut at two places that each write two numbers.
+    let two = r#"n.to_s + (n + 9).to_s == "110""#;
+    assert_eq!(is(two, 1), Some(true));
+    assert_eq!(is(two, 11), Some(false));
+    assert_eq!(is(r#"n.to_s + (n - 11).to_s == "110""#, 11), Some(true));
+    assert_eq!(is(r#"a + n.to_s == "7""#, 7), Some(true));
+    assert_eq!(is(r#"a + n.to_s == "7""#, 8), Some(false));
+    // The digits of a number in two bytes, as the suite joins them.
+    let digits = described(
+        "seq:\n  - id: b1\n    type: u1\n  - id: b2\n    type: u1\n  - id: same\n    size: 0\n    if: 'd1.to_s + d2.to_s + d3.to_s + d4.to_s == \"0420\"'\ninstances:\n  d1:\n    value: b1 >> 4\n  d2:\n    value: b1 & 15\n  d3:\n    value: b2 >> 4\n  d4:\n    value: b2 & 15\n",
+    );
+    let digits = lowered(&digits);
+    assert_eq!(holds_in(&digits, &[0x04, 0x20]), Some(true));
+    assert_eq!(holds_in(&digits, &[0x04, 0x21]), Some(false));
+    assert_eq!(holds_in(&digits, &[0x14, 0x20]), Some(false));
+    // A digit above nine is two characters: the four are not these.
+    assert_eq!(holds_in(&digits, &[0x04, 0x2a]), Some(false));
+    // Two fields, and what is kept once: which constant each side of
+    // the three joins is, and the three numbers that more than one
+    // constant may write.
+    assert_eq!(digits.plan.rules[0].slots, 2 + 2 * 3 + 3);
+}
+
+#[test]
+fn a_string_with_values_inside_is_its_pieces_joined() {
+    let is = |cond: &str, n: u8| of_made(cond, "ab", "c", n);
+    assert_eq!(is(r#"f"{a}{b}" == "abc""#, 0), Some(true));
+    assert_eq!(is(r#"f"{a}{b}" == "abd""#, 0), Some(false));
+    assert_eq!(is(r#"f"{a}-{b}" == "ab-c""#, 0), Some(true));
+    assert_eq!(is(r#"f"{a}" == "ab""#, 0), Some(true));
+    assert_eq!(is(r#"f"{a}" != "ab""#, 0), Some(false));
+    assert_eq!(is(r#"f"<{b}>" == "<c>""#, 0), Some(true));
+    // A whole number is written as `to_s` writes it.
+    assert_eq!(is(r#"f"{n}" == "99""#, 99), Some(true));
+    assert_eq!(is(r#"f"{n}" == "99""#, 98), Some(false));
+    assert_eq!(is(r#"f"{a}-{n}" == "ab-99""#, 99), Some(true));
+    assert_eq!(is(r#"f"{a}-{n}" == "ab-99""#, 9), Some(false));
+    assert_eq!(is(r#"f"{n + 1}" == "100""#, 99), Some(true));
+    assert_eq!(is(r#"f"{n}{n}" == "77""#, 7), Some(true));
+    // A string made inside, and one that an instance names.
+    assert_eq!(is(r#"f"{a + b}!" == "abc!""#, 0), Some(true));
+    assert_eq!(is(r#"f"{a.reverse}" == "ba""#, 0), Some(true));
+    assert_eq!(is(r#"f"{a.substring(0, 1)}!" == "a!""#, 0), Some(true));
+    assert_eq!(is(r#"f"{n.to_s}" == "7""#, 7), Some(true));
+    assert_eq!(is(r#"f"{k}{b}" == "helloc""#, 0), Some(true));
+    // Nothing inside, or only what is written: a constant.
+    assert_eq!(is(r#"f"" == """#, 0), Some(true));
+    assert_eq!(is(r#"f"abc" == "abc""#, 0), Some(true));
+    assert_eq!(is(r#"f"abc" == "abd""#, 0), Some(false));
+    assert_eq!(is(r#"f"abc".length == 3"#, 0), Some(true));
+    assert_eq!(
+        lowered(&made("UTF-8", r#"f"ab" == "ab""#)).plan.rules[0].slots,
+        0
+    );
+    // A choice of types is made on it.
+    let choice = |on: &str| {
+        lowered(&described(&format!(
+            "seq:\n  - id: n\n    type: u1\n  - id: body\n    type:\n      switch-on: '{on}'\n      cases:\n        '\"\"': u1\n        '\"n=7\"': u2\n"
+        )))
+    };
+    assert_eq!(data_of(&choice("f\"\""), b"\x0778"), r#"{"n":7,"body":55}"#);
+    assert_eq!(
+        data_of(&choice("f\"n={n}\""), b"\x0778"),
+        r#"{"n":7,"body":14391}"#
+    );
+    assert_eq!(data_of(&choice("f\"n={n}\""), b"\x0878"), r#"{"n":8}"#);
+    // What is neither a string nor a number is refused as what it is.
+    for (cond, expected) in [
+        (r#"f"{raw}" == "r""#, "expr/bytes: to_s"),
+        (r#"f"{a}" == [97]"#, "expr/a string compared with bytes"),
+        (r#"f"{a}" == 1"#, "expr/string with values inside"),
+    ] {
+        let refusal = refused(&made("UTF-8", cond));
+        assert_eq!(refusal, format!("t/same: {expected}"), "{cond}");
+    }
+}
+
+#[test]
+fn what_is_made_of_constants_alone_is_a_constant() {
+    let is = |cond: &str, a: &str| of_made(cond, a, "", 0);
+    assert_eq!(is(r#"("ab" + "cd").length == 4"#, ""), Some(true));
+    assert_eq!(is(r#"("ab" + "cd").length == 5"#, ""), Some(false));
+    assert_eq!(is(r#"("ab" + "cd").reverse == "dcba""#, ""), Some(true));
+    assert_eq!(is(r#"("ab" + "cd").reverse == "abcd""#, ""), Some(false));
+    assert_eq!(
+        is(r#"("ab" + "cd").substring(1, 3) == "bc""#, ""),
+        Some(true)
+    );
+    assert_eq!(
+        is(r#"("ab" + "cd").substring(1, 3) == "ab""#, ""),
+        Some(false)
+    );
+    assert_eq!(is(r#"("ab" + "cd").substring(1, 1) == """#, ""), Some(true));
+    assert_eq!(is(r#"("12" + "34").to_i == 1234"#, ""), Some(true));
+    assert_eq!(is(r#"("12" + "34").to_i + 1 == 1235"#, ""), Some(true));
+    assert_eq!(is(r#""ab".reverse.reverse + "c" == "abc""#, ""), Some(true));
+    // Through the instances that name it, alone or in what is made.
+    assert_eq!(is("k.length == 5", ""), Some(true));
+    assert_eq!(is(r#"k.reverse == "olleh""#, ""), Some(true));
+    assert_eq!(is(r#"k.substring(1, 4) == "ell""#, ""), Some(true));
+    assert_eq!(is(r#"(k + "!").length == 6"#, ""), Some(true));
+    assert_eq!(is(r#"(k + k).reverse == "olleholleh""#, ""), Some(true));
+    assert_eq!(is(r#"(k + k).substring(4, 6) == "oh""#, ""), Some(true));
+    assert_eq!(is(r#"a == k + "!""#, "hello!"), Some(true));
+    assert_eq!(is(r#"a == k + "!""#, "hello"), Some(false));
+    // Compared with what is read, and put in order with it.
+    assert_eq!(is("a == k", "hello"), Some(true));
+    assert_eq!(is("a == k", "hellp"), Some(false));
+    assert_eq!(is("a < k", "hell"), Some(true));
+    assert_eq!(is("a < k", "help"), Some(false));
+    assert_eq!(is(r#"a == "ab".reverse"#, "ba"), Some(true));
+    assert_eq!(is(r#"a == "ab".reverse"#, "ab"), Some(false));
+    assert_eq!(is(r#"a > ("b" + "c")"#, "bd"), Some(true));
+    assert_eq!(is(r#"a > ("b" + "c")"#, "bb"), Some(false));
+    // Bytes that are written, read as text.
+    assert_eq!(is(r#"[97, 98].to_s("ASCII") == a"#, "ab"), Some(true));
+    assert_eq!(is(r#"[97, 98].to_s("ASCII") == a"#, "abc"), Some(false));
+    assert_eq!(is(r#"[97, 98].to_s("ASCII").length == 2"#, ""), Some(true));
+    assert_eq!(
+        is(r#"[0xc3, 0xa9].to_s("UTF-8").length == 1"#, ""),
+        Some(true)
+    );
+    assert_eq!(
+        is(r#"[0xc3, 0xa9].to_s("UTF-8") + "a" == a"#, "éa"),
+        Some(true)
+    );
+    // Nothing is kept for a constant.
+    let constant = lowered(&made("UTF-8", r#"("ab" + "cd").reverse == "dcba""#));
+    assert_eq!(constant.plan.rules[0].slots, 0);
+    // A part that the string does not have is not made: it is asked as
+    // a part of a string that is written is, and has no answer.
+    let lacking = lowered(&made("UTF-8", r#"("ab" + "cd").substring(1, 9) == "bcd""#));
+    assert_eq!(data_of(&lacking, b"\0\0\0r"), "no match");
+    // Bytes that are not text in the encoding are not made.
+    let refusal = refused(&made("UTF-8", r#"[0xc3].to_s("UTF-8").length == 1"#));
+    assert_eq!(refusal, "t/same: expr/method: length");
+}
+
+/// Instances that each join the one below so many times, the first of
+/// them joining `leaf`.
+fn joined_over(leaf: &str, levels: usize, times: usize) -> String {
+    let mut instances = String::from("instances:\n");
+    for level in 0..levels {
+        let below = match level {
+            0 => leaf.to_string(),
+            _ => format!("p{}", level - 1),
+        };
+        let joined = vec![below; times].join(" + ");
+        instances += &format!("  p{level}:\n    value: '{}'\n", joined.replace('\'', "''"));
+    }
+    instances
+}
+
+#[test]
+fn a_constant_is_made_of_so_many_pieces_and_no_more() {
+    // Thirty-two strings and the thirty-one joins between them are what
+    // is looked at; one more string is two more.
+    assert_eq!(MAX_PIECES, 64);
+    let long = |strings: usize| {
+        let joined = vec!["\"a\""; strings].join(" + ");
+        made("UTF-8", &format!("({joined}).length == {strings}"))
+    };
+    assert_eq!(holds_in(&lowered(&long(32)), b"\0\0\0r"), Some(true));
+    assert_eq!(refused(&long(33)), "t/same: expr/method: length");
+    // Far more pieces than could be looked at one by one: 16 to the power
+    // of 8.
+    let deep = |cond: &str| {
+        let instances = joined_over("\"a\"", 8, 16);
+        described(&format!(
+            "seq:\n  - id: same\n    size: 0\n    if: '{cond}'\n{instances}"
+        ))
+    };
+    assert_eq!(
+        refused(&deep("p7.length == 1")),
+        "t/same: expr/method: length"
+    );
+    assert_eq!(
+        refused(&deep("p7 == \"a\"")),
+        "t/same: expr/a string joined from more than 64 pieces"
+    );
+}
+
+#[test]
+fn the_constants_of_a_joined_string_are_cut_in_so_many_ways_and_no_more() {
+    assert_eq!(MAX_CUTS, 256);
+    // A constant of 255 characters is cut at 256 places.
+    let long = |length: usize| {
+        let constant = "ab".repeat(length).split_at(length).0.to_string();
+        (made("UTF-8", &format!("a + b == \"{constant}\"")), constant)
+    };
+    let (source, constant) = long(255);
+    let most = lowered(&source);
+    let (head, tail) = constant.split_at(100);
+    let input = |a: &str, b: &str| [a.as_bytes(), &[0], b.as_bytes(), &[0, 0, b'r']].concat();
+    assert_eq!(holds_in(&most, &input(head, tail)), Some(true));
+    assert_eq!(holds_in(&most, &input(tail, head)), Some(false));
+    assert_eq!(holds_in(&most, &input("", &constant)), Some(true));
+    let expected = "t/same: expr/a joined string compared with constants cut in more than 256 ways";
+    assert_eq!(refused(&long(256).0), expected);
+    // The heads of a constant are cut again where the head is joined
+    // itself: 22 heads of 0 to 21 characters are cut in 253 ways, and 23
+    // in 276.
+    let nested = |length: usize| {
+        let constant = "ab".repeat(length).split_at(length).0.to_string();
+        made("UTF-8", &format!("a + b + a == \"{constant}\""))
+    };
+    let twice = lowered(&nested(21));
+    assert_eq!(
+        holds_in(&twice, &input("aba", "bababababababab")),
+        Some(true)
+    );
+    assert_eq!(
+        holds_in(&twice, &input("aba", "babababababababa")),
+        Some(false)
+    );
+    assert_eq!(refused(&nested(22)), expected);
+}
+
+#[test]
+fn joins_through_instances_end_with_a_refusal() {
+    // A choice on a string joined from 4 to the power of 8 pieces that
+    // are read: every join asks its two sides, until the work that a
+    // lowering may take is spent.
+    let instances = joined_over("x", 8, 4);
+    let source = described(&format!(
+        "seq:\n  - id: x\n    type: str\n    size: 1\n  - id: body\n    type:\n      switch-on: p7\n      cases:\n        '\"aaaa\"': u1\n{instances}"
+    ));
+    let refusal = refused(&source);
+    assert!(refusal.starts_with("t/body: work/more than "), "{refusal}");
+    // Each way to cut a constant is work: a thousand pieces against a
+    // constant of eight characters are refused for that, before the
+    // slots that their joins would take are counted.
+    let instances = joined_over("x", 5, 4);
+    let source = described(&format!(
+        "seq:\n  - id: x\n    type: str\n    size: 1\n  - id: body\n    type:\n      switch-on: p4\n      cases:\n        '\"abababab\"': u1\n{instances}"
+    ));
+    let refusal = refused(&source);
+    assert!(refusal.starts_with("t/body: work/more than "), "{refusal}");
+    // Three levels of two are eight pieces, and seven joins.
+    let instances = joined_over("x", 3, 2);
+    let source = described(&format!(
+        "seq:\n  - id: x\n    type: str\n    size: 1\n  - id: body\n    type:\n      switch-on: p2\n      cases:\n        '\"aaaaaaaa\"': u1\n        '\"bbbbbbbb\"': u2\n{instances}"
+    ));
+    let lowered = lowered(&source);
+    assert_eq!(data_of(&lowered, b"a7"), r#"{"x":"a","body":55}"#);
+    assert_eq!(data_of(&lowered, b"b78"), r#"{"x":"b","body":14391}"#);
+    assert_eq!(data_of(&lowered, b"c78"), r#"{"x":"c"}"#);
+    // Numbers added through as many instances are no string: they are
+    // not looked at one by one to know it.
+    let instances = joined_over("n", 8, 16);
+    let source = described(&format!(
+        "seq:\n  - id: n\n    type: u1\n  - id: same\n    size: 0\n    if: 'p7 + p7 == \"a\"'\n{instances}"
+    ));
+    assert_eq!(
+        refused(&source),
+        "t/same: expr/a computed value compared with a string"
+    );
+}
+
+#[test]
+fn what_the_suite_says_of_strings_that_are_made_holds_on_its_files() {
+    let Some(suite) = suite() else {
+        return;
+    };
+    // Descriptions written for this test, on the files that the suite
+    // reads with `bcd_user_type_be` and `expr_fstring_0`.
+    let digits: String = (1..=8)
+        .map(|digit| {
+            let (byte, shift) = ((digit + 1) / 2, 4 * (digit % 2));
+            format!("      d{digit}:\n        value: (b{byte} >> {shift}) & 15\n")
+        })
+        .collect();
+    let joined = |order: &[usize]| {
+        let written: Vec<String> = order.iter().map(|digit| format!("d{digit}.to_s")).collect();
+        written.join(" + ")
+    };
+    let (ltr, rtl) = ([1, 2, 3, 4, 5, 6, 7, 8], [8, 7, 6, 5, 4, 3, 2, 1]);
+    let bytes: String = (1..=4)
+        .map(|byte| format!("      - id: b{byte}\n        type: u1\n"))
+        .collect();
+    let ty = |name: &str, order: &[usize]| {
+        let joined = joined(order);
+        format!(
+            "  {name}:\n    seq:\n{bytes}    instances:\n{digits}      as_str:\n        value: {joined}\n"
+        )
+    };
+    let rest = format!(
+        "seq:\n  - id: ltr\n    type: ltr\n  - id: rtl\n    type: rtl\n  - id: zero\n    type: ltr\n  - id: same\n    size: 0\n    if: 'ltr.as_str == \"12345678\" and rtl.as_str == \"87654321\" and zero.as_str == \"00123456\"'\n  - id: other\n    size: 0\n    if: 'ltr.as_str == \"12345679\" or rtl.as_str == \"12345678\" or zero.as_str == \"123456\"'\ntypes:\n{}{}",
+        ty("ltr", &ltr),
+        ty("rtl", &rtl)
+    );
+    let lowered_digits = lowered(&described(&rest));
+    let input = std::fs::read(suite.join("src/bcd_user_type_be.bin")).unwrap();
+    assert_eq!(
+        input,
+        [
+            0x12, 0x34, 0x56, 0x78, 0x12, 0x34, 0x56, 0x78, 0, 0x12, 0x34, 0x56
+        ]
+    );
+    let data = data_of(&lowered_digits, &input);
+    assert!(data.ends_with(r#""b4":86},"same":""}"#), "{data}");
+    // Four bytes, eight numbers, and which constant each side of seven
+    // joins is.
+    assert_eq!(lowered_digits.plan.rules[1].slots, 4 + 8 + 2 * 7);
+
+    let input = std::fs::read(suite.join("src/term_strz.bin")).unwrap();
+    assert_eq!(&input[..6], b"foo|ba");
+    let is = |cond: &str| {
+        let cond = cond.replace('\'', "''");
+        let rest = format!(
+            "seq:\n  - id: seq_str\n    type: str\n    size: 5\n  - id: seq_int\n    type: u1\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        );
+        holds_in(&lowered(&described(&rest)), &input)
+    };
+    assert_eq!(is(r#"f"" == """#), Some(true));
+    assert_eq!(is(r#"f"abc" == "abc""#), Some(true));
+    assert_eq!(is(r#"f"abc={123}" == "abc=123""#), Some(true));
+    assert_eq!(is(r#"f"abc={'foo'}" == "abc=foo""#), Some(true));
+    assert_eq!(is(r#"f"abc={seq_int}" == "abc=97""#), Some(true));
+    assert_eq!(is(r#"f"abc={seq_int}" == "abc=98""#), Some(false));
+    assert_eq!(is(r#"f"abc={seq_str}" == "abc=foo|b""#), Some(true));
+    assert_eq!(is(r#"f"abc={seq_str}" == "abc=foo|c""#), Some(false));
 }
 
 /// The directory of Kaitai's test suite, when it is there.
