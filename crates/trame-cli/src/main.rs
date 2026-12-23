@@ -1,8 +1,10 @@
 //! `trame`: what files hold, from the description of their format.
 //!
 //! ```sh
-//! trame parse [--engine NAME] [-I DIR]... [--root DIR] DESCRIPTION FILE...
-//! trame check [--engine NAME] [-I DIR]... [--root DIR] DESCRIPTION FILE...
+//! trame parse [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
+//!             DESCRIPTION FILE...
+//! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
+//!             DESCRIPTION FILE...
 //! ```
 //!
 //! An import that starts with `/` is looked for in the directories given
@@ -10,6 +12,14 @@
 //! option that the user guide of Kaitai Struct names for its compiler
 //! (section 7.4); it is given once for each directory. No import leaves
 //! these directories and the root.
+//!
+//! `--param` gives a value to a parameter of the first type, by its name;
+//! it is given once for each parameter that the type has, and what comes
+//! after the first `=` is the value, as it is. A number is written as in an
+//! expression (`-5`, `0x1f`, `1.5`), a boolean `true` or `false`, a value
+//! of an enum by its name or by its number, bytes in hexadecimal (`00ff`)
+//! and a string as it is. The files are all read with these values. What
+//! has no value, or one that does not fit, is told before any file is read.
 //!
 //! `parse` prints the data of each file as JSON, one line for each file in
 //! the order they are given. A file that is not what the description says
@@ -42,7 +52,8 @@
 //!
 //! Both end with 0 when every file is what the description says, with 1
 //! when one is not or could not be read, and with 2 when nothing was run:
-//! arguments that make no command, or a description that gives no parser.
+//! arguments that make no command, or a description that gives no parser,
+//! for the values given to its parameters or without them.
 
 use std::ffi::OsString;
 use std::fs;
@@ -50,16 +61,22 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use trame_cli::{Engine, LeftOut, Parser};
+use trame_cli::{Engine, Error, LeftOut, Parser, Value};
 
 const USAGE: &str = "\
-usage: trame parse [--engine NAME] [-I DIR]... [--root DIR] DESCRIPTION FILE...
-       trame check [--engine NAME] [-I DIR]... [--root DIR] DESCRIPTION FILE...
+usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
+                   [--param NAME=VALUE]... DESCRIPTION FILE...
+       trame check [--engine NAME] [-I DIR]... [--root DIR]
+                   [--param NAME=VALUE]... DESCRIPTION FILE...
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
 
 --engine NAME   tiered (the default), compiled or reference
+--param NAME=VALUE
+                the value of a parameter of the first type, once for each:
+                a number, true or false, the name of a value of an enum,
+                bytes in hexadecimal, or a string as it is
 -I DIR          where imports that start with / are looked for before the
                 root, in the order given; an import may be there too
 --root DIR      where imports that start with / are read from, and what
@@ -72,6 +89,8 @@ struct Args {
     /// The directories given with `-I`, in the order given.
     dirs: Vec<PathBuf>,
     root: Option<PathBuf>,
+    /// The values given with `--param`, in the order given.
+    params: Vec<(String, Value)>,
     description: PathBuf,
     files: Vec<PathBuf>,
 }
@@ -84,7 +103,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         _ => return Err(format!("unknown command: {}", command.display())),
     };
     let (mut engine, mut root, mut paths) = (Engine::Tiered, None, Vec::new());
-    let mut dirs = Vec::new();
+    let (mut dirs, mut params) = (Vec::new(), Vec::new());
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--engine") => {
@@ -94,6 +113,17 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             }
             Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
             Some("-I") => dirs.push(given.next().ok_or("-I: no directory")?.into()),
+            Some("--param") => {
+                let param = given.next().ok_or("--param: no name")?;
+                let shown = param.display();
+                let text = param
+                    .to_str()
+                    .ok_or(format!("--param: not UTF-8: {shown}"))?;
+                let (name, value) = text
+                    .split_once('=')
+                    .ok_or(format!("--param: no value: {shown}"))?;
+                params.push((name.to_string(), Value::from(value)));
+            }
             // A file whose name starts with a dash is given as `./-name`.
             Some(option) if option.starts_with('-') => {
                 return Err(format!("unknown option: {option}"));
@@ -112,6 +142,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         engine,
         dirs,
         root,
+        params,
         description,
         files,
     })
@@ -190,10 +221,14 @@ fn main() -> ExitCode {
     // The directories of the option, then the root.
     let mut dirs = args.dirs.clone();
     dirs.push(args.root.clone().unwrap_or_else(beside));
-    let parser = match Parser::load_from(&args.description, &dirs, args.engine) {
+    let made = Parser::load_with_params(&args.description, &dirs, &args.params, args.engine);
+    let parser = match made {
         Ok(parser) => parser,
         Err(error) => {
             eprintln!("trame: {error}");
+            if matches!(error, Error::Params { .. }) {
+                eprintln!("each is given with --param NAME=VALUE");
+            }
             return ExitCode::from(2);
         }
     };
