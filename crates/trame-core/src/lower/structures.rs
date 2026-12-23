@@ -65,8 +65,8 @@ impl Lowerer<'_> {
         // works them out.
         let handed = std::mem::take(&mut scope.handed);
         let (mut before, mut given) = (Vec::new(), Vec::new());
-        for arg in args {
-            let value = self.num(scope, arg);
+        for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
+            let value = self.argument(scope, param, arg);
             scope.flush(&mut before);
             given.push(scope.hoisted(value, narrowed, &mut before));
         }
@@ -87,6 +87,9 @@ impl Lowerer<'_> {
                     None => self.start(scope),
                 },
                 "_parent" => self.of_parent(scope, attr, callee, &need),
+                name if self.takes_whole(callee, name) => {
+                    self.of_argument(scope, callee, args, &need)
+                }
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.handed(scope, callee, &need, &need),
             };

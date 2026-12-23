@@ -278,6 +278,9 @@ impl<'a> Lowerer<'a> {
             _ if fixed && handed_whole(base) && matches!(anchor(base), "_parent" | "_root") => {
                 return self.outside(scope, whole);
             }
+            _ if fixed && handed_whole(base) && self.takes_whole(scope.ty, anchor(base)) => {
+                return self.of_parameter(scope, whole);
+            }
             _ => {
                 let construct = self.no_element(scope, base);
                 return self.bad(scope, construct);

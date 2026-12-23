@@ -309,6 +309,9 @@ impl Lowerer<'_> {
         if let Some(here) = self.held_here(scope.ty, whole) {
             return self.num(scope, &here);
         }
+        if let Some(value) = self.of_whole(scope, whole) {
+            return value;
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }

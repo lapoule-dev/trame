@@ -258,9 +258,6 @@ types:
         ("'[1, 2]'", stream),
         ("'a == 1 ? _io : a'", stream),
         ("'a == 1 ? given : _root._io'", stream),
-        // A stream that is handed is a value: nothing hands one yet.
-        ("stream", "instance/io that is a parameter"),
-        ("'a == 1 ? _io : stream'", "instance/io that is a parameter"),
     ];
     for (io, expected) in cases {
         // The sequence needs it: what refuses it refuses the description.
