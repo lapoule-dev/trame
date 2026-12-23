@@ -46,8 +46,9 @@
 //! which says its stream, and a plan reads in any stream of the run
 //! ([`Op::At`]): an instance of a structure that is read in decoded bytes
 //! may be read in the stream of what holds it (`io: _root._io`), one
-//! outside may be read in the decoded bytes (`io: body._io`), and what a
-//! structure reads in decoded bytes is compared with bytes outside them.
+//! outside may be read in the decoded bytes (`io: body._io`), and bytes of
+//! one are compared with bytes of the other. What decoded bytes are asked,
+//! how many they are or one of them, is asked of what they decode to.
 //!
 //! What looks at bytes before they are read is refused when they are to be
 //! decoded first: a comparison with a constant, `valid`. So is `process` on

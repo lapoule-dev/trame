@@ -553,17 +553,25 @@ fn values_in_bytes_of_a_size_are_compared_where_they_are() {
 }
 
 #[test]
-fn bytes_read_in_decoded_bytes_are_compared_with_bytes_of_any_stream() {
-    // Decoded bytes are not where their field is read.
-    let decoded = "size: 2\nprocess: xor(1)";
-    for cond in ["a == b", "b < a", "b != a"] {
+fn bytes_that_are_decoded_are_compared_with_bytes_of_any_stream() {
+    // Decoded bytes are in a stream of their own: they are compared as
+    // they are once decoded, whichever side they are on.
+    let decoded = "size: 2\nprocess: xor(0x20)";
+    for (cond, [same, below, above]) in [
+        ("a == b", [true, false, false]),
+        ("b < a", [false, false, true]),
+        ("b != a", [false, true, true]),
+    ] {
         let source = two("ASCII", "size: 2", decoded, cond);
-        assert_eq!(
-            refused(&source),
-            "t/same: process/decoded bytes: compared",
-            "{cond}"
-        );
+        let lowered = lowered(&source);
+        assert_eq!(holds_in(&lowered, b"abAB"), Some(same), "{cond}");
+        assert_eq!(holds_in(&lowered, b"abAC"), Some(below), "{cond}");
+        assert_eq!(holds_in(&lowered, b"abAA"), Some(above), "{cond}");
     }
+    // Two values that are each decoded into a stream.
+    let both = lowered(&two("ASCII", decoded, "size: 2\nprocess: xor(1)", "a == b"));
+    assert_eq!(holds_in(&both, b"AB`c"), Some(true));
+    assert_eq!(holds_in(&both, b"ABab"), Some(false));
     // A structure that is read in decoded bytes compares what it reads
     // there.
     let source = |cond: &str| {
@@ -1572,7 +1580,29 @@ fn a_byte_at_a_place_is_a_number_wherever_one_is_used() {
 }
 
 #[test]
-fn a_byte_at_a_place_is_refused_where_the_bytes_are_not_in_the_stream() {
+fn a_byte_at_a_place_of_decoded_bytes_is_looked_at_where_they_are() {
+    for keys in ["size: 4\nprocess: xor(1)", "size: 4\nprocess: xor(n)"] {
+        // `bbbb` with one byte changed is `cccc` with one changed.
+        let at = |cond: &str| placed(keys, cond);
+        let found = at("raw[n] == 0x63");
+        assert_eq!(holds_in(&found, b"\x01bbbb"), Some(true), "{keys}");
+        assert_eq!(holds_in(&found, b"\x01bcbb"), Some(false), "{keys}");
+        assert_eq!(holds_in(&at("raw[4] == 0x63"), b"\x01bbbb"), None);
+        let found = at("raw[1] == 0x63 and raw.size == 4 and raw.max == 0x63");
+        assert_eq!(holds_in(&found, b"\x01bbbb"), Some(true), "{keys}");
+        assert_eq!(holds_in(&found, b"\x01bcbb"), Some(false), "{keys}");
+        assert_eq!(holds_in(&found, b"\x01bbeb"), Some(false), "{keys}");
+    }
+    // The description of the suite that asks this has its bytes decoded.
+    let rest = "seq:\n  - id: key\n    type: u8\n  - id: bytes\n    size: 8\n    process: xor(key)\n  - id: same\n    size: 0\n    if: bytes_sub_key == 0\ninstances:\n  bytes_sub_key:\n    value: bytes[key]\n";
+    let found = lowered(&described(rest));
+    let input = |byte| [&[2, 0, 0, 0, 0, 0, 0, 0, 9, 9][..], &[byte], &[9; 5]].concat();
+    assert_eq!(holds_in(&found, &input(2)), Some(true));
+    assert_eq!(holds_in(&found, &input(0)), Some(false));
+}
+
+#[test]
+fn a_byte_at_a_place_is_refused_where_nothing_has_it() {
     let of = |keys: &str, cond: &str| {
         let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
         let rest = format!(
@@ -1580,16 +1610,6 @@ fn a_byte_at_a_place_is_refused_where_the_bytes_are_not_in_the_stream() {
         );
         refused(&described(&rest))
     };
-    // Decoded bytes are in a stream of their own, as for any place.
-    for cond in ["raw[n] == 0x63", "raw[1] == 0x63"] {
-        for keys in ["size: 4\nprocess: xor(1)", "size: 4\nprocess: xor(n)"] {
-            assert_eq!(
-                of(keys, cond),
-                "t/same: process/decoded bytes: element",
-                "{keys} {cond}"
-            );
-        }
-    }
     // A string has no element, and an array of bytes is asked only for
     // its last.
     assert_eq!(
@@ -1607,13 +1627,6 @@ fn a_byte_at_a_place_is_refused_where_the_bytes_are_not_in_the_stream() {
     // Bytes of another structure are asked at a constant place only.
     let rest = "seq:\n  - id: n\n    type: u1\n  - id: rec\n    type: rec\n  - id: same\n    size: 0\n    if: rec.raw[n] == 0x63\ntypes:\n  rec:\n    seq:\n      - id: raw\n        size: 4\n";
     assert_eq!(refused(&described(rest)), "t/same: expr/element of bytes");
-    // The description of the suite that asks this has its bytes decoded:
-    // what it asks is refused where a field uses it.
-    let rest = "seq:\n  - id: key\n    type: u8\n  - id: bytes\n    size: 8\n    process: xor(key)\n  - id: same\n    size: 0\n    if: bytes_sub_key == 0\ninstances:\n  bytes_sub_key:\n    value: bytes[key]\n";
-    assert_eq!(
-        refused(&described(rest)),
-        "t/same: process/decoded bytes: element"
-    );
 }
 
 /// A number, a string, bytes and a structure with a string, then a

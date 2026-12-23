@@ -306,7 +306,10 @@ impl<'a> Lowerer<'a> {
             }
             What::Bytes if decodes(attr) => {
                 let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
-                self.fitted(scope, attr, id, Vec::new(), skip(Num::Left))
+                // What is asked of them is asked of the decoded bytes: all
+                // of the stream they are.
+                let read = self.counted_bytes(scope, Num::Left, &Cut::default());
+                self.fitted(scope, attr, id, Vec::new(), read)
             }
             What::Bytes => self.raw(scope, attr, None),
             What::Str {

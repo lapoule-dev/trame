@@ -38,12 +38,10 @@
 //! no order; an order in an encoding where one character is several bytes
 //! that do not say it.
 //!
-//! The two values may be in two streams: what a structure reads in
-//! decoded bytes (`process`) is in a stream of their own. An address says
-//! which stream it is of, and a plan reads in any stream of the run
-//! ([`Op::At`]), so nothing else is kept of a value. The bytes of a field
-//! that is itself decoded are not compared: they are not where the field
-//! is read.
+//! The two values may be in two streams: bytes that are decoded
+//! (`process`), or that are read in decoded bytes, are in a stream of
+//! their own. An address says which stream it is of, and a plan reads in
+//! any stream of the run ([`Op::At`]), so nothing else is kept of a value.
 //!
 //! Where Kaitai's documentation says nothing, this is what is taken:
 //!
@@ -70,7 +68,6 @@ use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::constants::{Fixed, encoded};
-use super::process::decodes;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
 
@@ -102,7 +99,6 @@ enum Said<'e> {
     Read {
         named: &'e Expr,
         text: Option<Option<String>>,
-        decoded: bool,
     },
 }
 
@@ -186,12 +182,7 @@ impl<'a> Lowerer<'a> {
                 What::Str { encoding, .. } => Some(encoding.clone().or_else(|| self.encoding(ty))),
                 _ => return None,
             };
-            let decoded = decodes(attr);
-            Some(Said::Read {
-                named: expr,
-                text,
-                decoded,
-            })
+            Some(Said::Read { named: expr, text })
         };
         match self.text_named(scope, expr, ALIASES) {
             Some(Named::Fixed(fixed)) => {
@@ -250,11 +241,6 @@ impl<'a> Lowerer<'a> {
         let kind = sort(first);
         if kind != sort(second) {
             return Err(format!("expr/{kind} compared with {}", sort(second)));
-        }
-        // Decoded bytes are not where their field is read.
-        let decoded = |said: &Said| matches!(said, Said::Read { decoded: true, .. });
-        if first.iter().chain(second).any(decoded) {
-            return Err("process/decoded bytes: compared".into());
         }
         // The strings that are read are in one encoding, in which what is
         // written is compared too.

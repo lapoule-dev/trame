@@ -377,6 +377,78 @@ types:
 }
 
 #[test]
+fn bytes_of_two_streams_are_compared() {
+    // Bytes of the file, decoded bytes, and bytes that a structure reads
+    // in decoded bytes, each against each, in every order of two letters.
+    let parsers = parsers(
+        "
+meta: {id: t}
+seq:
+  - {id: a, size: 2}
+  - {id: b, size: 2, process: xor(1)}
+  - {id: s, type: sub, size: 2, process: xor(2)}
+  - {id: ab, size: 0, if: a == b}
+  - {id: bs, size: 0, if: b < s.c}
+  - {id: sa, size: 0, if: s.c >= a}
+  - {id: first, size: 0, if: 'b[a[0] % 2] == s.c.last'}
+types:
+  sub:
+    seq:
+      - {id: c, size: 2}
+      - {id: up, size: 0, if: c == _root.a}
+",
+    );
+    let words: Vec<[u8; 2]> = (0..4).map(|at| [b'x' + at / 2, b'x' + at % 2]).collect();
+    for a in &words {
+        for b in &words {
+            for c in &words {
+                let file = [&a[..], &xored(b, 1), &xored(c, 2)].concat();
+                let found = data(&parsers, &file).expect("no match");
+                for (name, there) in [
+                    ("up", c == a),
+                    ("ab", a == b),
+                    ("bs", b < c),
+                    ("sa", c >= a),
+                    ("first", b[usize::from(a[0] % 2)] == c[1]),
+                ] {
+                    let shown = found.contains(&format!("\"{name}\":\"\""));
+                    assert_eq!(shown, there, "{name}: {a:?} {b:?} {c:?}: {found}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn decoded_bytes_are_asked_what_any_bytes_are() {
+    // Of the value once it is decoded: up to its terminator, or without
+    // its padding, as it stands in the file.
+    let parsers = parsers(
+        "
+meta: {id: t}
+seq:
+  - {id: z, size: 5, terminator: 0, process: xor(1)}
+  - {id: size, size: 0, if: z.size == 3}
+  - {id: last, size: 0, if: z.last == 0x63}
+  - {id: least, size: 0, if: z.min == 0x61}
+  - {id: most, size: 0, if: z.max == 0x65}
+  - {id: second, size: 0, if: 'z[1] == 0x65'}
+",
+    );
+    let shown = |file: &[u8]| {
+        let found = data(&parsers, file).expect("no match");
+        let names = ["size", "last", "least", "most", "second"];
+        names.map(|name| found.contains(&format!("\"{name}\":\"\"")))
+    };
+    // `aec`, then what the terminator cuts.
+    assert_eq!(shown(b"`db\0~"), [true; 5]);
+    assert_eq!(shown(b"`dbb\0"), [false, true, true, true, true]);
+    assert_eq!(shown(b"`bd\0`"), [true, false, true, true, false]);
+    // No byte has no last one.
+    assert_eq!(data(&parsers, b"\0dbb`"), None);
+}
+
+#[test]
 fn what_stops_across_streams_is_told_where_it_was_looked_for() {
     let parsers = parsers(
         "

@@ -991,6 +991,23 @@ const WHOLES: &[Whole] = &[
         given: ("w", "121"),
     },
     Whole {
+        name: "processed bytes compared with bytes",
+        seq: "  - {id: z, size: 4, process: xor(0)}
+  - {id: v, size: 4}
+  - {id: w, type: u1, if: z == v}",
+        types: "",
+        instances: "",
+        given: ("w", "122"),
+    },
+    Whole {
+        name: "processed bytes measured in a condition",
+        seq: "  - {id: z, size: 4, process: xor(1)}
+  - {id: w, type: u1, if: 'z.size == 4 and z[n] == 0x79 and z.max == 0x7b'}",
+        types: "",
+        instances: "",
+        given: ("w", "122"),
+    },
+    Whole {
         name: "instance io of element",
         seq: "  - {id: z, type: sub, size: 2, repeat: expr, repeat-expr: 2}",
         types: "",
