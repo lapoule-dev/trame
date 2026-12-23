@@ -1282,8 +1282,14 @@ types:
         ("far.min", "expr/array: min"),
         ("[1, 2][n]", "expr/element of bytes"),
         ("[n, 1000][n]", "expr/element of a list written out"),
-        ("pieces[0].as<piece>.v", "expr/cast"),
-        ("raw.as<piece>[0].v", "expr/cast"),
+        (
+            "pieces[0].as<t>.n",
+            "expr/cast to a type that is never read there",
+        ),
+        (
+            "raw.as<piece>[0].v",
+            "expr/cast to a type that is never read there",
+        ),
         (
             "a[0] == \"a\" ? 1 : 2",
             "expr/a number compared with a string",

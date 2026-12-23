@@ -31,19 +31,19 @@ those files, of the sum of their sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 109 | 109 |
+| Read whole | 113 | 113 |
 | Read in part | 93 | 93 |
-| Does not match | 33 | 33 |
+| Does not match | 36 | 36 |
 | Gave up | 1 | 1 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 26 | 26 |
-| Not run: description refused | 41 | 41 |
+| Not run: description refused | 34 | 34 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 236 of 236 files both ran on
-- Data: 193 same, 0 differ, 0 not written, 9 over 1 MiB
-- Explained whole: 112 of 193 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 3856717 of 6368267
+- Engines agree: 243 of 243 files both ran on
+- Data: 197 same, 0 differ, 0 not written, 9 over 1 MiB
+- Explained whole: 116 of 197 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 3857880 of 6368968
 
 ## Types
 
@@ -69,10 +69,10 @@ those files, of the sum of their sizes.
 | `database/gettext_mo.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 1 | 942 of 964 |
 | `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 342 of 1034240 |
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
-| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 4 | 0 | 1376 of 2376 |
+| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
 | `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 7 | 1 | 6858 of 10624 |
-| `executable/java_class.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
+| `executable/java_class.ksy` | 2 | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 122 of 122 |
 | `executable/mach_o.ksy` | 3 | 1 | 1 | 1 | 0 | 0 | 2 | 1 | 511 of 4260 |
 | `executable/mach_o_fat.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 2 | 0 | 147775 of 306240 |
 | `executable/microsoft_pe.ksy` | 3 | 0 | 2 | 1 | 0 | 0 | 1 | 0 | 274596 of 276155 |
@@ -138,7 +138,7 @@ those files, of the sum of their sizes.
 | `media/magicavoxel_vox.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 29298 of 29298 |
 | `media/ogg.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 4600 of 4600 |
 | `media/quicktime_mov.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 32997 of 32997 |
-| `media/standard_midi_file.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `media/standard_midi_file.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 30 of 30 |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `media/tracker_modules/s3m.ksy` | 3 | 0 | 1 | 2 | 0 | 0 | 0 | 0 | 301 of 320 |
 | `media/vp8_duck_ivf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 51474 of 51474 |
@@ -160,7 +160,7 @@ those files, of the sum of their sizes.
 | `serialization/asn1/asn1_der.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 2430 of 2430 |
 | `serialization/bson.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 294 of 321 |
 | `serialization/chrome_pak.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 109 of 177 |
-| `serialization/google_protobuf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
+| `serialization/google_protobuf.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 549 of 549 |
 | `serialization/microsoft_cfb.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 4992 of 81408 |
 | `serialization/msgpack.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 378 of 378 |
 | `serialization/python_pickle.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1541 of 1543 |
@@ -207,9 +207,9 @@ those files, of the sum of their sizes.
 | `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
 | `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
 | `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | not run: description refused: process/zlib | not run: description refused: process/zlib | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | not run: description refused: expr/cast, expr/element of bytes, valid/on a structure | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/element of bytes, type/more than 16 values kept, valid/on a structure | - | - | - |
 | `archive/zip.ksy` | `zip.zip` | 22 | whole | whole | yes | same | 22 |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | 1170 | no match | no match | yes | - | - |
 | `archive/zip.ksy` | `src/archive/zip/testdata/winxp.zip` | 412 | whole | whole | yes | same | 412 |
@@ -231,16 +231,16 @@ those files, of the sum of their sizes.
 | `database/sqlite3.ksy` | `test_data/firefox/downloads.sqlite` | 2048 | part: 110 | part: 110 | yes | same | 110 |
 | `database/sqlite3.ksy` | `ChinookDatabase/DataSources/Chinook_Sqlite.sqlite` | 1007616 | part: 114 | part: 114 | yes | same | 114 |
 | `executable/android_nanoapp_header.ksy` | `executable/android_nanoapp_header/imu_cal.napp_header` | 40 | whole | whole | yes | same | 40 |
-| `executable/dex.ksy` | `tests/data/APK/FieldsTest.dex` | 940 | part: 112 | part: 112 | yes | same | 510 |
-| `executable/dex.ksy` | `tests/data/APK/FillArrays.dex` | 884 | part: 112 | part: 112 | yes | same | 472 |
-| `executable/dex.ksy` | `tests/data/APK/Test.dex` | 552 | part: 112 | part: 112 | yes | same | 394 |
+| `executable/dex.ksy` | `tests/data/APK/FieldsTest.dex` | 940 | part: 112 | part: 112 | yes | same | 745 |
+| `executable/dex.ksy` | `tests/data/APK/FillArrays.dex` | 884 | part: 112 | part: 112 | yes | same | 623 |
+| `executable/dex.ksy` | `tests/data/APK/Test.dex` | 552 | part: 112 | part: 112 | yes | same | 470 |
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | 64 | no match | no match | yes | - | - |
 | `executable/dos_mz.ksy` | `newexecutable.exe` | 1462 | part: 128 | part: 128 | yes | same | 128 |
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same | 76 |
 | `executable/elf.ksy` | `executable/elf/hello_world.out` | 996 | part: 64 | part: 64 | yes | same | 612 |
 | `executable/elf.ksy` | `executable/elf/elf-NetBSD-x86_64-echo` | 9552 | part: 64 | part: 64 | yes | same | 6170 |
-| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
-| `executable/java_class.ksy` | `java-class.class` | 122 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
+| `executable/java_class.ksy` | `executable/java_class/LongType.class` | 278 | no match | no match | yes | - | - |
+| `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same | 164 |
 | `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | no match | no match | yes | - | - |
@@ -390,9 +390,9 @@ those files, of the sum of their sizes.
 | `media/quicktime_mov.ksy` | `Mpeg4.mp4` | 262 | whole | whole | yes | same | 262 |
 | `media/quicktime_mov.ksy` | `format/prores/testdata/prores_frame.mov` | 28415 | whole | whole | yes | same | 28415 |
 | `media/quicktime_mov.ksy` | `format/isobmff/testdata/avc.mp4` | 4320 | whole | whole | yes | same | 4320 |
-| `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | 29 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
-| `media/standard_midi_file.ksy` | `format/midi/testdata/events/sysex-message.mid` | 30 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
-| `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | 29 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
+| `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | 29 | no match | no match | yes | - | - |
+| `media/standard_midi_file.ksy` | `format/midi/testdata/events/sysex-message.mid` | 30 | whole | whole | yes | same | 30 |
+| `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | 29 | no match | no match | yes | - | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/format_xm_pattrunc.xm` | 768 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/ft2_delay_defaults.xm` | 2614 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
 | `media/tracker_modules/fasttracker_xm_module.ksy` | `test-dev/data/bidi_sync.xm` | 1690 | not run: description refused: expr/a structure as a value, expr/member of a parameter | not run: description refused: expr/a structure as a value, expr/member of a parameter | - | - | - |
@@ -407,8 +407,8 @@ those files, of the sum of their sizes.
 | `media/stl.ksy` | `test/models/STL/3DSMaxExport.STL` | 100084 | whole | whole | yes | same | 100084 |
 | `media/wav.ksy` | `wav.wav` | 44 | whole | whole | yes | same | 44 |
 | `media/wav.ksy` | `Lib/test/audiodata/pluck-pcm16.wav` | 13370 | whole | whole | yes | same | 13370 |
-| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | - | - | - |
-| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | not run: description refused: expr/cast, expr/element of a list written out, valid/on a structure | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | not run: description refused: expr/division handed to another structure, expr/element of a list written out, type/more than 16 values kept, valid/on a structure | - | - | - |
 | `network/bitcoin_transaction.ksy` | `format/bitcoin/testdata/tx_b941ddad.dat` | 359 | part: 234 | part: 234 | yes | same | 234 |
 | `network/dns_packet.ksy` | `format/dns/testdata/cern-rsp` | 80 | whole | whole | yes | same | 80 |
 | `network/dns_packet.ksy` | `format/dns/testdata/chained-ptr` | 65 | whole | whole | yes | same | 65 |
@@ -436,8 +436,8 @@ those files, of the sum of their sizes.
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v4.pak` | 63 | part: 39 | part: 39 | yes | same | 39 |
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5-utf16.pak` | 50 | part: 30 | part: 30 | yes | same | 30 |
 | `serialization/chrome_pak.ksy` | `serialization/chrome_pak/v5.pak` | 64 | part: 40 | part: 40 | yes | same | 40 |
-| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/golden_message` | 531 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
-| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/signed_and_nested` | 18 | not run: description refused: expr/cast | not run: description refused: expr/cast | - | - | - |
+| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/golden_message` | 531 | whole | whole | yes | same | 531 |
+| `serialization/google_protobuf.ksy` | `format/protobuf/testdata/signed_and_nested` | 18 | whole | whole | yes | same | 18 |
 | `serialization/microsoft_cfb.ksy` | `tests/images/test-ole-file.doc` | 22016 | part: 512 | part: 512 | yes | same | 1920 |
 | `serialization/microsoft_cfb.ksy` | `test_data/Document.doc` | 59392 | part: 512 | part: 512 | yes | same | 3072 |
 | `serialization/msgpack.ksy` | `format/msgpack/testdata/types.msgpack` | 67 | whole | whole | yes | same | 67 |
@@ -497,6 +497,7 @@ and why it could not go on.
 | `archive/rar.ksy` | `rar5.rar` | at byte 8, in blocks: a repetition does not move: an element takes no byte; or at byte 8, in blocks: 57 bytes left where the end should be |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | at byte 1017, in sections/2/body/extra/entries/0/body/access_time: the end comes too soon: 4 bytes wanted, 0 left |
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | at byte 32, in body: the end comes too soon: 480 bytes wanted, 32 left |
+| `executable/java_class.ksy` | `executable/java_class/LongType.class` | at byte 24, in constant_pool, after constant_pool/2: a repetition does not move: an element takes no byte |
 | `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | at byte 49576, in load_commands/17/body/code_signature/body/blobs/0/blob/body, after load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | at byte 115112, in fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/17/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
 | `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | at byte 115112, in fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body, after fat_archs/1/object/load_commands/16/body/code_signature/body/blobs/0/blob/body/ident: a check does not hold |
@@ -522,5 +523,7 @@ and why it could not go on.
 | `media/avi.ksy` | `format/riff/testdata/mp3.avi` | at byte 6109, in data/entries/3/data/data/entries/2/data: the end comes too soon: 53602 bytes wanted, 211 left |
 | `media/blender_blend.ksy` | `test/models/BLEND/BlenderDefault_250_Compressed.blend` | at byte 0, in hdr/magic: expected the bytes 42 4c 45 4e 44 45 52 ("BLENDER"), found 1f 8b 08 00 00 00 00 |
 | `media/ogg.ksy` | `format/ogg/testdata/flac.ogg` | at byte 796, in pages/2/segments, after pages/2/segments/3: a repetition does not move: an element takes no byte |
+| `media/standard_midi_file.ksy` | `format/midi/testdata/events/note-on.mid` | at byte 29, in tracks/0/events/event/2/v_time/groups, after tracks/0/events/event/2/v_time/groups/0: a check does not hold; or at byte 29, in tracks/0/events/event/2/event_header: the end comes too soon: 1 byte wanted, 0 left |
+| `media/standard_midi_file.ksy` | `format/midi/testdata/events/tempo.mid` | at byte 29, in tracks/0/events/event/1/v_time/groups/0/has_next: the end comes too soon: 1 byte wanted, 0 left; or at byte 29, in tracks/0/events/event/1/v_time, after tracks/0/events/event/1/v_time/groups: a check does not hold; or at byte 29, in tracks/1/magic: the end comes too soon: 4 bytes wanted, 0 left |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/inside_out.s3m` | at byte 1036, in instruments/9/body/magic: expected the bytes 53 43 52 53 ("SCRS"), found 00 00 00 00 |
 | `media/tracker_modules/s3m.ksy` | `test-dev/data/m/mm2flash.s3m` | at byte 637, in instruments/5/body/body/reserved1: expected the bytes 00 00 00, found 00 7d 08 |
