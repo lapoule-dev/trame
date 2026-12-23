@@ -1240,3 +1240,328 @@ fn choices_in_the_place_of_a_choice_are_written_so_many_times_at_most() {
         "{why:?}"
     );
 }
+
+/// `flag` and `at`, a field that needs what `far` holds or not, by its
+/// lines, and what the file has: the data, up to the instances.
+fn reaching(lines: &str, instances: &str, flag: u8, at: u8) -> Option<String> {
+    let source = format!(
+        "meta: {{id: t, endian: le}}
+seq:
+  - {{id: flag, type: u1}}
+  - {{id: at, type: u1}}
+{lines}instances:
+  parts: {{pos: at, type: pair, repeat: expr, repeat-expr: 2}}
+  far: {{pos: at, type: u1}}
+{instances}types:
+  pair: {{seq: [{{id: a, type: u1}}, {{id: b, type: u1}}]}}
+  sized: {{params: [{{id: n, type: u1}}], seq: [{{id: got, size: n}}]}}
+"
+    );
+    let input = [flag, at, 7, 8, 9, 1, 2, 1, 4];
+    let data = read(&source, &input)?;
+    let ends = [r#","parts""#, r#","far""#, r#","other""#];
+    let end = ends.iter().filter_map(|name| data.find(name)).min();
+    Some(data[..end.unwrap_or(data.len() - 1)].to_string())
+}
+
+/// What is not reached is not asked for: a file where it cannot be read
+/// matches. Where it is reached it must be there.
+#[test]
+fn an_expression_reads_only_what_it_reaches() {
+    let when = |cond: &str| format!("  - {{id: x, type: u1, if: '{cond}'}}\n");
+    let field = |keys: &str| format!("  - {{id: x, {keys}}}\n");
+    // Each with an instance more, the flag that leaves `far` or `parts`
+    // alone, and one that reaches it.
+    let cases = [
+        (when("flag == 1 and parts[1].a == 2"), "", 0, 1),
+        (when("flag == 0 or parts[1].a == 2"), "", 0, 1),
+        (when("flag == 1 and parts.size == 2"), "", 0, 1),
+        (when("flag == 1 and parts.last.b == 1"), "", 0, 1),
+        (when("flag == 1 and parts[flag].b == 1"), "", 0, 1),
+        (when("flag == 1 and far == 1"), "", 0, 1),
+        (when("flag == 0 ? true : far == 1"), "", 0, 1),
+        (when("flag == 1 ? far == 1 : false"), "", 0, 1),
+        (when("(flag == 1 ? far * 0.5 : 0.5) == 0.5"), "", 0, 1),
+        (field("size: 'flag == 0 ? 1 : far'"), "", 0, 1),
+        // What a field asks for once its condition holds.
+        (field("size: far, if: flag == 1"), "", 0, 1),
+        (
+            field("size: 1, repeat: expr, repeat-expr: far, if: flag == 1"),
+            "",
+            0,
+            1,
+        ),
+        (field("type: sized(far), if: flag == 1"), "", 0, 1),
+        // What the elements ask for, where there is one.
+        (
+            field("size: far, repeat: expr, repeat-expr: flag"),
+            "",
+            0,
+            1,
+        ),
+        // What a case asks for, in what it reads and in what it is.
+        (
+            field("type: {switch-on: flag, cases: {1: sized(far), 2: u1, _: sized(1)}}"),
+            "",
+            2,
+            1,
+        ),
+        (
+            field("size: far, type: {switch-on: flag, cases: {1: pair, 2: u1}}"),
+            "",
+            2,
+            3,
+        ),
+        (
+            field("size: far, type: {switch-on: flag, cases: {2: u1}}"),
+            "",
+            2,
+            3,
+        ),
+        (
+            field("type: {switch-on: flag, cases: {at * 0 + 2: u1, far: pair, _: u1}}"),
+            "",
+            2,
+            1,
+        ),
+        (field("type: u1, valid: {any-of: [flag, far]}"), "", 7, 8),
+        // A computed instance under its own condition, and one that asks
+        // for others.
+        (
+            when("half == 0"),
+            "  half: {value: far * 2, if: flag == 1}\n",
+            0,
+            1,
+        ),
+        (
+            when("flag == 1 and half == 2"),
+            "  half: {value: far * 2}\n",
+            0,
+            1,
+        ),
+        // An instance that needs another, by its place or its condition.
+        (
+            when("flag == 1 and other == 1"),
+            "  other: {pos: far * 5, type: u1}\n",
+            0,
+            1,
+        ),
+        (
+            when("other == 0"),
+            "  other: {pos: far, type: u1, if: flag == 1}\n",
+            0,
+            1,
+        ),
+    ];
+    for (lines, instances, alone, reached) in &cases {
+        let read = |flag, at| reaching(lines, instances, flag, at);
+        // `any-of` holds with the first that is the number, or `far`.
+        let near = if lines.contains("any-of") { 2 } else { 5 };
+        for flag in [*alone, *reached] {
+            assert!(read(flag, near).is_some(), "{lines}{instances}{flag}");
+        }
+        assert!(read(*alone, 90).is_some(), "{lines}{instances}");
+        assert_eq!(
+            read(*alone, 90).map(|data| data.replace("90", "5")),
+            read(*alone, 5).map(|data| data.replace("90", "5")),
+            "{lines}{instances}"
+        );
+        assert_eq!(read(*reached, 90), None, "{lines}{instances}");
+    }
+    // What is asked for first where it may not be reached must be there
+    // once it is.
+    let both = when("flag == 1 and far == 1") + "  - {id: y, size: far}\n";
+    assert!(reaching(&both, "", 0, 5).is_some());
+    assert_eq!(reaching(&both, "", 0, 90), None);
+    for size in ["parts.size", "parts.max", "parts[0]"] {
+        let first = when(&format!("flag == 1 and {size} == 1"));
+        let both = first + &field(&format!("size: '{size}'")).replace("id: x", "id: y");
+        let numbers = both.replace("parts", "numbers");
+        let more = "  numbers: {pos: at, type: u1, repeat: expr, repeat-expr: 2}\n";
+        assert!(reaching(&numbers, more, 0, 5).is_some(), "{size}");
+        assert_eq!(reaching(&numbers, more, 0, 90), None, "{size}");
+    }
+    // And the other way round: nothing says twice that it is there.
+    let both = "  - {id: y, size: far}\n".to_string() + &when("flag == 1 and far == 1");
+    assert!(reaching(&both, "", 1, 5).is_some());
+    assert_eq!(reaching(&both, "", 0, 90), None);
+    // Only what may not be reached costs a number that says it is there.
+    let slots = |count: &str| {
+        let source = format!(
+            "meta: {{id: t}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: x, size: far, repeat: expr, repeat-expr: {count}}}
+instances:
+  far: {{pos: 5, type: u1}}
+"
+        );
+        let rules = lowered(&source).plan.rules;
+        rules.iter().map(|rule| rule.slots).max().unwrap()
+    };
+    assert_eq!(slots("0"), slots("2") + 1);
+}
+
+/// An array that was left out has no element for whoever may ask for one,
+/// wherever that is, and reading one is no reason for a file not to match.
+#[test]
+fn an_array_that_is_left_out_is_not_there_for_who_reaches_it() {
+    let source = |repeat: &str, of: &str, asked: &str| {
+        format!(
+            "meta: {{id: t, endian: le}}
+seq:
+  - {{id: flag, type: u1}}
+  - {{id: at, type: u1}}
+  - {{id: x, type: part}}
+instances:
+  parts: {{pos: at, type: {of}, {repeat}}}
+types:
+  one: {{seq: [{{id: a, type: u1}}]}}
+  long: {{seq: [{{id: a, type: u1}}, {{id: rest, size: a}}]}}
+  part:
+    seq:
+      - {{id: got, type: u1, if: '_parent.flag == 1 and {asked} == 2'}}
+      - {{id: end, size: 0}}
+"
+        )
+    };
+    // The bytes at 3 are 2, 1, 2 and 9: three elements of a byte, or one
+    // that says how long it is.
+    let three = "repeat: expr, repeat-expr: 3";
+    let cases = [
+        (three, "one", "_parent.parts[1].a", 4, 5),
+        (three, "one", "_parent.parts.last.a", 3, 6),
+        (three, "u1", "_parent.parts[2]", 3, 5),
+        (three, "u1", "_parent.parts.max", 3, 90),
+        (
+            "repeat: expr, repeat-expr: at - 2",
+            "one",
+            "_parent.parts[0].a",
+            3,
+            90,
+        ),
+        (
+            "repeat: expr, repeat-expr: 1",
+            "long",
+            "_parent.parts[0].a",
+            3,
+            6,
+        ),
+        (
+            "repeat: until, repeat-until: _.a == 1",
+            "one",
+            "_parent.parts[0].a",
+            3,
+            7,
+        ),
+    ];
+    for (repeat, of, asked, there, left) in cases {
+        let source = source(repeat, of, asked);
+        let read = |flag, at| read(&source, &[flag, at, 5, 2, 1, 2, 9]);
+        let got = |data: Option<String>| data.map(|data| data.contains("got"));
+        assert_eq!(got(read(0, there)), Some(false), "{source}");
+        assert_eq!(got(read(0, left)), Some(false), "{source}");
+        assert_eq!(got(read(1, there)), Some(true), "{source}");
+        assert_eq!(read(1, left), None, "{source}");
+    }
+}
+
+/// An instance that depends on where the stream is has the value it has
+/// where something first asks for it, and not where something might have.
+#[test]
+fn an_instance_is_worked_out_where_it_is_first_reached() {
+    let source = |first: &str, value: &str, last: &str| {
+        format!(
+            "meta: {{id: t, endian: le}}
+seq:
+  - {{id: flag, type: u1}}
+  - {{id: wide, type: u8}}
+  - {{id: x, type: u1, {first}}}
+  - {{id: w, size: 2}}
+  - {{id: y, {last}}}
+  - {{id: z, size: q & 1}}
+instances:
+  q: {{value: '{value}'}}
+  under: {{value: q + 1}}
+  far: {{pos: _io.pos, type: u1}}
+  by: {{pos: far, type: u1}}
+"
+        )
+    };
+    let input = |flag: u8, wide: u64| {
+        let wide = wide.to_le_bytes();
+        [&[flag][..], &wide, &[3, 4, 5, 6, 7, 8, 9]].concat()
+    };
+    let y_of = |source: &str, input: &[u8]| {
+        let data = read(source, input)?;
+        let from = data.find(r#""y":""#)? + 5;
+        Some(data[from..].find('"').unwrap() / 2)
+    };
+    // Where `x` asks it is 9 there: two bytes of `y` where `q` is that, and
+    // one where it is not.
+    let size = "size: 'q == 9 ? 2 : q > 10 ? 1 : 3'";
+    for (first, flags) in [
+        ("if: 'flag == 1 and q == 9'", [1, 0]),
+        ("if: 'flag == 1 and under == 10'", [1, 0]),
+        ("if: 'flag == 0 or q == 9'", [1, 0]),
+        ("if: '(flag == 1 ? q : 9) == 9'", [1, 0]),
+        ("valid: {expr: 'flag == 1 ? q > 0 : true'}", [2, 2]),
+        ("valid: {any-of: [3, q]}", [2, 2]),
+    ] {
+        let source = source(first, "_io.pos", size);
+        for (flag, asks) in flags.into_iter().zip([true, false]) {
+            let wanted = if asks && flag == 1 { 2 } else { 1 };
+            assert_eq!(y_of(&source, &input(flag, 0)), Some(wanted), "{source}");
+        }
+    }
+    // Both parts of a number without a sign are of the same place.
+    let high = source(
+        "if: 'flag == 1 and q > 3'",
+        "wide - _io.pos",
+        "size: 'q == 0xfffffffffffffff6 ? 2 : 1'",
+    );
+    assert_eq!(y_of(&high, &input(1, u64::MAX)), Some(2));
+    assert_eq!(y_of(&high, &input(0, u64::MAX)), Some(1));
+    let sign = high.replace("q == 0xfffffffffffffff6", "q > 0");
+    assert_eq!(y_of(&sign, &input(1, 13)), Some(2));
+    assert_eq!(y_of(&sign, &input(1, 10)), Some(2));
+    assert_eq!(y_of(&sign, &input(0, 10)), Some(1));
+    // It divides, and looks for what it needs, only where it is reached.
+    let divided = source("if: 'flag == 1 and q > 0'", "_io.pos / wide", "size: 1");
+    let divided = divided.replace("  - {id: z, size: q & 1}\n", "");
+    assert!(read(&divided, &input(0, 0)).is_some());
+    assert_eq!(read(&divided, &input(1, 0)), None);
+    // One that is read is read in any case: where, for another field, is
+    // not known.
+    let unsettled = "instance/that depends on where the stream is, asked for before by a field \
+                     that may not ask";
+    for asked in ["far == 3", "by == 3"] {
+        let of = |first: &str, last: &str| {
+            let source = source(first, "wide", last);
+            source.replace("size: q & 1", "size: 0")
+        };
+        let when = format!("if: 'flag == 1 and {asked}'");
+        for last in ["size: far", "size: by"] {
+            // It is `by` that asks for the other, where `y` first names it.
+            let at = if (asked, last) == ("far == 3", "size: by") {
+                "by"
+            } else {
+                "y"
+            };
+            assert_eq!(refused(&of(&when, last)), [format!("t/{at}: {unsettled}")]);
+            // One that the first field asks for in any case is known.
+            lowered(&of(&format!("if: '{asked}'"), last));
+        }
+        // So is one whose own size alone asks where the stream is, as that
+        // is where it is itself.
+        let still = of("if: 'flag == 1 and sized.k == 3'", "size: sized.k");
+        let sized = "  sized: {pos: 9, size: _io.size - _io.pos, type: held}
+types:
+  held: {seq: [{id: k, type: u1}]}
+";
+        let found = read(&(still + sized), &input(0, 0)).unwrap();
+        assert!(found.contains(r#""y":"050607""#), "{found}");
+        // So is one that no other field asks for.
+        lowered(&of(&when, "size: 1"));
+    }
+}

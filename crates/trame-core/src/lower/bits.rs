@@ -784,7 +784,10 @@ impl<'a> Lowerer<'a> {
                 let (mut cases, mut default) = (Vec::new(), None);
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     let run = self.run(scope, attr, what, value);
-                    let body = Op::Seq(self.elements(scope, attr, repeat, of(what, run, 0)));
+                    let body = self.perhaps(scope, |own, scope| {
+                        own.elements(scope, attr, repeat, of(what, run, 0))
+                    });
+                    let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
                         Some(key) => cases.push(case(key, body)),
@@ -792,16 +795,19 @@ impl<'a> Lowerer<'a> {
                 }
                 // An element that reads nothing is no round. One that has a
                 // size is bytes where no case is the one.
-                let none = match repeat {
-                    _ if default.is_some() => fail(),
-                    _ if attr.extent.is_some() => {
-                        let bytes = of(&What::Bytes, None, 0);
-                        Op::Seq(self.elements(scope, attr, repeat, bytes))
-                    }
-                    Repeat::Times(_) => field(id, times(count.clone(), nothing())),
-                    Repeat::ToEnd => field(id, end()),
-                    Repeat::Until(_) | Repeat::Many { .. } => fail(),
-                };
+                let none =
+                    match repeat {
+                        _ if default.is_some() => fail(),
+                        _ if attr.extent.is_some() => {
+                            let bytes = of(&What::Bytes, None, 0);
+                            Op::Seq(self.perhaps(scope, |own, scope| {
+                                own.elements(scope, attr, repeat, bytes)
+                            }))
+                        }
+                        Repeat::Times(_) => field(id, times(count.clone(), nothing())),
+                        Repeat::ToEnd => field(id, end()),
+                        Repeat::Until(_) | Repeat::Many { .. } => fail(),
+                    };
                 ops.push(switch_or(on, cases, default.unwrap_or(none)));
             }
             what => {

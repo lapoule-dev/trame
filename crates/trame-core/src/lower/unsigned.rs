@@ -65,6 +65,7 @@ use super::divisions::{divides, sound};
 use super::floats::{Nature, worked};
 use super::instances::{fills, moved, moves};
 use super::once::either;
+use super::reached::known_as;
 use super::refusals::{EITHER, EITHER_THERE};
 use super::scope::{It, Scope};
 use super::{Lowerer, Reading};
@@ -669,14 +670,14 @@ impl Lowerer<'_> {
                 let cond = self.num(scope, cond);
                 let cond = light(scope, cond);
                 let refused = worked(NumOp::Eq, cond.clone(), num(0));
-                let mark = scope.mark();
-                let then = self.full(scope, then);
-                let then = then.light(scope);
-                scope.only(mark, &cond);
-                let mark = scope.mark();
-                let other = self.full(scope, other);
-                let other = other.light(scope);
-                scope.only(mark, &refused);
+                let mut side = |side, holds| {
+                    self.only_when(scope, holds, |own, scope| {
+                        let side = own.full(scope, side);
+                        side.light(scope)
+                    })
+                };
+                let then = side(then, &cond);
+                let other = side(other, &refused);
                 // What divides is in a slot, which is filled only on the
                 // side that is taken.
                 Wide {
@@ -739,14 +740,16 @@ impl Lowerer<'_> {
     fn high_named(&mut self, scope: &mut Scope, name: &str) -> Num {
         let kept_as = high_as(name);
         if let Some(index) = self.instance_place(scope, name)
-            && scope.done.contains(&index)
+            && (scope.done.contains(&index) || scope.held.contains_key(&known_as(name)))
             && let Some(kept) = scope.held.get(&kept_as)
         {
             return slot(*kept);
         }
         let mark = scope.mark();
         let high = self.high_out(scope, name);
-        let kept = scope.ahead && (moves(&high) || scope.before[mark.0..].iter().any(moved));
+        // So are they where the number is what it was before.
+        let ahead = scope.ahead || scope.held.contains_key(name);
+        let kept = ahead && (moves(&high) || scope.before[mark.0..].iter().any(moved));
         match kept {
             true if self.kept.insert((scope.ty, kept_as)) => {
                 self.changed = true;
@@ -794,6 +797,21 @@ impl Lowerer<'_> {
             let kept = scope.hold(Some(&kept_as));
             scope.first(ops.into_iter().chain([set(kept, high)]));
         }
+    }
+
+    /// The high bits of a computed instance that is kept when it is
+    /// reached, and the slot that keeps them, when something asks for them.
+    pub(super) fn high_when_reached(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+    ) -> Option<(usize, Num)> {
+        let kept_as = high_as(name);
+        if !self.kept.contains(&(scope.ty, kept_as.clone())) {
+            return None;
+        }
+        let high = self.high_out(scope, name);
+        Some((scope.hold(Some(&kept_as)), high))
     }
 
     /// What is asked of the high bits of an expression, where this type

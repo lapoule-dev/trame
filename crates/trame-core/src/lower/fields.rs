@@ -100,6 +100,7 @@ impl<'a> Lowerer<'a> {
         // What is said once, before the first element.
         let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
         scope.flush(&mut first);
+        scope.perhaps = cond.is_some();
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
         scope.ahead = away.as_ref().is_none_or(|away| away.in_line);
         let mut count = match &attr.repeat {
@@ -107,6 +108,7 @@ impl<'a> Lowerer<'a> {
             _ => num(0),
         };
         scope.flush(&mut ops);
+        scope.perhaps |= self.may_have_none(scope.ty, attr);
         // Where the field stands in a byte: its elements may be told
         // another place.
         let stands = scope.bits;
@@ -246,7 +248,7 @@ impl<'a> Lowerer<'a> {
         (away, cond): (Option<Away>, Option<Num>),
         (placed, mut first, mut ops): (Vec<Op>, Vec<Op>, Vec<Op>),
     ) -> Vec<Op> {
-        (scope.stream, scope.ahead) = (None, true);
+        (scope.stream, scope.ahead, scope.perhaps) = (None, true, false);
         if let Some(Away { in_line: true, .. }) = &away {
             ops.splice(0..0, placed);
         } else if let Some(Away {
@@ -357,7 +359,8 @@ impl<'a> Lowerer<'a> {
                 };
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     self.not_nested(scope, what);
-                    let mut body = self.element(scope, attr, what, value);
+                    let mut body =
+                        self.perhaps(scope, |own, scope| own.element(scope, attr, what, value));
                     let code = match signs_apart(&attr.what) {
                         true => read_unsigned(what).then_some(1),
                         false => self
@@ -375,7 +378,9 @@ impl<'a> Lowerer<'a> {
                 // given an extent stay bytes, and nothing is read otherwise.
                 let default = default.unwrap_or_else(|| {
                     let mut body = match &attr.extent {
-                        Some(_) => self.element(scope, attr, &What::Bytes, None),
+                        Some(_) => self.perhaps(scope, |own, scope| {
+                            own.element(scope, attr, &What::Bytes, None)
+                        }),
                         None => vec![scope.passed_over()],
                     };
                     body.extend(kind.map(|kind| set(kind, 0)));

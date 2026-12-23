@@ -43,17 +43,16 @@ impl Lowerer<'_> {
         }
         let mut any: Option<Num> = None;
         for one in &valid.any_of {
-            let mark = scope.mark();
-            let mut same = self.compared(scope, BinOp::Eq, read, one);
             // Kaitai stops at the first that is the number.
-            if let Some(any) = &any {
-                let open = any.clone().is(0);
-                scope.only(mark, &open);
-                same = under(same, &open);
-            }
             any = Some(match any {
-                Some(any) => any | same,
-                None => same,
+                Some(any) => {
+                    let open = any.clone().is(0);
+                    let same = self.only_when(scope, &open, |own, scope| {
+                        own.compared(scope, BinOp::Eq, read, one)
+                    });
+                    any | under(same, &open)
+                }
+                None => self.compared(scope, BinOp::Eq, read, one),
             });
         }
         scope.flush(&mut ops);

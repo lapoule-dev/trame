@@ -72,6 +72,15 @@ pub(super) struct Scope {
     /// Whether the instance being written is left out of a file where it
     /// cannot be read: nothing asks for it where the sequence is read.
     pub(super) leaving: bool,
+    /// Whether Kaitai may not reach what is being written: what it names
+    /// may then not be there ([`reached`](super::reached)).
+    pub(super) perhaps: bool,
+    /// Whether the instance being written was asked for where that may not
+    /// be reached: it is read whether something asks for it there or not.
+    pub(super) tried: bool,
+    /// The instances that were asked for so, and are not the same wherever
+    /// they are first asked for, each with the field that did.
+    pub(super) unsettled: HashMap<usize, usize>,
     /// The instances written that way, by their places among the
     /// instances of the type.
     pub(super) left: BTreeSet<usize>,

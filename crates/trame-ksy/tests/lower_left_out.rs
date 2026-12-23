@@ -577,10 +577,9 @@ fn whether_an_instance_was_read_is_kept_only_where_something_asks() {
 }
 
 #[test]
-fn a_repeated_instance_that_an_expression_names_is_asked_for() {
-    // Its elements are found again where they are named, with no word to
-    // where it was read: it is read as one the sequence asks for, though
-    // only an instance names it. Kaitai would read the file.
+fn a_repeated_instance_that_an_expression_names_is_left_out_as_any_other() {
+    // Its elements are found again where they are named: whoever names
+    // one asks whether the instance was read.
     let source = described(
         "
 seq:
@@ -598,8 +597,20 @@ instances:
 ",
     );
     assert_eq!(read(&source, &[1, 0, 2]), r#"{"a":1,"some":[0,2],"by":2}"#);
-    assert_eq!(read(&source, &[2, 0, 2]), "no match");
-    // With nothing that names it, it is left out as any other.
+    let left = "some (t/some): the bytes at its position do not match";
+    let by = "by (t/by): its position cannot be worked out";
+    assert_eq!(
+        read(&source, &[2, 0, 2]),
+        format!(r#"{{"a":2}}; {left}; {by}"#)
+    );
+    // One that the sequence names must be there.
+    let asked = source.replace("instances:", "  - id: x\n    size: some[0]\ninstances:");
+    assert_eq!(
+        read(&asked, &[1, 0, 2]),
+        r#"{"a":1,"x":"","some":[0,2],"by":2}"#
+    );
+    assert_eq!(read(&asked, &[2, 0, 2]), "no match");
+    // The same with nothing that names it.
     let alone = source.replace("  by:\n    pos: some[1]\n    type: u1\n", "");
     assert_eq!(
         read(&alone, &[2, 0, 2]),

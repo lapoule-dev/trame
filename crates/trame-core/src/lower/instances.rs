@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 
 use crate::expr::Expr;
 use crate::model::{Attr, Instance, InstanceBody};
-use crate::plan::build::{ahead, at, check, field, set, slot};
+use crate::plan::build::{ahead, at, check, field, num, set, slot};
 use crate::plan::{Case, Num, NumOp, Op};
 
 use super::divisions::{divides, under};
 use super::fields::nothing;
-use super::once::kept_once;
+use super::once::{either, kept_once};
 use super::paths::chain;
+use super::reached::{asks_for_one, known_as};
 use super::refusals::EITHER_THERE;
 use super::scope::{It, Scope};
 use super::{Field, Lowerer, Missing, Reading};
@@ -70,9 +71,10 @@ impl Lowerer<'_> {
     /// Kaitai reads an instance when something asks for it. One that an
     /// expression names (`named`) where the sequence is read, or in an
     /// instance that is itself asked for, must be there: a file in which it
-    /// cannot be read does not match. Any other is tried: where it cannot
-    /// be read the file does without it, a field that covers no byte says
-    /// so, and whoever names it later is not there either.
+    /// cannot be read does not match. Any other is tried, one that is named
+    /// where that may not be reached included: where it cannot be read the
+    /// file does without it, a field that covers no byte says so, and
+    /// whoever names it and is reached is not there either.
     pub(super) fn read_at(&mut self, scope: &mut Scope, index: usize, named: bool) {
         let ty = self.nodes[scope.ty].ty;
         let instance = &ty.instances[index];
@@ -80,6 +82,9 @@ impl Lowerer<'_> {
             unreachable!("only what is read is reached");
         };
         if scope.done.contains(&index) {
+            if named {
+                self.asked_again(scope, index);
+            }
             if named && scope.left.contains(&index) {
                 self.there(scope, index);
             }
@@ -104,13 +109,9 @@ impl Lowerer<'_> {
         // An instance starts at a whole byte, and nothing goes on after it.
         let bits = self.alone(scope.ty, attr);
         // A value worked out whether it is used or not asks for nothing:
-        // whoever uses it does. The elements of an array are found again
-        // without a word to this place, so an array that an expression
-        // names is read as one that is asked for.
-        let place = (scope.ty, ty.seq.len() + index);
-        let found_again = attr.repeat.is_some()
-            && (self.counted.contains(&place) || self.placed.contains(&place));
-        let leaving = (!named || scope.leaving || scope.doubt.is_some()) && !found_again;
+        // whoever uses it does. So does one that may not be reached.
+        let unsure = scope.leaving || scope.perhaps || scope.doubt.is_some();
+        let leaving = !named || unsure;
         let asks = named || self.flagged.contains(&(scope.ty, index));
         let flag = match scope.flags.get(&index) {
             Some(&flag) => Some(flag),
@@ -141,6 +142,9 @@ impl Lowerer<'_> {
             early: Vec::new(),
             needed: Some(Vec::new()),
             leaving,
+            perhaps: attr.cond.is_some(),
+            tried: scope.perhaps || scope.tried,
+            unsettled: std::mem::take(&mut scope.unsettled),
             left: std::mem::take(&mut scope.left),
             flags: std::mem::take(&mut scope.flags),
             away: None,
@@ -174,6 +178,7 @@ impl Lowerer<'_> {
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());
         scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr, turn);
+        scope.perhaps = false;
         let next = scope.away.as_ref().and_then(|away| away.next);
         let place = scope
             .away
@@ -211,6 +216,7 @@ impl Lowerer<'_> {
         scope.done = inner.done;
         scope.left = inner.left;
         scope.flags = inner.flags;
+        scope.unsettled = inner.unsettled;
         scope.expanding = inner.expanding;
         scope.spare = inner.spare;
         scope.places = inner.places;
@@ -219,6 +225,9 @@ impl Lowerer<'_> {
         // whether this one is or not.
         scope.first(needed);
         scope.first(ops);
+        if named && (scope.perhaps || scope.tried) {
+            self.asked_perhaps(scope, index);
+        }
         if named && leaving {
             self.there(scope, index);
         }
@@ -231,7 +240,14 @@ impl Lowerer<'_> {
     /// is written.
     fn there(&mut self, scope: &mut Scope, index: usize) {
         match scope.flags.get(&index) {
-            Some(&flag) => scope.demand(slot(flag), Vec::new()),
+            Some(&flag) => {
+                let asked = scope.before.len();
+                scope.demand(slot(flag), Vec::new());
+                // Once is enough: nothing changes it.
+                if scope.before[..asked].contains(&scope.before[asked]) {
+                    scope.before.pop();
+                }
+            }
             None => self.changed |= self.flagged.insert((scope.ty, index)),
         }
     }
@@ -380,12 +396,21 @@ impl Lowerer<'_> {
         if let (Some(index), Some(kept)) = (index, scope.held.get(&instance.id))
             && scope.done.contains(&index)
         {
-            return slot(*kept);
+            let kept = slot(*kept);
+            self.asked_again(scope, index);
+            return kept;
         }
         let (mark, casts) = (scope.mark(), self.casts);
         let value = self.expanded(scope, &instance.id, written, cond.as_ref());
         let moved = || scope.before[mark.0..].iter().any(moved);
-        if scope.ahead && (moves(&value) || moved()) {
+        let late = scope.held.contains_key(&known_as(&instance.id));
+        let kept = scope.ahead && (moves(&value) || moved());
+        if let Some(index) = index
+            && (late || kept && scope.perhaps && scope.doubt.is_none())
+        {
+            return self.kept_when_reached(scope, (index, &instance.id), value, mark);
+        }
+        if kept {
             // It is kept before the field, whether it is used there or not.
             // The parts that a number without a sign is worked out from go
             // with it, when there is nothing to check among them.
@@ -402,6 +427,9 @@ impl Lowerer<'_> {
             }
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
+            if let (true, Some(index)) = (scope.tried, index) {
+                self.asked_perhaps(scope, index);
+            }
             scope.first(ops.into_iter().chain([set(kept, value)]));
             self.high_kept(scope, &instance.id);
             return slot(kept);
@@ -435,7 +463,10 @@ impl Lowerer<'_> {
         }
         scope.expanding.push(id.to_string());
         let mark = scope.mark();
+        let around = scope.perhaps;
+        scope.perhaps |= cond.is_some();
         let mut value = self.num(scope, value);
+        scope.perhaps = around;
         // Kaitai does not divide, nor look for an element, when the `if` of
         // the instance says no.
         if let Some(cond) = cond
@@ -444,8 +475,13 @@ impl Lowerer<'_> {
             let ops = scope.before.split_off(mark.0);
             let slots = scope.busy[mark.1..].to_vec();
             let cond = self.num(scope, cond);
+            // Where it says no, an instance that is not there is no number.
+            let missing = ops.iter().any(|op| asks_for_one(op, &scope.flags));
             scope.only_these(ops, &slots, &cond);
             value = under(value, &cond);
+            if missing {
+                value = either(cond, value, num(0));
+            }
         }
         scope.expanding.pop();
         value

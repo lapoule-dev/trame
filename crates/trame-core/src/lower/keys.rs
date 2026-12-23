@@ -119,12 +119,11 @@ impl Lowerer<'_> {
                 .ok_or("key chosen through too many choices")?;
             let cond = self.num(scope, &cond);
             let cond = once(scope, cond);
-            let mark = scope.mark();
-            let then = self.key_at(scope, &then, left)?;
-            scope.only(mark, &cond);
-            let mark = scope.mark();
-            let other = self.key_at(scope, &other, left)?;
-            scope.only(mark, &cond.clone().is(0));
+            let refused = cond.clone().is(0);
+            let then = self.only_when(scope, &cond, |own, scope| own.key_at(scope, &then, left))?;
+            let other = self.only_when(scope, &refused, |own, scope| {
+                own.key_at(scope, &other, left)
+            })?;
             return Ok((
                 either(cond.clone(), then.0, other.0),
                 either(cond, then.1, other.1),
