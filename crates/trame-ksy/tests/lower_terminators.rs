@@ -310,9 +310,10 @@ fn a_string_in_utf_16_ends_at_a_zero_of_two_bytes_at_an_even_place() {
     // passed over whole.
     assert_eq!(spans(&found, &input), "t/s 0..6, t/rest 8..10");
     assert_eq!(data_of(&found, &input), r#"{"s":"aȀb","rest":"6300"}"#);
-    // The terminator written out is the same one.
+    // The terminator written out is one byte: the first that is zero.
     let written = ended("type: str\nterminator: 0\nencoding: utf-16le");
-    assert_eq!(data(&written, &input), r#"{"s":"aȀb","rest":"6300"}"#);
+    let expected = r#"{"s":{"encoding":"utf-16le","bytes":"61"},"rest":"0002620000006300"}"#;
+    assert_eq!(data(&written, &input), expected);
     // Left for the next field, or part of the value.
     let left = ended(&format!("{strz}\nconsume: false"));
     assert_eq!(spans(&lowered(&left), &input), "t/s 0..6, t/rest 6..10");
@@ -509,22 +510,22 @@ fn a_wide_string_in_counted_bytes_is_cut_at_its_zero_then_at_its_padding() {
             "a\\u0000",
             true,
         ),
-        // One of them is padding, and so is the zero byte of the last
-        // character before it: what is left is not text.
+        // One of them is none, and is not taken off as padding: it may be
+        // the zero byte of the last character.
         (
             sized(3, "pad-right: 0"),
             &[0x61, 0, 0],
-            raw("61"),
+            raw("610000"),
             "a",
             false,
         ),
-        (sized(2, "pad-right: 0"), &[0x61, 0], raw("61"), "a", false),
+        (sized(2, "pad-right: 0"), &[0x61, 0], text("a"), "a", true),
         (
             sized(3, "pad-right: 0"),
             &[0x61, 0x61, 0],
-            text("\u{6161}"),
+            raw("616100"),
             "\u{6161}",
-            true,
+            false,
         ),
     ];
     for (keys, input, expected, constant, same) in cases {
@@ -534,7 +535,8 @@ fn a_wide_string_in_counted_bytes_is_cut_at_its_zero_then_at_its_padding() {
 }
 
 /// The value of a string whose terminator is a zero of `width` bytes, as
-/// Kaitai's test suite shows it.
+/// Kaitai's test suite shows it. Zeros are not taken off as padding: they
+/// are what ends the string.
 fn wide_value_of(bytes: &[u8], pad: Option<u8>, included: bool, width: usize) -> Vec<u8> {
     let mut at = 0;
     while at + width <= bytes.len() {
@@ -543,6 +545,7 @@ fn wide_value_of(bytes: &[u8], pad: Option<u8>, included: bool, width: usize) ->
         }
         at += width;
     }
+    let pad = pad.filter(|pad| *pad != 0);
     let padding = bytes.iter().rev().take_while(|byte| Some(**byte) == pad);
     bytes[..bytes.len() - padding.count()].to_vec()
 }

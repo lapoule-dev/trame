@@ -197,7 +197,7 @@ impl Lowerer<'_> {
             What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(scope.ty)),
             _ => None,
         };
-        let unit = unit(encoding.as_deref());
+        let unit = unit(encoding.as_deref(), zero_ended);
         let (len, cut) = match (&attr.what, &attr.extent) {
             (What::Magic(fixed), _) => (num(fixed.len() as i64), Cut::default()),
             (_, Some(extent @ Extent::Sized { size, .. })) => {

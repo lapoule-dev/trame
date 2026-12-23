@@ -462,15 +462,17 @@ impl<'a, S: Source> Values<'a, S> {
                 return Ok(Stand { at: end, bits_left });
             }
         };
-        let ender = match (&held.attr.extent, self.case(at, held)?) {
-            (Some(Extent::Terminated(ender)), _) => Some(*ender),
-            (None, Some(What::Str { zero_ended, .. })) if *zero_ended => Some(Terminator::new(0)),
+        let what = self.case(at, held)?;
+        let zero = matches!(what, Some(What::Str { zero_ended, .. }) if *zero_ended);
+        let ender = match &held.attr.extent {
+            Some(Extent::Terminated(ender)) => Some(*ender),
+            None if zero => Some(Terminator::new(0)),
             _ => None,
         };
         let Some(ender) = ender.filter(|ender| ender.consume != ender.include) else {
             return Ok(Stand { at: end, bits_left });
         };
-        let width = u64::from(ender_width(ender.byte, text));
+        let width = u64::from(ender_width(ender.byte, text, zero));
         let ends = |from: Option<u64>, to: u64| {
             let found = from.and_then(|from| spans.between(from, to));
             found.is_some_and(|found| found.iter().all(|byte| *byte == ender.byte))

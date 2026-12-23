@@ -118,6 +118,62 @@ fn a_stream_stands_at_the_terminator_that_is_left() {
 }
 
 #[test]
+fn a_terminator_that_is_written_is_one_byte_in_any_encoding() {
+    let input = [0x01, 0x01, 0, 7, 0, 0];
+    let ended = "{\"z\":\"\u{101}\",\"rest\":\"070000\"}";
+    for encoding in ["UTF-16LE", "UTF-16BE"] {
+        for ty in ["str", "strz"] {
+            let source = then_rest(&format!("type: {ty}, encoding: {encoding}, terminator: 0"));
+            assert_eq!(read(&source, &input), ended, "{ty} {encoding}");
+        }
+        // The zero that ends a `strz` of itself is a character.
+        let source = then_rest(&format!("type: strz, encoding: {encoding}"));
+        let data = read(&source, &input);
+        assert!(data.ends_with(r#""rest":""}"#), "{encoding}: {data}");
+    }
+    // The first byte of `a` in UTF-32BE is a zero.
+    let source = then_rest("type: str, encoding: UTF-32BE, terminator: 0");
+    assert_eq!(
+        read(&source, &[0, 0, 0, 0x61]),
+        r#"{"z":"","rest":"000061"}"#
+    );
+    // In counted bytes too.
+    let source = then_rest("type: str, encoding: UTF-16LE, terminator: 0, size: 5");
+    assert_eq!(read(&source, &input), ended.replace("070000", "00"));
+    // What a plan compares is that value.
+    let fields = "  - {id: z, type: str, encoding: UTF-16LE, terminator: 0, size: 5}\n  \
+                  - {id: c, type: u1, if: 'z == \"\u{101}\"'}\n";
+    let data = read(&seq(fields, ""), &input);
+    assert_eq!(data, ended.replace(r#""rest":"070000""#, r#""c":0"#));
+    // And where the stream stands after it.
+    let fields = "  - {id: z, type: strz, encoding: UTF-16LE, terminator: 0}\n  \
+                  - {id: here, type: at(_io.pos)}\n";
+    let types = "types:\n  at: {params: [{id: p, type: u4}], instances: {got: {value: p}}}\n";
+    let data = read(&seq(fields, types), &input);
+    assert!(data.ends_with(r#""here":{"got":3}}"#), "{data}");
+}
+
+#[test]
+fn padding_that_is_the_terminator_is_not_taken_off() {
+    let wide = |keys: &str| then_rest(&format!("type: strz, encoding: UTF-16LE, size: 4, {keys}"));
+    // `ab`, whose last byte is a zero, and no zero of two bytes.
+    let input = [0x61, 0, 0x62, 0, 7];
+    let whole = r#"{"z":"ab","rest":"07"}"#;
+    assert_eq!(read(&wide("pad-right: 0"), &input), whole);
+    assert_eq!(read(&wide("pad-right: 0, include: true"), &input), whole);
+    let cut = r#"{"z":{"encoding":"UTF-16LE","bytes":"610062"},"rest":"07"}"#;
+    // With no terminator it is padding like any other.
+    let source = then_rest("type: str, encoding: UTF-16LE, size: 4, pad-right: 0");
+    assert_eq!(read(&source, &input), cut);
+    // Another byte is taken off before a zero is looked for.
+    let source = wide("pad-right: 0x20");
+    assert_eq!(
+        read(&source, &[0x61, 0, 0x20, 0x20, 7]),
+        r#"{"z":"a","rest":"07"}"#
+    );
+}
+
+#[test]
 fn each_name_of_a_path_of_types_is_looked_for_outwards() {
     // `a` has neither `c` nor `e`: they are those around it.
     let keys = "types:

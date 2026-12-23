@@ -43,7 +43,7 @@ impl Lowerer<'_> {
     ) -> Vec<Op> {
         let zero_ended = matches!(text, Some((_, true)));
         let encoding = text.as_ref().and_then(|(encoding, _)| encoding.as_deref());
-        let unit = unit(encoding);
+        let unit = unit(encoding, zero_ended);
         let reading = |cut: Cut| match text.clone() {
             Some((encoding, _)) => Reading::Text { encoding, cut },
             None => Reading::Bytes(cut),
@@ -93,10 +93,12 @@ pub(super) fn text(sort: Option<&'static str>) -> Option<&'static str> {
     sort.filter(|sort| matches!(*sort, "bytes" | "a string"))
 }
 
-/// How many bytes the zero that ends a string is in this encoding: those of
-/// one code unit.
-pub(super) fn unit(encoding: Option<&str>) -> u8 {
-    match encoding.and_then(Encoding::named) {
+/// How many bytes the zero that ends a value is: those of one code unit of
+/// this encoding for a string that a zero ends of itself, and one for
+/// anything else. A terminator that is written is a byte, a zero too, in
+/// any encoding.
+pub(super) fn unit(encoding: Option<&str>, zero_ended: bool) -> u8 {
+    match encoding.filter(|_| zero_ended).and_then(Encoding::named) {
         Some(Encoding::Utf16Le | Encoding::Utf16Be) => 2,
         Some(Encoding::Utf32Le | Encoding::Utf32Be) => 4,
         // Kaitai ends a string with one zero byte when the name of its
@@ -105,8 +107,8 @@ pub(super) fn unit(encoding: Option<&str>) -> u8 {
     }
 }
 
-/// How many bytes a terminator is in a string whose zero is `unit` bytes:
-/// only the zero is wider than a byte.
+/// How many bytes a terminator is where the zero is `unit` bytes: only the
+/// zero is wider than a byte.
 fn width(byte: u8, unit: u8) -> u8 {
     match byte {
         0 => unit,
@@ -114,9 +116,10 @@ fn width(byte: u8, unit: u8) -> u8 {
     }
 }
 
-/// How many bytes a terminator is in a string in this encoding.
-pub(crate) fn ender_width(byte: u8, encoding: Option<&str>) -> u8 {
-    width(byte, unit(encoding))
+/// How many bytes the terminator of a string in this encoding is, given
+/// whether a zero ends it of itself.
+pub(crate) fn ender_width(byte: u8, encoding: Option<&str>, zero_ended: bool) -> u8 {
+    width(byte, unit(encoding, zero_ended))
 }
 
 /// What reads a value up to its terminator.
@@ -217,6 +220,11 @@ pub(super) fn measured(cut: &Cut, end: usize) -> Op {
 /// What is taken off the end of bytes that have this extent, or of a string
 /// that a zero ends when nothing else is said to. `unit` is how many bytes
 /// the zero that ends a string is, 1 for bytes.
+///
+/// Padding with the byte that ends the value is not taken off, as in
+/// Kaitai: where there is a terminator, all there is after it is cut, and
+/// where there is none, what looks like padding may be the end of the last
+/// code unit.
 pub(crate) fn cut(extent: &Extent, zero_ended: bool, unit: u8) -> Cut {
     let (terminator, pad) = match extent {
         Extent::Sized {
@@ -233,5 +241,6 @@ pub(crate) fn cut(extent: &Extent, zero_ended: bool, unit: u8) -> Cut {
         width: width(byte, unit),
         included,
     });
+    let pad = pad.filter(|pad| terminator.is_none_or(|ender| ender.byte != *pad));
     Cut { pad, terminator }
 }
