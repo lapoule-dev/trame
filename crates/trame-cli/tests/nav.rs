@@ -1,5 +1,6 @@
-//! What is above a structure, read by every engine: the library and the
-//! `trame` command give the same data on the same bytes, whichever ran.
+//! What is above a structure, and what `valid` says of what is not an
+//! integer, read by every engine: the library and the `trame` command give
+//! the same data on the same bytes, whichever ran.
 
 use std::fs;
 use std::path::PathBuf;
@@ -175,4 +176,55 @@ fn every_engine_hands_the_parent_that_the_parent_key_names() {
         agreed(&parsers, b"\x02ab\x00\x00\x03").as_deref(),
         Some(data)
     );
+}
+
+/// A count that must be from 1 to 3, as a structure, then as many names,
+/// each a structure whose string is above the one before.
+const HELD: &str = "
+meta:
+  id: t
+seq:
+  - id: count
+    type: num
+    valid:
+      expr: _.value >= 1 and _.value <= 3
+  - id: names
+    type: name
+    repeat: expr
+    repeat-expr: count.value
+    valid:
+      expr: _.len != 0 and (_index == 0 or _.len > names[_index - 1].len)
+types:
+  num:
+    seq:
+      - id: value
+        type: u1
+  name:
+    seq:
+      - id: len
+        type: u1
+      - id: body
+        size: len
+";
+
+#[test]
+fn every_engine_holds_a_structure_to_what_valid_says_of_it() {
+    let parsers = parsers(HELD);
+    let held = b"\x02\x01a\x02bc";
+    let data = concat!(
+        r#"{"count":{"value":2},"#,
+        r#""names":[{"len":1,"body":"61"},{"len":2,"body":"6263"}]}"#
+    );
+    assert_eq!(agreed(&parsers, held).as_deref(), Some(data));
+    assert_eq!(said("held", HELD, held), matched(data, 6));
+    // A count of 4, a name that is empty, a name no longer than the one
+    // before.
+    for (test, input) in [
+        ("held-count", &b"\x04\x01a\x02bc\x03def\x04ghij"[..]),
+        ("held-empty", b"\x02\x00\x02bc"),
+        ("held-order", b"\x02\x02ab\x02cd"),
+    ] {
+        assert_eq!(agreed(&parsers, input), None, "{test}");
+        assert_eq!(said(test, HELD, input), unmatched(), "{test}");
+    }
 }

@@ -328,7 +328,7 @@ impl Lowerer<'_> {
             if let Some(field) = self.structure(scope, first, next) {
                 if first != "_" && field >= ty.seq.len() {
                     self.reach(scope, field - ty.seq.len());
-                } else if first != "_" && field >= scope.read {
+                } else if first != "_" && field >= scope.known() {
                     return self.bad(scope, "expr/field that is not read yet");
                 }
                 return self.given(scope, field, rest);

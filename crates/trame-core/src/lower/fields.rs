@@ -160,22 +160,7 @@ impl<'a> Lowerer<'a> {
                 one.extend(self.valid(scope, attr, valid, value));
                 scope.own = false;
             }
-            (Some(valid), _, Some(sort)) if text(Some(sort)).is_some() => {
-                if valid.min.is_some() || valid.max.is_some() {
-                    self.refuse(scope, format!("valid/min or max on {sort}"));
-                }
-                if valid.in_enum {
-                    self.refuse(scope, format!("valid/in-enum on {sort}"));
-                }
-                if let Some(holds) = &valid.expr {
-                    (scope.own, scope.it) = (true, It::Other(sort));
-                    let holds = self.num(scope, holds);
-                    scope.flush(&mut one);
-                    one.push(check(holds));
-                    (scope.own, scope.it) = (false, It::Nothing);
-                }
-            }
-            (Some(_), _, Some(sort)) => self.refuse(scope, format!("valid/on {sort}")),
+            (Some(valid), _, Some(sort)) => one.extend(self.valid_of(scope, valid, sort)),
             _ => {}
         }
         let ended = match &attr.repeat {
