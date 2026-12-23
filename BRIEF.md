@@ -139,10 +139,12 @@ adopt the `.ksy` file format as its representation.
   maintainer, 2026-12-22): read, and not ported.
 - **Instances.** Kaitai reads an instance when it is asked for. A plan
   reads them all, since it must say which field covers every byte. An
-  instance that cannot be read does not fail the file: it is left out, the
-  data and `trame check` say so, and the file matches (decision of the
-  maintainer, 2026-12-22). A value of it that an expression needs is no
-  match where the value is looked for, as in Kaitai.
+  instance that cannot be read does not fail the file: it is left out and
+  told, and the file matches (decision of the maintainer, 2026-12-22). A
+  value of it that an expression needs is no match where the value is
+  looked for, as in Kaitai. How it is told is a reading to confirm
+  (section 14, point 52): the library gives the list beside the data, and
+  the command says it on standard error.
 - **Enriched.** First-class constructs that Kaitai lacks are added to the
   grammar itself, not bolted on as comments:
   - derived fields with an explicit relation (`len_of`, `count_of`,
@@ -1193,8 +1195,8 @@ Raised by the decision on what parsing gives (5.9):
     left out and told, and the file matches. A plan read every instance
     and failed the file: on the first corpus 15 files that matched no
     longer did, each for an instance that truly cannot be read (report of
-    2026-12-22 on the corpus read). To do in the lowering and the
-    engines.
+    2026-12-22 on the corpus read). Done in the lowering, with no change
+    to the engines: point 52 says how, and what is left.
 
     Raised, to do in the engines. A structure that holds itself, as a
     directory its own entry `.`, is followed to the limit of depth and the
@@ -1807,6 +1809,61 @@ Raised by the decision on what parsing gives (5.9):
     - Noticed and left: a number that is one case of a choice with a
       size is read inside the size, and the rest passed; Kaitai's code
       ignores the size for a case that is a number or bits.
+52. **Instances left out of a file (5.2, point 36).** The decision is
+    that an instance that cannot be read is left out and told, and that
+    the file matches. As built, to confirm; Kaitai's guide says nothing
+    of what is left of an instance whose reading failed.
+    - **Asked or tried.** An instance that an expression names where the
+      sequence is read (a size, a condition, a count, the end of a
+      repetition, a choice of type, `valid`, the position or the value of
+      another instance that is asked) is read as before: where it cannot
+      be, the file does not match. Any other is tried: the plan reads
+      it, or finds in its place a field that covers no byte and says
+      why. An instance named only by one that may itself be left out is
+      tried too;
+    - **Who names an instance left out.** A computed instance is then
+      nothing, and is not listed. An instance placed by it is left out
+      too. A field of the sequence makes it asked;
+    - **Whole, not in part.** What was read of an instance before it
+      failed is dropped with it: a structure with fields missing would
+      look like a complete one;
+    - **Why, as far as a plan can tell**: its position cannot be worked
+      out; its position is not in its stream; the bytes at its position
+      do not match. The last also covers a length that names an instance
+      left out. Saying more needs the engines to say where an
+      alternative that was caught stopped;
+    - **How it is told.** The data does not hold the instance, and the
+      JSON says nothing of it. The library gives, beside the data, the
+      list for this file: where each would be in the data, its type and
+      name, and why. `trame parse` and `trame check` write one line for
+      each on standard error, and end as for a file that matches. The
+      corpus read counts them for each file and tells apart a file read
+      with none. To settle: whether the JSON should say it too;
+    - **Checking** recorded no field. It now runs a plan that keeps the
+      fields that say where an instance was left out, and no other. That
+      plan may be deeper than the one with no field: where an engine
+      gives up on it, the file is checked by the plan with no field, as
+      before, and the command says that what was left out is not told.
+      One file of the corpus does: the journal of systemd;
+    - **Chosen.** A repeated instance whose elements an expression names
+      is asked, whoever names it. A description with no sequence, whose
+      instances nothing asks for, matches any file and reads no byte of
+      it, as Kaitai's reading on demand has it
+      (`gpt_partition_table`). A refusal by name was added, `instance/read
+      in a way that cannot be left out`: no description of the gallery or
+      of the suite meets it;
+    - **Left as it was.** An instance that reads itself (`cast_to_top`
+      in the suite, `iso9660` in the corpus) still takes the engines to
+      their limit of depth: giving up is an error and not a failure, so
+      it cannot be caught as one. It needs the engines to notice a rule
+      entered again at the same place, or to turn too deep inside a tried
+      instance into a failure. An instance with no position (13 in the
+      gallery, none in the suite) is still read in no file: where it
+      would be read is not in the guide;
+    - **Not held by a test.** The corpus read compares what checking
+      left out with what writing the data left out. No input was found
+      on which they differ, so nothing shows that the comparison is
+      made.
 
 ## 15. References
 
