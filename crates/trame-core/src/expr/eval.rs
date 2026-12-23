@@ -396,8 +396,41 @@ fn order(op: &'static str, a: &Value, b: &Value) -> Result<Option<Ordering>, Eva
         (Int(_) | Float(_), Int(_) | Float(_)) => as_f64(a).partial_cmp(&as_f64(b)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
         (Bytes(x), Bytes(y)) => Some(x.cmp(y)),
+        // Beside bytes, a list is one of bytes: they are compared one by
+        // one, as numbers.
+        (Bytes(_), Array(items)) | (Array(items), Bytes(_)) => {
+            if let Some(odd) = items.iter().find(|item| !matches!(item, Int(_))) {
+                return Err(mismatch(op, &[a, odd]));
+            }
+            Some(numbers(a).cmp(numbers(b)))
+        }
         _ => return Err(mismatch(op, &[a, b])),
     })
+}
+
+/// The whole numbers of a list, or those that bytes are.
+fn numbers(list: &Value) -> impl Iterator<Item = i128> {
+    let (bytes, items): (&[u8], &[Value]) = match list {
+        Value::Bytes(bytes) => (bytes, &[]),
+        Value::Array(items) => (&[], items),
+        _ => (&[], &[]),
+    };
+    let items = items.iter().filter_map(|item| match item {
+        Value::Int(number) => Some(*number),
+        _ => None,
+    });
+    bytes.iter().map(|byte| i128::from(*byte)).chain(items)
+}
+
+/// The bytes that a list is when each of its items is a number that a byte
+/// holds. A list of nothing is no bytes: nothing says so.
+fn held(items: &[Value]) -> Option<Vec<u8>> {
+    let byte = |item: &Value| match item {
+        Value::Int(number) => u8::try_from(*number).ok(),
+        _ => None,
+    };
+    let bytes = items.iter().map(byte).collect::<Option<Vec<u8>>>();
+    bytes.filter(|bytes| !bytes.is_empty())
 }
 
 fn index_into(base: Value, index: Value) -> Result<Value, EvalError> {
@@ -447,6 +480,7 @@ pub(crate) fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, E
                 .ok_or(EvalError::IndexOutOfRange { index: *to, len })?;
             Str(s.chars().skip(from_at).take(to_at - from_at).collect())
         }
+        (Str(s), "to_b", [Str(encoding)]) => Bytes(encode(s, encoding)?),
 
         (Bytes(b), "length" | "size", []) => Int(b.len() as i128),
         (Bytes(b), "first", []) => Int(i128::from(*b.first().ok_or(empty(0))?)),
@@ -454,6 +488,11 @@ pub(crate) fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, E
         (Bytes(b), "min", []) => Int(i128::from(*b.iter().min().ok_or(empty(0))?)),
         (Bytes(b), "max", []) => Int(i128::from(*b.iter().max().ok_or(empty(0))?)),
         (Bytes(b), "to_s", [Str(encoding)]) => Str(decode(b, encoding)?),
+        // A number that no byte holds is not there either.
+        (Bytes(b), "index_of", [Int(byte)]) => {
+            let place = b.iter().position(|b| i128::from(*b) == *byte);
+            Int(place.map_or(-1, |place| place as i128))
+        }
 
         (Array(items), "length" | "size", []) => Int(items.len() as i128),
         (Array(items), "first", []) => items.first().cloned().ok_or(empty(0))?,
@@ -476,6 +515,12 @@ pub(crate) fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, E
         }
 
         _ => {
+            // A list of numbers that bytes hold is asked what bytes are.
+            if let (Array(items), "to_s" | "index_of") = (&base, name)
+                && let Some(bytes) = held(items)
+            {
+                return method(Bytes(bytes), name, args);
+            }
             return Err(EvalError::UnknownMember {
                 on: base.kind(),
                 name: name.to_string(),
@@ -493,17 +538,29 @@ fn parse_int(text: &str, radix: i128) -> Result<i128, EvalError> {
         .map_err(|_| EvalError::Invalid(format!("integer {text:?} in base {radix}")))
 }
 
-/// The text that bytes are in an encoding, named as a description names it.
-fn decode(bytes: &[u8], encoding: &str) -> Result<String, EvalError> {
-    let Some(known) = Encoding::named(encoding) else {
-        return Err(EvalError::Unsupported(format!("encoding {encoding:?}")));
-    };
-    let name = match known {
-        Encoding::Ascii => "ASCII",
-        _ => encoding,
-    };
+/// An encoding, named as a description names it, and the name that a
+/// message gives it.
+fn encoding(name: &str) -> Result<(Encoding, &str), EvalError> {
+    match Encoding::named(name) {
+        Some(Encoding::Ascii) => Ok((Encoding::Ascii, "ASCII")),
+        Some(known) => Ok((known, name)),
+        None => Err(EvalError::Unsupported(format!("encoding {name:?}"))),
+    }
+}
+
+/// The text that bytes are in an encoding.
+fn decode(bytes: &[u8], name: &str) -> Result<String, EvalError> {
+    let (known, name) = encoding(name)?;
     let invalid = || EvalError::Invalid(format!("{name} text"));
     known.decode(bytes).ok_or_else(invalid)
+}
+
+/// The bytes that a text is in an encoding: an error where that lacks one
+/// of its characters, or has several forms of it.
+fn encode(text: &str, name: &str) -> Result<Vec<u8>, EvalError> {
+    let (known, name) = encoding(name)?;
+    let invalid = || EvalError::Invalid(format!("text with no one form in {name}"));
+    known.encode(text).ok_or_else(invalid)
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! is silent, what the compiler does with a form settles it: each was
 //! looked up in its grammar. The expressions are written for this file.
 
-use trame_core::expr::{Expr, parse, parse_stored};
+use trame_core::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval, parse, parse_stored};
 
 /// Parses, prints in the storage form, and checks that both readers read
 /// that form back as the same tree.
@@ -368,4 +368,172 @@ fn arrays_and_calls() {
         ("x[]", 2),
         ("x[1, 2]", 3),
     ]);
+}
+
+#[test]
+fn a_call_is_as_deep_as_the_deepest_of_what_it_is_made_on_and_of() {
+    // A name with so many members is one deeper than their number.
+    let deep = |members: usize| format!("x{}", ".a".repeat(members));
+    let refused = |source: &str| parse(source).is_err_and(|error| error.msg.contains("too deep"));
+    let most = MAX_DEPTH - 2;
+    for (call, fits) in [
+        (format!("x.f({})", deep(most)), true),
+        (format!("x.f({})", deep(most + 1)), false),
+        (format!("x.f(1, {}, 2)", deep(most + 1)), false),
+        (format!("{}.f(1)", deep(most)), true),
+        (format!("{}.f(1)", deep(most + 1)), false),
+    ] {
+        assert_eq!(refused(&call), !fits, "{}", call.len());
+        assert_eq!(parse(&call).is_ok(), fits, "{}", call.len());
+    }
+}
+
+/// A field `n` of 2, bytes `b` and lists that are no bytes until their
+/// numbers are looked at.
+struct Few;
+
+impl Env for Few {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        Ok(match name {
+            "n" => Value::Int(2),
+            "b" => Value::Bytes(vec![5, 3, 1, 9, 3]),
+            "s" => Value::Str("Abé".into()),
+            "none" => Value::Bytes(Vec::new()),
+            _ => return Err(EvalError::UnknownName(name.into())),
+        })
+    }
+
+    fn member(&self, _: u64, name: &str) -> Result<Value, EvalError> {
+        Err(EvalError::UnknownName(name.into()))
+    }
+}
+
+fn of(source: &str) -> Result<Value, EvalError> {
+    eval(&parse(source).unwrap(), &Few)
+}
+
+fn holds(source: &str) -> bool {
+    match of(source) {
+        Ok(Value::Bool(holds)) => holds,
+        other => panic!("{source}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_text_gives_its_bytes_in_an_encoding() {
+    let bytes = |source: &str| match of(source) {
+        Ok(Value::Bytes(bytes)) => bytes,
+        other => panic!("{source}: {other:?}"),
+    };
+    assert_eq!(bytes(r#"s.to_b("UTF-8")"#), [0x41, 0x62, 0xc3, 0xa9]);
+    assert_eq!(bytes(r#"s.to_b("utf-16le")"#), [0x41, 0, 0x62, 0, 0xe9, 0]);
+    assert_eq!(bytes(r#"s.to_b("UTF-16BE")"#), [0, 0x41, 0, 0x62, 0, 0xe9]);
+    assert_eq!(bytes(r#"s.to_b("ISO-8859-1")"#), [0x41, 0x62, 0xe9]);
+    assert_eq!(bytes(r#""".to_b("ASCII")"#), [0u8; 0]);
+    // The name of the encoding may be worked out too.
+    assert_eq!(bytes(r#""a".to_b("UTF" + "-8")"#), [0x61]);
+    assert_eq!(
+        of(r#"s.to_b("UTF-8").to_s("UTF-8") == s"#),
+        Ok(Value::Bool(true))
+    );
+    // A character that the encoding has not, or has twice.
+    let none = |name: &str| {
+        Err(EvalError::Invalid(format!(
+            "text with no one form in {name}"
+        )))
+    };
+    assert_eq!(of(r#"s.to_b("ascii")"#), none("ASCII"));
+    assert_eq!(of(r#""\u20ac".to_b("ISO-8859-1")"#), none("ISO-8859-1"));
+    assert_eq!(
+        of(r#"s.to_b("EBCDIC-9")"#),
+        Err(EvalError::Unsupported("encoding \"EBCDIC-9\"".into()))
+    );
+    for source in [
+        "s.to_b",
+        "s.to_b()",
+        "s.to_b(8)",
+        r#"n.to_b("ASCII")"#,
+        r#"b.to_b("ASCII")"#,
+    ] {
+        let refused = matches!(of(source), Err(EvalError::UnknownMember { .. }));
+        assert!(refused, "{source}: {:?}", of(source));
+    }
+}
+
+#[test]
+fn the_place_of_a_byte_is_that_of_the_first_one_or_minus_one() {
+    for (source, place) in [
+        ("b.index_of(5)", 0),
+        ("b.index_of(3)", 1),
+        ("b.index_of(9)", 3),
+        ("b.index_of(77)", -1),
+        ("b.index_of(n - 1)", 2),
+        // No byte holds it: it is not there.
+        ("b.index_of(256 + 5)", -1),
+        ("b.index_of(-1)", -1),
+        ("none.index_of(0)", -1),
+        ("[7, 8, 9].index_of(8)", 1),
+        ("[n, n + 1].index_of(3)", 1),
+    ] {
+        assert_eq!(of(source), Ok(Value::Int(place)), "{source}");
+    }
+    for source in [
+        "b.index_of",
+        "b.index_of()",
+        "b.index_of(1, 2)",
+        "b.index_of(b)",
+        r#"b.index_of("a")"#,
+        r#"s.index_of("A")"#,
+        // No list of bytes.
+        "[n, 300].index_of(300)",
+        "[].index_of(1)",
+    ] {
+        let refused = matches!(of(source), Err(EvalError::UnknownMember { .. }));
+        assert!(refused, "{source}: {:?}", of(source));
+    }
+}
+
+#[test]
+fn a_list_of_numbers_that_bytes_hold_is_bytes() {
+    let text = |text: &str| Ok(Value::Str(text.into()));
+    assert_eq!(of(r#"[65, n + 64].to_s("ASCII")"#), text("AB"));
+    assert_eq!(of(r#"[0xc3, n * 0 + 0xa9].to_s("UTF-8")"#), text("é"));
+    assert_eq!(
+        of(r#"[n + 200].to_s("ASCII")"#),
+        Err(EvalError::Invalid("ASCII text".into()))
+    );
+    for source in [
+        r#"[n, 300].to_s("ASCII")"#,
+        r#"[n, -1].to_s("ASCII")"#,
+        r#"[n, 1.5].to_s("ASCII")"#,
+        r#"[].to_s("ASCII")"#,
+        r#"["a"].to_s("ASCII")"#,
+        "[n].to_s",
+    ] {
+        let refused = matches!(of(source), Err(EvalError::UnknownMember { .. }));
+        assert!(refused, "{source}: {:?}", of(source));
+    }
+}
+
+#[test]
+fn a_list_beside_bytes_is_compared_byte_by_byte() {
+    for (source, expected) in [
+        ("[n + 3] < b", true),
+        ("[n + 3, 3, 1, 9, 3] < b", false),
+        ("[n + 3, 3, 1, 9, 3] <= b", true),
+        ("[n + 3, 3, 1, 9, 3, 0] > b", true),
+        ("[n + 4] > b", true),
+        ("b < [n + 4]", true),
+        ("b >= [n + 3, 4]", false),
+        // A number, not what a byte keeps of it.
+        ("[n + 254] > b", true),
+        ("[n - 3] < none", false),
+        ("none < [n]", true),
+    ] {
+        assert_eq!(holds(source), expected, "{source}");
+    }
+    for source in [r#"["a", n] < b"#, "b > [n, 1.5]", "b < [[n]]"] {
+        let refused = matches!(of(source), Err(EvalError::Type { .. }));
+        assert!(refused, "{source}: {:?}", of(source));
+    }
 }

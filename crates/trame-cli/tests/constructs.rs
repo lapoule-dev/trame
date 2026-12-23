@@ -1587,19 +1587,9 @@ const ENCODINGS: &[(&str, &str, &str)] = &[
 ];
 /// What does not work yet.
 const GAPS: &[&str] = &[
-    r#"data: s.to_b("UTF-8")"#,
-    r#"data: s.to_b("UTF-16LE")"#,
-    "data: b.index_of(3)",
-    "data: b.index_of(77)",
     "data: sb._io.pos",
     "data: sb._io.eof",
-    r#"data: [65, n + 64].to_s("ASCII")"#,
-    r#"data: "a".to_b("ASCII")"#,
-    r#"data: s.to_b("UTF-8") == [65,98,99,65]"#,
-    r#"data: b == s.to_b("UTF-8") or true"#,
-    "data: [n+0] < [3]",
     "data: sb._io.pos == 1",
-    "data: b.index_of(1) == 2",
     r#"plan: s.to_b("UTF-8")"#,
     r#"plan: s.to_b("UTF-16LE")"#,
     "plan: (s + d).length",
