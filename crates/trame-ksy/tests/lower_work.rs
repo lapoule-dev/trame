@@ -702,3 +702,67 @@ fn a_value_given_back_to_what_reads_the_structure_is_the_same() {
         }
     }
 }
+
+/// What a plan reads of a file of these first bytes, and many more.
+fn read_of(plan: &Plan, first: &[u8]) -> String {
+    read(plan, &[first, &[b'x'; 800]].concat())
+}
+
+#[test]
+fn a_value_kept_is_that_of_its_own_structure() {
+    let (of_n, of_m) = (sum("(n & 3)", 65), sum("(m & 3)", 65));
+    let head = "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: inner\n    type: s\n";
+    let own = format!("instances:\n  w:\n    value: '{of_n}'\n");
+    let inner = format!("    instances:\n      w:\n        value: '{of_m}'\n");
+    // Two structures have a heavy value of the same name. The one that
+    // holds the other names both: each is its own.
+    let fields = "  - id: x\n    size: inner.w\n  - id: y\n    size: w\n";
+    let seq = "    seq:\n      - id: m\n        type: u1\n";
+    let plan = lowered(&format!("{head}{fields}{own}types:\n  s:\n{seq}{inner}")).plan;
+    for (n, m) in [(1, 2), (2, 1), (0, 3), (3, 0)] {
+        let (x, y) = (2 + 65 * m as usize, 2 + 65 * (m + n) as usize);
+        let expected =
+            format!("{y}: t/n 0..1, t/inner 1..2, t::s/m 1..2, t/x 2..{x}, t/y {x}..{y}");
+        assert_eq!(read_of(&plan, &[n, m]), expected);
+    }
+    // The one that is held names both, its own after the other's.
+    let seq =
+        format!("{seq}      - id: x\n        size: _root.w\n      - id: z\n        size: w\n");
+    let fields = "  - id: y\n    size: w\n";
+    let plan = lowered(&format!("{head}{fields}{own}types:\n  s:\n{seq}{inner}")).plan;
+    for (n, m) in [(1, 2), (2, 1), (0, 3), (3, 0)] {
+        let x = 2 + 65 * n as usize;
+        let z = x + 65 * m as usize;
+        let y = z + 65 * n as usize;
+        let inside = format!("t/inner 1..{z}, t::s/m 1..2, t::s/x 2..{x}, t::s/z {x}..{z}");
+        assert_eq!(
+            read_of(&plan, &[n, m]),
+            format!("{y}: t/n 0..1, {inside}, t/y {z}..{y}")
+        );
+    }
+}
+
+#[test]
+fn a_value_that_reads_an_element_again_is_written_out() {
+    // A heavy value that names an element of a repeated field: the
+    // element is read again before the field that names the value, and
+    // the value is that of the element.
+    let w = format!("(arr[1] & 3) + {}", sum("(n & 3)", 65));
+    let arr = "  - id: arr\n    type: u1\n    repeat: expr\n    repeat-expr: 2\n";
+    let fields = "  - id: x\n    size: w\n  - id: y\n    size: w\n";
+    let source = format!(
+        "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{arr}{fields}instances:\n  w:\n    value: '{w}'\n"
+    );
+    let plan = lowered(&source).plan;
+    for (n, a) in [(0, 0), (0, 3), (1, 2), (3, 1)] {
+        let w = (a + 65 * n) as usize;
+        let expected = format!(
+            "{}: t/n 0..1, t/arr 1..3, t/arr 1..2, t/arr 2..3, t/x 3..{}, t/y {}..{}",
+            3 + 2 * w,
+            3 + w,
+            3 + w,
+            3 + 2 * w
+        );
+        assert_eq!(read_of(&plan, &[n, 7, a]), expected);
+    }
+}
