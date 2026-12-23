@@ -174,6 +174,9 @@ pub(super) struct Asked<'e> {
     pub once: Vec<&'e Expr>,
     /// Where each element starts.
     pub each: Vec<&'e Expr>,
+    /// Once the bytes of each element are read, before what is read in
+    /// them.
+    pub passed: Vec<&'e Expr>,
     /// Once something was read of it, or it is not known when.
     pub after: Vec<&'e Expr>,
     /// Whether the first of `once` is the condition.
@@ -182,14 +185,14 @@ pub(super) struct Asked<'e> {
 
 impl<'e> Asked<'e> {
     fn all(self) -> Vec<&'e Expr> {
-        [self.once, self.each, self.after].concat()
+        [self.once, self.each, self.passed, self.after].concat()
     }
 
     /// Those of an instance that are worked out once its stream has moved to
     /// its position: all but the condition, which comes first.
     fn once_there(self) -> Vec<&'e Expr> {
         let first = usize::from(self.has_cond);
-        [&self.once[first..], &self.each, &self.after].concat()
+        [&self.once[first..], &self.each, &self.passed, &self.after].concat()
     }
 }
 
@@ -210,9 +213,9 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
         asked.each.push(size);
     }
     // A type that is given bytes is handed its arguments once they are
-    // read, as far as the guide says.
+    // read.
     let args = match attr.extent {
-        Some(_) => &mut asked.after,
+        Some(_) => &mut asked.passed,
         None => &mut asked.each,
     };
     match &attr.what {

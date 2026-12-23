@@ -75,18 +75,23 @@ impl Lowerer<'_> {
         if args.len() > MAX_ARGS {
             return vec![self.no(scope, "type/more arguments than a plan hands")];
         }
+        // Its arguments are worked out once the bytes that it is shown are
+        // read, as those of a type of the description are.
+        let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let handed: Vec<Option<Given>> = args
             .iter()
             .map(|arg| self.function_arg(scope, arg, "type"))
             .collect();
         let mut before = Vec::new();
         scope.flush(&mut before);
-        // Its arguments are worked out where the field starts.
-        let narrowed = attr.extent.is_some();
+        let first = std::mem::replace(&mut scope.early, early);
+        scope.needed = needed;
         let mut given: Vec<Given> = handed.into_iter().flatten().collect();
-        for value in given.iter_mut().map(Given::num_mut) {
-            let worked_out = std::mem::replace(value, Num::Const(0));
-            *value = scope.hoisted(worked_out, narrowed, &mut before);
+        if attr.extent.is_some() {
+            let given = given.iter_mut().map(Given::num_mut).collect();
+            before = self.once_passed(scope, attr, (first, before), given);
+        } else {
+            scope.first(first);
         }
         // An argument may have asked the one before for more.
         let into = self.kept_here(scope, callee);

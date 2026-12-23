@@ -194,6 +194,86 @@ instances: {i: {value: \"a::e::seven.to_i\"}}
     );
 }
 
+/// A type that is handed a number, which it gives back and decides with.
+const TOLD: &str = "types:
+  at:
+    params: [{id: p, type: u4}]
+    seq: [{id: m, size: 'p == 3 ? 1 : 0'}]
+    instances: {got: {value: p}}
+";
+
+#[test]
+fn what_a_type_is_handed_is_worked_out_once_its_bytes_are_read() {
+    // The bytes of the type are found first, and the terminator that ends
+    // them is passed over when it is consumed.
+    let fields = "  - {id: a, type: at(_io.pos), size: 3}
+  - {id: b, type: at(_io.pos), terminator: 0x2c}
+  - {id: c, type: at(_io.pos), terminator: 0x2c, consume: false}
+  - {id: d, type: at(_io.pos), terminator: 0x2c, include: true}
+  - {id: e, type: at(_io.pos)}
+  - {id: f, type: at(_io.pos), size: 1, process: xor(1), repeat: expr, repeat-expr: 2}
+  - {id: g, type: 'at(_io.eof ? 3 : 0)', size-eos: true}
+";
+    let source = seq(fields, TOLD);
+    assert_eq!(
+        read(&source, b"abcde,f,xyz"),
+        "{\"a\":{\"m\":\"61\",\"got\":3},\"b\":{\"m\":\"\",\"got\":6},\"c\":{\"m\":\"\",\"got\":7},\
+         \"d\":{\"m\":\"\",\"got\":8},\"e\":{\"m\":\"\",\"got\":8},\
+         \"f\":[{\"m\":\"\",\"got\":9},{\"m\":\"\",\"got\":10}],\"g\":{\"m\":\"7a\",\"got\":3}}"
+    );
+    // One that is read at a position, and where nothing is worked out from
+    // where the stream stands: nothing else changes.
+    let instances =
+        "instances: {i: {pos: 1, size: 2, type: at(_io.pos)}, j: {pos: 1, size: 2, type: at(3)}}\n";
+    let source = seq("  - {id: a, type: u1}\n", &format!("{TOLD}{instances}"));
+    assert_eq!(
+        read(&source, b"abcd"),
+        r#"{"a":97,"i":{"m":"62","got":3},"j":{"m":"62","got":3}}"#
+    );
+    // Whatever way the number takes to depend on it.
+    let instances = "instances: {here: {value: _io.pos / 2 + 1}}\n";
+    let fields = "  - {id: a, type: 'at([7, 8, 3, 9][_io.pos - 2])', size: 4}\n";
+    let source = seq(fields, TOLD);
+    assert_eq!(read(&source, b"abcd"), r#"{"a":{"m":"61","got":3}}"#);
+    let source = seq(
+        "  - {id: a, type: at(here), size: 4}\n",
+        &format!("{TOLD}{instances}"),
+    );
+    assert_eq!(
+        read(&source, b"abcd"),
+        r#"{"a":{"m":"61","got":3},"here":3}"#
+    );
+    // It is worked out once: what follows finds the same number.
+    let fields = "  - {id: a, type: at(here), size: 4}\n  - {id: b, size: here}\n";
+    let source = seq(fields, &format!("{TOLD}{instances}"));
+    assert_eq!(
+        read(&source, b"abcdefgh"),
+        r#"{"a":{"m":"61","got":3},"b":"656667","here":3}"#
+    );
+    // So it is where it may not be asked for: it is worked out past the
+    // bytes of the first element that asks, or after the sequence.
+    let asking = |keys: &str| {
+        let fields = format!("  - {{id: a0, type: u1}}\n  - {{id: a, type: at(here), {keys}}}\n");
+        seq(&fields, &format!("{TOLD}{instances}"))
+    };
+    let perhaps = asking("size: 4, if: a0 == 1");
+    assert_eq!(
+        read(&perhaps, b"\x01abcd"),
+        r#"{"a0":1,"a":{"m":"61","got":3},"here":3}"#
+    );
+    assert_eq!(read(&perhaps, b"abcd"), r#"{"a0":97,"here":1}"#);
+    assert_eq!(
+        read(&asking("size: 2, repeat: eos"), b"abcde"),
+        r#"{"a0":97,"a":[{"m":"","got":2},{"m":"","got":2}],"here":2}"#
+    );
+    // Where that may be before the bytes are read, it is refused by name.
+    for keys in ["size: here", "size: 2, repeat: expr, repeat-expr: 2"] {
+        let data = read(&asking(keys), b"abcd");
+        let refused = "t/a: type/arguments that ask first for an instance";
+        assert!(data.contains(refused), "{keys}: {data}");
+    }
+}
+
 #[test]
 fn the_size_of_a_type_is_that_of_its_bits_added_up() {
     // Reading `p` takes three bytes: `y` starts at one.

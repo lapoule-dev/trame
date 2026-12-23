@@ -595,8 +595,8 @@ seq:
     let input = [0x77 ^ 2, 0x61 ^ 2, 0x72 ^ 20, 0x70 ^ 20];
     assert_eq!(data(&each, &input), r#"{"bufs":["7761","7270"]}"#);
 
-    // What a type is handed is worked out where its bytes start, as it is
-    // for a type whose bytes are not decoded.
+    // What a type is handed is worked out there too, as it is for a type
+    // whose bytes are not decoded.
     let handed = |process: &str| {
         described(&format!(
             "
@@ -605,7 +605,7 @@ seq:
     type: u1
   - id: body
     size: 4
-{process}    type: inner(_io.pos, _io.size)
+{process}    type: inner(_io.pos - 4, _io.size)
 types:
   inner:
     params:

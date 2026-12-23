@@ -477,8 +477,8 @@ types:
     );
     let expected = concat!(
         r#"{"n":2,"a":"Int(3) Bool(true) Float(1.5) Str(\"text\") Bytes([1, 2])","#,
-        r#""b":"Str(\"yes\") Int(2) Int(2)","c":["Int(0) Int(3)","Int(1) Int(4)"],"d":"","#,
-        r#""e":"Int(3)","f":"Int(2)","g":"Int(1)","#,
+        r#""b":"Str(\"yes\") Int(3) Int(2)","c":["Int(0) Int(3)","Int(1) Int(4)"],"d":"","#,
+        r#""e":"Int(2)","f":"Int(1)","g":"Int(1)","#,
         r#""s":{"x":2,"z":"Int(7) Int(2)"}}"#
     );
     assert_eq!(data(&source, &[2, 0, 0, 0, 0, 0, 0, 0, 0]), expected);

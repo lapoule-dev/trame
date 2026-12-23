@@ -27,8 +27,8 @@
 //! A key, a count or an argument that depends on where the stream is
 //! (`_io.pos`) is worked out past the bytes of the field, and past their
 //! terminator when it is consumed: Kaitai has read them by then. What a type
-//! is handed is worked out where the bytes start, as for a type whose bytes
-//! are not decoded.
+//! is handed is worked out there too, as for any type whose bytes are found
+//! first.
 //!
 //! Where the documentation of Kaitai says nothing, this is what a plan
 //! does:
