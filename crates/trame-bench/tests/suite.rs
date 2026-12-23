@@ -774,7 +774,8 @@ fn one_of_each(test: &str) -> Suite {
         .add("b_fail", BYTE, &[1], &asserts(&[("x", "1"), ("x", "2")]))
         .add(
             "c_refused",
-            "seq:\n  - {id: x, size: 1, process: 'mine([])'}\n  - {id: y, type: gone}\n  \
+            "  ks-opaque-types: true\nseq:\n  - {id: x, size: 1, process: 'mine([])'}\n  \
+             - {id: y, type: gone}\n  - {id: w, size: y._io.size}\n  \
              - {id: z, size: 1, process: 'mine([])'}\n",
             &[1],
             &asserts(&[("x", "1")]),
@@ -829,8 +830,8 @@ fn each_specification_has_one_outcome() {
     assert_eq!(outcomes, expected.map(|(a, b, c)| (a, b.to_string(), c)));
 
     let refused = Outcome::Refused(vec![
+        "expr/more than members of a type that is not defined".into(),
         "process/argument that is an empty list".into(),
-        "type/not found".into(),
     ]);
     assert_eq!(rows[2].outcome, refused);
     let why = "at byte 1, after x: a check does not hold".to_string();
@@ -869,7 +870,7 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
         "| passes | 2 |",
         "| the engines disagree | 0 |",
         "| `process/argument that is an empty list` | 1 | 0 |",
-        "| `type/not found` | 1 | 0 |",
+        "| `expr/more than members of a type that is not defined` | 1 | 0 |",
         "| `b_fail` | `x` | `1` | `2` | - |",
         "- `d_no_match`: does not match: at byte 1, after x: a check does not hold",
         "- `i_wrong`: specification not read: line 3: `skip`: unknown key",
@@ -878,7 +879,8 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
         "| `` evaluator: no `to_x` on int `` | 1 | 1 |",
         "| `a_pass` | passes | 1 of 1 | 0 |  |",
         "| `b_fail` | fails | 1 of 2 | 0 |  |",
-        "| `c_refused` | refused | - | 0 | `process/argument that is an empty list`, `type/not found` |",
+        "| `c_refused` | refused | - | 0 | `expr/more than members of a type that is not defined`, \
+         `process/argument that is an empty list` |",
         "| `e_left` | not judged | 1 of 2 | 0 | evaluator: no `to_x` on int |",
     ] {
         assert!(

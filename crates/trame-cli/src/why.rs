@@ -120,6 +120,11 @@ pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
     let mut in_array = false;
     for step in steps {
         let field = &lowered.fields[step.field as usize];
+        // What was found of a type is no other field than the one that it
+        // is in.
+        if field.reading == Reading::Found {
+            break;
+        }
         path.push(match in_array {
             true => step.nth.to_string(),
             false => field.name.clone(),

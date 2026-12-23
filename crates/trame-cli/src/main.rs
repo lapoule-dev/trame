@@ -72,9 +72,10 @@
 //! file is read: a line for each, that says `warning:`. It stops nothing.
 //!
 //! A description may decode bytes with a function that it names and does
-//! not define (`process: nested.custom_fx(7)`). The command has no way to
-//! be given one: it says which are missing, and that the library takes
-//! them.
+//! not define (`process: nested.custom_fx(7)`), or name types that it does
+//! not define (`ks-opaque-types: true`). The command has no way to be given
+//! what decodes those bytes or reads those types: it says which are missing,
+//! and that the library takes them.
 //!
 //! Both write to standard output and to no file: the shell sends that
 //! where it is wanted. What failed, and why, goes to standard error.

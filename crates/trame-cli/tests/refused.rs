@@ -201,19 +201,27 @@ fn what_is_unusual_is_told_and_the_files_are_read() {
 }
 
 #[test]
-fn a_type_that_a_library_lacks_is_told_by_what_reads_it() {
-    // It may be defined elsewhere, which a library does not say. In a file
-    // that does not say so either, it is wrong.
+fn a_type_that_nothing_defines_is_a_fault_unless_the_description_says() {
     let source = "meta: {id: t}\nseq:\n  - {id: a, type: elsewhere}\n";
-    let library = Library::alone(import(source).unwrap());
-    let made = Parser::new(&library, Engine::Reference);
-    let Err(error @ Error::Refused(_)) = made else {
-        panic!("a parser, or a fault");
-    };
-    assert!(error.to_string().contains("type/not found"), "{error}");
-
-    let dir = directory("lacks", &[("t.ksy", source)]);
-    let made = Parser::load(&dir.join("t.ksy"), &dir, Engine::Reference);
-    assert!(matches!(made, Err(Error::Faults { .. })));
+    let opaque = source.replace("id: t", "id: t, ks-opaque-types: true");
+    let dir = directory("lacks", &[("t.ksy", source), ("opaque.ksy", &opaque)]);
+    let library = |source: &str| Library::alone(import(source).unwrap());
+    let made = |source: &str| Parser::new(&library(source), Engine::Reference);
+    let load = |name: &str| Parser::load(&dir.join(name), &dir, Engine::Reference);
+    for made in [made(source), load("t.ksy")] {
+        let Err(error @ Error::Faults { .. }) = made else {
+            panic!("a parser, or another error");
+        };
+        let why = "/seq/0/type: no type has the name `elsewhere`";
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    // It is then read by what is given for it, and nothing is.
+    for made in [made(&opaque), load("opaque.ksy")] {
+        let Err(Error::NotGiven(missing)) = made else {
+            panic!("a parser, or another error");
+        };
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].function, "elsewhere");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
