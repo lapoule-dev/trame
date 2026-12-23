@@ -70,6 +70,7 @@ use super::fields::sort;
 use super::later::IN_THE_END;
 use super::once::either;
 use super::scope::{It, Scope};
+use super::sides::spread;
 use super::unsigned::{HIGH, Span, held_by, integers};
 
 /// A float where an integer is taken.
@@ -375,6 +376,14 @@ impl Lowerer<'_> {
                     (Nature::Integer(_) | Nature::Plain, Nature::Integer(_) | Nature::Plain) => {
                         Nature::Integer(then.span().or(other.span()))
                     }
+                    // Two arrays, whose elements are then what one is.
+                    (Nature::Floats, Nature::Floats | Nature::Integers(_))
+                    | (Nature::Integers(_), Nature::Floats) => Nature::Floats,
+                    (Nature::Integers(then), Nature::Integers(other)) => {
+                        Nature::Integers(then.or(other))
+                    }
+                    // Two structures, or two arrays of them, of one type.
+                    (then, other) if then == other => then,
                     _ => Nature::Unknown,
                 }
             }
@@ -735,8 +744,9 @@ impl Lowerer<'_> {
                 Some(value) => value,
                 // Written another way, or kept by the rule as an integer
                 // is, it is the same float.
-                None => self.opening(scope, |lowerer, scope| match expr {
-                    Expr::Member(base, name) => lowerer.member(scope, expr, base, name),
+                None => self.opening(scope, |lowerer, scope| match (expr, spread(expr)) {
+                    (_, Some(either)) => lowerer.num(scope, &either),
+                    (Expr::Member(base, name), _) => lowerer.member(scope, expr, base, name),
                     _ => lowerer.element_of(scope, expr),
                 }),
             },

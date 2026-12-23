@@ -16,7 +16,7 @@ use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
-use super::streams::spread;
+use super::sides::spread;
 use super::unsigned::HIGH;
 
 impl Lowerer<'_> {
@@ -76,6 +76,10 @@ impl Lowerer<'_> {
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
         if let Some(float) = self.float(scope, expr) {
             return float;
+        }
+        // A member is told apart below: a name may be of the value itself.
+        if let (Expr::Index(..) | Expr::Call(..), Some(either)) = (expr, spread(expr)) {
+            return self.num(scope, &either);
         }
         match expr {
             Expr::Int(value) => match word(*value) {

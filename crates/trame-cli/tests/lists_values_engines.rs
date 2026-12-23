@@ -176,6 +176,22 @@ fn a_byte_is_where_the_data_says() {
     );
 }
 
+#[test]
+fn a_choice_between_two_things_is_what_the_data_says() {
+    decided(
+        &[
+            "(n < 2 ? u : [m, s])[0] > 1",
+            "(n < 2 ? a : a)[m % 2] > f",
+            "(n < 2 ? a : [f, 1]).max > 1",
+            "(n < 2 ? b : [n, m])[m % 2] == 2",
+            "(n < 2 ? b : [n, m]).index_of(1) == 1",
+            "(n < 2 ? [n, m] : [m]) < [1, 2]",
+            "(many == 1 ? u : [0]).size + (m == 1 ? [s] : [s, n]).last > 2",
+        ],
+        400,
+    );
+}
+
 /// A description with a choice between types that each say which they
 /// are, and that says itself which of the cases comes first that is what
 /// the choice is made on.

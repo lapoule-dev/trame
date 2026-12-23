@@ -142,22 +142,3 @@ impl Lowerer<'_> {
         self.other_stream(again.owner, io).is_some()
     }
 }
-
-/// A member of one of two things, by a condition, as that member of each:
-/// `(big ? a : b).size` is `big ? a.size : b.size`. Nothing for any other
-/// expression.
-pub(super) fn spread(expr: &Expr) -> Option<Expr> {
-    let Expr::Member(base, name) = expr else {
-        return None;
-    };
-    let member = |of: &Expr| Box::new(Expr::Member(Box::new(of.clone()), name.clone()));
-    let either = match &**base {
-        Expr::Ternary(..) => (**base).clone(),
-        Expr::Member(..) => spread(base)?,
-        _ => return None,
-    };
-    let Expr::Ternary(cond, one, other) = either else {
-        return None;
-    };
-    Some(Expr::Ternary(cond, member(&one), member(&other)))
-}

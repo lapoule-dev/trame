@@ -873,3 +873,212 @@ fn a_byte_is_looked_for_in_bytes_that_are_decoded() {
     ];
     all_hold(fields, more, &[5, 6, 7, 8, 9, 14], &conds);
 }
+
+/// A structure, two arrays of numbers, two of structures, bytes and two
+/// arrays of floats: enough to choose between two of each.
+const SIDES: &str = "  - {id: n, type: u1}
+  - {id: a, type: u1, repeat: expr, repeat-expr: 3}
+  - {id: w, type: s2, repeat: expr, repeat-expr: 2}
+  - {id: p, type: pt}
+  - {id: q, type: pt}
+  - {id: ps, type: pt, repeat: expr, repeat-expr: 2}
+  - {id: b, size: 2}
+  - {id: f, type: f4, repeat: expr, repeat-expr: 2}
+";
+
+const OF_SIDES: &str = "types:
+  pt: {seq: [{id: x, type: u1}, {id: l, type: u1, repeat: expr, repeat-expr: 2}, {id: g, type: f4}]}
+instances:
+  one: {value: 'n == 2 ? a : w'}
+  again: {value: one}
+  held: {value: 'n == 2 ? p : q'}
+  under: {value: 'n == 2 ? a : w', if: 'a[0] == 5'}
+  list: {value: 'n == 2 ? [n, 7] : [n]'}
+";
+
+/// The bytes that [`SIDES`] reads, the first being `n`.
+fn sides(n: u8) -> Vec<u8> {
+    let mut input = vec![n, 5, 6, 7];
+    input.extend([300_i16, -3].iter().flat_map(|item| item.to_le_bytes()));
+    for (x, g) in [(10, 0.5_f32), (20, 1.5), (30, 2.5), (40, 3.5)] {
+        input.extend([x, x + 1, x + 2]);
+        input.extend(g.to_le_bytes());
+    }
+    input.extend([8, 9]);
+    input.extend([0.25_f32, -4.0].iter().flat_map(|item| item.to_le_bytes()));
+    input
+}
+
+/// What is asked of a choice is asked of the side that is taken.
+#[test]
+fn a_choice_between_two_things_is_asked_as_the_one_it_takes() {
+    let conds = [
+        // Arrays, at a place that is written, read or neither.
+        ("(n == 2 ? a : w)[1] == (n == 2 ? 6 : -3)", Some(true)),
+        ("(n == 2 ? a : w)[n - n] == (n == 2 ? 5 : 300)", Some(true)),
+        ("(n == 2 ? a : w).first == (n == 2 ? 5 : 300)", Some(true)),
+        ("(n == 2 ? a : w).last == (n == 2 ? 7 : -3)", Some(true)),
+        ("(n == 2 ? a : w).size == (n == 2 ? 3 : 2)", Some(true)),
+        ("(n == 2 ? a : w).max == (n == 2 ? 7 : 300)", Some(true)),
+        ("(n == 2 ? a : w).min == (n == 2 ? 5 : -3)", Some(true)),
+        ("(n == 2 ? f : f)[1] == -4.0", Some(true)),
+        (
+            "(n == 2 ? f : f)[n % 2] * 4 == (n == 2 ? 1 : -16)",
+            Some(true),
+        ),
+        ("(n == 2 ? f : f).max == 0.25", Some(true)),
+        // Structures, and arrays of them.
+        ("(n == 2 ? p : q).x == (n == 2 ? 10 : 20)", Some(true)),
+        ("(n == 2 ? p : q).g == (n == 2 ? 0.5 : 1.5)", Some(true)),
+        ("(n == 2 ? p : q).l[1] == (n == 2 ? 12 : 22)", Some(true)),
+        ("(n == 2 ? p : ps[1]).x == (n == 2 ? 10 : 40)", Some(true)),
+        ("(n == 2 ? ps : ps)[1].x == 40", Some(true)),
+        (
+            "(n == 2 ? ps : ps)[n % 2].l[0] == (n == 2 ? 31 : 41)",
+            Some(true),
+        ),
+        ("(n == 2 ? ps : ps).last.g == 3.5", Some(true)),
+        (
+            "(n == 2 ? p : q).as<pt>.l[1] == (n == 2 ? 12 : 22)",
+            Some(true),
+        ),
+        // Bytes, a stream, and lists that are written.
+        ("(n == 2 ? b : [n, 1])[1] == (n == 2 ? 9 : 1)", Some(true)),
+        (
+            "(n == 2 ? b : [n, 1]).index_of(9) == (n == 2 ? 1 : -1)",
+            Some(true),
+        ),
+        ("(n == 2 ? p : q)._io.size == _io.size", Some(true)),
+        (
+            "(n == 2 ? [n, 8] : [9, 7, n]).last == (n == 2 ? 8 : n)",
+            Some(true),
+        ),
+        // A choice in a choice.
+        (
+            "(n == 2 ? a : n == 3 ? w : a)[1] == (n == 2 ? 6 : -3)",
+            Some(true),
+        ),
+        (
+            "(n == 2 ? (n < 9 ? p : q) : q).x == (n == 2 ? 10 : 20)",
+            Some(true),
+        ),
+        // A computed instance that is one.
+        ("one[1] == (n == 2 ? 6 : -3)", Some(true)),
+        ("one[n - n] == (n == 2 ? 5 : 300)", Some(true)),
+        ("again[1] == one[1] and again.size == one.size", Some(true)),
+        ("held.l[1] == (n == 2 ? 12 : 22)", Some(true)),
+        ("held.x == (n == 2 ? 10 : 20)", Some(true)),
+        ("under[1] == one[1]", Some(true)),
+        // The place that one side has may be none of the other.
+        ("(n == 2 ? a : w)[2] == 7", None),
+    ];
+    for n in [2, 3] {
+        let input = sides(n);
+        let all = conds.len() - 1;
+        all_hold(SIDES, OF_SIDES, &input, &conds[..all]);
+        let there = holds(SIDES, OF_SIDES, conds[all].0, &input);
+        assert_eq!(there, (n == 2).then_some(true));
+    }
+}
+
+#[test]
+fn a_choice_between_two_lists_is_compared_as_the_one_it_takes() {
+    let conds = [
+        ("(n == 2 ? [n, 7] : [n]) == [2, 7]", [true, false]),
+        ("[3] == (n == 2 ? [n, 7] : [n])", [false, true]),
+        ("(n == 2 ? [n, 7] : [n]) < [3]", [true, false]),
+        ("[3] <= (n == 2 ? [n, 7] : [n])", [false, true]),
+        ("list == [2, 7]", [true, false]),
+        ("list != (n == 2 ? [n] : [n])", [true, false]),
+        (
+            "(n == 2 ? [n, 7] : n == 3 ? [n] : [1]) == [3]",
+            [false, true],
+        ),
+    ];
+    for (n, place) in [(2, 0), (3, 1)] {
+        for (cond, wanted) in conds {
+            let held = holds(SIDES, OF_SIDES, cond, &sides(n));
+            assert_eq!(held, Some(wanted[place]), "{cond} with {n}");
+        }
+    }
+}
+
+/// What a choice is not asked, neither side is.
+#[test]
+fn what_a_choice_is_not_asked_is_refused_by_name() {
+    let refusals = [
+        ("(n == 2 ? a : w) == a", "expr/an array as a value"),
+        ("(n == 2 ? a : n)[0] == 1", "expr/element of an array"),
+        ("(n == 2 ? p : q).none == 1", "expr/name not found"),
+        ("around[1] == 1", "instance/defined by itself"),
+    ];
+    let more = format!("{OF_SIDES}  around: {{value: 'n == 2 ? around : a'}}\n");
+    for (cond, construct) in refusals {
+        let why = refused(&asking(SIDES, &more, cond));
+        assert!(why[0].ends_with(construct), "{cond}: {why:?}");
+    }
+}
+
+/// A stream chosen between those of two structures.
+#[test]
+fn an_instance_is_read_in_the_stream_of_the_side_that_is_taken() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: p, size: 3, type: held}
+  - {id: q, size: 2, type: held}
+  - {id: long, size: 0, if: '(n == 2 ? p : q)._io.size == 3'}
+types:
+  held: {seq: [{id: x, type: u1}]}
+instances:
+  there: {io: '(n == 2 ? p : q)._io', pos: 1, type: u1}
+";
+    let read = |n| read(source, &[n, 1, 2, 3, 4, 5]).unwrap();
+    let held = r#""p":{"x":1},"q":{"x":4}"#;
+    assert_eq!(read(2), format!(r#"{{"n":2,{held},"long":"","there":2}}"#));
+    assert_eq!(read(3), format!(r#"{{"n":3,{held},"there":5}}"#));
+}
+
+/// The element of either is the number it is in its own array.
+#[test]
+fn a_choice_between_arrays_of_two_sorts_of_numbers_keeps_what_each_is() {
+    let fields = "  - {id: n, type: u1}
+  - {id: a, type: u1, repeat: expr, repeat-expr: 1}
+  - {id: w, type: u8, repeat: expr, repeat-expr: 1}
+  - {id: s, type: s8, repeat: expr, repeat-expr: 1}
+";
+    let mut input = vec![3, 7];
+    input.extend([0xFF; 16]);
+    let conds = [
+        ("(n == 2 ? a : w)[0] > 7", Some(true)),
+        ("(n == 2 ? a : w)[0] == 0xffffffffffffffff", Some(true)),
+        ("(n == 2 ? a : s)[0] < 0", Some(true)),
+        ("(n == 2 ? s : w)[0] > 7", Some(true)),
+        ("(n == 3 ? s : w)[0] < 0", Some(true)),
+        ("(n == 3 ? s : w).last < 0", Some(true)),
+    ];
+    all_hold(fields, "", &input, &conds);
+}
+
+/// The place in a choice is written for each side, so a choice in the place
+/// of a choice is written twice as often as the one around it: the work is
+/// bounded, and what is past it is refused.
+#[test]
+fn choices_in_the_place_of_a_choice_are_written_so_many_times_at_most() {
+    let nested = |deep: usize| {
+        let around = |at: String, _| format!("(n == 2 ? a : w)[{at}]");
+        (0..deep).fold("0".to_string(), around)
+    };
+    let fields = "  - {id: n, type: u1}
+  - {id: a, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: w, type: u1, repeat: expr, repeat-expr: 2}
+";
+    let cond = format!("{} == 1", nested(3));
+    assert_eq!(holds(fields, "", &cond, &[2, 1, 0, 9, 9]), Some(true));
+    assert_eq!(holds(fields, "", &cond, &[3, 9, 9, 0, 1]), Some(false));
+    let why = refused(&asking(fields, "", &format!("{} == 1", nested(30))));
+    assert!(
+        why.iter().any(|why| why.contains("work/more than")),
+        "{why:?}"
+    );
+}

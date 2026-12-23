@@ -59,6 +59,9 @@ impl Lowerer<'_> {
             BinOp::Le | BinOp::Ge => (true, true),
             _ => return None,
         };
+        if let Some(either) = self.sides_compared(scope, op, a, b) {
+            return Some(self.num(scope, &either));
+        }
         let (mut first, mut second) = (self.listed(scope, a)?, self.listed(scope, b)?);
         let known = |side| self.text_named(scope, side, ALIASES).is_some();
         if known(a) && known(b) {
@@ -114,6 +117,36 @@ impl Lowerer<'_> {
             BinOp::Ne => holds.is(0),
             _ => holds,
         })
+    }
+
+    /// Two lists one of which is one of two, by a condition, as each of
+    /// these compared. Nothing when none is, or when something else is
+    /// compared.
+    fn sides_compared(&self, scope: &Scope, op: BinOp, a: &Expr, b: &Expr) -> Option<Expr> {
+        let of = |a, b| Box::new(Expr::Binary(op, Box::new(a), Box::new(b)));
+        if !(self.is_list(scope, a, ALIASES) && self.is_list(scope, b, ALIASES)) {
+            return None;
+        }
+        let (cond, [one, other]) = match self.choice(scope, a) {
+            Some((cond, sides)) => (cond, sides.map(|side| of(side, b.clone()))),
+            None => {
+                let (cond, sides) = self.choice(scope, b)?;
+                (cond, sides.map(|side| of(a.clone(), side)))
+            }
+        };
+        Some(Expr::Ternary(Box::new(cond), one, other))
+    }
+
+    /// Whether an expression is a list that an expression makes, or one of
+    /// two, through `left` choices at most.
+    fn is_list(&self, scope: &Scope, expr: &Expr, left: usize) -> bool {
+        match (self.choice(scope, expr), left.checked_sub(1)) {
+            (None, _) => self.listed(scope, expr).is_some(),
+            (Some((_, [one, other])), Some(left)) => {
+                self.is_list(scope, &one, left) && self.is_list(scope, &other, left)
+            }
+            (Some(_), None) => false,
+        }
     }
 
     /// Whether two items beside each other are the same, or the first is
