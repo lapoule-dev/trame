@@ -1099,8 +1099,9 @@ Raised by the decision on what parsing gives (5.9):
     refused, never read as something else. The bytes read are not
     trusted: no room is made from a length they give. The gate of step 1
     holds on the gallery (report of 2026-12-22 on the model stored); a
-    list of what each node depends on is still to give. The enrichments of
-    5.2 will change the writing, and its version line with it.
+    list of what each node depends on was still to give: it is point 39.
+    The enrichments of 5.2 will change the writing, and its version line
+    with it.
 35. **Reading the corpus (9).** As built, to confirm. `corpus read` reads
     each file with the description of its type by both engines, compares
     their answers, and their data for a file of at most 1 MiB. It ends
@@ -1211,6 +1212,20 @@ Raised by the decision on what parsing gives (5.9):
     and is an argument of the elements of an array that is an instance
     is worked out again for each element, where Kaitai would keep its
     first value: seen in the code, with no case that fails.
+39. **What a type depends on (5.3, step 1 of 11.1).** As built, to
+    confirm. For each type: every type and enum it names, resolved, with
+    what makes the reference; the names that name nothing; what it takes
+    from outside itself; the cycle it is in, if any; all it reaches.
+    Readings: a type with parameters is not read alone; `_root` in the
+    first type of a description is its own and does not count, `_parent`
+    there does; `x._root` counts as `_root`, `x._parent` does not count
+    as `_parent`; what is inherited counts only where it is used (a
+    number of more than one byte with no order of its own, bits, a
+    string with no encoding); a reference made by a byte order chosen by
+    value belongs to the type that declares the choice. With the 194
+    descriptions of the gallery stored, hashed alike once read back
+    (point 34), and no name left that names nothing, the gate of step 1
+    holds and its three parts are there.
 
 ## 15. References
 

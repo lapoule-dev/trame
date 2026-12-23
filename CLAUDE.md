@@ -201,8 +201,9 @@ crates/
     model       the grammar of Kaitai Struct as typed Rust: types, fields,
                 instances, parameters, enums; the types of a library in
                 one list with what each name means there (`tree`), the
-                content hash of each (`hash`), and the stored form of a
-                library, versioned (`store`)
+                content hash of each (`hash`), what each depends on
+                (`deps`), and the stored form of a library, versioned
+                (`store`)
     lower       a structure of the model written as a plan, or every
                 construct a plan cannot say yet, by name
     expr        expression language: parser, storage form and its
@@ -220,7 +221,8 @@ crates/
                 the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports, construct
-                census, coverage reports, the round trip through the store
+                census, coverage reports, the round trip through the
+                store, what the types of descriptions depend on
   trame-cli     a parser from a description (`Parser`: description, plan,
                 engine, data) and the `trame` command: `parse`, `check`
   trame-bench   the benchmark; for now the corpus only: its manifest, and

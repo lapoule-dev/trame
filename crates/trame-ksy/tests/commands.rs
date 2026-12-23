@@ -196,3 +196,120 @@ types are counted once for each description that imports them.
     assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn ksy_deps_says_what_the_types_of_every_description_depend_on() {
+    let command = env!("CARGO_BIN_EXE_ksy-deps");
+    // `one`: an enum, `item` under a switch and in `sizeof`, and `node` and
+    // `list`, which refer to each other. `list` uses the order of the root.
+    let one = "\
+meta:
+  id: one
+  imports:
+    - /b/good
+  endian: le
+seq:
+  - id: kind
+    type: u1
+    enum: kinds
+  - id: body
+    type:
+      switch-on: kind
+      cases:
+        'kinds::a': item
+        _: good
+  - id: chain
+    type: node
+types:
+  item:
+    seq:
+      - id: x
+        size: sizeof<item>
+  node:
+    seq:
+      - id: next
+        type: list
+        if: _root.kind == kinds::a
+  list:
+    seq:
+      - id: len
+        type: u2
+      - id: head
+        type: node
+        if: len > 0
+enums:
+  kinds:
+    1: a
+";
+    let dir = directory("deps", &[("b/good.ksy", GOOD), ("a/one.ksy", one)]);
+    let (code, out, err) = run(command, &[dir.to_str().unwrap(), "somewhere"]);
+    // Types: `one`, `item`, `node`, `list`, `good`. To types: the field
+    // `chain`, `next`, `head`, two cases and one `sizeof`. To enums: the
+    // field `kind` and two labels. Alone: `one`, `item` and `good`, but
+    // `one` depends on `node`, which is not. The chain: `one`, then `node`
+    // and `list` together.
+    let expected = "\
+# What the types of descriptions depend on
+
+- Source: somewhere
+- Descriptions: 2
+- Read: 2
+- Types: 5
+- References to types: 6
+- References to enums: 3
+- Names that name nothing: 0
+- Types that can be read alone: 3
+- Of which all they depend on can be too: 2
+- Components of more than one type: 1
+- Longest chain of components: 2
+
+A type is counted with the description that declares it: with those each
+description imports, 6 types were looked at. A type can be read alone
+when its own text uses neither `_parent` nor `_root` (a root is its own
+`_root`), it has no parameter, and it inherits no byte order, bit order
+or encoding that it uses. Descriptions that import each other find the
+same component: it is listed once.
+
+## References
+
+| Made by | Count |
+|---|---:|
+| Type of a field of the sequence | 3 |
+| Type of an instance | 0 |
+| Case of a switch | 2 |
+| Type of a parameter | 0 |
+| `.as<...>` | 0 |
+| `sizeof<...>` or `bitsizeof<...>` | 1 |
+| Enum of a field, instance or parameter | 1 |
+| `enum::label` | 2 |
+
+## Components of more than one type
+
+| Description | Size | Types |
+|---|---:|---|
+| `a/one.ksy` | 2 | `one::list`, `one::node` |
+";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), expected, ""));
+
+    // A name of nothing fails the whole, and so does what is not read.
+    let lost = "meta:\n  id: lost\nseq:\n  - id: a\n    type: gone\n";
+    fs::write(dir.join("a/lost.ksy"), lost).unwrap();
+    let (code, out, err) = run(command, &[dir.to_str().unwrap()]);
+    assert_eq!((code, err.as_str()), (Some(1), ""));
+    let row = "| `a/lost.ksy` | `lost` | Type of a field of the sequence | `gone` |\n";
+    assert!(out.contains(row), "{out}");
+    fs::write(dir.join("a/lost.ksy"), BAD).unwrap();
+    let (code, out, _) = run(command, &[dir.to_str().unwrap()]);
+    assert_eq!(code, Some(1));
+    let row = "| `a/lost.ksy` | unknown key/attribute: sise: not known |\n";
+    assert!(out.ends_with(row), "{out}");
+
+    let (code, out, err) = run(command, &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.starts_with("usage: ksy-deps "), "{err}");
+    let missing = dir.join("missing");
+    let (code, out, err) = run(command, &[missing.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.starts_with(missing.to_str().unwrap()), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
