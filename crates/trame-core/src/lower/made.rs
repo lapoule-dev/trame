@@ -36,6 +36,7 @@ use super::paths::WHICH;
 use super::scope::Scope;
 use super::sides::computed;
 use super::strings::sum;
+use super::values::Sort;
 
 /// In how many ways the constants that a joined string is compared with
 /// are cut in two, at most.
@@ -191,7 +192,8 @@ impl<'a> Lowerer<'a> {
             },
             _ => false,
         };
-        made || self.text_held(scope, expr) == Some("a string")
+        let named = matches!(expr, Expr::Name(_) | Expr::Member(..) | Expr::Index(..));
+        made || (named && self.is_value(scope, expr) == Some(Sort::Text))
     }
 
     /// The value of a computed instance of the type being written, by its

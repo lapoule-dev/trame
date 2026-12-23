@@ -272,7 +272,7 @@ impl Lowerer<'_> {
                 let params = ty.params.iter();
                 let fields = ty.seq.iter();
                 if let Some(index) = params.clone().position(|param| param.id == name) {
-                    return match counts(&ty.params[index]) {
+                    return match counts(&ty.params[index]) && !self.takes_whole(scope.ty, name) {
                         true => slot(index),
                         false => self.bad(scope, "expr/parameter that is not an integer"),
                     };

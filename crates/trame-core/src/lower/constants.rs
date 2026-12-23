@@ -102,7 +102,7 @@ impl Lowerer<'_> {
             name if name.starts_with('_') => return Some(self.name(scope, name)),
             _ => {
                 if ty.params.iter().any(|param| param.id == name) {
-                    return Some(self.unlike(scope, "a parameter"));
+                    return Some(self.which_handed(scope, name));
                 }
                 let is = |attr: &Attr| attr.id.as_deref() == Some(name);
                 let instance = self.instance_at(scope.ty, name);

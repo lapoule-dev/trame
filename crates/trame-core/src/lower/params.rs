@@ -1,5 +1,5 @@
-//! What a type is handed that is no number: a structure, a stream, or an
-//! array.
+//! What a type is handed that is no number: a structure, a stream, an
+//! array, bytes or a string.
 //!
 //! Kaitai's guide says that a parameter may be of a user type, `struct`
 //! for any of them, or `io` for a stream (section 7.10), and that a stream
@@ -29,8 +29,16 @@
 //! - an array is its size and those of its elements that are named by a
 //!   place written out (`blocks[1]`, `blocks.last`); of a list written out,
 //!   such an element is the one written there;
+//! - bytes and a string are where they are and how many bytes they are
+//!   (`values`), what is asked of them, and which constant they are; what
+//!   the argument makes is made where it is handed;
 //! - seen from outside, a parameter of a structure is a value that the
 //!   structure gives back, as a field of it is.
+//!
+//! A parameter that declares no type is bytes for Kaitai's guide, and is
+//! handed numbers all the same. It is bytes or a string here when a field
+//! hands it that, and a number otherwise: a field that hands it something
+//! else is refused.
 //!
 //! What a parameter declares is not compared with what it is handed: a
 //! member is asked of the structure that is handed, whatever its type.
@@ -53,17 +61,19 @@
 //! gives back nothing that says which type was read.
 
 use crate::expr::Expr;
-use crate::model::{Param, ValueType};
+use crate::model::{Param, ValueType, What};
 use crate::plan::Num;
 use crate::plan::build::num;
 
-use super::Lowerer;
 use super::arrays::Array;
 use super::casts::seen;
-use super::paths::{anchor, chain, members, of_io};
+use super::paths::{WHICH, anchor, chain, members, of_io};
 use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
+use super::text::read;
+use super::values::{Sort, said};
+use super::{Lowerer, PASSES};
 
 /// The stream of a structure asked for what it has no more once it is
 /// read, or for what a stream does not have.
@@ -89,32 +99,98 @@ pub const MAX_NAMES: usize = MAX_KEPT;
 /// that it is handed stands. No field has such a name.
 const PLACED: &str = "where a handed stream stands";
 
-/// Whether a parameter is handed whole, and not as a number: a structure,
-/// a stream, or an array.
-fn whole(param: &Param) -> bool {
-    let whole = |ty: &ValueType| {
-        matches!(
-            ty,
-            ValueType::User(_) | ValueType::Struct | ValueType::Io | ValueType::Array(_)
-        )
-    };
-    param.ty.as_ref().is_some_and(whole)
+/// Whether a parameter does not say what it is: it declares no type, or
+/// any.
+fn undeclared(param: &Param) -> bool {
+    matches!(param.ty, None | Some(ValueType::Any))
 }
 
 impl Lowerer<'_> {
+    /// Whether a parameter of a type is handed whole, and not as a number:
+    /// a structure, a stream, an array, bytes or a string.
+    fn is_whole(&self, ty: usize, param: &Param) -> bool {
+        match &param.ty {
+            Some(
+                ValueType::User(_)
+                | ValueType::Struct
+                | ValueType::Io
+                | ValueType::Array(_)
+                | ValueType::Bytes
+                | ValueType::Str,
+            ) => true,
+            _ => matches!(self.sort_handed(ty, param), Sort::Bytes | Sort::Text),
+        }
+    }
+
     /// Whether a name is that of a parameter of a type that is handed
     /// whole.
     pub(super) fn takes_whole(&self, ty: usize, name: &str) -> bool {
         let mut params = self.nodes[ty].ty.params.iter();
-        params.any(|param| param.id == name && whole(param))
+        params.any(|param| param.id == name && self.is_whole(ty, param))
     }
 
-    /// What a call hands for a parameter: the number the argument is, or
-    /// nothing for one that is handed whole.
-    pub(super) fn argument(&mut self, scope: &mut Scope, param: &Param, arg: &Expr) -> Num {
-        match whole(param) {
+    /// What a call hands for a parameter of a type: the number the argument
+    /// is, or nothing for one that is handed whole.
+    pub(super) fn argument(
+        &mut self,
+        scope: &mut Scope,
+        (callee, param): (usize, &Param),
+        arg: &Expr,
+    ) -> Num {
+        match self.is_whole(callee, param) {
             true => num(0),
             false => self.argued(scope, param, arg),
+        }
+    }
+
+    /// Looks what the parameters are that declare nothing: bytes or a
+    /// string when a field hands them that. Any other is a number.
+    pub(super) fn find_handed(&mut self) {
+        let asks = |ty: usize| self.nodes[ty].ty.params.iter().any(undeclared);
+        let mut calls = Vec::new();
+        for (caller, node) in self.nodes.iter().enumerate() {
+            for (what, _) in read(node.ty) {
+                if let What::User { args, .. } = what
+                    && let Some(callee) = self.structure_of(caller, what)
+                    && asks(callee)
+                {
+                    calls.push((caller, callee, args));
+                }
+            }
+        }
+        // What one type is handed, it may hand to another. A value that
+        // goes through more types than that is refused: it takes one pass
+        // for each of them to be asked for.
+        for _ in 0..PASSES {
+            let mut found = Vec::new();
+            for (caller, callee, args) in &calls {
+                let params = self.nodes[*callee].ty.params.iter();
+                for (place, (param, arg)) in params.zip(*args).enumerate() {
+                    if undeclared(param) && !self.texts_handed.contains_key(&(*callee, place)) {
+                        let sort = self.sort_in_type(*caller, arg);
+                        let is = matches!(sort, Sort::Bytes | Sort::Text);
+                        found.extend(is.then_some(((*callee, place), sort)));
+                    }
+                }
+            }
+            if found.is_empty() {
+                break;
+            }
+            self.texts_handed.extend(found);
+        }
+    }
+
+    /// Which constant a parameter is that is handed bytes or a string.
+    pub(super) fn which_handed(&mut self, scope: &mut Scope, param: &str) -> Num {
+        let param = Expr::Name(param.to_string());
+        let Some(sort) = self.is_value(scope, &param) else {
+            return self.unlike(scope, "a parameter");
+        };
+        let sort = said(&sort);
+        let unlike = |number: &i64| self.constants[*number as usize - 1].sort() != sort;
+        match scope.among.iter().any(unlike) {
+            true => self.unlike(scope, sort),
+            false => self.of_parameter(scope, &Expr::Member(Box::new(param), WHICH.into())),
         }
     }
 
@@ -160,7 +236,7 @@ impl Lowerer<'_> {
         let written = handed
             .next()
             .map_or_else(|| need.clone(), |(_, arg)| put(arg, need));
-        if stands(&written).is_none() {
+        if stands(need).is_none() {
             return self.handed(scope, callee, need, &written);
         }
         // The type asks when it is read, which is after this is worked

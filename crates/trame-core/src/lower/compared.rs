@@ -64,7 +64,7 @@ use std::cmp::Ordering;
 
 use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr};
-use crate::model::{Attr, InstanceBody, What};
+use crate::model::{Attr, What};
 use crate::plan::build::{
     at, case, check, choice, fail, many, num, peek, seq, set, skip, slot, switch, switch_or,
 };
@@ -226,16 +226,9 @@ impl<'a> Lowerer<'a> {
             }
             // A computed instance is what its value is.
             Expr::Name(name) => {
-                let ty = self.nodes[scope.ty].ty;
-                let shadowed = ty.params.iter().any(|param| param.id == *name)
-                    || ty.seq.iter().any(|attr| attr.id.as_ref() == Some(name));
-                let instance = ty.instances.iter().find(|one| one.id == *name)?;
-                let InstanceBody::Value { value, .. } = &instance.body else {
-                    return None;
-                };
-                if shadowed {
+                let Some((value, _)) = self.computed_as(scope, name) else {
                     return self.made_whole(scope, expr, into);
-                }
+                };
                 let from = into.len();
                 self.said(scope, value, left.checked_sub(1)?, into)?;
                 // What is made is made once, for the instance.

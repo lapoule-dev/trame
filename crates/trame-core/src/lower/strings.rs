@@ -78,6 +78,7 @@ use super::numbers::word;
 use super::paths::{WHICH, anchor, chain, members, written};
 use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
+use super::values::Sort;
 use super::{Cut, Lowerer};
 
 /// Through how many computed instances bytes or a string are looked for.
@@ -445,7 +446,7 @@ impl Lowerer<'_> {
         match expr {
             Expr::Call(..) | Expr::Binary(BinOp::Add, ..) => true,
             Expr::Member(of, name) if name == "reverse" && self.is_text(scope, of) => true,
-            _ => self.text_held(scope, expr) == Some("a string"),
+            _ => self.is_value(scope, expr) == Some(Sort::Text),
         }
     }
 
@@ -835,8 +836,12 @@ impl Lowerer<'_> {
                     Err(_) => None,
                 }
             }
-            (Fixed::Bytes(_), Asked::Chars | Asked::Number(_) | Asked::Start)
-            | (Fixed::Text(_), _) => None,
+            // It is nowhere until it is made.
+            (_, Asked::Start) => return self.place_of(scope, &literal(fixed.clone())).0,
+            (Fixed::Text(_), Asked::Size) => {
+                return self.place_of(scope, &literal(fixed.clone())).1;
+            }
+            (Fixed::Bytes(_), Asked::Chars | Asked::Number(_)) | (Fixed::Text(_), _) => None,
         };
         known.map_or_else(|| missing(scope), num)
     }

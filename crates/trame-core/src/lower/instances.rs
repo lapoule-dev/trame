@@ -545,8 +545,8 @@ pub(super) fn fills(op: &Op, may_check: bool) -> bool {
 /// Whether what an operation works out where it stands is such a number.
 pub(super) fn moved(op: &Op) -> bool {
     match op {
-        Op::Seq(items) => items.iter().any(moved),
-        Op::Ahead(body) => moved(body),
+        Op::Seq(items) | Op::Choice(items) => items.iter().any(moved),
+        Op::Ahead(body) | Op::Also(body) | Op::Not(body) => moved(body),
         Op::Switch { on, cases, default } => {
             moves(on)
                 || cases.iter().any(|case| moved(&case.body))

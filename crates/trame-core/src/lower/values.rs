@@ -137,6 +137,11 @@ impl Lowerer<'_> {
         self.sort_in(scope.ty, it, expr, &mut { LOOKS })
     }
 
+    /// What an expression is in a type, where nothing was just read.
+    pub(super) fn sort_in_type(&self, ty: usize, expr: &Expr) -> Sort {
+        self.sort_in(ty, None, expr, &mut { LOOKS })
+    }
+
     /// Whether an expression is bytes or a string, and which.
     pub(super) fn is_value(&self, scope: &Scope, expr: &Expr) -> Option<Sort> {
         let sort = self.sort_here(scope, expr);
@@ -242,8 +247,9 @@ impl Lowerer<'_> {
         }
     }
 
-    /// What a parameter is, by the type that it is given.
-    fn sort_handed(&self, ty: usize, param: &Param) -> Sort {
+    /// What a parameter is, by the type that it declares, or by what it is
+    /// handed when it declares none.
+    pub(super) fn sort_handed(&self, ty: usize, param: &Param) -> Sort {
         let one = |of: &ValueType| match of {
             ValueType::Bytes => Sort::Bytes,
             ValueType::Str => Sort::Text,
@@ -254,7 +260,13 @@ impl Lowerer<'_> {
         };
         match &param.ty {
             Some(ValueType::Array(of)) => Sort::Many(Box::new(one(of))),
-            of => of.as_ref().map_or(Sort::Other, one),
+            Some(ValueType::Any) | None => {
+                let is = |other: &Param| other.id == param.id;
+                let place = self.nodes[ty].ty.params.iter().position(is);
+                let known = place.and_then(|place| self.texts_handed.get(&(ty, place)));
+                known.cloned().unwrap_or(Sort::Other)
+            }
+            Some(of) => one(of),
         }
     }
 
@@ -354,11 +366,14 @@ impl Lowerer<'_> {
         Some(self.expanded(scope, name, &asked, cond))
     }
 
-    /// One byte of bytes that the rule being written makes, by its place.
-    /// Nothing for anything else.
+    /// One byte of bytes, by its place: of those that the rule being
+    /// written makes, or at a place that is worked out. Nothing for
+    /// anything else: whoever has the bytes says what is at a place that
+    /// is written.
     pub(super) fn byte_made(&mut self, scope: &mut Scope, base: &Expr, at: &Expr) -> Option<Num> {
-        let made = self.is_value(scope, base)? == Sort::Bytes && self.made_here(scope, base);
-        if !made {
+        if self.is_value(scope, base)? != Sort::Bytes
+            || (matches!(at, Expr::Int(_)) && !self.made_here(scope, base))
+        {
             return None;
         }
         let (start, size) = self.place_of(scope, base);
@@ -796,7 +811,7 @@ pub(super) fn read_in(name: Option<&str>) -> Result<Encoding, String> {
 }
 
 /// How a refusal names what an expression is.
-fn said(sort: &Sort) -> &'static str {
+pub(super) fn said(sort: &Sort) -> &'static str {
     match sort {
         Sort::Bytes => "bytes",
         Sort::Text => "a string",

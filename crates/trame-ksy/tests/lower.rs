@@ -3296,7 +3296,8 @@ types:
         ),
         (
             "k == \"a\"",
-            "t::inner/x: expr/a parameter compared with a string",
+            // It is handed a number.
+            "t/inner: expr/a computed value compared with a string",
         ),
     ] {
         assert_eq!(refused(&source(condition)), [expected], "{condition}");
@@ -3724,7 +3725,8 @@ types:
         (
             "        size: s.length",
             given,
-            "t::inner/y: expr/member of a parameter",
+            // It is handed a number.
+            "t/a: expr/method: length",
         ),
         (
             "        size: missing.foo",

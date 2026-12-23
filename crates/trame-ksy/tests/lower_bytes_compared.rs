@@ -1624,16 +1624,23 @@ fn a_byte_at_a_place_is_refused_where_nothing_has_it() {
         "t/same: expr/element of a string"
     );
     let twice = "size: 2\nrepeat: expr\nrepeat-expr: 2";
-    for cond in ["raw[1][n] == 0x63", "raw[n][1] == 0x63"] {
-        assert_eq!(
-            of(twice, cond),
-            "t/same: expr/element of an array",
-            "{cond}"
-        );
+    for (cond, expected) in [
+        ("raw[1][n] == 0x63", "t/same: expr/element that is bytes"),
+        ("raw[n][1] == 0x63", "t/same: expr/element of an array"),
+    ] {
+        assert_eq!(of(twice, cond), expected, "{cond}");
     }
-    // Bytes of another structure are asked at a constant place only.
+}
+
+#[test]
+fn a_byte_at_a_place_is_looked_at_wherever_the_bytes_are() {
+    // In bytes of another structure.
     let rest = "seq:\n  - id: n\n    type: u1\n  - id: rec\n    type: rec\n  - id: same\n    size: 0\n    if: rec.raw[n] == 0x63\ntypes:\n  rec:\n    seq:\n      - id: raw\n        size: 4\n";
-    assert_eq!(refused(&described(rest)), "t/same: expr/element of bytes");
+    let rec = lowered(&described(rest));
+    for n in 0..5 {
+        let found = holds_in(&rec, &[&[n][..], b"abcd"].concat());
+        assert_eq!(found, (n < 4).then_some(n == 2), "{n}");
+    }
 }
 
 /// A number, a string, bytes and a structure with a string, then a
