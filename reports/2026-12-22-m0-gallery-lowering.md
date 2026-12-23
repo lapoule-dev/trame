@@ -266,7 +266,7 @@ These are stated in `trame_core::lower` and tested:
 - Instances are tested on bytes for each thing a position and an `io` may
   be, read before the field that names them, under each byte order, in
   cycles of definitions, and in the data.
-- The plans of 80 formats are run on real files by both engines, which
+- The plans of 100 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was
