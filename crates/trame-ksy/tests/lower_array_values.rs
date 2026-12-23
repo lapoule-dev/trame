@@ -449,3 +449,321 @@ fn a_rule_keeps_so_many_of_them_at_most() {
         ["t: type/more than 32 values kept"]
     );
 }
+
+/// A number, two structures of one byte each, and instances that are
+/// lists: of numbers, of strings, of structures, of floats, of nothing,
+/// and lists seen as arrays of a type and as bytes.
+const LISTS: &str = "instances:
+  list:
+    value: '[n, 7, 250]'
+  words:
+    value: '[\"aB\", \"Cd\"]'
+  both:
+    value: '[one, two]'
+  reals:
+    value: '[1.5, 2.5, 0.5]'
+  none:
+    value: '[]'
+  seen:
+    value: '[n + 250, 7].as<u1[]>'
+  raw:
+    value: '[one.v, two.v].as<bytes>'
+types:
+  piece:
+    seq:
+      - id: v
+        type: u1
+";
+
+const PIECES: &str = "  - id: n\n    type: u1\n  - id: one\n    type: piece\n  - id: two\n    \
+                      type: piece\n";
+
+/// What an expression gives of the lists, in three bytes: nothing where
+/// they do not match.
+fn of_lists(value: &str, input: &[u8; 3]) -> Option<u64> {
+    shown(&lowered(&showing(PIECES, value, LISTS)), input)
+}
+
+/// What is refused of an expression on the lists, or `lowered`.
+fn refused_of_lists(value: &str) -> Vec<String> {
+    refused(&showing(PIECES, value, LISTS))
+}
+
+#[test]
+fn a_list_that_an_expression_makes_says_how_many_elements_it_has() {
+    for (value, size) in [
+        ("[n, 2, 1000].size", 3),
+        ("list.size", 3),
+        ("[].size", 0),
+        ("none.size", 0),
+        // Whatever its elements are.
+        ("words.size", 2),
+        ("reals.size", 3),
+        ("both.size", 2),
+        ("[[1, 2], [3]].size", 2),
+        // And whatever it is seen as.
+        ("seen.size", 2),
+        ("raw.size", 2),
+        ("words.as<str[]>.size", 2),
+        ("both.as<piece[]>.size", 2),
+        ("[n, 3].as<s8[]>.size", 2),
+        // A number, of which more may be asked.
+        ("list.size.to_i + 1", 4),
+    ] {
+        assert_eq!(of_lists(value, &[2, 4, 9]), Some(size), "{value}");
+    }
+}
+
+#[test]
+fn a_list_gives_its_elements_by_their_place() {
+    for (value, expected) in [
+        ("list.first", Some(2)),
+        ("list[0]", Some(2)),
+        ("list[1]", Some(7)),
+        ("list[2]", Some(250)),
+        ("list.last", Some(250)),
+        ("[n, 7, 250].last", Some(250)),
+        // At a place that is read, as a list written where it is used.
+        ("list[n - 1]", Some(7)),
+        ("list[n - 2] + list[n]", Some(252)),
+        // A place that the list does not have is no match.
+        ("list[3]", None),
+        ("list[-1]", None),
+        ("list[n + 1]", None),
+        ("none.first", None),
+        ("none.last", None),
+        ("[].first", None),
+        ("none[0]", None),
+        // What is asked of an element is asked of what is written there.
+        ("list.first.to_i", Some(2)),
+        ("[[1, 2], [3, 300]][1].last", Some(300)),
+        ("[[1, 2], [3, 300]].first.last", Some(2)),
+        ("words[0].length + words.last.length", Some(4)),
+        // An element that is a structure gives what that structure does.
+        ("both[1].v", Some(9)),
+        ("both.first.v", Some(4)),
+        ("both.last.v", Some(9)),
+        ("[one, two][0].v", Some(4)),
+        ("both[0].as<piece>.v", Some(4)),
+        ("both.as<piece[]>[1].v", Some(9)),
+        ("both.as<struct[]>.last.as<piece>.v", Some(9)),
+    ] {
+        assert_eq!(of_lists(value, &[2, 4, 9]), expected, "{value}");
+    }
+    // An element that is a string is the string written there.
+    for (cond, expected) in [
+        ("words[1] == \"Cd\"", 4),
+        ("words[0] == \"Cd\"", 5),
+        ("words.first == \"aB\"", 4),
+        ("words.last == \"aB\"", 5),
+        ("words.last != \"aB\"", 4),
+        ("words.as<str[]>[1] == \"Cd\"", 4),
+        ("[\"aB\", \"Cd\"][0] == \"aB\"", 4),
+    ] {
+        let value = format!("{cond} ? 4 : 5");
+        assert_eq!(of_lists(&value, &[2, 4, 9]), Some(expected), "{cond}");
+    }
+}
+
+#[test]
+fn an_element_of_a_list_seen_as_numbers_is_seen_as_one() {
+    // A number that the type holds is itself.
+    assert_eq!(of_lists("seen.first", &[2, 4, 9]), Some(252));
+    assert_eq!(of_lists("seen[0]", &[5, 4, 9]), Some(255));
+    assert_eq!(of_lists("seen.last", &[5, 4, 9]), Some(7));
+    assert_eq!(of_lists("seen[n - 5]", &[5, 4, 9]), Some(255));
+    assert_eq!(of_lists("[n, 3].as<s8[]>[0]", &[5, 4, 9]), Some(5));
+    // One that it does not hold is no match, whichever element is asked
+    // for: as a number that is seen as the type.
+    assert_eq!(of_lists("(n + 250).as<u1>", &[5, 4, 9]), Some(255));
+    assert_eq!(of_lists("(n + 250).as<u1>", &[6, 4, 9]), None);
+    assert_eq!(of_lists("seen.first", &[6, 4, 9]), None);
+    assert_eq!(of_lists("seen.last", &[6, 4, 9]), None);
+    assert_eq!(of_lists("seen.size", &[6, 4, 9]), None);
+    assert_eq!(of_lists("[n - 1, 3].as<u2[]>.last", &[0, 4, 9]), None);
+    assert_eq!(of_lists("[n - 1, 3].as<s2[]>.last", &[0, 4, 9]), Some(3));
+    // Seen as bytes, each is a byte.
+    assert_eq!(of_lists("raw[0]", &[2, 4, 9]), Some(4));
+    assert_eq!(of_lists("raw[1]", &[2, 4, 9]), Some(9));
+    assert_eq!(of_lists("raw.first + raw.last", &[2, 4, 9]), Some(13));
+    assert_eq!(of_lists("raw[n - 1]", &[2, 4, 9]), Some(9));
+    assert_eq!(of_lists("raw[n]", &[2, 4, 9]), None);
+    assert_eq!(of_lists("[n + 250, 1].as<bytes>.last", &[5, 4, 9]), Some(1));
+    assert_eq!(of_lists("[n + 250, 1].as<bytes>.last", &[6, 4, 9]), None);
+    assert_eq!(of_lists("[n + 250, 1].as<bytes>.size", &[6, 4, 9]), None);
+}
+
+#[test]
+fn a_list_gives_its_least_and_its_greatest() {
+    // Numbers that are all written, and are not all bytes: a list of
+    // bytes is bytes.
+    assert_eq!(of_lists("[10, 1000, 5].min", &[2, 4, 9]), Some(5));
+    assert_eq!(of_lists("[10, 1000, 5].max - 990", &[2, 4, 9]), Some(10));
+    assert_eq!(of_lists("[10, -25, 5].min + 30", &[2, 4, 9]), Some(5));
+    assert_eq!(of_lists("[10, -25, 5].max", &[2, 4, 9]), Some(10));
+    assert_eq!(of_lists("[1000].max.to_i - 993", &[2, 4, 9]), Some(7));
+    assert_eq!(of_lists("[10, 25, 5].max", &[2, 4, 9]), Some(25));
+    // Numbers that are read: every order of three.
+    let least = lowered(&showing(PIECES, "[n, one.v, two.v].min", LISTS));
+    let greatest = lowered(&showing(PIECES, "[n, one.v, two.v].max", LISTS));
+    let spread = lowered(&showing(PIECES, "raw.max - raw.min", LISTS));
+    for word in words(&[1, 4, 6], 3) {
+        let Ok(input) = <[u8; 3]>::try_from(word) else {
+            continue;
+        };
+        let min = u64::from(*input.iter().min().unwrap());
+        let max = u64::from(*input.iter().max().unwrap());
+        assert_eq!(shown(&least, &input), Some(min), "{input:?}");
+        assert_eq!(shown(&greatest, &input), Some(max), "{input:?}");
+        let of_two = u64::from(input[1].abs_diff(input[2]));
+        assert_eq!(shown(&spread, &input), Some(of_two), "{input:?}");
+    }
+    assert_eq!(of_lists("list.min", &[2, 4, 9]), Some(2));
+    assert_eq!(of_lists("list.max", &[2, 4, 9]), Some(250));
+    assert_eq!(of_lists("[n - 3, 1].max", &[2, 4, 9]), Some(1));
+    assert_eq!(of_lists("[n - 3, 1].min + 3", &[2, 4, 9]), Some(2));
+    assert_eq!(of_lists("seen.max", &[2, 4, 9]), Some(252));
+    // A list of nothing has neither.
+    assert_eq!(of_lists("none.min", &[2, 4, 9]), None);
+    assert_eq!(of_lists("[].max", &[2, 4, 9]), None);
+    assert_eq!(of_lists("n == 2 ? 3 : none.min", &[2, 4, 9]), Some(3));
+}
+
+#[test]
+fn every_number_of_a_list_is_worked_out_whatever_is_asked() {
+    // Kaitai builds the list first: a number that cannot be worked out is
+    // no match, whichever element is asked for.
+    for value in [
+        "[1, 6 / n].size",
+        "[n, 6 / n].first",
+        "[n, 6 / n][0]",
+        "[6 / n, 3].last",
+        "[6 / n, 3].max",
+        "[1, 6 / n, 2][n]",
+    ] {
+        assert!(of_lists(value, &[1, 4, 9]).is_some(), "{value}");
+        assert_eq!(of_lists(value, &[0, 4, 9]), None, "{value}");
+    }
+    // Only where the list is asked anything.
+    let guarded = "n == 0 ? 3 : [1, 6 / n].size";
+    assert_eq!(of_lists(guarded, &[0, 4, 9]), Some(3));
+    assert_eq!(of_lists(guarded, &[1, 4, 9]), Some(2));
+}
+
+#[test]
+fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
+    const PLACE: &str = "expr/element of a list at a place that is not a constant, \
+                         asked for more than its number";
+    for (value, construct) in [
+        // A list is no number, whatever it is seen as.
+        ("list", "expr/array"),
+        ("[1, 1000]", "expr/array"),
+        ("[1, 1000].as<u2[]>", "expr/cast to an array"),
+        ("raw", "expr/cast to bytes"),
+        ("n.as<bytes>.size", "expr/cast to bytes"),
+        ("n.as<u1[]>.size", "expr/cast to an array"),
+        // Nor is an element that is no number.
+        ("words[0]", "expr/string"),
+        ("reals.first", "expr/float"),
+        ("both.last", "expr/a structure as a value"),
+        // The order of strings, and floats, are not worked out.
+        ("words.max", "expr/array: max of strings"),
+        ("reals.min", "expr/array: min of floats"),
+        ("both.min", "expr/array: min of structures"),
+        ("[[1], [2000]].max", "expr/array: max of arrays"),
+        ("[n, \"a\"].min", "expr/array: min of strings"),
+        // What is asked of the least or the greatest of numbers.
+        ("list.max.foo", "expr/method: foo"),
+        ("[1, 2000].min.foo", "expr/method: foo"),
+        (
+            "list.max == \"a\" ? 1 : 2",
+            "expr/a number compared with a string",
+        ),
+        // What a list has no method for.
+        ("list.length", "expr/method: length"),
+        ("[1, 1000].foo", "expr/method: foo"),
+        ("list.size.foo", "expr/method: foo"),
+        // An element at a place that is read, asked for more than the
+        // number it is.
+        ("words[n] == \"aB\" ? 1 : 2", PLACE),
+        ("both[n].v", PLACE),
+        ("list[n].to_i", PLACE),
+    ] {
+        let found = refused_of_lists(value);
+        assert_eq!(found, [format!("t/x: {construct}")], "{value}");
+    }
+}
+
+#[test]
+fn a_list_costs_what_is_asked_of_it() {
+    let slots = |value: &str| lowered(&showing(PIECES, value, LISTS)).plan.rules[0].slots;
+    // Nothing for what is written: no slot, and no number that is read.
+    assert_eq!(slots("[10, 1000, 5].min"), 0);
+    assert_eq!(slots("words.size + [n, 7].size"), slots("n"));
+    assert_eq!(slots("list.first"), slots("n"));
+    // The least and the greatest of numbers that are read: two slots,
+    // which the next field may take, and two operations for each element
+    // after the first, which takes one.
+    let plain = lowered(&showing(PIECES, "n + one.v + two.v", LISTS)).plan;
+    let greatest = lowered(&showing(PIECES, "[n, one.v, two.v].max", LISTS)).plan;
+    assert_eq!(greatest.rules[0].slots, plain.rules[0].slots + 2);
+    let ops = |plan: &plan::Plan| {
+        let (answer, work) = plan::run_counted(plan, &[&[1, 2, 3][..], &[0; 9]].concat());
+        assert!(answer.unwrap().is_some());
+        work.ops
+    };
+    assert_eq!(ops(&greatest), ops(&plain) + 5);
+    // An element is worked out once: where it is asked for, or for the
+    // list alone, in one operation and one slot for all of them.
+    let of = |value: &str| lowered(&showing(PIECES, value, LISTS)).plan;
+    let (alone, first) = (of("n + 1"), of("[n + 1, 7].first"));
+    assert_eq!(ops(&first), ops(&alone));
+    assert_eq!(first.rules[0].slots, alone.rules[0].slots);
+    let unused = of("[n + 1, 7, n + 2, n + 3].first");
+    assert_eq!(ops(&unused), ops(&alone) + 2);
+    assert_eq!(unused.rules[0].slots, alone.rules[0].slots + 1);
+}
+
+#[test]
+fn a_field_or_a_parameter_is_found_before_an_instance_that_is_a_list() {
+    // The instance has the name of a field: the field is what is named.
+    let fields = "  - id: list\n    type: u1\n";
+    let instance = "instances:\n  list:\n    value: '[1, 1000]'\n";
+    let hidden = |value: &str| refused(&showing(fields, value, instance));
+    assert_eq!(hidden("list.size"), ["t/x: expr/method: size"]);
+    assert_eq!(hidden("list[0]"), ["t/x: expr/element of an array"]);
+    assert_eq!(
+        shown(&lowered(&showing(fields, "list", instance)), &[3]),
+        Some(3)
+    );
+    // Or that of a parameter.
+    let inner = "types:\n  inner:\n    params:\n      - id: list\n        type: u1\n    seq:\n      \
+                 - id: y\n        size: list[0]\n    instances:\n      list:\n        value: '[1, 1000]'\n";
+    let fields = "  - id: inner\n    type: inner(2)\n";
+    assert_eq!(
+        refused(&showing(fields, "0", inner)),
+        ["t::inner/y: expr/element of a parameter"]
+    );
+}
+
+#[test]
+fn a_list_is_looked_for_through_so_many_instances_at_most() {
+    // So many instances, each the one before it, and the first a list.
+    let through = |count: usize| {
+        let mut source = showing("", &format!("list{count}[1]"), "instances:\n");
+        source.push_str("  list1:\n    value: '[1, 200]'\n");
+        for at in 2..=count {
+            source.push_str(&format!("  list{at}:\n    value: list{}\n", at - 1));
+        }
+        source
+    };
+    assert_eq!(shown(&lowered(&through(8)), &[]), Some(200));
+    assert_eq!(refused(&through(9)), ["t/x: expr/element of an array"]);
+    // One that is itself is none.
+    let itself = |value: &str| {
+        let instances = "instances:\n  a:\n    value: b\n  b:\n    value: a\n";
+        refused(&showing("", value, instances))
+    };
+    assert_eq!(itself("a[1]"), ["t/x: expr/element of an array"]);
+    assert_eq!(itself("a.size"), ["t/x: instance/defined by itself"]);
+}

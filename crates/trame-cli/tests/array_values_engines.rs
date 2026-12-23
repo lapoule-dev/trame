@@ -167,15 +167,29 @@ fn kaitai() -> Option<PathBuf> {
     Some(root)
 }
 
+/// A description with one field more at the end of its sequence: it is
+/// given a sequence when it has none.
+fn with_last_field(description: &str, field: &str) -> String {
+    let mut lines: Vec<&str> = description.lines().collect();
+    let top = |line: &&str| !line.is_empty() && !line.starts_with([' ', '#']);
+    match lines.iter().position(|line| *line == "seq:") {
+        Some(seq) => {
+            let next = lines[seq + 1..].iter().position(top);
+            lines.insert(next.map_or(lines.len(), |next| seq + 1 + next), field);
+        }
+        None => lines.extend(["seq:", field]),
+    }
+    lines.join("\n") + "\n"
+}
+
 /// What every engine gives of a file of the suite, read with a description
 /// of the suite that has one field more: `all`, read only where a
 /// condition holds.
 fn of_suite_where(kaitai: &Path, name: &str, file: &str, cond: &str) -> String {
     let description = kaitai.join(format!("tests/formats/{name}.ksy"));
     let description = std::fs::read_to_string(description).unwrap();
-    let field = format!("  - id: all\n    size: 0\n    if: '{cond}'\ninstances:\n");
-    let source = description.replacen("instances:\n", &field, 1);
-    assert_ne!(source, description);
+    let field = format!("  - id: all\n    size: 0\n    if: '{cond}'");
+    let source = with_last_field(&description, &field);
     let input = std::fs::read(kaitai.join("tests/src").join(file)).unwrap();
     agreed(&parsers(&source), &input).expect("a file of the suite")
 }
@@ -249,4 +263,142 @@ fn the_engines_read_the_first_glyph_of_the_fonts_of_the_corpus_the_same() {
         assert_eq!(data.matches(glyph).count(), 1, "{file}");
         assert_eq!(data.matches("\"on_curve\":").count(), flags, "{file}");
     }
+}
+
+#[test]
+fn the_engines_ask_a_list_that_an_expression_makes_the_same() {
+    // A number and two structures of one byte, then a field of as many
+    // bytes as each thing asked of a list says.
+    let source = "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: one
+    type: piece
+  - id: two
+    type: piece
+  - id: size
+    size: list.size
+  - id: first
+    size: list.first
+  - id: at
+    size: list[n]
+  - id: least
+    size: '[n, one.v, two.v].min'
+  - id: greatest
+    size: raw.max
+  - id: word
+    size: 1
+    if: words[1] == 'Cd' and words.first != 'Cd'
+  - id: last
+    size: both.last.v
+instances:
+  list:
+    value: '[n, 3, 1]'
+  raw:
+    value: '[one.v, two.v].as<bytes>'
+  words:
+    value: '[\"aB\", \"Cd\"]'
+  both:
+    value: '[one, two]'
+types:
+  piece:
+    seq:
+      - id: v
+        type: u1
+";
+    let parsers = parsers(source);
+    for word in words(&[0, 1, 2], 3) {
+        let Ok([n, a, b]) = <[u8; 3]>::try_from(&word[..]) else {
+            continue;
+        };
+        let input = [&word[..], &[0xee; 20]].concat();
+        let expected = format!(
+            r#"{{"n":{n},"one":{{"v":{a}}},"two":{{"v":{b}}},"size":{},"first":{},"at":{},"least":{},"greatest":{},"word":"ee","last":{}}}"#,
+            filler(3),
+            filler(n),
+            filler([n, 3, 1][usize::from(n)]),
+            filler(n.min(a).min(b)),
+            filler(a.max(b)),
+            filler(b)
+        );
+        assert_eq!(agreed(&parsers, &input), Some(expected), "{word:?}");
+    }
+    // A place that the list does not have is no match for any engine.
+    assert_eq!(
+        agreed(&parsers, &[&[3, 1, 1][..], &[0xee; 20]].concat()),
+        None
+    );
+}
+
+#[test]
+fn the_engines_hold_what_the_suite_says_of_lists_that_expressions_make() {
+    let Some(kaitai) = kaitai() else {
+        return;
+    };
+    // Each thing the suite expects, alone, and none of them once it is
+    // said otherwise.
+    let held = |name: &str, file: &str, expected: &[&str], data: &str| {
+        let with = |cond: &str| of_suite_where(&kaitai, name, file, cond);
+        let all = format!(r#"{data}"all":""}}"#);
+        assert_eq!(with(&expected.join(" and ")), all, "{name}");
+        for one in expected {
+            assert_eq!(with(one), all, "{one}");
+            let other = one.replace("==", "!=");
+            assert!(!with(&other).contains("\"all\""), "{other}");
+        }
+    };
+    held(
+        "expr_calc_array_ops",
+        "fixed_struct.bin",
+        &[
+            "int_array_size == 7",
+            "int_array_first == 10",
+            "int_array_mid == 25",
+            "int_array_last == 1000",
+            "int_array_min == 10",
+            "int_array_max == 1000",
+            "double_array_size == 5",
+            "str_array_size == 4",
+            r#"str_array_first == "un""#,
+            r#"str_array_mid == "deux""#,
+            r#"str_array_last == "quatre""#,
+        ],
+        "{",
+    );
+    held(
+        "expr_bytes_non_literal",
+        "enum_negative.bin",
+        &[
+            "calc_bytes.size == 2",
+            "calc_bytes[0] == 255",
+            "calc_bytes[1] == 1",
+        ],
+        r#"{"one":255,"two":1,"#,
+    );
+    // How many elements a parameter has: a list for one field, an array
+    // that is read for another.
+    held(
+        "params_pass_array_int",
+        "position_to_end.bin",
+        &["pass_ints.nums.size == 3", "pass_ints_calc.nums.size == 2"],
+        r#"{"ints":[513,1027,1541],"pass_ints":{},"pass_ints_calc":{},"#,
+    );
+    held(
+        "params_pass_array_str",
+        "term_strz.bin",
+        &[
+            "pass_str_array.strs.size == 3",
+            "pass_str_array_calc.strs.size == 2",
+        ],
+        r#"{"str_array":["fo","o|","ba"],"pass_str_array":{},"pass_str_array_calc":{},"#,
+    );
+    held(
+        "params_pass_array_struct",
+        "position_to_end.bin",
+        &["pass_structs.structs.size == 2"],
+        r#"{"one":{"f":1},"two":{"b":2},"pass_structs":{},"#,
+    );
 }

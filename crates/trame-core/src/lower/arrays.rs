@@ -13,7 +13,6 @@ use crate::plan::{Num, Op};
 
 use super::bits::in_bits;
 use super::casts::seen;
-use super::constants::Fixed;
 use super::fields::sort;
 use super::names::Found;
 use super::numbers::reads_here;
@@ -263,12 +262,9 @@ impl<'a> Lowerer<'a> {
         let Some((base, pick, rest)) = self.pick(scope, whole) else {
             unreachable!("an element of an array");
         };
-        // A list written out is no array that is read. One of bytes is
-        // bytes, of which no element is taken yet.
-        if let (Expr::Array(items), Pick::At(at), []) = (base, &pick, &rest[..])
-            && Fixed::of(base).is_none()
-        {
-            return self.written_out(scope, items, at);
+        // A list that an expression makes is no array that is read.
+        if let Some(items) = self.listed(scope, base) {
+            return self.element_listed(scope, &items, &pick, &rest);
         }
         let fixed = matches!(pick, Pick::First | Pick::Last)
             || matches!(pick, Pick::At(index) if matches!(index, Expr::Int(_)));
