@@ -31,7 +31,7 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature,
-    StackSlotData, StackSlotKind, UserFuncName, Value, types,
+    UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -66,7 +66,7 @@ pub(crate) const LAYOUT: u32 = 5;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 5;
+pub(crate) const CODE: u32 = 6;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -116,7 +116,8 @@ pub(crate) mod decoding {
     /// Each byte xored with the low eight bits of `a`.
     pub const XOR: i64 = 0;
     /// Each byte xored with the `b` bytes at the address `a` of the memory
-    /// of the process, in turn: a key that the code wrote in its frame.
+    /// of the process, in turn: a key that stands among the tables of the
+    /// unit.
     pub const KEY: i64 = 1;
     /// As `KEY`, with the `b` bytes at the address `a` of the run.
     pub const KEY_AT: i64 = 2;
@@ -771,7 +772,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let (kind, a, b) = match decoder {
                     Decoder::Xor(key) => (decoding::XOR, self.num(key, limit), zero),
                     Decoder::XorBytes(key) => {
-                        let (address, len) = self.key(key);
+                        let (address, len) = self.constant(key);
                         (decoding::KEY, address, len)
                     }
                     Decoder::XorAt { pos, len } => {
@@ -887,19 +888,15 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.b.switch_to_block(after);
     }
 
-    /// Writes a constant key in the frame of the function, and gives its
-    /// address there and its length: the host reads it during the call
-    /// that follows, and the code holds no address.
-    fn key(&mut self, key: &[u8]) -> (Value, Value) {
-        // A checked plan has keys of `MAX_KEY` bytes at most.
-        let data = StackSlotData::new(StackSlotKind::ExplicitSlot, key.len() as u32, 0);
-        let slot = self.b.create_sized_stack_slot(data);
-        for (index, byte) in key.iter().enumerate() {
-            let byte = self.b.ins().iconst(types::I8, i64::from(*byte));
-            self.b.ins().stack_store(I64, byte, slot, index as i32);
-        }
-        let address = self.b.ins().stack_addr(I64, slot, 0);
-        (address, self.b.ins().iconst(I64, key.len() as i64))
+    /// The address and the length of bytes that are constant, which are put
+    /// among the tables of the unit: the host reads them during the call
+    /// that follows, and the code holds no address. In the frame they would
+    /// be there once for every call of the rule, and nothing bounds how
+    /// many of them a rule has.
+    fn constant(&mut self, bytes: &[u8]) -> (Value, Value) {
+        let place = self.tables.put(bytes) as i64;
+        let address = self.b.ins().iadd_imm_s(self.table_base, place);
+        (address, self.b.ins().iconst(I64, bytes.len() as i64))
     }
 
     /// Leaves the numbers that a function is handed in the context, and
@@ -912,10 +909,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             let place = GIVEN + 8 * index as i32;
             self.b.ins().store(field(), value, self.context, place);
         }
-        let written = crate::function::written(name, args);
-        let place = self.tables.put(&written) as i64;
-        let address = self.b.ins().iadd_imm_s(self.table_base, place);
-        (address, self.b.ins().iconst(I64, written.len() as i64))
+        self.constant(&crate::function::written(name, args))
     }
 
     /// Makes the stream that was read before an `Op::Decode` the one being

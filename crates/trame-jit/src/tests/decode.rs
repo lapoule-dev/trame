@@ -468,8 +468,8 @@ fn streams_that_nest_without_end_are_too_deep_in_both_engines() {
 #[test]
 fn a_unit_that_decodes_holds_no_address_and_is_kept_as_any_other() {
     // The text of the code is the same wherever it is made: the function
-    // that decodes is found in the context, and a constant key is written
-    // in the frame.
+    // that decodes is found in the context, and a constant key stands
+    // among the tables of the unit.
     let plan = one(
         0,
         seq([all(Decoder::XorBytes(b"key".to_vec())), all(zlib())]),
@@ -479,8 +479,7 @@ fn a_unit_that_decodes_holds_no_address_and_is_kept_as_any_other() {
     let decode = std::mem::offset_of!(Context, decode);
     assert_eq!(text.matches(&format!("v0+{decode}")).count(), 2, "{text}");
     assert_eq!(text.matches("call_indirect").count(), 2, "{text}");
-    assert_eq!(text.matches("explicit_slot 3").count(), 1, "{text}");
-    assert_eq!(text.matches("iconst.i8").count(), 3, "{text}");
+    assert_eq!(text.matches("explicit_slot").count(), 0, "{text}");
     assert_eq!(ir(&plan).unwrap(), texts);
     // From its text, and from a store, it runs as when it was compiled.
     let input = b"\x1c\x04\x0b\x1b";

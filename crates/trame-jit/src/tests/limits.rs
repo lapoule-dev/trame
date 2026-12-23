@@ -251,6 +251,22 @@ fn the_deepest_recursion_runs_in_the_stack_of_an_ordinary_thread_whatever_a_rule
     }
 }
 
+#[test]
+fn the_keys_that_a_rule_writes_out_take_no_stack_from_its_calls() {
+    // The longest keys, no two the same, and a call past them all.
+    let key = |first: u8| (0..=255).map(move |byte: u8| byte.wrapping_add(first));
+    let keys = |first| Decoder::XorBytes(key(first).collect());
+    let decodes = (0..100).map(|first| sub(num(0), decode(keys(first), seq([]))));
+    let body = seq(decodes.chain([call(0, [])]).collect::<Vec<Op>>());
+    let plan = one(0, body);
+    let each = plan.rules[0].depth();
+    let program = Program::compile(&plan).unwrap();
+    let answers = in_a_thread(move || (program.run(b""), run(&plan, b"")));
+    assert_eq!(answers, (Err(Error::TooDeep), Err(Error::TooDeep)));
+    // It is deep only by its calls.
+    assert_eq!(each, 4);
+}
+
 /// Operations nested as deep as the check allows, through every operation
 /// that holds another and that goes into what it holds whatever the input.
 /// The first operation holds a number that nests as deep as the check
