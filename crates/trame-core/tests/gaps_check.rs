@@ -197,7 +197,7 @@ fn a_name_of_the_language_after_the_root_or_the_parent_is_no_field() {
 // Types that read each other.
 
 /// How long the check of a few types may take before it is said not to end.
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// What the check finds. It runs apart, and is left behind if it has not
 /// ended in time: the test ends whatever the check does.

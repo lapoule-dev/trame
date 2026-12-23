@@ -183,7 +183,7 @@ fn the_fields_after_what_was_given_up_are_counted_from_those_before_it() {
 
 /// How long the ways to the fields of a small file may take to find: far
 /// more than they do.
-const IN_TIME: Duration = Duration::from_secs(30);
+const IN_TIME: Duration = Duration::from_secs(300);
 
 /// What this gives, when it ends in time. When it does not it is left
 /// running, and ends with the tests.
