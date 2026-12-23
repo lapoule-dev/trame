@@ -344,3 +344,545 @@ fn a_first_type_that_reads_itself_with_no_end_is_an_error_and_not_a_crash() {
         Err(plan::Error::TooDeep)
     );
 }
+
+/// A length, a piece read by the first type, and one read by a type in
+/// between, which says what the parent of its piece is.
+fn between(parent: &str) -> String {
+    described(&format!(
+        "
+seq:
+  - id: len
+    type: u1
+  - id: one
+    type: piece
+  - id: two
+    type: between
+types:
+  between:
+    seq:
+      - id: piece
+        type: piece
+{parent}
+  piece:
+    seq:
+      - id: data
+        size: _parent.len
+"
+    ))
+}
+
+#[test]
+fn the_parent_key_names_the_parent_of_what_a_field_reads() {
+    // The piece of the type in between takes the length of the first
+    // structure, as the piece that the first structure reads.
+    assert_eq!(
+        read(&between("        parent: _parent"), b"\x02abcd"),
+        r#"{"len":2,"one":{"data":"6162"},"two":{"piece":{"data":"6364"}}}"#
+    );
+    assert_eq!(
+        read(&between("        parent: _parent"), b"\x02abc"),
+        "no match"
+    );
+    // So does `_root` there.
+    assert_eq!(
+        read(&between("        parent: _root"), b"\x02abcd"),
+        r#"{"len":2,"one":{"data":"6162"},"two":{"piece":{"data":"6364"}}}"#
+    );
+    // Without the key the parent is the type in between, which has no
+    // length.
+    assert_eq!(
+        refused(&between("")),
+        ["t::between/piece: expr/name not found"]
+    );
+}
+
+#[test]
+fn a_parent_handed_down_reaches_every_node_of_a_tree() {
+    // The tree of the guide of Kaitai: every node takes the size of its
+    // chunk from the tree, which is the parent of the first node alone.
+    let source = described(
+        "
+seq:
+  - id: chunk_size
+    type: u1
+  - id: node
+    type: node
+types:
+  node:
+    seq:
+      - id: chunk
+        size: _parent.chunk_size
+      - id: has_left
+        type: u1
+      - id: has_right
+        type: u1
+      - id: left
+        type: node
+        parent: _parent
+        if: has_left != 0
+      - id: right
+        type: node
+        parent: _parent
+        if: has_right != 0
+",
+    );
+    let input = b"\x02ab\x01\x01cd\x00\x00ef\x01\x00gh\x00\x00";
+    assert_eq!(
+        read(&source, input),
+        concat!(
+            r#"{"chunk_size":2,"node":{"chunk":"6162","has_left":1,"has_right":1,"#,
+            r#""left":{"chunk":"6364","has_left":0,"has_right":0},"#,
+            r#""right":{"chunk":"6566","has_left":1,"has_right":0,"#,
+            r#""left":{"chunk":"6768","has_left":0,"has_right":0}}}}"#
+        )
+    );
+    // A node cut short is no match, however deep.
+    assert_eq!(read(&source, &input[..input.len() - 2]), "no match");
+}
+
+#[test]
+fn a_field_names_the_parent_of_what_another_reads() {
+    let source = |parent: &str| {
+        described(&format!(
+            "
+seq:
+  - id: head
+    type: head
+  - id: piece
+    type: piece
+    parent: {parent}
+types:
+  head:
+    seq:
+      - id: len
+        type: u1
+      - id: more
+        type: more
+  more:
+    seq:
+      - id: len
+        type: u1
+  piece:
+    seq:
+      - id: data
+        size: _parent.len
+"
+        ))
+    };
+    assert_eq!(
+        read(&source("head"), b"\x01\x02abc"),
+        r#"{"head":{"len":1,"more":{"len":2}},"piece":{"data":"61"}}"#
+    );
+    // A field of a field.
+    assert_eq!(
+        read(&source("head.more"), b"\x01\x02abc"),
+        r#"{"head":{"len":1,"more":{"len":2}},"piece":{"data":"6162"}}"#
+    );
+}
+
+/// Sizes, a piece that takes one of them by its own first byte, and the
+/// same read by a type in between.
+fn sized(parent: &str, sizes: &str) -> String {
+    described(&format!(
+        "
+seq:
+  - id: sizes
+    type: u1
+    repeat: expr
+    repeat-expr: 2
+  - id: one
+    type: piece
+  - id: two
+    type: between
+types:
+  between:
+    seq:
+      - id: sizes
+        type: u1
+        repeat: expr
+        repeat-expr: 1
+      - id: piece
+        type: piece
+{parent}
+  piece:
+    seq:
+      - id: which
+        type: u1
+      - id: data
+        size: {sizes}[which]
+"
+    ))
+}
+
+#[test]
+fn the_parent_key_says_of_which_type_a_parent_is() {
+    // The array of a parent is named when the parent is of one type: the
+    // first type here, for both pieces.
+    let expected = concat!(
+        r#"{"sizes":[1,2],"one":{"which":1,"data":"6162"},"#,
+        r#""two":{"sizes":[0],"piece":{"which":0,"data":"63"}}}"#
+    );
+    let input = b"\x01\x02\x01ab\x00\x00c";
+    for parent in ["_parent", "_root"] {
+        let source = sized(&format!("        parent: {parent}"), "_parent.sizes");
+        assert_eq!(read(&source, input), expected, "{parent}");
+    }
+    // An element past the end of the array of the parent is no match.
+    let source = sized("        parent: _parent", "_parent.sizes");
+    assert_eq!(read(&source, b"\x01\x02\x01ab\x00\x02c"), "no match");
+    // Without the key the pieces have parents of two types.
+    assert_eq!(
+        refused(&sized("", "_parent.sizes")),
+        ["t::piece/data: expr/element of an array"]
+    );
+    // With no parent in between, the parent is of the first type alone.
+    let expected = concat!(
+        r#"{"sizes":[1,2],"one":{"which":1,"data":"6162"},"#,
+        r#""two":{"sizes":[0],"piece":{"which":7}}}"#
+    );
+    let source = sized("        parent: false", "_parent.sizes").replace(
+        "        size: _parent.sizes[which]\n",
+        "        size: _parent.sizes[which]\n        if: which < 2\n",
+    );
+    assert_eq!(read(&source, b"\x01\x02\x01ab\x00\x07"), expected);
+}
+
+/// A length, then two holders of a piece: one that is the parent of its
+/// piece and one whose piece has no parent. A piece has more when its
+/// code is 1, as long as the first structure says.
+const PARENTLESS: &str = "
+meta:
+  id: t
+seq:
+  - id: len
+    type: u1
+  - id: held
+    type: holder
+  - id: bare
+    type: bare
+types:
+  holder:
+    seq:
+      - id: piece
+        type: piece
+      - id: bare
+        type: bare
+  bare:
+    seq:
+      - id: piece
+        type: piece
+        parent: false
+  piece:
+    seq:
+      - id: code
+        type: u1
+      - id: more
+        size: _parent._parent.len
+        if: code == 1
+";
+
+#[test]
+fn a_structure_with_no_parent_is_read_as_long_as_it_asks_nothing_of_it() {
+    assert_eq!(
+        read(PARENTLESS, b"\x02\x01ab\x00\x00"),
+        concat!(
+            r#"{"len":2,"held":{"piece":{"code":1,"more":"6162"},"#,
+            r#""bare":{"piece":{"code":0}}},"bare":{"piece":{"code":0}}}"#
+        )
+    );
+    // A piece with no parent that asks its parent for a length is no
+    // match: nothing is there to ask.
+    assert_eq!(read(PARENTLESS, b"\x02\x00\x01ab\x00"), "no match");
+    assert_eq!(read(PARENTLESS, b"\x02\x00\x00\x01ab"), "no match");
+    // With a parent, `bare` would be asked for the length of its own
+    // parent, which a holder has not.
+    assert_eq!(
+        refused(&PARENTLESS.replace("        parent: false\n", "")),
+        ["t::holder/bare: expr/name not found"]
+    );
+}
+
+#[test]
+fn a_structure_with_no_parent_that_never_asks_is_a_structure_like_another() {
+    let source = described(
+        "
+seq:
+  - id: piece
+    type: piece
+    parent: false
+  - id: byte
+    type: u1
+    parent: false
+types:
+  piece:
+    seq:
+      - id: code
+        type: u1
+",
+    );
+    // On a field that reads no structure the key says nothing.
+    assert_eq!(read(&source, &[7, 8]), r#"{"piece":{"code":7},"byte":8}"#);
+}
+
+#[test]
+fn what_a_structure_with_no_parent_hands_on_is_not_there_either() {
+    // The piece has a parent, which has none: what the piece asks of the
+    // parent of its parent is missing where it is used, and not before.
+    let source = described(
+        "
+seq:
+  - id: len
+    type: u1
+  - id: holder
+    type: holder
+    parent: false
+types:
+  holder:
+    seq:
+      - id: piece
+        type: piece
+  piece:
+    seq:
+      - id: code
+        type: u1
+      - id: more
+        size: _parent._parent.len
+        if: code == 1
+",
+    );
+    assert_eq!(
+        read(&source, &[2, 0]),
+        r#"{"len":2,"holder":{"piece":{"code":0}}}"#
+    );
+    assert_eq!(read(&source, &[2, 1, b'a', b'b']), "no match");
+    // With a parent the length is that of the first structure.
+    assert_eq!(
+        read(
+            &source.replace("    parent: false\n", ""),
+            &[2, 1, b'a', b'b']
+        ),
+        r#"{"len":2,"holder":{"piece":{"code":1,"more":"6162"}}}"#
+    );
+}
+
+/// A head with two sizes and more of them, and a piece whose parent is
+/// what `parent` names: it takes as many bytes as `size` says.
+fn headed(parent: &str, size: &str) -> String {
+    described(&format!(
+        "
+seq:
+  - id: len
+    type: u1
+  - id: head
+    type: head
+  - id: heads
+    type: head
+    repeat: expr
+    repeat-expr: 1
+  - id: piece
+    type: piece
+    parent: {parent}
+instances:
+  alias:
+    value: head
+types:
+  head:
+    seq:
+      - id: len
+        type: u1
+      - id: sizes
+        type: u1
+        repeat: expr
+        repeat-expr: 2
+      - id: more
+        type: more
+  more:
+    seq:
+      - id: sizes
+        type: u1
+        repeat: expr
+        repeat-expr: 2
+  piece:
+    seq:
+      - id: which
+        type: u1
+      - id: data
+        size: {size}
+"
+    ))
+}
+
+/// The head `[1, 2]` with more `[3, 0]`, then one in an array, `[2, 1]`
+/// with more `[0, 0]`, and a piece.
+fn headed_file(piece: &[u8]) -> Vec<u8> {
+    [&[9, 7, 1, 2, 3, 0, 8, 2, 1, 0, 0][..], piece].concat()
+}
+
+/// What is read of that file before the piece.
+const HEADED: &str = concat!(
+    r#"{"len":9,"head":{"len":7,"sizes":[1,2],"more":{"sizes":[3,0]}},"#,
+    r#""heads":[{"len":8,"sizes":[2,1],"more":{"sizes":[0,0]}}],"#
+);
+
+#[test]
+fn a_parent_named_by_a_field_is_of_the_type_that_the_field_reads() {
+    let piece = |data: &str| format!(r#"{HEADED}"piece":{{"which":0,"data":"{data}"}}}}"#);
+    let input = headed_file(b"\x00abc");
+    // An array of the parent is that of the structure the field holds.
+    let source = headed("head", "_parent.sizes[which]");
+    assert_eq!(read(&source, &input), piece("61"));
+    // A field of a field.
+    let source = headed("head.more", "_parent.sizes[which]");
+    assert_eq!(read(&source, &input), piece("616263"));
+    // From the root.
+    let source = headed("_root.head.more", "_parent.sizes[which]");
+    assert_eq!(read(&source, &input), piece("616263"));
+    // An element with a constant for index is handed whole.
+    let source = headed("head", "_parent.sizes[1]");
+    assert_eq!(read(&source, &input), piece("6162"));
+    assert_eq!(read(&source, &headed_file(b"\x00a")), "no match");
+}
+
+#[test]
+fn a_number_of_a_parent_needs_no_type() {
+    let piece = |data: &str| format!(r#"{HEADED}"piece":{{"which":0,"data":"{data}"}}}}"#);
+    let input = headed_file(b"\x00abcdefghi");
+    // A computed value that is a structure, an element of an array: the
+    // number is that of what the key names.
+    for (parent, data) in [
+        ("alias", "61626364656667"),
+        ("heads[0]", "6162636465666768"),
+        ("heads.last", "6162636465666768"),
+        ("_root", "616263646566676869"),
+    ] {
+        let source = headed(parent, "_parent.len");
+        assert_eq!(read(&source, &input), piece(data), "{parent}");
+    }
+    // Of what type they are is not worked out: an array of such a parent
+    // is refused.
+    for parent in ["alias", "heads[0]"] {
+        assert_eq!(
+            refused(&headed(parent, "_parent.sizes[which]")),
+            ["t::piece/data: expr/element of an array"],
+            "{parent}"
+        );
+    }
+}
+
+#[test]
+fn a_parent_that_is_not_a_structure_is_refused_where_it_is_asked() {
+    for (parent, size, expected) in [
+        ("len", "_parent.len", "t/piece: expr/method: len"),
+        ("1 + 1", "_parent.len", "t/piece: expr/method: len"),
+        ("heads", "_parent.len", "t/piece: expr/array: len"),
+        ("_io", "_parent.len", "t/piece: expr/stream: len"),
+        (
+            "heads",
+            "_parent.sizes[which]",
+            "t/piece: expr/array: sizes",
+        ),
+        (
+            "len",
+            "_parent.sizes[which]",
+            "t::piece/data: expr/element of an array",
+        ),
+    ] {
+        assert_eq!(refused(&headed(parent, size)), [expected], "{parent}");
+    }
+    // A piece that asks nothing of it is read all the same.
+    let piece = format!(r#"{HEADED}"piece":{{"which":5,"data":"61"}}}}"#);
+    assert_eq!(read(&headed("len", "1"), &headed_file(b"\x05a")), piece);
+}
+
+#[test]
+fn the_parent_of_a_parent_is_known_whatever_the_order_of_the_types() {
+    // `between` is written before the type that reads it: its parent is
+    // known only once every type is seen.
+    let source = described(
+        "
+seq:
+  - id: late
+    type: late
+types:
+  between:
+    seq:
+      - id: piece
+        type: piece
+        parent: _parent
+  piece:
+    seq:
+      - id: which
+        type: u1
+      - id: data
+        size: _parent.sizes[which]
+  late:
+    seq:
+      - id: sizes
+        type: u1
+        repeat: expr
+        repeat-expr: 2
+      - id: between
+        type: between
+",
+    );
+    assert_eq!(
+        read(&source, b"\x01\x02\x01ab"),
+        r#"{"late":{"sizes":[1,2],"between":{"piece":{"which":1,"data":"6162"}}}}"#
+    );
+}
+
+#[test]
+fn an_array_of_a_parent_is_named_only_when_every_parent_is_of_one_known_type() {
+    // Two pieces: the parent of the first is the first structure, that of
+    // the second is what the key names.
+    let source = |parent: &str| {
+        described(&format!(
+            "
+seq:
+  - id: sizes
+    type: u1
+    repeat: expr
+    repeat-expr: 2
+  - id: head
+    type: head
+  - id: one
+    type: piece
+  - id: two
+    type: piece
+    parent: {parent}
+instances:
+  alias:
+    value: head
+types:
+  head:
+    seq:
+      - id: sizes
+        type: u2le
+        repeat: expr
+        repeat-expr: 1
+  piece:
+    seq:
+      - id: which
+        type: u1
+      - id: data
+        size: _parent.sizes[which]
+"
+        ))
+    };
+    assert_eq!(
+        read(&source("_root"), b"\x01\x02\x05\x00\x00a\x01bc"),
+        concat!(
+            r#"{"sizes":[1,2],"head":{"sizes":[5]},"#,
+            r#""one":{"which":0,"data":"61"},"two":{"which":1,"data":"6263"}}"#
+        )
+    );
+    // A head has sizes of two bytes each: a parent of another type, and
+    // one whose type is not worked out, which may be of another type.
+    for parent in ["head", "alias"] {
+        assert_eq!(
+            refused(&source(parent)),
+            ["t::piece/data: expr/element of an array"],
+            "{parent}"
+        );
+    }
+}

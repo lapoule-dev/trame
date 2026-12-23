@@ -252,6 +252,7 @@ mod instances;
 mod left_out;
 mod names;
 mod numbers;
+mod parents;
 mod paths;
 mod process;
 mod refusals;
@@ -504,7 +505,7 @@ struct Lowerer<'a> {
     roots: Vec<usize>,
     /// The same as it is read from inside its description, when it is.
     inside: Vec<Option<usize>>,
-    /// The type that `_parent` is in each type, when only one reads it.
+    /// The type that `_parent` is in each type, when it is of one type.
     above: Vec<Option<usize>>,
 
     // What is learnt from one pass to the next.

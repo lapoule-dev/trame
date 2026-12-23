@@ -1,8 +1,6 @@
 //! What names lead to: a type, an enum, a field, an instance, and the
 //! structure or the array that an expression names.
 
-use std::collections::BTreeSet;
-
 use crate::expr::Expr;
 use crate::model::{Attr, Enum, InstanceBody, What};
 
@@ -105,48 +103,8 @@ impl<'a> Lowerer<'a> {
         Some((ty, field(ty, last)?))
     }
 
-    /// The type that reads each type, when there is only one: what
-    /// `_parent` is there.
-    pub(super) fn parents(&self) -> Vec<Option<usize>> {
-        let mut readers = vec![BTreeSet::new(); self.nodes.len()];
-        for (reader, node) in self.nodes.iter().enumerate() {
-            // A first type that is read again reads the same types both
-            // ways: the one that is read again stands for both, as the
-            // more general of the two.
-            if self.inner(reader) != reader && node.parent.is_none() {
-                continue;
-            }
-            let instances = node.ty.instances.iter();
-            let read = instances.filter_map(|instance| match &instance.body {
-                InstanceBody::Read { attr, .. } => Some(&**attr),
-                InstanceBody::Value { .. } => None,
-            });
-            for attr in node.ty.seq.iter().chain(read) {
-                let mut todo = vec![&attr.what];
-                while let Some(what) = todo.pop() {
-                    match what {
-                        What::User { path, .. } => {
-                            if let Some(ty) = self.find_type(reader, path) {
-                                readers[ty].insert(reader);
-                            }
-                        }
-                        What::Switch(choice) => {
-                            todo.extend(choice.cases.iter().map(|(_, what)| what));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        let only = |readers: &BTreeSet<usize>| readers.first().copied();
-        let one = readers
-            .iter()
-            .map(|all| only(all).filter(|_| all.len() == 1));
-        one.collect()
-    }
-
     /// The first type of the description a type is in.
-    fn top(&self, mut ty: usize) -> usize {
+    pub(super) fn top(&self, mut ty: usize) -> usize {
         while let Some(parent) = self.nodes[ty].parent {
             ty = parent;
         }

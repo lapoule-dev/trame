@@ -3346,7 +3346,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type: pair(1)",
             "type/arguments that do not match its parameters",
         ),
-        ("    type: pair\n    parent: _root", "attr/parent"),
         ("    size: 1\n    process: my.own(1)", "process/custom"),
         ("    type: u1\n    enum: missing", "enum/not found"),
         ("    type: u1\n    enum: pair::kinds", "enum/not found"),
