@@ -30,6 +30,6 @@ mod parse;
 mod stored;
 
 pub use ast::{BinOp, Expr, UnOp};
-pub use eval::{Env, EvalError, Value, eval};
+pub use eval::{Env, EvalError, Value, equal, eval};
 pub use parse::{ParseError, parse};
 pub use stored::parse_stored;

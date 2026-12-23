@@ -3,6 +3,7 @@ use std::fmt;
 
 use super::MAX_DEPTH;
 use super::ast::{BinOp, Expr, UnOp};
+use crate::encoding::Encoding;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -113,6 +114,36 @@ pub trait Env {
         let _ = bits;
         Err(EvalError::Unsupported(format!("size of `{ty}`")))
     }
+
+    /// `named._sizeof`: the size in bytes of what an expression names,
+    /// which is a matter of what is named and not of its value. `None`:
+    /// `_sizeof` is a member like another.
+    fn size_of_named(&self, named: &Expr) -> Option<Result<Value, EvalError>> {
+        let _ = named;
+        None
+    }
+
+    /// The value that an object stands for. An environment may hand out an
+    /// object for a long array or for many bytes ([`Env::member`] and
+    /// [`Env::element`] then answer for it): this is asked before an
+    /// operator or a method with arguments looks at the value itself.
+    fn whole(&self, value: Value) -> Result<Value, EvalError> {
+        Ok(value)
+    }
+
+    /// The element of an object at an index. `None`: it has no elements,
+    /// or [`Env::whole`] gives them.
+    fn element(&self, obj: u64, index: i128) -> Option<Result<Value, EvalError>> {
+        let _ = (obj, index);
+        None
+    }
+
+    /// Whether a list of numbers that is written out, each of which a byte
+    /// holds, is bytes, as in a description of Kaitai. It is an array
+    /// otherwise, and the two are equal.
+    fn lists_are_bytes(&self) -> bool {
+        false
+    }
 }
 
 pub fn eval(expr: &Expr, env: &dyn Env) -> Result<Value, EvalError> {
@@ -125,6 +156,8 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         return Err(EvalError::TooDeep);
     }
     let sub = |e: &Expr| ev(e, env, depth + 1);
+    // The same, for what looks at the value.
+    let seen = |e: &Expr| env.whole(sub(e)?);
     Ok(match expr {
         Expr::Int(v) => Value::Int(*v),
         Expr::Float(v) => Value::Float(*v),
@@ -132,33 +165,55 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         Expr::Bool(v) => Value::Bool(*v),
         Expr::Name(name) => env.name(name)?,
         Expr::EnumLit { path, label } => env.enum_value(path, label)?,
-        Expr::Array(items) => Value::Array(items.iter().map(sub).collect::<Result<_, _>>()?),
-        Expr::Unary(op, a) => unary(*op, sub(a)?)?,
+        Expr::Array(items) => match env.lists_are_bytes().then(|| listed(items)).flatten() {
+            Some(bytes) => Value::Bytes(bytes),
+            None => Value::Array(items.iter().map(seen).collect::<Result<_, _>>()?),
+        },
+        Expr::Unary(op, a) => unary(*op, seen(a)?)?,
         // `and`, `or` and `?:` only evaluate what they need.
         Expr::Binary(BinOp::And, a, b) => {
-            Value::Bool(truth("and", sub(a)?)? && truth("and", sub(b)?)?)
+            Value::Bool(truth("and", seen(a)?)? && truth("and", seen(b)?)?)
         }
         Expr::Binary(BinOp::Or, a, b) => {
-            Value::Bool(truth("or", sub(a)?)? || truth("or", sub(b)?)?)
+            Value::Bool(truth("or", seen(a)?)? || truth("or", seen(b)?)?)
         }
-        Expr::Binary(op, a, b) => binary(*op, sub(a)?, sub(b)?)?,
+        Expr::Binary(op, a, b) => binary(*op, seen(a)?, seen(b)?)?,
         Expr::Ternary(cond, a, b) => {
-            if truth("?:", sub(cond)?)? {
+            if truth("?:", seen(cond)?)? {
                 sub(a)?
             } else {
                 sub(b)?
             }
         }
-        Expr::Member(base, name) => match sub(base)? {
-            Value::Obj(obj) => env.member(obj, name)?,
-            value => method(value, name, &[])?,
-        },
+        Expr::Member(base, name) => {
+            let size = match name.as_str() {
+                "_sizeof" => env.size_of_named(base),
+                _ => None,
+            };
+            match size {
+                Some(size) => size?,
+                None => match sub(base)? {
+                    Value::Obj(obj) => env.member(obj, name)?,
+                    value => method(value, name, &[])?,
+                },
+            }
+        }
         Expr::Call(base, name, args) => {
-            let base = sub(base)?;
-            let args: Vec<Value> = args.iter().map(sub).collect::<Result<_, _>>()?;
+            let base = seen(base)?;
+            let args: Vec<Value> = args.iter().map(seen).collect::<Result<_, _>>()?;
             method(base, name, &args)?
         }
-        Expr::Index(base, index) => index_into(sub(base)?, sub(index)?)?,
+        Expr::Index(base, index) => {
+            let (base, index) = (sub(base)?, seen(index)?);
+            let element = match (&base, &index) {
+                (Value::Obj(obj), Value::Int(at)) => env.element(*obj, *at),
+                _ => None,
+            };
+            match element {
+                Some(element) => element?,
+                None => index_into(env.whole(base)?, index)?,
+            }
+        }
         Expr::Cast(base, ty) => env.cast(sub(base)?, ty)?,
         Expr::SizeOf { ty, bits } => Value::Int(env.size_of(ty, *bits)?),
         // A string is put as it is and an integer in decimal, as `to_s`
@@ -166,7 +221,7 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         Expr::Interp(parts) => {
             let mut text = String::new();
             for part in parts {
-                match sub(part)? {
+                match seen(part)? {
                     Value::Str(value) => text.push_str(&value),
                     Value::Int(value) => text.push_str(&value.to_string()),
                     other => return Err(mismatch("f\"\"", &[&other])),
@@ -175,6 +230,17 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
             Value::Str(text)
         }
     })
+}
+
+/// The bytes that a list of numbers is, when it is written out and each of
+/// them is one. A list of nothing is no bytes: nothing says so.
+fn listed(items: &[Expr]) -> Option<Vec<u8>> {
+    let byte = |item: &Expr| match item {
+        Expr::Int(number) => u8::try_from(*number).ok(),
+        _ => None,
+    };
+    let bytes = items.iter().map(byte).collect::<Option<Vec<u8>>>();
+    bytes.filter(|bytes| !bytes.is_empty())
 }
 
 fn mismatch(op: &'static str, values: &[&Value]) -> EvalError {
@@ -286,7 +352,7 @@ fn int_op(op: BinOp, a: i128, b: i128) -> Result<i128, EvalError> {
 
 /// Equality between values of the same kind. Integers compare with floats,
 /// and a byte string compares with an array of integers.
-fn equal(op: &'static str, a: &Value, b: &Value) -> Result<bool, EvalError> {
+pub fn equal(op: &'static str, a: &Value, b: &Value) -> Result<bool, EvalError> {
     use Value::*;
     Ok(match (a, b) {
         (Int(x), Int(y)) => x == y,
@@ -348,6 +414,7 @@ fn index_into(base: Value, index: Value) -> Result<Value, EvalError> {
     found.ok_or(EvalError::IndexOutOfRange { index: i, len })
 }
 
+/// What a method gives on a value that is no object.
 fn method(base: Value, name: &str, args: &[Value]) -> Result<Value, EvalError> {
     use Value::*;
     let empty = |len: usize| EvalError::IndexOutOfRange { index: 0, len };
@@ -423,16 +490,17 @@ fn parse_int(text: &str, radix: i128) -> Result<i128, EvalError> {
         .map_err(|_| EvalError::Invalid(format!("integer {text:?} in base {radix}")))
 }
 
+/// The text that bytes are in an encoding, named as a description names it.
 fn decode(bytes: &[u8], encoding: &str) -> Result<String, EvalError> {
-    let ascii_only = match encoding.to_ascii_uppercase().as_str() {
-        "ASCII" | "US-ASCII" => true,
-        "UTF-8" | "UTF8" => false,
-        _ => return Err(EvalError::Unsupported(format!("encoding {encoding:?}"))),
+    let Some(known) = Encoding::named(encoding) else {
+        return Err(EvalError::Unsupported(format!("encoding {encoding:?}")));
     };
-    if ascii_only && !bytes.is_ascii() {
-        return Err(EvalError::Invalid("ASCII text".into()));
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| EvalError::Invalid(format!("{encoding} text")))
+    let name = match known {
+        Encoding::Ascii => "ASCII",
+        _ => encoding,
+    };
+    let invalid = || EvalError::Invalid(format!("{name} text"));
+    known.decode(bytes).ok_or_else(invalid)
 }
 
 #[cfg(test)]
@@ -652,6 +720,13 @@ mod tests {
             Err(EvalError::Invalid("ASCII text".into()))
         );
         assert_eq!(run(r#"[1.5, 2].max"#), Ok(Int(2)));
+        // The encodings that text is read in, by any of their names.
+        let text = |name: &str| run(&format!("magic.to_s({name:?})"));
+        assert_eq!(text("latin1"), Ok(Str("\u{89}PNG".into())));
+        assert_eq!(text("ISO-8859-1"), Ok(Str("\u{89}PNG".into())));
+        assert_eq!(text("IBM437"), Ok(Str("ëPNG".into())));
+        assert_eq!(text("cp1252"), Ok(Str("‰PNG".into())));
+        assert_eq!(text("UTF-16LE"), Ok(Str("傉䝎".into())));
     }
 
     #[test]
@@ -676,7 +751,7 @@ mod tests {
             Err(EvalError::Invalid(_))
         ));
         assert!(matches!(
-            run(r#"magic.to_s("latin1")"#),
+            run(r#"magic.to_s("utf-16")"#),
             Err(EvalError::Unsupported(_))
         ));
         for src in [
@@ -718,6 +793,105 @@ mod tests {
             Err(EvalError::Unsupported(_))
         ));
         assert!(matches!(run("nope::x"), Err(EvalError::Unsupported(_))));
+    }
+
+    /// An environment that hands out objects for values, as one that does
+    /// not copy them does: 1 for an array, 2 for bytes. It has no 3.
+    struct Lent;
+
+    impl Env for Lent {
+        fn name(&self, name: &str) -> Result<Value, EvalError> {
+            Ok(match name {
+                "list" => Value::Obj(1),
+                "bytes" => Value::Obj(2),
+                _ => Value::Obj(3),
+            })
+        }
+
+        fn member(&self, obj: u64, name: &str) -> Result<Value, EvalError> {
+            match (obj, name) {
+                (1, "size") => Ok(Int(1000)),
+                _ => method(self.whole(Value::Obj(obj))?, name, &[]),
+            }
+        }
+
+        fn whole(&self, value: Value) -> Result<Value, EvalError> {
+            Ok(match value {
+                Value::Obj(1) => Value::Array(vec![Int(7), Int(9)]),
+                Value::Obj(2) => Value::Bytes(vec![7, 9]),
+                Value::Obj(_) => return Err(EvalError::Invalid("three".into())),
+                value => value,
+            })
+        }
+
+        fn element(&self, obj: u64, index: i128) -> Option<Result<Value, EvalError>> {
+            (obj == 1).then_some(Ok(Int(index + 100)))
+        }
+
+        fn size_of_named(&self, named: &Expr) -> Option<Result<Value, EvalError>> {
+            (*named == Expr::Name("bytes".into())).then_some(Ok(Int(55)))
+        }
+
+        fn lists_are_bytes(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_value_that_stands_for_another_is_looked_at_only_when_it_must_be() {
+        let run = |src: &str| eval(&parse(src).unwrap(), &Lent);
+        // What the environment answers for by itself.
+        assert_eq!(run("list"), Ok(Value::Obj(1)));
+        assert_eq!(run("list.size"), Ok(Int(1000)));
+        assert_eq!(run("list[1]"), Ok(Int(101)));
+        assert_eq!(run("bytes._sizeof"), Ok(Int(55)));
+        assert!(run("list._sizeof").is_err());
+        assert_eq!(run("true ? list : bytes"), Ok(Value::Obj(1)));
+        // What needs the value.
+        assert_eq!(run("list.last"), Ok(Int(9)));
+        assert_eq!(run("bytes[1]"), Ok(Int(9)));
+        assert_eq!(run("bytes == list"), Ok(Bool(true)));
+        assert_eq!(run("bytes < [7, 10]"), Ok(Bool(true)));
+        assert_eq!(run(r#"bytes.to_s("ASCII")"#), Ok(Str("\u{7}\t".into())));
+        assert_eq!(
+            run("[bytes, 1]"),
+            Ok(Value::Array(vec![Value::Bytes(vec![7, 9]), Int(1)]))
+        );
+        let three = Err(EvalError::Invalid("three".into()));
+        for src in [
+            "other + 1",
+            "1 + other",
+            "-other",
+            "other and true",
+            "true and other",
+            "other or true",
+            "false or other",
+            "other ? 1 : 2",
+            "other[0]",
+            "list[other]",
+            "[other]",
+            "other.f(1)",
+            "bytes.to_s(other)",
+            "f\"{other}\"",
+        ] {
+            assert_eq!(run(src), three, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_written_out_is_bytes_where_the_environment_says_so() {
+        let run = |src: &str| eval(&parse(src).unwrap(), &Lent);
+        let ints = |ints: &[i128]| Value::Array(ints.iter().copied().map(Int).collect());
+        assert_eq!(run("[0, 255]"), Ok(Value::Bytes(vec![0, 255])));
+        // Not one that a byte does not hold, that is worked out, or of
+        // nothing.
+        assert_eq!(run("[0, 256]"), Ok(ints(&[0, 256])));
+        assert_eq!(run("[0, -1]"), Ok(ints(&[0, -1])));
+        assert_eq!(run("[0, 1 + 1]"), Ok(ints(&[0, 2])));
+        assert_eq!(run("[]"), Ok(ints(&[])));
+        // Nor anywhere else.
+        let elsewhere = eval(&parse("[0, 255]").unwrap(), &File);
+        assert_eq!(elsewhere, Ok(ints(&[0, 255])));
     }
 
     #[test]
