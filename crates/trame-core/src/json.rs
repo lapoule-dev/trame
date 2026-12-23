@@ -21,6 +21,18 @@
 //!   that is not valid in its own is an object with its `encoding` and its
 //!   `bytes` in hexadecimal: nothing is guessed and nothing is lost.
 //!
+//! What follows a syntax is written with the same rules, and what has a
+//! name there is what shows ([`crate::lower`] says which fields those are).
+//! A run of a class of bytes is text, in the encoding of its type or in
+//! UTF-8. A choice is an object with one member, the alternative that was
+//! read, under its id; an alternative without an id is what its choice
+//! read. As many of a field as read are an array. A field in which
+//! nothing has a name is the text it read, with what stands between its
+//! parts: a key of JSON with its quotes, a number with its sign. Pieces
+//! without a name are not there, and what they hold that has a name is a
+//! member of the structure around them: a name may come several times in
+//! one object, in the order of the file. Nothing read ahead is there.
+//!
 //! An instance read at a position is a member of the structure that has it,
 //! after the fields of its sequence, in the order instances are declared,
 //! wherever it was read. The list of fields is the tree of the structure:

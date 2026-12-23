@@ -1,5 +1,5 @@
 //! Text: what a type lacks to follow a syntax ([`Text`]), and as many of a
-//! field as read ([`crate::model::Repeat::Many`]).
+//! field as read ([`Repeat::Many`]).
 //!
 //! Each is an operation that a plan has, and means there what the model
 //! says:
@@ -27,22 +27,31 @@
 //! A repetition that the check of the model knows never to move forward is
 //! refused by name. Where only the bytes decide, the round that does not
 //! move ends the loop.
+//!
+//! What shows in the data is what has a name. A type is text when its
+//! sequence reads nothing but text, fixed bytes and types that are text,
+//! and text is found in it or in a type it names. In such a type a piece
+//! without a name is no field: the spaces, the punctuation, the choice
+//! that only says which piece comes. What it holds that has a name belongs
+//! to the field around it. A field that holds no name at all is one
+//! string, the bytes it read: a key of JSON, a number. Fixed bytes of a
+//! type that is text are a string too. Nothing read ahead is a field.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::expr::Expr;
 use crate::model::check::{Fault, Wrong, faults};
 use crate::model::deps::Place;
 use crate::model::store::MAX_TEXT_DEPTH;
 use crate::model::tree::Tree;
-use crate::model::{Attr, Process, Text, What};
-use crate::plan::build::{ahead, byte, check, choice, field, not, num, set, slot, sub};
-use crate::plan::{ByteSet, Num, Op};
+use crate::model::{Attr, Process, Repeat, Text, What};
+use crate::plan::build::{ahead, byte, check, choice, field, lit, not, num, set, slot, sub};
+use crate::plan::{ByteSet, Num, Op, Rule};
 
 use super::fields::nothing;
 use super::paths::{chain, members, past_its_stream, there};
 use super::scope::Scope;
-use super::{Asked, Cut, Lowerer, Reading};
+use super::{Asked, Cut, Field, Lowerer, Reading};
 
 /// A count that a plan cannot hold.
 const COUNT: &str = "text/count of more than 32 bits";
@@ -58,6 +67,98 @@ pub(super) struct Texts {
     /// The repetitions that never move forward, each as a type and the
     /// place of the field in it. `None` until one is asked for.
     still: Option<BTreeSet<(usize, usize)>>,
+    /// What each type is for the data. `None` until one is asked for.
+    sorts: Option<Vec<Sort>>,
+    /// The fields taken out of what records them, since everything was
+    /// last written.
+    hidden: BTreeSet<u32>,
+}
+
+/// What a type is for the data.
+#[derive(Clone, Copy, Default)]
+struct Sort {
+    /// It is text: its pieces without a name are no fields.
+    text: bool,
+    /// It is text and nothing in it has a name: what reads it is a string.
+    wordless: bool,
+}
+
+/// What a type holds, for [`Sort`].
+#[derive(Default)]
+struct Held<'a> {
+    /// It reads nothing but text, fixed bytes and types.
+    plain: bool,
+    /// Text is found in its sequence.
+    direct: bool,
+    /// Something in it has a name that shows in the data.
+    named: bool,
+    /// The types it names, and whether each is read for the data.
+    uses: Vec<(usize, bool)>,
+    /// What is left to look at.
+    left: Vec<(&'a What, bool)>,
+}
+
+/// Marks spread from each type to those that name it, as far as `through`
+/// lets them: whether a type is marked in the end.
+fn spread(
+    mut marked: Vec<bool>,
+    users: &[Vec<(usize, bool)>],
+    through: impl Fn(usize, bool) -> bool,
+) -> Vec<bool> {
+    let mut left: Vec<usize> = (0..marked.len()).filter(|&ty| marked[ty]).collect();
+    while let Some(ty) = left.pop() {
+        for &(user, shown) in &users[ty] {
+            if !marked[user] && through(user, shown) {
+                marked[user] = true;
+                left.push(user);
+            }
+        }
+    }
+    marked
+}
+
+/// Calls `on` for each operation inside this one, then for itself.
+fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
+    match op {
+        Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(|item| each(item, on)),
+        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => each(body, on),
+        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => each(body, on),
+        Op::Field { body, .. } | Op::At { body, .. } => each(body, on),
+        Op::Switch { cases, default, .. } => {
+            cases.iter_mut().for_each(|case| each(&mut case.body, on));
+            if let Some(default) = default {
+                each(default, on);
+            }
+        }
+        // Named one by one: an operation added later that holds others
+        // must say here what it holds.
+        Op::Lit(_)
+        | Op::Byte(_)
+        | Op::Run { .. }
+        | Op::Prim { .. }
+        | Op::Skip(_)
+        | Op::Call { .. }
+        | Op::Let { .. }
+        | Op::Check(_)
+        | Op::End => {}
+    }
+    on(op);
+}
+
+/// Takes out of these operations the fields that `gone` names, leaving what
+/// each holds in its place. The fields taken out.
+fn without(ops: &mut [Op], gone: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut taken = Vec::new();
+    let mut bare = |op: &mut Op| {
+        if let Op::Field { field, body } = op
+            && gone(*field)
+        {
+            taken.push(*field);
+            *op = std::mem::replace(body.as_mut(), Op::End);
+        }
+    };
+    ops.iter_mut().for_each(|op| each(op, &mut bare));
+    taken
 }
 
 /// The name under which the length of a run is kept, beside the names of
@@ -74,6 +175,11 @@ fn ahead_of(mut what: &What) -> (&What, bool) {
         (what, ahead) = (held, true);
     }
     (what, ahead)
+}
+
+/// Whether what a field holds is read and not kept.
+fn unkept(what: &What) -> bool {
+    matches!(what, What::Text(Text::Ahead(_) | Text::Not(_)))
 }
 
 /// One operation for several.
@@ -134,11 +240,191 @@ impl<'a> Lowerer<'a> {
                 }
                 vec![choice(found)]
             }
-            Text::Ahead(held) => vec![ahead(one(self.element(scope, attr, held, None)))],
-            Text::Not(held) => vec![not(one(self.element(scope, attr, held, None)))],
+            Text::Ahead(held) => vec![ahead(self.unkept(scope, attr, held))],
+            Text::Not(held) => vec![not(self.unkept(scope, attr, held))],
         };
         self.texts.depth -= 1;
         ops
+    }
+
+    /// What is read and not kept: no field is recorded there.
+    fn unkept(&mut self, scope: &mut Scope, attr: &'a Attr, what: &'a What) -> Op {
+        let mut ops = self.in_text(scope, attr, what);
+        self.texts.hidden.extend(without(&mut ops, |_| true));
+        one(ops)
+    }
+
+    /// What a text holds. Fixed bytes of a type that is text are a string,
+    /// and so is a structure in which nothing has a name.
+    fn in_text(&mut self, scope: &mut Scope, attr: &'a Attr, what: &'a What) -> Vec<Op> {
+        let string = match what {
+            What::Magic(_) => self.sort(scope.ty).text,
+            What::User { path, .. } => {
+                let ty = self.find_type(scope.ty, path);
+                ty.is_some_and(|ty| self.sort(ty).wordless)
+            }
+            _ => false,
+        };
+        if !string {
+            return self.element(scope, attr, what, None);
+        }
+        let mut ops = self.on_a_byte(scope, attr, what);
+        let id = self.field(scope, attr, self.string(scope.ty));
+        match what {
+            What::Magic(fixed) => ops.push(field(id, lit(fixed))),
+            What::User { path, args } => ops.extend(self.user(scope, attr, id, path, args)),
+            _ => unreachable!("only these are strings"),
+        }
+        ops
+    }
+
+    /// How the bytes of a string of text are read, in a type.
+    fn string(&self, ty: usize) -> Reading {
+        let encoding = self.encoding(ty).or_else(|| Some("UTF-8".into()));
+        let cut = Cut::default();
+        Reading::Text { encoding, cut }
+    }
+
+    /// A field of a sequence. In a type that is text, one without a name
+    /// is no field: what it holds that has a name stays.
+    pub(super) fn piece(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {
+        let mut ops = self.attr(scope, attr);
+        if attr.id.is_none() && self.sort(scope.ty).text {
+            let fields = &self.fields;
+            let taken = without(&mut ops, |field| fields[field as usize] == scope.at);
+            self.texts.hidden.extend(taken);
+        }
+        ops
+    }
+
+    /// What a type is for the data.
+    fn sort(&mut self, ty: usize) -> Sort {
+        if self.texts.sorts.is_none() {
+            self.texts.sorts = Some(self.sorts());
+        }
+        self.texts
+            .sorts
+            .as_ref()
+            .map_or(Sort::default(), |all| all[ty])
+    }
+
+    /// What every type is for the data. Nothing here follows a type into
+    /// another, nor a text into the text it holds: each is looked at once.
+    fn sorts(&self) -> Vec<Sort> {
+        let mut all = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let mut held = Held {
+                plain: true,
+                ..Held::default()
+            };
+            for attr in &node.ty.seq {
+                let top = matches!(&attr.what, What::Text(_));
+                held.direct |= top || matches!(attr.repeat, Some(Repeat::Many { .. }));
+                held.named |= attr.id.is_some() && !unkept(&attr.what);
+                held.left.push((&attr.what, true));
+            }
+            while let Some((what, shown)) = held.left.pop() {
+                match what {
+                    What::Magic(_) | What::Text(Text::Run { .. }) => {}
+                    What::Text(Text::Ahead(what) | Text::Not(what)) => {
+                        held.left.push((what, false));
+                    }
+                    What::Text(Text::Choice(alternatives)) => {
+                        for alternative in alternatives {
+                            let named = alternative.id.is_some() && !unkept(&alternative.what);
+                            held.named |= shown && named;
+                            held.left.push((&alternative.what, shown));
+                        }
+                    }
+                    What::User { path, .. } => match self.find_type(index, path) {
+                        Some(ty) => held.uses.push((ty, shown)),
+                        None => held.plain = false,
+                    },
+                    _ => held.plain = false,
+                }
+            }
+            all.push(held);
+        }
+        let mut users = vec![Vec::new(); all.len()];
+        for (index, held) in all.iter().enumerate() {
+            for &(ty, shown) in &held.uses {
+                users[ty].push((index, shown));
+            }
+        }
+        // A type that names one that is not plain is not plain itself.
+        let mixed = all.iter().map(|held| !held.plain).collect();
+        let mixed = spread(mixed, &users, |_, _| true);
+        // Text is found in a type, or in one that it names.
+        let direct = |(index, held): (usize, &Held)| held.direct && !mixed[index];
+        let text = all.iter().enumerate().map(direct).collect();
+        let text = spread(text, &users, |user, _| !mixed[user]);
+        // A name is found in a type, or in one that it reads for the data.
+        let named = |(index, held): (usize, &Held)| {
+            held.named || !text[index] || !self.nodes[index].ty.instances.is_empty()
+        };
+        let named = all.iter().enumerate().map(named).collect();
+        let named = spread(named, &users, |_, shown| shown);
+        let sort = |index: usize| Sort {
+            text: text[index],
+            wordless: !named[index],
+        };
+        (0..all.len()).map(sort).collect()
+    }
+
+    /// Forgets the fields that were taken out: everything is written
+    /// again.
+    pub(super) fn written_again(&mut self) {
+        self.texts.hidden.clear();
+    }
+
+    /// Once everything is written: a field of a sequence that is fixed
+    /// bytes of a type that is text, or a structure in which nothing has a
+    /// name, is a string. The fields that were taken out and that nothing
+    /// records are no fields of the plan.
+    pub(super) fn settle_text(&mut self) {
+        let places: Vec<(usize, usize)> = self.field_ids.keys().copied().collect();
+        for (ty, place) in places {
+            let string = match &self.attr_at(ty, place).what {
+                What::Magic(_) if self.sort(ty).text => Reading::Bytes(Cut::default()),
+                What::User { path, .. } => match self.find_type(ty, path) {
+                    Some(callee) if self.sort(callee).wordless => Reading::Structure,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let reading = self.string(ty);
+            for &id in &self.field_ids[&(ty, place)] {
+                let shape: &mut Field = &mut self.shapes[id as usize];
+                if shape.reading == string {
+                    shape.reading = reading.clone();
+                }
+            }
+        }
+        let mut gone = std::mem::take(&mut self.texts.hidden);
+        let mut recorded = |op: &mut Op| {
+            if let Op::Field { field, .. } = op {
+                gone.remove(field);
+            }
+        };
+        let rules = self.rules.iter_mut().flatten();
+        rules.for_each(|rule: &mut Rule| each(&mut rule.body, &mut recorded));
+        if gone.is_empty() {
+            return;
+        }
+        let kept = |id: &u32| !gone.contains(id);
+        let ids: Vec<u32> = (0..self.fields.len() as u32).filter(kept).collect();
+        let now: HashMap<u32, u32> = ids.iter().zip(0..).map(|(&was, now)| (was, now)).collect();
+        let mut renamed = |op: &mut Op| {
+            if let Op::Field { field, .. } = op {
+                *field = now[field];
+            }
+        };
+        let rules = self.rules.iter_mut().flatten();
+        rules.for_each(|rule: &mut Rule| each(&mut rule.body, &mut renamed));
+        let mut at = 0;
+        self.fields.retain(|_| (kept(&at), at += 1).0);
+        at = 0;
+        self.shapes.retain(|_| (kept(&at), at += 1).0);
     }
 
     /// The slots for the length of the run that a field of the sequence
@@ -211,12 +497,12 @@ impl<'a> Lowerer<'a> {
             ops.push(check(holds));
         }
         match &alternative.id {
-            None => ops.extend(self.element(scope, alternative, &alternative.what, None)),
+            None => ops.extend(self.in_text(scope, alternative, &alternative.what)),
             Some(id) => {
                 let holds = self.field(scope, holder, Reading::Structure);
                 let path = &self.nodes[scope.ty].path;
                 let outer = std::mem::replace(&mut scope.at, format!("{path}/{id}"));
-                let read = self.element(scope, alternative, &alternative.what, None);
+                let read = self.in_text(scope, alternative, &alternative.what);
                 scope.at = outer;
                 ops.push(field(holds, one(read)));
             }

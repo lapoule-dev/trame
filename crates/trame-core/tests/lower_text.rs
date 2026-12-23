@@ -7,7 +7,7 @@ mod text_inputs;
 use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
 use text_inputs::{yaml_known, yaml_made};
 use trame_core::expr::parse;
-use trame_core::lower::{Lowered, Reading, lower};
+use trame_core::lower::{Lowered, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::{
     Attr, Extent, Library, Number, Param, Repeat, Size, Text, Type, Valid, What, known,
@@ -752,10 +752,6 @@ fn the_structures_of_text_are_plans() {
         let lowered = lowered(&library);
         assert_eq!(lowered.plan.check(), Ok(()));
         assert!(lowered.unread.is_empty());
-        // Every run is text.
-        let text =
-            |field: &&trame_core::lower::Field| matches!(field.reading, Reading::Text { .. });
-        assert!(lowered.fields.iter().filter(text).count() > 2);
     }
 }
 
@@ -843,5 +839,261 @@ fn json_nested_too_deep_is_an_error_not_a_crash() {
     let pair = json();
     // Each level of JSON is more levels of operations in the plan from the
     // model than in the plan by hand: it gives up sooner.
-    assert_eq!((first(&pair.lowered), first(&pair.by_hand)), (86, 146));
+    assert_eq!((first(&pair.lowered), first(&pair.by_hand)), (94, 146));
+}
+
+// The data.
+
+/// The data that the plan of a structure finds in an input.
+fn data(library: &Library, input: &[u8]) -> String {
+    let lowered = lowered(library);
+    let parsed = plan::run(&lowered.plan, input).unwrap().expect("a match");
+    trame_core::json::json(&lowered, &parsed, input).unwrap()
+}
+
+/// The fields of the plan of a structure, by their names.
+fn fields(library: &Library) -> Vec<String> {
+    lowered(library).plan.fields
+}
+
+#[test]
+fn the_data_of_lines_is_its_lines() {
+    assert_eq!(
+        data(&known::lines(), b"one\r\n\ntwo\tthree\nlast"),
+        r#"{"lines":[{"line":"one"},{"line":""},{"line":"two\tthree"}],"line":"last"}"#
+    );
+    assert_eq!(data(&known::lines(), b""), r#"{"lines":[]}"#);
+    // What ends a line has no name, and is no field.
+    let names = ["lines", "lines", "line", "ended/line"];
+    let names = names.map(|name| format!("ascii_lines/{name}").replace("s/ended/", "s::ended/"));
+    assert_eq!(fields(&known::lines()), names);
+}
+
+#[test]
+fn the_data_of_json_is_what_the_model_names() {
+    // The alternative that a value is, by its id. A key, a number and a
+    // string hold no name: each is the text it read.
+    assert_eq!(
+        data(&known::json(), br#" {"a": [1, true, "x\n"], "b": {}} "#),
+        concat!(
+            r#"{"value":{"object":{"members":{"#,
+            r#""first":{"key":"\"a\"","value":{"array":{"items":{"#,
+            r#""first":{"number":"1"},"#,
+            r#""others":[{"next":{"literal":"true"}},{"next":{"string":"\"x\\n\""}}]}}}},"#,
+            r#""others":[{"next":{"key":"\"b\"","value":{"object":{"members":"}"}}}}]}}}}"#,
+        )
+    );
+    assert_eq!(
+        data(&known::json(), b"-0.5e3"),
+        r#"{"value":{"number":"-0.5e3"}}"#
+    );
+    assert_eq!(
+        data(&known::json(), b"[]"),
+        r#"{"value":{"array":{"items":"]"}}}"#
+    );
+    assert!(
+        fields(&known::json())
+            .iter()
+            .all(|name| !name.contains("_unnamed"))
+    );
+}
+
+#[test]
+fn the_data_of_yaml_is_what_the_model_names() {
+    // The pieces between a mapping and its entries have no name: the keys
+    // and the values are those of the mapping, one after the other.
+    assert_eq!(
+        data(&known::yaml(), b"# c\na: 1\nb:\n  - x\n  - y: 2 # z\n"),
+        concat!(
+            r##"{"comment":"# c","map":{"key":"a","value":"1","key":"b","seq":{"##,
+            r##""spaces":" ","item":"x","##,
+            r##""spaces":" ","map":{"key":"y","value":"2","comment":"# z"}}}}"##,
+        )
+    );
+    // What is read ahead to count the spaces of the next line is no data.
+    assert_eq!(
+        data(&known::yaml(), b"a:\n    b: 'c'\n"),
+        r#"{"map":{"key":"a","map":{"key":"b","value":"'c'"}}}"#
+    );
+}
+
+#[test]
+fn a_piece_of_text_without_a_name_is_no_field() {
+    let word = || named("word", run(LETTER, 1, None));
+    let seq = vec![
+        plain(lit(b"<")),
+        word(),
+        plain(run(DIGIT, 0, None)),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"<ab12"), r#"{"word":"ab"}"#);
+    assert_eq!(fields(&library), ["t/word"]);
+    // Nor is one that is repeated, or one that holds a name: the name is
+    // of the type.
+    let item = ty("item", &[], vec![plain(lit(b",")), word()]);
+    let seq = vec![
+        plain(choice([named("first", user("item", &[])), plain(lit(b""))])),
+        many(0, plain(user("item", &[]))),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![item]);
+    assert_eq!(
+        data(&library, b",a,b,c"),
+        r#"{"first":{"word":"a"},"word":"b","word":"c"}"#
+    );
+    assert_eq!(fields(&library), ["t/first", "t::item/word"]);
+    // A type that reads anything else is not text: its fields stay, with
+    // the names that Kaitai gives them.
+    let mut mixed = vec![
+        plain(lit(b"<")),
+        word(),
+        plain(run(DIGIT, 0, None)),
+        plain(end()),
+    ];
+    mixed.insert(0, plain(byte()));
+    let library = holding(mixed, vec![]);
+    assert_eq!(
+        data(&library, b"\x07<ab12"),
+        r#"{"_unnamed0":7,"_unnamed1":"3c","word":"ab","_unnamed3":"12"}"#
+    );
+    // Nor is one that only names text.
+    let seq = vec![plain(byte()), plain(user("inner", &[]))];
+    let library = holding(seq, vec![ty("inner", &[], vec![plain(lit(b"<")), word()])]);
+    assert_eq!(
+        data(&library, b"\x07<ab"),
+        r#"{"_unnamed0":7,"_unnamed1":{"word":"ab"}}"#
+    );
+    // Fixed bytes and types alone are not text.
+    let seq = vec![plain(lit(b"<")), plain(user("inner", &[]))];
+    let library = holding(seq, vec![ty("inner", &[], vec![plain(lit(b">"))])]);
+    assert_eq!(
+        data(&library, b"<>"),
+        r#"{"_unnamed0":"3c","_unnamed1":{"_unnamed0":"3e"}}"#
+    );
+}
+
+#[test]
+fn the_alternative_taken_is_said_by_its_id() {
+    let sign = choice([named("minus", lit(b"-")), named("plus", lit(b"+"))]);
+    let seq = vec![named("sign", sign), named("n", run(DIGIT, 1, None))];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"-12"), r#"{"sign":{"minus":"-"},"n":"12"}"#);
+    assert_eq!(data(&library, b"+1"), r#"{"sign":{"plus":"+"},"n":"1"}"#);
+    // Without a name of its own it is what its choice read.
+    let sign = choice([named("minus", lit(b"-")), plain(lit(b"+"))]);
+    let seq = vec![named("sign", sign), named("n", run(DIGIT, 1, None))];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"+1"), r#"{"sign":"+","n":"1"}"#);
+    // A choice without a name says it in the type.
+    let sign = choice([named("minus", lit(b"-")), plain(lit(b""))]);
+    let seq = vec![plain(sign), named("n", run(DIGIT, 1, None))];
+    let library = holding(seq, vec![]);
+    assert_eq!(data(&library, b"-1"), r#"{"minus":"-","n":"1"}"#);
+    assert_eq!(data(&library, b"1"), r#"{"n":"1"}"#);
+    // An alternative inside another.
+    let inner = choice([
+        named("zero", lit(b"0")),
+        named("digits", run(DIGIT, 1, None)),
+    ]);
+    let outer = choice([named("number", inner), named("word", run(LETTER, 1, None))]);
+    let library = holding(vec![named("x", outer)], vec![]);
+    assert_eq!(data(&library, b"0"), r#"{"x":{"number":{"zero":"0"}}}"#);
+    assert_eq!(data(&library, b"42"), r#"{"x":{"number":{"digits":"42"}}}"#);
+    assert_eq!(data(&library, b"ab"), r#"{"x":{"word":"ab"}}"#);
+}
+
+#[test]
+fn a_structure_that_holds_no_name_is_one_string() {
+    let quoted = || {
+        let inside = either([run(LETTER, 1, None), user("escape", &[])]);
+        vec![plain(lit(b"'")), many(0, plain(inside)), plain(lit(b"'"))]
+    };
+    let escape = || {
+        ty(
+            "escape",
+            &[],
+            vec![plain(lit(b"\\")), plain(run(LETTER, 1, Some(1)))],
+        )
+    };
+    let types = || vec![ty("quoted", &[], quoted()), escape()];
+    let seq = vec![
+        named("first", user("quoted", &[])),
+        named("last", either([user("quoted", &[]), lit(b"-")])),
+        many(0, named("more", user("quoted", &[]))),
+    ];
+    let library = holding(seq, types());
+    assert_eq!(
+        data(&library, br"'a\nb''c''d'"),
+        r#"{"first":"'a\\nb'","last":"'c'","more":["'d'"]}"#
+    );
+    assert_eq!(
+        data(&library, b"'a'-'b''c'"),
+        r#"{"first":"'a'","last":"-","more":["'b'","'c'"]}"#
+    );
+    // A name anywhere inside, and it is a structure.
+    let mut named_inside = escape();
+    named_inside.seq[1].id = Some("letter".into());
+    let library = holding(
+        vec![named("first", user("quoted", &[]))],
+        vec![ty("quoted", &[], quoted()), named_inside],
+    );
+    assert_eq!(data(&library, br"'a\nb'"), r#"{"first":{"letter":"n"}}"#);
+    // A name that is only read ahead is none.
+    let mut ahead_inside = escape();
+    ahead_inside.seq.insert(0, named("next", ahead(lit(b"\\"))));
+    let library = holding(
+        vec![named("first", user("quoted", &[]))],
+        vec![ty("quoted", &[], quoted()), ahead_inside],
+    );
+    assert_eq!(data(&library, br"'a\nb'"), r#"{"first":"'a\\nb'"}"#);
+    // Types that name each other and hold no name.
+    let nested = vec![
+        plain(lit(b"(")),
+        plain(either([user("nested", &[]), lit(b"")])),
+        plain(lit(b")")),
+    ];
+    let library = holding(
+        vec![named("all", user("nested", &[]))],
+        vec![ty("nested", &[], nested)],
+    );
+    assert_eq!(data(&library, b"((()))"), r#"{"all":"((()))"}"#);
+}
+
+#[test]
+fn text_that_is_not_utf_8_is_given_as_its_bytes() {
+    let any = ByteSet::EMPTY.inverted();
+    let library = holding(vec![named("all", run(any, 0, None))], vec![]);
+    assert_eq!(
+        data(&library, "caf\u{e9}".as_bytes()),
+        "{\"all\":\"caf\u{e9}\"}"
+    );
+    assert_eq!(
+        data(&library, b"caf\xe9"),
+        r#"{"all":{"encoding":"UTF-8","bytes":"636166e9"}}"#
+    );
+    // In the encoding that the type says.
+    let latin = Type {
+        encoding: Some("ISO-8859-1".into()),
+        ..ty("t", &[], vec![named("all", run(any, 0, None))])
+    };
+    assert_eq!(
+        data(&Library::alone(latin), b"caf\xe9"),
+        "{\"all\":\"caf\u{e9}\"}"
+    );
+}
+
+#[test]
+fn nothing_read_ahead_is_in_the_data() {
+    let inner = ty("inner", &[], vec![named("digits", run(DIGIT, 1, None))]);
+    let seq = vec![
+        named("next", ahead(user("inner", &[]))),
+        named("never", not(lit(b"x"))),
+        named("all", run(DIGIT, 0, None)),
+    ];
+    let library = holding(seq, vec![inner]);
+    assert_eq!(data(&library, b"12"), r#"{"all":"12"}"#);
+    // The fields of the type that is read ahead are those of its rule:
+    // none is of the field that reads it.
+    assert_eq!(fields(&library), ["t/all", "t::inner/digits"]);
 }
