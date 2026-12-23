@@ -985,9 +985,9 @@ impl<'a, 'b> Emit<'a, 'b> {
                     emit.b.ins().uextend(I64, flag)
                 };
                 // The same results as `NumOp::apply`: wrapping, shifts by the
-                // low six bits, comparisons signed and worth 0 or 1,
-                // divisions rounded down and total, floats rounded to the
-                // nearest with one writing of what is not a number.
+                // low six bits, comparisons worth 0 or 1, divisions rounded
+                // down and total, floats rounded to the nearest with one
+                // writing of what is not a number.
                 match op {
                     NumOp::Add => self.b.ins().iadd(a, b),
                     NumOp::Sub => self.b.ins().isub(a, b),
@@ -1025,6 +1025,15 @@ impl<'a, 'b> Emit<'a, 'b> {
                         let float = self.as_float(a);
                         self.b.ins().fcvt_to_sint_sat(I64, float)
                     }
+                    NumOp::ULt => compare(self, IntCC::UnsignedLessThan),
+                    NumOp::ULe => compare(self, IntCC::UnsignedLessThanOrEqual),
+                    NumOp::UDiv | NumOp::URem => self.divide_unsigned(*op, a, b),
+                    NumOp::UShr => self.b.ins().ushr(a, b),
+                    NumOp::UMulHigh => self.b.ins().umulhi(a, b),
+                    NumOp::FromUnsigned => {
+                        let float = self.b.ins().fcvt_from_uint(types::F64, a);
+                        self.b.ins().bitcast(I64, MemFlagsData::new(), float)
+                    }
                 }
             }
         }
@@ -1058,6 +1067,21 @@ impl<'a, 'b> Emit<'a, 'b> {
         let floored = self.b.ins().isub(quotient, down);
         let none = self.b.ins().iconst(I64, 0);
         self.b.ins().select(zero, none, floored)
+    }
+
+    /// `NumOp::UDiv` or `NumOp::URem`. `udiv` and `urem` trap on a zero
+    /// divisor: both divide by 1 instead, which leaves the 0 that the
+    /// remainder is to be.
+    fn divide_unsigned(&mut self, op: NumOp, a: Value, b: Value) -> Value {
+        let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+        let one = self.b.ins().iconst(I64, 1);
+        let by = self.b.ins().select(zero, one, b);
+        if op == NumOp::URem {
+            return self.b.ins().urem(a, by);
+        }
+        let quotient = self.b.ins().udiv(a, by);
+        let none = self.b.ins().iconst(I64, 0);
+        self.b.ins().select(zero, none, quotient)
     }
 
     /// The float whose bits a number is.
