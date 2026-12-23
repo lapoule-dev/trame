@@ -555,6 +555,78 @@ fn a_run_records_a_bounded_number_of_fields() {
 }
 
 #[test]
+fn a_bare_plan_matches_the_same_and_records_nothing() {
+    // A field in every place an operation holds others.
+    let digits = || bytes1(digit());
+    let inner = seq([
+        field(1, digits()),
+        choice([field(2, lit(b"a")), field(3, lit(b"b"))]),
+        many(field(4, lit(b","))),
+        times(2, field(5, lit(b"z"))),
+        sub(2, field(6, skip(2))),
+        switch_or(
+            peek(0),
+            [case(i64::from(b'x'), field(7, skip(1)))],
+            field(8, skip(1)),
+        ),
+        ahead(field(9, lit(b"!"))),
+        not(field(10, lit(b"?"))),
+        also(field(11, skip(1))),
+        field(12, field(13, lit(b"!"))),
+        call(1, []),
+        end(),
+    ]);
+    let mut plan = rules(vec![(0, 0, field(0, inner)), (0, 0, field(14, seq([])))]);
+    plan.fields = (0..15).map(|field| format!("f{field}")).collect();
+    let expected = seq([
+        digits(),
+        choice([lit(b"a"), lit(b"b")]),
+        many(lit(b",")),
+        times(2, lit(b"z")),
+        sub(2, skip(2)),
+        switch_or(peek(0), [case(i64::from(b'x'), skip(1))], skip(1)),
+        ahead(lit(b"!")),
+        not(lit(b"?")),
+        also(skip(1)),
+        lit(b"!"),
+        call(1, []),
+        end(),
+    ]);
+    let bare = plan.bare();
+    assert_eq!(bare.rules[0].body, expected);
+    assert_eq!(bare.rules[1].body, seq([]));
+    assert!(bare.fields.is_empty());
+    assert_eq!(bare.check(), Ok(()));
+    // Rules keep their name, their slots and what they give back.
+    let mut given = gives(rules(vec![(0, 3, field(0, skip(1)))]), 0, [slot(2)]);
+    given.rules[0].name = "r".into();
+    let mut kept = given.clone();
+    kept.rules[0].body = skip(1);
+    kept.fields.clear();
+    assert_eq!(given.bare(), kept);
+
+    // Both ways through the choices, then inputs that do not match.
+    // Where each stops and how many fields it records.
+    type Found = Option<(usize, usize)>;
+    let inputs: [(&[u8], Found); 6] = [
+        (b"12a,,zzyyx!", Some((11, 13))),
+        (b"7bzzqqw!", Some((8, 11))),
+        (b"12a,,zzyyx?", None),
+        (b"12a,,zzyyx!!", None),
+        (b"12c", None),
+        (b"", None),
+    ];
+    for (input, found) in inputs {
+        let with = run(&plan, input).unwrap();
+        let fields = with.map(|parsed| (parsed.end, parsed.spans.len()));
+        assert_eq!(fields, found, "{input:?}");
+        let without = run(&bare, input).unwrap();
+        let bare = without.map(|parsed| (parsed.end, parsed.spans.len()));
+        assert_eq!(bare, found.map(|(end, _)| (end, 0)), "{input:?}");
+    }
+}
+
+#[test]
 fn spans_come_parents_first() {
     let plan = one(field(
         A,
