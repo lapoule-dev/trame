@@ -45,7 +45,7 @@ pub(super) enum Pick<'e> {
 
 /// Where the elements of an array are, seen from an expression.
 #[derive(Clone, Copy, PartialEq)]
-enum Stage {
+pub(super) enum Stage {
     /// They are being read again: those before this one are known.
     Again,
     /// They are being read, and this one is not read yet.
@@ -161,7 +161,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where the elements of an array are at this point of the writing.
-    fn stage(&self, scope: &Scope, array: &Array) -> Option<Stage> {
+    pub(super) fn stage(&self, scope: &Scope, array: &Array) -> Option<Stage> {
         if let Some(again) = &scope.again
             && (again.owner, again.field) == (array.owner, array.field)
             && again.of == array.of
@@ -187,7 +187,7 @@ impl<'a> Lowerer<'a> {
 
     /// The same, once an instance that is not read yet is read before the
     /// field being written.
-    fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
+    pub(super) fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
         let after = self.nodes[scope.ty].ty.seq.len();
         if let (None, Some(instance)) = (self.stage(scope, array), array.field.checked_sub(after)) {
             self.reach(scope, instance);

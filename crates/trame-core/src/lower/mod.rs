@@ -275,6 +275,7 @@
 //!   engine goes, which is an error: an instance that reads itself is not
 //!   one that cannot be read, and is not left out.
 
+mod array_values;
 mod arrays;
 mod bits;
 mod bytes;

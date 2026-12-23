@@ -1257,8 +1257,8 @@ types:
         refused(&showing(fields, value, types))
     };
     for (value, expected) in [
-        ("a.min", "expr/array: min"),
-        ("a.max", "expr/array: max"),
+        ("strings.min", "expr/array: min of strings"),
+        ("reals.max", "expr/array: max of floats"),
         ("a.length", "expr/array: length"),
         ("a", "expr/an array as a value"),
         ("a[0].foo", "expr/method: foo"),
@@ -1283,7 +1283,7 @@ types:
         ),
         ("text[0]", "expr/element of a string"),
         ("n[0]", "expr/element of an array"),
-        ("far.min", "expr/array: min"),
+        ("far.sum", "expr/array: sum"),
         (
             "pieces[0].as<t>.n",
             "expr/cast to a type that is never read there",

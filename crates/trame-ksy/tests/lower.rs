@@ -3549,7 +3549,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: n.to_s(2)", "expr/method: to_s"),
         ("    size: raw.reverse", "expr/bytes: reverse"),
         ("    size: text.size", "expr/string: size"),
-        ("    size: many.min", "expr/array: min"),
+        ("    size: pairs.min", "expr/array: min of structures"),
         ("    size: many[0].foo", "expr/method: foo"),
         ("    size: n.as<bytes>", "expr/cast to bytes"),
         (
