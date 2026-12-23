@@ -281,6 +281,7 @@ mod bits;
 mod bytes;
 mod casts;
 mod choices;
+mod compared;
 mod composites;
 mod constants;
 mod divisions;

@@ -1203,15 +1203,11 @@ fn what_is_done_with_bytes_of_another_structure_is_refused_by_what_it_is() {
         refused(&described(&source)).join(", ")
     };
     for (cond, expected) in [
-        ("_.raw == a.raw", "expr/bytes compared with no constant"),
-        ("a.raw != _.raw", "expr/bytes compared with no constant"),
-        ("_.raw < a.raw", "expr/order of bytes"),
+        ("_.raw == a.n", "expr/bytes compared with no constant"),
+        ("_.raw < a.n", "expr/order of bytes"),
         ("a.n >= _.raw", "expr/order of bytes"),
-        (
-            "_.name == a.name",
-            "expr/a string compared with no constant",
-        ),
-        ("_.name > a.name", "expr/order of a string"),
+        ("_.name == a.n", "expr/a string compared with no constant"),
+        ("_.name > a.n", "expr/order of a string"),
         ("_.name + _.name == 2", "expr/a string joined to another"),
         ("a.n == _.raw", "expr/bytes compared with no constant"),
     ] {
