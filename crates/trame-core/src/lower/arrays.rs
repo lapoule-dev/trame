@@ -108,6 +108,19 @@ impl<'a> Lowerer<'a> {
     /// A number that a field of another place names, worked out here: for
     /// an element that is read again.
     pub(super) fn at_home(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        let value = self.carried_home(scope, expr, |lowerer, scope, expr| lowerer.num(scope, expr));
+        value.unwrap_or(num(0))
+    }
+
+    /// What `with` makes of an expression, once it is written as the type
+    /// that reads the element again writes it and names are looked up
+    /// there. What that type cannot write is refused, and gives nothing.
+    pub(super) fn carried_home<T>(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        with: impl FnOnce(&mut Self, &mut Scope, &Expr) -> T,
+    ) -> Option<T> {
         let (of, mut frame) = scope.home.take().expect("an element read again");
         let written = match &of {
             None => Some(expr.clone()),
@@ -117,8 +130,11 @@ impl<'a> Lowerer<'a> {
         // It runs where the element is, not before the field being written.
         let ahead = std::mem::replace(&mut scope.ahead, false);
         let value = match written {
-            Some(written) => self.num(scope, &written),
-            None => self.bad(scope, UNNAMED),
+            Some(written) => Some(with(self, scope, &written)),
+            None => {
+                self.refuse(scope, UNNAMED);
+                None
+            }
         };
         scope.ahead = ahead;
         scope.swap(&mut frame);

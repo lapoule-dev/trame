@@ -398,12 +398,19 @@ impl Lowerer<'_> {
         let among = std::mem::take(&mut scope.among);
         let written = |number: &i64| match &self.constants[*number as usize - 1] {
             Fixed::Text(text) => {
-                let value = text.parse::<i64>().ok()?;
+                let value = text.parse::<i128>().ok()?;
                 (value.to_string() == *text).then_some((value, *number))
             }
             Fixed::Bytes(_) => None,
         };
-        let written: Vec<(i64, i64)> = among.iter().filter_map(written).collect();
+        let written: Vec<(i128, i64)> = among.iter().filter_map(written).collect();
+        if let Some(which) = self.which_whole(scope, of, &written) {
+            scope.among = among;
+            return which;
+        }
+        // Held with a sign: it is none of the others.
+        let held = |(value, number): (i128, i64)| Some((i64::try_from(value).ok()?, number));
+        let written: Vec<(i64, i64)> = written.into_iter().filter_map(held).collect();
         let mut value = self.num(scope, of);
         scope.among = among;
         // The number is worked out once, whatever it is compared with.

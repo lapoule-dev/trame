@@ -39,6 +39,12 @@ pub(super) fn sound(scope: &mut Scope, by: Num) -> Num {
     by.clone() | by.is(0)
 }
 
+/// Whether the second number of an operation is what the first is divided
+/// by, with a sign or without.
+fn divides_by(op: NumOp) -> bool {
+    matches!(op, NumOp::Div | NumOp::Rem | NumOp::UDiv | NumOp::URem)
+}
+
 /// Adds the divisors of a number that may be zero, each once.
 fn divisors(value: &Num, found: &mut Vec<Num>) {
     let Num::Bin(op, a, b) = value else {
@@ -46,7 +52,7 @@ fn divisors(value: &Num, found: &mut Vec<Num>) {
     };
     divisors(a, found);
     divisors(b, found);
-    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(b) && !found.contains(b) {
+    if divides_by(*op) && may_be_zero(b) && !found.contains(b) {
         found.push(Num::clone(b));
     }
 }
@@ -66,7 +72,7 @@ pub(super) fn under(value: Num, holds: &Num) -> Num {
         return value;
     };
     let (a, mut b) = (under(*a, holds), under(*b, holds));
-    if matches!(op, NumOp::Div | NumOp::Rem) && may_be_zero(&b) {
+    if divides_by(op) && may_be_zero(&b) {
         b = b | holds.clone().is(0);
     }
     Num::Bin(op, Box::new(a), Box::new(b))

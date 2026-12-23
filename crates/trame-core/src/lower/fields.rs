@@ -16,6 +16,7 @@ use super::numbers::word;
 use super::parents::otherwise;
 use super::process::decodes;
 use super::scope::{It, Scope};
+use super::unsigned::{Span, either_way, held_as, read_unsigned, signs_apart};
 use super::until::rounds_until;
 use super::{Cut, Field, Lowerer, Reading};
 
@@ -28,14 +29,20 @@ impl<'a> Lowerer<'a> {
             Some(path) if integer => self.find_enum(scope.ty, path),
             _ => None,
         };
+        // The 64 bits of a number may be those of another: a name is that of
+        // a number the field holds, and the names are kept twice when they
+        // are not the same for a number with a sign and one without.
+        let held = held_as(&reading);
         let names = names.map(|names| {
             let next = self.enums.len();
-            let known = self.enum_ids.entry(std::ptr::from_ref(names) as usize);
-            let index = *known.or_insert(next);
+            let apart = !names.values.iter().all(|(value, _)| either_way(*value));
+            let known = (std::ptr::from_ref(names) as usize, apart && !held.signed());
+            let index = *self.enum_ids.entry(known).or_insert(next);
             if index == next {
+                let holds = |(value, _): &&(i128, String)| Span::one(*value).within(held);
                 let named = |(value, name): &(i128, String)| Some((word(*value)?, name.clone()));
-                self.enums
-                    .push(names.values.iter().filter_map(named).collect());
+                let values = names.values.iter().filter(|one| !apart || holds(one));
+                self.enums.push(values.filter_map(named).collect());
             }
             index
         });
@@ -332,8 +339,12 @@ impl<'a> Lowerer<'a> {
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     self.not_nested(scope, what);
                     let mut body = self.element(scope, attr, what, value);
-                    let code = self.type_of(scope.ty, what);
-                    let code = code.and_then(|ty| self.code(scope.ty, place, ty));
+                    let code = match signs_apart(&attr.what) {
+                        true => read_unsigned(what).then_some(1),
+                        false => self
+                            .type_of(scope.ty, what)
+                            .and_then(|ty| self.code(scope.ty, place, ty)),
+                    };
                     body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
                     let body = Op::Seq(body);
                     match key {

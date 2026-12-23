@@ -40,7 +40,7 @@ impl Lowerer<'_> {
         Some(match expr {
             Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) => expr.clone(),
             // Enums, types and sizes are those the first type knows.
-            Expr::EnumLit { .. } => Expr::Int(i128::from(self.constant(owner, expr)?)),
+            Expr::EnumLit { .. } => Expr::Int(self.known(owner, expr)?),
             Expr::SizeOf { ty, bits: false } => bytes(self.bits_of_name(owner, ty))?,
             Expr::SizeOf { ty, bits: true } => Expr::Int(i128::from(self.bits_of_name(owner, ty)?)),
             Expr::Member(base, name) if name == "_sizeof" => bytes(self.bits_of(owner, base))?,

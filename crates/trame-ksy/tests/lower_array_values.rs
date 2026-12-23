@@ -152,12 +152,15 @@ fn the_least_and_the_greatest_are_of_numbers_as_they_are_read() {
         holds(&counted("u2be"), "a.max == 0xff00", &input),
         Some(true)
     );
-    // Numbers are compared as a plan keeps them: signed, 64 bits wide.
+    // Eight bytes without a sign are compared as the numbers they are,
+    // 2^64 - 1 and 1 here.
     let wide = [&[2][..], &[0xff; 8], &[1, 0, 0, 0, 0, 0, 0, 0]].concat();
-    assert_eq!(holds(&counted("u8"), "a.max == 1", &wide), Some(true));
-    assert_eq!(holds(&counted("u8"), "a.min == -1", &wide), Some(true));
-    let all = "a.min == 0xffff_ffff_ffff_ffff";
+    assert_eq!(holds(&counted("u8"), "a.min == 1", &wide), Some(true));
+    let all = "a.max == 0xffff_ffff_ffff_ffff";
     assert_eq!(holds(&counted("u8"), all, &wide), Some(true));
+    // With a sign, the same bytes are -1.
+    assert_eq!(holds(&counted("s8"), "a.max == 1", &wide), Some(true));
+    assert_eq!(holds(&counted("s8"), "a.min == -1", &wide), Some(true));
 }
 
 #[test]

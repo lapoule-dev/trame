@@ -2314,8 +2314,6 @@ fn described(items: &[Item], lowest_first: bool, values: &[u64]) -> String {
             Item::Bits(width, None) => format!("b{width}"),
             Item::Bits(width, Some(said)) => format!("b{width}{}", order(said)),
         };
-        // A value of 64 bits is compared as the signed number it is in a slot.
-        let value = *value as i64;
         source += &format!("  - id: f{index}\n    type: {ty}\n    valid: {value}\n");
     }
     source

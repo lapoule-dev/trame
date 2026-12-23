@@ -8,6 +8,7 @@ use crate::plan::{Num, Op};
 use super::casts::seen;
 use super::fields::sort;
 use super::scope::{It, Scope};
+use super::unsigned::HIGH;
 use super::{Lowerer, unsupported};
 
 pub(super) const UNNAMED: &str = "expr/element that takes what cannot be named from here";
@@ -26,8 +27,23 @@ pub(super) const AGAIN_INSIDE: &str = "expr/element read again inside itself";
 /// itself.
 pub(super) const LATER_INSIDE: &str = "expr/field that is read later, in a structure inside itself";
 
+/// The high bits of a number that nothing keeps: an element of an array
+/// whose type is chosen by a value, say.
+pub(super) const EITHER: &str = "expr/number with a sign or without, where which it is is not kept";
+
+/// The same of one that is kept from where the stream is, before it is known
+/// whether anything asks for it: nothing can be checked there.
+pub(super) const EITHER_THERE: &str =
+    "expr/number with a sign or without, that depends on where the stream is";
+
 impl Lowerer<'_> {
     pub(super) fn refuse(&mut self, scope: &Scope, construct: impl Into<String>) {
+        let construct = construct.into();
+        // No description writes that name: what is asked for by it is said.
+        let construct = match construct.contains(HIGH) {
+            true => EITHER.to_string(),
+            false => construct,
+        };
         self.refused.insert(unsupported(&scope.at, construct));
     }
 

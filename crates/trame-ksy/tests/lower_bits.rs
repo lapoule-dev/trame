@@ -254,10 +254,8 @@ fn described(items: &[Item], lowest_first: bool, found: &[Found]) -> String {
             Repeated::Until => format!("    repeat: until\n    repeat-until: _index == {count}\n"),
             Repeated::ToEnd => "    repeat: eos\n".into(),
         };
-        // A value of 64 bits is compared as the signed number it is in a
-        // slot.
         let elements = found.get(index).cloned().flatten().map(|found| found.0);
-        let values: Vec<i64> = elements.iter().flatten().map(|one| one.0 as i64).collect();
+        let values: Vec<u64> = elements.iter().flatten().map(|one| one.0).collect();
         match values[..] {
             [] => {}
             [one] => source += &format!("    valid: {one}\n"),
@@ -1061,25 +1059,25 @@ fn whole_bytes_drop_the_bits_left_only_when_they_are_read() {
 #[test]
 fn a_bit_field_reaches_into_a_ninth_byte() {
     let input = [0xb6, 0x5d, 0xd1, 0x8a, 0x45, 0x6a, 0x66, 0x1a, 0x47];
-    let of = |order: &str, widths: [usize; 3], valid: i64| {
+    let of = |order: &str, widths: [usize; 3], valid: u64| {
         let [a, b, c] = widths;
         format!(
             "meta:\n  id: t\n  bit-endian: {order}\nseq:\n  - id: a\n    type: b{a}\n  - id: b\n    \
              type: b{b}\n    valid: {valid}\n  - id: c\n    type: b{c}\n"
         )
     };
-    let cases: [(&str, [usize; 3], i64, &str); 4] = [
+    let cases: [(&str, [usize; 3], u64, &str); 4] = [
         (
             "be",
             [1, 64, 7],
             7835035285364984884,
             "{\"a\":true,\"b\":7835035285364984884,\"c\":71}",
         ),
-        // Above 2^63, the number of a slot is negative.
+        // Above 2^63, where the 64 bits with a sign would be negative.
         (
             "le",
             [1, 64, 7],
-            -8272209667092336933,
+            10174534406617214683,
             "{\"a\":false,\"b\":10174534406617214683,\"c\":35}",
         ),
         (
@@ -1099,7 +1097,7 @@ fn a_bit_field_reaches_into_a_ninth_byte() {
         let expected = format!("9: a 0..1, b 0..9, c 8..9 {data}");
         assert_eq!(reads(&of(order, widths, valid), &input), expected);
         // Any other number is refused, and so is a file that is too short.
-        for other in [valid ^ 1, valid ^ (1 << 40), valid ^ i64::MIN] {
+        for other in [valid ^ 1, valid ^ (1 << 40), valid ^ (1 << 63)] {
             assert_eq!(reads(&of(order, widths, other), &input), "no match");
         }
         assert_eq!(reads(&of(order, widths, valid), &input[..8]), "no match");

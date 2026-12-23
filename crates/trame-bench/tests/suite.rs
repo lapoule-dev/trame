@@ -516,13 +516,15 @@ instances:
 
 #[test]
 fn a_value_on_which_the_evaluator_and_the_engines_differ_is_a_failure() {
-    // A plan keeps numbers in 64 bits: one of eight bytes above 2^63 is
-    // below zero there, and the evaluator keeps it as it is written.
+    // A plan works numbers out in 64 bits: the product of two of four
+    // bytes above 2^63 is below zero there, and the evaluator keeps it as
+    // it is written.
     let description = "
 seq:
-  - {id: big, type: u8le}
+  - {id: big, type: u4le}
+  - {id: other, type: u4le}
 instances:
-  above: {value: big > 1}
+  above: {value: big * other > 1}
   low: {value: big & 255}
 ";
     let said = [("above", "true"), ("above", "false"), ("low", "255")];

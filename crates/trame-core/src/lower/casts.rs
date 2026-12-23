@@ -16,6 +16,7 @@ use super::scope::Scope;
 const SEEN: &str = "seen as type ";
 
 /// What a cast is to.
+#[derive(PartialEq)]
 pub(super) enum Cast {
     /// An integer of this many bits, signed or not.
     Integer {
@@ -134,7 +135,8 @@ impl Lowerer<'_> {
         found.then(|| steps.into_iter().rev().fold(at.clone(), step))
     }
 
-    /// A number seen as an integer of another type.
+    /// A number that is held with a sign, or any number of eight bytes,
+    /// seen as an integer of another type.
     pub(super) fn number_as(
         &mut self,
         scope: &mut Scope,

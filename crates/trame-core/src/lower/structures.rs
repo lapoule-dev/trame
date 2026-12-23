@@ -160,6 +160,7 @@ impl Lowerer<'_> {
             let around = self.looking();
             let written = self.written(expr);
             let value = self.handed_out(scope, written);
+            self.handed_whole_number(scope, (ty, key), written);
             let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
             let ops = std::mem::replace(&mut scope.before, outer_ops);

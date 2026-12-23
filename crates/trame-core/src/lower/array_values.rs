@@ -20,7 +20,9 @@
 //! - While the array is read, they are those of the elements read so far,
 //!   as its size is: the element just read counts in `repeat-until` and in
 //!   what is checked of it, and not in what says how it is read.
-//! - Numbers are compared as a plan compares them: signed, 64 bits wide.
+//! - Numbers are compared as those they are, elements of eight bytes
+//!   without a sign included. Where an array may hold those and numbers
+//!   with a sign, by a choice of types, neither is kept.
 //!
 //! The least and the greatest of the array of another structure are asked
 //! of that structure, as any value of it.
@@ -65,6 +67,7 @@ use super::names::Found;
 use super::paths::WHICH;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
+use super::unsigned::{HIGH, read_unsigned, signs_apart};
 
 /// Through how many computed instances a list is looked for.
 const ALIASES: usize = 8;
@@ -159,6 +162,9 @@ impl Lowerer<'_> {
         let attr = self.attr_at(array.owner, array.field);
         if let Some(sort) = sort(&attr.what) {
             return self.bad(scope, not_kept(name, sort));
+        }
+        if signs_apart(&attr.what) {
+            return self.bad(scope, not_kept(name, "a number with a sign or without"));
         }
         // A round that fails has set what a round that counts would.
         if let Some(Repeat::Many { .. }) = attr.repeat {
@@ -306,9 +312,12 @@ impl Lowerer<'_> {
             let kept = scope.hold(Some(&kept_as));
             // The first element is both, whatever the slot held.
             let first = self.name(scope, "_index").is(0);
-            let better = match extreme {
-                Extreme::Least => slot(value).below(slot(kept)),
-                Extreme::Greatest => slot(value).above(slot(kept)),
+            let attr = self.attr_at(scope.ty, scope.place());
+            let better = match (extreme, read_unsigned(&attr.what)) {
+                (Extreme::Least, false) => slot(value).below(slot(kept)),
+                (Extreme::Greatest, false) => slot(value).above(slot(kept)),
+                (Extreme::Least, true) => slot(value).u_below(slot(kept)),
+                (Extreme::Greatest, true) => slot(kept).u_below(slot(value)),
             };
             let moved = (slot(value) - slot(kept)) * (better | first);
             ops.push(set(kept, slot(kept) + moved));
@@ -420,6 +429,11 @@ impl Lowerer<'_> {
                 Some(at) => usize::try_from(at).ok(),
                 // Each number, counted only at the place that is asked for.
                 None if rest.is_empty() => return self.written_out(scope, items, index),
+                None if rest == [HIGH] => {
+                    let high = |item: &Expr| Expr::Member(Box::new(item.clone()), HIGH.into());
+                    let items: Vec<Expr> = items.iter().map(high).collect();
+                    return self.written_out(scope, &items, index);
+                }
                 None => return self.bad(scope, PLACE_READ),
             },
         };
@@ -449,8 +463,8 @@ impl Lowerer<'_> {
             return missing(scope);
         }
         // Numbers that are all written: the answer is written too.
-        let written: Option<Vec<i64>> = (items.iter())
-            .map(|item| self.constant(scope.ty, item))
+        let written: Option<Vec<i128>> = (items.iter())
+            .map(|item| self.known(scope.ty, item))
             .collect();
         if let Some(written) = written {
             let found = match extreme {
@@ -458,7 +472,14 @@ impl Lowerer<'_> {
                 Extreme::Greatest => written.into_iter().max(),
             };
             let found = found.expect("a list that has an element");
-            return self.asked_as(scope, Expr::Int(found.into()), rest);
+            return self.asked_as(scope, Expr::Int(found), rest);
+        }
+        if let [] | [HIGH] = rest {
+            let least = matches!(extreme, Extreme::Least);
+            let found = self.extreme_whole(scope, items, least, !rest.is_empty());
+            if let Some(found) = found {
+                return found;
+            }
         }
         match rest {
             [] => {}
@@ -559,6 +580,7 @@ fn not_kept(name: &str, sort: &str) -> String {
         "a float" => "floats",
         "a structure" => "structures",
         "an array" => "arrays",
+        "a number with a sign or without" => "numbers some with a sign and some without",
         other => other,
     };
     format!("expr/array: {name} of {several}")

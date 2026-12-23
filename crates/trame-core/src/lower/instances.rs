@@ -12,6 +12,7 @@ use super::divisions::{divides, under};
 use super::fields::nothing;
 use super::once::kept_once;
 use super::paths::chain;
+use super::refusals::EITHER_THERE;
 use super::scope::{It, Scope};
 use super::{Field, Lowerer, Missing, Reading};
 
@@ -140,6 +141,7 @@ impl Lowerer<'_> {
             busy: Vec::new(),
             lasting: Vec::new(),
             spare: std::mem::take(&mut scope.spare),
+            given_back: Vec::new(),
             places: std::mem::take(&mut scope.places),
             counts: std::mem::take(&mut scope.counts),
             added: false,
@@ -343,7 +345,12 @@ impl Lowerer<'_> {
     /// out once, when it is first asked for: one that depends on where the
     /// stream is by then is kept.
     pub(super) fn instance(&mut self, scope: &mut Scope, instance: &Instance) -> Num {
-        let InstanceBody::Value { value, cond, .. } = &instance.body else {
+        let InstanceBody::Value {
+            value: written,
+            cond,
+            ..
+        } = &instance.body
+        else {
             unreachable!("an instance that is read is a field");
         };
         let is = |one: &Instance| std::ptr::eq(one, instance);
@@ -353,11 +360,59 @@ impl Lowerer<'_> {
         {
             return slot(*kept);
         }
-        if let Some(construct) = circular(&scope.expanding, &instance.id) {
+        let (mark, casts) = (scope.mark(), self.casts);
+        let value = self.expanded(scope, &instance.id, written, cond.as_ref());
+        let moved = || scope.before[mark.0..].iter().any(moved);
+        if scope.ahead && (moves(&value) || moved()) {
+            // It is kept before the field, whether it is used there or not.
+            // The parts that a number without a sign is worked out from go
+            // with it, when there is nothing to check among them.
+            let ops = scope.before.split_off(mark.0);
+            let parts = self.casts == casts && self.concerned(scope, written);
+            let filled = scope.doubt.is_none() && ops.iter().all(|op| fills(op, false));
+            if !(ops.is_empty() || parts && filled) {
+                let construct = match self.casts > casts {
+                    true => "expr/cast in an instance that depends on where the stream is",
+                    false if parts && ops.iter().all(|op| fills(op, true)) => EITHER_THERE,
+                    false => "expr/element in an instance that depends on where the stream is",
+                };
+                return self.bad(scope, construct);
+            }
+            let kept = scope.hold(Some(&instance.id));
+            scope.done.extend(index);
+            scope.first(ops.into_iter().chain([set(kept, value)]));
+            self.high_kept(scope, &instance.id);
+            return slot(kept);
+        }
+        // A heavy one is kept too, where that is the same number: it is
+        // written once, and not at each place that names it.
+        if let Some(index) = index
+            && kept_once(scope, &value, mark)
+        {
+            let kept = scope.hold(Some(&instance.id));
+            scope.done.insert(index);
+            scope.first([set(kept, value)]);
+            return slot(kept);
+        }
+        value
+    }
+}
+
+impl Lowerer<'_> {
+    /// The value of a computed instance, written out here under its
+    /// condition.
+    pub(super) fn expanded(
+        &mut self,
+        scope: &mut Scope,
+        id: &str,
+        value: &Expr,
+        cond: Option<&Expr>,
+    ) -> Num {
+        if let Some(construct) = circular(&scope.expanding, id) {
             return self.bad(scope, construct);
         }
-        scope.expanding.push(instance.id.clone());
-        let (mark, casts) = (scope.mark(), self.casts);
+        scope.expanding.push(id.to_string());
+        let mark = scope.mark();
         let mut value = self.num(scope, value);
         // Kaitai does not divide, nor look for an element, when the `if` of
         // the instance says no.
@@ -371,33 +426,6 @@ impl Lowerer<'_> {
             value = under(value, &cond);
         }
         scope.expanding.pop();
-        let moved = || scope.before[mark.0..].iter().any(moved);
-        if scope.ahead && (moves(&value) || moved()) {
-            // It is kept before the field, whether it is used there or not.
-            if scope.before.len() > mark.0 {
-                let what = match self.casts > casts {
-                    true => "cast",
-                    false => "element",
-                };
-                let construct =
-                    format!("expr/{what} in an instance that depends on where the stream is");
-                return self.bad(scope, construct);
-            }
-            let kept = scope.hold(Some(&instance.id));
-            scope.done.extend(index);
-            scope.first([set(kept, value)]);
-            return slot(kept);
-        }
-        // A heavy one is kept too, where that is the same number: it is
-        // written once, and not at each place that names it.
-        if let Some(index) = index
-            && kept_once(scope, &value, mark)
-        {
-            let kept = scope.hold(Some(&instance.id));
-            scope.done.insert(index);
-            scope.first([set(kept, value)]);
-            return slot(kept);
-        }
         value
     }
 }
@@ -428,7 +456,7 @@ pub(super) fn circular(expanding: &[String], id: &str) -> Option<&'static str> {
 
 /// Whether a number changes as the plan reads on in the same view: it
 /// depends on the position, other than for where the view ends.
-fn moves(value: &Num) -> bool {
+pub(super) fn moves(value: &Num) -> bool {
     match value {
         Num::Pos | Num::Left | Num::Peek(_) => true,
         Num::Bin(NumOp::Add, a, b) if (&**a, &**b) == (&Num::Pos, &Num::Left) => false,
@@ -437,8 +465,23 @@ fn moves(value: &Num) -> bool {
     }
 }
 
+/// Whether an operation does nothing but fill slots, or check something too
+/// when it may.
+pub(super) fn fills(op: &Op, may_check: bool) -> bool {
+    match op {
+        Op::Let { .. } => true,
+        Op::Check(_) => may_check,
+        Op::Seq(items) => items.iter().all(|op| fills(op, may_check)),
+        Op::Switch { cases, default, .. } => {
+            let bodies = cases.iter().map(|case| &case.body);
+            (bodies.chain(default.as_deref())).all(|op| fills(op, may_check))
+        }
+        _ => false,
+    }
+}
+
 /// Whether what an operation works out where it stands is such a number.
-fn moved(op: &Op) -> bool {
+pub(super) fn moved(op: &Op) -> bool {
     match op {
         Op::Seq(items) => items.iter().any(moved),
         Op::Ahead(body) => moved(body),

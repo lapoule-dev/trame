@@ -124,6 +124,11 @@ pub(super) struct Scope {
     pub(super) busy: Vec<usize>,
     pub(super) lasting: Vec<usize>,
     pub(super) spare: Vec<usize>,
+    /// Slots borrowed for the attribute being written and given back before
+    /// its end. What was written before still fills them: only what is
+    /// filled and read from now on may use them, so not a slot that is
+    /// filled first ([`Scope::borrow_for_long`]).
+    pub(super) given_back: Vec<usize>,
     /// The slot that says where each array starts, and the number of its
     /// elements, by its place.
     pub(super) places: HashMap<usize, usize>,
@@ -195,9 +200,21 @@ impl Scope {
 
     /// A slot for the attribute being written alone.
     pub(super) fn borrow(&mut self) -> usize {
-        let slot = self.spare.pop().unwrap_or_else(|| self.take());
+        let free = self.given_back.pop().or_else(|| self.spare.pop());
+        let slot = free.unwrap_or_else(|| self.take());
         self.busy.push(slot);
         slot
+    }
+
+    /// Lets what follows use the slots borrowed since there were this many,
+    /// but for these: nothing written from now on reads the others.
+    pub(super) fn give_back(&mut self, since: usize, but: &[&Num]) {
+        for slot in self.busy.split_off(since) {
+            match but.contains(&&Num::Slot(slot)) {
+                true => self.busy.push(slot),
+                false => self.given_back.push(slot),
+            }
+        }
     }
 
     /// The same for a slot that [`Scope::only`] must leave alone: one that
@@ -211,6 +228,7 @@ impl Scope {
 
     /// Lets the next attribute use the slots of the one before.
     pub(super) fn release(&mut self) {
+        self.spare.append(&mut self.given_back);
         self.spare.append(&mut self.lasting);
         self.spare.append(&mut self.busy);
         self.handed.clear();

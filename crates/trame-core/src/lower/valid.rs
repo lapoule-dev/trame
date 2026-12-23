@@ -5,8 +5,9 @@
 //! expression that names what the structure gives back (`_.len`). What it
 //! says of a float is in the module of floats.
 
-use crate::model::{Attr, Valid};
-use crate::plan::build::{case, check, slot, switch};
+use crate::expr::{BinOp, Expr};
+use crate::model::{Attr, Valid, What};
+use crate::plan::build::{case, check, num, slot, switch};
 use crate::plan::{Num, Op};
 
 use super::Lowerer;
@@ -15,6 +16,7 @@ use super::divisions::under;
 use super::fields::nothing;
 use super::numbers::word;
 use super::scope::{It, Scope};
+use super::unsigned::{may_read, signs_apart};
 
 impl Lowerer<'_> {
     /// What a number must be, as checks after it.
@@ -26,25 +28,23 @@ impl Lowerer<'_> {
         value: usize,
     ) -> Vec<Op> {
         let mut ops = Vec::new();
-        if let Some(eq) = &valid.eq {
-            let eq = self.num(scope, eq);
-            scope.flush(&mut ops);
-            ops.push(check(slot(value).is(eq)));
-        }
-        if let Some(min) = &valid.min {
-            let min = self.num(scope, min);
-            scope.flush(&mut ops);
-            ops.push(check(slot(value).at_least(min)));
-        }
-        if let Some(max) = &valid.max {
-            let max = self.num(scope, max);
-            scope.flush(&mut ops);
-            ops.push(check(slot(value).at_most(max)));
+        let read = (value, &attr.what);
+        let said = [
+            (&valid.eq, BinOp::Eq),
+            (&valid.min, BinOp::Ge),
+            (&valid.max, BinOp::Le),
+        ];
+        for (with, op) in said {
+            if let Some(with) = with {
+                let holds = self.compared(scope, op, read, with);
+                scope.flush(&mut ops);
+                ops.push(check(holds));
+            }
         }
         let mut any: Option<Num> = None;
         for one in &valid.any_of {
             let mark = scope.mark();
-            let mut same = slot(value).is(self.num(scope, one));
+            let mut same = self.compared(scope, BinOp::Eq, read, one);
             // Kaitai stops at the first that is the number.
             if let Some(any) = &any {
                 let open = any.clone().is(0);
@@ -68,16 +68,43 @@ impl Lowerer<'_> {
         if valid.in_enum {
             let path = attr.enum_name.as_deref().unwrap_or_default();
             match self.find_enum(scope.ty, path) {
+                Some(found) if signs_apart(&attr.what) => {
+                    let mut any: Num = num(0);
+                    for (one, _) in &found.values {
+                        any = any | self.read_is(scope, read, *one);
+                    }
+                    ops.push(check(any));
+                }
                 Some(found) => {
-                    let known = |(value, _): &(i128, String)| word(*value);
-                    let cases: Vec<_> = found.values.iter().filter_map(known).collect();
-                    let cases: Vec<_> = cases.into_iter().map(|at| case(at, nothing())).collect();
+                    let values = found.values.iter();
+                    let known = values.filter(|(value, _)| may_read(&attr.what, *value));
+                    let known = known.filter_map(|(value, _)| word(*value));
+                    let cases: Vec<_> = known.map(|at| case(at, nothing())).collect();
                     ops.push(switch(slot(value), cases));
                 }
                 None => self.refuse(scope, "valid/in-enum with no enum"),
             }
         }
         ops
+    }
+
+    /// How the number that was just read compares with an expression.
+    fn compared(
+        &mut self,
+        scope: &mut Scope,
+        op: BinOp,
+        (value, what): (usize, &What),
+        with: &Expr,
+    ) -> Num {
+        if let Some(holds) = self.read_against(scope, op, (value, what), with) {
+            return holds;
+        }
+        let with = self.num(scope, with);
+        match op {
+            BinOp::Ge => slot(value).at_least(with),
+            BinOp::Le => slot(value).at_most(with),
+            _ => slot(value).is(with),
+        }
     }
 
     /// What `valid` says of what is not an integer, as checks after the
