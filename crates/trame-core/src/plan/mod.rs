@@ -560,6 +560,10 @@ pub enum NumOp {
     /// The float nearest to a number without a sign, as
     /// [`NumOp::FromInt`] for one with a sign. It takes one number.
     FromUnsigned,
+    /// What is left of a float once another is taken from it a whole
+    /// number of times, rounded down as [`NumOp::Rem`] rounds:
+    /// [`float_remainder`]. It never fails: by zero it is [`NAN`].
+    FRem,
 }
 
 /// The bits of what is not a number, wherever an operation of floats gives
@@ -567,6 +571,28 @@ pub enum NumOp {
 /// the same one for 0 by 0, nor carry the same one through an operation,
 /// so an engine that kept theirs would not give the same bits everywhere.
 pub const NAN: i64 = 0x7ff8_0000_0000_0000;
+
+/// What is left of `a` once `b` is taken from it a whole number of times,
+/// the number rounded down: 0 or of the sign of `b`, as [`NumOp::Rem`] is
+/// for integers. The one definition of [`NumOp::FRem`], for both engines
+/// and for the expression language.
+///
+/// It is the remainder of the quotient cut toward zero, which a float holds
+/// exactly, with `b` added when it has not the sign of `b`. That sum is
+/// rounded to the nearest float, so what 1 leaves of a number just below
+/// zero is 1; an infinity of the other sign leaves itself. When nothing is
+/// left, it is the zero of the sign of `b`. By zero, or of an infinity, it
+/// is not a number.
+pub fn float_remainder(a: f64, b: f64) -> f64 {
+    let left = a % b;
+    if left == 0.0 {
+        left.copysign(b)
+    } else if (left < 0.0) != (b < 0.0) {
+        left + b
+    } else {
+        left
+    }
+}
 
 impl NumOp {
     /// Whether the operation takes one number: its second is the constant
@@ -606,6 +632,7 @@ impl NumOp {
                 }
             }
             NumOp::FAdd | NumOp::FSub | NumOp::FMul | NumOp::FDiv => self.float(a, b),
+            NumOp::FRem => self.float(a, b),
             NumOp::FEq | NumOp::FNe | NumOp::FLt | NumOp::FLe => self.float(a, b),
             NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt => self.float(a, b),
             NumOp::ULt | NumOp::ULe | NumOp::UDiv | NumOp::URem => self.unsigned(a, b),
@@ -636,7 +663,8 @@ impl NumOp {
     ///
     /// The four operations and the comparisons are those of the machine,
     /// which follow IEEE 754 for all that is a number; a result that is
-    /// not one is written as [`NAN`] here, and nowhere else.
+    /// not one, the remainder included, is written as [`NAN`] here, and
+    /// nowhere else.
     #[inline(never)]
     fn float(self, a: i64, b: i64) -> i64 {
         let (x, y) = (f64::from_bits(a as u64), f64::from_bits(b as u64));
@@ -649,6 +677,7 @@ impl NumOp {
             NumOp::FSub => bits(x - y),
             NumOp::FMul => bits(x * y),
             NumOp::FDiv => bits(x / y),
+            NumOp::FRem => bits(float_remainder(x, y)),
             NumOp::FEq => i64::from(x == y),
             NumOp::FNe => i64::from(x != y),
             NumOp::FLt => i64::from(x < y),
