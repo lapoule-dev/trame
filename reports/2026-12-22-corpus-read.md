@@ -29,29 +29,32 @@ descriptions are copied into this repository: each has its own licence.
 
 ## Result
 
-**The two engines agree on every file they both read**: 256 of the 303,
-the same answer for each, and the same data, as JSON, for the 223 files
+**The two engines agree on every file they both read**: 268 of the 303,
+the same answer for each, and the same data, as JSON, for the 229 files
 that match their description and are at most 1 MiB. The 11 larger ones
 are checked and not written out. 14 files match without one instance or
 more that cannot be read in them: both engines, checking and writing the
 data, leave out the same ones.
 
-The other 47 files are not read yet. 21 are of 8 formats whose
-description is not lowered. 26 are text, of six types that have no
-description: `text/base64`, `text/c`, `text/csv`, `text/json`,
-`text/plain`, `text/yaml`. They are in the corpus for the steps to come.
+The other 35 files are not read yet. 21 are of 8 formats whose
+description is not lowered. 14 are text, of three types that have no
+description and that the model has no structure for: `text/base64`,
+`text/c`, `text/csv`. They are in the corpus for the steps to come. The
+12 files of `text/json`, `text/plain` and `text/yaml` have no
+description either: since the eleventh measure they are read with the
+structures the model holds for those syntaxes.
 
-Ten measures were taken, each with the commands above:
+Eleven measures were taken, each with the commands above:
 
-| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
-| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 |
-| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 |
-| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 |
-| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 |
-| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 |
-| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 |
+| | First | With instances read at a position | With more files | With arrays as values | With casts | With a bound on the work | With bit fields wherever they stand | With instances left out and told | With bytes decoded first | With a structure named through its holder | With the text the model knows |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Files | 179 | 179 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 | 303 |
+| Read whole | 71 | 71 | 105 | 109 | 113 | 115 | 116 | 116 | 120 | 120 | 126 |
+| Read in part | 98 | 83 | 92 | 93 | 93 | 93 | 96 | 110 | 112 | 114 | 114 |
+| Does not match its description | 10 | 24 | 29 | 33 | 36 | 33 | 33 | 19 | 19 | 20 | 26 |
+| An engine gave up | 0 | 1 | 1 | 1 | 1 | 2 | 2 | 2 | 2 | 2 | 2 |
+| Not run: description refused | 0 | 0 | 50 | 41 | 34 | 34 | 30 | 30 | 24 | 21 | 21 |
+| Not run: no description | 0 | 0 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 26 | 14 |
 
 "Read whole" counts the bytes of the file from its start to where the
 sequence of the first type ends: an instance read elsewhere does not move
@@ -297,6 +300,50 @@ file from that size, so what is left for the padding is -10 where it is
 0. The sum is the description's own: with the ten bytes added, nothing
 is left to read and the file would match. It was not tried on a copy.
 
+## The twelve files of text
+
+Since the eleventh measure a type with no description is read with the
+structure the model holds for it, when it is text that the model knows:
+`text/json` with `json`, `text/yaml` with `yaml`, `text/plain` with
+`lines` (brief, section 14, point 62). No description is involved: the
+structure is lowered and compiled as one from a description is. No other
+answer of the output changes.
+
+| File | Answer | Bytes given to a field |
+|---|---|---:|
+| `json.json` | whole | 1 of 1 |
+| `featurecollection_point.json` | whole | 104 of 127 |
+| `NoData-pad.json` | whole | 225 of 382 |
+| `stac_item.json` | no match at byte 146 | - |
+| `ascii.json` | no match at byte 19 | - |
+| `README.privsep` | whole | 8 008 of 8 181 |
+| `README.dns` | whole | 1 568 of 1 615 |
+| `images/README` | no match at byte 864 | - |
+| `gb18030-utf8.txt` | no match at byte 6 | - |
+| `ci.yml` | whole | 1 158 of 1 736 |
+| `release-drafter.yml` | no match at byte 742 | - |
+| `cpio.yaml` | no match at byte 118 | - |
+
+Both engines give the same answer for the twelve and the same data for
+the six that match. The bytes not given to a field are those between
+the values: spaces, ends of lines, commas, quotes.
+
+The six that do not match, each looked at in the file:
+
+- `stac_item.json` has a comma before the end of an array, and
+  `ascii.json` one value on each line: neither is JSON as RFC 8259 has
+  it. Python's `json` refuses both, the first at the comma (byte 142),
+  the second at byte 19 as trame does.
+- `images/README` and `gb18030-utf8.txt` are UTF-8: the first stops on
+  `c3 a4`, the second on `ef bc`. `lines` is lines of printable ASCII.
+- `release-drafter.yml` has a block scalar (`template: |`) and
+  `cpio.yaml` a sequence in the flow style (`urls: ["https://...`), in a
+  file of several documents. Both are YAML; `yaml` reads the block
+  style only, one document, with plain and quoted scalars.
+
+So two are right to be refused, and four say what the structures of the
+model lack on real files.
+
 ## Where files stop, and the bytes given to a field
 
 The reference engine says, for an input that does not match, the
@@ -304,15 +351,16 @@ furthest byte it reached, the field it was reading there and why it
 could not go on, and the report has two more things, given here as of
 the last measure.
 
-**Where each of the 20 files that do not match stopped**, in the last
+**Where each of the 26 files that do not match stopped**, in the last
 table of the output: the byte, the field as a path from the first type
 with an element of a repeated field by its number, and the reason.
 `rar14.rar` stops "at byte 0, in magic/magic1: expected the bytes 52 61
 72 21 1a 07, found 52 45 7e 5e 07 00"; `rar5.rar` "at byte 8, in blocks:
 a repetition does not move: an element takes no byte; or at byte 8, in
-blocks: 57 bytes left where the end should be". Each of the 20 fits the
-cause found by hand for the tables above, which had taken a change to a
-description each time. Where several things could not go on at the same
+blocks: 57 bytes left where the end should be". Each of the 20 that
+have a description fits the cause found by hand for the tables above,
+which had taken a change to a description each time; the six of text
+are in the section above. Where several things could not go on at the same
 byte, all are told and one is the cause: for `tempo.mid` it is the
 third, the mark of a second track looked for at the end of the file,
 after the two ways the events of the first track end there. Until the
@@ -323,20 +371,21 @@ position, -8. They now say "its position is not in its stream".
 
 **How many bytes are given to a field**: those covered by at least one
 field that holds no other, each counted once, wherever it was read. It is
-counted for the 223 files that match and are at most 1 MiB.
+counted for the 229 files that match and are at most 1 MiB.
 
 | | |
 |---|---:|
-| Files of which every byte is given to a field | 127 of 223 |
-| Bytes given to a field, in those 223 files | 4 093 515 of 7 208 807 |
+| Files of which every byte is given to a field | 128 of 229 |
+| Bytes given to a field, in those 229 files | 4 104 579 of 7 220 849 |
 
 That is 56.8 % of the bytes, where the seventh measure had 60.6 % of
 those of 203 files: twelve files more were then read without the
 instances that held most of their bytes, 230 860 given of 834 504. The
 six files of the ninth measure add 1 900 bytes given of 1 952, the two
-of the tenth 86 of 862. The table of
+of the tenth 86 of 862, the six of text of the eleventh 11 064 of
+12 042. The table of
 types gives both for each type. A file read whole is not always one of
-the 127: bytes of a sized field that nothing inside reads belong to no
+the 128: bytes of a sized field that nothing inside reads belong to no
 field that holds no other. And a file read in part can be one: `check`
 counts to the end of the sequence of the first type, and what instances
 read is beyond it.
@@ -372,5 +421,10 @@ read is beyond it.
   time, when the answer had no place, no field and no reason. The
   reference engine now gives them, and `trame check` prints them (brief,
   section 14, point 41).
-- The gate of the corpus asks for every byte given to a field: 127 files
-  of the 223 measured are there, and 56.8 % of their bytes.
+- The structures the model holds for text read real files, by both
+  engines with the same data: six of twelve. Two of the others are
+  right to be refused; four say what those structures lack: UTF-8 in
+  plain text, and the block scalars, the flow style and the several
+  documents of YAML (brief, section 14, point 62).
+- The gate of the corpus asks for every byte given to a field: 128 files
+  of the 229 measured are there, and 56.8 % of their bytes.

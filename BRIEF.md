@@ -1525,7 +1525,8 @@ Raised by the decision on what parsing gives (5.9):
       320 specifications of the suite 253 pass (point 46). The fifth:
       297 lowered, 180 of the gallery, and 271 specifications pass
       (point 57). The sixth: 303 lowered, 181 of the gallery, and 277
-      specifications pass (point 58);
+      specifications pass (point 58). With the judge of the suite
+      asking from around the description, 280 pass (point 62);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1737,8 +1738,8 @@ Raised by the decision on what parsing gives (5.9):
       the order given, then the one that is read. The commands of
       `trame-ksy`, `trame parse`, `trame check` and `suite` take it. The
       variable `KSPATH` of the guide is not read: what a command prints
-      follows from its arguments alone. `corpus read` does not take the
-      option yet;
+      follows from its arguments alone. `corpus read` takes the option
+      since point 62;
     - **The stored form** keeps the text of an expression, and so gains
       the writing `f"..."`. Nothing stored before changes and the
       version line stays `trame model 3`; a reader from before refuses
@@ -1955,9 +1956,8 @@ Raised by the decision on what parsing gives (5.9):
     repository: compiled, the plans from the model take 1.2 to 3 times
     as long as those by hand on the same files, most on YAML and on
     compact JSON. One rule and one call for each type of the model, and
-    nearly three times the fields. `corpus read` does not read the three
-    text types yet: it takes descriptions, not the structures of
-    `model::known`.
+    nearly three times the fields. `corpus read` reads the three text
+    types with the structures of `model::known` since point 62.
 54. **Rules of arrays that tests now hold (point 22).** The mutation run
     over the lowering of arrays left 49 breaks that no test caught.
     Made again by hand where the code now stands: 42 fail a new test, 3
@@ -2266,6 +2266,78 @@ Raised by the decision on what parsing gives (5.9):
     - the tests of the check, of the known structures and of text and
       composites that go through `Reads::of` have no limit of their
       own: they end because that loop ends.
+62. **The judge of the suite asks from around, and the corpus reads the
+    text the model knows (points 35, 46, 53).** As built in
+    `trame-bench`, to confirm.
+
+    **The judge.** To have the engines work a computed value out, the
+    judge added a field at the end of the first type, in a copy of the
+    description. That changed what it judged in two ways: the copy was
+    a root of its own, so `_root` and `_parent` in a first type that is
+    read again were not what the description says; and the first type
+    had no fixed size any more, so `_sizeof` of it was refused. The
+    judge now leaves the description as it is and puts one more around
+    it: a type that reads the first structure, then the field. Every
+    name of the question is written as a member of that structure;
+    `_io` stays; an enum or a type is named from the root of its
+    description. Neither the type nor its field has a name that a
+    description can write. Readings to confirm:
+    - the field at the end of the first type is kept as a second way,
+      tried only when the lowering refuses the first and nothing reads
+      the first type again: from around, a division is a value handed
+      to another structure, which the lowering refuses where it may be
+      by zero. On the suite as it is, the second way changes no line
+      of the output (measured by the worker); it goes when that
+      refusal goes;
+    - when both ways are refused, the refusal told is that of the last
+      tried.
+
+    Measured, by the command of the report on the suite: 280
+    specifications pass, where 277 did; none fails, where
+    `nav_root_recursive` did; 11 are not judged, where 13 were, the two
+    of `_sizeof` now passing; 1 269 of the 1 303 asserts hold; the
+    engines confirm 126 of the 310 asserts that the data alone does not
+    settle. `nav_parent_recursive` no longer rests on the evaluator
+    alone. No other line moves, and two runs give the same bytes.
+
+    **Text in the corpus.** A type with no description is read with the
+    structure the model holds for it, when it is text that the model
+    knows: `text/json` with `json`, `text/yaml` with `yaml`,
+    `text/plain` with `lines`. A description of that name in the
+    directory comes first. The files stand in the same tables and
+    counts as the others, and the output names the types read so.
+    Measured, by the command of the report on the corpus: of the 12
+    files, 6 are read whole and 6 do not match; both engines agree on
+    all 12, and give the same data for the 6. So 268 files are read by
+    both engines, where 256 were, and 14 have no description, where 26
+    had: `text/base64`, `text/c` and `text/csv`, for which the model
+    holds no structure. What stops the six:
+    - two files named `.json` are not JSON as RFC 8259 has it: a comma
+      before the end of an array, and one value on each line. Python's
+      reader refuses both;
+    - two plain texts are UTF-8, and `lines` is printable ASCII;
+    - two files are YAML that `known::yaml()` does not read: a block
+      scalar (`|`), and a sequence written in the flow style (`[...]`)
+      in a file of several documents.
+
+    The last two are what the structures of `known` lack on real
+    files: they are written by hand, and what they are to read is for
+    the maintainer to say (point 53).
+
+    **Imports.** `corpus read` takes `-I`, as the other commands do
+    (point 49): the directories given come first, in their order, then
+    the directory of the descriptions. `fetch`, `check` and `list`
+    refuse it. No description of the gallery that the corpus names
+    needs it today: the output is the same bytes with `-I
+    kaitai/formats` and without.
+
+    Readings to confirm:
+    - a test that needs the files of the corpus reads the place of the
+      store from the variable `TRAME_CORPUS_STORE`, and says that it is
+      skipped without it; the tests that need a submodule say so too.
+      The commands read no variable (point 49);
+    - a file of a directory given with `-I` is named in the output by
+      its name alone, as `suite` does.
 
 ## 15. References
 

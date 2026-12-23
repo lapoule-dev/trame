@@ -208,9 +208,12 @@ cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
 cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
 ```
 
-`corpus read corpus/manifest.tsv <store> <descriptions>` then reads each
-file with the description of its type, by both engines, and writes the
-report.
+`corpus read [-I <directory>]... corpus/manifest.tsv <store> <descriptions>`
+then reads each file with the description of its type, by both engines,
+and writes the report. A type of text with no description is read with
+the structure `model::known` holds for it. A test that needs the files
+of the corpus finds the store in `TRAME_CORPUS_STORE` and is skipped,
+and says so, without it.
 
 `suite` reads Kaitai's test suite with both engines and judges each value
 the suite expects:
@@ -288,7 +291,8 @@ crates/
                 those that do not match stop, how many bytes are given
                 to a field, how many instances each was read without; and
                 the `suite` command, which reads Kaitai's test suite and
-                judges the values it expects
+                judges the values it expects, asking the engines from a
+                description put around the one it judges
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
