@@ -49,22 +49,22 @@ sizes.
 
 | | Reference | Compiled |
 |---|---:|---:|
-| Read whole | 126 | 126 |
-| Read in part | 114 | 114 |
+| Read whole | 128 | 128 |
+| Read in part | 117 | 117 |
 | Does not match | 26 | 26 |
 | Gave up | 2 | 2 |
 | Not run: file missing or differing | 0 | 0 |
 | Not run: description missing or unreadable | 14 | 14 |
-| Not run: description refused | 21 | 21 |
+| Not run: description refused | 16 | 16 |
 | Not run: not compiled | 0 | 0 |
 
-- Engines agree: 268 of 268 files both ran on
-- Read whole by both: 126 with no instance left out, 0 with instances left out
-- Read in part by both: 97 with no instance left out, 16 with instances left out
+- Engines agree: 273 of 273 files both ran on
+- Read whole by both: 128 with no instance left out, 0 with instances left out
+- Read in part by both: 100 with no instance left out, 16 with instances left out
 - Instances left out: 624 in 16 files; not told in 1 files; the runs differ in 0 files
-- Data: 229 same, 0 differ, 0 not written, 11 over 1 MiB
-- Explained whole: 132 of 229 files that match and are at most 1 MiB
-- Bytes given to a field, in those files: 4108094 of 7220849
+- Data: 233 same, 0 differ, 0 not written, 12 over 1 MiB
+- Explained whole: 136 of 233 files that match and are at most 1 MiB
+- Bytes given to a field, in those files: 4753139 of 7868093
 
 ## Types
 
@@ -79,7 +79,7 @@ sizes.
 | `archive/mozilla_mar.ksy` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2247 of 2257 |
 | `archive/nix_nar.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `archive/rar.ksy` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 1 | 53 of 53 |
-| `archive/rpm.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
+| `archive/rpm.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 15695 of 19695 |
 | `archive/xar.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 1080 of 1132 |
 | `archive/zchunk.ksy` | 3 | 0 | 0 | 0 | 3 | 0 | - | - | - |
 | `archive/zip.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 434 of 434 |
@@ -90,12 +90,12 @@ sizes.
 | `database/gettext_mo.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 1 | 942 of 964 |
 | `database/sqlite3.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 342 of 1034240 |
 | `executable/android_nanoapp_header.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 40 of 40 |
-| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 1838 of 2376 |
+| `executable/dex.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 2376 of 2376 |
 | `executable/dos_mz.ksy` | 2 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 128 of 1462 |
-| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 6 | 1 | 10316 of 10624 |
+| `executable/elf.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 5 | 1 | 10316 of 10624 |
 | `executable/java_class.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 400 of 400 |
-| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 1 | 1 | 2948 of 54298 |
-| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 1 | 0 | 156222 of 537387 |
+| `executable/mach_o.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 2996 of 54298 |
+| `executable/mach_o_fat.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 157121 of 537387 |
 | `executable/microsoft_pe.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 274667 of 276423 |
 | `executable/python_pyc_27.ksy` | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 1 | 398 of 688 |
 | `executable/swf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 820 of 820 |
@@ -147,7 +147,7 @@ sizes.
 | `log/systemd_journal.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | - | - |
 | `log/windows_evt_log.ksy` | 1 | 0 | 0 | 1 | 0 | 0 | 0 | - | - |
 | `machine_code/code_6502.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 65536 of 65536 |
-| `macos/ds_store.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 1329 of 6148 |
+| `macos/ds_store.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1645 of 6148 |
 | `macos/resource_fork.ksy` | 3 | 0 | 3 | 0 | 0 | 0 | 0 | 3 | 1446 of 1446 |
 | `media/au.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 34 of 28144 |
 | `media/avi.ksy` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 2 | 20288 of 20288 |
@@ -165,7 +165,7 @@ sizes.
 | `media/vp8_duck_ivf.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 51474 of 51474 |
 | `media/stl.ksy` | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 168852 of 168852 |
 | `media/wav.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 13414 of 13414 |
-| `ml/gguf.ksy` | 2 | 0 | 0 | 0 | 2 | 0 | - | - | - |
+| `ml/gguf.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 1 | 627549 of 627549 |
 | `network/bitcoin_transaction.ksy` | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 234 of 359 |
 | `network/dns_packet.ksy` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 2 | 145 of 145 |
 | `network/ethernet_frame.ksy` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 178 of 178 |
@@ -222,15 +222,15 @@ sizes.
 | `archive/rar.ksy` | `rar14.rar` | 29 | no match | no match | yes | - | - |
 | `archive/rar.ksy` | `rar4.rar` | 53 | whole | whole | yes | same | 53 |
 | `archive/rar.ksy` | `rar5.rar` | 65 | no match | no match | yes | - | - |
-| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v4.rpm` | 7829 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
-| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v6.rpm` | 7492 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
-| `archive/rpm.ksy` | `tests/data/RPMS/hello-1.0-1.x86_64.rpm-v3` | 4374 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
+| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v4.rpm` | 7829 | part: 6777 | part: 6777 | yes | same | 6777 |
+| `archive/rpm.ksy` | `archive/rpm/hardlinks-ghosts-v6.rpm` | 7492 | part: 7216 | part: 7216 | yes | same | 7216 |
+| `archive/rpm.ksy` | `tests/data/RPMS/hello-1.0-1.x86_64.rpm-v3` | 4374 | part: 1702 | part: 1702 | yes | same | 1702 |
 | `archive/xar.ksy` | `archive/xar/md5-dir.xar` | 354 | part: 338 | part: 338 | yes | same | 338 |
 | `archive/xar.ksy` | `archive/xar/nocksum-dir.xar` | 299 | whole | whole | yes | same | 299 |
 | `archive/xar.ksy` | `archive/xar/sha1-file-nocomp.xar` | 479 | part: 443 | part: 443 | yes | same | 443 |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
-| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes, type/more than 16 values kept | not run: description refused: expr/element of bytes, type/more than 16 values kept | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zck` | 280 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-uncomp-cksums.zck` | 308 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
+| `archive/zchunk.ksy` | `archive/zchunk/mini-dict.zhr` | 202 | not run: description refused: expr/element of bytes | not run: description refused: expr/element of bytes | - | - | - |
 | `archive/zip.ksy` | `zip.zip` | 22 | whole | whole | yes | same | 22 |
 | `archive/zip.ksy` | `src/archive/zip/testdata/test.zip` | 1170 | no match | no match | yes | - | - |
 | `archive/zip.ksy` | `src/archive/zip/testdata/winxp.zip` | 412 | whole | whole | yes | same | 412 |
@@ -252,9 +252,9 @@ sizes.
 | `database/sqlite3.ksy` | `test_data/firefox/downloads.sqlite` | 2048 | part: 110 | part: 110 | yes | same | 110 |
 | `database/sqlite3.ksy` | `ChinookDatabase/DataSources/Chinook_Sqlite.sqlite` | 1007616 | part: 114 | part: 114 | yes | same | 114 |
 | `executable/android_nanoapp_header.ksy` | `executable/android_nanoapp_header/imu_cal.napp_header` | 40 | whole | whole | yes | same | 40 |
-| `executable/dex.ksy` | `tests/data/APK/FieldsTest.dex` | 940 | part: 112 | part: 112 | yes | same | 745 |
-| `executable/dex.ksy` | `tests/data/APK/FillArrays.dex` | 884 | part: 112 | part: 112 | yes | same | 623 |
-| `executable/dex.ksy` | `tests/data/APK/Test.dex` | 552 | part: 112 | part: 112 | yes | same | 470 |
+| `executable/dex.ksy` | `tests/data/APK/FieldsTest.dex` | 940 | part: 112 | part: 112 | yes | same | 940 |
+| `executable/dex.ksy` | `tests/data/APK/FillArrays.dex` | 884 | part: 112 | part: 112 | yes | same | 884 |
+| `executable/dex.ksy` | `tests/data/APK/Test.dex` | 552 | part: 112 | part: 112 | yes | same | 552 |
 | `executable/dos_mz.ksy` | `dosexecutable.exe` | 64 | no match | no match | yes | - | - |
 | `executable/dos_mz.ksy` | `newexecutable.exe` | 1462 | part: 128 | part: 128 | yes | same | 128 |
 | `executable/elf.ksy` | `executable/elf/small.o` | 76 | part: 52 | part: 52 | yes | same | 76 |
@@ -264,10 +264,10 @@ sizes.
 | `executable/java_class.ksy` | `java-class.class` | 122 | whole | whole | yes | same | 122 |
 | `executable/mach_o.ksy` | `macho` | 4096 | part: 300 | part: 300 | yes | same | 347 |
 | `executable/mach_o.ksy` | `macho-ml` | 164 | whole | whole | yes | same | 164 |
-| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | part: 1456 | part: 1456 | yes | same | 2437 |
-| `executable/mach_o_fat.ksy` | `executable/mach_o_fat/MachO-iOS-armv7-armv7s-arm64-Helloworld` | 306240 | part: 68 | part: 68 | yes | same | 147775 |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | part: 48 | part: 48 | yes | same | 4267 |
-| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | part: 48 | part: 48 | yes | same | 4180 |
+| `executable/mach_o.ksy` | `format/apple/macho/testdata/darwin_aarch64/a_dynamic` | 50038 | part: 1456 | part: 1456 | yes | same | 2485 |
+| `executable/mach_o_fat.ksy` | `executable/mach_o_fat/MachO-iOS-armv7-armv7s-arm64-Helloworld` | 306240 | part: 68 | part: 68 | yes | same | 148450 |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_dynamic` | 115574 | part: 48 | part: 48 | yes | same | 4363 |
+| `executable/mach_o_fat.ksy` | `format/apple/macho/testdata/darwin_fat/a_static` | 115573 | part: 48 | part: 48 | yes | same | 4308 |
 | `executable/microsoft_pe.ksy` | `portableexecutable.exe` | 268 | part: 64 | part: 64 | yes | same | 64 |
 | `executable/microsoft_pe.ksy` | `src/debug/pe/testdata/gcc-amd64-mingw-exec` | 273083 | part: 64 | part: 64 | yes | same | 272131 |
 | `executable/microsoft_pe.ksy` | `test_data/test_pe.exe` | 3072 | part: 64 | part: 64 | yes | same | 2472 |
@@ -385,7 +385,7 @@ sizes.
 | `log/systemd_journal.ksy` | `test_data/systemd.journal` | 8388608 | part: 3836520 | part: 3836520 | yes | over 1 MiB | - |
 | `log/windows_evt_log.ksy` | `test_data/SysEvent.Evt` | 2031616 | no match | no match | yes | - | - |
 | `machine_code/code_6502.ksy` | `bin_files/6502_functional_test.bin` | 65536 | whole | whole | yes | same | 65536 |
-| `macos/ds_store.ksy` | `samples/.DS_Store.ctf` | 6148 | part: 36 | part: 36 | yes | same | 1329 |
+| `macos/ds_store.ksy` | `samples/.DS_Store.ctf` | 6148 | part: 36 | part: 36 | yes | same | 1645 |
 | `macos/resource_fork.ksy` | `tests/data/testfile.rsrc` | 558 | part: 256 | part: 256 | yes | same | 558 |
 | `macos/resource_fork.ksy` | `tests/data/empty.rsrc` | 286 | part: 256 | part: 256 | yes | same | 286 |
 | `macos/resource_fork.ksy` | `tests/data/unicode.textClipping.rsrc` | 602 | part: 256 | part: 256 | yes | same | 602 |
@@ -428,8 +428,8 @@ sizes.
 | `media/stl.ksy` | `test/models/STL/3DSMaxExport.STL` | 100084 | whole | whole | yes | same | 100084 |
 | `media/wav.ksy` | `wav.wav` | 44 | whole | whole | yes | same | 44 |
 | `media/wav.ksy` | `Lib/test/audiodata/pluck-pcm16.wav` | 13370 | whole | whole | yes | same | 13370 |
-| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
-| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | not run: description refused: type/more than 16 values kept | not run: description refused: type/more than 16 values kept | - | - | - |
+| `ml/gguf.ksy` | `models/ggml-vocab-bert-bge.gguf` | 627549 | whole | whole | yes | same | 627549 |
+| `ml/gguf.ksy` | `models/ggml-vocab-gpt-2.gguf` | 1766807 | whole | whole | yes | over 1 MiB | - |
 | `network/bitcoin_transaction.ksy` | `format/bitcoin/testdata/tx_b941ddad.dat` | 359 | part: 234 | part: 234 | yes | same | 234 |
 | `network/dns_packet.ksy` | `format/dns/testdata/cern-rsp` | 80 | whole | whole | yes | same | 80 |
 | `network/dns_packet.ksy` | `format/dns/testdata/chained-ptr` | 65 | whole | whole | yes | same | 65 |

@@ -30,11 +30,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **181** | **93.3 %** |
-| of which nothing is left unread | 169 | 87.1 % |
-| Refused | 13 | 6.7 % |
+| **Lowered to a plan** | **183** | **94.3 %** |
+| of which nothing is left unread | 175 | 90.2 % |
+| Refused | 11 | 5.7 % |
 
-Fourteen measures were taken, each with the command above:
+Fifteen measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -52,6 +52,7 @@ Fourteen measures were taken, each with the command above:
 | With a structure named through its holder, and more of `valid` | 181 (93.3 %) | 154 |
 | With instances that have no position, and more of their streams | 181 (93.3 %) | 160 |
 | With values handed between structures | 181 (93.3 %) | 169 |
+| With more numbers kept by a rule, and deeper nesting | 183 (94.3 %) | 175 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -85,7 +86,10 @@ itself one of `resource_fork` (brief, section 14, point 65). At the
 fourteenth nine more leave nothing unread: a division handed to
 another structure, a field that is read later, the size of what an
 instance reads and an element read again inside itself kept instances
-of 11 descriptions unread (point 66).
+of 11 descriptions unread (point 66). At the fifteenth two more are
+lowered, `rpm` and `gguf`, and six more leave nothing unread: a rule
+keeps 32 numbers where it kept 16, and nests 256 deep where it nested
+32 (point 70).
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -99,8 +103,8 @@ then its instances read at a position. Kaitai reads such an instance only
 when it is asked for; a parser that must say which field covers every
 byte has to read them all, and since the seventh measure the plan does.
 An instance that cannot be written as a plan yet is left out when no
-expression needs it, and the plan says which: 12 of the 181 plans leave
-some unread, 20 instances in all. What keeps each of them out is told
+expression needs it, and the plan says which: 8 of the 183 plans leave
+some unread, 13 instances in all. What keeps each of them out is told
 by the lowering since, and counted below.
 
 ## What stands in the way
@@ -109,53 +113,56 @@ The first lines of the output decide the next steps:
 
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
-| More than 16 numbers kept by a rule | 3 | 2 |
 | Parameters on the first type | 3 | 2 |
+| An element of bytes | 2 | 1 |
+| A string turned into a number | 2 | 1 |
 
 The three descriptions that take parameters on their first type are
 written to be used by another description, and nobody calls them here.
-Then come, with 2 descriptions each: an element of bytes, a member of a
-parameter, a part of a string, a string turned into a number. No bit
-field is refused any more. A rule has 16 slots for the
-numbers it keeps: `rpm` needs 18, and two descriptions that a cast no
-longer stops, `zchunk` and `gguf`, now stop there among other things.
+Then come, with 2 descriptions each and alone in the way of none: a
+member of a parameter, a part of a string. No bit field is refused any
+more. A rule had 16 slots for the numbers it keeps, and that stood in
+the way of three descriptions until the fifteenth measure: `rpm`, which
+needs 18, and `gguf` are lowered, and `zchunk` is left with an element
+of bytes alone.
 
 ## What keeps instances unread
 
 For each instance it leaves unread, the lowering keeps what was refused
 when the plan was written with that instance added, alone, to those that
-are read. The second table of the output counts it, for the 12
-descriptions and their 20 instances:
+are read. The second table of the output counts it, for the 8
+descriptions and their 13 instances:
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| More than 16 numbers kept by a rule | 5 | 11 | 4 |
-| A structure as a value | 2 | 3 | 0 |
-| A plan nested more than 32 deep | 2 | 2 | 2 |
-| The greatest of an array, an element of an array, a member of a parameter, the length of a string, a string turned into a number | 1 each | 1 each | 4 in all |
+| A structure as a value | 2 | 3 | 1 |
+| More than 32 numbers kept by a rule | 2 | 6 | 1 |
+| The greatest of an array, an element of an array, the length of a string, a string turned into a number | 1 each | 1 each | 1 each |
+| A field that is not read yet, a member of a parameter | 1 each | 1 each | 0 |
 
 "Alone" counts the descriptions in which every unread instance is kept by
-that construct and no other: 10 of the 12. An instance kept by two
-constructs counts under both: the column sums to 21. At the twelfth
+that construct and no other: 6 of the 8. An instance kept by two
+constructs counts under both: the column sums to 15. At the twelfth
 measure there were 27 descriptions and 46 instances, and the first
 line was an instance with no position, 10 instances in 6 descriptions;
-at the thirteenth, 21 descriptions and 31 instances. More than half of
-what is left, 13 instances of 7 descriptions, now waits for a limit of
-a plan and for no construct of the grammar: 16 numbers kept by a rule,
-32 levels.
+at the thirteenth, 21 descriptions and 31 instances; at the
+fourteenth, 12 descriptions and 20 instances, of which 13 instances of
+7 descriptions waited for a limit of a plan and for no construct of
+the grammar: 16 numbers kept by a rule, 32 levels. With 32 numbers and
+256 levels, 6 instances of 2 descriptions still wait for the first,
+`elf` and `rpm`, and none for the second.
 
 A refusal is found where its construct is, and that is often not in the
 instance. `elf::endian_elf/section_names` was kept, until the twelfth
-measure, by a field of the header that is not read yet; the one
-instance of `dex` by a rule that
-would keep a seventeenth number; an instance of `mach_o` by a number of
+measure, by a field of the header that is not read yet; until the
+fifteenth, the one instance of `dex` by a rule that would keep a
+seventeenth number, and an instance of `mach_o` by a number of
 variable length nested too deep. An instance that needs another one that
 cannot be written is counted under what keeps that other: in `exif`,
 until the thirteenth measure, the sub-directory of a field under the
-stream of its data. Two of the lines
-are limits of a plan and not constructs of the grammar, 16 numbers and
-32 levels: which instance meets the first depends on the order in which
-they are tried.
+stream of its data. One of the lines is a limit of the lowering and not
+a construct of the grammar, 32 numbers kept by a rule: which instance
+meets it depends on the order in which they are tried.
 
 The six instances of `ubifs` waited for a check on a structure alone:
 five are read since the twelfth measure, and the last, which asks for
@@ -233,6 +240,39 @@ Since the fourteenth measure (brief, section 14, point 66):
 rules and 237 fields where it had 23 and 137, and the six instances it
 leaves each need a seventeenth number in their rule. `gguf`, which
 stays refused, is now refused for that limit alone.
+
+## The limits of a plan
+
+Since the fifteenth measure (brief, section 14, point 70):
+
+- a rule of a plan may keep 256 numbers where it kept 16, and its
+  operations and numbers may nest 256 deep where they nested 32. Both
+  engines give a rule the slots it says, and count a rule as deeper
+  for the slots and the nesting it has past the old limits, so that
+  the deepest run needs the stack it needed;
+- the lowering writes rules that keep 32 numbers at most, a bound of
+  its own.
+
+| Description | Before | After | What is left in the way |
+|---|---|---|---|
+| `archive/rpm` | refused | lowered, 1 instance unread | a field that is not read yet, the thirty-third number of a rule |
+| `ml/gguf` | refused | lowered, nothing unread | |
+| `executable/dex`, `macos/ds_store` | 1 instance unread each | 0 | |
+| `executable/mach_o`, `mach_o_fat` | 1 each | 0 | |
+| `filesystem/tplink_minifs` | 2 | 0 | |
+| `hardware/mifare/mifare_classic` | 3 | 2 | a structure as a value |
+| `executable/elf` | 6 | 5 | the thirty-third number of a rule |
+| `archive/zchunk` | refused | refused | an element of bytes, alone |
+
+The lowering does not go to the 256 numbers of a plan. An instance
+that is left out for the numbers it needs is worked on until the bound
+is met, and that work grows fast with the bound. With the lowering at
+256, the output has the same counts and other names for what keeps
+the instances of `rpm` and `elf` unread, and the command took 378 s,
+measured once, `elf` alone 277 s; with 64, 2.0 s, measured once. With
+32 it takes 0.53 to 0.76 s over five runs, where it took 0.40 to 0.43 s
+over three before this measure, on a machine that was doing other
+work each time. That work has no bound of its own yet (point 70).
 
 ## Casts
 
@@ -505,7 +545,7 @@ These are stated in `trame_core::lower` and tested:
   that were run. None made the command stop otherwise than with an answer
   or a refusal. The tool that makes them is not in the repository: this
   is a check that was made, not a measure that can be made again.
-- The plans of 106 formats are run on real files by both engines, which
+- The plans of 112 formats are run on real files by both engines, which
   agree on every one: see the
   [report on the corpus](2026-12-22-corpus-read.md). The other lowered
   descriptions have no file yet: for them "lowered" says that a plan was

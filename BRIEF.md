@@ -1273,7 +1273,7 @@ Raised by the decision on what parsing gives (5.9):
     run (point 36), a counted repetition could let a round read nothing.
     It does (point 48).
     One description needs 18 numbers kept where a rule has 16 slots
-    (`MAX_SLOTS`). A computed instance that names the place in the stream
+    (`MAX_SLOTS`; more since point 70). A computed instance that names the place in the stream
     and is an argument of the elements of an array that is an instance
     is worked out again for each element, where Kaitai would keep its
     first value: seen in the code, with no case that fails.
@@ -1533,7 +1533,8 @@ Raised by the decision on what parsing gives (5.9):
       seventh: 304 lowered, 181 of the gallery of which 160 leave
       nothing unread, and 282 specifications pass (point 65). The
       eighth: 169 of the gallery leave nothing unread, and 283
-      specifications pass (point 66);
+      specifications pass (point 66). The ninth: 183 of the gallery
+      are lowered, of which 175 leave nothing unread (point 70);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -1782,7 +1783,8 @@ Raised by the decision on what parsing gives (5.9):
     - Raised: each type of a choice read in cut bytes keeps the end of
       its value on its own, so a choice of sixteen types or more with a
       terminator or padding is refused (`type/more than 16 values
-      kept`). No description of the gallery or of the suite has one.
+      kept`; 32 since point 70). No description of the gallery or of
+      the suite has one.
 51. **Bit fields wherever they stand (5.2, point 25).** As built, to
     confirm. Read for it, as decided, and neither copied nor ported:
     Kaitai's compiler (`kaitai_struct_compiler` at `469a5bcb`: its
@@ -2032,7 +2034,7 @@ Raised by the decision on what parsing gives (5.9):
     - two of the lines are limits of a plan and not constructs of the
       grammar (16 numbers kept by a rule, 32 levels of nesting): which
       instance meets the first depends on the order in which they are
-      tried;
+      tried. Point 70 moves both;
     - in the table an instance counts once for each construct that keeps
       it, a description counts as stopped by one construct alone when
       every unread instance of it has that construct and no other, and
@@ -2566,7 +2568,8 @@ Raised by the decision on what parsing gives (5.9):
     Raised:
     - **the limit of 16 numbers kept by a rule is now the first thing
       in the way**: it refuses 3 descriptions of the gallery and keeps
-      11 instances unread in 5 others, `elf` among them (point 56);
+      11 instances unread in 5 others, `elf` among them (point 56).
+      Point 70 answers it;
     - **a computed instance is written out at each place that names
       it**, so the lowering grows as a power: a chain of values that
       each name the next five times takes about five times longer for
@@ -2734,6 +2737,96 @@ Raised by the decision on what parsing gives (5.9):
     - at effort 0 with gzip, the room made first counts the wrapper of
       zlib and may not hold everything: no difference was seen on 114
       calls, a third of them gzip.
+
+70. **The limits of a plan (5.8, points 56 and 66).** As built, to
+    confirm. A rule kept 16 numbers and nested 32 deep, and those two
+    limits kept more instances of the gallery unread than any
+    construct of the grammar (point 66).
+
+    **What a plan may say.** A rule keeps 256 numbers at most,
+    parameters included, and gives as many back (`MAX_SLOTS`); its
+    operations and its numbers nest 256 deep (`MAX_NESTING`). The
+    check of a plan refuses one more of each, by name. Readings:
+    - both engines give a rule the slots it says and no more. The
+      reference engine keeps 16 on its stack (`LEVEL_SLOTS`) and is
+      compiled twice, for a frame of that size and for one of any
+      size, which a rule with more gets outside the stack. Compiled
+      code had one variable for each slot already;
+    - **what keeps a run within its stack is its depth, and a rule
+      now weighs in it**: one level for each 16 slots past the first
+      16, and one for each level its numbers stand past 32
+      (`SHALLOW`). A call is refused, as before, when the rule it
+      calls would pass 1 024 levels at its deepest, in both engines
+      at the same depth. A plan whose rules keep 16 numbers and nest
+      32 deep at most goes as deep as it went;
+    - what a rule gives back stands last in the context of compiled
+      code and is not written before a run. No `unsafe` block is
+      added: the one that runs compiled code says why nothing reads
+      there what was not written. Both versions of the store are
+      raised, so code kept on disk before is left aside;
+    - each bound is an error and not a crash, by a test, and the
+      deepest things a plan may ask for run in a thread of 2 MiB, by
+      tests in a debug build: the deepest calls of the widest rule,
+      the deepest numbers under the deepest calls, the deepest rule
+      gone through by the check and compiled, and the deepest
+      recursion of compiled code whatever a rule keeps.
+
+    **What the lowering writes.** Rules of 32 numbers at most
+    (`lower::MAX_KEPT`): a bound of its own, chosen by the integrator
+    on a measure. An instance that is left out for the numbers it
+    needs is worked on until the bound is met, and that work grows
+    fast with the bound: with the lowering at 256 the gallery took
+    378 s to lower, `elf` alone 277 s; with 64, 2.0 s; each measured
+    once. With 32 it takes 0.53 to 0.76 s over five runs, where it
+    took 0.40 to 0.43 s over three before, the machine doing other
+    work each time. As many descriptions are lowered with 32 as with
+    256, and as many leave nothing unread.
+
+    **Measured** (reports of the gallery and of the corpus): 183 of
+    the 194 descriptions of the gallery are lowered, where 181 were,
+    `rpm` and `gguf`; 175 leave nothing unread, where 169 did; 8
+    leave 13 instances unread, where 12 left 20. Of the corpus, 273
+    files are read by both engines, where 268 were, and they agree
+    on all; 136 give every byte to a field, where 132 did, and 60.4 %
+    of the bytes counted are given, where 56.9 % were. No line moves
+    the wrong way. The descriptions of Kaitai's tests and the
+    specifications of its suite give the outputs they gave.
+
+    The worker measured the need with the bounds lifted, before
+    point 66 was below: 18 numbers in the widest rule of the gallery
+    (`rpm`, `dex`) and 40 levels (`mach_o`, a number of variable
+    length); 8 numbers and 15 levels in the suite. With point 66
+    below, 5 instances of `elf` need more than 256.
+
+    The cost in the reference engine, measured by the worker with
+    cachegrind on a release build: a call that hands nothing takes
+    219 instructions where it took 256, one that hands two numbers
+    and takes two back 630 where it took 612.
+
+    Raised:
+    - **the lowering has no bound on its work**, and three things
+      show it: the 378 s above, which only a bound on numbers kept
+      holds back; a computed instance written out at each use (point
+      66); and **a conditional, whose else side is written twice**
+      (`lower/numbers.rs`), so that a chain of n conditions, each in
+      the else side of the one before, is written as 2 to the n. Such
+      a chain was refused from ten conditions, the worker reports,
+      for a plan nested more than 32 deep and after the work was
+      done; it is now lowered. Measured with `trame check`, built for release, on the
+      worker's descriptions of one field whose size is such a chain:
+      0.12 s for 14 conditions, 1.5 s for 18, each once. The worker
+      reports that 30 conditions end the command for lack of memory,
+      and did before this change. A search writes such things, and a
+      search has a limit (CLAUDE.md): the lowering needs a bound
+      that is an error, or to keep what it wrote. It is the next
+      change;
+    - one break made by hand is caught by no test: in the lowering of
+      an element of an array, the bound that stops writing once a
+      rule keeps too much, moved by one. It is a way out taken
+      early, and no answer depends on it;
+    - the bound of the lowering names a number, 32, that no need
+      sets: `rpm` and `dex` need 18, and `elf` more than 256. It
+      goes up, or away, once the lowering has a bound on its work.
 
 ## 15. References
 
