@@ -10,6 +10,9 @@
 //! the only place that knows that format. It runs nothing either: a
 //! structure is run as a plan ([`crate::plan`]).
 //!
+//! The types of a library are listed, and their names resolved, by
+//! [`tree`]. Each has a content hash ([`hash`]).
+//!
 //! What the model keeps is structure. Documentation, titles, licences and
 //! cross-references of a description are not part of it.
 //!
@@ -18,6 +21,9 @@
 
 use crate::expr::Expr;
 use crate::prim::{Kind, Order, Prim};
+
+pub mod hash;
+pub mod tree;
 
 /// A description and those it imports, directly or not.
 ///
