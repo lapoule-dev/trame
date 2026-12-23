@@ -1272,8 +1272,9 @@ Raised by the decision on what parsing gives (5.9):
     the names that name nothing.
 40. **The enrichments in the model (5.2, step 3 of 11.1).** As built, to
     confirm. Each enrichment of 5.2 is a node of the model, stored and
-    hashed. The stored form takes the version line `trame model 2`, and
-    version 1 is refused by name. A structure that uses no enrichment
+    hashed. The stored form took the version line `trame model 2`, and
+    version 1 was refused by name; it is `trame model 3` since
+    composites take types (point 45). A structure that uses no enrichment
     has the hash it had. The lowering refuses each by a name of its own
     (`enrich/relation`, `enrich/checksum`, `enrich/opaque`,
     `enrich/text`, `enrich/layer`, `enrich/composite`): nothing of them
@@ -1512,6 +1513,51 @@ Raised by the decision on what parsing gives (5.9):
     trame refuses each, and where, is not measured yet. An import that
     starts with `/` is looked for in one directory, where the suite needs
     several.
+45. **Composites that take types (5.7).** Decided (2026-12-22): types as
+    parameters, in the model before the engines read composites. As
+    built, to confirm. A composite, the first type of its description,
+    declares type parameters by name beside its values; a field of it or
+    of a type nested in it holds one (`What::TypeParam`); a use gives one
+    thing for each, in order. The stored form is `trame model 3`, and
+    versions 1 and 2 are refused by name. A structure without type
+    parameters has the hash and the bytes it had, the version line
+    aside: the 2 155 types of the gallery keep their hashes. Readings:
+    - what may be given is what reads by itself: a type by its name with
+      its arguments, a composite by its hash, a number, or a type
+      parameter of the composite the use stands in, passed on. Bytes, a
+      string, an opaque region, a constant, bits, a switch and text may
+      not: a field says how far they go or what they are. Each can be
+      given as a type with one field. The model holds anything there,
+      and `model::check` refuses the rest;
+    - a body names its parameter, and a type of the same name is another
+      thing: neither is taken for the other. The hash covers how many
+      type parameters a composite has and the place of each use among
+      them, not their names, as for the names of types (point 32);
+    - what is given is written in the hash as a field would hold it: a
+      type counts by its content, under whatever name. Names, byte order
+      and expressions in it are those of the type that writes the use. A
+      type given may not go past itself by `_parent`: its parent is then
+      the composite;
+    - a composite with type parameters is not used by its name, even by
+      itself: recursion goes through a type nested in it, which sees the
+      same parameters. A type may hold itself through a composite it is
+      given to (a node that holds a list of nodes): an ordinary cycle. A
+      composite cannot be given its own hash, which would change it;
+    - an extent, a layer or a `process` on a field that holds a type
+      parameter gives the bytes it is read in, a number included;
+    - inside a body nothing is known of a type parameter: a relation on
+      such a field is not over a whole number, and a name is not
+      followed through it. The body is not judged again at each use;
+    - composites given types nest to 32 in one field
+      (`MAX_TYPE_ARG_DEPTH`): beyond it the store refuses, the check
+      says so, and the hash still covers everything, without recursion.
+
+    Left out: a repetition to the end of the stream of a type parameter
+    that is given what never moves forward is not seen; `sizeof<T>`,
+    `.as<T>` and a value parameter of type T cannot be said. The trap of
+    `Library::define` (point 43) is still there. No engine reads a
+    composite yet: the lowering refuses a type parameter as it does a
+    composite (`enrich/composite`).
 
 ## 15. References
 

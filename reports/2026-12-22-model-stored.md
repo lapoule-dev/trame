@@ -49,7 +49,9 @@ wherever they stand (brief, section 14, point 32).
 
 - The figures are those of the second version of the stored form
   (`trame model 2`), which also holds the enrichments of section 5.2
-  ([report](2026-12-22-model-enrich.md)). A description of the gallery
+  ([report](2026-12-22-model-enrich.md)), and of the third
+  (`trame model 3`), where composites take types: it writes the gallery
+  in the same bytes, its version line aside. A description of the gallery
   uses none of them, and its hashes are those of the first version; the
   bytes stored were 1 337 146 then: each field now says that it has no
   relation, no layer and no evidence, and each type that it has no

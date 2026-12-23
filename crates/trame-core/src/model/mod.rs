@@ -67,7 +67,7 @@ impl Library {
     /// evidence it had.
     ///
     /// It stands alone. The names it uses are its own, and it takes nothing
-    /// from the structure around a use but its arguments.
+    /// from the structure around a use but its arguments, values and types.
     pub fn define(&mut self, composite: Type) -> Hash {
         let hash = Library::alone(composite.clone()).hash();
         let tree = tree::Tree::new(self);
@@ -99,6 +99,10 @@ pub struct Type {
     /// Other descriptions whose types this one uses, as written.
     pub imports: Vec<String>,
     pub params: Vec<Param>,
+    /// The types a composite is given by whoever uses it, by the names its
+    /// fields give them ([`What::TypeParam`]). Only the first type of a
+    /// description is a composite, and only it declares any.
+    pub type_params: Vec<String>,
     /// What is read, in order, from where the type starts.
     pub seq: Vec<Attr>,
     /// What is found on demand: computed, or read somewhere else.
@@ -258,7 +262,25 @@ pub enum What {
     Composite {
         hash: Hash,
         args: Vec<Expr>,
+        /// What it is given for each of its type parameters, in order: a
+        /// type by its name, another composite, a number, or a type
+        /// parameter of the composite this stands in. The model holds any
+        /// other content here, and [`check`] says that it cannot be given:
+        /// what is given must read by itself, whatever the field that holds
+        /// it says.
+        ///
+        /// Names, byte order and expressions in it are those of the type
+        /// that writes the use, not of the composite.
+        types: Vec<What>,
     },
+    /// What the use gives for the type parameter of this name, declared by
+    /// the first type of the description. It is no path: a type of the
+    /// description with the same name is [`What::User`], and neither is
+    /// taken for the other.
+    ///
+    /// An extent, a layer or a `process` on the field gives the bytes that
+    /// it is read in, whatever it is, a number included.
+    TypeParam(String),
     /// `switch-on`. A case is never itself a switch.
     Switch(Switch<What>),
     /// Bytes left unexplained, and said to be: not a field that holds bytes

@@ -11,6 +11,7 @@ use super::{
     What,
 };
 use crate::expr::{Expr, parse};
+use crate::hash::Hash;
 use crate::plan::ByteSet;
 use crate::prim::{Kind, Order, Prim};
 
@@ -24,6 +25,8 @@ pub fn all() -> Vec<(&'static str, Library)> {
         ("record in json", record_in_json()),
         ("names", names()),
         ("part known", part_known()),
+        ("lists", lists()),
+        ("records", records()),
     ]
 }
 
@@ -575,9 +578,9 @@ pub fn record_in_json() -> Library {
     })
 }
 
-/// Two strings, each after its length. The structure of such a string is a
-/// composite: `extra` is what its length counts besides its text.
-pub fn names() -> Library {
+/// A string after its length, a composite: `extra` is what its length
+/// counts besides its text.
+fn string_after_length() -> Type {
     let length = Relation {
         value: expr("_[0] + extra"),
         ..Relation::is(Quantity::Len(Region::field("text")))
@@ -586,7 +589,7 @@ pub fn names() -> Library {
         encoding: Some("UTF-8".into()),
         zero_ended: false,
     };
-    let string = Type {
+    Type {
         endian: Some(Endian::Fixed(Order::Little)),
         ..ty(
             "string_after_length",
@@ -596,16 +599,102 @@ pub fn names() -> Library {
                 sized(named("text", text), bytes("length - extra")),
             ],
         )
-    };
+    }
+}
+
+/// Two strings, each after its length.
+pub fn names() -> Library {
     let mut library = Library::alone(Type::default());
-    let hash = library.define(string);
+    let hash = library.define(string_after_length());
     let used = |id: &str, extra: &str| {
-        let args = vec![expr(extra)];
-        named(id, What::Composite { hash, args })
+        let (args, types) = (vec![expr(extra)], Vec::new());
+        named(id, What::Composite { hash, args, types })
     };
     // The second length counts its own two bytes.
     let seq = vec![used("first", "0"), used("second", "2")];
     library.roots[0] = ty("names", &[], seq);
+    library
+}
+
+/// A composite that is given types.
+fn generic(id: &str, type_params: &[&str], seq: Vec<Attr>) -> Type {
+    Type {
+        endian: Some(Endian::Fixed(Order::Little)),
+        type_params: type_params.iter().map(|name| name.to_string()).collect(),
+        ..ty(id, &[], seq)
+    }
+}
+
+/// A list of anything after its count, a composite.
+fn list_after_count() -> Type {
+    let count = Relation::is(Quantity::Count(expr("items")));
+    let items = Attr {
+        repeat: Some(Repeat::Times(expr("count"))),
+        ..named("items", What::TypeParam("item".into()))
+    };
+    let seq = vec![related(named("count", number(2)), count), items];
+    generic("list_after_count", &["item"], seq)
+}
+
+/// Anything after a tag and its length, a composite.
+fn tag_length_value() -> Type {
+    let length = Relation::is(Quantity::Len(Region::field("value")));
+    let value = named("value", What::TypeParam("value".into()));
+    let seq = vec![
+        named("tag", number(1)),
+        related(named("length", number(2)), length),
+        sized(value, bytes("length")),
+    ];
+    generic("tag_length_value", &["value"], seq)
+}
+
+fn given(hash: Hash, types: Vec<What>) -> What {
+    let args = Vec::new();
+    What::Composite { hash, args, types }
+}
+
+/// Two lists, each after its count: one of numbers, and one of strings,
+/// which are a composite themselves.
+pub fn lists() -> Library {
+    let mut library = Library::alone(Type::default());
+    let list = library.define(list_after_count());
+    let string = What::Composite {
+        hash: library.define(string_after_length()),
+        args: vec![expr("0")],
+        types: Vec::new(),
+    };
+    let seq = vec![
+        named("numbers", given(list, vec![number(4)])),
+        named("strings", given(list, vec![string])),
+    ];
+    library.roots[0] = Type {
+        endian: Some(Endian::Fixed(Order::Big)),
+        ..ty("lists", &[], seq)
+    };
+    library
+}
+
+/// Two values, each after a tag and its length: one of a type of the
+/// description, and one a list of bytes after its count.
+pub fn records() -> Library {
+    let mut library = Library::alone(Type::default());
+    let record = library.define(tag_length_value());
+    let list = library.define(list_after_count());
+    let point = ty(
+        "point",
+        &[],
+        vec![named("x", number(4)), named("y", number(4))],
+    );
+    let bytes = given(list, vec![number(1)]);
+    let seq = vec![
+        named("point", given(record, vec![user("point", &[])])),
+        named("bytes", given(record, vec![bytes])),
+    ];
+    library.roots[0] = Type {
+        endian: Some(Endian::Fixed(Order::Little)),
+        types: vec![point],
+        ..ty("records", &[], seq)
+    };
     library
 }
 

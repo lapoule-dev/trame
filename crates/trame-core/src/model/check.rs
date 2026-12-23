@@ -27,17 +27,38 @@
 //! type sets it (`parent`). The id of an alternative is no name of a field
 //! of the type.
 //!
+//! # Types given to composites
+//!
+//! What is given for a type parameter must read by itself, whatever the
+//! field that holds it says: a type of the library, a composite, a number,
+//! or a type parameter of the composite that gives it on. Bytes, an opaque
+//! region and a string are not given, since only a field says how far they
+//! go; nor is anything else a field can say itself (fixed bytes, bits, a
+//! switch, text). Each is given as a type of one field that holds it.
+//!
+//! What is given is read by a field of the composite. So a type given may
+//! not use `_parent` past itself, any more than a composite may, and a
+//! number given takes its byte order where the use is written, which must
+//! say one.
+//!
+//! In a composite, nothing is known of what a type parameter stands for: no
+//! field is followed through it, and it is not said to be a whole number, to
+//! always read, or never to move forward. That a use gives bytes where the
+//! composite puts a syntax is seen when the composite reads them itself, not
+//! when it gives them on to another.
+//!
 //! # What bounds it
 //!
-//! Text in one field, and expressions, may nest as deep as the stored form
-//! keeps them ([`MAX_TEXT_DEPTH`], [`MAX_DEPTH`]). That is looked at first,
+//! Text in one field, types given to composites, and expressions may nest as
+//! deep as the stored form keeps them ([`MAX_TEXT_DEPTH`],
+//! [`MAX_TYPE_ARG_DEPTH`], [`MAX_DEPTH`]). That is looked at first,
 //! and nothing recurses to do it. A library that nests deeper has these
 //! faults and no other listed. Nothing recurses over the types.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::deps::{Deps, Missing, Place, Target, Via};
-use super::store::MAX_TEXT_DEPTH;
+use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
     Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
@@ -69,6 +90,8 @@ pub enum Step {
     Alternative(usize),
     /// What a [`Text::Ahead`] or a [`Text::Not`] holds.
     Held,
+    /// What a composite is given for the type parameter at an index.
+    Given(usize),
     /// The relation, and the value it gives.
     Relation,
     /// The thing at an index among those a relation measures.
@@ -83,7 +106,8 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wrong {
     /// It nests deeper than the stored form keeps: a text in too many
-    /// others, a switch in a case of a switch, or an expression.
+    /// others, a composite given to too many others, a switch in a case of a
+    /// switch, or an expression.
     TooDeep,
 
     /// No field, instance or parameter has this name, or what is named is
@@ -157,8 +181,21 @@ pub enum Wrong {
     UnknownComposite(Hash),
     /// A composite given more or fewer arguments than it takes.
     Arguments { given: usize, wanted: usize },
+    /// A composite given more or fewer types than it has type parameters. A
+    /// type used by its name is given none, so it may not have any.
+    TypeArguments { given: usize, wanted: usize },
+    /// A type parameter that the first type of the description does not
+    /// declare.
+    NoTypeParam(String),
+    /// Two type parameters of one name: the second is never what it names.
+    TypeParamTwice(String),
+    /// Type parameters on a type inside another, which is no composite:
+    /// nothing can give them.
+    NotAComposite,
+    /// Something that cannot be given for a type parameter.
+    NotGivable,
     /// A composite that takes something from around its use other than its
-    /// arguments.
+    /// arguments, or a type or a number given that does.
     Takes(Taken),
 
     /// A confidence above [`Evidence::CERTAIN`].
@@ -193,6 +230,7 @@ pub fn faults(tree: &Tree) -> Vec<Fault> {
     let mut checker = Checker::new(tree, &entries);
     for (ty, node) in tree.nodes().iter().enumerate() {
         checker.ty = ty;
+        checker.type_params(node.ty, node.parent.is_some());
         if doubtful(&node.ty.evidence) {
             checker.add(None, Vec::new(), Wrong::Confidence);
         }
@@ -292,7 +330,8 @@ struct Entry<'a> {
     pieces: Vec<Piece<'a>>,
 }
 
-/// A field, a case, an alternative, or what a text holds.
+/// A field, a case, an alternative, what a text holds, or what a composite
+/// is given.
 #[derive(Clone)]
 struct Piece<'a> {
     inside: Vec<Step>,
@@ -309,6 +348,9 @@ struct Piece<'a> {
     parent_set: bool,
     /// Whether it is repeated, or stands in a field that is.
     repeated: bool,
+    /// The composite it is given to, and for which type parameter, when it
+    /// is.
+    given: Option<(Hash, usize)>,
 }
 
 impl<'a> Piece<'a> {
@@ -322,6 +364,7 @@ impl<'a> Piece<'a> {
             of_tree: attr.layers.last().is_some_and(|one| is_syntax(one.codec)),
             parent_set: attr.parent.is_some(),
             repeated: attr.repeat.is_some(),
+            given: None,
         }
     }
 
@@ -340,6 +383,7 @@ impl<'a> Piece<'a> {
                     what,
                     attr: None,
                     before: &[],
+                    given: None,
                     ..self.clone()
                 };
                 cases.iter().enumerate().map(case).collect()
@@ -366,7 +410,24 @@ impl<'a> Piece<'a> {
                 of_tree: false,
                 parent_set: self.parent_set,
                 repeated: self.repeated,
+                given: None,
             }],
+            // A field of the composite reads it, and is what `_parent` is
+            // there.
+            What::Composite { hash, types, .. } => {
+                let one = |(index, what): (usize, &'a What)| Piece {
+                    inside: self.step(Step::Given(index)),
+                    what,
+                    attr: None,
+                    before: &[],
+                    bounded: true,
+                    of_tree: false,
+                    parent_set: true,
+                    repeated: self.repeated,
+                    given: Some((*hash, index)),
+                };
+                types.iter().enumerate().map(one).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -377,9 +438,18 @@ impl<'a> Piece<'a> {
         self.inside.iter().filter(text).count()
     }
 
+    /// How many composites it is given to, one inside the other.
+    fn composites(&self) -> usize {
+        let given = |step: &&Step| matches!(step, Step::Given(_));
+        self.inside.iter().filter(given).count()
+    }
+
     fn too_deep(&self) -> bool {
         match self.what {
             What::Text(_) => self.texts() == MAX_TEXT_DEPTH,
+            What::Composite { types, .. } => {
+                !types.is_empty() && self.composites() == MAX_TYPE_ARG_DEPTH
+            }
             What::Switch(_) => matches!(self.inside.last(), Some(Step::Case(_))),
             _ => false,
         }
@@ -448,9 +518,9 @@ fn around<'a>(attr: &'a Attr, found: &mut Vec<&'a Expr>) {
     }
 }
 
-/// A field and all it holds. Text holds text as deep as it is written, so
-/// what is left to read is kept in a list, last first; what is too deep is
-/// listed, and not what it holds.
+/// A field and all it holds. Text holds text, and composites are given
+/// composites, as deep as it is written, so what is left to read is kept in
+/// a list, last first; what is too deep is listed, and not what it holds.
 fn pieces(attr: &Attr) -> Vec<Piece<'_>> {
     let mut found = Vec::new();
     let mut left = vec![Piece::field(attr)];
@@ -1013,6 +1083,18 @@ impl<'r, 'a> Checker<'r, 'a> {
         });
     }
 
+    fn type_params(&mut self, ty: &Type, inside: bool) {
+        let names = &ty.type_params;
+        if inside && !names.is_empty() {
+            self.add(None, Vec::new(), Wrong::NotAComposite);
+        }
+        for (index, name) in names.iter().enumerate() {
+            if names[..index].contains(name) {
+                self.add(None, Vec::new(), Wrong::TypeParamTwice(name.clone()));
+            }
+        }
+    }
+
     fn piece(&mut self, place: Place, piece: &Piece<'a>) {
         let mut wrong = Vec::new();
         self.what(piece, &mut wrong);
@@ -1082,8 +1164,23 @@ impl<'r, 'a> Checker<'r, 'a> {
             What::Text(Text::Not(held)) if self.reads.always_reads(self.ty, held) => {
                 wrong.push(Wrong::NeverReads);
             }
-            What::Composite { hash, args } => self.composite(*hash, args.len(), wrong),
+            What::Composite { hash, args, types } => {
+                self.composite(*hash, args.len(), types.len(), wrong);
+            }
+            What::User { .. } => {
+                let target = self.reads.target(self.ty, piece.what);
+                let wanted = target.map_or(0, |ty| self.node(ty).type_params.len());
+                if wanted > 0 {
+                    wrong.push(Wrong::TypeArguments { given: 0, wanted });
+                }
+            }
+            What::TypeParam(name) if self.tree.type_param(self.ty, name).is_none() => {
+                wrong.push(Wrong::NoTypeParam(name.clone()));
+            }
             _ => {}
+        }
+        if let Some((to, index)) = piece.given {
+            self.given(piece.what, to, index, wrong);
         }
         if piece.of_tree && self.reads_bytes(piece.what) {
             wrong.push(Wrong::BytesOfTree);
@@ -1153,13 +1250,15 @@ impl<'r, 'a> Checker<'r, 'a> {
                 let here = |one: &Instance| matches!(one.body, InstanceBody::Read { io: None, .. });
                 !ty.seq.is_empty() || ty.instances.iter().any(here)
             }
+            // Looked at where it is given.
+            What::TypeParam(_) => false,
             _ => true,
         }
     }
 
     // Composites.
 
-    fn composite(&mut self, hash: Hash, given: usize, wrong: &mut Vec<Wrong>) {
+    fn composite(&mut self, hash: Hash, given: usize, types: usize, wrong: &mut Vec<Wrong>) {
         let Some(&root) = self.reads.composites.get(&hash) else {
             wrong.push(Wrong::UnknownComposite(hash));
             return;
@@ -1168,6 +1267,57 @@ impl<'r, 'a> Checker<'r, 'a> {
         if given != wanted {
             wrong.push(Wrong::Arguments { given, wanted });
         }
+        let wanted = self.node(root).type_params.len();
+        if types != wanted {
+            let given = types;
+            wrong.push(Wrong::TypeArguments { given, wanted });
+        }
+        self.taken(root, wrong);
+    }
+
+    /// What is given to a composite for the type parameter at an index. A
+    /// composite that is given is looked at as any other use of it.
+    fn given(&mut self, what: &What, to: Hash, index: usize, wrong: &mut Vec<Wrong>) {
+        match what {
+            What::User { .. } => {
+                if let Some(ty) = self.reads.target(self.ty, what) {
+                    self.taken(ty, wrong);
+                }
+            }
+            What::Number(Number::Default { bytes, .. }) => {
+                if *bytes > 1 && self.tree.endian(self.ty).is_none() {
+                    wrong.push(Wrong::Takes(Taken::ByteOrder));
+                }
+            }
+            What::Number(_) | What::Composite { .. } | What::TypeParam(_) => {}
+            _ => return wrong.push(Wrong::NotGivable),
+        }
+        if self.reads_bytes(what) && self.puts_under_a_tree(to, index) {
+            wrong.push(Wrong::BytesOfTree);
+        }
+    }
+
+    /// Whether a composite reads its type parameter at an index as the tree
+    /// of a syntax, in a field of its own.
+    fn puts_under_a_tree(&self, composite: Hash, index: usize) -> bool {
+        let Some(&root) = self.reads.composites.get(&composite) else {
+            return false;
+        };
+        let file = self.tree.nodes()[root].file;
+        let nodes = self.tree.nodes().iter().enumerate();
+        let inside = nodes.filter(|(_, node)| node.file == file);
+        let mut pieces = inside.flat_map(|(ty, _)| {
+            let pieces = self.entries[ty].iter().flat_map(|entry| &entry.pieces);
+            pieces.map(move |piece| (ty, piece))
+        });
+        pieces.any(|(ty, piece)| match piece.what {
+            What::TypeParam(name) => piece.of_tree && self.tree.type_param(ty, name) == Some(index),
+            _ => false,
+        })
+    }
+
+    /// Adds what a type takes from around its uses.
+    fn taken(&mut self, root: usize, wrong: &mut Vec<Wrong>) {
         if !self.taken.contains_key(&root) {
             let taken = self.takes(root);
             self.taken.insert(root, taken);
@@ -1175,8 +1325,8 @@ impl<'r, 'a> Checker<'r, 'a> {
         wrong.extend(self.taken[&root].iter().copied().map(Wrong::Takes));
     }
 
-    /// What a composite takes from around its uses: its own type, and those
-    /// it reads. The composites it uses are looked at where it uses them.
+    /// What a composite, or a type given to one, takes from around its uses:
+    /// its own type, and those it reads. The composites it uses are looked at where it uses them.
     fn takes(&self, root: usize) -> Vec<Taken> {
         let (mut parent, mut order, mut encoding) = (false, false, false);
         let mut seen = HashSet::from([root]);

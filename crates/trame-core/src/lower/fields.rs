@@ -302,7 +302,7 @@ impl<'a> Lowerer<'a> {
             }
             What::Opaque => vec![self.no(scope, "enrich/opaque")],
             What::Text(_) => vec![self.no(scope, "enrich/text")],
-            What::Composite { .. } => vec![self.no(scope, "enrich/composite")],
+            What::Composite { .. } | What::TypeParam(_) => vec![self.no(scope, "enrich/composite")],
         }
     }
 
@@ -362,7 +362,7 @@ pub(super) fn sort(what: &What) -> Option<&'static str> {
         What::Number(Number::Exact(prim)) => float(prim.kind()),
         What::Number(Number::Default { kind, .. }) => float(*kind),
         What::Bits { .. } => None,
-        What::User { .. } | What::Composite { .. } => Some("a structure"),
+        What::User { .. } | What::Composite { .. } | What::TypeParam(_) => Some("a structure"),
         What::Switch(choice) => {
             let cases = &choice.cases;
             let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));
