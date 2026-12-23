@@ -513,26 +513,26 @@ instances:
 
 #[test]
 fn a_value_on_which_the_evaluator_and_the_engines_differ_is_a_failure() {
-    // Kaitai hands the first structure down to a root read inside itself;
-    // trame takes each root for its own.
+    // A plan keeps numbers in 64 bits: one of eight bytes above 2^63 is
+    // below zero there, and the evaluator keeps it as it is written.
     let description = "
 seq:
-  - {id: n, type: u1}
-  - {id: next, type: t, if: n == 9}
+  - {id: big, type: u8le}
 instances:
-  first: {value: _root.n}
+  above: {value: big > 1}
+  low: {value: big & 255}
 ";
-    let said = [("next.first", "9"), ("next.first", "1"), ("first", "9")];
-    let judged = judged("differ", description, &[9, 1], &said);
+    let said = [("above", "true"), ("above", "false"), ("low", "255")];
+    let judged = judged("differ", description, &[0xff; 8], &said);
     let told = "the value expected by the evaluator, another by the engines";
     assert_eq!(
         (found(&judged[0]), &judged[0].engines),
         (told, &Engines::Deny)
     );
-    // The engines are asked of the first structure, not of each of its type.
+    // What the evaluator finds is what is told, whatever the engines say.
     assert_eq!(
         (found(&judged[1]), &judged[1].engines),
-        ("9", &Engines::Hold)
+        ("true", &Engines::Hold)
     );
     all_hold(&judged[2..], &Engines::Hold);
 }
