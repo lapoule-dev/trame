@@ -49,11 +49,12 @@ impl Lowerer<'_> {
             // A terminator or a padding inside counted bytes changes the
             // value, not what is read.
             Some(extent @ Extent::Sized { size, .. }) => {
-                let id = self.field(scope, attr, reading(cut(extent, zero_ended, unit)));
+                let cut = cut(extent, zero_ended, unit);
+                let id = self.field(scope, attr, reading(cut));
                 let len = self.size(scope, size);
                 let mut ops = Vec::new();
                 scope.flush(&mut ops);
-                ops.push(field(id, skip(len)));
+                ops.push(field(id, self.counted_bytes(scope, len, &cut)));
                 return ops;
             }
             Some(Extent::Terminated(ender)) => *ender,
@@ -65,7 +66,7 @@ impl Lowerer<'_> {
         let Some((value, found)) = up_to(ender, width(ender.byte, unit)) else {
             return vec![self.no(scope, "attr/terminator kept and not consumed")];
         };
-        let mut ops = vec![field(id, value)];
+        let mut ops = self.ended_bytes(scope, field(id, value));
         ops.extend(found);
         ops
     }

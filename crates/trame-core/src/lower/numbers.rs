@@ -111,8 +111,14 @@ impl Lowerer<'_> {
                 either(cond, then, other)
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
-            Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
-            Expr::Index(..) => self.element_of(scope, expr),
+            Expr::Call(base, name, args) => match self.call_on_text(scope, base, name, args) {
+                Some(value) => value,
+                None => self.bad(scope, format!("expr/method: {name}")),
+            },
+            Expr::Index(base, index) => match self.byte_of(scope, base, index) {
+                Some(value) => value,
+                None => self.element_of(scope, expr),
+            },
             Expr::Cast(base, written) => match self.cast(scope.ty, written) {
                 Cast::Integer { bits, signed } => {
                     let value = self.num(scope, base);
@@ -307,6 +313,9 @@ impl Lowerer<'_> {
                 _ => return self.unlike(scope, "a computed value"),
             }
         }
+        if let Some(value) = self.member_of_text(scope, base, name) {
+            return value;
+        }
         if name == "size" && self.found_again(scope, base) {
             return self.name(scope, "_index");
         }
@@ -340,12 +349,9 @@ impl Lowerer<'_> {
                 _ => self.bad(scope, format!("expr/stream: {name}")),
             };
         }
-        // An integer, an enum or a condition as an integer: itself.
-        if name == "to_i" {
-            if let Some(sort) = self.text_of(scope, base) {
-                let sort = sort.trim_start_matches("a ");
-                return self.bad(scope, format!("expr/{sort}: to_i"));
-            }
+        // An integer, an enum or a condition as an integer: itself. What
+        // a string of another structure writes is asked of that structure.
+        if name == "to_i" && self.text_held(scope, base).is_none() {
             return self.num(scope, base);
         }
         if let Some(names) = chain(whole) {

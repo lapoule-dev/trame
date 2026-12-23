@@ -1096,7 +1096,7 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("real.as<u4>", "expr/a float as a value"),
         ("items.as<u1>", "expr/an array as a value"),
         ("body.as<two>.raw", "expr/bytes as a value"),
-        ("body.as<two>.name.length", "expr/string: length"),
+        ("body.as<two>.name.first", "expr/string: first"),
         ("body.as<two>.list", "expr/an array as a value"),
         ("body.as<one>.nope", "expr/name not found"),
         (

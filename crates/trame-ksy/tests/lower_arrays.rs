@@ -1277,11 +1277,13 @@ types:
             "expr/element that is a string",
         ),
         ("reals.last", "expr/element that is a float"),
-        ("raw[0]", "expr/element of bytes"),
+        (
+            "raw[n]",
+            "expr/element of bytes at a place that is not a constant",
+        ),
         ("text[0]", "expr/element of a string"),
         ("n[0]", "expr/element of an array"),
         ("far.min", "expr/array: min"),
-        ("[1, 2][n]", "expr/element of bytes"),
         (
             "pieces[0].as<t>.n",
             "expr/cast to a type that is never read there",
@@ -1298,7 +1300,7 @@ types:
             "pieces[0] == \"a\" ? 1 : 2",
             "expr/a structure compared with a string",
         ),
-        ("rest[0]", "expr/element of bytes"),
+        ("rest[0]", "expr/field that is not read yet"),
     ] {
         let found = of(value);
         assert!(

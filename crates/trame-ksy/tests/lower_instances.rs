@@ -909,7 +909,7 @@ types:
         ("    size: many", "t/x: expr/an array as a value"),
         ("    size: many.p", "t/x: expr/array: p"),
         ("    size: raw", "t/x: expr/bytes as a value"),
-        ("    size: raw.length", "t/x: expr/bytes: length"),
+        ("    size: raw.to_i", "t/x: expr/bytes: to_i"),
         ("    size: pair", "t/x: expr/a structure as a value"),
         ("    size: either.p", "t/x: expr/field of a choice of types"),
         ("    size: valid.foo", "t/x: expr/method: foo"),

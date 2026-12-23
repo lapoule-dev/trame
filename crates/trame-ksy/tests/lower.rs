@@ -3275,7 +3275,8 @@ types:
             "_parent.head.s == [1]",
             "t::head: expr/a string compared with bytes",
         ),
-        ("_root.head.s.to_i == 1", "t/inner: expr/string: to_i"),
+        ("_root.head.s.to_i == 1", "lowered"),
+        ("_root.head.s.first == 1", "t::head: expr/string: first"),
         ("_parent.head.nope == \"a\"", "t::head: expr/name not found"),
         (
             "_parent == \"a\"",
@@ -3363,8 +3364,8 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "valid/in-enum on bytes",
         ),
         (
-            "    size: 1\n    valid:\n      expr: _.length == 1",
-            "expr/bytes: length",
+            "    size: 1\n    valid:\n      expr: _.to_i == 1",
+            "expr/bytes: to_i",
         ),
         ("    type: pair\n    valid: 1", "valid/on a structure"),
         (
@@ -3430,9 +3431,12 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    size: 'text + \"a\" == \"ab\" ? 1 : 2'",
             "expr/a computed value compared with a string",
         ),
-        ("    size: text.to_i", "expr/string: to_i"),
+        ("    size: text.first", "expr/string: first"),
         ("    size: raw.to_i", "expr/bytes: to_i"),
-        ("    size: text.to_i(16)", "expr/method: to_i"),
+        (
+            "    size: text.to_i(1)",
+            "expr/string: to_i in a radix that is not a constant from 2 to 36",
+        ),
         ("    size: text.reverse", "expr/string: reverse"),
         ("    size: text.substring(0, 1)", "expr/method: substring"),
         (
@@ -3543,8 +3547,8 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: n.to_s", "expr/method: to_s"),
         ("    size: (n + 1).to_s", "expr/method: to_s"),
         ("    size: n.to_s(2)", "expr/method: to_s"),
-        ("    size: raw.length", "expr/bytes: length"),
-        ("    size: text.length", "expr/string: length"),
+        ("    size: raw.reverse", "expr/bytes: reverse"),
+        ("    size: text.size", "expr/string: size"),
         ("    size: many.min", "expr/array: min"),
         ("    size: many[0].foo", "expr/method: foo"),
         ("    size: n.as<bytes>", "expr/cast to bytes"),
@@ -3628,12 +3632,12 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/field of a choice of types",
         ),
         (
-            "    size: 1\n    repeat: until\n    repeat-until: _.length == 1",
-            "expr/bytes: length",
+            "    size: 1\n    repeat: until\n    repeat-until: _.to_i == 1",
+            "expr/bytes: to_i",
         ),
         (
-            "    type: strz\n    repeat: until\n    repeat-until: _.length == 1",
-            "expr/string: length",
+            "    type: strz\n    repeat: until\n    repeat-until: _.first == 1",
+            "expr/string: first",
         ),
         (
             "    type: f4\n    repeat: until\n    repeat-until: _.foo == 1",

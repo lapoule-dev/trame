@@ -176,7 +176,20 @@ fn what_a_list_cannot_give_is_refused_by_name() {
     // What is asked of an element of a list is not read.
     let source = table("[1, n]").replace("[kind]", "[kind].to_s.length");
     assert!(!refused(&source).is_empty());
-    // A list of bytes is bytes, whose elements are not taken yet.
-    let refusals = refused(&table("[3, 1, 0, 2]"));
-    assert_eq!(refusals, ["t/body: expr/element of bytes"]);
+}
+
+#[test]
+fn a_list_of_bytes_gives_its_elements_as_a_list_of_numbers_does() {
+    let source = table("[3, 1, 0, 2]");
+    assert_eq!(
+        read(&source, &[0, 9, 1, 2, 3]),
+        r#"{"kind":0,"n":9,"body":"010203"}"#
+    );
+    assert_eq!(read(&source, &[2, 9]), r#"{"kind":2,"n":9,"body":""}"#);
+    assert_eq!(
+        read(&source, &[3, 9, 1, 2]),
+        r#"{"kind":3,"n":9,"body":"0102"}"#
+    );
+    assert_eq!(read(&source, &[4, 9]), "no match");
+    assert_eq!(read(&source, &[-1i8 as u8, 9]), "no match");
 }
