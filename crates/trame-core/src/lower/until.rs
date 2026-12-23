@@ -56,6 +56,8 @@ pub(super) fn rounds_until(
     round.extend(one);
     round.push(set(state, slot(state) * (num(1) - ended.is_not(0) * 2)));
     round.extend(moved(1));
-    let rounds = [many(Op::Seq(round)), check(slot(state).above(0)), last];
-    vec![set(state, 0), field(id, Op::Seq(rounds.into()))]
+    // Without the element that ends them, the rounds are no match: said
+    // after the field, of which the last element is one.
+    let rounds = field(id, Op::Seq(vec![many(Op::Seq(round)), last]));
+    vec![set(state, 0), rounds, check(slot(state).above(0))]
 }
