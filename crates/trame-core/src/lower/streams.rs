@@ -1,4 +1,5 @@
-//! Streams: the one that `io` names for an instance.
+//! Streams: the one that `io` names for an instance, and the stream of a
+//! type where one of its instances is read in another.
 //!
 //! Kaitai's guide says that a stream is had by asking a structure for its
 //! `_io`, and that `io` chooses the stream an instance is read in
@@ -18,18 +19,37 @@
 //! looked for when the start of the stream is asked, and what cannot be
 //! found is refused there, as in any expression: a structure whose bytes
 //! are decoded has no place in the file, and is not read from outside.
+//!
+//! Inside an instance that is read in another stream, `_io` is still the
+//! stream of the structure that has the instance, not the one `io` names:
+//! Kaitai's test suite says so (`instance_io_user_earlier`, where a size
+//! written `_io.pos != 0x0e ? 4 : 0` is 0 for the one structure whose own
+//! stream stands at 14). A plan is in the other stream by then, so what is
+//! asked of the stream of the type is worked out before it goes there, and
+//! kept. Its position is where it stands when the instance is read: before
+//! the field that first names the instance, or after the sequence.
+//!
+//! The suite says it of a size. It is taken here for every key that is
+//! worked out in the other stream: the arguments of a type, the number of
+//! times, a terminator. An element of an instance that is read again, to
+//! find a value an expression names, is read in the other stream with
+//! nothing kept: what it asks of the stream of its type is refused.
 
 use crate::expr::Expr;
 use crate::model::{InstanceBody, ValueType};
 use crate::plan::Num;
+use crate::plan::build::{set, slot};
 
 use super::Lowerer;
+use super::numbers::reads_here;
 use super::paths::START;
 use super::scope::Scope;
 
 pub(super) const NOT_A_STREAM: &str = "instance/io that is not the stream of a structure";
 
 pub(super) const HANDED_STREAM: &str = "instance/io that is a parameter";
+
+pub(super) const ELSEWHERE: &str = "expr/_io in what is read in another stream";
 
 impl Lowerer<'_> {
     /// Where the stream that `io` names starts, as an address of the
@@ -70,6 +90,51 @@ impl Lowerer<'_> {
             Expr::Name(name) if stands(name) => Ok(()),
             _ => Err(NOT_A_STREAM),
         }
+    }
+
+    /// A member of the stream of the type, asked where another stream is
+    /// being read: worked out where the type stands, before the plan goes
+    /// to the other stream, and kept when it depends on that place.
+    /// Nothing where the stream being read is that of the type.
+    pub(super) fn elsewhere(
+        &mut self,
+        scope: &mut Scope,
+        whole: &Expr,
+        base: &Expr,
+        name: &str,
+    ) -> Option<Num> {
+        // An element that is read again is read where it is, in the stream
+        // of its array: in that of its type, what is asked of it is worked
+        // out there. In another, nothing says where its own one stood.
+        if scope.again.is_some() {
+            let lost = self.again_elsewhere(scope);
+            return lost.then(|| self.bad(scope, ELSEWHERE));
+        }
+        scope.stream.as_ref()?;
+        let stream = scope.stream.take();
+        let value = self.member(scope, whole, base, name);
+        scope.stream = stream;
+        if !reads_here(&value) {
+            return Some(value);
+        }
+        let kept = scope.borrow_for_long();
+        scope.first([set(kept, value)]);
+        Some(slot(kept))
+    }
+
+    /// Whether what is being written is an element read again of an array
+    /// that is an instance read in another stream.
+    fn again_elsewhere(&self, scope: &Scope) -> bool {
+        let Some(again) = scope.again.as_ref() else {
+            return false;
+        };
+        let ty = self.nodes[again.owner].ty;
+        let instance = again.field.checked_sub(ty.seq.len());
+        let io = instance.and_then(|index| match &ty.instances[index].body {
+            InstanceBody::Read { io, .. } => io.as_ref(),
+            InstanceBody::Value { .. } => None,
+        });
+        self.other_stream(again.owner, io).is_some()
     }
 }
 

@@ -1,5 +1,6 @@
-//! The streams that `io` names: lowered to plans, and the plans run on
-//! bytes by the reference engine.
+//! The streams that `io` names, and the stream of a type inside an
+//! instance read in another: lowered to plans, and the plans run on bytes
+//! by the reference engine.
 
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
@@ -303,4 +304,187 @@ types:
         unread(&source),
         ["t/far <- t/blocks: process/decoded bytes read from outside"]
     );
+}
+
+#[test]
+fn the_stream_of_the_type_is_its_own_inside_an_instance_read_in_another() {
+    // `_io` in the keys of an instance is the stream of the structure
+    // that has it, whatever `io` says: here the four bytes of `head`, of
+    // which three are read when the sequence ends.
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+  - id: head
+    size: 4
+    type: holder
+  - id: rest
+    size: 3
+types:
+  ref:
+    params:
+      - id: at
+        type: u4
+    instances:
+      byte:
+        pos: at
+        type: u1
+  holder:
+    seq:
+      - id: n
+        type: u1
+      - id: body
+        size: 'early == [13, 14] ? 1 : 0'
+      - id: m
+        type: u1
+    instances:
+      whole:
+        io: _root._io
+        pos: 0
+        size: _io.size
+      early:
+        io: _root._io
+        pos: 4
+        size: '_io.pos == 1 ? 2 : 0'
+      late:
+        io: _root._io
+        pos: 4
+        size: '_io.pos == 3 ? 3 : 0'
+      at_end:
+        io: _root._io
+        pos: 7
+        size: '_io.eof ? 0 : 1'
+      left:
+        io: _root._io
+        pos: _io.size
+        size: _io.size - _io.pos + 1
+      counted:
+        io: _root._io
+        pos: 0
+        type: u1
+        repeat: expr
+        repeat-expr: _io.size - 2
+      handed:
+        io: _root._io
+        pos: 0
+        type: ref(_io.size + 1)
+",
+    );
+    assert_eq!(unread(&source), Vec::<String>::new());
+    let input = [9, 2, 1, 12, 13, 14, 15, 16];
+    assert_eq!(
+        read(&source, &input),
+        concat!(
+            r#"{"lead":9,"head":{"n":2,"body":"01","m":12,"#,
+            // The size of `head`, not the eight bytes of the file.
+            r#""whole":"0902010c","#,
+            // Asked for by the second field: the stream stood at 1.
+            r#""early":"0d0e","#,
+            // Read after the sequence: it stands at 3, and is not at its end.
+            r#""late":"0d0e0f","at_end":"10","left":"0d0e","#,
+            r#""counted":[9,2],"handed":{"byte":14}},"rest":"0e0f10"}"#
+        )
+    );
+}
+
+#[test]
+fn a_structure_read_in_another_stream_still_finds_the_stream_of_the_first_type() {
+    // The first type reads `far` in the stream of `index`; what is read
+    // there asks for the file, which is still the stream of the first type.
+    let source = described(
+        "
+seq:
+  - id: lead
+    type: u1
+  - id: index
+    size: 3
+    type: index
+instances:
+  far:
+    io: index._io
+    pos: 1
+    type: branch
+types:
+  index:
+    seq:
+      - id: a
+        type: u1
+  branch:
+    seq:
+      - id: at
+        type: u1
+    instances:
+      target:
+        io: _root._io
+        pos: at
+        size: _root._io.size - at
+",
+    );
+    assert_eq!(unread(&source), Vec::<String>::new());
+    assert_eq!(
+        read(&source, &[9, 1, 4, 3, 7, 8]),
+        r#"{"lead":9,"index":{"a":1},"far":{"at":4,"target":"0708"}}"#
+    );
+}
+
+#[test]
+fn an_element_read_again_in_another_stream_has_lost_the_stream_of_its_type() {
+    let source = |element: &str, body: &str| {
+        described(&format!(
+            "
+seq:
+  - id: lead
+    type: u1
+  - id: head
+    size: 4
+    type: holder
+  - id: rest
+    size: 3
+types:
+  holder:
+    seq:
+      - id: n
+        type: u1
+{body}
+    instances:
+      items:
+        io: _root._io
+        pos: 4
+{element}
+        repeat: expr
+        repeat-expr: 2
+  item:
+    params:
+      - id: k
+        type: u4
+    seq:
+      - id: v
+        type: u1
+"
+        ))
+    };
+    let again = "      - id: body\n        size: items[1].v - 13";
+    let input = [9, 2, 1, 12, 13, 14, 15, 16];
+    // Read once, each element is handed the size of the stream of the
+    // type, worked out before the plan goes to the other stream.
+    let handed = "        type: item(_io.size)";
+    assert_eq!(unread(&source(handed, "")), Vec::<String>::new());
+    assert!(read(&source(handed, ""), &input).contains(r#""items":[{"v":13},{"v":14}]"#));
+    // One element is read again where it is, in the other stream: what
+    // the stream of the type was is not known there.
+    let elsewhere = "expr/_io in what is read in another stream";
+    assert_eq!(
+        refused(&source(handed, again)),
+        [format!("t::holder/body: {elsewhere}")]
+    );
+    let sized = "        type: item(0)\n        size: _io.size - 3";
+    assert_eq!(
+        refused(&source(sized, again)),
+        [format!("t::holder/body: {elsewhere}")]
+    );
+    // Asking nothing of that stream, the element is read again.
+    let plain = "        type: item(0)\n        size: 1";
+    let out = read(&source(plain, again), &input);
+    assert!(out.contains(r#""n":2,"body":"01","#), "{out}");
 }

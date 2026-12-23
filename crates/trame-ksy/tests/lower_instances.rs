@@ -734,16 +734,8 @@ types:
         ("'many[0]._io'", "    size: 1", "lowered"),
         ("many._io", "    size: 1", "expr/array: _io"),
         ("raw._io", "    size: 1", "expr/bytes: _io"),
-        (
-            "part._io",
-            "    size: _io.size",
-            "expr/_io in what is read in another stream",
-        ),
-        (
-            "part._io",
-            "    size: _io.size - _io.pos",
-            "expr/_io in what is read in another stream",
-        ),
+        ("part._io", "    size: _io.size", "lowered"),
+        ("part._io", "    size: _io.size - _io.pos", "lowered"),
         ("part._io", "    size: 1\n    if: _io.eof", "lowered"),
     ];
     for (io, lines, expected) in cases {

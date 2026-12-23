@@ -303,8 +303,8 @@ impl Lowerer<'_> {
             return self.outside(scope, whole);
         }
         if matches!(base, Expr::Name(io) if io == "_io") {
-            if scope.stream.is_some() {
-                return self.bad(scope, "expr/_io in what is read in another stream");
+            if let Some(value) = self.elsewhere(scope, whole, base, name) {
+                return value;
             }
             return match name {
                 START => self.start(scope),

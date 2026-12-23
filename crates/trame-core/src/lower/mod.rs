@@ -16,9 +16,10 @@
 //! named. Its position counts from the start of the stream its type is read
 //! in, or of the one that `io` names: the stream of a structure above
 //! (`_root._io`, `_parent._io`), that of a structure read before it
-//! (`header._io`), or one of two by a condition. It is a field like
-//! another, that holds what is found there ([`Field::instance`]). Two
-//! fields may cover the same bytes: nothing is checked of that.
+//! (`header._io`), or one of two by a condition. In its other keys `_io`
+//! is still the stream of its type. It is a field like another, that holds
+//! what is found there ([`Field::instance`]). Two fields may cover the same
+//! bytes: nothing is checked of that.
 //!
 //! Kaitai reads an instance when it is asked for. One that an expression
 //! names where the sequence is read, or in an instance that is itself
@@ -210,6 +211,11 @@
 //! - Kaitai reads an instance when it is asked for, and a plan tries them
 //!   all: a file is read no further for it, and what cannot be read is
 //!   left out. One under an `if` that does not hold is not read.
+//! - An instance read in another stream that asks where the stream of its
+//!   type stands is told where it stood before the field that first names
+//!   the instance, or after the sequence. Kaitai tells where it stands
+//!   when the instance is asked for, which is further on when what names
+//!   it is worked out once the field is read.
 //! - A repeated instance whose size, place or elements an expression names
 //!   is read as one that is asked for, whoever names it: a file in which
 //!   it cannot be read does not match, where Kaitai would fail only if the
