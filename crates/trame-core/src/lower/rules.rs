@@ -70,6 +70,10 @@ impl<'a> Lowerer<'a> {
             reading: None,
             done: BTreeSet::new(),
             early: Vec::new(),
+            needed: None,
+            leaving: false,
+            left: BTreeSet::new(),
+            flags: HashMap::new(),
             away: None,
             ahead: true,
             stream: None,
@@ -196,8 +200,10 @@ impl<'a> Lowerer<'a> {
             let InstanceBody::Read { .. } = instance.body else {
                 continue;
             };
+            // Nothing asked for it where the sequence was read: a file in
+            // which it cannot be read does without it.
             if self.wanted.contains(&(scope.ty, index)) {
-                self.reach(scope, index);
+                self.read_at(scope, index, false);
             } else if !scope.done.contains(&index) {
                 self.aside.insert((scope.ty, index));
             }
