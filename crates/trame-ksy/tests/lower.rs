@@ -3615,7 +3615,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         // A size is that of what is always there and always as long.
         ("    size: either._sizeof", SIZE),
-        ("    size: far._sizeof", SIZE),
         ("    size: nope._sizeof", SIZE),
         ("    size: pair.nope._sizeof", SIZE),
         ("    size: n.p._sizeof", SIZE),

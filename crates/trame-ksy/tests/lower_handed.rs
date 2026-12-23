@@ -1,9 +1,9 @@
 //! Values that one structure needs from another: a division that is
-//! handed down or given back. The plans are run on bytes by the reference
-//! engine.
+//! handed down or given back, and a size asked of what another structure
+//! reads. The plans are run on bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
+use trame_core::lower::{Lowered, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
@@ -17,6 +17,13 @@ fn library(source: &str) -> Library {
 
 fn lowered(source: &str) -> Lowered {
     lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
+}
+
+fn refused(source: &str) -> Vec<String> {
+    match lower(&library(source)) {
+        Ok(_) => vec!["lowered".into()],
+        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
+    }
 }
 
 /// What a plan finds in these bytes: the data, then each instance left
@@ -379,4 +386,291 @@ fn a_real_sound_file_is_cut_in_frames_by_a_quotient_given_back() {
     let mut silent = wav.clone();
     silent[24..28].fill(0);
     assert_eq!(read(WAV, &silent), "no match");
+}
+
+/// A file that ends with a record: where it starts is known from the
+/// sizes of its fields, which are asked of the instance that reads it.
+const FOOTER: &str = "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: a
+    size: footer.tag._sizeof
+  - id: b
+    size: footer.len._sizeof
+  - id: c
+    size: footer._sizeof
+  - id: d
+    type: inner
+instances:
+  footer:
+    pos: ofs_footer
+    type: rec
+  ofs_footer:
+    value: _io.size - footer.tag._sizeof - footer.len._sizeof
+  sized:
+    pos: 0
+    size: 5
+    type: rec
+types:
+  rec:
+    seq:
+      - id: tag
+        type: u1
+      - id: len
+        type: u2
+  inner:
+    seq:
+      - id: e
+        size: _root.sized._sizeof - _root.footer.len._sizeof
+";
+
+#[test]
+fn a_size_is_asked_of_an_instance_read_like_a_field() {
+    // 1 for the tag, 2 for the length, 3 for the record; the instance
+    // with a size has that size, 5, whatever its type takes.
+    assert_eq!(
+        read(FOOTER, b"abbccc12345\x07\x02\x00"),
+        concat!(
+            r#"{"a":"61","b":"6262","c":"636363","d":{"e":"313233"},"#,
+            r#""footer":{"tag":7,"len":2},"sized":{"tag":97,"len":25186}}"#
+        )
+    );
+    // What has no size as a field of the sequence has none as an
+    // instance: bytes to the end, a string to its terminator, a count
+    // that is read, a field that may not be there.
+    let sized = |instance: &str| {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: x
+    size: far._sizeof
+instances:
+  far:
+    pos: 0
+{instance}
+  twice:
+    value: n * 2
+types:
+  rec:
+    seq:
+      - id: tag
+        type: u1
+      - id: len
+        type: u2
+"
+        );
+        match refused(&source).as_slice() {
+            [one] if one == "lowered" => "a size",
+            [one] if one == "t/x: expr/_sizeof of what has no fixed size" => "none",
+            other => panic!("{instance}: {other:?}"),
+        }
+    };
+    for (instance, expected) in [
+        ("    type: u4le", "a size"),
+        ("    type: rec", "a size"),
+        ("    size: 7", "a size"),
+        (
+            "    type: rec\n    repeat: expr\n    repeat-expr: 3",
+            "a size",
+        ),
+        ("    size-eos: true", "none"),
+        ("    type: rec\n    size-eos: true", "none"),
+        ("    type: strz\n    encoding: ASCII", "none"),
+        (
+            "    type: rec\n    repeat: expr\n    repeat-expr: n",
+            "none",
+        ),
+        ("    type: rec\n    repeat: eos", "none"),
+        ("    type: rec\n    if: n == 1", "none"),
+        ("    size: n", "none"),
+    ] {
+        assert_eq!(sized(instance), expected, "{instance}");
+    }
+    // A value that is computed is not read: it has no size, nor has a
+    // field of a structure that is not found.
+    let other = |named: &str| {
+        let source = FOOTER.replace("footer.tag._sizeof\n", &format!("{named}._sizeof\n"));
+        refused(&source)
+    };
+    let none = ["t/a: expr/_sizeof of what has no fixed size"];
+    assert_eq!(other("footer.tag"), ["lowered"]);
+    assert_eq!(other("ofs_footer"), none);
+    assert_eq!(other("footer.nope"), none);
+    assert_eq!(other("footer.tag.nope"), none);
+    assert_eq!(other("nope.tag"), none);
+}
+
+/// A structure that says how long it is, in a type whose first field
+/// takes no byte and is there only under a condition: `next` must be
+/// past the structure, which is 1 + 2 bytes.
+fn conditional(first: &str) -> String {
+    format!(
+        "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: entry
+    type: entry
+types:
+  entry:
+    seq:
+{first}
+      - id: kind
+        type: u1
+      - id: next
+        type: u2
+        valid:
+          min: _sizeof
+    instances:
+      start:
+        value: _io.pos
+"
+    )
+}
+
+#[test]
+fn a_field_of_no_byte_under_a_condition_leaves_a_size() {
+    let source = conditional("      - size: 0\n        if: start < 0");
+    assert_eq!(
+        read(&source, b"\x07\x03\x00"),
+        r#"{"entry":{"kind":7,"next":3}}"#
+    );
+    assert_eq!(read(&source, b"\x07\x02\x00"), "no match");
+    // The same where the condition holds: the field is there, and empty.
+    let there = conditional("      - id: none\n        size: 0\n        if: start == 0");
+    assert_eq!(
+        read(&there, b"\x07\x03\x00"),
+        r#"{"entry":{"none":"","kind":7,"next":3}}"#
+    );
+    assert_eq!(read(&there, b"\x07\x02\x00"), "no match");
+    // No element is no byte either.
+    let no_element = "      - id: none\n        type: u4\n        repeat: expr\n        \
+                      repeat-expr: 0\n        if: start < 0";
+    assert_eq!(
+        read(&conditional(no_element), b"\x07\x03\x00"),
+        r#"{"entry":{"kind":7,"next":3}}"#
+    );
+    // A field that takes a byte where it is there has no size: the
+    // structure is one byte longer with it.
+    let none = ["t::entry/next: expr/_sizeof of what has no fixed size"];
+    let a_byte = conditional("      - id: one\n        size: 1\n        if: start < 0");
+    assert_eq!(refused(&a_byte), none);
+    let read_size = conditional("      - id: one\n        type: u1\n        if: start < 0");
+    assert_eq!(refused(&read_size), none);
+    // Nor has a field of no byte that ends a byte bits began: the
+    // structure is 16 bits with it and 12 without.
+    let after_bits = conditional(
+        "      - id: half\n        type: b4\n      - size: 0\n        if: start < 0\n      \
+         - id: other\n        type: b4",
+    );
+    assert_eq!(
+        refused(&after_bits.replace("min: _sizeof", "min: sizeof<entry>")),
+        ["t::entry/next: expr/sizeof of what has no fixed size"]
+    );
+    assert_eq!(refused(&after_bits), none);
+    // On a whole byte it ends nothing.
+    let whole = conditional(
+        "      - id: half\n        type: b4\n      - id: other\n        type: b4\n      \
+         - size: 0\n        if: start < 0",
+    );
+    assert_eq!(
+        read(&whole, b"\x21\x07\x04\x00"),
+        r#"{"entry":{"half":2,"other":1,"kind":7,"next":4}}"#
+    );
+    assert_eq!(read(&whole, b"\x21\x07\x03\x00"), "no match");
+}
+
+/// An archive, read from its end: the last record is where the size of
+/// the file less the sizes of its fields says, and the first member says
+/// where its bytes are from its own size.
+const ZIP: &str = "
+meta:
+  id: t
+  endian: le
+instances:
+  ofs_end:
+    value: _io.size - end.magic._sizeof - end.body._sizeof
+  end:
+    pos: ofs_end
+    type: end
+  first:
+    pos: 0
+    type: member
+types:
+  end:
+    seq:
+      - id: magic
+        contents: [0x50, 0x4b, 5, 6]
+      - id: body
+        type: end_body
+  end_body:
+    seq:
+      - id: disk
+        type: u2
+      - id: disk_of_directory
+        type: u2
+      - id: entries_here
+        type: u2
+      - id: entries
+        type: u2
+      - id: len_directory
+        type: u4
+      - id: ofs_directory
+        type: u4
+      - id: len_comment
+        type: u2
+  member:
+    seq:
+      - size: 0
+        if: start < 0
+      - id: magic
+        contents: [0x50, 0x4b, 3, 4]
+      - id: version
+        type: u2
+      - id: flags
+        type: u2
+      - id: method
+        type: u2
+      - id: time
+        type: u2
+      - id: date
+        type: u2
+      - id: crc
+        type: u4
+      - id: len_packed
+        type: u4
+      - id: len_plain
+        type: u4
+      - id: len_name
+        type: u2
+      - id: len_extra
+        type: u2
+    instances:
+      start:
+        value: _io.pos
+      body:
+        pos: start + _sizeof + len_name + len_extra
+        size: len_packed
+";
+
+#[test]
+fn a_real_archive_is_read_from_its_end_by_the_sizes_of_what_is_there() {
+    assert_eq!(
+        read(ZIP, &sample("tiny.zip")),
+        concat!(
+            r#"{"end":{"magic":"504b0506","body":{"disk":0,"disk_of_directory":0,"#,
+            r#""entries_here":2,"entries":2,"len_directory":123,"ofs_directory":125,"#,
+            r#""len_comment":0}},"first":{"magic":"504b0304","version":20,"flags":0,"#,
+            r#""method":0,"time":0,"date":33,"crc":2964715209,"len_packed":13,"#,
+            r#""len_plain":13,"len_name":9,"len_extra":0,"#,
+            r#""body":"68656c6c6f2c207472616d650a"}}"#
+        )
+    );
 }

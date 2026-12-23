@@ -135,3 +135,67 @@ fn every_engine_cuts_a_real_sound_file_in_frames() {
     silent[24..28].fill(0);
     assert_eq!(agreed(&parsers, &silent), None);
 }
+
+/// An archive read from its end: where the last record starts is the
+/// size of the file less the sizes of its two fields, asked of the
+/// instance that reads it; the first member is as long as its type,
+/// whose first field takes no byte and is there under a condition.
+const ZIP: &str = "
+meta:
+  id: t
+  endian: le
+instances:
+  ofs_end:
+    value: _io.size - end.magic._sizeof - end.body._sizeof
+  end:
+    pos: ofs_end
+    type: end
+  first:
+    pos: 0
+    type: member
+types:
+  end:
+    seq:
+      - id: magic
+        contents: [0x50, 0x4b, 5, 6]
+      - id: body
+        size: 18
+  member:
+    seq:
+      - size: 0
+        if: start < 0
+      - id: magic
+        contents: [0x50, 0x4b, 3, 4]
+      - id: head
+        size: 14
+      - id: len_packed
+        type: u4
+      - id: len_plain
+        type: u4
+      - id: len_name
+        type: u2
+      - id: len_extra
+        type: u2
+    instances:
+      start:
+        value: _io.pos
+      body:
+        pos: start + _sizeof + len_name + len_extra
+        size: len_packed
+";
+
+#[test]
+fn every_engine_reads_a_real_archive_by_the_sizes_of_what_is_there() {
+    let parsers = parsers(ZIP);
+    let data = agreed(&parsers, &sample("tiny.zip")).expect("no match");
+    assert_eq!(
+        data,
+        concat!(
+            r#"{"end":{"magic":"504b0506","body":"000000000200020"#,
+            r#"07b0000007d0000000000"},"first":{"magic":"504b0304","#,
+            r#""head":"1400000000000000210"#,
+            r#"0c9f6b5b0","len_packed":13,"len_plain":13,"len_name":9,"#,
+            r#""len_extra":0,"body":"68656c6c6f2c207472616d650a"}}"#
+        )
+    );
+}
