@@ -1174,4 +1174,98 @@ mod tests {
         });
         assert_ne!(library.hash(), Library::alone(Type::default()).hash());
     }
+
+    /// The writing of a type that holds these fields, alone.
+    fn written(seq: Vec<Attr>) -> Vec<u8> {
+        let library = Library::alone(Type {
+            seq,
+            ..Type::default()
+        });
+        let tree = Tree::new(&library);
+        let mut writer = Writer {
+            tree: &tree,
+            ty: 0,
+            enums: &mut HashMap::new(),
+            writing: Writing::default(),
+            depth: 0,
+            given: 0,
+            deeper: VecDeque::new(),
+        };
+        writer.ty();
+        writer.writing.out
+    }
+
+    /// Where these bytes stand in a writing, each time they do.
+    fn places(writing: &[u8], of: &[u8]) -> Vec<usize> {
+        let starts = 0..writing.len().saturating_sub(of.len() - 1);
+        starts.filter(|&at| writing[at..].starts_with(of)).collect()
+    }
+
+    /// A text that the writing shows: no other eight bytes of it are these.
+    const LEAF: &[u8; 8] = b"the leaf";
+
+    /// A field that holds [`LEAF`] under `depth` texts inside one another,
+    /// itself included.
+    fn nested(depth: usize) -> Attr {
+        let leaf = What::Text(Text::Run {
+            set: crate::plan::ByteSet::EMPTY,
+            min: u64::from_le_bytes(*LEAF),
+            max: None,
+        });
+        let ahead = |what, _| What::Text(Text::Ahead(Box::new(what)));
+        Attr::new((1..depth).fold(leaf, ahead))
+    }
+
+    /// A field that the writing shows too.
+    const NEXT: &[u8] = b"the next field";
+
+    fn next() -> Attr {
+        Attr::new(What::Magic(NEXT.to_vec()))
+    }
+
+    /// The bound is on the texts of one field that are inside one another.
+    #[test]
+    fn text_is_written_where_it_stands_to_its_bound_and_after_its_type_beyond() {
+        let after = |depth| {
+            let writing = written(vec![nested(depth), next()]);
+            let (leaf, next) = (places(&writing, LEAF), places(&writing, NEXT));
+            assert_eq!((leaf.len(), next.len()), (1, 1), "{depth}");
+            leaf[0] > next[0]
+        };
+        for depth in [1, 2, MAX_TEXT_DEPTH - 1, MAX_TEXT_DEPTH] {
+            assert!(!after(depth), "{depth}");
+        }
+        for depth in [
+            MAX_TEXT_DEPTH + 1,
+            MAX_TEXT_DEPTH + 2,
+            2 * MAX_TEXT_DEPTH,
+            100,
+        ] {
+            assert!(after(depth), "{depth}");
+        }
+    }
+
+    /// Texts that follow one another are not inside one another: however
+    /// many a type has, each is written where it stands.
+    #[test]
+    fn texts_one_after_the_other_are_each_written_where_they_stand() {
+        // How many leaves are written before the field that follows them
+        // all, and how many there are.
+        let in_place = |mut seq: Vec<Attr>| {
+            seq.push(next());
+            let writing = written(seq);
+            let next = places(&writing, NEXT);
+            assert_eq!(next.len(), 1);
+            let leaves = places(&writing, LEAF);
+            let before = leaves.iter().filter(|&&leaf| leaf < next[0]).count();
+            (before, leaves.len())
+        };
+        // Fields of one type, each a text or texts down to the bound.
+        let fields = |count, depth| (0..count).map(|_| nested(depth)).collect::<Vec<_>>();
+        assert_eq!(in_place(fields(100, 1)), (100, 100));
+        assert_eq!(in_place(fields(3, MAX_TEXT_DEPTH)), (3, 3));
+        // Alternatives of one choice.
+        let choice = Attr::new(What::Text(Text::Choice(fields(100, 1))));
+        assert_eq!(in_place(vec![choice]), (100, 100));
+    }
 }
