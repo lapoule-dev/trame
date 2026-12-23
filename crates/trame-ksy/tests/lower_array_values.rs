@@ -343,7 +343,7 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
         refused(&showing(&fields, value, piece))
     };
     for (ty, value, construct) in [
-        // The order of strings and of bytes, and floats, are not kept.
+        // The order of strings and of bytes is not kept.
         (
             "type: strz\n    encoding: ASCII",
             "a.min",
@@ -360,7 +360,6 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
             "a.max",
             "expr/a float where an integer is wanted",
         ),
-        ("type: f4", "a.max.to_i", "expr/array: max of floats"),
         ("type: piece", "a.min", "expr/array: min of structures"),
         // What an array has no method for.
         ("type: u1", "a.sum", "expr/array: sum"),
@@ -674,13 +673,9 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("words[0]", "expr/string"),
         ("reals.first", "expr/a float where an integer is wanted"),
         ("both.last", "expr/a structure as a value"),
-        // The order of strings, and floats, are not worked out.
+        // The order of strings is not worked out.
         ("words.max", "expr/array: max of strings"),
         ("reals.min", "expr/a float where an integer is wanted"),
-        (
-            "reals.min.to_i",
-            "expr/element of a list of floats written out",
-        ),
         ("both.min", "expr/array: min of structures"),
         ("[[1], [2000]].max", "expr/array: max of arrays"),
         ("[n, \"a\"].min", "expr/array: min of strings"),

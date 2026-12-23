@@ -141,7 +141,9 @@ pub trait Env {
 
     /// Whether a list of numbers that is written out, each of which a byte
     /// holds, is bytes, as in a description of Kaitai. It is an array
-    /// otherwise, and the two are equal.
+    /// otherwise, and the two are equal. A list with a float among its
+    /// numbers is then one of floats too, and each of its integers the
+    /// nearest float; otherwise each number is what it is alone.
     fn lists_are_bytes(&self) -> bool {
         false
     }
@@ -168,7 +170,13 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         Expr::EnumLit { path, label } => env.enum_value(path, label)?,
         Expr::Array(items) => match env.lists_are_bytes().then(|| listed(items)).flatten() {
             Some(bytes) => Value::Bytes(bytes),
-            None => Value::Array(items.iter().map(seen).collect::<Result<_, _>>()?),
+            None => {
+                let items = items.iter().map(seen).collect::<Result<_, _>>()?;
+                Value::Array(match env.lists_are_bytes() {
+                    true => alike(items),
+                    false => items,
+                })
+            }
         },
         Expr::Unary(op, a) => unary(*op, seen(a)?)?,
         // `and`, `or` and `?:` only evaluate what they need.
@@ -231,6 +239,19 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
             Value::Str(text)
         }
     })
+}
+
+/// The items of a list that is written out, as Kaitai takes them: with a
+/// float among them, a whole number is the nearest float.
+fn alike(mut items: Vec<Value>) -> Vec<Value> {
+    if items.iter().any(|item| matches!(item, Value::Float(_))) {
+        for item in &mut items {
+            if let Value::Int(whole) = item {
+                *item = Value::Float(*whole as f64);
+            }
+        }
+    }
+    items
 }
 
 /// The bytes that a list of numbers is, when it is written out and each of

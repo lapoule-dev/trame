@@ -35,9 +35,8 @@
 //! or an integer where a float is, is refused each time it is handed.
 //!
 //! Refused as well: a float in an operation on bits or on conditions, a
-//! float seen as another type, any method of a float but `to_i`, an
-//! element of a list of floats written out, and `_` for a float that has
-//! no name.
+//! float seen as another type, any method of a float but `to_i`, and `_`
+//! for a float that has no name.
 //!
 //! # What `valid` says of a float
 //!
@@ -731,18 +730,16 @@ impl Lowerer<'_> {
             _ if self.float_inside(scope, expr) => self.bad(scope, WANTED),
             _ if !float => return None,
             _ if !open => self.bad(scope, WANTED),
-            Expr::Index(base, _) | Expr::Member(base, _) if matches!(**base, Expr::Array(_)) => {
-                self.bad(scope, "expr/element of a list of floats written out")
-            }
             Expr::Name(name) => self.named_float(scope, name),
-            // Written another way, it is the same float.
-            Expr::Member(base, name) => self.opening(scope, |lowerer, scope| {
-                lowerer.member(scope, expr, base, name)
-            }),
-            // The rule keeps the element as it does an integer.
-            Expr::Index(..) => {
-                self.opening(scope, |lowerer, scope| lowerer.element_of(scope, expr))
-            }
+            Expr::Index(..) | Expr::Member(..) => match self.float_listed(scope, expr) {
+                Some(value) => value,
+                // Written another way, or kept by the rule as an integer
+                // is, it is the same float.
+                None => self.opening(scope, |lowerer, scope| match expr {
+                    Expr::Member(base, name) => lowerer.member(scope, expr, base, name),
+                    _ => lowerer.element_of(scope, expr),
+                }),
+            },
             _ => return None,
         };
         Some(value)

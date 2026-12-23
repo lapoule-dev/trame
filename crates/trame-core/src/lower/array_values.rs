@@ -1,9 +1,9 @@
 //! Arrays as values: what is asked of an array as a whole.
 //!
-//! A plan keeps integers, and no array. What an expression asks of a whole
-//! array is one integer, and that is what a rule keeps.
+//! A plan keeps numbers, and no array. What an expression asks of a whole
+//! array is one number, and that is what a rule keeps.
 //!
-//! The least and the greatest element of an array of integers (`min`,
+//! The least and the greatest element of an array of numbers (`min`,
 //! `max`) are kept as the array is read: one slot for each that is asked
 //! for, set after each element to the better of what it held and that
 //! element. Asking is what makes the array keep it, the next time
@@ -20,6 +20,10 @@
 //! - While the array is read, they are those of the elements read so far,
 //!   as its size is: the element just read counts in `repeat-until` and in
 //!   what is checked of it, and not in what says how it is read.
+//! - Floats are kept in the same way, as floats of eight bytes. What is
+//!   not a number stands nowhere among others: an array of several floats
+//!   one of which is none has no least and no greatest, no match only where
+//!   Kaitai looks for it.
 //! - Numbers are compared as those they are, elements of eight bytes
 //!   without a sign included. Where an array may hold those and numbers
 //!   with a sign, by a choice of types, neither is kept.
@@ -57,12 +61,13 @@
 use crate::expr::Expr;
 use crate::model::{InstanceBody, Repeat};
 use crate::plan::build::{num, set, slot};
-use crate::plan::{Num, Op};
+use crate::plan::{Num, NumOp, Op};
 
 use super::Lowerer;
 use super::arrays::{Array, Pick, Stage};
 use super::casts::Cast;
 use super::fields::sort;
+use super::floats::worked;
 use super::names::Found;
 use super::paths::WHICH;
 use super::refusals::NOT_YET;
@@ -90,14 +95,14 @@ const OF_AN_ELEMENT: &str = "expr/element of an array that an element of an arra
 
 /// The least or the greatest element of an array.
 #[derive(Clone, Copy)]
-enum Extreme {
+pub(super) enum Extreme {
     Least,
     Greatest,
 }
 
 impl Extreme {
     /// The one that a method of an array asks for.
-    fn asked_by(name: &str) -> Option<Extreme> {
+    pub(super) fn asked_by(name: &str) -> Option<Extreme> {
         match name {
             "min" => Some(Extreme::Least),
             "max" => Some(Extreme::Greatest),
@@ -112,6 +117,18 @@ impl Extreme {
             Extreme::Least => format!("{place} least"),
             Extreme::Greatest => format!("{place} greatest"),
         }
+    }
+
+    /// Whether a float takes the place of the one that was kept so far, 1
+    /// or 0. What is not a number does, and nothing
+    /// takes its place after.
+    pub(super) fn floats(self, one: &Num, kept: &Num) -> Num {
+        let of = |op, a: &Num, b: &Num| worked(op, a.clone(), b.clone());
+        let better = match self {
+            Extreme::Least => of(NumOp::FLt, one, kept),
+            Extreme::Greatest => of(NumOp::FLt, kept, one),
+        };
+        worked(NumOp::Or, better, of(NumOp::FNe, one, one))
     }
 }
 
@@ -160,7 +177,8 @@ impl Lowerer<'_> {
     /// written.
     fn extreme(&mut self, scope: &mut Scope, array: &Array, extreme: Extreme, name: &str) -> Num {
         let attr = self.attr_at(array.owner, array.field);
-        if let Some(sort) = sort(&attr.what) {
+        // Floats are kept as integers are, where one is let through.
+        if let Some(sort) = self.not_kept(scope, &attr.what) {
             return self.bad(scope, not_kept(name, sort));
         }
         if signs_apart(&attr.what) {
@@ -186,7 +204,12 @@ impl Lowerer<'_> {
         self.changed |= self.kept.insert((scope.ty, kept_as));
         // An array with no element has neither.
         let count = self.part(scope, array.field, "size");
-        scope.demand(count.above(0), Vec::new());
+        scope.demand(count.clone().above(0), Vec::new());
+        if sort(&attr.what).is_some() {
+            // Among several, what is not a number has no place.
+            let alone = count.is(1);
+            scope.demand(slot(kept).f_is(slot(kept)) | alone, Vec::new());
+        }
         slot(kept)
     }
 
@@ -314,6 +337,7 @@ impl Lowerer<'_> {
             let first = self.name(scope, "_index").is(0);
             let attr = self.attr_at(scope.ty, scope.place());
             let better = match (extreme, read_unsigned(&attr.what)) {
+                _ if sort(&attr.what).is_some() => extreme.floats(&slot(value), &slot(kept)),
                 (Extreme::Least, false) => slot(value).below(slot(kept)),
                 (Extreme::Greatest, false) => slot(value).above(slot(kept)),
                 (Extreme::Least, true) => slot(value).u_below(slot(kept)),
@@ -519,15 +543,11 @@ impl Lowerer<'_> {
             if Some(place) == but || self.sort_of(scope, item).is_some() {
                 continue;
             }
-            // A number of a plan fails only in an operation that works it
-            // out: one that is not used is worked out for that alone.
-            match self.num(scope, item) {
-                Num::Const(_) | Num::Slot(_) => {}
-                value => {
-                    let spare = *spare.get_or_insert_with(|| scope.borrow());
-                    scope.before.push(set(spare, value));
-                }
-            }
+            let value = match self.is_float(scope, item) {
+                true => self.real(scope, item),
+                false => self.num(scope, item),
+            };
+            worked_alone(scope, &mut spare, value);
         }
     }
 
@@ -567,9 +587,19 @@ fn which_at(place: usize) -> String {
 
 /// What stands for an element that a list does not have: no match where it
 /// is looked for.
-fn missing(scope: &mut Scope) -> Num {
+pub(super) fn missing(scope: &mut Scope) -> Num {
     scope.demand(num(0), Vec::new());
     num(0)
+}
+
+/// Works out a number that is not used: a number of a plan fails only in an
+/// operation that works it out. `spare` is the slot that takes all of them,
+/// once there is one.
+pub(super) fn worked_alone(scope: &mut Scope, spare: &mut Option<usize>, value: Num) {
+    if !matches!(value, Num::Const(_) | Num::Slot(_)) {
+        let spare = *spare.get_or_insert_with(|| scope.borrow());
+        scope.before.push(set(spare, value));
+    }
 }
 
 /// Why the least or the greatest of an array is not kept: its elements are
