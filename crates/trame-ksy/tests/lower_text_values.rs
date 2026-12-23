@@ -1192,3 +1192,21 @@ fn what_is_done_with_bytes_of_another_structure_is_refused_by_what_it_is() {
     assert!(!read(b"xy\x01xy\x02"));
     assert!(!read(b"yy\x01wy\x02"));
 }
+
+#[test]
+fn a_list_of_bytes_gives_its_elements_as_a_list_of_numbers_does() {
+    // A list of nothing but bytes is bytes for Kaitai. Its element at a
+    // place that is read is found as that of any list written out.
+    let rest = "seq:\n  - id: kind\n    type: s1\n  - id: n\n    type: u1\n  - id: body\n    size: '[3, 1, 0, 2][kind]'\n";
+    let lowered = lowered(&described(rest));
+    let read = |input: &[u8]| data_of(&lowered, input);
+    assert_eq!(
+        read(&[0, 9, 1, 2, 3]),
+        r#"{"kind":0,"n":9,"body":"010203"}"#
+    );
+    assert_eq!(read(&[2, 9]), r#"{"kind":2,"n":9,"body":""}"#);
+    assert_eq!(read(&[3, 9, 1, 2]), r#"{"kind":3,"n":9,"body":"0102"}"#);
+    // A place that the list does not have is no match.
+    assert_eq!(read(&[4, 9]), "no match");
+    assert_eq!(read(&[-1i8 as u8, 9]), "no match");
+}
