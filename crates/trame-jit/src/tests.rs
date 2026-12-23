@@ -26,11 +26,22 @@ const JSON: &[u8] = include_bytes!("../../trame-core/tests/data/sample.json");
 const COMPACT_JSON: &[u8] = include_bytes!("../../trame-core/tests/data/compact.json");
 const YAML: &[u8] = include_bytes!("../../trame-core/tests/data/sample.yaml");
 const LICENCE: &[u8] = include_bytes!("../../../LICENSE");
+const ZIP: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.zip");
 
-const SAMPLES: [&[u8]; 8] = [PNG, WAV, JPEG, BASE64, JSON, COMPACT_JSON, YAML, LICENCE];
+const SAMPLES: [&[u8]; 9] = [
+    PNG,
+    WAV,
+    JPEG,
+    BASE64,
+    JSON,
+    COMPACT_JSON,
+    YAML,
+    LICENCE,
+    ZIP,
+];
 
 /// Each known plan with a file it matches.
-fn known_plans() -> [(Plan, &'static [u8]); 7] {
+fn known_plans() -> [(Plan, &'static [u8]); 8] {
     [
         (known::png(), PNG),
         (known::riff(), WAV),
@@ -39,6 +50,7 @@ fn known_plans() -> [(Plan, &'static [u8]); 7] {
         (known::json(), JSON),
         (known::yaml(), YAML),
         (known::ascii_lines(), LICENCE),
+        (known::zip(), ZIP),
     ]
 }
 
@@ -710,6 +722,11 @@ fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
             Op::Ahead(body) => Op::Ahead(boxed(body)),
             Op::Not(body) => Op::Not(boxed(body)),
             Op::Also(body) => Op::Also(boxed(body)),
+            Op::At { pos, end, body } => Op::At {
+                pos: pos.clone(),
+                end: end.clone(),
+                body: boxed(body),
+            },
             Op::Call { rule, args, into } => Op::Call {
                 rule: place[*rule],
                 args: args.clone(),
@@ -1108,6 +1125,101 @@ fn reading_again_keeps_its_spans_and_does_not_move() {
     assert_eq!(found(&plan, b"ac"), Some((1, vec![(1, 0, 1)])));
     let plan = one(0, seq([many(also(field(0, skip(1)))), field(1, skip(1))]));
     assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1)])));
+}
+
+#[test]
+fn reading_somewhere_else_keeps_its_spans_and_does_not_move() {
+    let found = |plan: &Plan, input: &[u8]| {
+        let program = Program::compile(plan).unwrap();
+        agree(plan, &program, input, &|| format!("{plan:?}"));
+        program.run(input).unwrap().map(|parsed| {
+            let spans = parsed.spans.iter();
+            let spans: Vec<_> = spans
+                .map(|span| (span.field, span.start, span.end, span.inside))
+                .collect();
+            (parsed.end, spans)
+        })
+    };
+    let whole = || Num::Pos + Num::Left;
+    let body = seq([at(3, whole(), field(0, lit(b"de"))), field(1, lit(b"ab"))]);
+    let plan = one(0, body);
+    let spans = vec![(0, 3, 5, 0), (1, 0, 2, 0)];
+    assert_eq!(found(&plan, b"abcde"), Some((2, spans)));
+    assert_eq!(found(&plan, b"abcdx"), None);
+    // Its view ends at `end`, and what is left is counted to there.
+    let inside = |end: i64, body: Op| found(&one(0, at(3, end, body)), b"abcde");
+    let nothing = Some((0, Vec::new()));
+    assert_eq!(inside(4, lit(b"de")), None);
+    assert_eq!(inside(4, lit(b"d")), nothing);
+    assert_eq!(inside(4, seq([skip(1), end()])), nothing);
+    assert_eq!(inside(5, seq([skip(1), end()])), None);
+    assert_eq!(
+        inside(5, check((Num::Pos * 10 + Num::Left).is(32))),
+        nothing
+    );
+    // Each way of reading is bounded by it: one byte, a run, a primitive,
+    // several bytes at once.
+    let digits = ByteSet::span(b'0', b'9');
+    let read = |end: i64, body: Op| {
+        let plan = one(0, at(1, end, field(0, body)));
+        found(&plan, b"x12345678901234567890").map(|(_, spans)| spans[0].2)
+    };
+    assert_eq!(read(3, bytes(digits)), Some(3));
+    assert_eq!(read(20, bytes(digits)), Some(20));
+    assert_eq!(read(1, byte(digits)), None);
+    assert_eq!(read(2, byte(digits)), Some(2));
+    assert_eq!(read(4, prim(Prim::U32Le)), None);
+    assert_eq!(read(5, prim(Prim::U32Le)), Some(5));
+    assert_eq!(read(9, lit(b"123456789")), None);
+    assert_eq!(read(10, lit(b"123456789")), Some(10));
+    // 0 <= pos <= end <= the length of the input, or it fails.
+    let placed = |pos: i64, end: i64| found(&one(0, at(pos, end, seq([]))), b"abcde");
+    for (pos, end) in [(0, 0), (0, 5), (5, 5), (2, 2)] {
+        assert_eq!(placed(pos, end), nothing, "{pos} {end}");
+    }
+    let outside = [
+        (3, 2),
+        (0, 6),
+        (6, 6),
+        (-1, 5),
+        (-2, -1),
+        (0, -1),
+        (i64::MIN, i64::MAX),
+        (0, i64::MAX),
+        (i64::MAX, i64::MIN),
+    ];
+    for (pos, end) in outside {
+        assert_eq!(placed(pos, end), None, "{pos} {end}");
+    }
+    // Outside the view it is in, which is the same after; and through a
+    // call, where another unit reads in the view it was handed.
+    let out = seq([at(3, 5, call(1, [])), field(1, skip(Num::Left))]);
+    let plan = rules(vec![
+        (0, 0, seq([sub(2, out), skip(3)])),
+        (0, 0, field(0, skip(Num::Left))),
+    ]);
+    let spans = vec![(0, 3, 5, 0), (1, 0, 2, 0)];
+    assert_eq!(found(&plan, b"abcde"), Some((5, spans)));
+    // Under what catches a failure, with a slot that it sets, and in a
+    // round that it does not move.
+    let tried = seq([at(1, 2, field(0, lit(b"b"))), lit(b"x")]);
+    let plan = one(0, choice([tried, field(1, lit(b"a"))]));
+    assert_eq!(found(&plan, b"ab"), Some((1, vec![(1, 0, 1, 0)])));
+    let plan = one(1, seq([at(1, 2, set(0, 2)), field(0, skip(slot(0)))]));
+    assert_eq!(found(&plan, b"abc"), Some((2, vec![(0, 0, 2, 0)])));
+    let rounds = many(at(0, 1, field(0, skip(1))));
+    let plan = one(0, seq([rounds, field(1, skip(1))]));
+    assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1, 0)])));
+    // A field found there is inside the field that was being read.
+    let plan = one(0, field(0, seq([skip(1), at(3, 5, field(1, skip(2)))])));
+    let spans = vec![(0, 0, 1, 1), (1, 3, 5, 0)];
+    assert_eq!(found(&plan, b"abcde"), Some((1, spans)));
+    // A rule that reads itself there never moves: it is stopped by depth,
+    // by both engines.
+    let forever = one(0, at(0, 0, call(0, [])));
+    let program = Program::compile(&forever).unwrap();
+    assert_eq!(program.run(b""), Err(Error::TooDeep));
+    assert_eq!(program.run(b""), run(&forever, b""));
 }
 
 /// The plan with what one of its rules gives back.
@@ -1569,7 +1681,7 @@ impl Draw<'_> {
                 .map(|_| draw.op(inner))
                 .collect::<Vec<_>>()
         };
-        match self.rng.below(12) {
+        match self.rng.below(13) {
             0 | 1 => Op::Seq(several(self)),
             2 => Op::Choice(several(self)),
             3 => Op::Many {
@@ -1612,6 +1724,27 @@ impl Draw<'_> {
             7 => Op::Ahead(Box::new(self.op(inner))),
             8 => Op::Not(Box::new(self.op(inner))),
             10 => Op::Also(Box::new(self.op(inner))),
+            11 => {
+                // Most often a place near the start, in a view that ends
+                // where this one does; sometimes any two numbers.
+                let near = Num::Const(self.rng.below(5) as i64);
+                let whole = Num::Bin(NumOp::Add, Box::new(Num::Pos), Box::new(Num::Left));
+                let pos = if self.rng.one_in(4) {
+                    self.num(1)
+                } else {
+                    near
+                };
+                let end = if self.rng.one_in(4) {
+                    self.num(1)
+                } else {
+                    whole
+                };
+                Op::At {
+                    pos,
+                    end,
+                    body: Box::new(self.op(inner)),
+                }
+            }
             9 => {
                 let rule = self.rng.below(self.params.len());
                 let args = (0..self.params[rule]).map(|_| self.num(1)).collect();

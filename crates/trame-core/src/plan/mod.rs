@@ -17,7 +17,9 @@
 //!   failure: they put the position and the list of spans back as they
 //!   were. Slots are not put back.
 //! - A **view** is the range of bytes an operation may read. [`Op::Sub`]
-//!   narrows it for its body.
+//!   narrows it for its body. [`Op::At`] gives its body another one,
+//!   anywhere in the input: it is the one operation that reads outside the
+//!   view it is in.
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
@@ -25,6 +27,8 @@
 //!   the spans after it are inside it: the list is a tree.
 //! - Spans may share bytes: [`Op::Also`] reads bytes that what follows it
 //!   reads again, and keeps the fields found both times.
+//! - A span inside another is a field found while the other was read: with
+//!   [`Op::At`] its bytes may be anywhere else.
 //! - A rule that matches gives numbers back to the rule that called it:
 //!   [`Rule::gives`], worked out where the rule ends. The call keeps those
 //!   it has a slot for.
@@ -122,6 +126,11 @@ pub enum Op {
     /// Matches where the body matches, without moving, and keeps the fields
     /// the body found: what follows reads the same bytes again.
     Also(Box<Op>),
+    /// Matches where the body matches somewhere else: from `pos`, in a view
+    /// that ends at `end`, both counted from the start of the input. Does
+    /// not move, and keeps the fields the body found. Fails unless
+    /// `0 <= pos <= end` and `end` is in the input.
+    At { pos: Num, end: Num, body: Box<Op> },
     /// Another rule, with its arguments. `into` has a place for each number
     /// the rule gives back: the slot that takes it, or nothing.
     Call {
@@ -149,7 +158,7 @@ impl Op {
             Op::Seq(items) | Op::Choice(items) => deepest(items),
             Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
             Op::Ahead(body) | Op::Not(body) | Op::Also(body) => body.nesting(),
-            Op::Field { body, .. } => body.nesting(),
+            Op::Field { body, .. } | Op::At { body, .. } => body.nesting(),
             Op::Switch { cases, default, .. } => {
                 let of_cases = cases
                     .iter()
@@ -218,6 +227,11 @@ impl Op {
             Op::Ahead(body) => Op::Ahead(boxed(body)),
             Op::Not(body) => Op::Not(boxed(body)),
             Op::Also(body) => Op::Also(boxed(body)),
+            Op::At { pos, end, body } => Op::At {
+                pos: pos.clone(),
+                end: end.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)

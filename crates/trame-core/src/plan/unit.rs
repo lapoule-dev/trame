@@ -227,6 +227,12 @@ impl Writing {
                 self.tag(18);
                 self.op(body);
             }
+            Op::At { pos, end, body } => {
+                self.tag(21);
+                self.num(pos);
+                self.num(end);
+                self.op(body);
+            }
         }
     }
 
@@ -410,6 +416,12 @@ mod tests {
             call_into(0, [], [None, Some(0)]),
             call_into(0, [num(1)], [None]),
         ]);
+        bodies.extend([
+            at(0, 1, end()),
+            at(1, 1, end()),
+            at(0, 2, end()),
+            at(0, 1, seq([])),
+        ]);
         bodies
     }
 
@@ -463,14 +475,15 @@ mod tests {
         // What was written before an operation was added is written as it
         // was: a new operation only adds keys.
         let mut bodies = different_bodies();
-        let mut added = bodies.split_off(bodies.len() - 8);
+        let mut added = bodies.split_off(bodies.len() - 12);
         let everything = rule(1, 4, seq(bodies.clone()));
         assert_eq!(
             everything.unit().key.to_string(),
             "07f0cb948803d427091a5074bfe3fd9c4955b629b81306d752900693f0806c7d"
         );
         // With `Op::Also`.
-        let calls = added.split_off(2);
+        let mut calls = added.split_off(2);
+        let elsewhere = calls.split_off(6);
         bodies.extend(added);
         assert_eq!(
             rule(1, 4, seq(bodies.clone())).unit().key.to_string(),
@@ -480,11 +493,17 @@ mod tests {
         bodies.extend(calls);
         let giving = Rule {
             gives: vec![num(1), slot(0)],
-            ..rule(1, 4, seq(bodies))
+            ..rule(1, 4, seq(bodies.clone()))
         };
         assert_eq!(
             giving.unit().key.to_string(),
             "23dfa52e2eba660166ffde07161debb8d2f34bd877bcc805720e6e4a806efedf"
+        );
+        // With `Op::At`.
+        bodies.extend(elsewhere);
+        assert_eq!(
+            rule(1, 4, seq(bodies)).unit().key.to_string(),
+            "6814ba08eb5e12af718ebf05afa91837110ff28f1f9598233e151645502cc077"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

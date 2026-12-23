@@ -1,7 +1,7 @@
 """Writes the sample files of this directory.
 
-Every file comes out of a real encoder: zlib, wave, json and base64 from the
-Python 3 standard library, Pillow for JPEG and PyYAML for YAML. Run it as
+Every file comes out of a real encoder: zlib, wave, zipfile, json and base64
+from the Python 3 standard library, Pillow for JPEG and PyYAML for YAML. Run it as
 `python3 make.py` from this directory. The files are committed, so the tests
 do not need Python.
 
@@ -9,7 +9,7 @@ The committed files were written by Python 3.13.18, Pillow 13.0.0 and PyYAML
 6.0.3. Another version of Pillow may encode the JPEG differently: the tests
 state what they expect of each file, segment by segment.
 """
-import base64, io, json, struct, wave, zlib
+import base64, io, json, struct, wave, zipfile, zlib
 
 import yaml
 from PIL import Image
@@ -35,6 +35,19 @@ with wave.open(out, "wb") as w:
     w.setframerate(44100)
     w.writeframes(struct.pack("<8h", 0, -1, 1000, -1000, 32767, -32768, 12, -12))
 open("tiny.wav", "wb").write(out.getvalue())
+
+# Two members at a fixed date, one stored and one deflated: the directory at
+# the end of the file says where each one starts.
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr(zipfile.ZipInfo("hello.txt", date_time=(1980, 1, 1, 0, 0, 0)), b"hello, trame\n")
+    packed = zipfile.ZipInfo("dir/rows.bin", date_time=(1980, 1, 1, 0, 0, 0))
+    # An extra field and a comment of different lengths: whoever reads the
+    # directory has to step over both.
+    packed.extra = b"tr\x02\x00ok"
+    packed.comment = b"rows"
+    z.writestr(packed, rows * 8, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+open("tiny.zip", "wb").write(out.getvalue())
 
 # A picture with enough detail for the scan to hold stuffed 0xff bytes, and
 # restart markers so that the scan holds markers that do not end it.
