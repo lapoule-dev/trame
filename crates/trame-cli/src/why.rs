@@ -282,4 +282,50 @@ mod tests {
             assert_eq!(said(why, at), words);
         }
     }
+
+    /// A real ZIP whose last record gives its directory a place that ends
+    /// past the file: that is what is wrong with the place, wherever it
+    /// starts. The plan is the layout of a ZIP written by hand, which reads
+    /// the directory where the last record says it is.
+    #[test]
+    fn a_place_that_ends_past_the_file_is_said_by_where_it_ends() {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
+        let zip = std::fs::read(format!("{data}/tiny.zip")).unwrap();
+        let plan = trame_core::plan::known::zip();
+        let field = |name: &String| Field {
+            name: name.clone(),
+            reading: Reading::Structure,
+            names: None,
+            instance: None,
+        };
+        let lowered = Lowered {
+            fields: plan.fields.iter().map(field).collect(),
+            plan,
+            enums: Vec::new(),
+            unread: Vec::new(),
+        };
+        let explained = |zip: &[u8]| {
+            let (answer, stopped) = trame_core::plan::run_explained(&lowered.plan, zip);
+            assert!(answer.is_ok());
+            stopped.map(|stopped| Why::new(&lowered, &stopped, zip).lines())
+        };
+        assert_eq!(explained(&zip), None);
+        // The last record is the last 22 bytes: 12 bytes into it, how many
+        // bytes the directory takes, then where it starts.
+        let record = zip.len() - 22;
+        let said = |start: u32, size: u32| {
+            let mut zip = zip.clone();
+            zip[record + 12..record + 16].copy_from_slice(&size.to_le_bytes());
+            zip[record + 16..record + 20].copy_from_slice(&start.to_le_bytes());
+            explained(&zip).expect("a reason")
+        };
+        let past = "at byte 0, after last: directory is read up to byte 300, \
+                    past the end of the file at byte 270";
+        // From the first byte of the file.
+        assert_eq!(said(0, 300), [past]);
+        // No byte, where the file has none.
+        assert_eq!(said(300, 0), [past]);
+        // And from inside the file.
+        assert_eq!(said(125, 175), [past]);
+    }
 }
