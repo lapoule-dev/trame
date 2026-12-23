@@ -43,7 +43,8 @@
 //! assert!(!functions.has("point"));
 //! ```
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use super::function::{Arg, Broken, Functions, guarded};
@@ -69,9 +70,12 @@ pub trait Reader {
     }
 
     /// How many steps making it from its arguments is worth, when that is
-    /// more than keeping them: a run takes them once for each list of
-    /// arguments, however many times it reads with it. The arguments may
-    /// come from the file, and nothing else counts how many there are.
+    /// more than keeping them. The arguments may come from the file, and
+    /// nothing else counts how many there are.
+    ///
+    /// A run takes them each time it makes one, and keeps what it made: it
+    /// reads with it again wherever the arguments are the same. It keeps
+    /// [`MOST_MADE`] of them, of every type, then starts to keep them anew.
     fn making(&self) -> u64 {
         0
     }
@@ -117,8 +121,9 @@ impl Functions {
     /// These, and one more that reads a type, by the name that descriptions
     /// give it: `hello_world`, or the whole path as it is written,
     /// `other::nested`. `make` is called with the arguments each time the
-    /// type is to be read, and what it makes is asked once. A type that is
-    /// there already takes the new function.
+    /// type is to be read, and what it makes is asked once, unless making it
+    /// takes steps ([`Reader::making`]). A type that is there already takes
+    /// the new function.
     pub fn with_type(
         mut self,
         name: &str,
@@ -148,25 +153,53 @@ impl Functions {
             return Err(Broken::TypeNotGiven(name.into()));
         };
         guarded(name, || {
+            if let Some(reader) = made.of(name, args) {
+                return reader.read_within(bytes, left);
+            }
             let reader = make(args)?;
             let making = reader.making();
-            if making > 0 && made.is_new(name, args) {
-                let more = left.steps.checked_sub(making);
-                left.steps = more.unwrap_or(0);
-                more.ok_or_else(|| NotRead::GaveUp("no step is left to make it".into()))?;
+            if making == 0 {
+                return reader.read_within(bytes, left);
             }
-            reader.read_within(bytes, left)
+            let more = left.steps.checked_sub(making);
+            left.steps = more.unwrap_or(0);
+            more.ok_or_else(|| NotRead::GaveUp("no step is left to make it".into()))?;
+            made.keep(name, args, reader).read_within(bytes, left)
         })
     }
 }
 
-/// What a run made that takes steps to make ([`Reader::making`]).
-#[derive(Debug, Default)]
-pub(super) struct Made(HashSet<String>);
+/// How many readers that take steps to make a run keeps.
+pub const MOST_MADE: usize = 256;
+
+/// What a run made that takes steps to make ([`Reader::making`]): by the
+/// name of the type, then by the arguments, as they are written.
+#[derive(Default)]
+pub(super) struct Made {
+    kept: HashMap<String, HashMap<String, Box<dyn Reader>>>,
+    count: usize,
+}
+
+impl fmt::Debug for Made {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} readers", self.count)
+    }
+}
 
 impl Made {
-    /// Whether it is the first time for these arguments.
-    fn is_new(&mut self, name: &str, args: &[Arg<'_>]) -> bool {
-        self.0.insert(format!("{name}{args:?}"))
+    fn of(&self, name: &str, args: &[Arg<'_>]) -> Option<&dyn Reader> {
+        let of = self.kept.get(name)?;
+        of.get(&format!("{args:?}")).map(Box::as_ref)
+    }
+
+    /// Keeps one that is not there yet.
+    fn keep(&mut self, name: &str, args: &[Arg<'_>], reader: Box<dyn Reader>) -> &dyn Reader {
+        if self.count == MOST_MADE {
+            *self = Made::default();
+        }
+        self.count += 1;
+        let of = self.kept.entry(name.into()).or_default();
+        let kept = of.entry(format!("{args:?}")).or_insert(reader);
+        &**kept
     }
 }

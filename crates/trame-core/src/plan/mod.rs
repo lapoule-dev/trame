@@ -154,7 +154,7 @@ pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
 pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
-pub use reader::{Left, NotRead, Reader};
+pub use reader::{Left, MOST_MADE, NotRead, Reader};
 pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Ready, Span, Work, most_steps, run, run_bounded,
     run_counted, run_with,

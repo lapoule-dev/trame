@@ -2,11 +2,14 @@
 //! own: the steps it takes, how deep it may go, and what making it for its
 //! arguments costs.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use trame_core::found::Found;
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    Broken, Error, Functions, Given, Left, MAX_DEPTH, Num, Op, Plan, Reader, Ready, Rule,
-    most_steps, run_explained_with, run_with,
+    Broken, Error, Functions, Given, Left, MAX_DEPTH, MOST_MADE, Num, Op, Plan, Reader, Ready,
+    Rule, most_steps, run_explained_with, run_with,
 };
 
 fn one(body: Op) -> Plan {
@@ -170,4 +173,33 @@ fn what_takes_steps_to_make_is_counted_once_for_its_arguments() {
     let gone = run_with(&one(read("gone", num(0))), b"a", 9, &functions).0;
     let missing = Broken::TypeNotGiven("gone".into());
     assert_eq!(gone, Err(Error::Function(missing)));
+}
+
+#[test]
+fn what_takes_steps_to_make_is_kept_by_the_run_up_to_a_bound() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let functions = Functions::new().with_type("made", move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(Made))
+    });
+    // A type for each byte, handed where it stands among so many of them.
+    let ran = |among: usize, times: usize| {
+        let at = Num::Pos % num(among as i64);
+        let read = many(typed("made", [Given::Int(at)], [], skip(Num::Left)));
+        asked.store(0, Ordering::Relaxed);
+        let input = vec![0; times];
+        let (answer, _, steps) = run_with(&one(read), &input, 1 << 20, &functions);
+        assert_eq!(answer.unwrap().unwrap().end, times);
+        (asked.load(Ordering::Relaxed), steps)
+    };
+    let times = 3 * MOST_MADE;
+    // Each is made once, for the run: another makes it again.
+    let (made, once) = ran(1, times);
+    assert_eq!((made, ran(1, times)), (1, (1, once)));
+    let more = |made: usize| once + 100 * (made as u64 - 1);
+    assert_eq!(ran(MOST_MADE, times), (MOST_MADE, more(MOST_MADE)));
+    // One more, and each is gone when it is asked for again: it is made
+    // again, and counted again. It is asked at the end too.
+    assert_eq!(ran(MOST_MADE + 1, times), (times + 1, more(times + 1)));
 }
