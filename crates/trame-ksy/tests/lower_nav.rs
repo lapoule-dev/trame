@@ -886,3 +886,99 @@ types:
         );
     }
 }
+
+/// A tag whose body goes on for as long as the tag says: the body asks
+/// the first type for the tag that it is part of.
+fn tagged(size: &str, more: &str) -> String {
+    format!(
+        "
+meta:
+  id: t
+seq:
+  - id: tag
+    type: tag
+{more}types:
+  tag:
+    seq:
+      - id: len
+        type: u1
+      - id: body
+        type: body
+      - id: after
+        type: u1
+  body:
+    seq:
+      - id: kind
+        type: u1
+      - id: rest
+        size: {size}
+"
+    )
+}
+
+#[test]
+fn a_structure_is_named_through_the_field_that_holds_it_while_it_is_read() {
+    // The length is that of the tag being read: nothing of the first type
+    // is read whole yet.
+    let source = tagged("_root.tag.len - _io.pos", "");
+    assert_eq!(
+        read(&source, &[5, 9, 1, 2, 3, 7]),
+        r#"{"tag":{"len":5,"body":{"kind":9,"rest":"010203"},"after":7}}"#
+    );
+    assert_eq!(
+        read(&source, &[2, 9, 7]),
+        r#"{"tag":{"len":2,"body":{"kind":9,"rest":""},"after":7}}"#
+    );
+    assert_eq!(read(&source, &[9, 9, 1, 2, 3, 7]), "no match");
+    // The same through the parent, from the type the field reads and from
+    // a type under it.
+    let source = tagged("_parent.body.kind", "");
+    assert_eq!(
+        read(&source, &[5, 2, 1, 2, 7]),
+        r#"{"tag":{"len":5,"body":{"kind":2,"rest":"0102"},"after":7}}"#
+    );
+    let source = tagged("_parent._parent.tag.len", "");
+    assert_eq!(
+        read(&source, &[2, 9, 1, 2, 7]),
+        r#"{"tag":{"len":2,"body":{"kind":9,"rest":"0102"},"after":7}}"#
+    );
+}
+
+#[test]
+fn a_structure_named_through_its_holder_has_only_what_is_read_so_far() {
+    // What comes after in the structure is not read yet, there as
+    // anywhere.
+    let refusals = refused(&tagged("_root.tag.after", ""));
+    assert_eq!(refusals, ["t::tag/body: expr/field that is not read yet"]);
+    // The structure itself is not a number.
+    let refusals = refused(&tagged("_root.tag", ""));
+    assert_eq!(refusals, ["t/tag: expr/a structure as a value"]);
+}
+
+#[test]
+fn a_type_that_two_fields_read_is_not_named_through_one_of_them() {
+    // In the second tag the name is the first, which is read whole: in
+    // the first it is not read yet, and one rule reads both.
+    let other = "  - id: other\n    type: tag\n";
+    let refusals = refused(&tagged("_root.tag.len - 1", other));
+    assert_eq!(refusals, ["t/tag: expr/field that is not read yet"]);
+    // Nor a type read several times by one field, whose name is a list.
+    let source = tagged("_root.tag.len - 1", "").replace(
+        "    type: tag\n",
+        "    type: tag\n    repeat: expr\n    repeat-expr: 2\n",
+    );
+    assert_eq!(refused(&source), ["t/tag: expr/array: len"]);
+    // A field that reads a choice of types does not name one type.
+    let source = tagged("_root.tag.len - 1", "").replace(
+        "    type: tag\n",
+        "    type:\n      switch-on: 1\n      cases:\n        1: tag\n",
+    );
+    let refusals = refused(&source);
+    assert_eq!(refusals, ["t/tag: expr/field of a choice of types"]);
+    // A parent that a key names is not the structure that reads.
+    let keyed = tagged("_parent.body.kind", "").replace(
+        "        type: body\n",
+        "        type: body\n        parent: _root\n",
+    );
+    assert_eq!(refused(&keyed), ["t/tag: expr/name not found"]);
+}
