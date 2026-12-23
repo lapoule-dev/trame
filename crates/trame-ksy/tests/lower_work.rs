@@ -446,10 +446,81 @@ fn the_steps_of_conditions_grow_as_their_number() {
 
 #[test]
 fn a_step_is_counted_for_each_instance_read() {
-    // Each instance is a try more, which writes everything again, and in
-    // each try a step for each instance it reads.
+    // The instances are read in one try, which writes the plan twice. An
+    // instance is 12 steps there, one of them each time it is read, and
+    // one more each time it finds where its stream starts among what the
+    // rule is given: the first one read asks for it, and has nothing to
+    // compare it with.
     let taken = |count: usize| steps(&placed(count, 1, "V"));
-    assert_eq!([taken(1), taken(2), taken(3)], [18, 30, 42]);
+    assert_eq!([taken(1), taken(2), taken(3)], [19, 33, 47]);
+}
+
+/// A structure that takes `count` values of the one that holds it, and
+/// names each `times` times.
+fn handed(count: usize, times: usize) -> String {
+    let mut source = "meta:\n  id: t\nseq:\n".to_string();
+    for at in 0..count {
+        source += &format!("  - id: a{at}\n    type: u1\n");
+    }
+    source += "  - id: inner\n    type: s\ntypes:\n  s:\n    seq:\n";
+    for _ in 0..times {
+        for at in 0..count {
+            source += &format!("      - size: _root.a{at}\n");
+        }
+    }
+    source
+}
+
+#[test]
+fn a_step_is_counted_for_each_value_that_one_handed_is_compared_with() {
+    // The steps that the `count`th value adds, for 2 values to 6.
+    let more = |times: usize| -> Vec<usize> {
+        let taken: Vec<usize> = (1..=6).map(|count| steps(&handed(count, times))).collect();
+        taken.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    };
+    // The plan is written three times. A value more is 18 steps whatever
+    // their number. The first time, the structure asks for it, and
+    // compares it with the others: `count - 1` steps. Each of the two
+    // other times, it finds it among those it is given, after `count` of
+    // them, and the structure that holds it hands it: a step, and one for
+    // each of those handed before it.
+    let once: Vec<usize> = (2..=6).map(|count| 18 + (count - 1) + 4 * count).collect();
+    assert_eq!(more(1), once);
+    assert_eq!(more(1), [27, 32, 37, 42, 47]);
+    // Named once more, it is a field more, 3 steps each time, and is
+    // found once more each time among those the structure is given.
+    let again: Vec<usize> = (2..=6).map(|count| 9 + 3 * count).collect();
+    let twice: Vec<usize> = more(2)
+        .iter()
+        .zip(once)
+        .map(|(two, one)| two - one)
+        .collect();
+    assert_eq!(twice, again);
+}
+
+/// A structure that takes two values of the one that holds it: the value
+/// `q`, which is written so, and a field. It names `q` first, or last.
+fn taken_with(q: &str, first: bool) -> String {
+    let head = "meta:\n  id: t\nseq:\n  - id: a0\n    type: u1\n  - id: a1\n    type: u1\n";
+    let inner = "  - id: inner\n    type: s\n";
+    let fields = match first {
+        true => "      - size: _root.q\n      - size: _root.a1\n",
+        false => "      - size: _root.a1\n      - size: _root.q\n",
+    };
+    format!("{head}{inner}instances:\n  q:\n    value: '{q}'\ntypes:\n  s:\n    seq:\n{fields}")
+}
+
+#[test]
+fn a_value_handed_is_compared_with_those_before_it_and_no_more() {
+    // A value that divides is handed with whether it is there, which is
+    // looked for as the value is and found where it is: after one
+    // comparison when the value was handed first, after two when it was
+    // the second.
+    let (first, last) = (taken_with("8 / a0", true), taken_with("8 / a0", false));
+    assert_eq!([steps(&first), steps(&last)], [83, 84]);
+    // One that is always there is handed alone, in whichever order.
+    let (first, last) = (taken_with("a0 + 1", true), taken_with("a0 + 1", false));
+    assert_eq!(steps(&first), steps(&last));
 }
 
 #[test]

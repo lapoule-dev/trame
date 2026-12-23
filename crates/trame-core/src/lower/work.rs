@@ -16,6 +16,12 @@
 //! lowering does little else than write numbers, and what it does besides
 //! for one of them does not grow with what is written.
 //!
+//! One thing does: a rule that takes values from outside is handed each
+//! of them wherever it is called, and each is looked for among the
+//! others, where the rule asks for it and where it is handed. So a step
+//! is counted for each value handed, and one for each value that it is
+//! compared with, there and where it is asked for.
+//!
 //! [`lower`](super::lower) writes the plan several times: once for each
 //! try of the instances it reads. A try takes [`MAX_TRY`] steps at most,
 //! and all of them together [`MAX_WORK`]. A try that would pass either
@@ -37,16 +43,16 @@ use super::{Lowerer, Unsupported, unsupported};
 /// again ends in about half a second, and in a few seconds where the
 /// compiler was not asked for speed, which is where the tests of the bound
 /// run. Of the descriptions of Kaitai's gallery, the one that takes the
-/// most, `executable/elf` with its 29 tries, takes less than a twentieth
-/// of it.
+/// most, `executable/elf` with its 29 tries, takes less than a tenth of
+/// it.
 pub const MAX_WORK: usize = 1 << 22;
 
 /// Steps one try may take: one writing of the plan until its values
 /// settle. Eight tries that each take it all are what a lowering may take.
 ///
-/// The try of the gallery that takes the most, of `ml/gguf`, takes about a
-/// fifth of it, and the next one less than a tenth; no description of
-/// Kaitai's test suite takes a thousand steps in a try.
+/// The try of the gallery that takes the most, of `ml/gguf`, takes less
+/// than a tenth of it; no description of Kaitai's test suite takes two
+/// thousand steps in a try.
 pub const MAX_TRY: usize = MAX_WORK / 8;
 
 /// How the bound that a try met is named: its own, or what was left of
