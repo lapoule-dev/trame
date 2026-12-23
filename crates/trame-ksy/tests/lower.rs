@@ -1222,6 +1222,225 @@ types:
 }
 
 #[test]
+fn a_size_is_known_before_anything_is_read() {
+    // Each field is as long as the size it asks for.
+    let source = "
+meta:
+  id: t
+  endian: le
+seq:
+  - id: a
+    size: head._sizeof - 20
+  - id: b
+    size: head.len._sizeof
+  - id: c
+    size: head.pairs._sizeof
+  - id: d
+    size: head.inner.p._sizeof
+  - id: e
+    size: sizeof<pair> + sizeof<s4> + sizeof<u1> + sizeof<f8be>
+  - id: f
+    size: bitsizeof<b3> + bitsizeof<b12le> + bitsizeof<pair> - 38
+  - id: g
+    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 25
+  - id: h
+    size: sizeof<t::head::far> + later._sizeof
+  - id: head
+    type: head
+  - id: deep
+    type: deep
+  - id: own
+    type: own
+  - id: later
+    size: 4
+types:
+  pair:
+    seq:
+      - id: p
+        type: u1
+      - id: q
+        type: s2
+  bits:
+    seq:
+      - id: a
+        type: b3
+      - id: b
+        type: b5
+      - id: c
+        type: b4
+  mixed:
+    seq:
+      - id: a
+        type: b3
+      - id: b
+        type: u1
+      - id: c
+        type: b9
+  head:
+    seq:
+      - id: tag
+        type: u1
+      - id: len
+        type: u2
+      - id: magic
+        contents: AB
+      - id: pairs
+        type: pair
+        repeat: expr
+        repeat-expr: 2
+      - id: flags
+        type: b3
+      - id: rest
+        type: b5
+      - id: more
+        type: b12
+      - id: raw
+        size: 2
+      - id: text
+        type: str
+        size: 3
+        encoding: ASCII
+      - id: inner
+        type: pair
+        size: 4
+    types:
+      far:
+        seq:
+          - id: x
+            type: u2
+  deep:
+    seq:
+      - id: x
+        size: _root.head._sizeof - 20
+  own:
+    seq:
+      - id: a
+        type: u2
+      - id: b
+        type: u1
+        valid:
+          expr: _ == _sizeof
+";
+    // `head` is 1 + 2 + 2 + 6 + 1 + 2 + 2 + 3 + 4 = 23 bytes.
+    let mut input = vec![0; 3 + 2 + 6 + 1 + 16 + 1 + 2 + 6];
+    input.extend(b"\x01\x02\x00AB");
+    input.extend([0; 6 + 1 + 2 + 2]);
+    input.extend(b"abc");
+    input.extend([0; 4]);
+    input.extend([0; 3]);
+    input.extend([0, 0, 3]);
+    input.extend([0; 4]);
+    let found = reads(source, &input);
+    let start = "70: t/a 0..3, t/b 3..5, t/c 5..11, t/d 11..12, t/e 12..28, t/f 28..29, \
+t/g 29..31, t/h 31..37, t/head 37..60, ";
+    assert!(found.starts_with(start), "{found}");
+    assert!(
+        found.contains(", t/deep 60..63, t::deep/x 60..63, t/own 63..66, "),
+        "{found}"
+    );
+    assert!(found.ends_with(", t/later 66..70"), "{found}");
+    // The size of `own` is 3, and its last byte must say so.
+    input[65] = 4;
+    assert_eq!(reads(source, &input), "no match");
+
+    // A size takes the fields that are always there and always as long.
+    let sized = |field: &str| {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: a
+    size: sizeof<s>
+types:
+  s:
+    seq:
+      - id: n
+        type: u1
+      - id: x
+{field}
+  pair:
+    seq:
+      - id: p
+        type: u1
+      - id: q
+        type: u1
+  half:
+    seq:
+      - id: h
+        type: b4
+"
+        );
+        match refused(&source).as_slice() {
+            [one] if one == "lowered" => "a size",
+            [one] if one == "t/a: expr/sizeof of what has no fixed size" => "none",
+            other => panic!("{field}: {other:?}"),
+        }
+    };
+    for (field, expected) in [
+        ("        type: u4le", "a size"),
+        ("        size: 3", "a size"),
+        ("        size: 3\n        type: pair", "a size"),
+        ("        type: pair", "a size"),
+        ("        contents: [1, 2]", "a size"),
+        (
+            "        type: u1\n        repeat: expr\n        repeat-expr: 3",
+            "a size",
+        ),
+        (
+            "        type: u1\n        repeat: expr\n        repeat-expr: 0",
+            "a size",
+        ),
+        ("        type: u1\n        if: n == 1", "none"),
+        ("        type: u1\n        repeat: eos", "none"),
+        (
+            "        type: u1\n        repeat: until\n        repeat-until: _ == 0",
+            "none",
+        ),
+        (
+            "        type: u1\n        repeat: expr\n        repeat-expr: n",
+            "none",
+        ),
+        (
+            "        type: u1\n        repeat: expr\n        repeat-expr: -1",
+            "none",
+        ),
+        ("        size: n", "none"),
+        ("        size: -1", "none"),
+        ("        size-eos: true", "none"),
+        ("        terminator: 0", "none"),
+        ("        type: strz\n        encoding: ASCII", "none"),
+        ("        type: nope", "none"),
+        ("        type: s", "none"),
+        // A structure that ends inside a byte has no size in bytes.
+        ("        type: half", "none"),
+        (
+            "        type:\n          switch-on: n\n          cases:\n            1: u1\n            2: u1",
+            "none",
+        ),
+    ] {
+        assert_eq!(sized(field), expected, "{field}");
+    }
+
+    // Through 64 types inside one another, and no further.
+    let chain = |types: usize| {
+        let mut source =
+            "meta:\n  id: t\nseq:\n  - id: a\n    size: sizeof<c0>\ntypes:\n".to_string();
+        for index in 0..types {
+            let inner = match index + 1 == types {
+                true => "u1".to_string(),
+                false => format!("c{}", index + 1),
+            };
+            source += &format!("  c{index}:\n    seq:\n      - id: x\n        type: {inner}\n");
+        }
+        refused(&source)
+    };
+    assert_eq!(chain(64), ["lowered"]);
+    assert_eq!(chain(65), ["t/a: expr/sizeof of what has no fixed size"]);
+    assert_eq!(chain(300), ["t/a: expr/sizeof of what has no fixed size"]);
+}
+
+#[test]
 fn a_type_knows_where_it_is_in_its_stream() {
     let source = "
 meta:
@@ -2045,6 +2264,8 @@ fn refused(source: &str) -> Vec<String> {
     }
 }
 
+const SIZE: &str = "expr/_sizeof of what has no fixed size";
+
 /// A description that has one of each thing an expression may name, and a
 /// field `x` written from these lines.
 fn with_field(lines: &str) -> String {
@@ -2208,7 +2429,14 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: many[0]", "expr/element of an array"),
         ("    size: many[0].foo", "expr/element of an array"),
         ("    size: n.as<u1>", "expr/cast"),
-        ("    size: sizeof<u1>", "expr/sizeof"),
+        (
+            "    size: sizeof<nope>",
+            "expr/sizeof of what has no fixed size",
+        ),
+        (
+            "    size: bitsizeof<t>",
+            "expr/bitsizeof of what has no fixed size",
+        ),
         (
             "    size: n / 3",
             "expr/division by other than a power of two",
@@ -2289,10 +2517,17 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    size: pair._io",
             "expr/stream of a structure, other than its size",
         ),
-        ("    size: pair._sizeof", "expr/_sizeof"),
-        ("    size: n._sizeof", "expr/_sizeof"),
-        ("    size: raw._sizeof", "expr/_sizeof"),
-        ("    size: _root.pair._sizeof", "expr/_sizeof"),
+        // A size is that of what is always there and always as long.
+        ("    size: either._sizeof", SIZE),
+        ("    size: far._sizeof", SIZE),
+        ("    size: nope._sizeof", SIZE),
+        ("    size: pair.nope._sizeof", SIZE),
+        ("    size: n.p._sizeof", SIZE),
+        ("    size: _parent.n._sizeof", SIZE),
+        ("    size: _io._sizeof", SIZE),
+        ("    size: (n + 1)._sizeof", SIZE),
+        ("    size: _sizeof", SIZE),
+        ("    size: _root._sizeof", SIZE),
         // A computed instance is written out before its member is looked at.
         ("    size: alias.foo", "expr/method: foo"),
         (

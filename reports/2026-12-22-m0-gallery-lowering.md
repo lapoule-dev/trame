@@ -30,21 +30,23 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **128** | **66.0 %** |
-| of which nothing is left unread | 66 | 34.0 % |
-| Refused | 66 | 34.0 % |
+| **Lowered to a plan** | **134** | **69.1 %** |
+| of which nothing is left unread | 68 | 35.1 % |
+| Refused | 60 | 30.9 % |
 
-Three measures were taken, each with the command above:
+Four measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
 | First | 71 (36.6 %) | 30 |
 | With bit fields | 90 (46.4 %) | 41 |
 | With the fields of a structure (`header.len`) | 128 (66.0 %) | 66 |
+| With sizes (`header._sizeof`) | 134 (69.1 %) | 68 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
-alone in the way of 46.
+alone in the way of 46. A size stood in the way of 14, and alone in the way
+of 6.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -56,7 +58,7 @@ named, with its type and field.
 What the plan reads is what Kaitai reads when it is handed a file: the
 sequence of each type, from the root down. Kaitai reads an instance at a
 position only when it is asked for. The plan does not read those at all,
-and says which: 62 of the 128 plans leave some unread. A parser that must
+and says which: 66 of the 134 plans leave some unread. A parser that must
 say which field covers every byte has to read them, and that needs an
 operation a plan does not have: read somewhere else, and come back.
 
@@ -68,13 +70,12 @@ The first lines of the output decide the next steps:
 |---|---:|---:|
 | An element of an array, in an expression (`entries[0]`) | 15 | 5 |
 | An instance read at a position, in an expression | 15 | 8 |
-| The size of a field or of a type (`header._sizeof`) | 14 | 6 |
 | A string as a value (compared, or chosen on) | 14 | 1 |
 | A choice of types on something that is not an integer | 11 | 0 |
+| A string written in an expression | 8 | 0 |
 
-Then come strings written in an expression (8 descriptions), casts
-(7), checks on bytes (7), divisions by other than a power of two (4),
-`zlib` (3). Three descriptions take parameters on their first type: they
+Then come casts (7 descriptions), checks on bytes (7), divisions by other
+than a power of two (4), checks on strings (4), `zlib` (3). Three descriptions take parameters on their first type: they
 are written to be used by another description, and nobody calls them here.
 
 ## Fields of a structure
@@ -95,6 +96,20 @@ asks for it.
 
 Still refused: a field of a structure chosen among several types, which
 needs a cast in Kaitai too; a field of an element of an array.
+
+## Sizes
+
+`header._sizeof`, `sizeof<header>` and `_sizeof` for the type an expression
+stands in are lowered since the fourth measure. A size is a number the
+lowering works out before anything is read, as Kaitai's compiler does: that
+of a type every field of which is always there and always as long. A field
+under a condition, repeated a number of times that is read, ended by a
+terminator, or of a type that a value chooses has no size, and neither has
+a structure that ends inside a byte. Asking for the size of one of those is
+refused by name; no description of the gallery does.
+
+A size is worked out through 64 types inside one another at most, and a
+type inside itself has none.
 
 ## Bit fields
 

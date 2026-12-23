@@ -42,6 +42,11 @@
 //! Kaitai. Where a bit field stands depends on no value: one that is
 //! repeated, under a condition or in a choice of types is refused.
 //!
+//! A size (`header._sizeof`, `sizeof<header>`, `_sizeof` for the type an
+//! expression stands in) is a number known before anything is read, as in
+//! Kaitai: that of a type every field of which is always there and has a
+//! size of its own. Anything else has no such size and is refused.
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -66,11 +71,14 @@ use crate::plan::build::{
     num, peek, set, skip, slot, sub, switch, switch_or, times,
 };
 use crate::plan::{ByteSet, MAX_SLOTS, Num, Op, Plan, Rule};
-use crate::prim::{Kind, Order};
+use crate::prim::{Kind, Order, Prim};
 
 /// How many times everything is written again before giving up. Each time
 /// brings at least one more value to keep or to pass on.
 const PASSES: usize = 64;
+
+/// Through how many types inside one another a size is worked out.
+const SIZED: usize = 64;
 
 /// The member of `_io` that stands for where a stream starts. No
 /// description can write it.
@@ -508,6 +516,117 @@ impl<'a> Lowerer<'a> {
                 word(values.iter().find(|(_, name)| name == label)?.0)
             }
             _ => None,
+        }
+    }
+
+    // Sizes.
+
+    /// How many bits the sequence of a type takes, when that is known
+    /// without reading anything: every field is there and has a size of
+    /// its own. `inside` is the types this one is sized for, each inside
+    /// the one before: a type inside itself has no such size, nor one
+    /// more than [`SIZED`] types down.
+    fn bits_of_type(&self, ty: usize, inside: &mut Vec<usize>) -> Option<u64> {
+        if inside.len() >= SIZED || inside.contains(&ty) {
+            return None;
+        }
+        inside.push(ty);
+        let mut fields = self.nodes[ty].ty.seq.iter();
+        let total = fields.try_fold(0u64, |total, attr| {
+            // What is not bits starts on a byte.
+            let start = match attr.what {
+                What::Bits { .. } => total,
+                _ => total.next_multiple_of(8),
+            };
+            start.checked_add(self.bits_of_field(ty, attr, inside)?)
+        });
+        inside.pop();
+        total
+    }
+
+    /// How many bits a field takes, all its elements together, when that
+    /// is known without reading anything.
+    fn bits_of_field(&self, ty: usize, attr: &Attr, inside: &mut Vec<usize>) -> Option<u64> {
+        let fixed = |count: &Expr| u64::try_from(self.constant(ty, count)?).ok();
+        let count = match (&attr.cond, &attr.repeat) {
+            (Some(_), _) | (_, Some(Repeat::ToEnd | Repeat::Until(_))) => return None,
+            (None, Some(Repeat::Times(count))) => fixed(count)?,
+            (None, None) => 1,
+        };
+        let one = match (&attr.extent, &attr.what) {
+            (Some(Extent::Sized { size, .. }), _) => match size {
+                Size::Bytes(len) => fixed(len)?.checked_mul(8)?,
+                Size::ToEnd => return None,
+            },
+            (Some(Extent::Terminated(_)), _) => return None,
+            (None, What::Magic(fixed)) => 8 * fixed.len() as u64,
+            (None, What::Number(Number::Exact(prim))) => 8 * prim.size() as u64,
+            (None, What::Number(Number::Default { bytes, .. })) => 8 * *bytes as u64,
+            (None, What::Bits { width, .. }) => u64::from(*width),
+            // A structure that ends inside a byte has no size in bytes.
+            (None, What::User { path, .. }) => {
+                let callee = self.find_type(ty, path)?;
+                let bits = self.bits_of_type(callee, inside)?;
+                (bits % 8 == 0).then_some(bits)?
+            }
+            (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
+        };
+        count.checked_mul(one)
+    }
+
+    /// How many bits what an expression names takes: a field, named from
+    /// the type the expression stands in or from the first type, or one of
+    /// these types itself.
+    fn bits_of(&self, from: usize, named: &Expr) -> Option<u64> {
+        let mut names = chain(named)?;
+        let mut ty = from;
+        if names[0] == "_root" {
+            while let Some(parent) = self.nodes[ty].parent {
+                ty = parent;
+            }
+            names.remove(0);
+        }
+        let Some((last, through)) = names.split_last() else {
+            return self.bits_of_type(ty, &mut Vec::new());
+        };
+        let field = |ty: usize, name: &str| {
+            let mut fields = self.nodes[ty].ty.seq.iter();
+            fields.find(|attr| attr.id.as_deref() == Some(name))
+        };
+        for name in through {
+            let What::User { path, .. } = &field(ty, name)?.what else {
+                return None;
+            };
+            ty = self.find_type(ty, path)?;
+        }
+        self.bits_of_field(ty, field(ty, last)?, &mut Vec::new())
+    }
+
+    /// How many bits a type takes, by the name `sizeof` gives it: a
+    /// number, bits, or a type of the description.
+    fn bits_of_name(&self, from: usize, name: &str) -> Option<u64> {
+        let number = |order: &str| Prim::from_name(&format!("{name}{order}"));
+        if let Some(prim) = number("").or_else(|| number("le")) {
+            return Some(8 * prim.size() as u64);
+        }
+        let digits = name.strip_prefix('b').map(|rest| {
+            let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
+            order.unwrap_or(rest)
+        });
+        if let Some(width) = digits.and_then(|digits| digits.parse::<u64>().ok()) {
+            return (1..=64).contains(&width).then_some(width);
+        }
+        let path: Vec<String> = name.split("::").map(str::to_string).collect();
+        self.bits_of_type(self.find_type(from, &path)?, &mut Vec::new())
+    }
+
+    /// A size in bytes as a number of the plan, or the refusal of what has
+    /// none: `construct` says how it was asked for.
+    fn sized(&mut self, scope: &Scope, bits: Option<u64>, construct: &str) -> Num {
+        let bytes = bits.filter(|bits| bits % 8 == 0).map(|bits| bits / 8);
+        match bytes.and_then(|bytes| i64::try_from(bytes).ok()) {
+            Some(bytes) => num(bytes),
+            None => self.bad(scope, format!("expr/{construct} of what has no fixed size")),
         }
     }
 
@@ -1164,7 +1283,14 @@ impl<'a> Lowerer<'a> {
             Expr::Call(_, name, _) => self.bad(scope, format!("expr/method: {name}")),
             Expr::Index(..) => self.bad(scope, "expr/element of an array"),
             Expr::Cast(..) => self.bad(scope, "expr/cast"),
-            Expr::SizeOf { .. } => self.bad(scope, "expr/sizeof"),
+            Expr::SizeOf { ty, bits: false } => {
+                let bits = self.bits_of_name(scope.ty, ty);
+                self.sized(scope, bits, "sizeof")
+            }
+            Expr::SizeOf { ty, bits: true } => match self.bits_of_name(scope.ty, ty) {
+                Some(bits) => num(bits as i64),
+                None => self.bad(scope, "expr/bitsizeof of what has no fixed size"),
+            },
         }
     }
 
@@ -1228,6 +1354,10 @@ impl<'a> Lowerer<'a> {
             },
             "_io" => self.bad(scope, "expr/a stream as a value"),
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
+            "_sizeof" => {
+                let bits = self.bits_of_type(scope.ty, &mut Vec::new());
+                self.sized(scope, bits, "_sizeof")
+            }
             _ => {
                 let params = ty.params.iter();
                 let fields = ty.seq.iter();
@@ -1284,6 +1414,11 @@ impl<'a> Lowerer<'a> {
     }
 
     fn member(&mut self, scope: &mut Scope, whole: &Expr, base: &Expr, name: &str) -> Num {
+        // A size is known without reading: nothing is asked of any rule.
+        if name == "_sizeof" {
+            let bits = self.bits_of(scope.ty, base);
+            return self.sized(scope, bits, "_sizeof");
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
@@ -1298,9 +1433,6 @@ impl<'a> Lowerer<'a> {
         // An integer, an enum or a condition as an integer: itself.
         if name == "to_i" {
             return self.num(scope, base);
-        }
-        if name == "_sizeof" {
-            return self.bad(scope, "expr/_sizeof");
         }
         if let Some(names) = chain(whole) {
             let ty = self.nodes[scope.ty].ty;
