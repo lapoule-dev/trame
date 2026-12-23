@@ -31,6 +31,11 @@
 //!   those of what failed later included: [`Parsed::streams`].
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
+//! - A float is such a number: the 64 bits of a float of eight bytes. The
+//!   operations of floats, [`NumOp::FAdd`] and those after it, read their
+//!   numbers so, and what is not a number has one writing, [`NAN`]. A
+//!   primitive that is a float of four bytes is kept as its 32 bits, as it
+//!   is read: [`NumOp::FromSingle`] makes it a float of eight.
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
 //!   order of a walk from the root, parents first. Each says how many of
 //!   the spans after it are inside it: the list is a tree.
@@ -485,9 +490,58 @@ pub enum NumOp {
     /// `a` is the quotient times `b` and this. By zero it is 0, and so is
     /// the lowest number by -1.
     Rem,
+    /// The sum of two floats. A float is a number as any other: the 64
+    /// bits of a float of eight bytes (IEEE 754). Nothing in a plan says
+    /// which numbers are floats: an operation of floats reads its numbers
+    /// as floats, whatever wrote them.
+    ///
+    /// The four operations give the float nearest to the exact result, of
+    /// two as near the one whose last bit is 0, or an infinity. What is
+    /// not a number has one writing, [`NAN`], whatever the operands were.
+    FAdd,
+    FSub,
+    FMul,
+    /// The quotient of two floats. It never fails: by zero it is an
+    /// infinity, or [`NAN`] when both are zero.
+    FDiv,
+    /// Comparisons of floats give 1 or 0. The zeros of both signs are
+    /// equal. What is not a number is equal to nothing, itself included,
+    /// and neither below nor above anything.
+    FEq,
+    /// 1 when [`NumOp::FEq`] is 0: so it is for what is not a number.
+    FNe,
+    FLt,
+    FLe,
+    /// The float nearest to an integer, of two as near the one whose last
+    /// bit is 0: every integer up to `2^53` either side of zero is itself.
+    ///
+    /// This and the two below take one number. The second is not looked
+    /// at, and a checked plan writes it as the constant 0, so that each
+    /// has one writing.
+    FromInt,
+    /// A float of four bytes as one of eight: the same number, exactly.
+    /// Its bits are the low 32 of the number, as a primitive is read; the
+    /// others are not looked at. What is not a number becomes [`NAN`].
+    FromSingle,
+    /// The integer a float is once what follows its point is cut off,
+    /// toward zero. Beyond what 64 bits hold it is the lowest or the
+    /// highest number they hold, and 0 for what is not a number.
+    ToInt,
 }
 
+/// The bits of what is not a number, wherever an operation of floats gives
+/// it: positive, quiet, with nothing else set. Two machines do not write
+/// the same one for 0 by 0, nor carry the same one through an operation,
+/// so an engine that kept theirs would not give the same bits everywhere.
+pub const NAN: i64 = 0x7ff8_0000_0000_0000;
+
 impl NumOp {
+    /// Whether the operation takes one number: its second is the constant
+    /// 0 in a checked plan.
+    pub const fn takes_one(self) -> bool {
+        matches!(self, NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt)
+    }
+
     /// The one definition of the arithmetic. Generated code must match it.
     pub fn apply(self, a: i64, b: i64) -> i64 {
         match self {
@@ -515,6 +569,40 @@ impl NumOp {
                     _ => r,
                 }
             }
+            NumOp::FAdd | NumOp::FSub | NumOp::FMul | NumOp::FDiv => self.float(a, b),
+            NumOp::FEq | NumOp::FNe | NumOp::FLt | NumOp::FLe => self.float(a, b),
+            NumOp::FromInt | NumOp::FromSingle | NumOp::ToInt => self.float(a, b),
+        }
+    }
+
+    /// The operations of floats. Out of line: what works out integers is
+    /// what it was before a plan had floats.
+    ///
+    /// The four operations and the comparisons are those of the machine,
+    /// which follow IEEE 754 for all that is a number; a result that is
+    /// not one is written as [`NAN`] here, and nowhere else.
+    #[inline(never)]
+    fn float(self, a: i64, b: i64) -> i64 {
+        let (x, y) = (f64::from_bits(a as u64), f64::from_bits(b as u64));
+        let bits = |value: f64| match value.is_nan() {
+            true => NAN,
+            false => value.to_bits() as i64,
+        };
+        match self {
+            NumOp::FAdd => bits(x + y),
+            NumOp::FSub => bits(x - y),
+            NumOp::FMul => bits(x * y),
+            NumOp::FDiv => bits(x / y),
+            NumOp::FEq => i64::from(x == y),
+            NumOp::FNe => i64::from(x != y),
+            NumOp::FLt => i64::from(x < y),
+            NumOp::FLe => i64::from(x <= y),
+            NumOp::FromInt => bits(a as f64),
+            NumOp::FromSingle => bits(f64::from(f32::from_bits(a as u32))),
+            // A cast of the language: toward zero, held within 64 bits,
+            // and 0 for what is not a number.
+            NumOp::ToInt => x as i64,
+            _ => unreachable!("an operation of integers"),
         }
     }
 }

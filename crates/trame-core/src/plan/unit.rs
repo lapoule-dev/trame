@@ -297,6 +297,17 @@ impl Writing {
                     NumOp::Le => 11,
                     NumOp::Div => 12,
                     NumOp::Rem => 13,
+                    NumOp::FAdd => 14,
+                    NumOp::FSub => 15,
+                    NumOp::FMul => 16,
+                    NumOp::FDiv => 17,
+                    NumOp::FEq => 18,
+                    NumOp::FNe => 19,
+                    NumOp::FLt => 20,
+                    NumOp::FLe => 21,
+                    NumOp::FromInt => 22,
+                    NumOp::FromSingle => 23,
+                    NumOp::ToInt => 24,
                 });
                 self.num(a);
                 self.num(b);

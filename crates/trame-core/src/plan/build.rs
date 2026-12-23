@@ -234,6 +234,71 @@ impl Num {
     }
 }
 
+/// A float written out: the number that holds its bits.
+pub fn float(value: f64) -> Num {
+    Num::Const(value.to_bits() as i64)
+}
+
+/// The operations of floats. Both sides are numbers that hold floats: an
+/// integer is made one first, with [`Num::from_int`].
+impl Num {
+    pub fn f_add(self, other: Num) -> Num {
+        self.bin(NumOp::FAdd, other)
+    }
+
+    pub fn f_sub(self, other: Num) -> Num {
+        self.bin(NumOp::FSub, other)
+    }
+
+    pub fn f_mul(self, other: Num) -> Num {
+        self.bin(NumOp::FMul, other)
+    }
+
+    pub fn f_div(self, other: Num) -> Num {
+        self.bin(NumOp::FDiv, other)
+    }
+
+    /// 1 when both are equal, as floats are.
+    pub fn f_is(self, other: Num) -> Num {
+        self.bin(NumOp::FEq, other)
+    }
+
+    pub fn f_is_not(self, other: Num) -> Num {
+        self.bin(NumOp::FNe, other)
+    }
+
+    pub fn f_below(self, other: Num) -> Num {
+        self.bin(NumOp::FLt, other)
+    }
+
+    pub fn f_at_most(self, other: Num) -> Num {
+        self.bin(NumOp::FLe, other)
+    }
+
+    pub fn f_above(self, other: Num) -> Num {
+        other.bin(NumOp::FLt, self)
+    }
+
+    pub fn f_at_least(self, other: Num) -> Num {
+        other.bin(NumOp::FLe, self)
+    }
+
+    /// The float nearest to this integer.
+    pub fn from_int(self) -> Num {
+        self.bin(NumOp::FromInt, 0)
+    }
+
+    /// The float of eight bytes that this float of four bytes is.
+    pub fn from_single(self) -> Num {
+        self.bin(NumOp::FromSingle, 0)
+    }
+
+    /// The integer this float is without what follows its point.
+    pub fn to_int(self) -> Num {
+        self.bin(NumOp::ToInt, 0)
+    }
+}
+
 macro_rules! operators {
     ($($trait:ident, $method:ident, $op:ident;)*) => {$(
         impl<T: Into<Num>> ops::$trait<T> for Num {

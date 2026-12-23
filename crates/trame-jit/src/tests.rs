@@ -19,6 +19,7 @@ use trame_core::plan::{
 use trame_core::prim::Prim;
 
 mod decode;
+mod floats;
 mod limits;
 mod store;
 
