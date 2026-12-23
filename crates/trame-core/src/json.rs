@@ -21,7 +21,11 @@
 //!   that is not valid in its own is an object with its `encoding` and its
 //!   `bytes` in hexadecimal: nothing is guessed and nothing is lost.
 //!
-//! Instances are not there yet: a plan does not read them.
+//! An instance read at a position is a member of the structure that has it,
+//! after the fields of its sequence, in the order instances are declared,
+//! wherever it was read. The list of fields is the tree of the structure:
+//! nothing asks that the bytes of a field be among those of what holds it.
+//! An instance that a plan does not read ([`Lowered::unread`]) is not there.
 
 use std::fmt::{self, Write};
 
@@ -51,6 +55,12 @@ struct Open {
     end: usize,
     array: bool,
     empty: bool,
+    /// The members that are written after the others, each with its place
+    /// among them.
+    later: Vec<(usize, String)>,
+    /// When it is itself such a member: its place, and what was written
+    /// before it.
+    aside: Option<(usize, String)>,
 }
 
 /// The data of `input` as JSON, on one line: an object with the fields of
@@ -64,6 +74,8 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
         end: usize::MAX,
         array: false,
         empty: true,
+        later: Vec::new(),
+        aside: None,
     }];
     for (index, span) in spans.iter().enumerate() {
         let malformed = |what| Malformed { span: index, what };
@@ -84,10 +96,15 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
         let Some(bytes) = bytes else {
             return Err(malformed("not bytes of the input"));
         };
-        if !holder.empty {
-            out.push(',');
+        let mut aside = None;
+        if let (Some(place), false) = (field.instance, holder.array) {
+            aside = Some((place, std::mem::take(&mut out)));
+        } else {
+            if !holder.empty {
+                out.push(',');
+            }
+            holder.empty = false;
         }
-        holder.empty = false;
         if !holder.array {
             string(&mut out, &field.name);
             out.push(':');
@@ -98,6 +115,7 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
             _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
             _ => {
                 value(&mut out, lowered, field, bytes).map_err(malformed)?;
+                put_aside(&mut out, holder, aside);
                 continue;
             }
         };
@@ -109,6 +127,8 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
             end,
             array,
             empty: true,
+            later: Vec::new(),
+            aside,
         });
     }
     close(&mut out, &mut open, usize::MAX);
@@ -117,11 +137,28 @@ pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, 
 
 /// Closes what ends before the field at this place.
 fn close(out: &mut String, open: &mut Vec<Open>, index: usize) {
-    while let Some(last) = open.last()
-        && last.end <= index
-    {
+    while let Some(mut last) = open.pop_if(|last| last.end <= index) {
+        last.later.sort_by_key(|(place, _)| *place);
+        for (_, member) in &last.later {
+            if !last.empty {
+                out.push(',');
+            }
+            last.empty = false;
+            out.push_str(member);
+        }
         out.push(if last.array { ']' } else { '}' });
-        open.pop();
+        if let Some(holder) = open.last_mut() {
+            put_aside(out, holder, last.aside);
+        }
+    }
+}
+
+/// Keeps a member that was just written for the end of what holds it, and
+/// goes back to what was written before it.
+fn put_aside(out: &mut String, holder: &mut Open, aside: Option<(usize, String)>) {
+    if let Some((place, before)) = aside {
+        let member = std::mem::replace(out, before);
+        holder.later.push((place, member));
     }
 }
 
@@ -325,6 +362,7 @@ mod tests {
                     name: name.to_string(),
                     reading: reading.clone(),
                     names: *names,
+                    instance: None,
                 })
                 .collect(),
             enums: enums.iter().map(named).collect(),
@@ -417,6 +455,48 @@ mod tests {
         ];
         let expected = r#"{"head":{"items":[]},"head":{},"items":[],"head":{}}"#;
         assert_eq!(written(&lowered, &spans, b"").unwrap(), expected);
+    }
+
+    #[test]
+    fn an_instance_is_written_after_the_fields_wherever_it_was_read() {
+        let byte = || Reading::Number(Prim::U8);
+        let mut lowered = lowered(
+            &[
+                ("a", byte(), None),
+                ("inner", Reading::Structure, None),
+                ("second", Reading::Structure, None),
+                ("first", byte(), None),
+                ("many", Reading::Array, None),
+                ("many", byte(), None),
+            ],
+            &[],
+        );
+        for (field, instance) in [(2, 1), (3, 0), (4, 2), (5, 2)] {
+            lowered.fields[field].instance = Some(instance);
+        }
+        // Read before a field, one inside another, and at bytes that are
+        // not among those of what holds them.
+        let spans = [
+            (4, 3, 5, 2),
+            (5, 3, 4, 0),
+            (5, 4, 5, 0),
+            (2, 4, 5, 3),
+            (3, 0, 1, 0),
+            (0, 4, 5, 0),
+            (2, 1, 1, 0),
+            (3, 2, 3, 0),
+            (1, 1, 1, 1),
+            (3, 4, 5, 0),
+            (0, 1, 2, 0),
+        ];
+        let expected = concat!(
+            r#"{"inner":{"first":5},"a":2,"first":3,"#,
+            r#""second":{"a":5,"first":1,"second":{}},"many":[4,5]}"#
+        );
+        assert_eq!(
+            written(&lowered, &spans, &[1, 2, 3, 4, 5]).unwrap(),
+            expected
+        );
     }
 
     #[test]

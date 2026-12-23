@@ -240,7 +240,7 @@ mod tests {
             ("whole", field("    type: u1\n")),
             (
                 "partly",
-                field("    type: u1\ninstances:\n  far:\n    pos: 0\n    type: u1\n"),
+                field("    type: u1\ninstances:\n  far:\n    io: a\n    pos: 0\n    type: u1\n"),
             ),
             ("masked", field(&format!("{xor}  - id: b\n{xor}"))),
             ("both", field(&format!("{xor}  - id: b\n{zlib}"))),

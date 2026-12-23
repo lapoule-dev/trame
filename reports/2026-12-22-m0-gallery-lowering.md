@@ -7,7 +7,8 @@ public gallery of Kaitai Struct do, and what stands in the way of the
 others.
 
 This is not the M0 report. A plan that exists is not a file that was read:
-no file of these formats was parsed here.
+what the plans read of real files is in the
+[report on the corpus](2026-12-22-corpus-read.md).
 
 ## Reproduce
 
@@ -30,11 +31,11 @@ repository: each description carries its own licence.
 | | Descriptions | Share |
 |---|---:|---:|
 | Read, with what they import | 194 | 100.0 % |
-| **Lowered to a plan** | **152** | **78.4 %** |
-| of which nothing is left unread | 79 | 40.7 % |
-| Refused | 42 | 21.6 % |
+| **Lowered to a plan** | **162** | **83.5 %** |
+| of which nothing is left unread | 133 | 68.6 % |
+| Refused | 32 | 16.5 % |
 
-Six measures were taken, each with the command above:
+Seven measures were taken, each with the command above:
 
 | Lowering | Lowered | Nothing left unread |
 |---|---:|---:|
@@ -44,6 +45,7 @@ Six measures were taken, each with the command above:
 | With sizes (`header._sizeof`) | 134 (69.1 %) | 68 |
 | With divisions | 138 (71.1 %) | 70 |
 | With bytes and strings compared with constants | 152 (78.4 %) | 79 |
+| With instances read at a position | 162 (83.5 %) | 133 |
 
 Bit fields stood in the way of 62 descriptions, and alone in the way of 15.
 A field of a structure named in an expression stood in the way of 77, and
@@ -51,7 +53,10 @@ alone in the way of 46. A size stood in the way of 14, and alone in the way
 of 6. A division or a remainder by other than a power of two stood in the
 way of 6, and alone in the way of 4. Bytes and strings as values, checked
 or chosen on, were the third to the fifth lines of what stood in the way
-at the fifth measure; 14 more descriptions are lowered with them.
+at the fifth measure; 14 more descriptions are lowered with them. An
+instance read at a position, named in an expression, stood in the way of
+15, and alone in the way of 10; and 54 plans that left instances unread
+now read them all.
 
 A description is lowered when everything its sequences say is in the plan
 and the plan passes the check both engines apply. It is refused when one
@@ -60,13 +65,16 @@ named, with its type and field.
 
 ## What "lowered" covers
 
-What the plan reads is what Kaitai reads when it is handed a file: the
-sequence of each type, from the root down. Kaitai reads an instance at a
-position only when it is asked for. The plan does not read those at all,
-and says which: 73 of the 152 plans leave some unread. A parser that must
-say which field covers every byte has to read them. The operation that
-does it, read somewhere else and come back, is in the plans and in both
-engines; the lowering does not use it yet.
+What the plan reads is the sequence of each type, from the root down,
+then its instances read at a position. Kaitai reads such an instance only
+when it is asked for; a parser that must say which field covers every
+byte has to read them all, and since the seventh measure the plan does.
+An instance that cannot be written as a plan yet is left out when no
+expression needs it, and the plan says which: 29 of the 162 plans leave
+some unread. What keeps them out, most often first: an element of an
+array, an instance with no position, a value of a structure that is still
+being read, a division handed to another structure, a size that is not
+fixed, `zlib`, and more numbers to keep than a rule has slots for.
 
 ## What stands in the way
 
@@ -75,15 +83,41 @@ The first lines of the output decide the next steps:
 | Construct | Descriptions | Alone in the way |
 |---|---:|---:|
 | An element of an array, in an expression (`entries[0]`) | 16 | 5 |
-| An instance read at a position, in an expression | 15 | 10 |
 | A cast (`.as<type>`) | 7 | 1 |
 | The last element of an array | 4 | 1 |
-| A bit field under a condition | 3 | 1 |
+| A bit field under a condition | 3 | 3 |
+| `zlib` | 3 | 2 |
 
-Then come the size of an array (3 descriptions), `zlib` (3), checks on a
-structure (3). Three descriptions take parameters on their first type:
-they are written to be used by another description, and nobody calls them
-here. A string turned into a number (`to_i`) stands in the way of 2.
+Then come the size of an array (3 descriptions) and checks on a structure
+(3). Three descriptions take parameters on their first type: they are
+written to be used by another description, and nobody calls them here. A
+string turned into a number (`to_i`) stands in the way of 2.
+
+## Instances read at a position
+
+An instance with a `pos` is read since the seventh measure, with the
+operation that reads somewhere else and comes back. It is read once each
+time its type is read: after the sequence, in the order instances are
+declared, or before the field whose expressions first name it. It is a
+field like another, and in the data it comes after the fields of the
+sequence, wherever its bytes are. Two fields may cover the same bytes.
+
+Its position counts from the start of the stream its type is read in, up
+to the end of that stream, or of the stream that `io` names: that of a
+structure above (`_root._io`, `_parent._io`) or of one read before
+(`header._io`). A negative position does not match.
+
+Which instances can be written is found by trying: the plan is written
+with those that expressions need, then with all the others, then by
+halves where that fails. Refused by name when an expression needs one:
+an instance with no position, an `io` that is not the stream of a
+structure, and `_io` in the size or the arguments of an instance read in
+another stream.
+
+A computed instance that names the place in the stream (`_io.pos`) keeps
+the value of its first use before a field: it was worked out again at
+each use, and an instance read "where my type starts" was read where the
+type ends. A real file showed it (`common/riff`).
 
 ## Fields of a structure
 
@@ -193,6 +227,12 @@ These are stated in `trame_core::lower` and tested:
   where an expression names it, and so is anything of a structure that was
   not read. Kaitai stops there. Bytes or a string that were not read are
   equal to no constant.
+- Kaitai reads an instance when it is asked for, and a plan reads them
+  all: a file in which an instance that nobody asks for cannot be read
+  does not match. One under an `if` that does not hold is not read.
+- Structures that instances put inside one another without end, as a
+  directory that holds itself, go as deep as an engine goes, which is an
+  error and not an answer.
 - A type whose sequence ends inside a byte is read only from a stream it
   has to itself (a field with a size). In a stream that goes on, Kaitai
   lets the next bit field start from the middle of that byte: this is
@@ -223,11 +263,11 @@ These are stated in `trame_core::lower` and tested:
   structure that holds one of its own type, and under a byte order that a
   value chooses. The engines are tested on what a rule gives back in
   `trame-core` and `trame-jit`.
-- **Not checked:** that the plans read real files of their formats.
-  There is no such file in the repository yet: the corpus is the next
-  thing M0 needs (brief, section 9). Until then, "lowered" says that a plan
-  was written, not that it is right.
-- **Not checked:** the plans against the code `trame-jit` compiles from
-  them. The lowering gives ordinary plans, and plans drawn at random are
-  compared in `trame-jit`; the plans of the gallery will be when a command
-  brings the two together.
+- Instances are tested on bytes for each thing a position and an `io` may
+  be, read before the field that names them, under each byte order, in
+  cycles of definitions, and in the data.
+- The plans of 80 formats are run on real files by both engines, which
+  agree on every one: see the
+  [report on the corpus](2026-12-22-corpus-read.md). The other lowered
+  descriptions have no file yet: for them "lowered" says that a plan was
+  written, not that it is right.

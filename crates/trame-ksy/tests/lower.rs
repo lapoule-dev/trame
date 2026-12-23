@@ -1217,6 +1217,7 @@ types:
         name: name.into(),
         reading: Reading::Structure,
         names: None,
+        instance: None,
     };
     assert_eq!(fields[1], field("rest"));
 }
@@ -1538,17 +1539,17 @@ instances:
     type: u1
 ";
     let Lowered { plan, unread, .. } = lowered(source);
-    assert_eq!(unread, ["t/far", "t/here"]);
+    assert_eq!(unread, ["t/here"]);
     // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1.
     assert_eq!(
         read(&plan, b"\x03\xffxxxxxxxyyzzzzzzzz"),
-        "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19"
+        "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19, t/far 0..1"
     );
     assert_eq!(read(&plan, b"\x03\xffxxxxxxxyyzzzzzzz"), "no match");
     // a = 1, b = 1: x is 3 long, y is 1, z is 2 + 0 + 1 + 1 + 0 - 1.
     assert_eq!(
         read(&plan, b"\x01\x01xxxyzzz"),
-        "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9"
+        "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9, t/far 0..1"
     );
 
     // A division rounds down and a remainder is never negative, as in the
@@ -3533,7 +3534,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         (
             "    size: 'far == \"a\" ? 1 : 2'",
-            "expr/instance read at a position",
+            "expr/a number compared with a string",
         ),
         ("    size: 'nope == \"a\" ? 1 : 2'", "expr/name not found"),
         (
@@ -3618,8 +3619,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "    type: u1\n    repeat: expr\n    repeat-expr: x",
             "expr/an array as a value",
         ),
-        ("    size: far", "expr/instance read at a position"),
-        ("    size: far.foo", "expr/instance read at a position"),
+        ("    size: far.foo", "expr/method: foo"),
         ("    size: loop_a", "instance/defined by itself"),
         ("    size: _parent.pair.p", "expr/_parent of a root"),
         ("    size: after.p", "expr/field that is not read yet"),
@@ -3701,10 +3701,10 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
     }
 
     // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw - far - raw\n    process: zlib");
+    let several = with_field("    size: raw - either.p - raw\n    process: zlib");
     let expected = [
         "t/x: expr/bytes as a value",
-        "t/x: expr/instance read at a position",
+        "t/x: expr/field of a choice of types",
         "t/x: process/zlib",
     ];
     assert_eq!(refused(&several), expected);
