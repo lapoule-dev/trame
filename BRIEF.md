@@ -1525,7 +1525,8 @@ Raised by the decision on what parsing gives (5.9):
       320 specifications of the suite 253 pass (point 46). The fifth:
       297 lowered, 180 of the gallery, and 271 specifications pass
       (point 57). The sixth: 303 lowered, 181 of the gallery, and 277
-      specifications pass (point 58);
+      specifications pass (point 58). With the judge of the suite
+      asking from around the description, 280 pass (point 62);
     - of the test repository, trame's commands use the descriptions, the
       files of bytes and the specifications of expected values. The rest
       is tests written for each language and code of Kaitai's tools:
@@ -2266,6 +2267,37 @@ Raised by the decision on what parsing gives (5.9):
     - the tests of the check, of the known structures and of text and
       composites that go through `Reads::of` have no limit of their
       own: they end because that loop ends.
+62. **The judge of the suite asks from around the description (point
+    46).** As built in `trame-bench`, to confirm. To have the engines
+    work a computed value out, the judge added a field at the end of
+    the first type, in a copy of the description. That changed what it
+    judged in two ways: the copy was a root of its own, so `_root` and
+    `_parent` in a first type that is read again were not what the
+    description says; and the first type had no fixed size any more,
+    so `_sizeof` of it was refused. The judge now leaves the
+    description as it is and puts one more around it: a type that
+    reads the first structure, then the field. Every
+    name of the question is written as a member of that structure;
+    `_io` stays; an enum or a type is named from the root of its
+    description. Neither the type nor its field has a name that a
+    description can write. Readings to confirm:
+    - the field at the end of the first type is kept as a second way,
+      tried only when the lowering refuses the first and nothing reads
+      the first type again: from around, a division is a value handed
+      to another structure, which the lowering refuses where it may be
+      by zero. On the suite as it is, the second way changes no line
+      of the output (measured by the worker); it goes when that
+      refusal goes;
+    - when both ways are refused, the refusal told is that of the last
+      tried.
+
+    Measured, by the command of the report on the suite: 280
+    specifications pass, where 277 did; none fails, where
+    `nav_root_recursive` did; 11 are not judged, where 13 were, the two
+    of `_sizeof` now passing; 1 269 of the 1 303 asserts hold; the
+    engines confirm 126 of the 310 asserts that the data alone does not
+    settle. `nav_parent_recursive` no longer rests on the evaluator
+    alone. No other line moves, and two runs give the same bytes.
 
 ## 15. References
 

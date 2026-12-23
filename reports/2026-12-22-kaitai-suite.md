@@ -17,7 +17,7 @@ cargo run --release -p trame-bench --bin suite -- -I kaitai/formats \
 ```
 
 The run is deterministic and takes no seed or budget: two runs give the
-same bytes. It ends with 1, since some asserts fail. Every figure below
+same bytes. It ends with 1, since not every specification passes. Every figure below
 comes from [`2026-12-22-kaitai-suite-output.md`](2026-12-22-kaitai-suite-output.md),
 the unedited output.
 
@@ -31,10 +31,13 @@ read by trame's own parser of expressions.
 
 A computed instance is not in the data. The evaluator of expressions
 works it out, and so that it does not only test itself, the engines are
-asked too: the description is lowered again with one more field, which
-matches only when the two sides are equal. That can be asked for 122 of
-the 310 asserts concerned; for the others the output names the construct
-that stops the lowering.
+asked too: a description put around the one that is judged reads its
+first structure, then one more field, which matches only when the two
+sides are equal. The description that is judged is left as it is, so
+that `_root`, `_parent`, the size of a type and a cast mean there what
+they mean without the question (brief, section 14, point 62). That can
+be asked for 126 of the 310 asserts concerned; for the others the
+output names the construct that stops the lowering.
 
 Where an error is expected, the specification passes when both engines
 say that the bytes do not match. The output prints trame's reason beside
@@ -44,17 +47,17 @@ the error expected: the 33 were read, and each reason fits.
 
 | Outcome | Specifications |
 |---|---:|
-| passes | 277 |
+| passes | 280 |
 | refused: the description is not lowered | 27 |
-| not judged: what could be judged holds, an assert could not be | 13 |
-| fails | 1 |
+| not judged: what could be judged holds, an assert could not be | 11 |
+| fails | 0 |
 | values expected, and the bytes do not match | 1 |
 | the engines give up | 1 |
 | the engines disagree | 0 |
 | an error expected, and none given | 0 |
 
-Of the 1 303 asserts on bytes that were read, 1 266 hold. Of the 277 that
-pass, 244 pass on values and 33 on an error expected.
+Of the 1 303 asserts on bytes that were read, 1 269 hold. Of the 280 that
+pass, 247 pass on values and 33 on an error expected.
 
 The first measure gave 228: `repeat_n_term_bytes` did not match, a
 repetition whose element takes no byte being refused as one that does
@@ -79,21 +82,26 @@ since the `parent` key is read and `min` and `max` hold on bytes,
 strings and floats (point 58): `nav_parent_false`, `nav_parent_false2`,
 `nav_parent_override`, and the three `valid_fail_range` of bytes, of a
 string and of a float, where trame says, as expected, that the bytes
-do not match.
+do not match. Three more pass since the question is asked from around
+the description (point 62), and they were faults of the judge, not of
+what it judged: `nav_root_recursive`, which failed because the copy
+the judge made was a root of its own, and `expr_sizeof_value_0` and
+`expr_sizeof_value_sized`, not judged because the field the judge added
+took its fixed size from the first type. No specification fails any
+more.
 
 ## What fails, by cause
 
-Three specifications contradict trame: one fault of trame, one reading
-that Kaitai does not share, and one that is not a fault. At the first
-measure there were eleven; the two causes of the eight others are
-fixed, and kept in the table.
+Two specifications contradict trame: one fault of trame, and one that
+is not a fault. At the first measure there were eleven; the three
+causes of the nine others are fixed, and kept in the table.
 
 | Cause | Specifications | Whose |
 |---|---|---|
 | The padding was cut before the terminator was looked for. With the same byte as `terminator` and `pad-right`, and `include: true`, Kaitai keeps the terminator: it looks for it first. | `bytes_pad_term_equal`, `str_pad_term_equal`, `str_eos_pad_term_equal` | trame: fixed, all three pass |
 | A string in UTF-16 with a terminator ended at one zero byte. It ends at two, at an even place: the low byte of U+0200 is zero. | `str_pad_term_utf16`, `term_strz_utf16_v1` to `_v4` | trame: fixed, all five pass |
 | An instance of the first type's own type, read whether asked for or not, is read without end. Kaitai reads an instance when asked. | `cast_to_top` | trame (point 36: decided, to do) |
-| `_root`, in a first type that reads itself, is the outermost structure. For trame each is its own root. | `nav_root_recursive` | a reading to change |
+| `_root`, in a first type that reads itself, is the outermost structure. For trame each was its own root, and then the judge read a copy of the first type, which was a root of its own. | `nav_root_recursive` | trame: fixed, in the lowering (point 58) and in the judge (point 62); it passes |
 | The data read before an error is expected (`ks-debug`). trame gives no data for a file that does not match. | `debug_array_user_eof_exception` | not a fault |
 
 ## What stands in the way
@@ -142,9 +150,9 @@ No `process` that Kaitai defines is refused any more.
 
 - A specification that passes says that what trame reads is what Kaitai
   reads, for the asserts the suite makes, on the one file it gives.
-- 30 of the 277 rest in part on the evaluator alone, for a computed value
+- 29 of the 280 rest in part on the evaluator alone, for a computed value
   that no engine works out: the output lists them by construct.
-- 36 asserts in 13 specifications are not judged: text in IBM437 and in
+- 34 asserts in 11 specifications are not judged: text in IBM437 and in
   Shift-JIS, which trame gives as bytes; an instance left unread; the
   order of bytes against a written list; the stream of a choice.
 - The 156 descriptions that a parser must refuse (`formats_err`) are not

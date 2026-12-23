@@ -288,7 +288,8 @@ crates/
                 those that do not match stop, how many bytes are given
                 to a field, how many instances each was read without; and
                 the `suite` command, which reads Kaitai's test suite and
-                judges the values it expects
+                judges the values it expects, asking the engines from a
+                description put around the one it judges
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
