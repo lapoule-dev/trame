@@ -100,10 +100,15 @@ impl Lowerer<'_> {
                     UnOp::Not => inner.is(0),
                 }
             }
-            Expr::Binary(op, a, b) => match self.on_texts(scope, *op, a, b) {
-                Some(value) => value,
-                None => self.binary(scope, *op, a, b),
-            },
+            Expr::Binary(op, a, b) => {
+                if let Some(value) = self.lists_compared(scope, *op, a, b) {
+                    return value;
+                }
+                match self.on_texts(scope, *op, a, b) {
+                    Some(value) => value,
+                    None => self.binary(scope, *op, a, b),
+                }
+            }
             // One or the other without a branch: the condition is 0 or 1.
             Expr::Ternary(cond, then, other) => {
                 let cond = self.num(scope, cond);

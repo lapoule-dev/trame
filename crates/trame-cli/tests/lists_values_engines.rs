@@ -142,6 +142,25 @@ fn floats_of_arrays_and_of_lists_are_what_the_data_says() {
     );
 }
 
+#[test]
+fn lists_are_compared_as_the_data_says() {
+    decided(
+        &[
+            "[n, m] == [2, 1]",
+            "[n, m] != [m, n]",
+            "[n, m, 2] < [m, n, s]",
+            "[n, s] <= [n, m]",
+            "[s, 300] > [m, 300]",
+            "[n, m + 1] >= [2]",
+            "[f, n] == [0.5, m]",
+            "[f, n] < [a.first, m]",
+            "[n, 1.5] >= [f, f]",
+            "[n, 6 / m] == [1, 2] or m == 3",
+        ],
+        400,
+    );
+}
+
 /// A description with a choice between types that each say which they
 /// are, and that says itself which of the cases comes first that is what
 /// the choice is made on.

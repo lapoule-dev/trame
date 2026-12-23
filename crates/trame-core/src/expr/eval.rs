@@ -425,6 +425,16 @@ fn order(op: &'static str, a: &Value, b: &Value) -> Result<Option<Ordering>, Eva
             }
             Some(numbers(a).cmp(numbers(b)))
         }
+        // The first items that differ say, then the sizes.
+        (Array(x), Array(y)) => {
+            for (x, y) in x.iter().zip(y) {
+                match order(op, x, y)? {
+                    Some(Ordering::Equal) => {}
+                    stands => return Ok(stands),
+                }
+            }
+            Some(x.len().cmp(&y.len()))
+        }
         _ => return Err(mismatch(op, &[a, b])),
     })
 }

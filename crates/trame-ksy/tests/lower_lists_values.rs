@@ -648,3 +648,130 @@ instances:
         ["t/len: instance/with no position, asked for by a field that may not ask"]
     );
 }
+
+const TWO: &str = "  - {id: n, type: u1}\n  - {id: m, type: s2}\n";
+
+/// Two lists are compared item by item: by the first that differ, and by
+/// their sizes when the shorter has none that does.
+#[test]
+fn two_lists_of_numbers_are_compared_and_put_in_order() {
+    let more = "instances:
+  mine: {value: '[n, 300]'}
+  same: {value: mine}
+  fixed: {value: '[2, 3]'}
+";
+    let input = [2, 0xFE, 0xFF];
+    let conds = [
+        ("[n, 3] == [2, 3]", Some(true)),
+        ("[n, 3] == [3, 3]", Some(false)),
+        ("[n, 3] == [2, 4]", Some(false)),
+        ("[n, 3] != [2, 3]", Some(false)),
+        ("[n, 3] != [2, 4]", Some(true)),
+        ("[n, 3] == fixed", Some(true)),
+        ("fixed == [3, n]", Some(false)),
+        // Larger numbers, and numbers below zero.
+        ("[300, n] == [300, 2]", Some(true)),
+        ("[300, n] == [300, 3]", Some(false)),
+        ("[m, n] < [n, m]", Some(true)),
+        ("[n, m] < [m, n]", Some(false)),
+        ("mine == same", Some(true)),
+        ("mine < [2, 301]", Some(true)),
+        // The first items that differ say, whatever comes after.
+        ("[n, 9] < [3, 1]", Some(true)),
+        ("[n, 9] > [3, 1]", Some(false)),
+        ("[n, 9] <= [3, 1]", Some(true)),
+        ("[n, 9] >= [3, 1]", Some(false)),
+        ("[n, 9] < [2, 10]", Some(true)),
+        ("[n, 9] < [2, 9]", Some(false)),
+        ("[n, 9] > [2, 9]", Some(false)),
+        ("[n, 9] <= [2, 9]", Some(true)),
+        ("[n, 9] >= [2, 9]", Some(true)),
+        // Of two that are the same as far as the shorter goes, it is the
+        // first.
+        ("[n] == [2, 3]", Some(false)),
+        ("[n] != [2, 3]", Some(true)),
+        ("[n] < [2, 3]", Some(true)),
+        ("[n] <= [2, 3]", Some(true)),
+        ("[n] > [2, 3]", Some(false)),
+        ("[n] >= [2, 3]", Some(false)),
+        ("[n, 3] < [2]", Some(false)),
+        ("[n, 3] >= [2]", Some(true)),
+        ("[n, 3] > [2]", Some(true)),
+        ("[n+1] > [2, 3]", Some(true)),
+        ("[] == [n]", Some(false)),
+        ("[] < [n]", Some(true)),
+        // Every item is worked out, those that the other list has nothing
+        // beside included.
+        ("[n, 1 / (n - 2)] == [3, 1]", None),
+        ("[n, 1 / (n - 2)] == [2]", None),
+        ("[2] < [n, 1 / (n - 2)]", None),
+        ("[n, 1 / (n - 1)] == [2, 1]", Some(true)),
+    ];
+    all_hold(TWO, more, &input, &conds);
+}
+
+#[test]
+fn lists_of_floats_are_compared_as_floats() {
+    let fields = "  - {id: n, type: u1}\n  - {id: x, type: f4}\n";
+    let mut input = vec![2];
+    input.extend(1.5_f32.to_le_bytes());
+    let conds = [
+        ("[n, x] == [2.0, 1.5]", Some(true)),
+        ("[n, x] == [2, 1]", Some(false)),
+        ("[n, x] < [2, 2]", Some(true)),
+        ("[x, n] > [1, n]", Some(true)),
+        ("[n, 3] < [2, 3.5]", Some(true)),
+        // What is the same as nothing is before nothing either.
+        ("[n, x % 0] == [2, x % 0]", Some(false)),
+        ("[n, x % 0] != [2, x % 0]", Some(true)),
+        ("[n, x % 0] <= [2, x % 0]", Some(false)),
+        ("[n, x % 0] >= [2, x % 0]", Some(false)),
+        ("[n, x % 0] < [3, x % 0]", Some(true)),
+    ];
+    all_hold(fields, "", &input, &conds);
+    // Beside a float an integer is the nearest float, whichever item it is.
+    let wide = "  - {id: w, type: u8}\n";
+    let input = 9_007_199_254_740_993_u64.to_le_bytes();
+    let conds = [
+        ("[w, 1] == [9007199254740992, 1]", Some(false)),
+        ("[w, 1.0] == [9007199254740992, 1]", Some(true)),
+        ("[w, 1] == [9007199254740992, 1.0]", Some(true)),
+        ("[w, 1] > [9007199254740992, 1]", Some(true)),
+        ("[w, 1.0] > [9007199254740992, 1]", Some(false)),
+    ];
+    all_hold(wide, "", &input, &conds);
+}
+
+/// Numbers of eight bytes without a sign are those they are.
+#[test]
+fn lists_of_wide_numbers_are_compared_as_those_they_are() {
+    let fields = "  - {id: n, type: u1}\n  - {id: w, type: u8}\n";
+    let mut input = vec![2];
+    input.extend(u64::MAX.to_le_bytes());
+    let conds = [
+        ("[n, w] == [2, 0xffffffffffffffff]", Some(true)),
+        ("[n, w] > [2, 1]", Some(true)),
+        ("[n, w] < [2, 1]", Some(false)),
+        ("[w] == [n - 3]", Some(false)),
+    ];
+    all_hold(fields, "", &input, &conds);
+}
+
+/// Strings and bytes in lists are compared as they are alone, and refused
+/// by the same names.
+#[test]
+fn lists_of_other_than_numbers_are_compared_as_what_they_are() {
+    let fields = "  - {id: n, type: u1}\n  - {id: s, type: str, size: 2, encoding: ASCII}\n";
+    let conds = [
+        ("[s] == [\"ab\"]", Some(true)),
+        ("[s] == [\"ac\"]", Some(false)),
+        ("[s, \"x\"] == [\"ab\", \"x\"]", Some(true)),
+        ("[[n, 1], [2, n]] == [[2, 1], [2, 2]]", Some(true)),
+        ("[[n, 1], [2, n]] < [[2, 1], [2, 3]]", Some(true)),
+    ];
+    all_hold(fields, "", &[2, b'a', b'b'], &conds);
+    assert_eq!(
+        refused(&asking(fields, "", "[n] == [s]")),
+        ["t/yes: expr/a string compared with no constant"]
+    );
+}
