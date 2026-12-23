@@ -19,7 +19,7 @@ use trame_core::expr::{self, Expr};
 use trame_core::typing::{Wrong, is_name};
 
 use crate::import::yaml_boolean;
-use crate::scalar;
+use crate::scalar::{self, Plain};
 use crate::yaml::Yaml;
 
 /// The last version of the language that trame follows.
@@ -278,10 +278,17 @@ impl<'y> Shape<'y> {
     }
 
     fn expression(&mut self, value: &'y Yaml) {
-        let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-        if let Some(text) = self.text("an expression", value)
-            && !(plain && scalar::whole(text).is_some())
-        {
+        self.expression_or("an expression", value);
+    }
+
+    /// An expression, where what `wanted` says may be written too. What YAML
+    /// reads as a number or as a boolean is that.
+    fn expression_or(&mut self, wanted: &str, value: &'y Yaml) {
+        let known = value.scalar().is_some_and(|scalar| {
+            let read = scalar::plain(&scalar.text);
+            scalar.plain && matches!(read, Plain::Bool(_) | Plain::Int(_) | Plain::Float)
+        });
+        if let Some(text) = self.text(wanted, value).filter(|_| !known) {
             self.parsed(text);
         }
     }
@@ -639,10 +646,7 @@ impl<'y> Shape<'y> {
     fn valid(&mut self, node: &'y Yaml) {
         let wanted = "an expression, or a mapping,";
         let Yaml::Map(_) = node else {
-            if let Some(text) = self.text(wanted, node) {
-                self.parsed(text);
-            }
-            return;
+            return self.expression_or(wanted, node);
         };
         self.keys(node, |shape, key, value| {
             match key {

@@ -2,7 +2,8 @@
 //! each construct gives was worked out from the compiler of Kaitai and from
 //! its runtimes, with bytes small enough to be read by hand.
 
-use trame_core::model::{Type, What};
+use trame_core::expr::Expr;
+use trame_core::model::{InstanceBody, Type, What};
 use trame_ksy::import::import;
 
 #[track_caller]
@@ -86,4 +87,81 @@ fn fixed_bytes_that_are_no_text_and_no_byte_are_refused() {
             "{written}"
         );
     }
+}
+
+#[test]
+fn a_name_of_an_enum_that_yaml_makes_a_boolean_is_true_or_false() {
+    let source = "
+meta: {id: t}
+enums: {switch: {0: off, 1: ON, 2: 'yes', 3: {id: No}, 4: y, 5: tRue, 6: {id: \"on\"}}}
+";
+    let values = read(source).enums.remove(0).values;
+    let names: Vec<_> = values.iter().map(|value| value.1.as_str()).collect();
+    assert_eq!(names, ["false", "true", "yes", "false", "y", "tRue", "on"]);
+}
+
+#[test]
+fn a_boolean_of_yaml_is_one_in_an_expression() {
+    let value = |written: &str| {
+        let source = format!("meta: {{id: t}}\ninstances: {{i: {{value: {written}}}}}\n");
+        read(&source).instances.remove(0)
+    };
+    for (written, same) in [("Yes", "true"), ("on", "true"), ("OFF", "false")] {
+        assert_eq!(value(written), value(same), "{written}");
+        // Between quotes, and beside anything else, it is a name.
+        assert_ne!(value(&format!("'{written}'")), value(same), "{written}");
+    }
+    assert_ne!(value("true"), value("false"));
+}
+
+#[test]
+fn a_boolean_between_quotes_is_a_text_and_no_boolean() {
+    for value in ["'true'", "\"no\"", "1", "y"] {
+        let source = field(&format!("size-eos: {value}"));
+        assert_eq!(refused(&source), ("attr/size-eos".into(), 3), "{value}");
+    }
+}
+
+#[test]
+fn nothing_where_a_text_goes_is_refused() {
+    for (keys, construct) in [
+        ("type: ", "attr/type"),
+        ("type: ~", "attr/type"),
+        ("size: null", "attr/size"),
+        ("size: Null", "attr/size"),
+        ("type: str, size: 1, encoding: ", "attr/encoding"),
+        ("size: 1, if: ", "attr/if"),
+        ("type: u1, valid: ", "valid/eq"),
+        ("type: {switch-on: 1, cases: {1: }}", "switch/case type"),
+    ] {
+        assert_eq!(refused(&field(keys)), (construct.into(), 3), "{keys}");
+    }
+    // Between quotes it is a text: here, a name.
+    read(&field("size: \"'null'.length\""));
+    read(&field("type: 'null'"));
+}
+
+#[test]
+fn a_float_is_the_one_that_yaml_reads() {
+    let value = |written: &str| {
+        let source = format!("meta: {{id: t}}\ninstances: {{i: {{value: {written}}}}}\n");
+        match read(&source).instances.remove(0).body {
+            InstanceBody::Value { value, .. } => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    for (written, number) in [
+        ("1.5", 1.5),
+        (".5", 0.5),
+        ("1.", 1.0),
+        ("-0.25", -0.25),
+        ("+2.5", 2.5),
+        ("1_0.2_5", 10.25),
+        ("1e3", 1000.0),
+        ("25E-1", 2.5),
+    ] {
+        assert_eq!(value(written), Expr::Float(number), "{written}");
+    }
+    let nowhere = "meta: {id: t}\ninstances: {i: {value: .inf}}\n";
+    assert_eq!(refused(nowhere), ("attr/value".into(), 2));
 }

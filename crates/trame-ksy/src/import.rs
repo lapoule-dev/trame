@@ -98,6 +98,15 @@ fn silent(key: &str) -> bool {
     key.starts_with('-') || key == "doc" || key == "doc-ref"
 }
 
+/// What a scalar is, and its text: what stands between quotes is a text.
+fn kind(scalar: &Scalar) -> (Plain, &str) {
+    let kind = match scalar.plain {
+        true => scalar::plain(&scalar.text),
+        false => Plain::Text,
+    };
+    (kind, &scalar.text)
+}
+
 /// The text of a key. A key that is not a scalar is refused.
 fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
     match key.text() {
@@ -106,21 +115,21 @@ fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
     }
 }
 
+/// The text of a scalar. Nothing at all is no text.
 fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
-    match value.text() {
-        Some(text) => Ok(text),
+    match value.scalar().map(kind) {
+        Some((Plain::Null, _)) => refuse(value, construct, "nothing is written"),
+        Some((_, text)) => Ok(text),
         None => refuse(value, construct, "a scalar is expected"),
     }
 }
 
 /// `true` or `false`, or another word that is one in YAML 1.1: that is the
-/// YAML of a description.
+/// YAML of a description. Between quotes, it is a text and no boolean.
 pub(crate) fn yaml_boolean(value: &Yaml) -> Option<bool> {
-    let scalar = value.scalar()?;
-    match scalar.text.as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        other => scalar::boolean(other).filter(|_| scalar.plain),
+    match value.scalar().map(kind)? {
+        (Plain::Bool(value), _) => Some(value),
+        _ => None,
     }
 }
 
@@ -137,13 +146,16 @@ fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
 }
 
 /// An expression written as a scalar. A number is the one that YAML reads,
-/// which has more ways to write one than an expression: `010` is eight.
+/// which has more ways to write one than an expression: `010` is eight, and
+/// `.5` is a half. So has a boolean: `yes` is true.
 fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
     let source = text(value, construct)?;
-    let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-    match scalar::whole(source).filter(|_| plain) {
-        Some(number) => Ok(Expr::Int(number)),
-        None => parsed(value, source, construct),
+    let float = |text: &str| text.replace('_', "").parse().ok();
+    match value.scalar().map(kind) {
+        Some((Plain::Bool(value), _)) => Ok(Expr::Bool(value)),
+        Some((Plain::Int(number), _)) => Ok(Expr::Int(number)),
+        Some((Plain::Float, text)) if let Some(number) = float(text) => Ok(Expr::Float(number)),
+        _ => parsed(value, source, construct),
     }
 }
 
@@ -448,8 +460,8 @@ fn named(at: &Yaml, written: &str) -> Res<What> {
 
 /// A `type:` value: a name, or a switch between names.
 fn type_ref(value: &Yaml) -> Res<What> {
-    if let Some(written) = value.text() {
-        return named(value, written);
+    if value.scalar().is_some() {
+        return named(value, text(value, "attr/type")?);
     }
     let case = |case: &Yaml| named(case, text(case, "switch/case type")?);
     fn args(case: &mut What) -> &mut [Expr] {
@@ -506,11 +518,14 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
     let mut named = Vec::new();
     for (key, value) in mapping(values, "enum/not a mapping")? {
         let int = integer(key, "enum/value")?;
-        let label = match value.get("id") {
-            Some(id) => text(id, "enum/label")?,
-            None => text(value, "enum/label")?,
+        let value = value.get("id").unwrap_or(value);
+        // The word that YAML makes a boolean is `true` or `false`, whatever
+        // it is written as.
+        let label = match (text(value, "enum/label")?, value.scalar().map(kind)) {
+            (_, Some((Plain::Bool(value), _))) => value.to_string(),
+            (label, _) => label.to_string(),
         };
-        named.push((int, label.to_string()));
+        named.push((int, label));
     }
     Ok(Enum { id, values: named })
 }
@@ -544,15 +559,6 @@ fn contents(value: &Yaml) -> Res<Vec<u8>> {
         },
     }
     Ok(out)
-}
-
-/// What a scalar is, and its text: what stands between quotes is a text.
-fn kind(scalar: &Scalar) -> (Plain, &str) {
-    let kind = match scalar.plain {
-        true => scalar::plain(&scalar.text),
-        false => Plain::Text,
-    };
-    (kind, &scalar.text)
 }
 
 /// The number that a string of `contents` is: digits in base ten with a

@@ -114,7 +114,7 @@ const TYPES: &str = "
       - {id: rest, type: b4}
       - {id: n, type: u1}
     instances:
-      same: {value: on}
+      same: {value: 'on'}
       big: {value: 'n > 1'}
       half: {value: 'n / 2.0'}
   one_flag:
@@ -130,7 +130,7 @@ const TYPES: &str = "
     seq:
       - {id: x, size: 1, process: 'said(all[0], all[1])', type: words}
 enums:
-  yes_no: {0: no, 1: yes}
+  yes_no: {0: 'no', 1: 'yes'}
 ";
 
 const FLAGS: &str = "  - {id: f, type: flags}\n";
