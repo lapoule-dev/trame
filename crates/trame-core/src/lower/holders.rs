@@ -1,0 +1,61 @@
+//! A structure named from inside itself, through the field that holds it.
+//!
+//! A type may reach what is read so far of the structure it is part of by
+//! way of the field that holds that structure: in the type that the field
+//! `tag` of the first type reads, and in the types under it,
+//! `_root.tag.header` is the header of the tag being read. Asked of the
+//! first type it would be a field that is not read yet, since the field
+//! is read whole only once its structure ends.
+//!
+//! So a value named through the one field that reads the type being
+//! written is that type's own: it is worked out there, from what is read
+//! so far. Kaitai's documentation does not say that a field names its
+//! structure before the structure is read whole. Descriptions count on it,
+//! and a parser that builds a structure, names it and then reads it gives
+//! it: that is the reading taken here.
+//!
+//! It holds when the structure named can only be this one: one field
+//! reads the type, in the sequence of one type, once. A type that anything
+//! else reads may be named while another structure of it is read, and
+//! stays what it was.
+
+use crate::expr::Expr;
+use crate::model::{Attr, What};
+
+use super::Lowerer;
+use super::paths::{chain, members};
+use super::text::read;
+
+impl Lowerer<'_> {
+    /// A value named through the field that holds the structure being
+    /// written, as that structure writes it: `_root.tag.x` is `x` in the
+    /// type that `tag` reads. Nothing for any other value.
+    pub(super) fn held_here(&self, ty: usize, expr: &Expr) -> Option<Expr> {
+        let names = chain(expr)?;
+        let [from, field, rest @ ..] = &names[..] else {
+            return None;
+        };
+        let holder = match *from {
+            "_root" => self.top(ty),
+            "_parent" => self.above[ty]?,
+            _ => return None,
+        };
+        let named = |attr: &&Attr| attr.id.as_deref() == Some(*field);
+        let attr = self.nodes[holder].ty.seq.iter().find(named)?;
+        let What::User { path, .. } = &attr.what else {
+            return None;
+        };
+        let this = attr.repeat.is_none() && self.find_type(holder, path) == Some(ty);
+        if rest.is_empty() || !this {
+            return None;
+        }
+        // Nothing else reads the type: the structure named is this one.
+        let reads = |reader: usize| {
+            let read = read(self.nodes[reader].ty);
+            let this = |(what, _): &&(&What, bool)| self.structure_of(reader, what) == Some(ty);
+            read.iter().filter(this).count()
+        };
+        let readers: usize = (0..self.nodes.len()).map(reads).sum();
+        (readers == 1).then(|| members(rest))
+    }
+}

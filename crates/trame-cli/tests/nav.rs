@@ -352,3 +352,42 @@ fn every_engine_compares_floats_the_same() {
     let above = [&0.5_f32.to_le_bytes()[..], &(-2.5_f64).to_le_bytes()].concat();
     assert_eq!(said("floats-no", FLOATS, &above), unmatched());
 }
+
+/// A tag whose body goes on for as long as the tag says, as the tags of
+/// ID3 do: the body asks the first type for the tag it is part of.
+const HELD_HERE: &str = "
+meta:
+  id: t
+seq:
+  - id: tag
+    type: tag
+types:
+  tag:
+    seq:
+      - id: len
+        type: u1
+      - id: body
+        type: body
+      - id: after
+        type: u1
+  body:
+    seq:
+      - id: kind
+        type: u1
+      - id: rest
+        size: _root.tag.len - _io.pos
+";
+
+#[test]
+fn every_engine_names_a_structure_through_the_field_that_holds_it() {
+    let parsers = parsers(HELD_HERE);
+    let data = r#"{"tag":{"len":5,"body":{"kind":9,"rest":"010203"},"after":7}}"#;
+    let input = [5, 9, 1, 2, 3, 7];
+    assert_eq!(agreed(&parsers, &input).as_deref(), Some(data));
+    assert_eq!(said("held-here", HELD_HERE, &input), matched(data, 6));
+    // A length that is too long, or shorter than what is read already.
+    for out in [&[9, 9, 1, 2, 3, 7][..], &[1, 9, 7]] {
+        assert_eq!(agreed(&parsers, out), None);
+    }
+    assert_eq!(said("held-here-no", HELD_HERE, &[9, 9, 1, 7]), unmatched());
+}
