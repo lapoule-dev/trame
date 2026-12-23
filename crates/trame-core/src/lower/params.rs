@@ -36,23 +36,44 @@
 //! member is asked of the structure that is handed, whatever its type.
 //!
 //! Where a stream stands (`pos`, `eof`) is another matter, since it changes
-//! as the stream is read, and a type asks when it is read, which is after
-//! the answer is worked out for it. Where the stream that is handed is one
-//! that the structure which hands it, or a structure above, still reads,
-//! its place is refused by name.
+//! as the stream is read. A structure read in bytes of its own (`size`, a
+//! terminator, `process`) leaves its stream where its sequence ends, and
+//! nothing moves it after: asked of the structure once it is read, the
+//! place is what its rule gives back. A structure read with no bytes of
+//! its own reads from the stream of the one that holds it (guide, 8.2):
+//! asked where that one is read, its place is the place there.
+//!
+//! Anything else is refused by name. A type asks when it is read, which is
+//! after the answer is worked out for it, and a structure gives back what
+//! was so when it ended: where a stream stands that goes on being read is
+//! told neither to a type that is handed the stream nor to another
+//! structure. An element of an array, and an instance read in another
+//! stream with no bytes of its own, have no stream that is known here. One
+//! type of a choice that reads from the stream of its holder gives back
+//! nothing that says which type was read.
 
 use crate::expr::Expr;
-use crate::model::{Param, ValueType};
+use crate::model::{InstanceBody, Param, ValueType};
 use crate::plan::Num;
 use crate::plan::build::num;
 
 use super::Lowerer;
-use super::paths::{anchor, chain};
+use super::casts::seen;
+use super::paths::{anchor, chain, members, of_io};
+use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
 
-/// Where a stream stands, asked by a structure that is handed it, while
-/// the stream may still be read.
+/// The stream of a structure asked for what it has no more once it is
+/// read, or for what a stream does not have.
+const PAST: &str = "expr/stream of a structure, other than its size";
+
+/// The stream of a structure that is seen as one type of a choice, and
+/// reads from the stream of the one that holds it.
+const CHOSEN: &str = "expr/stream of one type of a choice, with no bytes of its own";
+
+/// Where a stream stands, asked by a structure that is handed it or of a
+/// structure that gives it back, while the stream may still be read.
 const MOVING: &str = "expr/place in a stream that is still read, asked from another structure";
 
 /// Through how many names and places a member of a parameter is asked, at
@@ -149,6 +170,88 @@ impl Lowerer<'_> {
         scope.expanding.pop();
         scope.handed = known;
         value
+    }
+
+    /// Where the stream of a structure stands, asked where the structure
+    /// is named through the field that holds it: `names` are what is asked
+    /// of that structure, the last of them of a stream.
+    pub(super) fn where_it_stands(
+        &mut self,
+        scope: &mut Scope,
+        field: usize,
+        names: &[&str],
+    ) -> Num {
+        let Some(([.., "_io"], "pos" | "eof")) = names.split_last().map(|(last, of)| (of, *last))
+        else {
+            return self.bad(scope, PAST);
+        };
+        let (through, asked) = names.split_at(names.len() - 2);
+        let (apart, chosen) = match self.own_stream(scope.ty, field, through) {
+            Ok(found) => found,
+            Err(construct) => return self.bad(scope, construct),
+        };
+        match (apart, through.iter().rposition(|name| seen(name).is_none())) {
+            // Its stream is where its sequence left it.
+            (true, _) => self.given_as(scope, field, members(names)),
+            // Which type was read is said with what the structure gives
+            // back, and here it gives nothing.
+            (false, _) if chosen => self.bad(scope, CHOSEN),
+            // It reads from the stream of the structure that holds it.
+            (false, Some(last)) => {
+                let shorter = [&through[..last], asked].concat();
+                self.where_it_stands(scope, field, &shorter)
+            }
+            // It reads from the stream of this type, which is where it is.
+            (false, None) if scope.doubt.is_none() => self.num(scope, &of_io(None, asked[1])),
+            (false, None) => self.bad(scope, MOVING),
+        }
+    }
+
+    /// Whether the structure that names lead to, from the one a field
+    /// holds, is read in bytes of its own, and whether it is seen as one
+    /// type of a choice. Why not, when that is not known: a structure seen
+    /// as a type that is not read there, a name that is not found, an
+    /// element of an array, or an instance read in a stream that is named.
+    fn own_stream(
+        &self,
+        owner: usize,
+        field: usize,
+        through: &[&str],
+    ) -> Result<(bool, bool), &'static str> {
+        let (mut ty, mut place) = (owner, field);
+        let mut through = through.iter().peekable();
+        loop {
+            // The type that is read there, as what follows sees it.
+            let cast = through.peek().and_then(|name| seen(name));
+            let next = match cast {
+                Some(cast) if !self.reads(ty, place, cast) => return Err(NEVER),
+                Some(cast) => through.next().map(|_| cast),
+                None => self.read_by(ty, place),
+            };
+            let Some(name) = through.next() else {
+                let chosen = cast.is_some_and(|cast| self.code(ty, place, cast).is_some());
+                let apart = self.reads_apart(ty, place).ok_or(PAST)?;
+                return Ok((apart, chosen));
+            };
+            ty = next.ok_or(PAST)?;
+            let mut fields = self.nodes[ty].ty.seq.iter();
+            let found = fields.position(|attr| attr.id.as_deref() == Some(*name));
+            place = found.or_else(|| self.instance_at(ty, name)).ok_or(PAST)?;
+        }
+    }
+
+    /// Whether what a field reads has bytes of its own: nothing for what
+    /// is repeated, or read in a stream that `io` names.
+    fn reads_apart(&self, ty: usize, place: usize) -> Option<bool> {
+        let (described, attr) = (self.nodes[ty].ty, self.attr_at(ty, place));
+        let instance = place.checked_sub(described.seq.len());
+        let io = instance.and_then(|index| match &described.instances[index].body {
+            InstanceBody::Read { io, .. } => io.as_ref(),
+            InstanceBody::Value { .. } => None,
+        });
+        let elsewhere = self.other_stream(ty, io).is_some();
+        (attr.repeat.is_none() && (attr.extent.is_some() || !elsewhere))
+            .then_some(attr.extent.is_some())
     }
 }
 

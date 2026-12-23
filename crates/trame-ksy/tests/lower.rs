@@ -3594,14 +3594,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/cast to a type that is never read there",
         ),
         (
-            "    size: pair._io.pos",
-            "expr/stream of a structure, other than its size",
-        ),
-        (
-            "    size: pair._io.eof.to_i",
-            "expr/stream of a structure, other than its size",
-        ),
-        (
             "    size: pair._io.size.foo",
             "expr/stream of a structure, other than its size",
         ),
@@ -3621,10 +3613,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ("    size: _root._sizeof", SIZE),
         // A computed instance is written out before its member is looked at.
         ("    size: alias.foo", "expr/method: foo"),
-        (
-            "    size: same.p.to_i + same._io.pos",
-            "expr/stream of a structure, other than its size",
-        ),
         ("    size: loop_c.p", "instance/defined by itself"),
         ("    size: n.foo", "expr/method: foo"),
         ("    size: raw.foo.bar", "expr/bytes: foo"),

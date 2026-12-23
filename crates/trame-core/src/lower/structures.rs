@@ -217,7 +217,7 @@ impl Lowerer<'_> {
         // The stream of a structure is the one it was read from: where that
         // stream is by now is not something the structure knew when it ended.
         if past_its_stream(names) {
-            return self.bad(scope, "expr/stream of a structure, other than its size");
+            return self.where_it_stands(scope, field, names);
         }
         self.given_as(scope, field, members(names))
     }

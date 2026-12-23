@@ -447,3 +447,124 @@ fn every_engine_reads_in_a_stream_that_is_handed() {
         )
     );
 }
+
+// Where the stream of a structure stands.
+
+#[test]
+fn every_engine_skips_a_field_by_where_the_stream_of_an_instance_stands() {
+    let Some(suite) = kaitai() else { return };
+    // `always_null` is read if the stream of two bytes that the instance
+    // read nothing of stands before its start: it never is.
+    let data = of_the_suite(&suite, "io_local_var.ksy", "full256.bin");
+    assert_eq!(
+        data,
+        r#"{"skip":"000102030405060708090a0b0c0d0e0f10111213","followup":20,"mess_up":{}}"#
+    );
+}
+
+/// A taker that is handed the stream of a block, and the block.
+const PLACED: &str = "
+meta:
+  id: t
+seq:
+  - id: first
+    size: 4
+    type: block
+  - id: one
+    type: taker(first._io, first)
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  taker:
+    params:
+      - id: s
+        type: io
+      - id: b
+        type: block
+    seq:
+      - id: at
+        size: s.pos + b._io.pos
+      - id: end
+        type: u1
+        if: not s.eof
+";
+
+#[test]
+fn every_engine_tells_a_type_where_a_stream_it_is_handed_stands() {
+    // The block read one byte of its four: `at` is two bytes, and `end`
+    // is read.
+    assert_eq!(
+        read(PLACED, b"ABCDqrE").as_deref(),
+        Some(r#"{"first":{"foo":65},"one":{"at":"7172","end":69}}"#)
+    );
+    // One byte of one: the stream is at its end.
+    assert_eq!(
+        read(&PLACED.replace("size: 4", "size: 1"), b"AqrE").as_deref(),
+        Some(r#"{"first":{"foo":65},"one":{"at":"7172"}}"#)
+    );
+}
+
+/// Structures with bytes of their own and without, and fields as long as
+/// where their streams stand.
+const STANDING: &str = "
+meta:
+  id: t
+seq:
+  - id: sized
+    size: 5
+    type: three
+  - id: full
+    size: 3
+    type: three
+  - id: loose
+    type: three
+  - id: outer
+    size: 6
+    type: outer
+  - id: a
+    size: sized._io.pos
+  - id: b
+    size: 'sized._io.eof ? 1 : 2'
+  - id: c
+    size: 'full._io.eof ? 1 : 2'
+  - id: d
+    size: loose._io.pos - 20
+  - id: e
+    size: outer.in._io.pos
+  - id: f
+    size: outer.own._io.pos
+  - id: g
+    size: outer.as<outer>._io.pos - 4
+types:
+  three:
+    seq:
+      - id: x
+        size: 3
+  outer:
+    seq:
+      - id: in
+        type: three
+      - id: own
+        size: 2
+        type: one
+  one:
+    seq:
+      - id: y
+        type: u1
+";
+
+#[test]
+fn every_engine_tells_where_the_stream_of_a_structure_stands() {
+    // `sized` read three bytes of five and `full` three of three. `loose`
+    // reads from the file, which stands at 23 where `d` is read. `in`
+    // reads from the six bytes of `outer`, which read five, and `own` one
+    // of its two.
+    assert_eq!(
+        read(STANDING, b"AAAxxBBBCCCDDDEEzaaabbcdddeeeeefgrest").as_deref(),
+        Some(
+            r#"{"sized":{"x":"414141"},"full":{"x":"424242"},"loose":{"x":"434343"},"outer":{"in":{"x":"444444"},"own":{"y":69}},"a":"616161","b":"6262","c":"63","d":"646464","e":"6565656565","f":"66","g":"67"}"#
+        )
+    );
+}

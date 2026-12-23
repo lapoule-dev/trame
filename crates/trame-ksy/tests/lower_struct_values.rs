@@ -781,3 +781,290 @@ types:
         )
     );
 }
+
+// Where the stream of a structure stands.
+
+#[test]
+fn where_a_handed_stream_stands_is_told_once_nothing_reads_it() {
+    // The block read one byte of its two, and stays there. The same of a
+    // structure that is handed, and of a computed instance that stands
+    // for the stream.
+    for (ty, arg, size) in [
+        ("io", "sized._io", "p.pos + (p.eof ? 2 : 0)"),
+        ("block", "sized", "p._io.pos + (p._io.eof ? 2 : 0)"),
+        ("io", "done", "p.pos + (p.eof ? 2 : 0)"),
+    ] {
+        assert_eq!(
+            read(&taker(ty, arg, size), b"\x01ABCDEFGH"),
+            r#"{"n":1,"sized":{"foo":65},"loose":{"foo":67},"xs":[{"foo":68},{"foo":69}],"one":{"q":"46"}}"#,
+            "{arg}"
+        );
+    }
+    let moving = "expr/place in a stream that is still read, asked from another structure";
+    let cases = [
+        // One of two streams, when either is still read.
+        ("io", "n == 1 ? sized._io : _io", "p.pos"),
+        ("io", "(n == 1 ? sized : top)._io", "p.eof ? 1 : 0"),
+        // The block reads from the stream of the one that holds it.
+        ("io", "loose._io", "p.pos"),
+        ("block", "loose", "p._io.pos"),
+    ];
+    for (ty, arg, size) in cases {
+        let found = refused(&taker(ty, arg, size));
+        assert_eq!(found, [format!("t/one: {moving}")], "{arg}: {size}");
+    }
+}
+
+/// Structures with bytes of their own and without, and a field as long as
+/// where the stream of one of them stands.
+fn standing(size: &str) -> String {
+    format!(
+        "
+meta:
+  id: t
+seq:
+  - id: sized
+    size: 5
+    type: three
+  - id: full
+    size: 3
+    type: three
+  - id: loose
+    type: three
+  - id: outer
+    size: 6
+    type: outer
+  - id: xs
+    size: 3
+    type: three
+    repeat: expr
+    repeat-expr: 1
+  - id: a
+    size: '{size}'
+instances:
+  again:
+    pos: 0
+    type: three
+  same:
+    value: sized
+  also:
+    value: loose
+types:
+  three:
+    seq:
+      - id: x
+        size: 3
+  outer:
+    seq:
+      - id: in
+        type: three
+      - id: own
+        size: 2
+        type: one
+    instances:
+      back:
+        io: _root._io
+        pos: 0
+        type: one
+  one:
+    seq:
+      - id: y
+        type: u1
+"
+    )
+}
+
+/// The bytes that [`standing`] reads, and what it finds before `a`.
+const STOOD: &[u8] = b"AAAxxBBBCCCDDDEEzFFFabcdefghijklmnopqrstuvwxyz";
+const BEFORE: &str = r#"{"sized":{"x":"414141"},"full":{"x":"424242"},"loose":{"x":"434343"},"outer":{"in":{"x":"444444"},"own":{"y":69},"back":{"y":65}},"xs":[{"x":"464646"}],"a":"#;
+
+/// What `a` holds when it is of a size, and the instance after it.
+fn stood(size: &str) -> String {
+    let found = read(&standing(size), STOOD);
+    let after = found.strip_prefix(BEFORE).unwrap_or(&found);
+    let after = after.strip_suffix(r#","again":{"x":"414141"}}"#);
+    after.unwrap_or(&found).to_string()
+}
+
+#[test]
+fn the_stream_of_a_structure_with_bytes_of_its_own_stays_where_its_sequence_ended() {
+    // Three bytes read of five: not the end. Three of three: the end.
+    assert_eq!(stood("sized._io.pos"), r#""616263""#);
+    assert_eq!(stood("sized._io.eof ? 1 : 2"), r#""6162""#);
+    assert_eq!(stood("full._io.pos"), r#""616263""#);
+    assert_eq!(stood("full._io.eof ? 1 : 2"), r#""61""#);
+    assert_eq!(stood("sized._io.eof.to_i + full._io.eof.to_i"), r#""61""#);
+    // Seen as its type, and under the name of a computed instance.
+    assert_eq!(stood("sized.as<three>._io.pos"), r#""616263""#);
+    assert_eq!(stood("same._io.pos"), r#""616263""#);
+    // A structure inside another, with bytes of its own.
+    assert_eq!(stood("outer.own._io.pos"), r#""61""#);
+    assert_eq!(stood("outer.own._io.eof ? 1 : 2"), r#""6162""#);
+}
+
+#[test]
+fn the_stream_of_a_structure_with_no_bytes_of_its_own_is_that_of_its_holder() {
+    // The file, which stands at 20 where `a` is read.
+    assert_eq!(stood("loose._io.pos - 18"), r#""6162""#);
+    assert_eq!(stood("loose.as<three>._io.pos - 18"), r#""6162""#);
+    assert_eq!(stood("loose._io.eof ? 1 : 2"), r#""6162""#);
+    assert_eq!(stood("also._io.pos - 18"), r#""6162""#);
+    // An instance read in the stream of its type.
+    assert_eq!(stood("again._io.pos - 17"), r#""616263""#);
+    // The six bytes of the structure around it, which read five.
+    assert_eq!(stood("outer.in._io.pos"), r#""6162636465""#);
+    assert_eq!(stood("outer.in.as<three>._io.pos"), r#""6162636465""#);
+    assert_eq!(stood("outer.in._io.eof ? 1 : 2"), r#""6162""#);
+    assert_eq!(stood("outer._io.pos"), r#""6162636465""#);
+}
+
+#[test]
+fn where_a_stream_stands_is_refused_where_nothing_tells_it() {
+    let past = "t/a: expr/stream of a structure, other than its size";
+    // An element of an array, an instance read in another stream with no
+    // bytes of its own, and what a stream does not have.
+    for size in ["xs[0]._io.pos", "outer.back._io.pos", "sized._io.foo"] {
+        assert_eq!(refused(&standing(size)), [past], "{size}");
+    }
+    // What is repeated has no one stream.
+    let many = "      - id: many\n        type: one\n        repeat: eos\n    instances:\n";
+    let repeated = standing("outer.many._io.pos").replace("    instances:\n", many);
+    assert_eq!(refused(&repeated), [past]);
+    // A structure seen as a type that it never is has no stream to ask.
+    let never = "t/a: expr/cast to a type that is never read there";
+    for size in [
+        "loose.as<one>._io.pos",
+        "sized.as<one>._io.eof ? 1 : 2",
+        "outer.as<three>.in._io.pos",
+        "outer.in.as<one>._io.pos",
+    ] {
+        assert_eq!(refused(&standing(size)), [never], "{size}");
+    }
+}
+
+/// A structure with bytes of its own and one without, a kid that is as
+/// long as what it asks of the structure above it, and a holder that
+/// gives a value back.
+fn above(asked: &str, given: &str) -> String {
+    format!(
+        "
+meta:
+  id: t
+seq:
+  - id: sized
+    size: 2
+    type: block
+  - id: loose
+    type: holder
+  - id: kid
+    type: kid
+  - id: a
+    size: loose.stood
+types:
+  block:
+    seq:
+      - id: foo
+        type: u1
+  holder:
+    seq:
+      - id: inner
+        type: block
+    instances:
+      stood:
+        value: {given}
+  kid:
+    seq:
+      - id: q
+        size: {asked}
+"
+    )
+}
+
+#[test]
+fn where_a_stream_that_is_still_read_stands_is_not_told_to_another_structure() {
+    // The stream of a structure with bytes of its own stays where it is:
+    // the kid is told, and so is whoever asks the holder.
+    assert_eq!(
+        read(
+            &above("_parent.sized._io.pos", "_root.sized._io.pos"),
+            b"ABCDE"
+        ),
+        r#"{"sized":{"foo":65},"loose":{"inner":{"foo":67}},"kid":{"q":"44"},"a":"45"}"#
+    );
+    // A structure with no bytes of its own reads from the stream of its
+    // holder, which is read on: neither a structure below nor one above
+    // is told where it stands.
+    let moving = "expr/place in a stream that is still read, asked from another structure";
+    assert_eq!(
+        refused(&above("_parent.loose._io.pos", "1")),
+        [format!("t/kid: {moving}")]
+    );
+    assert_eq!(
+        refused(&above("1", "inner._io.pos")),
+        [format!("t::holder: {moving}")]
+    );
+}
+
+/// A choice of two types read from the stream of its holder, the same in
+/// two bytes of its own, the same inside a structure, and a field as long
+/// as where the stream of one of them stands.
+fn chosen(size: &str) -> String {
+    let choice = "
+      switch-on: kind
+      cases:
+        1: one
+        2: two";
+    let inner = choice.replace("\n      ", "\n          ");
+    format!(
+        "
+meta:
+  id: t
+seq:
+  - id: kind
+    type: u1
+  - id: body
+    type:{choice}
+  - id: sized
+    size: 2
+    type:{choice}
+  - id: wrap
+    size: 2
+    type: wrap
+  - id: x
+    size: '{size}'
+types:
+  one:
+    seq:
+      - id: a
+        type: u1
+  two:
+    seq:
+      - id: b
+        type: u1
+  wrap:
+    seq:
+      - id: kind
+        type: u1
+      - id: body
+        type:{inner}
+"
+    )
+}
+
+#[test]
+fn the_stream_of_one_type_of_a_choice_is_told_where_that_type_was_read() {
+    // In bytes of its own: where its sequence ended when it is of that
+    // type, and no match when it is of the other.
+    let own = chosen("sized.as<one>._io.pos");
+    assert_eq!(
+        read(&own, b"\x01ABC\x01DE"),
+        r#"{"kind":1,"body":{"a":65},"sized":{"a":66},"wrap":{"kind":1,"body":{"a":68}},"x":"45"}"#
+    );
+    assert_eq!(read(&own, b"\x02ABC\x01DE"), "no match");
+    // With no bytes of its own, nothing that it gives back says which
+    // type it was read as.
+    let choice = "expr/stream of one type of a choice, with no bytes of its own";
+    for size in ["body.as<one>._io.pos", "wrap.body.as<one>._io.eof ? 1 : 2"] {
+        assert_eq!(refused(&chosen(size)), [format!("t/x: {choice}")], "{size}");
+    }
+}
