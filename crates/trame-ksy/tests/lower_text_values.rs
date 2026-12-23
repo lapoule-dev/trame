@@ -163,28 +163,34 @@ fn a_byte_that_is_not_there_is_no_match() {
 
 #[test]
 fn a_byte_is_only_missed_where_it_is_looked_for() {
-    // What the gallery says of padding: all zeros, when there is some.
-    let source = described(
-        "
+    // What the gallery says of padding: all zeros, when there is some. The
+    // same of every byte that can be asked: of no bytes, none is looked
+    // for.
+    for byte in ["_.max", "_.min", "_.first", "_.last", "_[0]"] {
+        let source = described(&format!(
+            "
 seq:
   - id: len
     type: u1
   - id: padding
     size: len
     valid:
-      expr: '_.size != 0 ? _.max == 0 : true'
+      expr: '_.size != 0 ? {byte} == 0 : true'
   - id: end
     size: 1
-",
-    );
-    let lowered = lowered(&source);
-    let data = |input: &[u8]| data_of(&lowered, input);
-    assert_eq!(data(b"\x00!"), r#"{"len":0,"padding":"","end":"21"}"#);
-    assert_eq!(
-        data(b"\x02\x00\x00!"),
-        r#"{"len":2,"padding":"0000","end":"21"}"#
-    );
-    assert_eq!(data(b"\x02\x00\x01!"), "no match");
+"
+        ));
+        let lowered = lowered(&source);
+        let data = |input: &[u8]| data_of(&lowered, input);
+        let none = r#"{"len":0,"padding":"","end":"21"}"#;
+        assert_eq!(data(b"\x00!"), none, "{byte}");
+        let two = r#"{"len":2,"padding":"0000","end":"21"}"#;
+        assert_eq!(data(b"\x02\x00\x00!"), two, "{byte}");
+        assert_eq!(data(b"\x01\x01!"), "no match", "{byte}");
+        if byte == "_.max" {
+            assert_eq!(data(b"\x02\x00\x01!"), "no match");
+        }
+    }
 }
 
 #[test]
@@ -241,6 +247,21 @@ fn a_string_says_how_many_characters_it_has() {
     assert_eq!(
         asked_in("UTF-16BE", four, "x.length", &units(u16::to_be_bytes)),
         Some(3)
+    );
+    // Half a pair alone: the first half is a character, the second is
+    // none.
+    let halves = "type: str\nsize: 4";
+    assert_eq!(
+        asked_in("UTF-16LE", halves, "x.length", b"\x3d\xd8a\0"),
+        Some(2)
+    );
+    assert_eq!(
+        asked_in("UTF-16LE", halves, "x.length", b"\x00\xdea\0"),
+        Some(1)
+    );
+    assert_eq!(
+        asked_in("UTF-16BE", halves, "x.length", b"\xd8\x3d\0a"),
+        Some(2)
     );
     // In UTF-32 every character is four bytes.
     let chars: Vec<u8> = "a😀"
