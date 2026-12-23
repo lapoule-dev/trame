@@ -615,6 +615,7 @@ fn calls(op: &Op, found: &mut Vec<usize>) {
         | Op::Times { body, .. }
         | Op::Sub { body, .. }
         | Op::At { body, .. }
+        | Op::Decode { body, .. }
         | Op::Field { body, .. }
         | Op::Ahead(body)
         | Op::Not(body)

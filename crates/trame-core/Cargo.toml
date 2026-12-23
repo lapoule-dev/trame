@@ -9,3 +9,4 @@ repository.workspace = true
 [dependencies]
 # `pure`: its Rust implementations only, so that nothing needs a C compiler.
 blake3 = { version = "1.8.9", features = ["pure"] }
+trame-codec = { path = "../trame-codec" }

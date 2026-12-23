@@ -86,7 +86,8 @@ impl Keeps<'_> {
             | Op::Ahead(body)
             | Op::Not(body)
             | Op::Also(body)
-            | Op::At { body, .. } => self.holds(body),
+            | Op::At { body, .. }
+            | Op::Decode { body, .. } => self.holds(body),
             Op::Switch { cases, default, .. } => {
                 cases.iter().any(|case| self.holds(&case.body))
                     || default.as_ref().is_some_and(|body| self.holds(body))
@@ -161,6 +162,10 @@ impl Keeps<'_> {
                     body: Box::new(body),
                 }
             }
+            Op::Decode { decoder, body } => Op::Decode {
+                decoder: decoder.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)
@@ -194,6 +199,7 @@ fn still(op: &Op) -> bool {
         | Op::Many { .. }
         | Op::Times { .. }
         | Op::Sub { .. }
+        | Op::Decode { .. }
         | Op::Not(_)
         | Op::Also(_)
         | Op::Call { .. }

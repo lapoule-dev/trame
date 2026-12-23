@@ -138,18 +138,28 @@ fn tier_table(timer: &Timer, plans: &[(&str, Plan, Vec<u8>)]) {
             }));
             calls.push(call(move || {
                 let program = Program::compile(plan).unwrap();
-                let mut spans = Vec::new();
+                let (mut spans, mut streams) = (Vec::new(), Vec::new());
                 (0..files)
-                    .map(|_| program.run_into(input, &mut spans).unwrap().unwrap_or(0))
+                    .map(|_| {
+                        program
+                            .run_into(input, &mut spans, &mut streams)
+                            .unwrap()
+                            .unwrap_or(0)
+                    })
                     .sum::<usize>()
             }));
             for announced in [0, files * input.len()] {
                 calls.push(call(move || {
                     let tiered = Tiered::new(plan.clone(), Arc::new(Units::new())).unwrap();
                     tiered.expect(announced as u64);
-                    let mut spans = Vec::new();
+                    let (mut spans, mut streams) = (Vec::new(), Vec::new());
                     (0..files)
-                        .map(|_| tiered.run_into(input, &mut spans).unwrap().unwrap_or(0))
+                        .map(|_| {
+                            tiered
+                                .run_into(input, &mut spans, &mut streams)
+                                .unwrap()
+                                .unwrap_or(0)
+                        })
                         .sum::<usize>()
                 }));
             }

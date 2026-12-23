@@ -868,6 +868,7 @@ name = "trame-core"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "trame-codec",
 ]
 
 [[package]]
@@ -890,6 +891,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-json",
+ "trame-codec",
  "trame-core",
 ]
 
