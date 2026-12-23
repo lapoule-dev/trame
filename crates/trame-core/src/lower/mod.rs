@@ -146,6 +146,18 @@
 //! What `valid` says bytes or a string must be is looked for in the bytes
 //! ahead too, and no number is kept for it.
 //!
+//! Text is what Kaitai cannot say (`text`): the longest run of a class of
+//! bytes, the first alternative that reads, what is read ahead or must not
+//! be there, and as many of a field as read. Each is an operation of a
+//! plan. What fails leaves the position and the fields as they were, and
+//! the next alternative or the end of the rounds follows. A round that
+//! reads and does not move forward ends the rounds as one that fails does,
+//! and is not counted: what is known of the last element is what the last
+//! round that counts left. An alternative that has a name is a field of
+//! that name, inside the field of its choice. Nothing read ahead is a
+//! field. The length of a run (`spaces.length`) is a number, and so is a
+//! value of a structure that is read ahead (`next.spaces.length`).
+//!
 //! Where the plan and Kaitai differ:
 //!
 //! - Numbers are 64 bits wide and wrap. An unsigned number of eight bytes
@@ -212,6 +224,7 @@ mod rules;
 mod scope;
 mod sizes;
 mod structures;
+mod text;
 mod valid;
 
 use std::collections::{BTreeSet, HashMap};
@@ -491,6 +504,8 @@ struct Lowerer<'a> {
     again: BTreeSet<(usize, usize, String)>,
     /// How many casts were written that may be no match.
     casts: usize,
+    /// What is kept while text is written.
+    texts: text::Texts,
 }
 
 impl<'a> Lowerer<'a> {
@@ -551,6 +566,7 @@ impl<'a> Lowerer<'a> {
             aside: Instances::new(),
             again: BTreeSet::new(),
             casts: 0,
+            texts: text::Texts::default(),
         };
         lowerer.above = lowerer.parents();
         lowerer

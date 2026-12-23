@@ -1,0 +1,20 @@
+{
+  "menu": "caf\u00e9 du coin",
+  "open": true,
+  "closed on": null,
+  "seats": 24,
+  "rating": 4.5,
+  "dishes": [
+    {"name": "soupe \u00e0 l'oignon", "price": 6.50, "tags": ["hot", "starter"]},
+    {"name": "tarte \"maison\"", "price": 5, "tags": []},
+    {"name": "plat du jour", "price": 1.25e1, "tags": ["hot"], "notes": {}}
+  ],
+  "path": "C:\\menus\\today.json",
+  "url": "http:\/\/example.org\/menu?day=1&lang=fr",
+  "lines": "first\nsecond\tindented\r\n",
+  "ünï": "çödé ✓",
+  "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  "small": -1E-7,
+  "zero": -0,
+  "deep": [[[[[[[[["bottom"]]]]]]]]]
+}

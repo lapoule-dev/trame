@@ -1,0 +1,847 @@
+//! Text lowered from the model: what each piece of text reads, and the
+//! structures of JSON, of YAML and of lines held against the plans written
+//! by hand for the same syntaxes.
+
+mod text_inputs;
+
+use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
+use text_inputs::{yaml_known, yaml_made};
+use trame_core::expr::parse;
+use trame_core::lower::{Lowered, Reading, lower};
+use trame_core::model::store::MAX_TEXT_DEPTH;
+use trame_core::model::{
+    Attr, Extent, Library, Number, Param, Repeat, Size, Text, Type, Valid, What, known,
+};
+use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan};
+use trame_core::prim::Prim;
+
+// Structures.
+
+fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
+    let param = |id: &&str| Param {
+        id: id.to_string(),
+        ty: None,
+        enum_name: None,
+    };
+    Type {
+        id: id.into(),
+        params: params.iter().map(param).collect(),
+        seq,
+        ..Type::default()
+    }
+}
+
+fn plain(what: What) -> Attr {
+    Attr::new(what)
+}
+
+fn named(id: &str, what: What) -> Attr {
+    Attr {
+        id: Some(id.into()),
+        ..Attr::new(what)
+    }
+}
+
+fn user(name: &str, args: &[&str]) -> What {
+    What::User {
+        path: vec![name.into()],
+        args: args.iter().map(|arg| parse(arg).unwrap()).collect(),
+    }
+}
+
+fn byte() -> What {
+    What::Number(Number::Exact(Prim::U8))
+}
+
+fn lit(bytes: &[u8]) -> What {
+    What::Magic(bytes.to_vec())
+}
+
+fn run(set: ByteSet, min: u64, max: Option<u64>) -> What {
+    What::Text(Text::Run { set, min, max })
+}
+
+fn choice<const N: usize>(alternatives: [Attr; N]) -> What {
+    What::Text(Text::Choice(alternatives.into()))
+}
+
+fn either<const N: usize>(alternatives: [What; N]) -> What {
+    choice(alternatives.map(plain))
+}
+
+fn ahead(what: What) -> What {
+    What::Text(Text::Ahead(Box::new(what)))
+}
+
+fn not(what: What) -> What {
+    What::Text(Text::Not(Box::new(what)))
+}
+
+fn end() -> What {
+    not(run(ByteSet::EMPTY.inverted(), 1, Some(1)))
+}
+
+fn many(min: u64, attr: Attr) -> Attr {
+    Attr {
+        repeat: Some(Repeat::Many { min }),
+        ..attr
+    }
+}
+
+fn when(cond: &str, attr: Attr) -> Attr {
+    Attr {
+        cond: Some(parse(cond).unwrap()),
+        ..attr
+    }
+}
+
+fn sized(attr: Attr, size: &str) -> Attr {
+    let extent = Extent::Sized {
+        size: Size::Bytes(parse(size).unwrap()),
+        terminator: None,
+        pad_right: None,
+    };
+    Attr {
+        extent: Some(extent),
+        ..attr
+    }
+}
+
+const DIGIT: ByteSet = ByteSet::span(b'0', b'9');
+const LETTER: ByteSet = ByteSet::span(b'a', b'z');
+
+/// One type, `t`, with this sequence and these types inside it.
+fn holding(seq: Vec<Attr>, types: Vec<Type>) -> Library {
+    Library::alone(Type {
+        types,
+        ..ty("t", &[], seq)
+    })
+}
+
+fn lowered(library: &Library) -> Lowered {
+    lower(library).unwrap_or_else(|refused| {
+        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
+        panic!("{refused:?}")
+    })
+}
+
+fn refused(library: &Library) -> Vec<String> {
+    let all = lower(library).expect_err("refused");
+    all.iter().map(|one| one.to_string()).collect()
+}
+
+/// A field found: its name, where it starts and where it ends.
+type Found = (String, u64, u64);
+
+/// Where a plan stops in an input, and the fields it finds there.
+fn found(plan: &Plan, input: &[u8]) -> Result<Option<(usize, Vec<Found>)>, Error> {
+    let name = |field: u32| {
+        let path = &plan.fields[field as usize];
+        path.rsplit('/').next().unwrap_or_default().to_string()
+    };
+    let parsed = plan::run(plan, input)?;
+    Ok(parsed.map(|parsed| {
+        let spans = parsed.spans.iter();
+        let found = spans.map(|span| (name(span.field), span.start, span.end));
+        (parsed.end, found.collect())
+    }))
+}
+
+/// Where the plan of a structure stops in an input: nothing where it does
+/// not match.
+fn stops(library: &Library, input: &[u8]) -> Option<usize> {
+    let found = found(&lowered(library).plan, input).unwrap();
+    found.map(|(end, _)| end)
+}
+
+/// The bytes of the fields of this name that the plan of a structure finds.
+fn texts(library: &Library, input: &[u8], name: &str) -> Vec<String> {
+    let (_, found) = found(&lowered(library).plan, input)
+        .unwrap()
+        .expect("a match");
+    let of = |(_, start, end): &Found| {
+        String::from_utf8_lossy(&input[*start as usize..*end as usize]).into_owned()
+    };
+    let named = found.iter().filter(|(field, ..)| field == name);
+    named.map(of).collect()
+}
+
+// What each piece reads.
+
+#[test]
+fn a_run_is_the_longest_and_fails_under_its_least() {
+    let digits = |min, max| holding(vec![named("n", run(DIGIT, min, max)), plain(end())], vec![]);
+    // The longest run: what follows it is not asked.
+    assert_eq!(stops(&digits(0, None), b"2026"), Some(4));
+    assert_eq!(stops(&digits(0, None), b""), Some(0));
+    assert_eq!(stops(&digits(0, None), b"20x"), None);
+    assert_eq!(stops(&digits(3, None), b"202"), Some(3));
+    assert_eq!(stops(&digits(3, None), b"20"), None);
+    // A run takes all there is: nothing of its class is left for what
+    // follows, whatever that would allow.
+    let then = holding(
+        vec![plain(run(DIGIT, 0, None)), plain(lit(b"7")), plain(end())],
+        vec![],
+    );
+    assert_eq!(stops(&then, b"127"), None);
+    assert_eq!(stops(&then, b"12x7"), None);
+}
+
+#[test]
+fn a_run_takes_no_more_than_its_most() {
+    let open = |min, max| holding(vec![named("n", run(DIGIT, min, max))], vec![]);
+    assert_eq!(stops(&open(1, Some(3)), b"12345"), Some(3));
+    assert_eq!(stops(&open(1, Some(3)), b"123"), Some(3));
+    assert_eq!(stops(&open(1, Some(3)), b"12"), Some(2));
+    assert_eq!(stops(&open(1, Some(3)), b"1x"), Some(1));
+    assert_eq!(stops(&open(1, Some(3)), b"x"), None);
+    assert_eq!(stops(&open(2, Some(3)), b"1x"), None);
+    assert_eq!(stops(&open(0, Some(3)), b"x"), Some(0));
+    // So many and no fewer.
+    assert_eq!(stops(&open(4, Some(4)), b"12345"), Some(4));
+    assert_eq!(stops(&open(4, Some(4)), b"123"), None);
+    assert_eq!(stops(&open(4, Some(4)), b"123x"), None);
+    assert_eq!(stops(&open(1, Some(1)), b"12"), Some(1));
+    assert_eq!(stops(&open(1, Some(1)), b"x"), None);
+    // None at all reads nothing, and always does.
+    assert_eq!(stops(&open(0, Some(0)), b"12"), Some(0));
+    assert_eq!(texts(&open(1, Some(3)), b"12345", "n"), ["123"]);
+}
+
+#[test]
+fn the_first_alternative_that_reads_is_taken() {
+    let word = choice([
+        named("short", lit(b"ab")),
+        named("long", lit(b"abc")),
+        named("other", run(LETTER, 1, None)),
+    ]);
+    let library = holding(vec![named("word", word), plain(end())], vec![]);
+    // The first that reads, not the one that reads most: nothing comes
+    // back to it when what follows fails.
+    assert_eq!(stops(&library, b"ab"), Some(2));
+    assert_eq!(stops(&library, b"abc"), None);
+    assert_eq!(stops(&library, b"xyz"), Some(3));
+    assert_eq!(stops(&library, b""), None);
+    // The data says which by its id.
+    assert_eq!(texts(&library, b"ab", "short"), ["ab"]);
+    assert!(texts(&library, b"ab", "other").is_empty());
+    assert_eq!(texts(&library, b"xyz", "other"), ["xyz"]);
+    assert_eq!(texts(&library, b"xyz", "word"), ["xyz"]);
+    // A choice of nothing never reads.
+    let none = holding(vec![plain(choice([]))], vec![]);
+    assert_eq!(stops(&none, b""), None);
+}
+
+#[test]
+fn an_alternative_whose_if_does_not_hold_is_passed_over() {
+    let letters = choice([
+        when("kind == 1", named("one", run(LETTER, 1, Some(1)))),
+        when("kind == 2", named("two", run(LETTER, 2, Some(2)))),
+        named("any", run(LETTER, 0, None)),
+    ]);
+    let seq = vec![named("kind", byte()), plain(letters), plain(end())];
+    let library = holding(seq, vec![]);
+    assert_eq!(texts(&library, b"\x01a", "one"), ["a"]);
+    // It reads there, and its `if` does not hold: the next one is tried.
+    assert_eq!(texts(&library, b"\x02ab", "two"), ["ab"]);
+    assert_eq!(texts(&library, b"\x03ab", "any"), ["ab"]);
+    assert!(texts(&library, b"\x03ab", "one").is_empty());
+    // Its `if` holds and it does not read: the next one again.
+    assert_eq!(texts(&library, b"\x02a", "any"), ["a"]);
+    // Nothing is left to try when the `if` of the last does not hold.
+    let only = choice([when("kind == 1", plain(lit(b"a")))]);
+    let library = holding(vec![named("kind", byte()), plain(only)], vec![]);
+    assert_eq!(stops(&library, b"\x01a"), Some(2));
+    assert_eq!(stops(&library, b"\x00a"), None);
+}
+
+#[test]
+fn an_optional_piece_is_a_choice_that_ends_with_no_bytes() {
+    let sign = choice([named("minus", lit(b"-")), plain(lit(b""))]);
+    let seq = vec![plain(sign), named("n", run(DIGIT, 1, None)), plain(end())];
+    let library = holding(seq, vec![]);
+    assert_eq!(texts(&library, b"-12", "minus"), ["-"]);
+    assert_eq!(texts(&library, b"-12", "n"), ["12"]);
+    assert!(texts(&library, b"12", "minus").is_empty());
+    assert_eq!(stops(&library, b"+12"), None);
+}
+
+#[test]
+fn what_is_read_ahead_is_read_again_and_is_no_field() {
+    let seq = vec![
+        named("first", ahead(run(DIGIT, 2, None))),
+        named("all", run(DIGIT.and_span(b'a', b'z'), 0, None)),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"12ab"), Some(4));
+    assert_eq!(stops(&library, b"1ab"), None);
+    assert_eq!(texts(&library, b"12ab", "all"), ["12ab"]);
+    assert!(texts(&library, b"12ab", "first").is_empty());
+    // Nor is a field of a structure read ahead.
+    let inner = ty("inner", &[], vec![named("digits", run(DIGIT, 1, None))]);
+    let seq = vec![
+        named("next", ahead(user("inner", &[]))),
+        named("again", user("inner", &[])),
+    ];
+    let library = holding(seq, vec![inner]);
+    assert_eq!(texts(&library, b"12", "digits"), ["12"]);
+    assert_eq!(texts(&library, b"12", "again"), ["12"]);
+    assert!(texts(&library, b"12", "next").is_empty());
+}
+
+#[test]
+fn what_must_not_be_there_reads_nothing() {
+    let seq = vec![
+        plain(not(lit(b"--"))),
+        named("word", run(ByteSet::of(b"-").and_span(b'a', b'z'), 1, None)),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(texts(&library, b"-a-", "word"), ["-a-"]);
+    assert_eq!(stops(&library, b"--a"), None);
+    // The end of the content is where no byte can be read.
+    let library = holding(vec![plain(lit(b"a")), plain(end())], vec![]);
+    assert_eq!(stops(&library, b"a"), Some(1));
+    assert_eq!(stops(&library, b"ab"), None);
+}
+
+#[test]
+fn as_many_as_read_stop_where_one_does_not() {
+    let item = ty(
+        "item",
+        &[],
+        vec![named("n", run(DIGIT, 1, None)), plain(lit(b";"))],
+    );
+    let list = |min| {
+        let seq = vec![
+            many(min, named("items", user("item", &[]))),
+            named("rest", run(ByteSet::EMPTY.inverted(), 0, None)),
+        ];
+        holding(seq, vec![item.clone()])
+    };
+    assert_eq!(texts(&list(0), b"1;22;3", "n"), ["1", "22"]);
+    // What stops it is not an error, and is read by what follows.
+    assert_eq!(texts(&list(0), b"1;22;3", "rest"), ["3"]);
+    assert_eq!(texts(&list(0), b"x", "rest"), ["x"]);
+    assert_eq!(texts(&list(0), b"1;22;3", "items").len(), 3);
+    // Fewer than its least count is no match.
+    assert_eq!(stops(&list(2), b"1;22;3"), Some(6));
+    assert_eq!(stops(&list(3), b"1;22;3"), None);
+    assert_eq!(stops(&list(1), b""), None);
+}
+
+#[test]
+fn a_round_that_does_not_move_ends_the_rounds() {
+    // Whether a round moves depends on the bytes: digits or nothing.
+    let rounds = |min| {
+        let seq = vec![
+            many(min, named("runs", run(DIGIT, 0, None))),
+            plain(lit(b".")),
+        ];
+        holding(seq, vec![])
+    };
+    // The rounds, then the one round that moved.
+    assert_eq!(texts(&rounds(0), b"12.", "runs"), ["12", "12"]);
+    assert_eq!(stops(&rounds(1), b"12."), Some(3));
+    // The round that reads nothing is not one: the least count is not met.
+    assert_eq!(stops(&rounds(1), b"."), None);
+    assert_eq!(stops(&rounds(2), b"12."), None);
+    assert_eq!(stops(&rounds(0), b"."), Some(1));
+    // What the model knows never to move is refused by name.
+    for still in [
+        lit(b""),
+        ahead(lit(b"a")),
+        not(lit(b"a")),
+        run(DIGIT, 0, Some(0)),
+        either([lit(b""), ahead(run(DIGIT, 1, None))]),
+        user("empty", &[]),
+    ] {
+        let empty = ty("empty", &[], vec![plain(not(lit(b"a")))]);
+        let library = holding(vec![many(0, named("x", still))], vec![empty]);
+        assert_eq!(
+            refused(&library),
+            ["t/x: text/as many as read of what never moves forward"]
+        );
+    }
+}
+
+#[test]
+fn the_rounds_of_as_many_as_read_are_counted() {
+    let seq = vec![
+        many(0, named("items", lit(b"ab"))),
+        sized(named("rest", What::Bytes), "items.size"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"ababxy"), Some(6));
+    assert_eq!(stops(&library, b"ababx"), None);
+    assert_eq!(stops(&library, b""), Some(0));
+    // A round that reads nothing does not count.
+    let seq = vec![
+        many(0, named("items", run(DIGIT, 0, Some(1)))),
+        sized(named("rest", What::Bytes), "items.size"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"12xy"), Some(4));
+    assert_eq!(stops(&library, b"12xyz"), None);
+}
+
+#[test]
+fn the_elements_of_as_many_as_read_can_be_named() {
+    // Each is told how many came before it.
+    let counted = vec![
+        named("n", byte()),
+        plain(choice([when("n == i", plain(lit(b"")))])),
+    ];
+    let seq = vec![
+        many(0, named("items", user("item", &["_index"]))),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![ty("item", &["i"], counted)]);
+    assert_eq!(stops(&library, b"\x00\x01\x02"), Some(3));
+    assert_eq!(stops(&library, b"\x00\x01\x03"), None);
+    assert_eq!(stops(&library, b""), Some(0));
+    // One is read again, by its place.
+    let rest = |size: &str| {
+        let item = ty("item", &[], vec![plain(lit(b"<")), named("n", byte())]);
+        let seq = vec![
+            many(1, named("items", user("item", &[]))),
+            sized(named("rest", What::Bytes), size),
+            plain(end()),
+        ];
+        holding(seq, vec![item])
+    };
+    for last in ["items.last.n", "items[items.size - 1].n", "items.size"] {
+        assert_eq!(stops(&rest(last), b"<\x01<\x02ab"), Some(6), "{last}");
+        assert_eq!(stops(&rest(last), b"<\x01<\x02a"), None, "{last}");
+        // A round that fails is no element.
+        assert_eq!(stops(&rest(last), b"<\x01<\x02<"), None, "{last}");
+    }
+    for first in ["items.first.n", "items[0].n"] {
+        assert_eq!(stops(&rest(first), b"<\x01<\x02a"), Some(5), "{first}");
+        assert_eq!(stops(&rest(first), b"<\x01<\x02<"), Some(5), "{first}");
+        assert_eq!(stops(&rest(first), b"<\x01<\x02ab"), None, "{first}");
+    }
+    // An element that is text has no number.
+    let seq = vec![
+        many(1, named("items", run(DIGIT, 1, Some(1)))),
+        sized(named("rest", What::Bytes), "items.last"),
+    ];
+    assert_eq!(
+        refused(&holding(seq, vec![])),
+        ["t/rest: expr/element that is bytes"]
+    );
+}
+
+#[test]
+fn a_round_that_is_not_one_says_nothing_of_the_last_element() {
+    // The round that fails has read a number, which is not the last.
+    let small = Valid {
+        max: Some(parse("5").unwrap()),
+        ..Valid::default()
+    };
+    let small = Attr {
+        valid: Some(small),
+        ..named("items", byte())
+    };
+    let seq = vec![
+        many(1, small),
+        sized(named("rest", What::Bytes), "items.last"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"\x01\x02\x09a"), Some(4));
+    assert_eq!(stops(&library, b"\x01\x02\x09abcdefgh"), None);
+    assert_eq!(stops(&library, b"\x01\x02\x09"), None);
+    // The round that does not move has read a structure, with no number.
+    for holds in ["_io.pos < 2", "i < 2"] {
+        let item = ty("item", &["i"], vec![when(holds, named("n", byte()))]);
+        let seq = vec![
+            many(1, named("items", user("item", &["_index"]))),
+            sized(named("rest", What::Bytes), "items.last.n"),
+            plain(end()),
+        ];
+        let library = holding(seq, vec![item]);
+        assert_eq!(stops(&library, b"\x01\x02ab"), Some(4), "{holds}");
+        assert_eq!(stops(&library, b"\x01\x02a"), None, "{holds}");
+    }
+}
+
+#[test]
+fn the_length_of_a_run_is_a_number() {
+    // As many letters as there are digits.
+    let seq = vec![
+        named("digits", run(DIGIT, 0, None)),
+        sized(named("letters", What::Bytes), "digits.length"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"123abc"), Some(6));
+    assert_eq!(stops(&library, b"123ab"), None);
+    assert_eq!(stops(&library, b""), Some(0));
+    // Of a run read ahead too, which does not move.
+    let seq = vec![
+        named("digits", ahead(run(DIGIT, 0, None))),
+        sized(named("twice", What::Bytes), "digits.length * 2"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![]);
+    assert_eq!(stops(&library, b"12ab"), Some(4));
+    assert_eq!(texts(&library, b"12ab", "twice"), ["12ab"]);
+    assert_eq!(stops(&library, b"12a"), None);
+}
+
+#[test]
+fn a_value_of_what_is_read_ahead_can_be_used() {
+    let space = ByteSet::of(b" ");
+    let measured = ty("measured", &[], vec![named("spaces", run(space, 0, None))]);
+    // Twice as many bytes as the spaces that start them.
+    let seq = vec![
+        named("next", ahead(user("measured", &[]))),
+        sized(named("taken", What::Bytes), "next.spaces.length * 2"),
+        plain(end()),
+    ];
+    let library = holding(seq, vec![measured.clone()]);
+    assert_eq!(texts(&library, b"  ab", "taken"), ["  ab"]);
+    assert_eq!(stops(&library, b"  a"), None);
+    assert_eq!(stops(&library, b"ab"), None);
+    assert_eq!(stops(&library, b""), Some(0));
+    assert!(texts(&library, b"  ab", "spaces").is_empty());
+    // Given to a type, which holds its own spaces against it.
+    let given = |holds: &str| {
+        let line = vec![
+            named("spaces", run(space, 0, None)),
+            plain(choice([when(holds, plain(lit(b"")))])),
+            named("word", run(LETTER, 1, None)),
+        ];
+        let seq = vec![
+            named("next", ahead(user("measured", &[]))),
+            plain(lit(b" ")),
+            plain(user("line", &["next.spaces.length"])),
+            plain(end()),
+        ];
+        holding(seq, vec![measured.clone(), ty("line", &["wanted"], line)])
+    };
+    let one_less = given("spaces.length == wanted - 1");
+    assert_eq!(texts(&one_less, b"   ab", "word"), ["ab"]);
+    assert_eq!(stops(&one_less, b" ab"), Some(3));
+    assert_eq!(stops(&one_less, b"ab"), None);
+    assert_eq!(stops(&given("spaces.length == wanted"), b"   ab"), None);
+    assert_eq!(stops(&given("spaces.length == 2"), b"   ab"), Some(5));
+    assert_eq!(stops(&given("wanted == 3"), b"   ab"), Some(5));
+    assert_eq!(stops(&given("wanted == 3"), b"  ab"), None);
+}
+
+// What is refused.
+
+#[test]
+fn what_text_cannot_say_yet_is_refused_by_name() {
+    let one = |attr: Attr| refused(&holding(vec![attr], vec![]));
+    let digits = || run(DIGIT, 0, None);
+    assert_eq!(
+        one(sized(named("x", digits()), "2")),
+        ["t/x: text/in bytes that are counted or ended"]
+    );
+    let valid = Valid {
+        min: Some(parse("1").unwrap()),
+        ..Valid::default()
+    };
+    let checked = Attr {
+        valid: Some(valid.clone()),
+        ..named("x", digits())
+    };
+    assert!(one(checked).contains(&"t/x: valid/on text".to_string()));
+    let repeated = many(0, plain(lit(b"a")));
+    assert_eq!(
+        one(named("x", choice([repeated]))),
+        ["t/x: text/alternative that is repeated"]
+    );
+    let checked = Attr {
+        valid: Some(valid),
+        ..plain(byte())
+    };
+    assert_eq!(
+        one(named("x", choice([checked]))),
+        ["t/x: valid/on an alternative"]
+    );
+    // Counts that a plan does not hold.
+    let wide = u64::from(u32::MAX) + 1;
+    let count = ["t/x: text/count of more than 32 bits"];
+    assert_eq!(one(named("x", run(DIGIT, wide, None))), count);
+    assert_eq!(one(named("x", run(DIGIT, 0, Some(wide)))), count);
+    assert_eq!(one(many(wide, named("x", lit(b"a")))), count);
+    assert!(
+        lower(&holding(
+            vec![many(wide - 1, named("x", lit(b"a")))],
+            vec![]
+        ))
+        .is_ok()
+    );
+    assert_eq!(
+        one(named("x", run(DIGIT, 3, Some(2)))),
+        ["t/x: text/run whose most is under its least"]
+    );
+    // A text has no value to compare.
+    let compared = vec![
+        named("x", digits()),
+        when("x == [49, 50]", named("y", lit(b"!"))),
+    ];
+    let said = refused(&holding(compared, vec![]));
+    assert!(
+        said.contains(&"t/x: expr/text compared with a constant".to_string()),
+        "{said:?}"
+    );
+    // Only a run has a length, and only a field of the sequence a name.
+    let length = |what: What| {
+        let seq = vec![named("x", what), sized(plain(What::Bytes), "x.length")];
+        refused(&holding(seq, vec![]))
+    };
+    assert_eq!(
+        length(either([lit(b"a"), lit(b"b")])),
+        ["t/_unnamed1: expr/bytes: length"]
+    );
+    assert_eq!(length(not(lit(b"a"))), ["t/_unnamed1: expr/bytes: length"]);
+    let seq = vec![
+        plain(choice([named("x", digits())])),
+        sized(plain(What::Bytes), "x.length"),
+    ];
+    assert_eq!(
+        refused(&holding(seq, vec![])),
+        ["t/_unnamed1: expr/name not found"]
+    );
+    let seq = vec![sized(plain(What::Bytes), "x.length"), named("x", digits())];
+    assert_eq!(
+        refused(&holding(seq, vec![])),
+        ["t/_unnamed0: expr/field that is not read yet"]
+    );
+    let inner = ty("inner", &[], vec![named("x", digits())]);
+    let seq = vec![
+        sized(plain(What::Bytes), "next.x.length"),
+        named("next", ahead(user("inner", &[]))),
+    ];
+    assert_eq!(
+        refused(&holding(seq, vec![inner])),
+        ["t/_unnamed0: expr/field that is not read yet"]
+    );
+    // A run that may be passed over has no length.
+    let seq = vec![
+        named("k", byte()),
+        when("k == 1", named("x", digits())),
+        sized(plain(What::Bytes), "x.length"),
+    ];
+    assert_eq!(
+        refused(&holding(seq, vec![])),
+        ["t/_unnamed2: expr/length of text that has an if"]
+    );
+}
+
+/// How deep the texts are that the lowering is given past its bound.
+const DEPTHS: [usize; 3] = [MAX_TEXT_DEPTH + 1, 1_000, 100_000];
+
+/// `depth` texts inside one another around a byte.
+fn deep(depth: usize) -> Library {
+    let mut what = lit(b"x");
+    for level in 0..depth {
+        what = match level % 3 {
+            0 => ahead(what),
+            1 => not(what),
+            _ => either([what]),
+        };
+    }
+    holding(vec![named("x", what)], vec![])
+}
+
+#[test]
+fn text_nested_too_deep_is_refused_and_does_not_crash() {
+    // What a plan nests is met before what the model does: each text is
+    // an operation, or two, inside the one before.
+    let most = (1..=MAX_TEXT_DEPTH)
+        .take_while(|depth| lower(&deep(*depth)).is_ok())
+        .count();
+    assert!((16..MAX_TEXT_DEPTH).contains(&most), "{most}");
+    assert_eq!(
+        refused(&deep(most + 1)),
+        ["t: plan/nested more than 32 deep"]
+    );
+    // Beyond what the model stores, nothing is followed any further.
+    for depth in DEPTHS {
+        let library = deep(depth);
+        let said = refused(&library);
+        assert_eq!(said, ["t/x: text/nested more than 32 deep"], "{depth}");
+        // Letting go of it is what would run out of stack.
+        std::mem::forget(library);
+    }
+}
+
+// The structures of the model, against the plans written by hand.
+
+/// A plan lowered from the model and the plan written by hand for the same
+/// syntax, with how many inputs they were given.
+struct Pair {
+    lowered: Plan,
+    by_hand: Plan,
+    matched: usize,
+    not: usize,
+}
+
+impl Pair {
+    fn new(library: &Library, by_hand: Plan) -> Pair {
+        Pair {
+            lowered: lowered(library).plan,
+            by_hand,
+            matched: 0,
+            not: 0,
+        }
+    }
+
+    /// The two match the same inputs, and stop at the same byte. The
+    /// fields of the plan by hand are fields of the model, at the same
+    /// places.
+    #[track_caller]
+    fn agree(&mut self, input: &[u8]) -> bool {
+        let shown = String::from_utf8_lossy(input);
+        let ours = found(&self.lowered, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
+        let theirs = found(&self.by_hand, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
+        let shared = |(end, mut found): (usize, Vec<Found>)| {
+            found.retain(|(name, ..)| self.by_hand.fields.contains(name));
+            (end, found)
+        };
+        assert_eq!(ours.map(shared), theirs, "{shown}");
+        match theirs {
+            Some(_) => self.matched += 1,
+            None => self.not += 1,
+        }
+        theirs.is_some()
+    }
+
+    /// The same on each of these inputs, as it is, then cut and altered at
+    /// every place. How many match as they are.
+    #[track_caller]
+    fn agree_around(&mut self, inputs: &[Vec<u8>], others: &[u8]) -> usize {
+        let mut whole = 0;
+        for input in inputs {
+            whole += usize::from(self.agree(input));
+            cut_and_altered(input, others, |input| {
+                self.agree(input);
+            });
+        }
+        whole
+    }
+}
+
+fn json() -> Pair {
+    Pair::new(&known::json(), plan::known::json())
+}
+
+fn yaml() -> Pair {
+    Pair::new(&known::yaml(), plan::known::yaml())
+}
+
+fn lines() -> Pair {
+    Pair::new(&known::lines(), plan::known::ascii_lines())
+}
+
+/// Bytes that mean something to each syntax, put in place of each byte.
+const IN_JSON: &[u8] = b"\"\\,}]0 e";
+const IN_YAML: &[u8] = b" -:\n#'\"\t";
+const IN_LINES: &[u8] = b"\n\r\x7f a";
+
+#[test]
+fn the_structures_of_text_are_plans() {
+    for library in [known::json(), known::yaml(), known::lines()] {
+        let lowered = lowered(&library);
+        assert_eq!(lowered.plan.check(), Ok(()));
+        assert!(lowered.unread.is_empty());
+        // Every run is text.
+        let text =
+            |field: &&trame_core::lower::Field| matches!(field.reading, Reading::Text { .. });
+        assert!(lowered.fields.iter().filter(text).count() > 2);
+    }
+}
+
+#[test]
+fn json_from_the_model_reads_what_the_plan_by_hand_reads() {
+    let mut pair = json();
+    // 46 inputs, of which 16 follow the grammar.
+    let whole = pair.agree_around(&json_known(), IN_JSON);
+    assert_eq!((whole, pair.matched, pair.not), (16, 2_672, 8_404));
+}
+
+#[test]
+fn json_written_for_these_tests_is_read_alike() {
+    let mut pair = json();
+    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    assert_eq!(pair.agree_around(&written, IN_JSON), 2);
+    assert_eq!((pair.matched, pair.not), (2_449, 5_075));
+}
+
+#[test]
+fn json_made_by_a_formula_is_read_alike() {
+    let mut pair = json();
+    // Seed 1, 300 texts: all follow the grammar.
+    assert_eq!(pair.agree_around(&json_made(1, 300), IN_JSON), 300);
+    assert_eq!((pair.matched, pair.not), (17_774, 52_203));
+}
+
+#[test]
+fn yaml_from_the_model_reads_what_the_plan_by_hand_reads() {
+    let mut pair = yaml();
+    // 40 inputs, of which 26 are in the subset.
+    let whole = pair.agree_around(&yaml_known(), IN_YAML);
+    assert_eq!((whole, pair.matched, pair.not), (26, 3_459, 3_965));
+}
+
+#[test]
+fn yaml_written_for_these_tests_is_read_alike() {
+    let mut pair = yaml();
+    let written = [text_inputs::BUILD.to_vec(), text_inputs::NOTES.to_vec()];
+    assert_eq!(pair.agree_around(&written, IN_YAML), 2);
+    assert_eq!((pair.matched, pair.not), (3_887, 2_532));
+}
+
+#[test]
+fn yaml_made_by_a_formula_is_read_alike() {
+    let mut pair = yaml();
+    // Seed 2, 100 texts: all are in the subset.
+    assert_eq!(pair.agree_around(&yaml_made(2, 100), IN_YAML), 100);
+    assert_eq!((pair.matched, pair.not), (27_732, 24_682));
+}
+
+#[test]
+fn lines_from_the_model_read_what_the_plan_by_hand_reads() {
+    let mut pair = lines();
+    let written = [text_inputs::POEM.to_vec(), text_inputs::DOS.to_vec()];
+    let known = pair.agree_around(&lines_known(), IN_LINES);
+    assert_eq!(pair.agree_around(&written, IN_LINES), 2);
+    // Seed 3, 300 texts: all are lines.
+    assert_eq!(pair.agree_around(&lines_made(3, 300), IN_LINES), 300);
+    // 13 inputs of the tests of the plans, of which 8 are lines.
+    assert_eq!((known, pair.matched, pair.not), (8, 20_234, 8_707));
+}
+
+// Bounds.
+
+#[test]
+fn json_nested_too_deep_is_an_error_not_a_crash() {
+    let nested = |depth: usize| [vec![b'['; depth], vec![b']'; depth]].concat();
+    // The first depth that a plan gives up at: every one under it matches.
+    let first = |plan: &Plan| {
+        let ends =
+            |depth: usize| found(plan, &nested(depth)).map(|found| found.map(|(end, _)| end));
+        let first = (1..MAX_DEPTH)
+            .find(|depth| ends(*depth).is_err())
+            .expect("no depth of JSON is refused");
+        for depth in 1..first {
+            assert_eq!(ends(depth), Ok(Some(2 * depth)), "{depth}");
+        }
+        for depth in [first, first + 1, MAX_DEPTH, 100_000] {
+            assert_eq!(ends(depth), Err(Error::TooDeep), "{depth}");
+        }
+        assert_eq!(found(plan, &vec![b'['; 100_000]), Err(Error::TooDeep));
+        first
+    };
+    let pair = json();
+    // Each level of JSON is more levels of operations in the plan from the
+    // model than in the plan by hand: it gives up sooner.
+    assert_eq!((first(&pair.lowered), first(&pair.by_hand)), (86, 146));
+}

@@ -248,7 +248,7 @@ fn a_composite_used_twice_is_one_node() {
 #[test]
 fn the_lowering_says_which_enrichments_are_in_the_way() {
     let refused = |library: &Library| {
-        let all = lower(library).expect_err("refused");
+        let all = lower(library).err().unwrap_or_default();
         let mut names: Vec<String> = all.into_iter().map(|one| one.construct).collect();
         names.retain(|name| name.starts_with("enrich/"));
         names.sort_unstable();
@@ -260,9 +260,9 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
             "png",
             &["enrich/checksum", "enrich/layer", "enrich/relation"][..],
         ),
-        ("json", &["enrich/text"]),
-        ("yaml", &["enrich/text"]),
-        ("lines", &["enrich/text"]),
+        ("json", &[]),
+        ("yaml", &[]),
+        ("lines", &[]),
         ("record in json", &["enrich/layer"]),
         ("names", &["enrich/composite"]),
         ("part known", &["enrich/opaque"]),
