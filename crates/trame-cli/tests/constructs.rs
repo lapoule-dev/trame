@@ -339,6 +339,16 @@ const VALUES: &[(&str, &str, &str)] = &[
     ("0xFF_FF", "65535", "65535"),
     ("1e3", "1000", "1000.0"),
     (".5", "0.5", "0.5"),
+    ("5. - f", "3.5", "3.5"),
+    ("1e1 + n", "12", "12.0"),
+    ("0B11 + 0O17 + 0XfF", "273", "273"),
+    ("n == 2or false", "true", "1"),
+    ("(n == 2)and(neg < 0)", "true", "1"),
+    ("::e::three.to_i", "3", "3"),
+    ("arr.as<u1[]>[n]", "1", "1"),
+    ("b.as<bytes>[1]", "3", "3"),
+    ("f.as<f8> + 1", "2.5", "2.5"),
+    (r#"s.as<str> == "Abc" "A""#, "true", "1"),
     ("n == 2 ? s : d", r#""AbcA""#, r#""AbcA""#),
     ("(n == 2 ? s : d).length", "4", "4"),
     (
@@ -515,6 +525,22 @@ const WHOLES: &[Whole] = &[
         given: ("z", r#""7a7978""#),
     },
     Whole {
+        name: "contents size terminator",
+        seq: "  - {id: z, contents: zy, size: 9, terminator: 0x7a}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z2", "120"),
+    },
+    Whole {
+        name: "number terminator",
+        seq: "  - {id: z, type: u1, terminator: 0x77, consume: false}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z2", "121"),
+    },
+    Whole {
         name: "contents string",
         seq: "  - {id: z, contents: zyx}",
         types: "",
@@ -590,6 +616,13 @@ const WHOLES: &[Whole] = &[
         types: "  pa: {params: [{id: p, type: u2}], instances: {v: {value: p}}}",
         instances: "",
         given: ("z", r#"{"v":2}"#),
+    },
+    Whole {
+        name: "switch _on in an expression",
+        seq: r#"  - {id: z, type: {switch-on: n + 1, cases: {3: "pa(_on * 2)"}}}"#,
+        types: "  pa: {params: [{id: p, type: u1}], seq: [{id: v, size: p - 4}]}",
+        instances: "",
+        given: ("z", r#"{"v":"7a79"}"#),
     },
     Whole {
         name: "repeat until _",
@@ -792,6 +825,13 @@ const WHOLES: &[Whole] = &[
         name: "param enum",
         seq: "  - {id: z, type: pa(en)}",
         types: "  pa: {params: [{id: p, type: u1, enum: e}], seq: [{id: v, type: u1, if: p == e::three}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "param no name",
+        seq: "  - {id: z, type: pa(n)}",
+        types: "  pa: {params: [{type: u1}], seq: [{id: v, type: u1}]}",
         instances: "",
         given: ("z", r#"{"v":122}"#),
     },
@@ -1053,6 +1093,20 @@ const WHOLES: &[Whole] = &[
         given: ("w", "122"),
     },
     Whole {
+        name: "instance no pos asked for by a field",
+        seq: "  - {id: z, type: u1, if: w == 122}",
+        types: "",
+        instances: "  w: {type: u1}",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "instances no pos in a type",
+        seq: "  - {id: z, type: np, size: 5}",
+        types: "  np: {seq: [{id: v, type: u1}], instances: {w: {type: u2}, k: {type: u1}}}",
+        instances: "",
+        given: ("z", r#"{"v":122,"w":30841,"k":119}"#),
+    },
+    Whole {
         name: "instance repeat",
         seq: "",
         types: "",
@@ -1252,6 +1306,16 @@ const WHOLES: &[Whole] = &[
         types: "",
         instances: "",
         given: ("z", r#""zy""#),
+    },
+    // The size is that of the cases that are bytes or a structure: a number
+    // takes the bytes it has.
+    Whole {
+        name: "switch number beside a size",
+        seq: "  - {id: z, size: 3, type: {switch-on: n, cases: {2: u1, _: sub}}}
+  - {id: z2, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z2", "121"),
     },
     Whole {
         name: "switch else raw",
@@ -1639,6 +1703,7 @@ const GAPS: &[&str] = &[
     "read: switch on float",
     "read: switch case computed",
     "read: switch case computed string",
+    "read: switch number beside a size",
     "read: valid string other field",
     "read: valid bytes other field",
     "read: param string",
