@@ -1,0 +1,108 @@
+//! What is above a structure, read by every engine: the library and the
+//! `trame` command give the same data on the same bytes, whichever ran.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use trame_cli::{Engine, Parser};
+use trame_core::model::Library;
+use trame_ksy::import::import;
+
+const TRAME: &str = env!("CARGO_BIN_EXE_trame");
+
+/// The parsers of a description, one for each engine.
+fn parsers(source: &str) -> [Parser; 3] {
+    let library = Library {
+        roots: vec![import(source).unwrap()],
+        imports: vec![Vec::new()],
+    };
+    Engine::ALL
+        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// The data of these bytes, which every engine gives: nothing when they do
+/// not match.
+fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
+    let [first, others @ ..] = parsers
+        .each_ref()
+        .map(|parser| parser.parse(input).unwrap());
+    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
+        assert_eq!(*other, first, "{engine:?} on {input:?}");
+    }
+    first.map(|(_, data)| data)
+}
+
+/// What `trame parse` and `trame check` print for a file, with the code
+/// each ends with: the same under every engine.
+fn said(test: &str, source: &str, input: &[u8]) -> [(Option<i32>, String); 2] {
+    let name = format!("trame-cli-nav-{}-{test}", std::process::id());
+    let dir: PathBuf = std::env::temp_dir().join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("t.ksy"), source).unwrap();
+    fs::write(dir.join("file"), input).unwrap();
+    let run = |command: &str, engine: &str| {
+        let output = Command::new(TRAME)
+            .args([command, "--engine", engine, "t.ksy", "file"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let by = |engine: &str| [run("parse", engine), run("check", engine)];
+    let reference = by("reference");
+    assert_eq!(by("compiled"), reference, "compiled");
+    assert_eq!(by("tiered"), reference, "tiered");
+    fs::remove_dir_all(dir).unwrap();
+    reference
+}
+
+/// What the command says of a file that is what the description says.
+fn matched(data: &str, bytes: usize) -> [(Option<i32>, String); 2] {
+    [
+        (Some(0), format!("{data}\n")),
+        (Some(0), format!("file: ok, {bytes} of {bytes} bytes\n")),
+    ]
+}
+
+/// What it says of one that is not.
+fn unmatched() -> [(Option<i32>, String); 2] {
+    [(Some(1), "null\n".into()), (Some(1), "file: no\n".into())]
+}
+
+/// A list: each node holds the next one when its length is 2, then as many
+/// bytes as the first node says.
+const LIST: &str = "
+meta:
+  id: t
+seq:
+  - id: len
+    type: u1
+  - id: next
+    type: t
+    if: len == 2
+  - id: body
+    size: _root.len
+";
+
+#[test]
+fn every_engine_hands_the_outermost_root_to_a_first_type_read_again() {
+    let parsers = parsers(LIST);
+    let nodes = [2, 2, 9, b'a', b'b', b'c', b'd', b'e', b'f'];
+    let data = concat!(
+        r#"{"len":2,"next":{"len":2,"next":{"len":9,"body":"6162"},"#,
+        r#""body":"6364"},"body":"6566"}"#
+    );
+    assert_eq!(agreed(&parsers, &nodes).as_deref(), Some(data));
+    // The node inside would be longer than the file by its own length.
+    assert_eq!(agreed(&parsers, &[2, 1, b'a', b'b', b'c']), None);
+    assert_eq!(said("root", LIST, &nodes), matched(data, 9));
+    assert_eq!(
+        said("root-no", LIST, &[2, 1, b'a', b'b', b'c']),
+        unmatched()
+    );
+}

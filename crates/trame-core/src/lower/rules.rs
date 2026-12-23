@@ -167,6 +167,7 @@ impl<'a> Lowerer<'a> {
             Some(Order::Big) => format!("{path}@be"),
             None => path,
         };
+        let name = self.named_again(index, name);
         Rule {
             name,
             params,
@@ -202,10 +203,13 @@ impl<'a> Lowerer<'a> {
             };
             // Nothing asked for it where the sequence was read: a file in
             // which it cannot be read does without it.
-            if self.wanted.contains(&(scope.ty, index)) {
+            // A first type that is read again reads the same instances
+            // both ways.
+            let one = (self.first_of(scope.ty), index);
+            if self.wanted.contains(&one) {
                 self.read_at(scope, index, false);
             } else if !scope.done.contains(&index) {
-                self.aside.insert((scope.ty, index));
+                self.aside.insert(one);
             }
         }
         ops.append(&mut scope.early);
