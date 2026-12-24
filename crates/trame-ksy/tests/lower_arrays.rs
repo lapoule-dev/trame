@@ -1268,10 +1268,7 @@ types:
         ("pieces[0].nope", "expr/name not found"),
         ("either[0].v", "expr/field of a choice of types"),
         ("strings[0]", "expr/element that is a string"),
-        (
-            "strings[n] == \"a\" ? 1 : 2",
-            "expr/element that is a string at a place that is not a constant",
-        ),
+        ("strings[n]", "expr/element that is a string"),
         ("reals.last", "expr/a float where an integer is wanted"),
         ("text[0]", "expr/element of a string"),
         ("n[0]", "expr/element of an array"),

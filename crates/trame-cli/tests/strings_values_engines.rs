@@ -691,3 +691,282 @@ fn a_key_is_made_or_handed_or_in_another_structure() {
     }
     assert!(answers.iter().all(|count| *count > 2), "{answers:?}");
 }
+
+/// Names and what each is, for a description whose fields are not those of
+/// [`HEAD`]. A structure has the same names.
+struct Known(Vec<(&'static str, Value)>);
+
+impl Env for Known {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        let known = self.0.iter().find(|(known, _)| *known == name);
+        match (known, name) {
+            (Some((_, value)), _) => Ok(value.clone()),
+            (None, "_parent" | "h") => Ok(Value::Obj(0)),
+            _ => Err(EvalError::UnknownName(name.into())),
+        }
+    }
+
+    fn member(&self, _: u64, name: &str) -> Result<Value, EvalError> {
+        self.name(name)
+    }
+
+    fn lists_are_bytes(&self) -> bool {
+        true
+    }
+}
+
+/// Where the arrays stand, and how a condition names them.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    Here,
+    Above,
+    Below,
+}
+
+impl Stands {
+    const ALL: [Stands; 3] = [Stands::Here, Stands::Above, Stands::Below];
+}
+
+/// A description of a number `n`, a string `s`, an array of `count`
+/// elements, `all`, whose keys are given, and a field for each condition.
+fn with_array(stands: Stands, keys: &str, conds: &[String]) -> String {
+    let start = "meta:\n  id: t\n  encoding: UTF-8\nseq:\n  - id: n\n    type: s1\n  \
+                 - id: count\n    type: u1\n  - id: s\n    type: strz\n";
+    let array = |indent: &str, count: &str| {
+        let keys = format!("{keys}\nrepeat: expr\nrepeat-expr: {count}");
+        let keys: String = keys
+            .lines()
+            .map(|key| format!("{indent}  {key}\n"))
+            .collect();
+        format!("{indent}- id: all\n{keys}")
+    };
+    match stands {
+        Stands::Here => format!("{start}{}{}", array("  ", "count"), fields(conds, "  ")),
+        Stands::Above => format!(
+            "{start}{}  - id: x\n    type: x\ntypes:\n  x:\n    seq:\n{}",
+            array("  ", "count"),
+            fields(conds, "      ")
+        ),
+        Stands::Below => format!(
+            "{start}  - id: h\n    type: h\n{}types:\n  h:\n    seq:\n{}",
+            fields(conds, "  "),
+            array("      ", "_parent.count")
+        ),
+    }
+}
+
+/// Reads arrays of these elements, each with these bytes, and holds every
+/// engine to what the conditions are for the expression language.
+fn hold_of_arrays(
+    (stands, keys): (Stands, &str),
+    arrays: &[Vec<(Vec<u8>, Value)>],
+    conds: &[String],
+) -> [usize; 3] {
+    let named = |cond: &String| {
+        let of = match stands {
+            Stands::Here => return cond.clone(),
+            Stands::Above => "_parent.",
+            Stands::Below => return cond.replace("all", "h.all"),
+        };
+        let cond = cond.replace("all", &format!("{of}all"));
+        let cond = cond
+            .replace("(n ", &format!("({of}n "))
+            .replace("[n", &format!("[{of}n"));
+        cond.replace(" s", &format!(" {of}s"))
+            .replace("[s", &format!("[{of}s"))
+    };
+    let conds: Vec<String> = conds.iter().map(named).collect();
+    let source = with_array(stands, keys, &conds);
+    let parsers = parsers(&source);
+    let written: Vec<_> = conds.iter().map(|cond| parse(cond).unwrap()).collect();
+    let mut answers = [0; 3];
+    for (array, s) in arrays.iter().zip(["ab", "b", "", "12"].iter().cycle()) {
+        for n in [-1, 0, 1, 2] {
+            let values = array.iter().map(|(_, value)| value.clone()).collect();
+            let names = Known(vec![
+                ("n", Value::Int(n)),
+                ("s", Value::Str(s.to_string())),
+                ("all", Value::Array(values)),
+            ]);
+            let head = [&[n as u8, array.len() as u8], s.as_bytes(), b"\0"].concat();
+            let bytes = array.iter().map(|(bytes, _)| &bytes[..]);
+            let input: Vec<u8> = [&head[..]]
+                .into_iter()
+                .chain(bytes)
+                .collect::<Vec<_>>()
+                .concat();
+            let each = written.iter().map(|cond| match eval(cond, &names) {
+                Ok(Value::Bool(holds)) => Some(holds),
+                Ok(other) => panic!("{other:?}"),
+                Err(_) => None,
+            });
+            let expected: Option<Vec<bool>> = each.collect();
+            let data = agreed(&parsers, &input);
+            let has = |data: &String, at| data.contains(&format!("\"same{at}\""));
+            let found = data.map(|data| (0..conds.len()).map(|at| has(&data, at)).collect());
+            assert_eq!(found, expected, "{conds:?} of {names:?}\n{source}");
+            match found {
+                Some(found) => found
+                    .iter()
+                    .for_each(|held| answers[usize::from(*held)] += 1),
+                None => answers[2] += 1,
+            }
+        }
+    }
+    answers
+}
+
+impl std::fmt::Debug for Known {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(to)
+    }
+}
+
+/// Every element an expression takes of an array.
+const TAKEN: &[&str] = &[
+    "all[n]",
+    "all[n - 1]",
+    "all[0]",
+    "all[1]",
+    "all.first",
+    "all.last",
+    "all.min",
+    "all.max",
+    "(n == 1 ? all : all)[n]",
+];
+
+#[test]
+fn an_element_that_is_a_string_is_where_it_was_read() {
+    let mut answers = Vec::new();
+    // Ended by a zero, of so many bytes, and decoded first.
+    for (encoding, keys) in [
+        ("UTF-8", "type: strz"),
+        ("UTF-8", "size: 6\ntype: str\nterminator: 0"),
+        ("IBM437", "type: strz\nencoding: IBM437"),
+        ("UTF-16LE", "type: strz\nencoding: UTF-16LE"),
+        ("Shift_JIS", "size: 8\ntype: strz\nencoding: Shift_JIS"),
+    ] {
+        let writes = Encoding::named(encoding).unwrap();
+        let written = |text: &str| {
+            let mut bytes = writes.writings(text, 1).unwrap().remove(0);
+            match keys.split_once("size: ") {
+                Some((_, size)) => bytes.resize(size[..1].parse().unwrap(), 0),
+                None => bytes.extend(writes.writings("\0", 1).unwrap().remove(0)),
+            }
+            (bytes, Value::Str(text.into()))
+        };
+        let arrays: [&[&str]; 7] = [
+            &["ab", "b", "aa"],
+            &["b", "ab", "12"],
+            &["", "z"],
+            &["12"],
+            &[],
+            // The first is after the second, and none of these encodings
+            // but the first has bytes that say so.
+            &["\u{3a9}", "\u{b1}z", "z"],
+            &["2", "12", "3", "12", "11"],
+        ];
+        let arrays = arrays.map(|array| array.iter().map(|text| written(text)).collect());
+        // Where another structure has the array, one whose strings stand as
+        // they are and one whose strings are written again.
+        let stands: &[Stands] = match encoding {
+            "UTF-8" if !keys.contains("size") => &[Stands::Here, Stands::Below],
+            "UTF-16LE" => &Stands::ALL,
+            _ => &[Stands::Here],
+        };
+        for &stands in stands {
+            for taken in TAKEN {
+                let conds = [
+                    format!("{taken}.length == 2"),
+                    format!("{taken} == \"ab\""),
+                    format!("{taken} == s"),
+                    format!("{taken} < s"),
+                    format!("{taken}.reverse == \"ba\""),
+                    format!("{taken}.substring(0, 1) == \"a\""),
+                ];
+                for cond in conds {
+                    answers.push(hold_of_arrays((stands, keys), &arrays, &[cond]));
+                }
+            }
+        }
+    }
+    all_came(answers, 1000);
+}
+
+#[test]
+fn an_element_that_is_bytes_is_where_it_was_read() {
+    let mut answers = Vec::new();
+    for (keys, key, zero) in [
+        ("size: 2", 0, false),
+        ("size: 2\nprocess: xor(0x21)", 0x21, false),
+        ("terminator: 0", 0, true),
+    ] {
+        let arrays: [&[&[u8; 2]]; 5] = [
+            &[b"ab", b"xy", b"12"],
+            &[b"\xff\x01", b"ab"],
+            &[b"12"],
+            &[],
+            &[b"zz", b"\x80\x80", b"zy", b"12"],
+        ];
+        let arrays = arrays.map(|array| {
+            let read = |bytes: &&[u8; 2]| {
+                let mut stand: Vec<u8> = bytes.iter().map(|byte| byte ^ key).collect();
+                stand.extend(zero.then_some(0));
+                (stand, Value::Bytes(bytes.to_vec()))
+            };
+            array.iter().map(read).collect()
+        });
+        let stands: &[Stands] = match key {
+            0 => &[Stands::Here],
+            _ => &Stands::ALL,
+        };
+        for &stands in stands {
+            for taken in TAKEN {
+                let conds = [
+                    format!("{taken}.length == 2"),
+                    format!("{taken}.first == 0x61"),
+                    format!("{taken}.max > 0x70"),
+                    format!("{taken}[1] == 0x32"),
+                    format!("{taken}[n] < 0x70"),
+                    format!("{taken} == [0x61, 0x62]"),
+                    format!("{taken} >= [0x31, 0x32, 0x33]"),
+                    format!("{taken}.to_s(\"ASCII\") == s"),
+                ];
+                for cond in conds {
+                    answers.push(hold_of_arrays((stands, keys), &arrays, &[cond]));
+                }
+            }
+        }
+    }
+    all_came(answers, 500);
+}
+
+#[test]
+fn an_element_of_a_list_is_the_value_written_there() {
+    let mut answers = Vec::new();
+    for list in [
+        r#"["b", "a", "12"]"#,
+        "[s, d, n.to_s]",
+        r#"[s, "aé", s + d]"#,
+        "[s]",
+        r#"[d.reverse, s.substring(0, 2)]"#,
+        r#"[b, s.to_b("UTF-8")]"#,
+        "[b, [0x31, 0x32, 0x33], [0x33]]",
+    ] {
+        for taken in ["[n]", "[n - 1]", "[0]", ".first", ".last", ".min", ".max"] {
+            let value = format!("{list}{taken}");
+            let mut conds = vec![format!("{value}.length == 3"), format!("{list}.size == n")];
+            if list.contains("b,") {
+                conds.extend([format!("{value}[0] > 0x32"), format!("{value} <= b")]);
+                conds.push(format!("{value} == [0x31, 0x32, 0x33]"));
+            } else {
+                conds.extend([format!("{value} == \"12\""), format!("{value} < s")]);
+                conds.push(format!("({value} + d) != \"1234\""));
+            }
+            for cond in conds {
+                answers.push(hold_as_they_say(&[cond]));
+            }
+        }
+    }
+    all_came(answers, 100);
+}

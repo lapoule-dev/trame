@@ -965,7 +965,7 @@ const WHOLES: &[Whole] = &[
         seq: r#"  - {id: z, type: "pa([b, b])"}"#,
         types: r#"  pa: {params: [{id: p, type: "bytes[]"}], seq: [{id: v, type: u1, if: 'p[0] == b0'}, {id: k, type: u1, if: p.size == 2}], instances: {b0: {value: "[5,3,1,9].as<bytes>"}}}"#,
         instances: "",
-        given: ("z", r#"{"v":122,"k":121}"#),
+        given: ("z", r#"{"v":122,"k":121,"b0":"05030109"}"#),
     },
     Whole {
         name: "parent false",
@@ -1796,15 +1796,4 @@ const ENCODINGS: &[(&str, &str, &str)] = &[
     ("sjis", "88a0b1", "唖ｱ"),
 ];
 /// What does not work yet.
-const GAPS: &[&str] = &[
-    "plan: strs.min",
-    "plan: strs.max",
-    "plan: strs[n-1]",
-    r#"plan: ["b", "a"].min"#,
-    r#"plan: ["x","y"][n-1]"#,
-    "plan: strs.first < strs.last",
-    r#"plan: strs[n-1] == "cA""#,
-    r#"plan: strs.min == "Ab""#,
-    "plan: strs.max.length == 2",
-    "read: param array bytes",
-];
+const GAPS: &[&str] = &[];

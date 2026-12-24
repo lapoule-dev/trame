@@ -88,9 +88,9 @@ pub(super) const BYTES: &str = "how many bytes its value is";
 /// What the slot of a comparison holds: the first value comes before the
 /// second, is the same, or comes after it. 0 when one of them was not
 /// read.
-const BEFORE: i64 = 1;
+pub(super) const BEFORE: i64 = 1;
 const SAME: i64 = 2;
-const AFTER: i64 = 4;
+pub(super) const AFTER: i64 = 4;
 
 /// How many pieces a side of a comparison is joined from, at most.
 pub const MAX_PIECES: usize = 64;
@@ -122,7 +122,7 @@ enum By {
 
 /// A piece as the loop finds it: bytes that are known here, or where a
 /// value starts and how many bytes it is.
-enum Piece {
+pub(super) enum Piece {
     Fixed(Vec<u8>),
     Read(Num, Num),
 }
@@ -379,8 +379,9 @@ fn by<'e>(pieces: impl Iterator<Item = &'e Said<'e>>, ordered: bool) -> Result<B
     };
     let name = first.as_deref();
     let same = encodings.iter().all(|other| alike(name, other.as_deref()));
-    let stand = same.then(|| by_bytes(name, ordered));
-    if let Some(Some(page)) = stand
+    let known = name.filter(|_| same).and_then(Encoding::named);
+    let stand = known.and_then(|known| by_bytes(known, ordered));
+    if let Some(page) = stand
         && texts.iter().all(|text| encoded(text, name).is_ok())
     {
         return Ok(By::Bytes(first.clone(), page));
@@ -443,8 +444,7 @@ fn alike(one: Option<&str>, other: Option<&str>) -> bool {
 /// are the same, or in which order they are when `ordered`: nothing when
 /// they do not. The order is that of the bytes, or the one that the table
 /// of a code page gives to its bytes.
-fn by_bytes(encoding: Option<&str>, ordered: bool) -> Option<Option<Encoding>> {
-    let encoding = Encoding::named(encoding?)?;
+pub(super) fn by_bytes(encoding: Encoding, ordered: bool) -> Option<Option<Encoding>> {
     match (encoding, ordered) {
         (Encoding::Ascii | Encoding::Utf8 | Encoding::Latin1 | Encoding::Utf32Be, _) => Some(None),
         (page, _) if page.is_of_one_byte() => Some(ordered.then_some(page)),
@@ -471,7 +471,7 @@ fn character(page: Encoding, byte: Num, kept: usize) -> Op {
 /// holds when it comes before the other side or after it. The order is
 /// that of bytes, or that of the characters of a code page. It runs
 /// before the operation being written, and does not move.
-fn walk(
+pub(super) fn walk(
     scope: &mut Scope,
     walked: (Num, Num),
     other: &[Piece],

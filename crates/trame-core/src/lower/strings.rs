@@ -578,6 +578,10 @@ impl Lowerer<'_> {
         base: &Expr,
         asked: impl FnOnce(Expr) -> Expr,
     ) -> Option<Num> {
+        // Where an element is, only the type that names the place knows.
+        if at_a_place_read(base) {
+            return None;
+        }
         // A structure above, or one that is handed, is asked as one below.
         if let "_parent" | "_root" = anchor(base) {
             return Some(self.outside(scope, &asked(base.clone())));
@@ -812,12 +816,13 @@ impl Lowerer<'_> {
     }
 
     /// The slot that keeps what a field is asked. Asking is what makes the
-    /// field keep it, the next time everything is written.
-    fn asked_here(&mut self, scope: &Scope, place: usize, measure: Measure) -> Num {
+    /// field keep it, the next time everything is written. The slot is known
+    /// before the field fills it: what says how an element of an array is
+    /// read may ask it of the element before.
+    pub(super) fn asked_here(&mut self, scope: &mut Scope, place: usize, measure: Measure) -> Num {
         let asked = self.measures.asked.entry((scope.ty, place)).or_default();
         self.changed |= asked.insert(measure);
-        let kept = scope.held.get(&kept_as(place, measure));
-        kept.map_or(num(0), |&kept| slot(kept))
+        slot(scope.hold(Some(&kept_as(place, measure))))
     }
 
     /// What is asked of bytes or of a string that a description writes.
@@ -836,10 +841,13 @@ impl Lowerer<'_> {
                     Err(_) => None,
                 }
             }
-            // It is nowhere until it is made.
-            (_, Asked::Start) => return self.place_of(scope, &literal(fixed.clone())).0,
-            (Fixed::Text(_), Asked::Size) => {
-                return self.place_of(scope, &literal(fixed.clone())).1;
+            // It is nowhere until it is made, and is then asked for both.
+            (_, Asked::Start) | (Fixed::Text(_), Asked::Size) => {
+                let (start, size) = self.place_of(scope, &literal(fixed.clone()));
+                return match asked {
+                    Asked::Start => start,
+                    _ => size,
+                };
             }
             (Fixed::Bytes(_), Asked::Chars | Asked::Number(_)) | (Fixed::Text(_), _) => None,
         };
@@ -850,6 +858,12 @@ impl Lowerer<'_> {
     /// start of a view that holds its value and nothing else. It does not
     /// move.
     fn measuring(&mut self, scope: &mut Scope) -> Vec<Op> {
+        // An element that is read again says where it is, and nothing else.
+        if let Some(again) = &scope.again {
+            let held = again.held.into_iter();
+            let kept = |[start, size]: [usize; 2]| [set(start, Num::Pos + 1), set(size, Num::Left)];
+            return held.flat_map(kept).collect();
+        }
         let place = scope.place();
         let Some(asked) = self.measures.asked.get(&(scope.ty, place)) else {
             return Vec::new();
@@ -932,6 +946,16 @@ impl Lowerer<'_> {
     }
 }
 
+/// Whether a value is named through an element at a place that is not
+/// written.
+fn at_a_place_read(expr: &Expr) -> bool {
+    match expr {
+        Expr::Index(base, index) => !matches!(**index, Expr::Int(_)) || at_a_place_read(base),
+        Expr::Member(base, _) | Expr::Call(base, ..) => at_a_place_read(base),
+        _ => false,
+    }
+}
+
 /// No answer: no match, where Kaitai looks for one.
 fn missing(scope: &mut Scope) -> Num {
     scope.demand(num(0), Vec::new());
@@ -949,7 +973,7 @@ fn kept_as(place: usize, measure: Measure) -> String {
 }
 
 /// A constant as a description writes it.
-fn literal(fixed: Fixed) -> Expr {
+pub(super) fn literal(fixed: Fixed) -> Expr {
     match fixed {
         Fixed::Text(text) => Expr::Str(text),
         Fixed::Bytes(bytes) => {

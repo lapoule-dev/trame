@@ -66,7 +66,11 @@ impl Lowerer<'_> {
                 Cast::NotFound => return None,
                 _ => Expr::Cast(boxed(base)?, written.clone()),
             },
-            Expr::Call(..) | Expr::Interp(_) => return None,
+            Expr::Call(base, name, args) => {
+                let args = args.iter().map(again).collect::<Option<_>>()?;
+                Expr::Call(boxed(base)?, name.clone(), args)
+            }
+            Expr::Interp(parts) => Expr::Interp(parts.iter().map(again).collect::<Option<_>>()?),
         })
     }
 }
