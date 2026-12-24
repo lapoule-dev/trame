@@ -12,6 +12,7 @@ use crate::prim::Order;
 use super::arrays::Again;
 use super::bits::Bits;
 use super::instances::Away;
+use super::later::When;
 use super::numbers::{reads_here, reads_left};
 use super::values::Known;
 use super::{Asked, Key};
@@ -48,6 +49,8 @@ pub(super) struct Handed {
     pub(super) sure: Num,
     /// Whether it is worked out whatever the rule is read for.
     pub(super) always: bool,
+    /// When what it needs has to be known.
+    pub(super) when: When,
 }
 
 /// Where a rule is in the writing of its body.

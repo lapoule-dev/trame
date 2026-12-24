@@ -571,6 +571,92 @@ types:
     assert_eq!(all(&data, "late"), ["020104"]);
 }
 
+#[test]
+fn a_number_of_use_only_for_good_does_not_stand_for_one_an_element_needs() {
+    // `far` and `deep` ask an item for the same number, which is read again
+    // for them: `deep` wherever a `sub` is read, and `far` where it is read
+    // for good, or again for `long`. An item read again for its `sub` has
+    // no use for what `far` asks.
+    let plan = lowered(
+        "
+meta:
+  id: t
+seq:
+  - id: a
+    type: one
+    repeat: expr
+    repeat-expr: 2
+  - id: items
+    type: item
+    repeat: expr
+    repeat-expr: 2
+  - id: which
+    type: u1
+  - id: x
+    size: items[which].sub.r
+types:
+  one:
+    seq:
+      - id: v
+        type: u1
+  item:
+    seq:
+      - id: k
+        type: u1
+      - id: ofs
+        type: u1
+      - id: inner
+        type: inner
+      - id: tail
+        type: u1
+      - id: subs
+        type: sub(it)
+        repeat: expr
+        repeat-expr: 2
+      - id: y
+        size: subs[1].long
+    instances:
+      it:
+        value: _root.a[k]
+      sub:
+        pos: ofs
+        type: sub(it)
+  inner:
+    instances:
+      late:
+        pos: 0
+        size: _parent.tail
+  sub:
+    params:
+      - id: p
+        type: one
+    seq:
+      - id: deep
+        type: deep
+      - id: r
+        type: u1
+    instances:
+      far:
+        pos: 0
+        size: long
+      long:
+        value: _parent.it.v
+  deep:
+    seq:
+      - id: q
+        size: _parent.p.v
+",
+    );
+    let item = |ofs: u8, tail: u8| [1, ofs, tail, 5, 5, 0, 5, 5, 0, 7, 7];
+    for (which, size) in [(0, 3), (1, 4)] {
+        let input = [&[9, 2], &item(2, 3)[..], &item(13, 4), &[which], &[8; 5]].concat();
+        let data = found(&plan, &input);
+        assert_eq!(all(&data, "y"), ["0707"; 2], "{data}");
+        assert_eq!(all(&data, "far"), ["0902"; 6], "{data}");
+        assert_eq!(all(&data, "x"), ["08".repeat(size)], "{data}");
+    }
+}
+
 /// Pairs, then these fields.
 fn pairs(fields: &str) -> String {
     format!(
@@ -1094,5 +1180,60 @@ types:
             let data = found(&plan, &[1, 1, 3, 2, which, 9, 9, 9, 9, 9]);
             assert_eq!(all(&data, "x"), ["09".repeat(size)], "{data}");
         }
+    }
+}
+
+#[test]
+fn a_number_asked_for_later_does_not_stand_for_one_needed_at_once() {
+    // `far` asks for `_root.s.v` once everything is read, and `p.v` is the
+    // same number, which `deep` needs where the item is read, and read
+    // again.
+    let plan = lowered(
+        "
+meta:
+  id: t
+seq:
+  - id: s
+    type: one
+  - id: items
+    type: item
+    repeat: expr
+    repeat-expr: 2
+  - id: which
+    type: u1
+  - id: x
+    size: items[which].w
+types:
+  one:
+    seq:
+      - id: v
+        type: u1
+  item:
+    seq:
+      - id: sub
+        type: sub(_root.s)
+      - id: w
+        type: u1
+  sub:
+    params:
+      - id: p
+        type: one
+    seq:
+      - id: deep
+        type: deep
+    instances:
+      far:
+        pos: 0
+        size: _root.s.v
+  deep:
+    seq:
+      - id: q
+        size: _parent.p.v
+",
+    );
+    for (which, size) in [(0, 2), (1, 3)] {
+        let data = found(&plan, &[1, 5, 2, 6, 3, which, 9, 9, 9]);
+        assert_eq!(all(&data, "q"), ["05", "06"]);
+        assert_eq!(all(&data, "x"), ["09".repeat(size)], "{data}");
     }
 }

@@ -107,7 +107,7 @@ const WAITS: usize = 16;
 
 /// When a value has to be known. The later of two is the greater.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum When {
+pub(super) enum When {
     /// Where the sequence of the rule that asks for it is read.
     Now,
     /// Where the rule is that of an element read again. Read for good, it
@@ -209,7 +209,7 @@ impl Lowerer<'_> {
     /// not match. That is not so in an instance that is tried and that
     /// nothing names from where it counts, nor in a value handed to a rule
     /// that does not use it where its own sequence is read.
-    fn when(&self, scope: &Scope) -> When {
+    pub(super) fn when(&self, scope: &Scope) -> When {
         let named = |index: usize| match (scope.ty, index) {
             one if self.later.observed.contains(&one) => When::Now,
             one if self.later.observed_again.contains_key(&one) => When::Again,
