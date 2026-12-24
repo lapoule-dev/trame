@@ -538,7 +538,7 @@ instances: {far: {pos: 0, type: u1}}
         {id: y, type: {switch-on: n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n}, {id: z, type: u1, if: 'y[1] == 3'} => lowered
         {id: y, type: {switch-on: n, cases: {1: b16, 2: u1}}, repeat: expr, repeat-expr: n}, {id: z, type: u1, if: 'y[1] == 3'} => lowered
         # Kaitai goes to an instance when it is first named, and its stream forgets the byte it had not finished.
-        {id: x, type: b4}, {id: y, type: b4, if: far == 1} => t/y: bits/before an instance that an expression needs
+        {id: x, type: b4}, {id: y, type: b4, if: far == 1} => lowered
         {id: y, type: b4, if: far == 1} => lowered
         {id: x, type: {switch-on: n, cases: {1: b4, 2: half}}, repeat: expr, repeat-expr: n, valid: 1} => t/x: valid/on a structure
         # Two orders in one byte: what Kaitai reads then is not defined.

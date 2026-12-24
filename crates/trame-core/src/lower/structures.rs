@@ -73,6 +73,7 @@ impl Lowerer<'_> {
                 own.fitted(scope, attr, id, before, call)
             });
         }
+        let calling = std::mem::replace(&mut scope.calling, true);
         let mut each = Vec::new();
         for way in self.ways_in(scope, callee) {
             let key = self.key(callee, scope.order, way.entered);
@@ -83,6 +84,7 @@ impl Lowerer<'_> {
             let ops = self.around_a_call(scope, attr, (key, args), write);
             each.push((way.count, ops));
         }
+        scope.calling = calling;
         scope.by_count(each)
     }
 

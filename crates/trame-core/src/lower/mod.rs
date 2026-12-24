@@ -298,8 +298,10 @@
 //!   yes where Kaitai says no, if that byte was the last of the stream.
 //! - Kaitai goes to an instance when an expression first names it, and its
 //!   stream then forgets the byte it had not finished. A plan reads the
-//!   instance before the field that names it: where a byte may be
-//!   unfinished there, the description is refused.
+//!   instance before the field that names it, and passes that byte where
+//!   the instance is first named and reached (see `forgets`). Where it is
+//!   not known whether something named it before, or the bits were handed
+//!   to another structure by then, the description is refused.
 //! - A structure that an instance puts inside itself, as a list whose last
 //!   element points back at its first, is read once: the instance is the
 //!   structure that is being read ([`Reading::Same`]), found by its type,
@@ -329,6 +331,7 @@ mod far_lists;
 mod fields;
 mod float_lists;
 mod floats;
+mod forgets;
 mod functions;
 mod given;
 mod holders;
@@ -938,6 +941,8 @@ struct Lowerer<'a> {
     unplaced: unplaced::Unplaced<'a>,
     /// What is known of how types start and end in a byte.
     bits: bits::Known,
+    /// What is known of the instances that have a stream forget a byte.
+    forgets: forgets::Known,
     /// How the structures of text are given: see `meanings`.
     gathered: BTreeMap<Option<u32>, Gathered>,
 }
@@ -1039,6 +1044,7 @@ impl<'a> Lowerer<'a> {
             unsigned: unsigned::Unsigned::default(),
             unplaced: unplaced::Unplaced::default(),
             bits: bits::Known::default(),
+            forgets: forgets::Known::default(),
             gathered: BTreeMap::new(),
         };
         // The types of every use of a composite are types like the others

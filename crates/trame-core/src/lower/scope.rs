@@ -136,6 +136,14 @@ pub(super) struct Scope {
     /// Whether the plan is past the byte they are taken from, and not at
     /// its start.
     pub(super) past: bool,
+    /// Whether the field being written asked, where a byte is begun, for an
+    /// instance that has its stream forget it, and whether it asked if the
+    /// stream ends there.
+    pub(super) moved: bool,
+    pub(super) ends: bool,
+    /// Whether what a structure of the same stream is handed is being
+    /// written.
+    pub(super) calling: bool,
     pub(super) it: It,
     /// Inside a repetition: the slot that counts its rounds, once asked for.
     pub(super) index: Option<Option<usize>>,
