@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "suite"
 path = "src/bin/suite.rs"
 
+[[bin]]
+name = "family"
+path = "src/bin/family.rs"
+
 [dependencies]
 trame-cli = { path = "../trame-cli" }
 trame-core = { path = "../trame-core" }
@@ -29,10 +33,12 @@ hound = "3.5"
 img-parts = "0.4.2"
 jpeg-encoder = "0.7.1"
 png = "0.18.1"
+replicant-regex = "0.2.0"
 saphyr = "0.4.1"
 serde_json = "1.0.157"
 simd-json = "0.19.0"
 trame-codec = { path = "../trame-codec" }
+trame-testing = { path = "../trame-testing" }
 
 [[bench]]
 name = "values"

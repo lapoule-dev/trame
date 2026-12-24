@@ -301,11 +301,16 @@ crates/
                 judges the values it expects, asking the engines from a
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
-                next to other parsers, the table of the README
+                next to other parsers, the table of the README; and the
+                `family` command, which puts the known formats in one
+                graph (`family`): forms, proofs and the kernel that takes
+                them again, what forms have in common, the page
   trame-testing what the tests share: a description, its plan or what is
                 refused of it, its data by every engine, the samples
   xtask         the commands of the repository: `cargo xtask`
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
+formats/        descriptions of formats that the gallery does not have, and
+                `inside.tsv`: formats that are another one with more
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
 design/         working documents on what is not decided yet; what is agreed goes
