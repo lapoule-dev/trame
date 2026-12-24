@@ -1755,8 +1755,9 @@ Raised by the decision on what parsing gives (5.9):
     - a round of a repetition with a count may read nothing. A count
       larger than the bytes left still fails at once where an element
       takes a byte at least, which is worked out from the whole plan
-      before the run; a negative count fails. A repetition with no
-      count keeps the rule: each of its rounds moves.
+      before the run; a negative count fails, and a description gives
+      none (point 107). A repetition with no count keeps the rule: each
+      of its rounds moves.
 
     What it costs, by the bench `compare` of `trame-jit` on a busy
     machine, where a few percent are not a result: some 10 ns for a run,
@@ -4572,6 +4573,16 @@ Raised by the decision on what parsing gives (5.9):
     **To be decided by the maintainer**: what a function in Rust is handed
     for a structure, an array of structures or a stream, which Kaitai
     hands as the objects they are. Three of the 92 wait for it.
+107. **Fewer elements than none (5.2, point 48).** Kaitai counts from zero
+    up to the number: a count below zero is an empty array, in every
+    language it writes. trame gave up on the file. The lowering now makes
+    such a count zero, and the operation of a plan is as it was. A count
+    without a sign that is 2^63 or more is not below zero: no stream
+    holds as many elements, and the file does not match.
+
+    Found by reading files broken at random with both programs, eight of
+    9 500 made from the corpus: a model of Quake and a shapefile, whose
+    counts are read with a sign.
 
 ## 15. References
 
