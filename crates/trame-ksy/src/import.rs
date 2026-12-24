@@ -2,17 +2,19 @@
 //!
 //! The importer is strict: a key it does not know, a value of the wrong
 //! shape or an expression it cannot read is an error that names the
-//! construct and the line, never something skipped in silence. Three kinds
+//! construct and the line, never something skipped in silence. Four kinds
 //! of keys carry no structure and are passed over: documentation (`doc`,
-//! `doc-ref`), the descriptive entries of `meta`, and the keys that start
-//! with `-`, which Kaitai's own tools ignore.
+//! `doc-ref`), the descriptive entries of `meta`, the keys that start with
+//! `-`, which Kaitai's own tools ignore, and those that its compiler takes
+//! and makes nothing of where they stand, such as `consume` with no
+//! terminator.
 //!
 //! Names are not resolved here: a type or an enum that is used is kept as
 //! the path that was written.
 
 use std::fmt;
 
-use trame_core::expr::{self, Expr};
+use trame_core::expr::{self, Expr, MAX_DEPTH};
 use trame_core::model::{
     Attr, Endian, Enum, Extent, Instance, InstanceBody, Number, Param, Path, Process, Repeat, Size,
     Switch, Terminator, Type, Valid, ValueType, What,
@@ -64,6 +66,10 @@ pub fn import(src: &str) -> Res<Type> {
     spec(&doc, id)
 }
 
+/// The most bytes that the value switched on, as it is stored, may take in
+/// the cases of one choice, which may name it `_on` many times.
+pub const MAX_ON_BYTES: usize = 1 << 16;
+
 /// Keys of `meta` that describe and do not structure.
 const DESCRIPTIVE: [&str; 8] = [
     "title",
@@ -96,10 +102,15 @@ fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
     }
 }
 
+/// `true` or `false`, or another word that is one in YAML 1.1: that is the
+/// YAML of a description.
 fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
+    let plain = value.scalar().is_some_and(|scalar| scalar.plain);
     match text(value, construct)? {
         "true" => Ok(true),
         "false" => Ok(false),
+        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" if plain => Ok(true),
+        "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" if plain => Ok(false),
         other => refuse(value, construct, format!("`{other}` is not true or false")),
     }
 }
@@ -107,7 +118,29 @@ fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
 /// An expression written as a scalar.
 fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
     let source = text(value, construct)?;
-    parsed(value, source, construct)
+    let plain = value.scalar().is_some_and(|scalar| scalar.plain);
+    match yaml_octal(source).filter(|_| plain) {
+        Some(number) => Ok(Expr::Int(number)),
+        None => parsed(value, source, construct),
+    }
+}
+
+/// The number that YAML 1.1 reads in a plain scalar that starts with a zero,
+/// where an expression has none: `010` is eight.
+fn yaml_octal(written: &str) -> Option<i128> {
+    let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
+    let octal = |digit| matches!(digit, b'0'..=b'7' | b'_');
+    let [b'0', rest @ ..] = digits.as_bytes() else {
+        return None;
+    };
+    if rest.is_empty() || !rest.iter().all(|digit| octal(*digit)) {
+        return None;
+    }
+    let number = i128::from_str_radix(&digits.replace('_', ""), 8).ok()?;
+    match written.starts_with('-') {
+        true => Some(-number),
+        false => Some(number),
+    }
 }
 
 fn parsed(at: &Yaml, source: &str, construct: &str) -> Res<Expr> {
@@ -186,8 +219,8 @@ fn spec(node: &Yaml, id: &str) -> Res<Type> {
                 let Yaml::Seq(params) = value else {
                     return refuse(value, "type/params", "a sequence is expected");
                 };
-                for param in params {
-                    ty.params.push(parameter(param)?);
+                for (index, param) in params.iter().enumerate() {
+                    ty.params.push(parameter(param, index)?);
                 }
             }
             // How a value of the type is shown: not structure.
@@ -221,16 +254,20 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
                 ty.endian = Some(Endian::Fixed(order(value, "meta/endian")?));
             }
             "endian" => {
-                let switch = switch(value, "meta/endian: switch-on", |case| {
-                    order(case, "meta/endian: switch-on")
-                })?;
+                let construct = "meta/endian: switch-on";
+                let case = |case: &Yaml| order(case, construct);
+                let switch = switch(value, construct, case, |_| &mut [])?;
                 ty.endian = Some(Endian::Switch(switch));
             }
             "bit-endian" => ty.bit_endian = Some(order(value, "meta/bit-endian")?),
             "encoding" => ty.encoding = Some(text(value, "meta/encoding")?.to_string()),
             "imports" => {
-                let Yaml::Seq(imports) = value else {
-                    return refuse(value, "meta/imports", "a sequence is expected");
+                let imports = match value {
+                    Yaml::Seq(imports) => &imports[..],
+                    Yaml::Scalar(_) => std::slice::from_ref(value),
+                    Yaml::Map(_) => {
+                        return refuse(value, "meta/imports", "a sequence is expected");
+                    }
                 };
                 for import in imports {
                     ty.imports.push(text(import, "meta/import")?.to_string());
@@ -239,13 +276,12 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
             // Types that are used and defined nowhere are then allowed:
             // names are not resolved here.
             "ks-opaque-types" => drop(boolean(value, "meta/ks-opaque-types")?),
-            // The root takes its name from here; a nested type has it from
-            // its key, and may only say it again.
-            "id" => {
-                if text(value, "meta/id")? != ty.id {
-                    return refuse(value, "meta/id", "a nested type is named by its key");
-                }
-            }
+            // Whether a structure that has a size reads a part of the bytes
+            // around it or a copy of that part: it reads the same.
+            "ks-zero-copy-substream" => drop(boolean(value, "meta/ks-zero-copy-substream")?),
+            // The root takes its name from here. A nested type has it from
+            // its key, whatever this says.
+            "id" => drop(path(value, text(value, "meta/id")?, "meta/id")?),
             other if DESCRIPTIVE.contains(&other) || silent(other) => {}
             other => return refuse(key, format!("unknown key/meta: {other}"), "not known"),
         }
@@ -253,8 +289,14 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
     Ok(())
 }
 
-/// `{switch-on: expr, cases: {key: value}}`.
-fn switch<T>(node: &Yaml, construct: &str, case: impl Fn(&Yaml) -> Res<T>) -> Res<Switch<T>> {
+/// `{switch-on: expr, cases: {key: value}}`. `exprs` are the expressions of
+/// what a case says: `_on` is the value switched on there and in the keys.
+fn switch<T>(
+    node: &Yaml,
+    construct: &str,
+    case: impl Fn(&Yaml) -> Res<T>,
+    exprs: impl Fn(&mut T) -> &mut [Expr],
+) -> Res<Switch<T>> {
     let (mut on, mut cases) = (None, Vec::new());
     for (key, value) in mapping(node, construct)? {
         match key_text(key, "switch")? {
@@ -272,10 +314,47 @@ fn switch<T>(node: &Yaml, construct: &str, case: impl Fn(&Yaml) -> Res<T>) -> Re
             other => return refuse(key, format!("unknown key/switch: {other}"), "not known"),
         }
     }
-    match on {
-        Some(on) => Ok(Switch { on, cases }),
-        None => refuse(node, construct, "no switch-on"),
+    let Some(on) = on else {
+        return refuse(node, construct, "no switch-on");
+    };
+    let mut left = MAX_ON_BYTES;
+    for (key, case) in &mut cases {
+        for expr in key.iter_mut().chain(exprs(case)) {
+            put_on(node, expr, &on, &mut left)?;
+        }
     }
+    Ok(Switch { on, cases })
+}
+
+/// Puts the value switched on where an expression names it, `_on`, as long
+/// as there are bytes `left` for it.
+fn put_on(at: &Yaml, expr: &mut Expr, on: &Expr, left: &mut usize) -> Res<()> {
+    let is_on = |expr: &Expr| matches!(expr, Expr::Name(name) if name == "_on");
+    let named = every(expr).filter(|(part, _)| is_on(part)).count();
+    if named == 0 {
+        return Ok(());
+    }
+    let added = named.saturating_mul(on.to_string().len());
+    let Some(rest) = left.checked_sub(added) else {
+        let msg = format!("the cases name `_on` for more than {MAX_ON_BYTES} bytes of it");
+        return refuse(at, "switch/_on", msg);
+    };
+    *left = rest;
+    expr.put(&|part| is_on(part).then(|| on.clone()));
+    match every(expr).all(|(_, depth)| depth <= MAX_DEPTH) {
+        true => Ok(()),
+        false => refuse(at, "switch/_on", "the expression is nested too deep"),
+    }
+}
+
+/// Every part of an expression, itself first, and how deep each is.
+fn every(expr: &Expr) -> impl Iterator<Item = (&Expr, usize)> {
+    let mut left = vec![(expr, 1)];
+    std::iter::from_fn(move || {
+        let (part, depth) = left.pop()?;
+        left.extend(part.parts().into_iter().map(|inner| (inner, depth + 1)));
+        Some((part, depth))
+    })
 }
 
 /// Splits `name(args)` into the name and what is between the parentheses.
@@ -287,13 +366,15 @@ fn split_args(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The arguments between the parentheses of `name(args)`.
+/// The arguments between the parentheses of `name(args)`: those of a call,
+/// after which no comma stands.
 fn arguments(at: &Yaml, args: Option<&str>, construct: &str) -> Res<Vec<Expr>> {
-    match args.map(|args| parsed(at, &format!("[{args}]"), construct)) {
-        Some(Ok(Expr::Array(items))) => Ok(items),
-        Some(Ok(_)) => refuse(at, construct, "arguments are expected"),
-        Some(Err(error)) => Err(error),
-        None => Ok(Vec::new()),
+    let Some(args) = args else {
+        return Ok(Vec::new());
+    };
+    match parsed(at, &format!("_.of({args})"), construct)? {
+        Expr::Call(base, _, items) if *base == Expr::Name("_".into()) => Ok(items),
+        _ => refuse(at, construct, "arguments are expected"),
     }
 }
 
@@ -347,6 +428,9 @@ fn named(at: &Yaml, written: &str) -> Res<What> {
             zero_ended: name == "strz",
         }
     } else {
+        // A `::` before the name changes nothing here, as it does in an
+        // expression: the type is looked for from where it is named.
+        let name = name.strip_prefix("::").unwrap_or(name);
         return Ok(What::User {
             path: path(at, name, "type/name")?,
             args: arguments(at, args, "type/arguments")?,
@@ -364,7 +448,14 @@ fn type_ref(value: &Yaml) -> Res<What> {
         return named(value, written);
     }
     let case = |case: &Yaml| named(case, text(case, "switch/case type")?);
-    Ok(What::Switch(switch(value, "type/switch-on", case)?))
+    fn args(case: &mut What) -> &mut [Expr] {
+        match case {
+            What::User { args, .. } => args,
+            _ => &mut [],
+        }
+    }
+    let switch = switch(value, "type/switch-on", case, args)?;
+    Ok(What::Switch(switch))
 }
 
 /// The type of a parameter.
@@ -388,7 +479,9 @@ fn value_type(at: &Yaml, written: &str) -> Res<ValueType> {
     })
 }
 
-fn parameter(node: &Yaml) -> Res<Param> {
+/// A parameter. One with no name is given like the others, and nothing can
+/// name it: it is called by its place, as a field is.
+fn parameter(node: &Yaml, index: usize) -> Res<Param> {
     let (mut id, mut ty, mut enum_name) = (None, None, None);
     for (key, value) in mapping(node, "param/not a mapping")? {
         match key_text(key, "param")? {
@@ -399,10 +492,8 @@ fn parameter(node: &Yaml) -> Res<Param> {
             other => return refuse(key, format!("unknown key/param: {other}"), "not known"),
         }
     }
-    match id {
-        Some(id) => Ok(Param { id, ty, enum_name }),
-        None => refuse(node, "param/no id", "a parameter has a name"),
-    }
+    let id = id.unwrap_or_else(|| format!("_unnamed{index}"));
+    Ok(Param { id, ty, enum_name })
 }
 
 fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
@@ -420,15 +511,20 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
     Ok(Enum { id, values: named })
 }
 
-/// `contents`: a string, or a sequence of bytes and strings.
+/// `contents`: a string, or a sequence of bytes and strings. A byte below
+/// zero is the one that a signed byte of that value is.
 fn contents(value: &Yaml) -> Res<Vec<u8>> {
     let piece = |item: &Yaml, out: &mut Vec<u8>| -> Res<()> {
         let Some(scalar) = item.scalar() else {
             return refuse(item, "attr/contents", "a byte or a string is expected");
         };
-        match scalar.plain && integer(item, "attr/contents").is_ok() {
-            true => out.push(byte(item, "attr/contents")?),
-            false => out.extend_from_slice(scalar.text.as_bytes()),
+        let number = integer(item, "attr/contents").ok();
+        match number.filter(|_| scalar.plain) {
+            Some(byte @ -128..=255) => out.push(byte as u8),
+            Some(other) => {
+                return refuse(item, "attr/contents", format!("{other} is not a byte"));
+            }
+            None => out.extend_from_slice(scalar.text.as_bytes()),
         }
         Ok(())
     };
@@ -464,6 +560,7 @@ fn valid(value: &Yaml) -> Res<Valid> {
                     valid.any_of.push(expression(item, "valid/any-of")?);
                 }
             }
+            other if other.starts_with('-') => {}
             other => return refuse(key, format!("unknown key/valid: {other}"), "not known"),
         }
     }
@@ -544,7 +641,9 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
     for (key, value) in mapping(node, "attr/not a mapping")? {
         let attr = &mut field.attr;
         match key_text(key, "attribute")? {
-            "id" if !instance => raw.id = Some(text(value, "attr/id")?.to_string()),
+            // An instance has its name from its key, whatever this says.
+            "id" if instance => drop(text(value, "attr/id")?),
+            "id" => raw.id = Some(text(value, "attr/id")?.to_string()),
             "contents" => raw.contents = Some(contents(value)?),
             "type" => raw.ty = Some(type_ref(value)?),
             "size" => raw.size = Some(expression(value, "attr/size")?),
@@ -579,7 +678,10 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
 }
 
 /// Puts together what the keys of a field said, and refuses what they
-/// cannot say together.
+/// cannot say together. A key that Kaitai takes and makes nothing of is
+/// passed over: how `contents` would end, a terminator on a number, how a
+/// terminator is treated where there is none, and padding where nothing has
+/// a size.
 fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     attr.repeat = match (raw.repeat.as_deref(), raw.repeat_expr, raw.repeat_until) {
         (None, None, None) => None,
@@ -594,20 +696,8 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             );
         }
     };
-    let mut size = raw.size;
     let mut what = match (raw.contents, raw.ty) {
-        (Some(bytes), None) => {
-            // A size may be written next to the bytes; it says nothing more.
-            let same = |size: &Expr| *size == Expr::Int(bytes.len() as i128);
-            if !size.take().is_none_or(|size| same(&size)) {
-                return refuse(
-                    node,
-                    "attr/contents",
-                    "a size that is not that of the bytes",
-                );
-            }
-            What::Magic(bytes)
-        }
+        (Some(bytes), None) => What::Magic(bytes),
         (None, Some(ty)) => ty,
         (None, None) => What::Bytes,
         (Some(_), Some(_)) => {
@@ -627,14 +717,13 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         What::Switch(switch) => switch.cases.iter().any(|(_, case)| zero_ended(case)),
         other => zero_ended(other),
     };
-    let flags = [raw.include, raw.consume, raw.eos_error];
-    if raw.terminator.is_none() && !ends && flags.iter().any(Option::is_some) {
-        let msg = "include, consume and eos-error go with a terminator";
-        return refuse(node, "attr/terminator", msg);
-    }
+    let magic = matches!(what, What::Magic(_));
+    let number = matches!(what, What::Number(_) | What::Bits { .. });
     // The three flags of a `strz` with no terminator written are kept on a
     // terminator of zero.
-    let terminator = match flags.iter().any(Option::is_some) {
+    let flags = [raw.include, raw.consume, raw.eos_error];
+    let terminator = match ends && flags.iter().any(Option::is_some) {
+        _ if magic || number => None,
         true => raw.terminator.or(Some(0)),
         false => raw.terminator,
     };
@@ -644,7 +733,8 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         consume: raw.consume.unwrap_or(true),
         eos_error: raw.eos_error.unwrap_or(true),
     });
-    let size = match (size, raw.size_eos) {
+    let size = match (raw.size, raw.size_eos) {
+        _ if magic => None,
         (Some(_), true) => return refuse(node, "attr/size", "size and size-eos together"),
         (Some(size), false) => Some(Size::Bytes(size)),
         (None, true) => Some(Size::ToEnd),
@@ -656,9 +746,10 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             terminator,
             pad_right: raw.pad_right,
         }),
-        (None, Some(terminator)) if raw.pad_right.is_none() => Some(Extent::Terminated(terminator)),
-        (None, None) if raw.pad_right.is_none() => None,
-        (None, _) => return refuse(node, "attr/pad-right", "padding goes with a size"),
+        (None, _) if number && raw.pad_right.is_some() => {
+            return refuse(node, "attr/pad-right", "padding goes with a size");
+        }
+        (None, terminator) => terminator.map(Extent::Terminated),
     };
     if let Some(written) = raw.encoding {
         let mut strings = match &mut what {
@@ -686,9 +777,7 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             },
             None,
         ) => "attr/string with no size",
-        (What::Magic(_) | What::Number(_) | What::Bits { .. }, Some(_)) => {
-            "attr/size on a fixed width"
-        }
+        (What::Number(_) | What::Bits { .. }, Some(_)) => "attr/size on a fixed width",
         _ => return Ok(()),
     };
     refuse(node, construct, "the keys of this field do not go together")
@@ -1291,7 +1380,6 @@ enums:
             ("meta:\n  id: t\n  bar: 1", 3, "unknown key/meta: bar"),
             ("meta:\n  id: t\n  endian: middle", 3, "meta/endian"),
             ("meta:\n  id: t\n  bit-endian: [le]", 3, "meta/bit-endian"),
-            ("meta:\n  id: t\n  imports: a", 3, "meta/imports"),
             ("meta:\n  id: t\n  imports:\n    - [a]", 4, "meta/import"),
             ("meta:\n  id: t\n  encoding: [a]", 3, "meta/encoding"),
             (
@@ -1314,11 +1402,6 @@ enums:
             ("meta:\n  id: t\ntypes: a", 3, "type/types"),
             ("meta:\n  id: t\ntypes:\n  a: 1", 4, "type/not a mapping"),
             ("meta:\n  id: t\ntypes:\n  Bad: {}", 4, "types/name"),
-            (
-                "meta:\n  id: t\ntypes:\n  a:\n    meta:\n      id: b",
-                6,
-                "meta/id",
-            ),
             ("meta:\n  id: t\ninstances: a", 3, "type/instances"),
             (
                 "meta:\n  id: t\ninstances:\n  A:\n    value: 1",
@@ -1343,7 +1426,6 @@ enums:
             ),
             ("meta:\n  id: t\nparams: a", 3, "type/params"),
             ("meta:\n  id: t\nparams:\n  - a", 4, "param/not a mapping"),
-            ("meta:\n  id: t\nparams:\n  - type: u1", 4, "param/no id"),
             (
                 "meta:\n  id: t\nparams:\n  - id: a\n    kind: u1",
                 5,
@@ -1391,20 +1473,13 @@ enums:
             ("    type: u1\n    repeat-expr: 2", 4, "attr/repeat"),
             ("    type: u1\n    repeat: [eos]", 6, "attr/repeat"),
             ("    contents: ab\n    type: u1", 4, "attr/contents"),
-            ("    contents: ab\n    size: 3", 4, "attr/contents"),
-            ("    contents: ab\n    size: n", 4, "attr/contents"),
             ("    contents:\n      a: 1", 6, "attr/contents"),
             ("    contents: [[1]]", 5, "attr/contents"),
             ("    contents: [256]", 5, "attr/contents"),
-            ("    size: 1\n    include: true", 4, "attr/terminator"),
-            ("    size: 1\n    consume: false", 4, "attr/terminator"),
-            ("    size: 1\n    eos-error: false", 4, "attr/terminator"),
             ("    terminator: 256", 5, "attr/terminator"),
             ("    terminator: -1", 5, "attr/terminator"),
             ("    terminator: a", 5, "attr/terminator"),
             ("    terminator: 0\n    include: 1", 6, "attr/include"),
-            ("    terminator: 0\n    pad-right: 0", 4, "attr/pad-right"),
-            ("    type: strz\n    pad-right: 0", 4, "attr/pad-right"),
             ("    size: 2\n    pad-right: 300", 6, "attr/pad-right"),
             ("    type: u1\n    encoding: ASCII", 4, "attr/encoding"),
             ("    size: 1\n    encoding: ASCII", 4, "attr/encoding"),
@@ -1413,11 +1488,6 @@ enums:
             ("    type: u4\n    size: 4", 4, "attr/size on a fixed width"),
             (
                 "    type: b4\n    size-eos: true",
-                4,
-                "attr/size on a fixed width",
-            ),
-            (
-                "    contents: ab\n    terminator: 0",
                 4,
                 "attr/size on a fixed width",
             ),
@@ -1481,7 +1551,7 @@ enums:
                 "valid/any-of",
             ),
             (
-                "    type: u1\n    valid:\n      in-enum: yes",
+                "    type: u1\n    valid:\n      in-enum: maybe",
                 7,
                 "valid/in-enum",
             ),
@@ -1499,7 +1569,6 @@ enums:
         }
         let instance = |lines: &str| format!("meta:\n  id: t\ninstances:\n  a:\n{lines}");
         let cases: &[(&str, usize, &str)] = &[
-            ("    id: b\n    type: u1", 5, "unknown key/attribute: id"),
             ("    value: 1\n    size: 2", 6, "instance/value with size"),
             ("    value: 1\n    pos: 2", 6, "instance/value with pos"),
             ("    value: 1 +", 5, "attr/value"),

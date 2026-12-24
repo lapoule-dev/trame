@@ -427,3 +427,30 @@ types:
     );
     gives(source, &[(&[1, 9, 1, 5], Some(data))]);
 }
+
+#[test]
+fn a_case_may_name_the_value_switched_on() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: n, type: u1}
+  - id: z
+    type:
+      switch-on: n + 1
+      cases: {3: pa(_on), 4: 'pa(_on * 10)', _: 'pa(_on > 9 ? 0 : 1)'}
+types:
+  pa:
+    params: [{id: p, type: u1}]
+    seq: [{id: x, type: u1, if: p == 3 or p == 0}]
+    instances: {v: {value: p}}
+";
+    gives(
+        source,
+        &[
+            (&[2, 7], Some(r#"{"n":2,"z":{"x":7,"v":3}}"#)),
+            (&[3, 7], Some(r#"{"n":3,"z":{"v":40}}"#)),
+            (&[9, 7], Some(r#"{"n":9,"z":{"x":7,"v":0}}"#)),
+            (&[8, 7], Some(r#"{"n":8,"z":{"v":1}}"#)),
+        ],
+    );
+}

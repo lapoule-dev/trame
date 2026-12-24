@@ -51,7 +51,6 @@ use std::sync::Arc;
 
 use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
 use crate::lower::Sizes;
-use crate::model::check::parts;
 use crate::model::tree::Tree;
 use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What};
 
@@ -1125,7 +1124,7 @@ fn measure(expr: &Expr) -> (usize, usize) {
             return depth;
         }
         let deeper = |part| walk(part, depth + 1, steps);
-        parts(expr).into_iter().map(deeper).max().unwrap_or(depth)
+        expr.parts().into_iter().map(deeper).max().unwrap_or(depth)
     }
     let mut steps = 0;
     let deep = walk(expr, 1, &mut steps);
@@ -1134,5 +1133,5 @@ fn measure(expr: &Expr) -> (usize, usize) {
 
 /// Whether an expression names something: its value may then change.
 fn names_something(expr: &Expr) -> bool {
-    matches!(expr, Expr::Name(_)) || parts(expr).into_iter().any(names_something)
+    matches!(expr, Expr::Name(_)) || expr.parts().into_iter().any(names_something)
 }

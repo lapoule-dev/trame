@@ -387,13 +387,13 @@ fn written<'a>(library: &Library, found: Vec<Constant>) -> Given<'a> {
     let first = &mut library.roots[0];
     let mut todo: Vec<&mut Type> = first.types.iter_mut().collect();
     while let Some(ty) = todo.pop() {
-        each(ty, &mut |expr| put(expr, &of_root));
+        each(ty, &mut |expr| expr.put(&of_root));
         todo.extend(&mut ty.types);
     }
     each(first, &mut |expr| {
-        put(expr, &|expr| own(expr).or_else(|| of_root(expr)))
+        expr.put(&|expr| own(expr).or_else(|| of_root(expr)))
     });
-    each(&mut again, &mut |expr| put(expr, &of_root));
+    each(&mut again, &mut |expr| expr.put(&of_root));
     first.params.clear();
     first
         .instances
@@ -428,35 +428,6 @@ fn held(constant: &Expr) -> expr::Value {
             expr::Value::Bytes(items.iter().map(byte).collect())
         }
         _ => unreachable!("nothing else is given"),
-    }
-}
-
-/// Puts what `with` gives in place of each part of an expression that it
-/// gives something for.
-fn put(whole: &mut Expr, with: &dyn Fn(&Expr) -> Option<Expr>) {
-    let mut todo = vec![whole];
-    while let Some(expr) = todo.pop() {
-        if let Some(value) = with(expr) {
-            *expr = value;
-            continue;
-        }
-        match expr {
-            Expr::Int(_)
-            | Expr::Float(_)
-            | Expr::Str(_)
-            | Expr::Bool(_)
-            | Expr::Name(_)
-            | Expr::EnumLit { .. }
-            | Expr::SizeOf { .. } => {}
-            Expr::Unary(_, one) | Expr::Member(one, _) | Expr::Cast(one, _) => todo.push(one),
-            Expr::Binary(_, a, b) | Expr::Index(a, b) => todo.extend([&mut **a, &mut **b]),
-            Expr::Ternary(a, b, c) => todo.extend([&mut **a, &mut **b, &mut **c]),
-            Expr::Call(base, _, args) => {
-                todo.push(base);
-                todo.extend(args);
-            }
-            Expr::Array(items) | Expr::Interp(items) => todo.extend(items),
-        }
     }
 }
 
