@@ -1009,11 +1009,16 @@ fn a_type_chosen_by_a_value_may_have_a_sign_or_none() {
     // By the numbers that have a name.
     let named = |kind: u8, value: u64| {
         let source = format!(
-            "meta:\n  id: t\n  endian: le\nseq:\n{choice}    enum: e\n    valid:\n      \
+            "meta:\n  id: t\n  endian: le\nseq:\n{choice}    valid:\n      \
              in-enum: true\nenums:\n  e:\n    -1: minus\n    5: five\n    \
              9223372036854775808: top\n"
         );
-        read(&source, &[&[kind][..], &value.to_le_bytes()].concat()).is_some()
+        // No description gives an enum to a choice, and a structure can.
+        let mut library = library(&source);
+        library.roots[0].seq[1].enum_name = Some(vec!["e".into()]);
+        let lowered = lower(&library).unwrap();
+        let input = [&[kind][..], &value.to_le_bytes()].concat();
+        plan::run(&lowered.plan, &input).unwrap().is_some()
     };
     assert!(named(1, 5) && named(2, 5) && named(3, 5));
     assert!(!named(1, u64::MAX) && named(2, u64::MAX));

@@ -114,14 +114,14 @@ const TYPES: &str = "
       - {id: rest, type: b4}
       - {id: n, type: u1}
     instances:
-      same: {value: on}
+      same: {value: 'on'}
       big: {value: 'n > 1'}
       half: {value: 'n / 2.0'}
   one_flag:
     params:
       - {id: given, type: bool}
       - {id: bit, type: b1}
-      - {id: named, type: b1, enum: yes_no}
+      - {id: named, type: u1, enum: yes_no}
       - {id: many, type: u1}
     seq:
       - {id: x, size: 1, process: 'said(given, bit, named, many)', type: words}
@@ -130,7 +130,7 @@ const TYPES: &str = "
     seq:
       - {id: x, size: 1, process: 'said(all[0], all[1])', type: words}
 enums:
-  yes_no: {0: no, 1: yes}
+  yes_no: {0: 'no', 1: 'yes'}
 ";
 
 const FLAGS: &str = "  - {id: f, type: flags}\n";
@@ -142,7 +142,7 @@ fn a_field_is_what_the_function_gives() {
         "
 seq:
   - {id: a, size: 2, process: nested.deeply.twice}
-  - {id: b, size: 1, process: nested.deeply.twice(), type: pair}
+  - {id: b, size: 1, process: nested.deeply.twice, type: pair}
   - {id: c, type: u1}
 types:
   pair:
@@ -510,8 +510,6 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
     assert_eq!(found[0].to_string(), "t/x: process/function with no name");
     // What cannot be decoded at all, by a function as by anything else.
     for (keys, construct) in [
-        ("type: str, size: 1", "process/on a string"),
-        ("type: u1", "process/on a number"),
         ("contents: [1]", "process/on contents"),
         ("size: 1, valid: '[1]'", "process/bytes with valid"),
     ] {

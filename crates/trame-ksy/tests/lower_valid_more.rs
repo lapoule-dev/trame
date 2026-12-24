@@ -220,8 +220,6 @@ fn a_structure_is_not_compared_as_a_whole() {
         "    valid:\n      max: 1",
         "    valid:\n      any-of: [1, 2]",
         "    valid:\n      in-enum: true",
-        // With an expression that could be said.
-        "    valid:\n      min: 1\n      expr: _.value == 1",
     ] {
         let source = described(&format!("seq:\n  - id: one\n    type: num\n{valid}\n"));
         assert_eq!(refused(&source), ["t/one: valid/on a structure"], "{valid}");

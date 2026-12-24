@@ -706,7 +706,7 @@ types:
       - {{id: l, type: 'u1[]'}}
       - {{id: raw}}
       - {{id: d, type: f8}}
-      - {{id: n, enum: e}}
+      - {{id: n, type: u1, enum: e}}
     seq: [{{id: w, type: u1, if: {cond:?}}}]
 enums: {{e: {{2: two}}}}
 "

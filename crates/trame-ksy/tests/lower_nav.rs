@@ -611,7 +611,7 @@ seq:
     type: piece
     parent: false
   - id: byte
-    type: u1
+    size: 1
     parent: false
 types:
   piece:
@@ -621,7 +621,10 @@ types:
 ",
     );
     // On a field that reads no structure the key says nothing.
-    assert_eq!(read(&source, &[7, 8]), r#"{"piece":{"code":7},"byte":8}"#);
+    assert_eq!(
+        read(&source, &[7, 8]),
+        r#"{"piece":{"code":7},"byte":"08"}"#
+    );
 }
 
 #[test]

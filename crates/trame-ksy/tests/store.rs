@@ -73,10 +73,9 @@ seq:
     type: u2
     valid:
       eq: 11
-      min: 12
-      max: 13
-      any-of: [14, 15]
-      expr: _ != 16
+  - {id: between, type: u2, valid: {min: 12, max: 13}}
+  - {id: either, type: u2, valid: {any-of: [14, 15]}}
+  - {id: other, type: u2, valid: {expr: _ != 16}}
   - id: text
     type: str
     encoding: ASCII

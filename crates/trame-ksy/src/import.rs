@@ -21,7 +21,8 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
-use crate::yaml::{self, Yaml, YamlError};
+use crate::scalar::{self, Plain};
+use crate::yaml::{self, Scalar, Yaml, YamlError};
 
 /// Why a description was not imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,9 +93,24 @@ const DESCRIPTIVE: [&str; 8] = [
     "ks-debug",
 ];
 
-/// Whether a key is passed over wherever it stands.
+/// Whether a key is a note, passed over wherever it stands.
+fn note(key: &str) -> bool {
+    key.starts_with('-')
+}
+
+/// Whether a key is a note, or documents what has some: a type, a field, a
+/// parameter, a value of an enum. `meta` and a choice have none.
 fn silent(key: &str) -> bool {
-    key.starts_with('-') || key == "doc" || key == "doc-ref"
+    note(key) || key == "doc" || key == "doc-ref"
+}
+
+/// What a scalar is, and its text: what stands between quotes is a text.
+fn kind(scalar: &Scalar) -> (Plain, &str) {
+    let kind = match scalar.plain {
+        true => scalar::plain(&scalar.text),
+        false => Plain::Text,
+    };
+    (kind, &scalar.text)
 }
 
 /// The text of a key. A key that is not a scalar is refused.
@@ -105,24 +121,20 @@ fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
     }
 }
 
+/// The text of a scalar. Nothing at all is no text.
 fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
-    match value.text() {
-        Some(text) => Ok(text),
+    match value.scalar().map(kind) {
+        Some((Plain::Null, _)) => refuse(value, construct, "nothing is written"),
+        Some((_, text)) => Ok(text),
         None => refuse(value, construct, "a scalar is expected"),
     }
 }
 
 /// `true` or `false`, or another word that is one in YAML 1.1: that is the
-/// YAML of a description.
+/// YAML of a description. Between quotes, it is a text and no boolean.
 pub(crate) fn yaml_boolean(value: &Yaml) -> Option<bool> {
-    let scalar = value.scalar()?;
-    match scalar.text.as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" if scalar.plain => Some(true),
-        "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" if scalar.plain => {
-            Some(false)
-        }
+    match value.scalar().map(kind)? {
+        (Plain::Bool(value), _) => Some(value),
         _ => None,
     }
 }
@@ -139,31 +151,17 @@ fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
     }
 }
 
-/// An expression written as a scalar.
+/// An expression written as a scalar. A number is the one that YAML reads,
+/// which has more ways to write one than an expression: `010` is eight, and
+/// `.5` is a half. So has a boolean: `yes` is true.
 fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
     let source = text(value, construct)?;
-    let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-    match yaml_octal(source).filter(|_| plain) {
-        Some(number) => Ok(Expr::Int(number)),
-        None => parsed(value, source, construct),
-    }
-}
-
-/// The number that YAML 1.1 reads in a plain scalar that starts with a zero,
-/// where an expression has none: `010` is eight.
-pub(crate) fn yaml_octal(written: &str) -> Option<i128> {
-    let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
-    let octal = |digit| matches!(digit, b'0'..=b'7' | b'_');
-    let [b'0', rest @ ..] = digits.as_bytes() else {
-        return None;
-    };
-    if rest.is_empty() || !rest.iter().all(|digit| octal(*digit)) {
-        return None;
-    }
-    let number = i128::from_str_radix(&digits.replace('_', ""), 8).ok()?;
-    match written.starts_with('-') {
-        true => Some(-number),
-        false => Some(number),
+    let float = |text: &str| text.replace('_', "").parse().ok();
+    match value.scalar().map(kind) {
+        Some((Plain::Bool(value), _)) => Ok(Expr::Bool(value)),
+        Some((Plain::Int(number), _)) => Ok(Expr::Int(number)),
+        Some((Plain::Float, text)) if let Some(number) = float(text) => Ok(Expr::Float(number)),
+        _ => parsed(value, source, construct),
     }
 }
 
@@ -306,7 +304,7 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
             // The root takes its name from here. A nested type has it from
             // its key, whatever this says.
             "id" => drop(path(value, text(value, "meta/id")?, "meta/id")?),
-            other if DESCRIPTIVE.contains(&other) || silent(other) => {}
+            other if DESCRIPTIVE.contains(&other) || note(other) => {}
             other => return refuse(key, format!("unknown key/meta: {other}"), "not known"),
         }
     }
@@ -334,7 +332,7 @@ fn switch<T>(
                     cases.push((key, case(value)?));
                 }
             }
-            other if silent(other) => {}
+            other if note(other) => {}
             other => return refuse(key, format!("unknown key/switch: {other}"), "not known"),
         }
     }
@@ -390,14 +388,17 @@ fn split_args(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The arguments between the parentheses of `name(args)`: those of a call,
-/// after which no comma stands.
+/// What stands between the parentheses of `name(args)`, when there are some:
+/// a value at least.
 fn arguments(at: &Yaml, args: Option<&str>, construct: &str) -> Res<Vec<Expr>> {
     let Some(args) = args else {
         return Ok(Vec::new());
     };
-    match parsed(at, &format!("_.of({args})"), construct)? {
-        Expr::Call(base, _, items) if *base == Expr::Name("_".into()) => Ok(items),
+    if args.trim().is_empty() {
+        return refuse(at, construct, "nothing is between the parentheses");
+    }
+    match parsed(at, &format!("[{args}]"), construct)? {
+        Expr::Array(items) => Ok(items),
         _ => refuse(at, construct, "arguments are expected"),
     }
 }
@@ -468,8 +469,8 @@ fn named(at: &Yaml, written: &str) -> Res<What> {
 
 /// A `type:` value: a name, or a switch between names.
 fn type_ref(value: &Yaml) -> Res<What> {
-    if let Some(written) = value.text() {
-        return named(value, written);
+    if value.scalar().is_some() {
+        return named(value, text(value, "attr/type")?);
     }
     let case = |case: &Yaml| named(case, text(case, "switch/case type")?);
     fn args(case: &mut What) -> &mut [Expr] {
@@ -503,6 +504,22 @@ fn value_type(at: &Yaml, written: &str) -> Res<ValueType> {
     })
 }
 
+/// Whether a parameter is an integer: one bit is a boolean.
+fn is_integer(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::Number(number) => !is_float(number),
+        ValueType::Bits(width) => *width > 1,
+        _ => false,
+    }
+}
+
+fn is_float(number: &Number) -> bool {
+    match number {
+        Number::Exact(prim) => prim.kind() == Kind::Float,
+        Number::Default { kind, .. } => *kind == Kind::Float,
+    }
+}
+
 /// A parameter. One with no name is given like the others, and nothing can
 /// name it: it is called by its place, as a field is.
 fn parameter(node: &Yaml, index: usize) -> Res<Param> {
@@ -516,6 +533,9 @@ fn parameter(node: &Yaml, index: usize) -> Res<Param> {
             other => return refuse(key, format!("unknown key/param: {other}"), "not known"),
         }
     }
+    if enum_name.is_some() && !ty.as_ref().is_some_and(is_integer) {
+        return refuse(node, "param/enum", "an enum names integers");
+    }
     let id = id.unwrap_or_else(|| format!("_unnamed{index}"));
     Ok(Param { id, ty, enum_name })
 }
@@ -526,42 +546,71 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
     let mut named = Vec::new();
     for (key, value) in mapping(values, "enum/not a mapping")? {
         let int = integer(key, "enum/value")?;
-        let label = match value.get("id") {
-            Some(id) => text(id, "enum/label")?,
-            None => text(value, "enum/label")?,
+        let value = value.get("id").unwrap_or(value);
+        // The word that YAML makes a boolean is `true` or `false`, whatever
+        // it is written as.
+        let label = match (text(value, "enum/label")?, value.scalar().map(kind)) {
+            (_, Some((Plain::Bool(value), _))) => value.to_string(),
+            (label, _) => label.to_string(),
         };
-        named.push((int, label.to_string()));
+        named.push((int, label));
     }
     Ok(Enum { id, values: named })
 }
 
 /// `contents`: a string, or a sequence of bytes and strings. A byte below
-/// zero is the one that a signed byte of that value is.
+/// zero is the one that a signed byte of that value is. In a sequence, a
+/// string that is a number and nothing else is that byte, quotes or not:
+/// `"65"` is `A`, and so is `"0x41"`.
 fn contents(value: &Yaml) -> Res<Vec<u8>> {
+    let byte = |item: &Yaml, number: i128| match number {
+        -128..=255 => Ok(number as u8),
+        _ => refuse(item, "attr/contents", format!("{number} is not a byte")),
+    };
     let piece = |item: &Yaml, out: &mut Vec<u8>| -> Res<()> {
-        let Some(scalar) = item.scalar() else {
-            return refuse(item, "attr/contents", "a byte or a string is expected");
-        };
-        let number = integer(item, "attr/contents").ok();
-        match number.filter(|_| scalar.plain) {
-            Some(byte @ -128..=255) => out.push(byte as u8),
-            Some(other) => {
-                return refuse(item, "attr/contents", format!("{other} is not a byte"));
-            }
-            None => out.extend_from_slice(scalar.text.as_bytes()),
+        match item.scalar().map(kind) {
+            Some((Plain::Int(number), _)) => out.push(byte(item, number)?),
+            Some((Plain::Text, text)) => match number_in_text(text) {
+                Some(number) => out.push(byte(item, number)?),
+                None => out.extend_from_slice(text.as_bytes()),
+            },
+            _ => return refuse(item, "attr/contents", "a byte or a string is expected"),
         }
         Ok(())
     };
     let mut out = Vec::new();
     match value {
-        Yaml::Scalar(scalar) => out.extend_from_slice(scalar.text.as_bytes()),
         Yaml::Seq(items) => items.iter().try_for_each(|item| piece(item, &mut out))?,
-        Yaml::Map(_) => return refuse(value, "attr/contents", "bytes are expected"),
+        _ => match value.scalar().map(kind) {
+            Some((Plain::Text, text)) => out.extend_from_slice(text.as_bytes()),
+            _ => return refuse(value, "attr/contents", "a string or a sequence is expected"),
+        },
     }
     Ok(out)
 }
 
-fn valid(value: &Yaml) -> Res<Valid> {
+/// The number that a string of `contents` is: digits in base ten with a
+/// minus or not, or in base sixteen after `0x`, and nothing else. One too
+/// large to be told is the largest there is.
+fn number_in_text(text: &str) -> Option<i128> {
+    let (radix, digits) = match text.strip_prefix("0x") {
+        Some(digits) => (16, digits),
+        None => (10, text.strip_prefix('-').unwrap_or(text)),
+    };
+    let is_one = !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix));
+    let number = i128::from_str_radix(digits, radix).unwrap_or(i128::MAX);
+    is_one.then(|| {
+        if text.starts_with('-') {
+            -number
+        } else {
+            number
+        }
+    })
+}
+
+/// `valid`: the value itself, or one way to say what it must be. Kaitai
+/// checks one, so two together are refused, but for a least and a greatest.
+fn valid(at: &Yaml, value: &Yaml) -> Res<Valid> {
     if value.scalar().is_some() {
         return Ok(Valid {
             eq: Some(expression(value, "valid/eq")?),
@@ -569,8 +618,10 @@ fn valid(value: &Yaml) -> Res<Valid> {
         });
     }
     let mut valid = Valid::default();
+    let mut first = None;
     for (key, value) in mapping(value, "valid/not a mapping")? {
-        match key_text(key, "valid")? {
+        let name = key_text(key, "valid")?;
+        match name {
             "eq" => valid.eq = Some(expression(value, "valid/eq")?),
             "min" => valid.min = Some(expression(value, "valid/min")?),
             "max" => valid.max = Some(expression(value, "valid/max")?),
@@ -584,35 +635,68 @@ fn valid(value: &Yaml) -> Res<Valid> {
                     valid.any_of.push(expression(item, "valid/any-of")?);
                 }
             }
-            other if other.starts_with('-') => {}
+            other if note(other) => continue,
             other => return refuse(key, format!("unknown key/valid: {other}"), "not known"),
         }
+        let way = match name {
+            "min" | "max" => "min or max",
+            other => other,
+        };
+        let first = *first.get_or_insert(way);
+        if first != way {
+            let msg = format!("{first} and {way} together");
+            return refuse(key, "valid/several ways", msg);
+        }
     }
-    Ok(valid)
+    match first {
+        Some(_) => Ok(valid),
+        None => refuse(at, "valid/empty", "nothing says what the value must be"),
+    }
 }
 
+/// `process`: one of the four that Kaitai has, written with what it takes,
+/// or a function that is given from outside. Any other way to write one of
+/// the four, such as `xor` alone or `zlib(1)`, is a function of that name.
 fn process(value: &Yaml) -> Res<Process> {
-    let (name, args) = split_args(text(value, "attr/process")?);
-    let mut args = arguments(value, args, "process/arguments")?;
-    let one = |args: &mut Vec<Expr>| match args.len() {
-        1 => Ok(args.remove(0)),
-        count => refuse(
+    let written = text(value, "attr/process")?;
+    let (name, args) = match written.split_once('(') {
+        Some((name, rest)) if let Some(args) = rest.strip_suffix(')') => (name, Some(args)),
+        _ => (written, None),
+    };
+    let letter = |c: char| c.is_ascii_lowercase();
+    let inside = |c: char| letter(c) || c.is_ascii_digit() || c == '_' || c == '.';
+    if !name.starts_with(letter) || !name.chars().all(inside) {
+        return refuse(value, "process/name", format!("`{name}` is not a name"));
+    }
+    // A comma may stand after the last argument of a type, and not here.
+    if args.is_some_and(|args| args.trim_end().ends_with(',')) {
+        return refuse(
+            value,
+            "process/arguments",
+            "nothing is after the last comma",
+        );
+    }
+    let args = arguments(value, args, "process/arguments")?;
+    let makes: Option<fn(Expr) -> Process> = match name {
+        "xor" => Some(Process::Xor),
+        "rol" => Some(Process::Rol),
+        "ror" => Some(Process::Ror),
+        _ => None,
+    };
+    let count = args.len();
+    match (makes, <[Expr; 1]>::try_from(args)) {
+        (Some(make), Ok([arg])) => Ok(make(arg)),
+        (Some(_), Err(args)) if !args.is_empty() => refuse(
             value,
             format!("process/{name}"),
             format!("{count} arguments where one is expected"),
         ),
-    };
-    Ok(match name {
-        "xor" => Process::Xor(one(&mut args)?),
-        "rol" => Process::Rol(one(&mut args)?),
-        "ror" => Process::Ror(one(&mut args)?),
-        "zlib" if args.is_empty() => Process::Zlib,
-        "zlib" => return refuse(value, "process/zlib", "takes no argument"),
-        _ => Process::Custom {
+        (_, Err(args)) if name == "zlib" && args.is_empty() => Ok(Process::Zlib),
+        (_, args) => Ok(Process::Custom {
             name: name.to_string(),
-            args,
-        },
-    })
+            args: args.map_or_else(|args| args, Vec::from),
+        }),
+    }
 }
 
 /// A field as it is written, in `seq` or as an instance that is read: the
@@ -685,7 +769,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             "enum" => {
                 attr.enum_name = Some(path(value, text(value, "attr/enum")?, "attr/enum")?);
             }
-            "valid" => attr.valid = Some(valid(value)?),
+            "valid" => attr.valid = Some(valid(key, value)?),
             "if" => attr.cond = Some(expression(value, "attr/if")?),
             "parent" => attr.parent = Some(expression(value, "attr/parent")?),
             "pos" if instance => field.pos = Some(expression(value, "attr/pos")?),
@@ -728,6 +812,13 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             return refuse(node, "attr/contents", "contents has no type");
         }
     };
+    if attr.valid.is_some() && matches!(what, What::Magic(_)) {
+        return refuse(
+            node,
+            "attr/contents with valid",
+            "contents is what is valid",
+        );
+    }
     let zero_ended = |what: &What| {
         matches!(
             what,
@@ -776,19 +867,11 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         (None, terminator) => terminator.map(Extent::Terminated),
     };
     if let Some(written) = raw.encoding {
-        let mut strings = match &mut what {
-            What::Switch(switch) => switch.cases.iter_mut().map(|(_, case)| case).collect(),
-            other => vec![other],
-        };
-        strings.retain(|what| matches!(what, What::Str { .. }));
-        if strings.is_empty() {
+        // The types of a choice have the one of the description.
+        let What::Str { encoding, .. } = &mut what else {
             return refuse(node, "attr/encoding", "an encoding goes with a string");
-        }
-        for string in strings {
-            if let What::Str { encoding, .. } = string {
-                *encoding = Some(written.clone());
-            }
-        }
+        };
+        *encoding = Some(written);
     }
     attr.what = what;
     // What cannot delimit itself needs an extent, and what has a fixed width
@@ -802,9 +885,29 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             None,
         ) => "attr/string with no size",
         (What::Number(_) | What::Bits { .. }, Some(_)) => "attr/size on a fixed width",
+        // What decodes bytes, and what is given to a structure.
+        (What::Str { .. } | What::Number(_) | What::Bits { .. }, _) if attr.process.is_some() => {
+            "attr/process"
+        }
+        (What::Str { .. } | What::Number(_) | What::Bits { .. }, _) if attr.parent.is_some() => {
+            "attr/parent"
+        }
+        // Of anything else that is no integer it is said with the types, and
+        // where.
+        (What::Switch(_), _) if attr.enum_name.is_some() => "attr/enum",
+        (what, None) if attr.process.is_some() && has_structure(what) => "process/with no size",
         _ => return Ok(()),
     };
     refuse(node, construct, "the keys of this field do not go together")
+}
+
+/// Whether a field is a structure, or may be one by its value.
+fn has_structure(what: &What) -> bool {
+    match what {
+        What::User { .. } => true,
+        What::Switch(switch) => switch.cases.iter().any(|(_, case)| has_structure(case)),
+        _ => false,
+    }
 }
 
 fn instance(name: &Yaml, body: &Yaml) -> Res<Instance> {
@@ -925,11 +1028,9 @@ seq:
     repeat-until: _ == 0
   - id: body
     size: 4
-    encoding: UTF-16LE
     type:
       switch-on: kind
       -note: passed over
-      doc: passed over
       cases:
         kinds::first: record(1, false)
         2: u4
@@ -968,6 +1069,7 @@ types:
     params:
       - id: len
         type: u4
+        enum: kinds
       - id: flag
         type: bool
         doc: passed over
@@ -977,7 +1079,6 @@ types:
         type: struct
       - id: thing
         type: other::thing
-        enum: kinds
       - id: bit
         type: b1
       - id: plain
@@ -986,7 +1087,13 @@ types:
         type: u4
         valid:
           any-of: [1, 2]
+      - id: even
+        type: u4
+        valid:
           expr: _ % 2 == 0
+      - id: two
+        type: u4
+        valid:
           eq: 2
       - id: zipped
         size: 2
@@ -1096,8 +1203,11 @@ enums:
             ..attr
         };
         let is = |id: &str, attr: Attr| assert_eq!(*field(&root, id), with_id(id, attr), "{id}");
-        // A quoted digit is text, and so is a plain word that is no number.
-        is("magic", plain(What::Magic(b"\x89TRM\x0d7plain".to_vec())));
+        // A quoted digit is a byte as a plain one is.
+        is(
+            "magic",
+            plain(What::Magic(b"\x89TRM\x0d\x07plain".to_vec())),
+        );
         is("text_magic", plain(What::Magic(b"abc".to_vec())));
         is(
             "version",
@@ -1187,11 +1297,10 @@ enums:
                 ..plain(number("u1"))
             },
         );
-        // The encoding of the field goes to the strings among its cases.
         let cases = vec![
             (Some(e("kinds::first")), user(&["record"], &["1", "false"])),
             (Some(e("2")), number("u4")),
-            (Some(e("\"x\"")), string(Some("UTF-16LE"), true)),
+            (Some(e("\"x\"")), string(None, true)),
             (None, user(&["other", "thing"], &[])),
         ];
         is(
@@ -1295,25 +1404,33 @@ enums:
         let u2be = ValueType::Number(super::number("u2be").unwrap());
         let thing = ValueType::User(vec!["other".into(), "thing".into()]);
         let expected = [
-            param("len", Some(u4)),
+            Param {
+                enum_name: Some(vec!["kinds".into()]),
+                ..param("len", Some(u4))
+            },
             param("flag", Some(ValueType::Bool)),
             param("items", Some(ValueType::Array(Box::new(u2be)))),
             param("who", Some(ValueType::Struct)),
-            Param {
-                enum_name: Some(vec!["kinds".into()]),
-                ..param("thing", Some(thing))
-            },
+            param("thing", Some(thing)),
             param("bit", Some(ValueType::Bits(1))),
             param("plain", None),
         ];
         assert_eq!(record.params, expected);
-        let valid = Valid {
-            eq: Some(e("2")),
+        let any_of = Valid {
             any_of: vec![e("1"), e("2")],
+            ..Valid::default()
+        };
+        let expr = Valid {
             expr: Some(e("_ % 2 == 0")),
             ..Valid::default()
         };
-        assert_eq!(field(record, "x").valid, Some(valid));
+        let eq = Valid {
+            eq: Some(e("2")),
+            ..Valid::default()
+        };
+        for (id, valid) in [("x", any_of), ("even", expr), ("two", eq)] {
+            assert_eq!(field(record, id).valid, Some(valid));
+        }
         let process = |id: &str| field(record, id).process.clone();
         assert_eq!(process("zipped"), Some(Process::Zlib));
         assert_eq!(process("turned"), Some(Process::Rol(e("3"))));
@@ -1580,10 +1697,8 @@ enums:
                 "valid/in-enum",
             ),
             ("    type: u1\n    valid: [1]", 6, "valid/not a mapping"),
-            ("    size: 1\n    process: xor", 6, "process/xor"),
             ("    size: 1\n    process: rol(1, 2)", 6, "process/rol"),
-            ("    size: 1\n    process: ror()", 6, "process/ror"),
-            ("    size: 1\n    process: zlib(1)", 6, "process/zlib"),
+            ("    size: 1\n    process: ror()", 6, "process/arguments"),
             ("    size: 1\n    process: xor(1 +)", 6, "process/arguments"),
             ("    size: 1\n    process: [zlib]", 6, "attr/process"),
         ];

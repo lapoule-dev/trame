@@ -1207,7 +1207,8 @@ const WHOLES: &[Whole] = &[
         seq: "  - {id: z, type: b1, enum: bb::eb}",
         types: "  bb: {enums: {eb: {0: no, 1: yes}}}",
         instances: "",
-        given: ("z", r#"{"name":"no","value":0}"#),
+        // The words are booleans in YAML 1.1, and the names are theirs.
+        given: ("z", r#"{"name":"false","value":0}"#),
     },
     Whole {
         name: "strz utf16",
@@ -1347,7 +1348,7 @@ const WHOLES: &[Whole] = &[
     },
     Whole {
         name: "switch with str",
-        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {2: str, _: sub}}, encoding: ASCII}",
+        seq: "  - {id: z, size: 2, type: {switch-on: n, cases: {2: str, _: sub}}}",
         types: "",
         instances: "",
         given: ("z", r#""zy""#),

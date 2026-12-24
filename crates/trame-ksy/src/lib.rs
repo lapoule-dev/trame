@@ -18,6 +18,7 @@ pub mod import;
 pub mod kst;
 pub mod load;
 pub mod report;
+mod scalar;
 pub mod scan;
 mod shape;
 pub mod stored;

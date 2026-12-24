@@ -4,9 +4,10 @@
 //! The bytes were made with Python 3: `bytes(b ^ key ...)` for xor, shifts
 //! of each byte for the rotations, and `zlib.compress(bytes, 9)`.
 
+use trame_core::expr::Expr;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::model::{Library, Process};
 use trame_core::plan::build::{decode, field, keep, prim as number, set, skip, slot, sub};
 use trame_core::plan::{self, Codec, Decoder, Num, Op};
 use trame_core::prim::Prim;
@@ -1017,12 +1018,6 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
         ),
         // Kaitai decodes bytes, and the bytes a type is read in.
         (
-            "    type: str\n    size: 1\n    process: xor(1)",
-            "process/on a string",
-        ),
-        ("    type: u1\n    process: xor(1)", "process/on a number"),
-        ("    type: b3\n    process: xor(1)", "process/on a number"),
-        (
             "    contents: [1]\n    process: xor(1)",
             "process/on contents",
         ),
@@ -1077,11 +1072,6 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
             "    terminator: 0\n    include: true\n    consume: false\n    process: xor(1)",
             "attr/terminator kept and not consumed",
         ),
-        // Bytes that nothing counts or ends.
-        (
-            "    type: pair\n    process: xor(1)",
-            "process/with no size",
-        ),
         // What would look at the bytes before they are decoded.
         (
             "    size: 1\n    process: xor(1)\n    valid: '[1]'",
@@ -1123,6 +1113,25 @@ types:
     assert_eq!(refused(&with_field("    size: 1")), ["lowered"]);
     for (lines, construct) in cases {
         let found = refused(&with_field(lines));
+        assert_eq!(found, [format!("t/x: {construct}")], "{lines}");
+    }
+    // What a structure may say, and no description: a string, a number, and
+    // bytes that nothing counts or ends.
+    let cases: &[(&str, &str)] = &[
+        ("    type: str\n    size: 1", "process/on a string"),
+        ("    type: u1", "process/on a number"),
+        ("    type: b3", "process/on a number"),
+        ("    type: pair", "process/with no size"),
+    ];
+    for (lines, construct) in cases {
+        let mut library = library(&with_field(lines));
+        let seq = &mut library.roots[0].seq;
+        let x = seq.iter_mut().find(|attr| attr.id.as_deref() == Some("x"));
+        x.unwrap().process = Some(Process::Xor(Expr::Int(1)));
+        let found: Vec<String> = match lower(&library) {
+            Ok(_) => panic!("lowered: {lines}"),
+            Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
+        };
         assert_eq!(found, [format!("t/x: {construct}")], "{lines}");
     }
 

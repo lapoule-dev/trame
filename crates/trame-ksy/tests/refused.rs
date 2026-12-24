@@ -610,7 +610,7 @@ const SAID: [(&str, &[&str]); 156] = [
     ),
     (
         "params_call_malformed",
-        &["`2 + 3, `: nothing is after the last comma"],
+        &["the type has 2 parameters, and is given 1"],
     ),
     (
         "params_call_too_many_subtype_import",
@@ -910,6 +910,7 @@ seq:
   - id: e
     type: x(1, )
     process: Fx(1 +)
+  - {id: f, size: 1, process: 'x(1, )'}
 instances:
   v:
     value: 1
@@ -945,16 +946,16 @@ enums:
             "line 22: /seq/3/valid: an expression, or a mapping, is wanted, and this is a list",
             "line 26: /seq/4/valid/any-of: a list is wanted, and this is a mapping",
             "line 27: /seq/4/valid/than: no such key goes here",
-            "line 29: /seq/5/type: `1, `: nothing is after the last comma",
             "line 30: /seq/5/process: `1 +` is no list of values: unexpected token at offset 3",
-            "line 34: /instances/v/if: an expression is wanted, and nothing is there",
-            "line 35: /instances/v/pos: a value that is worked out is not read: \
+            "line 31: /seq/6/process: `1, `: nothing is after the last comma",
+            "line 35: /instances/v/if: an expression is wanted, and nothing is there",
+            "line 36: /instances/v/pos: a value that is worked out is not read: \
              this does not go with it",
-            "line 36: /types: a mapping is wanted, and this is a list",
-            "line 40: /enums/e/one: an enum names whole numbers, and this is none",
-            "line 41: /enums/e/2/name: no such key goes here",
-            "line 42: /enums/e/3: a value of an enum has a name, and there is no `id`",
-            "line 43: /enums/e/4: a name is wanted, and this is a list",
+            "line 37: /types: a mapping is wanted, and this is a list",
+            "line 41: /enums/e/one: an enum names whole numbers, and this is none",
+            "line 42: /enums/e/2/name: no such key goes here",
+            "line 43: /enums/e/3: a value of an enum has a name, and there is no `id`",
+            "line 44: /enums/e/4: a name is wanted, and this is a list",
         ]
     );
 }

@@ -18,7 +18,8 @@ use std::fmt::Write;
 use trame_core::expr::{self, Expr};
 use trame_core::typing::{Wrong, is_name};
 
-use crate::import::{yaml_boolean, yaml_octal};
+use crate::import::yaml_boolean;
+use crate::scalar::{self, Plain};
 use crate::yaml::Yaml;
 
 /// The last version of the language that trame follows.
@@ -127,10 +128,7 @@ enum Key<'y> {
 
 /// A whole number, as YAML or an expression writes it.
 fn whole(text: &str) -> Option<i128> {
-    if let Some(value) = yaml_octal(text) {
-        return Some(value);
-    }
-    if let Ok(value) = text.parse() {
+    if let Some(value) = scalar::whole(text) {
         return Some(value);
     }
     let digit = |c: char| c == '-' || c == '+' || c.is_ascii_digit();
@@ -280,10 +278,17 @@ impl<'y> Shape<'y> {
     }
 
     fn expression(&mut self, value: &'y Yaml) {
-        let plain = value.scalar().is_some_and(|scalar| scalar.plain);
-        if let Some(text) = self.text("an expression", value)
-            && !(plain && yaml_octal(text).is_some())
-        {
+        self.expression_or("an expression", value);
+    }
+
+    /// An expression, where what `wanted` says may be written too. What YAML
+    /// reads as a number or as a boolean is that.
+    fn expression_or(&mut self, wanted: &str, value: &'y Yaml) {
+        let known = value.scalar().is_some_and(|scalar| {
+            let read = scalar::plain(&scalar.text);
+            scalar.plain && matches!(read, Plain::Bool(_) | Plain::Int(_) | Plain::Float)
+        });
+        if let Some(text) = self.text(wanted, value).filter(|_| !known) {
             self.parsed(text);
         }
     }
@@ -301,10 +306,6 @@ impl<'y> Shape<'y> {
     /// What stands between the parentheses of `name(values)`: how many
     /// values, when they are.
     fn values(&mut self, text: &str) -> Option<usize> {
-        if text.trim_end().ends_with(',') {
-            self.tell(format!("{}: nothing is after the last comma", short(text)));
-            return None;
-        }
         match expr::parse(&format!("[{text}]")) {
             Ok(Expr::Array(values)) => Some(values.len()),
             Ok(_) => {
@@ -641,10 +642,7 @@ impl<'y> Shape<'y> {
     fn valid(&mut self, node: &'y Yaml) {
         let wanted = "an expression, or a mapping,";
         let Yaml::Map(_) = node else {
-            if let Some(text) = self.text(wanted, node) {
-                self.parsed(text);
-            }
-            return;
+            return self.expression_or(wanted, node);
         };
         self.keys(node, |shape, key, value| {
             match key {
@@ -670,6 +668,13 @@ impl<'y> Shape<'y> {
         let Some(text) = self.text("the name of a process", value) else {
             return;
         };
+        // A comma may stand after the last value that a type is given, and
+        // not here.
+        let given = text.split_once('(');
+        let given = given.and_then(|(_, rest)| rest.trim_end().strip_suffix(')'));
+        if let Some(given) = given.filter(|given| given.trim_end().ends_with(',')) {
+            return self.tell(format!("{}: nothing is after the last comma", short(given)));
+        }
         let Some((name, given)) = self.call(text) else {
             return;
         };

@@ -407,13 +407,13 @@ fn a_value_of_another_sort_is_told_with_what_is_taken() {
         one("    type: bool\n", Value::Int(1)),
         "p: 1 does not do, it takes true or false (bool)"
     );
-    // One bit is true or false, unless an enum names its values.
+    // One bit is true or false, and an enum names integers.
     assert_eq!(one("    type: b1\n", "true"), "fit");
     assert_eq!(
         one("    type: b1\n", "1"),
         "p: \"1\" does not do, it takes true or false (b1)"
     );
-    assert_eq!(one("    type: b1\n    enum: kind\n", "one"), "fit");
+    assert_eq!(one("    type: b2\n    enum: kind\n", "one"), "fit");
 
     for value in ["abc", "0g", "0x00", "é", " 00"] {
         let expected = format!("p: {value:?} does not do, it takes bytes in hexadecimal (bytes)");
