@@ -522,6 +522,28 @@ fn an_element_that_shares_a_byte_is_not_read_again() {
     assert!(data.contains("bits/element read again"), "{data}");
 }
 
+/// A list of constants of one byte is bytes, and a cast says of any other
+/// list of bytes that it is one of them. Without it Kaitai takes a list of
+/// fields of one byte for bytes too, and refuses to write it.
+#[test]
+fn a_cast_says_whether_a_list_is_bytes() {
+    let fields = "  - {id: n, type: u1}\n  - {id: m, type: u1}\n";
+    for (value, written) in [
+        ("[0x61, 0x62]", r#""6162""#),
+        ("[0x61, 0x62].as<bytes>", r#""6162""#),
+        ("[0x61, 0x62].as<u1[]>", "[97,98]"),
+        ("[n, m]", "[97,98]"),
+        ("[n, m].as<u1[]>", "[97,98]"),
+        ("[n, m].as<bytes>", r#""6162""#),
+        ("[n, m].as<bytes>.to_s(\"ASCII\")", r#""ab""#),
+        ("[n, m].as<bytes>.length", "2"),
+    ] {
+        let source = seq(fields, &format!("instances: {{v: {{value: '{value}'}}}}\n"));
+        let data = format!(r#"{{"n":97,"m":98,"v":{written}}}"#);
+        assert_eq!(read(&source, b"ab"), data, "{value}");
+    }
+}
+
 /// An instance with no position is read where its stream stands when it is
 /// first asked for.
 #[test]
