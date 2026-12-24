@@ -88,7 +88,7 @@ impl Lowerer<'_> {
         scope.needed = needed;
         let mut given: Vec<Given> = handed.into_iter().flatten().collect();
         if attr.extent.is_some() {
-            let given = given.iter_mut().map(Given::num_mut).collect();
+            let given = given.iter_mut().flat_map(Given::nums_mut).collect();
             before = self.once_passed(scope, attr, (first, before), given);
         } else {
             scope.first(first);

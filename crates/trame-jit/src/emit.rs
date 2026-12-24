@@ -76,7 +76,7 @@ pub(crate) const LAYOUT: u32 = 9;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 8;
+pub(crate) const CODE: u32 = 9;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -261,9 +261,11 @@ const I64: types::Type = types::I64;
 const WIDE: i64 = 16;
 const _: () = assert!(WIDE as u64 == RUN_STEP);
 
-// The numbers that a function is handed, and those that bytes are made with,
-// two for each piece and each change at most, have their places in `given`.
-const _: () = assert!(MAX_ARGS <= MAX_SLOTS);
+// The numbers that a function is handed, two for each argument at most and
+// for a type how deep the run is after them, and those that bytes are made
+// with, two for each piece and each change at most, have their places in
+// `given`.
+const _: () = assert!(2 * MAX_ARGS < MAX_SLOTS);
 const _: () = assert!(2 * (MAX_PIECES + MAX_CHANGES) <= MAX_SLOTS);
 
 /// The most ranges a vector of bytes is compared with.
@@ -888,10 +890,11 @@ impl<'a, 'b> Emit<'a, 'b> {
                         (decoding::FUNCTION, address, len)
                     }
                     Decoder::Type { name, args, asked } => {
-                        self.leave_numbers(args.iter().map(Given::num), limit);
+                        let count = self.leave_numbers(args.iter().flat_map(Given::nums), limit);
                         let depth = self.b.ins().iadd_imm_s(self.depth, self.levels + inside);
-                        // A checked plan hands `MAX_ARGS` arguments at most.
-                        let place = GIVEN + 8 * args.len() as i32;
+                        // A checked plan hands `MAX_ARGS` arguments at most,
+                        // of two numbers each at most.
+                        let place = GIVEN + 8 * count;
                         self.b.ins().store(field(), depth, self.context, place);
                         let written = crate::function::written_type(name, args, asked);
                         let (address, len) = self.constant(&written);
@@ -1196,8 +1199,9 @@ impl<'a, 'b> Emit<'a, 'b> {
     /// gives the address and the length of what names it and is constant,
     /// among the tables of the unit.
     fn function(&mut self, name: &str, args: &[Given], limit: Value) -> (Value, Value) {
-        // A checked plan hands `MAX_ARGS` arguments at most.
-        self.leave_numbers(args.iter().map(Given::num), limit);
+        // A checked plan hands `MAX_ARGS` arguments at most, of two numbers
+        // each at most.
+        self.leave_numbers(args.iter().flat_map(Given::nums), limit);
         self.constant(&crate::function::written(name, args))
     }
 
@@ -1209,13 +1213,17 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.constant(&crate::make::written(make))
     }
 
-    /// Leaves these numbers in the context for the host, in their order.
-    fn leave_numbers<'n>(&mut self, nums: impl Iterator<Item = &'n Num>, limit: Value) {
-        for (index, num) in nums.enumerate() {
+    /// Leaves these numbers in the context for the host, in their order, and
+    /// says how many they are.
+    fn leave_numbers<'n>(&mut self, nums: impl Iterator<Item = &'n Num>, limit: Value) -> i32 {
+        let mut count = 0;
+        for num in nums {
             let value = self.num(num, limit);
-            let place = GIVEN + 8 * index as i32;
+            let place = GIVEN + 8 * count;
             self.b.ins().store(field(), value, self.context, place);
+            count += 1;
         }
+        count
     }
 
     /// Makes the stream that was read before an operation that went to

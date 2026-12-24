@@ -47,6 +47,10 @@ fn told(arg: &Arg) -> String {
         Arg::Bool(value) => format!("{value}"),
         Arg::Str(value) => format!("'{value}'"),
         Arg::Bytes(value) => format!("{value:02x?}"),
+        Arg::List(items) => {
+            let items: Vec<String> = items.iter().map(told).collect();
+            format!("[{}]", items.join(" "))
+        }
     }
 }
 

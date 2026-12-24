@@ -268,7 +268,7 @@ impl Lowerer<'_> {
             .map(|arg| self.function_arg(scope, arg, "process"))
             .collect();
         let mut args: Vec<Given> = args.into_iter().collect::<Option<_>>()?;
-        let values = args.iter_mut().map(Given::num_mut).collect();
+        let values = args.iter_mut().flat_map(Given::nums_mut).collect();
         past_the_bytes(scope, passes, values, before);
         let name = name.into();
         Some(Decoder::Function { name, args })

@@ -15,7 +15,7 @@
 //! The writing is part of the code of a unit: a change to it raises
 //! `emit::CODE`.
 
-use trame_core::plan::{Arg, Given, one_of};
+use trame_core::plan::{Arg, Each, Given, Handed, Held, one_of};
 
 /// The kinds of arguments, as they are written.
 const INT: u8 = 0;
@@ -23,6 +23,7 @@ const BOOL: u8 = 1;
 const FLOAT: u8 = 2;
 const STR: u8 = 3;
 const BYTES: u8 = 4;
+const HELD: u8 = 5;
 
 pub(crate) fn count(out: &mut Vec<u8>, count: usize) {
     out.extend_from_slice(&(count as u64).to_le_bytes());
@@ -35,8 +36,9 @@ pub(crate) fn chunk(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// What is constant in a call: the name, how many arguments, then the kind
 /// of each and, for a string or bytes, how many constants there are to
-/// choose from and each of them. A number takes eight bytes, and what has a
-/// length comes after it.
+/// choose from and each of them. What stands in the run says instead in how
+/// many lists it is and what is in them, a byte for each. A number takes
+/// eight bytes, and what has a length comes after it.
 pub(crate) fn written(name: &str, args: &[Given]) -> Vec<u8> {
     let mut out = Vec::new();
     chunk(&mut out, name.as_bytes());
@@ -56,6 +58,7 @@ pub(crate) fn written(name: &str, args: &[Given]) -> Vec<u8> {
                 count(&mut out, of.len());
                 of.iter().for_each(|one| chunk(&mut out, one));
             }
+            Given::Held { of, .. } => out.extend([HELD, of.lists, of.each as u8]),
         }
     }
     out
@@ -106,18 +109,22 @@ pub(crate) fn written_type(name: &str, args: &[Given], asked: &[Vec<String>]) ->
 }
 
 /// The name of the function and what it is handed, from what [`written`]
-/// wrote and the number worked out for each argument, asked for by its
-/// place. Nothing when it is not what [`written`] writes.
-pub(crate) fn read(written: &[u8], number: impl Fn(usize) -> i64) -> Option<(&str, Vec<Arg<'_>>)> {
+/// wrote and the numbers worked out for the arguments, each asked for once,
+/// by its place and in order. Nothing when it is not what [`written`]
+/// writes.
+pub(crate) fn read(
+    written: &[u8],
+    number: impl Fn(usize) -> i64,
+) -> Option<(&str, Vec<Handed<'_>>)> {
     let mut rest = written;
-    let called = take_called(&mut rest, number)?;
-    rest.is_empty().then_some(called)
+    let (name, args, _) = take_called(&mut rest, number)?;
+    rest.is_empty().then_some((name, args))
 }
 
-/// The same for what [`written_type`] wrote, then the members asked for.
+/// The same for what [`written_type`] wrote.
 pub(crate) fn read_type(written: &[u8], number: impl Fn(usize) -> i64) -> Option<Type<'_>> {
     let mut rest = written;
-    let (name, args) = take_called(&mut rest, number)?;
+    let (name, args, depth) = take_called(&mut rest, &number)?;
     let mut asked = Vec::new();
     for _ in 0..take_count(&mut rest)? {
         let mut path = Vec::new();
@@ -126,29 +133,57 @@ pub(crate) fn read_type(written: &[u8], number: impl Fn(usize) -> i64) -> Option
         }
         asked.push(path);
     }
-    rest.is_empty().then_some((name, args, asked))
+    rest.is_empty().then(|| Type {
+        name,
+        args,
+        asked,
+        depth: number(depth),
+    })
 }
 
-/// The name of a type, what its reader is handed and the members asked for.
-type Type<'a> = (&'a str, Vec<Arg<'a>>, Vec<Vec<String>>);
+/// A type that is not in the plan, as generated code says it.
+pub(crate) struct Type<'a> {
+    pub(crate) name: &'a str,
+    /// What its reader is handed.
+    pub(crate) args: Vec<Handed<'a>>,
+    /// The members asked for.
+    pub(crate) asked: Vec<Vec<String>>,
+    /// How deep the run is there.
+    pub(crate) depth: i64,
+}
 
+/// A name, what goes with it, and how many numbers were asked for.
 fn take_called<'a>(
     rest: &mut &'a [u8],
     number: impl Fn(usize) -> i64,
-) -> Option<(&'a str, Vec<Arg<'a>>)> {
+) -> Option<(&'a str, Vec<Handed<'a>>, usize)> {
     let name = str::from_utf8(take_chunk(rest)?).ok()?;
     let count = take_count(rest)?;
+    let mut asked = 0;
+    let mut next = || {
+        asked += 1;
+        number(asked - 1)
+    };
     let mut args = Vec::new();
-    for index in 0..count {
-        let value = number(index);
-        args.push(match *take(rest, 1)?.first()? {
-            INT => Arg::Int(value),
-            BOOL => Arg::Bool(value != 0),
-            FLOAT => Arg::Float(f64::from_bits(value as u64)),
-            STR => Arg::Str(str::from_utf8(chosen(rest, value)?).ok()?),
-            BYTES => Arg::Bytes(chosen(rest, value)?),
+    for _ in 0..count {
+        args.push(Handed::Known(match *take(rest, 1)?.first()? {
+            INT => Arg::Int(next()),
+            BOOL => Arg::Bool(next() != 0),
+            FLOAT => Arg::Float(f64::from_bits(next() as u64)),
+            STR => Arg::Str(str::from_utf8(chosen(rest, next())?).ok()?),
+            BYTES => Arg::Bytes(chosen(rest, next())?),
+            HELD => {
+                let &[lists, each] = take(rest, 2)?.first_chunk()?;
+                let each = *Each::ALL.get(usize::from(each))?;
+                args.push(Handed::Held {
+                    of: Held { lists, each },
+                    at: next(),
+                    len: next(),
+                });
+                continue;
+            }
             _ => return None,
-        });
+        }));
     }
-    Some((name, args))
+    Some((name, args, asked))
 }

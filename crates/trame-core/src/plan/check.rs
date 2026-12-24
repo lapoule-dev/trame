@@ -1,8 +1,8 @@
 //! What a plan must respect before either engine runs it.
 
 use super::{
-    Decoder, Given, MAX_ARGS, MAX_CHANGES, MAX_KEY, MAX_NESTING, MAX_PIECES, MAX_SLOTS, Num, Op,
-    Plan, Rule,
+    Decoder, Each, Given, MAX_ARGS, MAX_CHANGES, MAX_KEY, MAX_LISTS, MAX_NESTING, MAX_PIECES,
+    MAX_SLOTS, Num, Op, Plan, Rule,
 };
 use std::cell::Cell;
 use std::fmt;
@@ -256,8 +256,22 @@ fn handed(what: &str, name: &str, args: &[Given]) -> Result<(), String> {
             let none = |arg: &Given| match arg {
                 Given::Str { of, .. } => of.is_empty(),
                 Given::Bytes { of, .. } => of.is_empty(),
-                Given::Int(_) | Given::Bool(_) | Given::Float(_) => false,
+                _ => false,
             };
+            // A number stands at no address, and lists are looked in as
+            // deep as they hold one another.
+            let not_held = |arg: &Given| match arg {
+                Given::Held { of, .. } => match of.lists {
+                    0 => !matches!(of.each, Each::Str | Each::Bytes),
+                    lists => lists > MAX_LISTS,
+                },
+                _ => false,
+            };
+            if let Some(place) = args.iter().position(not_held) {
+                return Err(format!(
+                    "argument {place} of the {what} `{name}` is nothing that a run holds"
+                ));
+            }
             match args.iter().position(none) {
                 Some(place) => Err(format!(
                     "argument {place} of the {what} `{name}` is one of no constant"
