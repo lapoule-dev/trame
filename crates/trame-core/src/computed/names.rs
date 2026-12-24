@@ -234,7 +234,9 @@ pub(super) struct Asked<'e> {
     /// Once the bytes of each element are read, before what is read in
     /// them.
     pub passed: Vec<&'e Expr>,
-    /// Once something was read of it, or it is not known when.
+    /// Once each element is read.
+    pub read: Vec<&'e Expr>,
+    /// When it is not known when, or whether.
     pub after: Vec<&'e Expr>,
 }
 
@@ -246,7 +248,7 @@ impl<'e> Asked<'e> {
     /// Those of an instance that are worked out once its stream has moved to
     /// its position: all but the condition, which comes first.
     fn once_there(self) -> Vec<&'e Expr> {
-        let rest = [self.each, self.passed, self.after];
+        let rest = [self.each, self.passed, self.read, self.after];
         self.count
             .into_iter()
             .chain(rest.into_iter().flatten())
@@ -261,7 +263,7 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
     };
     match &attr.repeat {
         Some(Repeat::Times(count)) => asked.count = Some(count),
-        Some(Repeat::Until(ended)) => asked.after.push(ended),
+        Some(Repeat::Until(ended)) => asked.read.push(ended),
         Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
     }
     if let Some(Extent::Sized {
@@ -291,14 +293,15 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
         _ => {}
     }
     match &attr.process {
-        Some(Process::Xor(key) | Process::Rol(key) | Process::Ror(key)) => asked.after.push(key),
-        Some(Process::Custom { args, .. }) => asked.after.extend(args),
+        Some(Process::Xor(key) | Process::Rol(key) | Process::Ror(key)) => asked.passed.push(key),
+        Some(Process::Custom { args, .. }) => asked.passed.extend(args),
         Some(Process::Zlib) | None => {}
     }
     if let Some(valid) = &attr.valid {
         let one = [&valid.eq, &valid.min, &valid.max, &valid.expr];
-        let all = one.into_iter().flatten().chain(&valid.any_of);
-        asked.after.extend(all);
+        asked.read.extend(one.into_iter().flatten());
+        // None is looked at past the one that it is.
+        asked.after.extend(&valid.any_of);
     }
     asked.after.extend(&attr.parent);
     asked

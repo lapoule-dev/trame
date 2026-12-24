@@ -20,10 +20,16 @@
 //!   choice looks at, are worked out where the field starts; those of a type
 //!   whose bytes are found first, by their size or their terminator, once
 //!   these are read;
-//! - an instance that a field of its own structure asks for, in its `if`,
-//!   its count, its size, its choice or its arguments, is worked out where
-//!   that field starts, or the element for what is said of each. The
-//!   expressions that may ask are worked out again to see whether they do;
+//! - an instance that a field of its own structure asks for is worked out
+//!   where that field starts when its `if`, its count, its size, its choice
+//!   or its arguments ask, or the element for what is said of each; once
+//!   its bytes are read for the key of a `process`; and once it is read for
+//!   `valid` and `repeat-until`. The expressions that may ask are worked
+//!   out again, in their order, to see whether they do;
+//! - one that a structure inside asks for, through `_parent` or `_root`, is
+//!   worked out where the stream stands then: the same is done along what
+//!   was read in that structure, [`INSIDE`] deep at most. When that
+//!   structure has bytes of its own, the stream stands past them;
 //! - an instance that nothing may ask for in the middle of reading
 //!   something is worked out once the whole file is read: its stream then
 //!   stands at the end of the sequence, if the structure has a stream of its
@@ -32,22 +38,27 @@
 //! - where an instance that has no position takes bytes of a stream, it
 //!   moves the stream when it is asked for: where the stream stands is
 //!   refused in every structure that is read in it;
-//! - an instance that may be asked for at another time is refused: by
-//!   `valid`, `repeat-until`, the key of a `process` or the arguments of a
-//!   type read in a stream of its own, by an instance read at a position
-//!   that a sequence asks for, or by a structure inside, through `_parent`
-//!   or `_root`.
+//! - an instance that may be asked for at another time is refused: by what
+//!   names the element just read (`_`), by the cases of a choice or one of
+//!   several valid values, by an instance read at a position that a
+//!   sequence asks for, or by a structure beside.
+
+use std::collections::HashMap;
 
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::{
-    At, Evaluated, Handle, Held, Holding, Item, Place, STREAM, Source, Stop, Values, When, handle,
-    unsupported,
+    At, DEPTH, Evaluated, Handle, Held, Holding, Item, Place, STREAM, Source, Stop, Values, When,
+    handle, unsupported,
 };
-use crate::expr::{EvalError, Expr, Value};
+use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::json::kept;
 use crate::lower::{Reading, cut, ender_width};
 use crate::model::{Attr, Extent, InstanceBody, Terminator, What};
+
+/// How many structures inside one another are walked along to find who asks
+/// first. An expression of the innermost still fits in [`DEPTH`].
+const INSIDE: usize = DEPTH - MAX_DEPTH;
 
 /// Where a stream stands.
 #[derive(Clone, Copy)]
@@ -421,68 +432,96 @@ impl<'a, S: Source> Values<'a, S> {
         let Some(spans) = self.source.spans() else {
             return unknown("pos");
         };
-        let one = self.structure(at);
-        let ty = self.ty(one.ty);
-        if self.sizes().is_moved(one.ty) {
-            return unknown("pos");
-        }
+        let ty = self.ty(self.structure(at).ty);
         let naming = self.naming(&ty.instances[index].id);
+        let through = |name: &&str| self.known.asked(name) == Some(true);
         let look = Look {
-            within: at,
             item: Item::Value(at, index),
             // What an instance that was read asked for does not show.
             hidden: naming
                 .iter()
                 .any(|(name, read)| *read && self.known.asked(name).is_some()),
+            naming: &naming,
+            inside: naming.keys().any(through),
+            nested: 0,
+        };
+        let stand = match self.walk(spans, look, at, self.enters(spans, at)?)? {
+            Walked::Asked(stand) => return stand.told(),
+            Walked::Read(stand) => stand,
+        };
+        // Nothing in the sequence asks for it. What reads an instance at a
+        // position may, in the middle of reading it.
+        let midway = naming.keys().any(|name| self.known.asked_midway(name));
+        match self.owner(at)? == at && !midway {
+            true => stand.told(),
+            false => unknown("pos"),
+        }
+    }
+
+    /// Goes along the sequence of a structure, from where its stream stands
+    /// before it, until something in it asks for what is looked for.
+    fn walk(&self, spans: &Spans, look: Look, at: At, start: Stand) -> Result<Walked, EvalError> {
+        let ty = self.structure(at).ty;
+        if self.sizes().is_moved(ty) {
+            return Err(asked_when("pos"));
+        }
+        let ty = self.ty(ty);
+        let place = |index: Option<usize>, stand: Stand| Place {
+            within: at,
+            index,
+            when: When::Read(stand),
         };
         let may_ask = |exprs: &[&'a Expr]| {
             let mut asking = exprs.to_vec();
             asking.retain(|expr| {
                 let mut asks = false;
-                each_name(expr, &mut |name, _| asks |= naming.contains_key(name));
+                each_name(expr, &mut |name, _| asks |= look.naming.contains_key(name));
                 asks
             });
             asking
         };
-        let mut names = naming.keys();
-        let through = names.any(|name| self.known.asked(name) == Some(true));
-        let mut stand = self.enters(spans, at)?;
+        let mut stand = start;
         for (nth, attr) in ty.seq.iter().enumerate() {
             let asked = asked_by(attr);
             let (each, passed) = (may_ask(&asked.each), may_ask(&asked.passed));
+            let read = may_ask(&asked.read);
             let cond = may_ask(asked.cond.as_slice());
             let count = may_ask(asked.count.as_slice());
-            if self.any_asks(&cond, look, look.place(None, stand))? {
-                return stand.told();
+            if self.any_asks(&cond, look, place(None, stand))? {
+                return Ok(Walked::Asked(stand));
             }
             let Some(found) = self.source.member(at, &name_of(ty, nth), None)? else {
-                // It is not there, or its choice took no case.
-                let from = look.place(None, stand);
-                let asking = [&count[..], &each[..]].concat();
+                // It is not there, or its choice took no case. One that is
+                // repeated is there, if only with no element.
+                let from = place(None, stand);
                 let chosen = match &attr.cond {
-                    Some(cond) if !asking.is_empty() => self.holds(cond, from)?,
+                    Some(cond) if !each.is_empty() => self.holds(cond, from)?,
                     _ => true,
                 };
-                if chosen && self.any_asks(&asking, look, from)? {
-                    return stand.told();
+                if chosen && self.any_asks(&each, look, from)? {
+                    return Ok(Walked::Asked(stand));
                 }
                 continue;
             };
-            if self.any_asks(&count, look, look.place(None, stand))? {
-                return stand.told();
+            if self.any_asks(&count, look, place(None, stand))? {
+                return Ok(Walked::Asked(stand));
             }
+            // What is read in a structure may ask too.
+            let structure = matches!(attr.what, What::User { .. } | What::Switch(_));
+            let inside = look.inside && structure;
             let count = attr.repeat.as_ref().map(|_| self.source.count(found));
             // One by one when what is said of each may ask, and otherwise
             // the last alone.
-            let first = match (count, each.is_empty() && passed.is_empty()) {
+            let nobody = each.is_empty() && passed.is_empty() && read.is_empty();
+            let first = match (count, nobody && !inside) {
                 (Some(count), true) => count.saturating_sub(1),
                 _ => 0,
             };
             for nth_of_all in first..count.unwrap_or(1) {
                 self.spend(1)?;
                 let index = count.map(|_| nth_of_all);
-                if self.any_asks(&each, look, look.place(index, stand))? {
-                    return stand.told();
+                if self.any_asks(&each, look, place(index, stand))? {
+                    return Ok(Walked::Asked(stand));
                 }
                 let element = match index {
                     Some(index) => self.source.element(found, index),
@@ -496,35 +535,78 @@ impl<'a, S: Source> Values<'a, S> {
                 };
                 let follows = first == 0;
                 let Some(element) = element else {
-                    return unknown("pos");
+                    return Err(asked_when("pos"));
                 };
                 // Every field starts where the one before it ended.
                 let goes_on = stand.bits_left && self.goes_on(spans, element, held)?;
                 let after = stand.at - u64::from(goes_on);
                 if follows && start_of(spans, element, attr) != Some(after) {
-                    return unknown("pos");
+                    return Err(asked_when("pos"));
                 }
-                stand = match self.shares(element, held)? {
+                let shares = self.shares(element, held)?;
+                let before = stand;
+                stand = match shares {
+                    true if inside => stand,
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
                 };
-                if self.any_asks(&passed, look, look.place(index, stand))? {
-                    return stand.told();
+                if self.any_asks(&passed, look, place(index, stand))? {
+                    return Ok(Walked::Asked(stand));
+                }
+                if inside {
+                    match (
+                        self.walk_inside(spans, look, element, held, before)?,
+                        shares,
+                    ) {
+                        // The stream of a structure that has its own is not
+                        // the one that is told.
+                        (Walked::Asked(_), false) => return Ok(Walked::Asked(stand)),
+                        (Walked::Asked(stand), true) => return Ok(Walked::Asked(stand)),
+                        (Walked::Read(read), true) => stand = read,
+                        (Walked::Read(_), false) => {}
+                    }
+                }
+                if self.any_asks(&read, look, place(index, stand))? {
+                    return Ok(Walked::Asked(stand));
                 }
             }
             // From here on, it may have been asked for in the middle.
-            let structure = matches!(attr.what, What::User { .. } | What::Switch(_));
-            if !may_ask(&asked.after).is_empty() || through && structure {
-                return unknown("pos");
+            if !may_ask(&asked.after).is_empty() {
+                return Err(asked_when("pos"));
             }
         }
-        // Nothing in the sequence asks for it. What reads an instance at a
-        // position may, in the middle of reading it.
-        let midway = naming.keys().any(|name| self.known.asked_midway(name));
-        match self.owner(at)? == at && !midway {
-            true => stand.told(),
-            false => unknown("pos"),
+        Ok(Walked::Read(stand))
+    }
+
+    /// The same along what was read at a place, when that is a structure:
+    /// its stream stands at `stand` if that is the one around it.
+    fn walk_inside(
+        &self,
+        spans: &Spans,
+        look: Look,
+        at: At,
+        held: Holding<'a>,
+        stand: Stand,
+    ) -> Result<Walked, EvalError> {
+        let Some(Held::Structure(ty)) = self.source.held(at) else {
+            return Ok(Walked::Read(stand));
+        };
+        if look.nested == INSIDE {
+            return Err(asked_when("pos"));
         }
+        self.open(at, held, ty)?;
+        let nested = look.nested + 1;
+        let look = Look { nested, ..look };
+        // What an expression in it asks for nests that much deeper.
+        let depth = self.depth.get();
+        let stand = match held.attr.extent.is_some() || held.attr.process.is_some() {
+            true => self.enters(spans, at)?,
+            false => stand,
+        };
+        self.depth.set(depth + 1);
+        let walked = self.walk(spans, look, at, stand);
+        self.depth.set(depth);
+        walked
     }
 
     /// Whether working one of these expressions out asks for an item.
@@ -608,23 +690,23 @@ impl<'a, S: Source> Values<'a, S> {
 
 /// What is looked for in the expressions of a structure.
 #[derive(Clone, Copy)]
-struct Look {
-    within: At,
+struct Look<'l> {
     item: Item,
     /// Whether it may be asked for without being seen.
     hidden: bool,
+    /// The names that may ask for it ([`Values::naming`]).
+    naming: &'l HashMap<&'l str, bool>,
+    /// Whether something that is read in a structure inside may ask for it.
+    inside: bool,
+    /// How many structures the one that is walked along is inside of.
+    nested: usize,
 }
 
-impl Look {
-    /// Where what is said of a field is worked out, the stream standing
-    /// where the field or its element starts.
-    fn place(self, index: Option<usize>, stand: Stand) -> Place {
-        Place {
-            within: self.within,
-            index,
-            when: When::Read(stand),
-        }
-    }
+/// Where a stream stands after a walk along what was read from it: where
+/// what is looked for was asked for, or once all is read.
+enum Walked {
+    Asked(Stand),
+    Read(Stand),
 }
 
 fn asked_when(name: &str) -> EvalError {

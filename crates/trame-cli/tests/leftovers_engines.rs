@@ -3,7 +3,7 @@
 //! user guide says: an instance is worked out when it is first asked for,
 //! once, and `_io.pos` is where the stream stands then.
 
-use trame_cli::{Engine, Functions, Parser};
+use trame_cli::{Arg, Engine, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -102,13 +102,14 @@ fn an_instance_is_kept_from_the_field_that_asks_first() {
     all_give(
         w,
         &[
-            // It is 1 once the first element is read, and stays so.
+            // It is 1 once the first element is read, and stays so. The data
+            // does not say it where `_` was looked at before.
             (
                 &[
                     "id: x, type: u1, repeat: until, repeat-until: w == 3 or _ == 4",
                     "id: z, size: w",
                 ],
-                r#"{"x":[0,1,2,3,4],"z":"05"}"#,
+                r#"{"x":[0,1,2,3,4],"z":"05","w":1,"more":2}"#,
             ),
             (
                 &[
@@ -133,14 +134,14 @@ fn an_instance_is_kept_from_the_field_that_asks_first() {
                     "id: a, type: u1",
                     "id: z, size: w",
                 ],
-                r#"{"x":0,"a":1,"z":"02"}"#,
+                r#"{"x":0,"a":1,"z":"02","w":1,"more":2}"#,
             ),
             (
                 &[
                     "id: x, type: u1, repeat: expr, repeat-expr: 3, valid: {expr: w == 1}",
                     "id: z, size: w",
                 ],
-                r#"{"x":[0,1,2],"z":"03"}"#,
+                r#"{"x":[0,1,2],"z":"03","w":1,"more":2}"#,
             ),
         ],
     );
@@ -214,7 +215,7 @@ types:
             // By the structure below, before it reads anything.
             (
                 &["id: a, type: u1", "id: m, type: m", last],
-                r#"{"a":0,"m":{"q":"01","r":"02"},"z":"03"}"#,
+                r#"{"a":0,"m":{"q":"01","r":"02"},"z":"03","n":"1"}"#,
             ),
             // By the one above, before the other: it is that everywhere.
             (
@@ -233,7 +234,7 @@ types:
                     "id: m, type: m, repeat: expr, repeat-expr: 2",
                     "id: z, size: 'm[1].r[0]'",
                 ],
-                r#"{"a":0,"m":[{"q":"01","r":"02"},{"q":"03","r":"04"}],"z":"05060708"}"#,
+                r#"{"a":0,"m":[{"q":"01","r":"02"},{"q":"03","r":"04"}],"z":"05060708","n":"1"}"#,
             ),
         ],
     );
@@ -390,8 +391,14 @@ fn each_byte_order_asks_where_the_stream_stands() {
         let input = [first, 1, 0, 3, 4, 5, 6];
         read(&with(&["id: a, type: u1", "id: l, type: l"], keys), &input)
     };
-    assert_eq!(of(0), r#"{"a":0,"l":{"b":256,"x":3,"c":4,"y":"05","r":4}}"#);
-    assert_eq!(of(1), r#"{"a":1,"l":{"b":1,"x":3,"c":4,"y":"05","r":4}}"#);
+    assert_eq!(
+        of(0),
+        r#"{"a":0,"l":{"b":256,"x":3,"c":4,"y":"05","w":4,"r":4}}"#
+    );
+    assert_eq!(
+        of(1),
+        r#"{"a":1,"l":{"b":1,"x":3,"c":4,"y":"05","w":4,"r":4}}"#
+    );
 }
 
 #[test]
@@ -407,7 +414,7 @@ fn a_key_is_worked_out_once_the_bytes_are_read() {
                     "id: x, size: 2, process: xor(w)",
                     "id: z, size: w",
                 ],
-                r#"{"a":0,"x":"0201","z":"030405"}"#,
+                r#"{"a":0,"x":"0201","z":"030405","w":3}"#,
             ),
             // Rotated by 3 bits to the left.
             (
@@ -416,7 +423,7 @@ fn a_key_is_worked_out_once_the_bytes_are_read() {
                     "id: x, size: 2, process: rol(w)",
                     "id: z, size: w",
                 ],
-                r#"{"a":0,"x":"0810","z":"030405"}"#,
+                r#"{"a":0,"x":"0810","z":"030405","w":3}"#,
             ),
             // The bytes of a list, made of it.
             (
@@ -425,7 +432,7 @@ fn a_key_is_worked_out_once_the_bytes_are_read() {
                     "id: x, size: 2, process: 'xor([w, 0])'",
                     "id: z, size: w",
                 ],
-                r#"{"a":0,"x":"0202","z":"030405"}"#,
+                r#"{"a":0,"x":"0202","z":"030405","w":3}"#,
             ),
         ],
     );
@@ -796,7 +803,7 @@ fn a_structure_above_is_asked_before_anything_is_read() {
             &with(&fields, &of("{id: z, size: _parent.w}, {id: b, type: u1}")),
             &places(12)
         ),
-        r#"{"a":0,"m":{"z":"01","b":2,"at":"03"},"y":"03"}"#
+        r#"{"a":0,"m":{"z":"01","b":2,"at":"03"},"y":"03","w":1}"#
     );
     // With bytes of its own, those are passed over: 4 are read.
     let own = ["id: a, type: u1", "id: m, type: m, size: 3"];
@@ -805,7 +812,7 @@ fn a_structure_above_is_asked_before_anything_is_read() {
             &with(&own, &of("{id: b, type: u1}, {id: z, size: _parent.w % 3}")),
             &places(12)
         ),
-        r#"{"a":0,"m":{"b":1,"z":"02"}}"#
+        r#"{"a":0,"m":{"b":1,"z":"02"},"w":4}"#
     );
 }
 
@@ -909,6 +916,213 @@ fn a_count_is_not_asked_for_where_its_field_is_not_there() {
         read(&description, &[1, 2]),
         r#"{"b":[],"c":1,"d":"","k":0}"#
     );
+}
+
+/// The data says what was kept, whoever asked for it first: a structure
+/// inside, or what is worked out once something is read.
+#[test]
+fn what_was_kept_is_in_the_data_whoever_asked_for_it_first() {
+    let a = "id: a, type: u1";
+    // By a structure inside, where it starts, or past its bytes when it has
+    // its own.
+    let inside = |b: &str, types: &str, given: &str| {
+        let keys = format!("instances: {{x: {{value: _io.pos}}}}\ntypes: {{{types}}}\n");
+        all_give(&keys, &[(&[a, b, "id: z, size: x"], given)]);
+    };
+    inside(
+        "id: b, type: i",
+        "i: {seq: [{id: d, size: _parent.x}, {id: c, type: u1}]}",
+        r#"{"a":0,"b":{"d":"01","c":2},"z":"03","x":1}"#,
+    );
+    inside(
+        "id: b, type: i, size: 3",
+        "i: {seq: [{id: d, size: _parent.x - 2}, {id: c, type: u1}]}",
+        r#"{"a":0,"b":{"d":"0102","c":3},"z":"04050607","x":4}"#,
+    );
+    inside(
+        "id: b, type: o",
+        "o: {seq: [{id: i, type: i}]}, \
+         i: {seq: [{id: d, size: _parent._parent.x}, {id: c, type: u1}]}",
+        r#"{"a":0,"b":{"i":{"d":"01","c":2}},"z":"03","x":1}"#,
+    );
+    // Its bytes are decoded: its own stream starts at 0.
+    inside(
+        "id: b, type: i, size: 3, process: xor(1)",
+        "i: {seq: [{id: d, size: _io.pos + _parent.x - 2}, {id: c, type: u1}]}",
+        r#"{"a":0,"b":{"d":"0003","c":2},"z":"04050607","x":4}"#,
+    );
+    // By the second element, and by none.
+    let keys = |one: &str| {
+        format!(
+            "instances: {{x: {{value: _io.pos}}}}
+types:
+  i:
+    params: [{{id: p, type: u1}}]
+    seq: [{{id: d, size: _parent.x, if: p == {one}}}, {{id: c, type: u1}}]
+"
+        )
+    };
+    let b = "id: b, type: i(_index), repeat: expr, repeat-expr: 3";
+    all_give(
+        &keys("1"),
+        &[(
+            &[a, b],
+            r#"{"a":0,"b":[{"c":1},{"d":"02","c":3},{"c":4}],"x":2}"#,
+        )],
+    );
+    // By a key once the bytes are read, by `valid` and by what ends a
+    // repetition once the element is.
+    let keys = "instances: {x: {value: _io.pos}}
+types: {l: {seq: [{id: d, size: 2}]}}
+";
+    all_give(
+        keys,
+        &[
+            (
+                &[a, "id: b, size: 2, process: xor(x)"],
+                r#"{"a":0,"b":"0201","x":3}"#,
+            ),
+            (
+                &[
+                    a,
+                    "id: b, size: 2, process: xor(x), repeat: expr, repeat-expr: 2",
+                ],
+                r#"{"a":0,"b":["0201","0007"],"x":3}"#,
+            ),
+            (
+                &[a, "id: b, type: u1, valid: {expr: x == 2}"],
+                r#"{"a":0,"b":1,"x":2}"#,
+            ),
+            (
+                &[
+                    a,
+                    "id: b, type: u1, valid: {max: x}, repeat: expr, repeat-expr: 2",
+                ],
+                r#"{"a":0,"b":[1,2],"x":2}"#,
+            ),
+            (
+                &[a, "id: b, type: l, repeat: until, repeat-until: x > 0"],
+                r#"{"a":0,"b":[{"d":"0102"}],"x":3}"#,
+            ),
+        ],
+    );
+}
+
+/// What a function is handed is worked out once the bytes are read.
+#[test]
+fn what_a_function_is_handed_asks_past_its_bytes() {
+    let fields = ["id: a, type: u1", "id: b, size: 2, process: shift(x)"];
+    let description = with(&fields, "instances: {x: {value: _io.pos}}\n");
+    let library = Library::alone(import(&description).unwrap());
+    let functions = Functions::new().with("shift", |args| match *args {
+        [Arg::Int(by)] => Ok(Box::new(move |bytes: &[u8]| {
+            Ok(bytes.iter().map(|byte| byte + by as u8).collect())
+        })),
+        _ => Err("it takes a number".into()),
+    });
+    for engine in Engine::ALL {
+        let parser = Parser::new_with(&library, &[], engine, &functions).unwrap();
+        let data = parser.data(&[0, 1, 2]).unwrap().expect("no match");
+        assert_eq!(data.json, r#"{"a":0,"b":"0405","x":3}"#);
+    }
+}
+
+/// `m` has no position: it moves the stream when `e` asks for it. What was
+/// read of `b` does not show that, and where `x` was asked is not told.
+#[test]
+fn where_a_stream_stands_is_not_told_after_a_structure_that_moved_it() {
+    let keys = "instances: {x: {value: _io.pos}}
+types:
+  i:
+    seq: [{id: c, type: u1}, {id: e, type: u1, if: m == 9}]
+    instances: {m: {type: u1}, x: {value: 7}}
+";
+    let fields = [
+        "id: a, type: u1",
+        "id: b, type: i",
+        "id: z, size: x, if: b.x == 7",
+    ];
+    let given = r#"{"a":0,"b":{"c":1,"m":2,"x":7},"z":"030405"}"#;
+    all_give(keys, &[(&fields, given)]);
+}
+
+/// Each structure asks for an instance and for the one after it, and is in
+/// the one that asks for the two after: where each was asked is looked for
+/// through all of them, one inside the other.
+#[test]
+fn who_asked_first_is_looked_for_through_structures_that_ask_for_each_other() {
+    let count = 28;
+    let named = |at: usize| format!("x{at}: {{value: _io.pos + {at}}}");
+    let named: Vec<String> = (0..=count).map(named).collect();
+    let mut types = String::new();
+    for at in 1..=count {
+        let held = match at < count {
+            true => format!("o{}", at + 1),
+            false => "u1".to_string(),
+        };
+        let (one, next) = (count - at, count - at + 1);
+        types += &format!(
+            "  o{at}: {{seq: [{{id: i, type: {held}, if: _root.x{next} + _root.x{one} > 0}}]}}\n"
+        );
+    }
+    let keys = format!("instances: {{{}}}\ntypes:\n{types}", named.join(", "));
+    let data = read(
+        &with(&["id: a, type: u1", "id: i, type: o1"], &keys),
+        &[0, 1],
+    );
+    let given: Vec<String> = (0..=count)
+        .map(|at| format!(r#""x{at}":{}"#, at + 1))
+        .collect();
+    assert!(data.ends_with(&format!(",{}}}", given.join(","))), "{data}");
+}
+
+/// Structures one after the other do not nest: two hundred are gone through
+/// to see that none asks, then `z` does.
+#[test]
+fn who_asked_first_is_looked_for_in_every_structure() {
+    let keys = "instances: {x: {value: _io.pos}, y: {value: x + 0}}
+types:
+  i: {seq: [{id: d, type: u1}], instances: {x: {value: 7}}}
+";
+    let fields = [
+        "id: i, type: i, repeat: expr, repeat-expr: 200",
+        "id: z, size: y - 200, if: 'i[0].x == 7'",
+    ];
+    let data = read(&with(&fields, keys), &[0; 200]);
+    assert!(data.ends_with(r#","z":"","x":200,"y":200}"#), "{data}");
+}
+
+/// Structures nest as deep as a file says: who asked first is looked for
+/// some deep, and is not known further in.
+#[test]
+fn who_asked_first_is_looked_for_some_structures_deep() {
+    let of = |deep: usize| {
+        let description = format!(
+            "meta: {{id: t, endian: le}}
+seq: [{{id: s, type: n}}, {{id: z, size: x - {deep}}}]
+instances: {{x: {{value: _io.pos}}}}
+types:
+  n:
+    seq:
+      - {{id: d, type: u1}}
+      - {{id: n, type: n, if: d > 0}}
+      - {{id: q, size: n.x - 3, if: d > 0}}
+    instances: {{x: {{value: 3}}}}
+"
+        );
+        // One in another, the innermost with 0.
+        let bytes = [vec![1; deep - 1], vec![0, 7]].concat();
+        read(&description, &bytes)
+    };
+    for deep in [1, 2, 32] {
+        let end = format!(r#","z":"","x":{deep}}}"#);
+        let data = of(deep);
+        assert!(data.ends_with(&end), "{deep}: {data}");
+    }
+    for deep in [33, 60] {
+        let data = of(deep);
+        assert!(data.ends_with(r#","z":""}"#), "{deep}: {data}");
+    }
 }
 
 /// What nests too deep is worked out alone, then kept for who waits for it.
