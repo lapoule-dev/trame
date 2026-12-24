@@ -4058,7 +4058,8 @@ Raised by the decision on what parsing gives (5.9):
     after in Kaitai; a list of fields of one byte (`[n, m]`) is a list in the
     data and bytes in Kaitai; `['65']` in `contents` is text here and a byte
     there; `any-of` with one value and `xor` with no parentheses are
-    refused.
+    refused. Since then the two about `contents` and `xor` are taken away
+    (point 98).
 94. **Descriptions that Kaitai refuses (5.2, points 44 and 88).** As built
     in `trame_core::typing` and `trame_ksy::check`, to confirm. Of the 156
     descriptions of the suite, 43 were refused. Now 144 are, each at the
@@ -4194,6 +4195,27 @@ Raised by the decision on what parsing gives (5.9):
     confirm 312 asserts of the suite, where they did 306. Lowering the
     gallery takes 829248 steps, where it took 746215, almost all of them
     more for `elf`, and 10 % more instructions.
+98. **A description says what the compiler of Kaitai reads in it (5.2,
+    points 93 and 94).** As built, to confirm. The importer was read again
+    beside the compiler, key by key, and what differed is taken away:
+    - in a list of `contents`, a text that is a number and nothing else is
+      that byte: `['65', '0x42']` is `AB`. Numbers are those of YAML 1.1;
+    - `off`, `no`, `yes` and `on` are booleans before a key asks for
+      anything, so `0: off` names a value `false`; `.5` is a number; a key
+      with nothing after it is refused, not an empty text;
+    - `xor`, `rol` and `ror` with no parentheses, and `zlib` with some, are
+      functions of these names; `()` with nothing inside is refused; a comma
+      may stand after the last argument of a type, not of a process;
+    - refused by name, as there: an encoding on what is no string; an enum
+      on what is no integer; `valid` said in several ways, in none, or
+      beside `contents`; `process` or `parent` where nothing takes them;
+      `process` on a structure with no size; `doc` in a choice.
+
+    **Left**: an alias of YAML, `process` beside `contents` or `valid`, and
+    `process` on a string among the cases of a choice are refused, and
+    Kaitai reads them; `id: on` names a field `on`, and `true` in Kaitai;
+    what is imported is looked for among the descriptions that a file
+    imports itself, and Kaitai looks among all that are loaded.
 
 ## 15. References
 
