@@ -1,0 +1,8 @@
+# expr/field that is not read yet (asked for through a structure, once it is read)
+# gives z: 120
+seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}

@@ -77,7 +77,7 @@ In this order:
    twice go, and what holds of every input is a property, held for inputs
    drawn at random;
 2. the constructs as one small file each, the missing ones included, so that a
-   branch adds a file and touches no list;
+   branch adds a file and touches no list: `trame-cli/tests/constructs/`;
 3. the tools of integration in the repository, as commands with a name
    (`cargo xtask`): check, measure, compare with Kaitai, break;
 4. the checks run by GitHub, on `main` alone (decision of the maintainer);
@@ -98,7 +98,8 @@ three are tokens. They are measured in bytes, which anyone can count again:
 |---|---|---|
 | read at the start (`wc -c BRIEF.md CLAUDE.md`) | 308 kB | 20 kB |
 | the largest page of the brief (`wc -c`) | 290 kB | 17 kB |
-| the file opened to add a construct (`wc -c crates/trame-cli/tests/constructs.rs`) | 102 kB | 102 kB |
+| the file opened to add a construct (`wc -c crates/trame-cli/tests/constructs.rs`) | 102 kB | 25 kB |
+| what is read to add one like another (`wc -c` of its file) | 102 kB | 0.5 kB |
 
 To confirm:
 - the lots of Kaitai that are being written are finished and integrated first,
