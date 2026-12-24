@@ -26,6 +26,10 @@
 //! as is one that names a field that was not read. What needs the value of
 //! such a field cannot be worked out.
 //!
+//! An integer is a float where Kaitai has the type of one: when the other
+//! side of its `?:` is a float, and in a parameter that is one. Halves are
+//! then kept: `(c ? 3 : 2.5) / 2` is 1.5 whatever `c` is.
+//!
 //! # How far it goes
 //!
 //! Expressions come from files. One may ask for a power of its size, name
@@ -713,6 +717,9 @@ impl<'a, S: Source> Values<'a, S> {
             (Some(ValueType::Bytes), list @ Value::Array(_)) => names::bytes(list),
             (Some(ValueType::Array(_)), Value::Bytes(bytes)) => Ok(names::numbers(&bytes)),
             (Some(ValueType::Bits(1)), Value::Int(bit @ (0 | 1))) => Ok(Value::Bool(bit == 1)),
+            (Some(ValueType::Number(number)), Value::Int(whole)) if names::is_float(*number) => {
+                Ok(Value::Float(whole as f64))
+            }
             (_, value) => Ok(value),
         }
     }

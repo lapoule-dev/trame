@@ -114,7 +114,16 @@ impl<'a> Lowerer<'a> {
         }
         // A cut is looked for among every constant there is.
         let work = cuts.len() * (1 + self.constants.len() / 64);
-        if cuts.is_empty() || !self.spend(&scope.at, work) {
+        if !self.spend(&scope.at, work) {
+            return num(0);
+        }
+        if cuts.is_empty() {
+            // What is kept from where it is first asked for is asked.
+            for piece in [a, b] {
+                if self.may_wander(piece) {
+                    self.which(scope, piece, BTreeSet::new());
+                }
+            }
             return num(0);
         }
         let among = std::mem::take(&mut scope.among);

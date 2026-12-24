@@ -60,7 +60,7 @@ use super::later::IN_THE_END;
 use super::once::either;
 use super::paths::WHICH;
 use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
-use super::scope::{It, Scope};
+use super::scope::{Handed, It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
 
 /// The member of a string that is the same string in UTF-8. No description
@@ -318,14 +318,20 @@ impl Lowerer<'_> {
     }
 
     /// Whether an expression is the name of a computed instance that is not
-    /// its value wherever it is named: it has one only where its `if` holds,
-    /// or keeps the one it had where it was first asked for.
+    /// its value wherever it is named: that has one only where its `if`
+    /// holds, or that names such an instance. What depends on where the
+    /// stream is is made, and is no field nor constant by another name.
     pub(super) fn has_its_own(&self, scope: &Scope, expr: &Expr) -> bool {
-        let Expr::Name(name) = expr else {
-            return false;
-        };
-        let computed = self.computed_as(scope, name);
-        computed.is_some_and(|(_, cond)| cond.is_some()) || self.is_kept(scope, name)
+        let mut expr = expr;
+        for _ in 0..=ALIASES {
+            let Expr::Name(name) = expr else { break };
+            match self.computed_as(scope, name) {
+                Some((value, None)) => expr = value,
+                Some((_, Some(_))) => return true,
+                None => break,
+            }
+        }
+        false
     }
 
     /// Whether a name is that of a computed instance whose value is worked
@@ -512,9 +518,12 @@ impl Lowerer<'_> {
         let (value, cond) = self.computed_as(scope, name)?;
         let cond = cond?;
         let among = std::mem::take(&mut scope.among);
-        let holds = self.num(scope, cond);
-        let holds = once(scope, holds);
+        let holds = self.its_if(scope, name, cond);
         scope.among = among;
+        let holds = match holds {
+            Ok(holds) => once(scope, holds),
+            Err(construct) => return Some(self.bad(scope, construct)),
+        };
         let which = Expr::Member(Box::new(value.clone()), WHICH.into());
         let which = self.only_when(scope, &holds, |own, scope| {
             own.expanded(scope, name, &which, None)
@@ -527,6 +536,9 @@ impl Lowerer<'_> {
         let known = |known: &&Known| known.value == *expr && known.holds(scope);
         if let Some(known) = scope.made.iter().find(known) {
             return known.place.clone();
+        }
+        if let Some(place) = self.just_handed(scope, expr) {
+            return place;
         }
         if !self.spend(&scope.at, 1) {
             return nowhere();
@@ -549,6 +561,34 @@ impl Lowerer<'_> {
             scope.made.push(Known { value, last, place });
         }
         place
+    }
+
+    /// Where a value is that depends on where the stream is, when the
+    /// structure being read was handed it: it is made once for all that this
+    /// is handed.
+    fn just_handed(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Place> {
+        if scope.handed.is_empty() || !self.may_wander(expr) {
+            return None;
+        }
+        if !self.spend(&scope.at, scope.handed.len()) {
+            return None;
+        }
+        let around = Some(scope.wanders.around());
+        let (always, when) = (scope.alone.is_none(), self.when(scope));
+        let part = |asked: &str| {
+            let asked = member(expr, asked);
+            let is = |known: &&Handed| {
+                let soon = known.when <= when && (known.always || !always);
+                known.around == around && soon && known.value == asked
+            };
+            let known = scope.handed.iter().find(is)?;
+            Some((known.number.clone(), known.sure.clone()))
+        };
+        let ((start, sure), (size, _)) = (part(BEGIN)?, part(BYTES)?);
+        if sure != num(1) {
+            scope.demand(sure, Vec::new());
+        }
+        Some((start, size))
     }
 
     fn placed(&mut self, scope: &mut Scope, mut expr: &Expr) -> Place {
@@ -647,20 +687,21 @@ impl Lowerer<'_> {
         };
         scope.expanding.pop();
         match self.is_kept(scope, name) {
-            true => self.kept_from_there(scope, name, place, mark),
+            true => self.kept_from_there(scope, name, place, (mark, cond.is_none())),
             false => place,
         }
     }
 
     /// Keeps where the value of a computed instance is that depends on where
     /// the stream is: what was written for it since `mark` runs where it is
-    /// named, when nothing has given it a value yet.
+    /// named, when nothing has given it a value yet. `always` says that it
+    /// then has one: that it has no `if`.
     fn kept_from_there(
         &mut self,
         scope: &mut Scope,
         name: &str,
         place: Place,
-        mark: (usize, usize),
+        (mark, always): ((usize, usize), bool),
     ) -> Place {
         let part = |of: &str| format!("{name}: {of}");
         let start = scope.hold(Some(&part(BEGIN)));
@@ -672,8 +713,11 @@ impl Lowerer<'_> {
         let is = |one: &Instance| one.id == name;
         let instances = &self.nodes[scope.ty].ty.instances;
         if let Some(index) = instances.iter().position(is) {
+            if let Some(construct) = self.made_first(scope, index, always) {
+                self.refuse(scope, construct);
+            }
             self.asked_again(scope, index);
-            if scope.tried {
+            if scope.tried || scope.wanders.unused() {
                 self.asked_perhaps(scope, index);
             }
         }

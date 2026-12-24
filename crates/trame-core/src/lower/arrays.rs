@@ -27,6 +27,7 @@ use super::paths::{
 use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
+use super::wandering::ELSEWHERE;
 use super::{Asked, Lowerer, unsupported};
 
 /// How many elements may be read again to read one again, itself included.
@@ -401,6 +402,18 @@ impl<'a> Lowerer<'a> {
         }
         let before = matches!(pick, Pick::At(index) if is_before(index));
         let last = matches!(pick, Pick::Last);
+        // The number that is kept of the element that was read last is
+        // looked at where it is taken.
+        let latest = array.of.is_none()
+            && match stage {
+                Stage::Again => false,
+                Stage::Before => before || last,
+                Stage::After | Stage::Past => last,
+            };
+        let so = |own: &Self, scope: &Scope| match &member {
+            Some(member) if !latest => own.is_element_so(scope, &array, member),
+            _ => true,
+        };
         match stage {
             Stage::Again if before || last => return self.previous(scope, &array, member),
             Stage::Again => {
@@ -418,6 +431,9 @@ impl<'a> Lowerer<'a> {
         }
         if let Some(value) = self.handed_element(scope, &array, &pick, &rest) {
             return value;
+        }
+        if !so(self, scope) {
+            return self.bad(scope, ELSEWHERE);
         }
         self.again_at(scope, array, &pick, (member, None))
     }

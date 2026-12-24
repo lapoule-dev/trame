@@ -2,6 +2,7 @@
 //! library before any file is read.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
@@ -9,9 +10,10 @@ use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::{Lowered, bytes_for};
 use crate::model::tree::Tree;
 use crate::model::{
-    Attr, Enum, Extent, Instance, InstanceBody, Library, Process, Repeat, Size, Type, What,
+    Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
 };
 use crate::prim::{Kind, Prim};
+use crate::typing::{self, Typing};
 
 /// What is known of the computed instances of a library before any file is
 /// read.
@@ -33,6 +35,9 @@ pub struct Known {
     holders: Vec<Option<usize>>,
     /// What the parameters of the first structure are given.
     given: Vec<Value>,
+    /// The sides of a `?:` that are floats where the other is an integer,
+    /// each with the type that writes it.
+    floats: HashSet<(usize, String)>,
 }
 
 impl Known {
@@ -40,7 +45,7 @@ impl Known {
     /// Nothing when none of its types has a computed instance.
     pub fn of(library: &Library, lowered: &Lowered) -> Option<Known> {
         let tree = Tree::new(library);
-        let mut known = Known::named_in(&tree);
+        let mut known = Known::named_in(library, &tree);
         if !known.computes.contains(&true) {
             return None;
         }
@@ -58,7 +63,7 @@ impl Known {
 
     /// The same, over data that no plan is known to have read.
     pub fn alone(library: &Library) -> Known {
-        Known::named_in(&Tree::new(library))
+        Known::named_in(library, &Tree::new(library))
     }
 
     /// The same, for files whose first type is given these values for its
@@ -78,8 +83,11 @@ impl Known {
         self.given.get(index)
     }
 
-    fn named_in(tree: &Tree) -> Known {
-        let mut known = Known::default();
+    fn named_in(library: &Library, tree: &Tree) -> Known {
+        let mut known = Known {
+            floats: float_sides(library, tree),
+            ..Known::default()
+        };
         let mut instances: HashMap<&str, Vec<&Instance>> = HashMap::new();
         let (mut asked, mut moved) = (Vec::new(), Vec::new());
         for node in tree.nodes() {
@@ -108,6 +116,12 @@ impl Known {
         known
     }
 
+    /// Whether an expression of a type is the side of a `?:` that is a
+    /// float where the other is an integer.
+    fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
+        !self.floats.is_empty() && self.floats.contains(&(ty, expr.to_string()))
+    }
+
     pub(super) fn computes(&self, ty: usize) -> bool {
         self.computes.get(ty).copied().unwrap_or(false)
     }
@@ -133,6 +147,47 @@ impl Known {
     pub(super) fn holder(&self, field: usize) -> Option<usize> {
         self.holders.get(field).copied().flatten()
     }
+}
+
+/// The sides of the conditionals of a library that are floats where the
+/// other is an integer: whichever is taken, it is then a float.
+fn float_sides(library: &Library, tree: &Tree) -> HashSet<(usize, String)> {
+    let typing = OnceCell::new();
+    let is_float = |ty: usize, side: &Expr| {
+        expr::writes_float(side).unwrap_or_else(|| {
+            let typing = typing.get_or_init(|| Typing::of(library));
+            matches!(
+                typing.kind(&typing::Scope::of(ty), side),
+                Ok(typing::Kind::Float)
+            )
+        })
+    };
+    let mut found = HashSet::new();
+    for (ty, node) in tree.nodes().iter().enumerate() {
+        let fields = node.ty.seq.iter().flat_map(|attr| asked_by(attr).all());
+        let mut left: Vec<&Expr> = fields.collect();
+        left.extend(node.ty.instances.iter().flat_map(asked_by_instance));
+        while let Some(part) = left.pop() {
+            if let Expr::Ternary(_, one, other) = part {
+                match (is_float(ty, one), is_float(ty, other)) {
+                    (true, false) => _ = found.insert((ty, one.to_string())),
+                    (false, true) => _ = found.insert((ty, other.to_string())),
+                    _ => {}
+                }
+            }
+            left.extend(part.parts());
+        }
+    }
+    found
+}
+
+/// Whether a number is a float.
+pub(super) fn is_float(number: Number) -> bool {
+    let kind = match number {
+        Number::Exact(prim) => prim.kind(),
+        Number::Default { kind, .. } => kind,
+    };
+    kind == Kind::Float
 }
 
 /// The names that some expressions may ask for, through instances or not, and
@@ -470,6 +525,11 @@ const STREAM_OF: &str = "stream (`_io`)";
 const SIZE_OF: &str = "size of a type";
 
 impl<S: Source> Env for Scope<'_, '_, S> {
+    fn is_float(&self, expr: &Expr) -> bool {
+        let known = &self.values.known;
+        expr::writes_float(expr).unwrap_or_else(|| known.is_float_side(self.from(), expr))
+    }
+
     fn name(&self, name: &str) -> Evaluated {
         match (name, self.at.index) {
             ("null", _) if self.said => Ok(Value::Obj(NOTHING)),

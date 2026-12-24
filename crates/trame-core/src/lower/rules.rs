@@ -28,6 +28,7 @@ use crate::prim::Order;
 use super::bits::Entered;
 use super::divisions::guard;
 use super::scope::{It, Scope};
+use super::wandering::Where;
 use super::{Key, Lowerer};
 
 impl<'a> Lowerer<'a> {
@@ -127,6 +128,7 @@ impl<'a> Lowerer<'a> {
             handed: Vec::new(),
             made: Vec::new(),
             alone: None,
+            wanders: Where::default(),
         };
         self.enter(&mut scope, entered);
         let mut body = match &ty.endian {
@@ -208,6 +210,7 @@ impl<'a> Lowerer<'a> {
     fn seq(&mut self, scope: &mut Scope, ty: &'a Type) -> Op {
         let path = self.nodes[scope.ty].path.clone();
         let mut ops = Vec::new();
+        scope.is_begun();
         // Where each field stands in a byte.
         let stands = self.stands(scope.ty, scope.key.2);
         for (index, attr) in ty.seq.iter().enumerate() {
@@ -228,6 +231,7 @@ impl<'a> Lowerer<'a> {
         // may ask.
         scope.bits = None;
         scope.read = ty.seq.len();
+        scope.is_read();
         for (index, instance) in ty.instances.iter().enumerate() {
             let InstanceBody::Read { .. } = instance.body else {
                 continue;

@@ -147,6 +147,34 @@ pub trait Env {
     fn lists_are_bytes(&self) -> bool {
         false
     }
+
+    /// Whether an expression that is not worked out would give a float: the
+    /// side of a `?:` that is not taken, when the other gave an integer. By
+    /// itself, the way it is written says it.
+    fn is_float(&self, expr: &Expr) -> bool {
+        writes_float(expr) == Some(true)
+    }
+}
+
+/// Whether an expression gives a float, when the way it is written says it:
+/// nothing where that depends on what it names.
+pub fn writes_float(expr: &Expr) -> Option<bool> {
+    let (mut left, mut says) = (vec![expr], Some(false));
+    while let Some(part) = left.pop() {
+        match part {
+            Expr::Float(_) => return Some(true),
+            Expr::Unary(UnOp::Neg, of) => left.push(of),
+            Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b)
+            | Expr::Ternary(_, a, b) => left.extend([&**a, &**b]),
+            Expr::Name(_)
+            | Expr::Member(..)
+            | Expr::Call(..)
+            | Expr::Index(..)
+            | Expr::Cast(..) => says = None,
+            _ => {}
+        }
+    }
+    says
 }
 
 pub fn eval(expr: &Expr, env: &dyn Env) -> Result<Value, EvalError> {
@@ -188,10 +216,14 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         }
         Expr::Binary(op, a, b) => binary(*op, seen(a)?, seen(b)?)?,
         Expr::Ternary(cond, a, b) => {
-            if truth("?:", seen(cond)?)? {
-                sub(a)?
-            } else {
-                sub(b)?
+            let (taken, other) = match truth("?:", seen(cond)?)? {
+                true => (a, b),
+                false => (b, a),
+            };
+            // An integer or a float is a float, whichever it is.
+            match sub(taken)? {
+                Value::Int(whole) if env.is_float(other) => Value::Float(whole as f64),
+                value => value,
             }
         }
         Expr::Member(base, name) => {

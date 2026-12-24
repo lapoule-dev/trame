@@ -357,7 +357,7 @@ impl Lowerer<'_> {
         let ty = scope.ty;
         let for_good = self.later.given.contains(&(ty, value.to_string()));
         self.later.giving_again = wanted(value).filter(|_| !for_good);
-        let worked_out = self.handed(scope, ty, value, value);
+        let worked_out = self.given_back(scope, ty, value);
         self.later.giving_again = None;
         worked_out
     }
@@ -446,7 +446,8 @@ impl Lowerer<'_> {
     /// Whether working out a value where the rule being written stands
     /// would read an instance that cannot be read yet: one that is being
     /// read, or that is read with a field that is not read yet, with the
-    /// array being read, or with another such instance.
+    /// array being read, or with another such instance. So does one that
+    /// depends on where the stream is, and that nothing asked for yet.
     ///
     /// It looks at how the value is written, and at `left` instances at
     /// most, each as many times as it is named: past that it says that
@@ -498,6 +499,12 @@ impl Lowerer<'_> {
         match left.get().checked_sub(1) {
             Some(fewer) => left.set(fewer),
             None => return true,
+        }
+        // One that depends on where the stream is when it is first asked
+        // for: that is the end, when nothing asked for it before.
+        let known = scope.done.contains(&index);
+        if !known && self.still_wanders(scope.ty, index, &scope.done) {
+            return true;
         }
         let deeper = |value: &Expr| self.waits(scope, value, true, left);
         match &ty.instances[index].body {

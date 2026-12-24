@@ -18,6 +18,7 @@ use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip,
 use super::process::decodes;
 use super::refusals::NEVER;
 use super::scope::{Handed, It, Scope};
+use super::wandering::ELSEWHERE;
 use super::{Asked, Key, Lowerer};
 
 /// Kaitai works an instance out when it is first asked for: here that may
@@ -116,7 +117,9 @@ impl Lowerer<'_> {
         let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
+            let around = self.hands(scope, None, narrowed);
             let value = self.argument(scope, (callee, param), arg);
+            self.has_handed(scope, around);
             scope.flush(&mut before);
             given.push(value);
         }
@@ -128,15 +131,20 @@ impl Lowerer<'_> {
         // Which of them is where the stream of the callee starts.
         let mut start = None;
         scope.expanding.push(INSIDE.into());
-        for need in self.needs.get(&key).cloned().unwrap_or_default() {
+        let needs = self.needs.get(&key).cloned().unwrap_or_default();
+        for (place, need) in needs.into_iter().enumerate() {
             scope.among = self.among_of(callee, &need);
             let before_it = self.handing(scope, callee, &need);
+            // What a string or bytes that are an argument are asked is
+            // worked out as any argument is.
+            let of = self.may_wander(&need).then_some((key, place));
+            let around = self.hands(scope, of, narrowed);
             if narrowed && anchor(&need) == "_io" {
                 start = Some(given.len());
             }
             let (written, slots) = (before.len(), scope.borrowed());
             let idle = self.idle(scope, callee, &need);
-            let around = std::mem::replace(&mut scope.alone, idle);
+            let outer = std::mem::replace(&mut scope.alone, idle);
             let value = match anchor(&need) {
                 FOR_VALUES => self.for_values(scope),
                 // What an element uses in no value it gives back, it has
@@ -158,9 +166,10 @@ impl Lowerer<'_> {
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.handed(scope, callee, &need, &need),
             };
+            self.has_handed(scope, around);
             self.handed_on(before_it);
             scope.flush(&mut before);
-            if let Some(alone) = std::mem::replace(&mut scope.alone, around) {
+            if let Some(alone) = std::mem::replace(&mut scope.alone, outer) {
                 scope.unless(alone, slots, &mut before, written);
             }
             scope.among.clear();
@@ -309,10 +318,13 @@ impl Lowerer<'_> {
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
         let among = scope.among.clone();
+        // One that depends on where the stream is may not be the same where
+        // it is worked out at another time, or may not be asked for.
+        let wandering = self.may_wander(expr).then(|| scope.wanders.around());
         let is = |known: &Handed| {
             let worth = among.is_empty() || known.among == among;
             let soon = known.when <= when && (known.always || !always);
-            known.value == *expr && worth && soon
+            known.value == *expr && worth && soon && known.around == wandering
         };
         let known = scope.handed.iter().position(is);
         let compared = known.map_or(scope.handed.len(), |at| at + 1);
@@ -369,6 +381,7 @@ impl Lowerer<'_> {
                     sure: sure.clone(),
                     always,
                     when,
+                    around: wandering,
                 });
             };
             if let Some((other, number)) = beside.filter(|_| !late) {
@@ -446,6 +459,9 @@ impl Lowerer<'_> {
             let kind = scope.kind(field);
             scope.demand(slot(kind).is(code), Vec::new());
         }
+        if !self.is_still_so(scope, field, &asked) {
+            return self.bad(scope, ELSEWHERE);
+        }
         self.kept_of(scope, field, asked)
     }
 
@@ -512,11 +528,12 @@ impl Lowerer<'_> {
         // It is looked for among those the rule is given already: a step
         // for each that it is compared with.
         let needs = self.needs.entry(scope.key).or_default();
-        let known = needs.iter().position(|need| *need == value);
-        let compared = known.map_or(needs.len(), |at| at + 1);
+        let (count, known) = (needs.len(), needs.iter().position(|need| *need == value));
+        let compared = known.map_or(count, |at| at + 1);
         if !self.spend(&scope.at, compared) {
             return num(0);
         }
+        self.asks_where(scope, known.unwrap_or(count), &value);
         if let Some(index) = known {
             return slot(params + index);
         }

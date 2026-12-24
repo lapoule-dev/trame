@@ -794,13 +794,11 @@ impl<'a> Lowerer<'a> {
                 let exprs = said_first(attr);
                 asked.extend(exprs.flat_map(|expr| self.always_asked(ty, expr)));
             }
-            asked.retain(|index| some.contains(index));
+            // One that two of them ask for is read for the first.
+            let mut seen = HashSet::new();
+            asked.retain(|index| some.contains(index) && seen.insert(*index));
             let mut last: Option<usize> = None;
             for index in asked {
-                if last == Some(index) || known[&index] != Ok(Stands::Before { field, last: None })
-                {
-                    continue;
-                }
                 let inside = last.is_some_and(|last| self.ends_in_a_byte(ty, last));
                 let stands = match inside && !self.instance_closes(ty, index) {
                     true => Err(IN_A_BYTE),

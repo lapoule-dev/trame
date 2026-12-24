@@ -1,0 +1,549 @@
+//! Instances that depend on where a stream is, asked for by another
+//! structure than their own.
+//!
+//! Kaitai works an instance out when it is first asked for and keeps it:
+//! one that names `_io.pos` is where its stream stands then. In its own
+//! structure a plan does the same, at the place that asks. From outside, a
+//! plan knows two places only: a structure gives back what is so where its
+//! sequence ends, and is handed what is so where it starts. Kaitai has
+//! the same number:
+//!
+//! - of a structure that asked for the instance while it was read, or that
+//!   has bytes of its own: its stream then stays where its sequence left it;
+//! - of any other, asked by what comes right after it, before anything is
+//!   read: the next field, or the condition that ends a repetition. Once it
+//!   is asked there whatever the file says, it is known from there on;
+//! - of a structure above, asked before anything is read of the one that
+//!   asks, or by one that has bytes of its own: they are passed over by then.
+//!
+//! Asked from anywhere else, it is refused: which number Kaitai has depends
+//! on what was read since.
+//!
+//! What a rule asks, and where, is learnt from one pass to the next as
+//! what it is given and gives back is.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::expr::Expr;
+use crate::model::{Instance, InstanceBody, What};
+use crate::plan::{Num, Op};
+
+use super::arrays::Array;
+use super::process::decodes;
+use super::scope::Scope;
+use super::unplaced::{Said, said};
+use super::values::Sort;
+use super::{Asked, Key, Lowerer, Node};
+
+/// What is refused of an instance that another structure asks for.
+pub(super) const ELSEWHERE: &str =
+    "instance/that depends on where the stream is, asked for from another structure once it moved";
+
+/// What is refused of an instance that is read, when what asks for it may
+/// be reached once the field is begun, or once its bytes are passed over.
+pub(super) const BEGUN: &str =
+    "instance/that depends on where the stream is, asked for by a field that is begun";
+
+/// What is known of the instances that depend on where a stream is.
+#[derive(Default)]
+pub(super) struct Wandering {
+    /// The names of those that may, whichever type they are of. None in a
+    /// description that never asks where a stream is.
+    names: HashSet<String>,
+    /// Whether an instance does, by its type and its place in it.
+    known: RefCell<HashMap<(usize, usize), bool>>,
+
+    // What is learnt from one pass to the next.
+    /// What a type gives back that is so where its sequence ends, and
+    /// nothing asked for before: as the type and the value it writes.
+    late: HashSet<(usize, String)>,
+    /// What a rule is given and asks for first once it has read something:
+    /// as the rule and the place of the value among those it is given.
+    once_moved: HashSet<(Key, usize)>,
+    /// What a rule is given and asks for whatever the file says.
+    sure: HashSet<(Key, usize)>,
+}
+
+/// When what is being written is worked out.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum When {
+    /// Where it is written.
+    #[default]
+    Here,
+    /// Once the bytes of the field are passed over.
+    Passed,
+    /// Once some of the structure that asks is read.
+    Moved,
+}
+
+/// The part of a [`Scope`] that says when things are asked for.
+#[derive(Default)]
+pub(super) struct Where {
+    /// The instances that were asked for while the sequence was read, once
+    /// it is read whole.
+    ended: Option<BTreeSet<usize>>,
+    /// Whether what is being given back is so where the sequence ends, and
+    /// nothing asked for it before.
+    late: bool,
+    /// What was asked of structures right where they ended, each with its
+    /// field, and whether it was of every element of an array.
+    settled: Vec<(usize, Asked, bool)>,
+    /// The strings and the bytes that are made from where the stream is and
+    /// were asked for whatever the file says.
+    made: BTreeSet<usize>,
+    /// What the rule is given that it asked for before it read anything.
+    at_start: BTreeSet<usize>,
+    when: When,
+    /// What writes the instances that a round of the repetition being
+    /// written read, once it is over.
+    pub(super) once_over: Vec<Op>,
+    /// For a value handed to a structure: whether that asks for it whatever
+    /// the file says.
+    used: Option<bool>,
+}
+
+impl Where {
+    /// Whether what is being written may be used by nothing: a value handed
+    /// to a structure that may not ask for it.
+    pub(super) fn unused(&self) -> bool {
+        self.used == Some(false)
+    }
+
+    /// When what is being written is worked out, and whether it is used.
+    pub(super) fn around(&self) -> Around {
+        Around(self.when, self.used)
+    }
+
+    /// Whether it is a value handed to a structure that asks for it.
+    pub(super) fn used(&self) -> bool {
+        self.used == Some(true)
+    }
+}
+
+impl Scope {
+    /// Whether what is being written is what the rule gives back.
+    pub(super) fn gives_back(&self) -> bool {
+        self.wanders.ended.is_some() && self.reading.is_none()
+    }
+
+    /// Says that the sequence of the type starts: for each byte order that
+    /// it may be read in.
+    pub(super) fn is_begun(&mut self) {
+        self.wanders.ended = None;
+    }
+
+    /// Says that the sequence of the type is read.
+    pub(super) fn is_read(&mut self) {
+        self.wanders.ended = Some(self.done.clone());
+    }
+
+    /// Whether what is being written is asked for whatever the file says.
+    fn surely(&self) -> bool {
+        !(self.perhaps || self.tried || self.leaving || self.wanders.unused())
+    }
+}
+
+/// The names of the instances that may depend on where a stream is: those
+/// that say so, and those that name one of them, whatever its type.
+fn by_name(nodes: &[Node]) -> HashSet<String> {
+    let mut namers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut left = Vec::new();
+    for one in nodes.iter().flat_map(|node| &node.ty.instances) {
+        let parts = written_with(one).into_iter();
+        let mut parts: Vec<&Expr> = parts.map(|(part, _)| part).collect();
+        while let Some(part) = parts.pop() {
+            match part {
+                Expr::Member(of, name) if is_where(of, name) => left.push(one.id.as_str()),
+                Expr::Name(name) | Expr::Member(_, name) => {
+                    namers.entry(name).or_default().push(&one.id);
+                }
+                _ => {}
+            }
+            parts.extend(part.parts());
+        }
+    }
+    let mut names = HashSet::new();
+    while let Some(name) = left.pop() {
+        if names.insert(name.to_string()) {
+            left.extend(namers.get(name).into_iter().flatten());
+        }
+    }
+    names
+}
+
+/// What an instance is written with, and whether `_io` stands there where
+/// it does for whoever asks: in the position and the condition, and in every
+/// key of one that is read in another stream, as `_io` is still that of its
+/// type.
+fn written_with(one: &Instance) -> Vec<(&Expr, bool)> {
+    match &one.body {
+        InstanceBody::Value { value, cond, .. } => {
+            let both = [value].into_iter().chain(cond);
+            both.map(|part| (part, true)).collect()
+        }
+        InstanceBody::Read { pos, io, attr } => {
+            let place = pos.iter().chain(io).map(|part| (part, true));
+            let inside = said(attr).into_iter();
+            let own = io.is_none();
+            let inside = inside.map(|(when, part)| (part, !own || when == Said::Cond));
+            place.chain(inside).collect()
+        }
+    }
+}
+
+impl Wandering {
+    pub(super) fn of(nodes: &[Node]) -> Wandering {
+        Wandering {
+            names: by_name(nodes),
+            ..Wandering::default()
+        }
+    }
+
+    /// Whether a value names an instance that may depend on where a stream
+    /// is.
+    fn roams(&self, value: &Expr) -> bool {
+        let mut left = match self.names.is_empty() {
+            true => Vec::new(),
+            false => vec![value],
+        };
+        while let Some(part) = left.pop() {
+            match part {
+                Expr::Name(name) | Expr::Member(_, name) if self.names.contains(name) => {
+                    return true;
+                }
+                _ => left.extend(part.parts()),
+            }
+        }
+        false
+    }
+}
+
+impl Lowerer<'_> {
+    /// Whether an instance depends on where the stream is when it is first
+    /// asked for: by its value, by its position or its condition, or by
+    /// another instance that does, of its type or of a structure that its
+    /// type reads. One of a structure that is named in another way is taken
+    /// to, when any of that name does.
+    pub(super) fn wanders(&self, ty: usize, index: usize) -> bool {
+        if self.wandering.names.is_empty() {
+            return false;
+        }
+        if let Some(known) = self.wandering.known.borrow().get(&(ty, index)) {
+            return *known;
+        }
+        let found = self.finds_where(ty, index, &BTreeSet::new());
+        let mut known = self.wandering.known.borrow_mut();
+        known.insert((ty, index), found);
+        found
+    }
+
+    /// Whether an instance still does, once these of its type are worked
+    /// out: they no longer change.
+    pub(super) fn still_wanders(&self, ty: usize, index: usize, done: &BTreeSet<usize>) -> bool {
+        self.wanders(ty, index) && self.finds_where(ty, index, done)
+    }
+
+    fn finds_where(&self, ty: usize, index: usize, done: &BTreeSet<usize>) -> bool {
+        let of = ty;
+        let (mut left, mut seen) = (vec![(ty, index)], HashSet::from([(ty, index)]));
+        while let Some((ty, index)) = left.pop() {
+            let mut parts = written_with(&self.nodes[ty].ty.instances[index]);
+            while let Some((part, before)) = parts.pop() {
+                let one = match part {
+                    Expr::Member(of, name) if before && is_where(of, name) => return true,
+                    Expr::Member(of, name) if self.wandering.names.contains(name) => {
+                        match self.struct_named(ty, of) {
+                            Some(inner) => self.instance_named(inner, name).map(|at| (inner, at)),
+                            None => return true,
+                        }
+                    }
+                    Expr::Name(name) => self.instance_named(ty, name).map(|at| (ty, at)),
+                    _ => None,
+                };
+                let one = one.filter(|(inner, at)| *inner != of || !done.contains(at));
+                left.extend(one.filter(|one| seen.insert(*one)));
+                parts.extend(part.parts().into_iter().map(|part| (part, before)));
+            }
+        }
+        false
+    }
+
+    /// The instance of a type that a name is, when no parameter and no field
+    /// has it.
+    fn instance_named(&self, ty: usize, name: &str) -> Option<usize> {
+        let this = self.nodes[ty].ty;
+        let shadowed = this.params.iter().any(|param| param.id == name)
+            || this.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
+        let index = this.instances.iter().position(|one| one.id == name)?;
+        (!shadowed).then_some(index)
+    }
+
+    /// The type of the structure that names lead to, through fields that
+    /// hold one each: nothing when that is not known.
+    fn struct_named(&self, ty: usize, named: &Expr) -> Option<usize> {
+        let (of, name) = match named {
+            Expr::Name(name) => (ty, name),
+            Expr::Member(of, name) => (self.struct_named(ty, of)?, name),
+            _ => return None,
+        };
+        let mut seq = self.nodes[of].ty.seq.iter();
+        let field = seq.position(|attr| attr.id.as_ref() == Some(name));
+        let field = field.or_else(|| self.instance_at(of, name))?;
+        self.read_by(of, field)
+    }
+
+    /// Says that what is given back names an instance that was read before:
+    /// that is what it is wherever it is asked for, when the sequence asked
+    /// for it, and not when another value that is given back did.
+    pub(super) fn asked_late(&self, scope: &mut Scope, index: usize) {
+        let ended = scope.wanders.ended.as_ref();
+        if scope.reading.is_none()
+            && let Some(ended) = ended
+            && !ended.contains(&index)
+            && self.still_wanders(scope.ty, index, ended)
+        {
+            scope.wanders.late = true;
+        }
+    }
+
+    /// Whether an instance that is read is so where it is named, and not
+    /// before the field, because it depends on where the stream is by then:
+    /// nothing where it cannot be written.
+    pub(super) fn read_in_place(
+        &self,
+        scope: &mut Scope,
+        index: usize,
+        in_line: bool,
+    ) -> Result<bool, &'static str> {
+        if !self.still_wanders(scope.ty, index, &scope.done) {
+            return Ok(false);
+        }
+        if let Some(construct) = self.first_named(scope) {
+            return Err(construct);
+        }
+        let begun = !scope.ahead && !scope.gives_back();
+        let own = scope.home.is_none() && scope.again.is_none();
+        let unsure = scope.leaving || scope.perhaps || scope.tried || scope.doubt.is_some();
+        match begun || scope.wanders.when == When::Passed {
+            true if unsure || in_line || !own || scope.wanders.when != When::Here => Err(BEGUN),
+            begun => Ok(begun),
+        }
+    }
+
+    /// Looks at when an instance that depends on where the stream is, and
+    /// that nothing asked for yet, is worked out. Gives why it is refused,
+    /// when it is.
+    pub(super) fn first_named(&self, scope: &mut Scope) -> Option<&'static str> {
+        if scope.gives_back() {
+            scope.wanders.late = true;
+        }
+        (scope.wanders.when == When::Moved).then_some(ELSEWHERE)
+    }
+
+    /// The same for a string or bytes, that are kept from where they are
+    /// made: `always` says that they are, wherever they are asked for.
+    pub(super) fn made_first(
+        &self,
+        scope: &mut Scope,
+        index: usize,
+        always: bool,
+    ) -> Option<&'static str> {
+        if scope.wanders.made.contains(&index) {
+            return None;
+        }
+        // Another value that is given back was not asked for before either.
+        if always && scope.surely() && !scope.gives_back() {
+            scope.wanders.made.insert(index);
+        }
+        self.first_named(scope)
+    }
+
+    /// Whether the value that the structure of a field gave back is the one
+    /// that Kaitai has here.
+    pub(super) fn is_still_so(&self, scope: &mut Scope, field: usize, asked: &Asked) -> bool {
+        if !self.is_late(scope.ty, field, asked) || is_settled(scope, field, asked, false) {
+            return true;
+        }
+        let own = field == scope.place() && scope.index.is_some();
+        let giving = scope.gives_back();
+        let there = match own {
+            // The element that was just read, or the one before the element
+            // about to be.
+            true => scope.added || scope.ahead,
+            // What comes after the first round is further on.
+            false => {
+                let round = scope.index.is_some() && !scope.surely();
+                scope.read == field + 1 && (scope.ahead || giving) && !round
+            }
+        };
+        let elsewhere = scope.home.is_some() || scope.again.is_some();
+        let moved = scope.wanders.when != When::Here || self.takes_unplaced(scope.ty);
+        if !there || elsewhere || moved {
+            return false;
+        }
+        if giving {
+            scope.wanders.late = true;
+        } else if scope.surely() && (!own || scope.added) {
+            scope.wanders.settled.push((field, asked.clone(), own));
+        }
+        true
+    }
+
+    /// The same for an element of an array that is read again, seen as one
+    /// type or as the only one it can be: `member` is what it is asked for.
+    pub(super) fn is_element_so(&self, scope: &Scope, array: &Array, member: &Expr) -> bool {
+        let Some(asked) = self.asked_of(array.owner, array.field, member) else {
+            return true;
+        };
+        let here = array.of.is_none();
+        !self.is_late(array.owner, array.field, &asked)
+            || here && is_settled(scope, array.field, &asked, true)
+    }
+
+    /// Whether what the structure of a field gives back is what was so where
+    /// it ended, and its stream goes on.
+    fn is_late(&self, owner: usize, field: usize, (callee, value): &Asked) -> bool {
+        if self.wandering.late.is_empty() {
+            return false;
+        }
+        let attr = self.attr_at(owner, field);
+        let shared = attr.extent.is_none() && !decodes(attr);
+        shared && self.wandering.late.contains(&(*callee, value.to_string()))
+    }
+
+    /// Asks for an argument that names a structure of one type among others:
+    /// nothing says here where it was read, so what asks for it from another
+    /// field is refused. Gives whether the argument is one.
+    pub(super) fn asks_unseen(&mut self, scope: &mut Scope, arg: &Expr) -> bool {
+        let (ty, name) = match arg {
+            Expr::Name(name) => (scope.ty, name),
+            Expr::Member(of, name) => match self.sort_here(scope, of) {
+                Sort::Structure(ty) => (ty, name),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let seq = &self.nodes[ty].ty.seq;
+        let field = seq.iter().position(|attr| attr.id.as_ref() == Some(name));
+        let Some(field) = field.or_else(|| self.instance_at(ty, name)) else {
+            return false;
+        };
+        let read_there = field.checked_sub(seq.len());
+        if !matches!(self.attr_at(ty, field).what, What::Switch(_)) {
+            return false;
+        }
+        if let Some(index) = read_there.filter(|index| self.wanders(ty, *index)) {
+            match arg {
+                Expr::Name(_) if scope.done.contains(&index) => {}
+                Expr::Name(_) => self.asked_perhaps(scope, index),
+                _ => self.refuse(scope, ELSEWHERE),
+            }
+        }
+        true
+    }
+
+    /// Works out what a type gives back, where its sequence ends, and keeps
+    /// whether nothing asked for it before.
+    pub(super) fn given_back(&mut self, scope: &mut Scope, ty: usize, give: &Expr) -> Num {
+        scope.wanders.late = false;
+        let value = self.handed(scope, ty, give, give);
+        if scope.wanders.late {
+            let given = (ty, give.to_string());
+            self.changed |= self.wandering.late.insert(given);
+        }
+        value
+    }
+
+    /// Notes where the rule being written asks for what it is given, by its
+    /// place among what it is.
+    pub(super) fn asks_where(&mut self, scope: &mut Scope, place: usize, value: &Expr) {
+        if !self.wandering.roams(value) {
+            return;
+        }
+        let known = (scope.key, place);
+        let sure = scope.surely() && scope.wanders.ended.is_none();
+        if sure {
+            self.changed |= self.wandering.sure.insert(known);
+        }
+        let here = scope.read == 0
+            && scope.ahead
+            && scope.wanders.when == When::Here
+            && scope.wanders.ended.is_none()
+            && !self.takes_unplaced(scope.ty);
+        if here && sure {
+            scope.wanders.at_start.insert(place);
+        } else if !(here && scope.index.is_none() || scope.wanders.at_start.contains(&place)) {
+            self.changed |= self.wandering.once_moved.insert(known);
+        }
+    }
+
+    /// Starts working out what a rule is given, by its place among what it
+    /// is, or an argument that is written: `passed` says that the bytes it
+    /// is read in are found first. Gives what was so, for
+    /// [`Lowerer::has_handed`].
+    pub(super) fn hands(
+        &self,
+        scope: &mut Scope,
+        given: Option<(Key, usize)>,
+        passed: bool,
+    ) -> Around {
+        let around = scope.wanders.around();
+        let moved = given.is_some_and(|given| self.wandering.once_moved.contains(&given));
+        scope.wanders.when = match around.0 {
+            When::Here if passed => When::Passed,
+            When::Here if moved => When::Moved,
+            around => around,
+        };
+        let unused = around.1 == Some(false);
+        // An argument is worked out whatever the structure does with it.
+        let sure = given.is_none_or(|given| self.wandering.sure.contains(&given));
+        scope.wanders.used = Some(sure && !unused);
+        around
+    }
+
+    pub(super) fn has_handed(&self, scope: &mut Scope, around: Around) {
+        (scope.wanders.when, scope.wanders.used) = (around.0, around.1);
+    }
+
+    /// What `write` writes, worked out once the bytes of the field are
+    /// passed over: what its numbers need is put before the next operation,
+    /// and not before the field.
+    pub(super) fn once_read<T>(
+        &mut self,
+        scope: &mut Scope,
+        write: impl FnOnce(&mut Self, &mut Scope) -> T,
+    ) -> T {
+        let around = std::mem::replace(&mut scope.wanders.when, When::Passed);
+        let ahead = std::mem::replace(&mut scope.ahead, false);
+        let written = write(self, scope);
+        (scope.wanders.when, scope.ahead) = (around, ahead);
+        written
+    }
+
+    /// Whether a value handed or given back names what may not be the same
+    /// each time it is worked out.
+    pub(super) fn may_wander(&self, value: &Expr) -> bool {
+        self.wandering.roams(value)
+    }
+}
+
+/// When what was being written was worked out, and whether it is used.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Around(When, Option<bool>);
+
+/// Whether a value was asked of the structure of a field where it ended:
+/// of each of them when it is an array and `every` says so.
+fn is_settled(scope: &Scope, field: usize, asked: &Asked, every: bool) -> bool {
+    let mut settled = scope.wanders.settled.iter();
+    settled.any(|(at, of, each)| *at == field && of == asked && (*each || !every))
+}
+
+/// Whether a member is one of a stream that changes as it is read.
+pub(super) fn is_where(of: &Expr, name: &str) -> bool {
+    let stream = match of {
+        Expr::Name(stream) | Expr::Member(_, stream) => stream,
+        _ => return false,
+    };
+    stream == "_io" && matches!(name, "pos" | "eof")
+}

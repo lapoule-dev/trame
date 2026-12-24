@@ -365,10 +365,10 @@ types:
 
 #[test]
 fn a_computed_place_is_worked_out_where_it_is_asked_for() {
-    // After the field for what checks it, at each round for what ends a
-    // repetition, where the structure ends for the one that holds it, at
-    // its position for an instance. Before a repetition, it is the same for
-    // all its rounds.
+    // After the field for what checks it, after the first round for what
+    // ends a repetition, where the structure ends for the one that holds it,
+    // at its position for an instance. Before a repetition, it is the same
+    // for all its rounds.
     let source = described(
         "
 seq:
@@ -411,10 +411,11 @@ types:
 ",
     );
     assert_eq!(
-        data(&source, &[1, 9, 9, 4, 0, 7, 8, 9]),
-        r#"{"a":1,"many":[9,9,4],"part":{"b":0},"x":"07","twice":["08","09"],"far":"09"}"#
+        data(&source, &[1, 9, 9, 2, 0, 7, 8, 9]),
+        r#"{"a":1,"many":[9,9,2],"part":{"b":0},"x":"07","twice":["08","09"],"far":"09"}"#
     );
-    assert_eq!(data(&source, &[0, 9, 9, 4, 0, 7, 8, 9]), "no match");
+    assert_eq!(data(&source, &[1, 9, 9, 4, 0, 7, 8, 9]), "no match");
+    assert_eq!(data(&source, &[0, 9, 9, 2, 0, 7, 8, 9]), "no match");
 }
 
 #[test]

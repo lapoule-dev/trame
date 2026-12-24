@@ -18,22 +18,26 @@
 //! A computed instance that depends on where the stream is keeps the value
 //! it has where it is first asked for. Named where it may not be reached,
 //! it is worked out there only if it is, and a slot says whether it was:
-//! whoever names it next works it out if nothing had asked for it. One
-//! that is read, or that such an instance asks for, is read before the
-//! field in any case: another field that names it is refused, as where it
-//! would be read depends on what the first one asked.
+//! whoever names it next works it out if nothing had asked for it. The same
+//! is done of one that is first named once its field is begun, as in
+//! `valid` or `repeat-until`: it is worked out there, once, and kept for the
+//! rounds and the fields that follow. One that is read, or that such an
+//! instance asks for, is read before the field in any case: another field
+//! that names it is refused, as where it would be read depends on what the
+//! first one asked. Named once the field is begun, it is read there where
+//! that is reached for certain, and refused otherwise.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::expr::Expr;
-use crate::model::{Attr, InstanceBody, Repeat};
+use crate::model::{Attr, Repeat};
 use crate::plan::build::{case, set, slot, switch_or};
 use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::fields::nothing;
 use super::scope::Scope;
-use super::unplaced::{Said, said};
+use super::wandering::is_where;
 
 /// What is refused of an instance that depends on where the stream is.
 const UNSETTLED: &str =
@@ -129,6 +133,15 @@ impl Lowerer<'_> {
         slot(kept)
     }
 
+    /// Runs what reads an instance where it is named, the first time that
+    /// is reached.
+    pub(super) fn first_here(&mut self, scope: &mut Scope, ops: impl IntoIterator<Item = Op>) {
+        let known = scope.take();
+        let work = ops.into_iter().chain([set(known, 1)]).collect();
+        let once = switch_or(slot(known), [case(0, Op::Seq(work))], nothing());
+        scope.before.push(once);
+    }
+
     /// Says that an instance was asked for by what may not be reached, when
     /// it is not the same wherever it is first asked for.
     pub(super) fn asked_perhaps(&self, scope: &mut Scope, index: usize) {
@@ -145,47 +158,6 @@ impl Lowerer<'_> {
         if first.is_some_and(|first| *first != scope.read) {
             self.refuse(scope, UNSETTLED);
         }
-    }
-
-    /// Whether an instance depends on where the stream is when it is first
-    /// asked for: by its value, by its position or its condition, or by
-    /// another instance of its type that does.
-    fn wanders(&self, ty: usize, index: usize) -> bool {
-        let this = self.nodes[ty].ty;
-        let shadowed = |name: &str| {
-            this.params.iter().any(|param| param.id == name)
-                || this.seq.iter().any(|attr| attr.id.as_deref() == Some(name))
-        };
-        let (mut left, mut seen) = (vec![index], BTreeSet::from([index]));
-        while let Some(index) = left.pop() {
-            // What is said of an instance, and whether that is worked out
-            // before its position is gone to.
-            let mut parts: Vec<(&Expr, bool)> = match &this.instances[index].body {
-                InstanceBody::Value { value, cond, .. } => [value]
-                    .into_iter()
-                    .chain(cond)
-                    .map(|one| (one, true))
-                    .collect(),
-                InstanceBody::Read { pos, io, attr } => {
-                    let place = pos.iter().chain(io).map(|one| (one, true));
-                    let inside = said(attr).into_iter();
-                    let inside = inside.map(|(when, one)| (one, when == Said::Cond));
-                    place.chain(inside).collect()
-                }
-            };
-            while let Some((part, before)) = parts.pop() {
-                match part {
-                    Expr::Member(of, name) if before && is_where(of, name) => return true,
-                    Expr::Name(name) if shadowed(name) => {}
-                    Expr::Name(name) => {
-                        let one = this.instances.iter().position(|one| one.id == *name);
-                        left.extend(one.filter(|one| seen.insert(*one)));
-                    }
-                    _ => parts.extend(part.parts().into_iter().map(|part| (part, before))),
-                }
-            }
-        }
-        false
     }
 }
 
@@ -217,13 +189,4 @@ pub(super) fn says_where(expr: &Expr) -> bool {
         left.extend(expr.parts());
     }
     false
-}
-
-/// Whether a member is one of a stream that changes as it is read.
-fn is_where(of: &Expr, name: &str) -> bool {
-    let stream = match of {
-        Expr::Name(stream) | Expr::Member(_, stream) => stream,
-        _ => return false,
-    };
-    stream == "_io" && matches!(name, "pos" | "eof")
 }

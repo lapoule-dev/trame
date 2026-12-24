@@ -231,20 +231,22 @@ impl Lowerer<'_> {
             Process::Custom { name, args } => {
                 return self.function(scope, name, args, passes, before);
             }
-            Process::Xor(key) => match self.bytes_of(scope, key) {
-                Some(mut decoder) => {
-                    let place = match &mut decoder {
-                        Some(Decoder::XorAt { pos, len }) => vec![pos, len],
-                        _ => Vec::new(),
-                    };
-                    past_the_bytes(scope, passes, place, before);
-                    return decoder;
+            Process::Xor(key) => {
+                match self.once_read(scope, |own, scope| own.bytes_of(scope, key)) {
+                    Some(mut decoder) => {
+                        let place = match &mut decoder {
+                            Some(Decoder::XorAt { pos, len }) => vec![pos, len],
+                            _ => Vec::new(),
+                        };
+                        past_the_bytes(scope, passes, place, before);
+                        return decoder;
+                    }
+                    None => key,
                 }
-                None => key,
-            },
+            }
             Process::Rol(by) | Process::Ror(by) => by,
         };
-        let mut value = self.num(scope, key);
+        let mut value = self.once_read(scope, |own, scope| own.num(scope, key));
         past_the_bytes(scope, passes, vec![&mut value], before);
         Some(match attr.process {
             Some(Process::Xor(_)) => Decoder::Xor(value),
@@ -263,10 +265,11 @@ impl Lowerer<'_> {
         passes: Op,
         before: &mut Vec<Op>,
     ) -> Option<Decoder> {
-        let args: Vec<_> = args
-            .iter()
-            .map(|arg| self.function_arg(scope, arg, "process"))
-            .collect();
+        let args: Vec<_> = self.once_read(scope, |own, scope| {
+            let each = args.iter();
+            each.map(|arg| own.function_arg(scope, arg, "process"))
+                .collect()
+        });
         let mut args: Vec<Given> = args.into_iter().collect::<Option<_>>()?;
         let values = args.iter_mut().flat_map(Given::nums_mut).collect();
         past_the_bytes(scope, passes, values, before);
