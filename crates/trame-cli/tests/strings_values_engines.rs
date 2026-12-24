@@ -970,3 +970,86 @@ fn an_element_of_a_list_is_the_value_written_there() {
     }
     all_came(answers, 100);
 }
+
+#[test]
+fn a_choice_is_the_first_of_its_cases_that_is_the_same_value() {
+    const TEXT_CASES: &[&str] = &[
+        r#""12""#,
+        "s",
+        "d",
+        "n.to_s",
+        "(s + d)",
+        r#"b.to_s("ISO-8859-1")"#,
+        "s.substring(0, 2)",
+        r#"(n > 0 ? s : "zz")"#,
+        r#"[s, d, "3"][n]"#,
+    ];
+    const BYTE_CASES: &[&str] = &[
+        "b",
+        "[0x31, 0x32, 0x33]",
+        r#"s.to_b("UTF-8")"#,
+        r#"n.to_s.to_b("ASCII")"#,
+        "[b, [0x33]][n - 1]",
+    ];
+    let mut answers = [0; 5];
+    for (at, cases) in [TEXT_CASES, BYTE_CASES].into_iter().enumerate() {
+        for on in cases {
+            for (first, one) in cases.iter().enumerate() {
+                // Three cases, and a default written before the last.
+                let next = |by: usize| cases[(first + by) % cases.len()];
+                let tried = [*one, next(1), next(3)];
+                if tried.iter().all(|case| case.starts_with(['"', '['])) {
+                    continue;
+                }
+                let quoted = |expr: &str| format!("'{expr}'");
+                let source = format!(
+                    "{HEAD}  - id: x\n    type:\n      switch-on: {}\n      cases:\n        \
+                     {}: mark(1)\n        {}: mark(2)\n        _: mark(0)\n        {}: mark(3)\n\
+                     types:\n  mark:\n    params:\n      - id: p\n        type: u1\n    seq:\n      \
+                     - id: at\n        size: p\n",
+                    quoted(on),
+                    quoted(tried[0]),
+                    quoted(tried[1]),
+                    quoted(tried[2]),
+                );
+                let parsers = parsers(&source);
+                for file in &FILES {
+                    let names = Names {
+                        file,
+                        handed: Vec::new(),
+                    };
+                    let is = |case: &&str| {
+                        let same = parse(&format!("{on} == {case}")).unwrap();
+                        match eval(&same, &names) {
+                            Ok(Value::Bool(same)) => Some(same),
+                            Ok(other) => panic!("{other:?}"),
+                            Err(_) => None,
+                        }
+                    };
+                    // The value is worked out before any case is, and what
+                    // follows the case that it is is not looked at.
+                    let there = eval(&parse(on).unwrap(), &names).is_ok();
+                    let mut expected = there.then_some(0);
+                    for (place, case) in tried.iter().enumerate().take(usize::from(there) * 3) {
+                        match is(case) {
+                            Some(false) => continue,
+                            Some(true) => expected = Some(place + 1),
+                            None => expected = None,
+                        }
+                        break;
+                    }
+                    let found = agreed(&parsers, &[&file.bytes()[..], b"abc"].concat());
+                    let text = ["", "61", "6162", "616263"];
+                    let data = expected.map(|at| format!(r#""x":{{"at":"{}"}}}}"#, text[at]));
+                    match (&found, &data) {
+                        (Some(found), Some(data)) if found.ends_with(data.as_str()) => {}
+                        (None, None) => {}
+                        _ => panic!("{found:?} {expected:?} {at}\n{source}"),
+                    }
+                    answers[expected.unwrap_or(4)] += 1;
+                }
+            }
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 10), "{answers:?}");
+}

@@ -72,17 +72,21 @@ impl Lowerer<'_> {
         let found = scope.borrow();
         for (place, when) in cases().enumerate() {
             let number = place as i64 + 1;
-            if place == 0 {
-                let is = self.is_case(scope, (on, &once), when);
-                scope.before.push(set(found, is));
-                continue;
-            }
-            let open = slot(found).is(0);
-            let is = self.only_when(scope, &open, |own, scope| {
-                own.is_case(scope, (on, &once), when)
-            });
-            let is = under(is, &open) & open;
-            scope.before.push(set(found, slot(found) + is * number));
+            let since = (scope.busy.len(), scope.made.len());
+            let is = match place {
+                0 => self.is_case(scope, (on, &once), when),
+                _ => {
+                    let open = slot(found).is(0);
+                    let is = self.only_when(scope, &open, |own, scope| {
+                        own.is_case(scope, (on, &once), when)
+                    });
+                    let is = under(is, &open) & open;
+                    slot(found) + is * number
+                }
+            };
+            scope.before.push(set(found, is));
+            // The slots of one case are free for the next: a rule has few.
+            scope.give_back_all(since);
         }
         let mut numbers = 1..;
         let keys = whens.iter().map(|when| when.and_then(|_| numbers.next()));
@@ -111,7 +115,14 @@ impl Lowerer<'_> {
                 let value = self.num(scope, on);
                 On::Number(once(scope, value))
             }
-            false => On::Written,
+            false => {
+                // A value that is made is made once, before any case is
+                // worked out.
+                if self.is_value(scope, on).is_some() && self.made_here(scope, on) {
+                    self.place_of(scope, on);
+                }
+                On::Written
+            }
         }
     }
 
