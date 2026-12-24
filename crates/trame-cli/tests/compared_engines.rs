@@ -52,8 +52,12 @@ fn input(n: u16) -> Vec<u8> {
 fn parsers(source: &str) -> Result<[Parser; 2], String> {
     let root = check_alone(source).unwrap_or_else(|wrong| panic!("{wrong}\n{source}"));
     let library = Library::alone(root);
-    let functions =
-        Functions::new().with("same", |_| Ok(Box::new(|bytes: &[u8]| Ok(bytes.to_vec()))));
+    let functions = Functions::new()
+        .with("same", |_| Ok(Box::new(|bytes: &[u8]| Ok(bytes.to_vec()))))
+        .with("said", |args| {
+            let said: Vec<String> = args.iter().map(|arg| format!("{arg:?}")).collect();
+            Ok(Box::new(move |_: &[u8]| Ok(said.join(" ").into_bytes())))
+        });
     let of = |engine| {
         let parser = Parser::new_with(&library, &[], engine, &functions);
         parser.map_err(|error| error.to_string())
@@ -533,5 +537,53 @@ fn a_float_that_has_no_name_is_asked_for_as_it_is_read() {
         let source = format!("{SEQ}  - {field}\n{TYPES}{INSTANCES}");
         let read = read(&parsers(&source).unwrap(), &input(2));
         assert_eq!(read != "no match", matches, "{field}: {read}");
+    }
+}
+
+/// What is decoded may be `contents`, which is then what the bytes decode
+/// to, and a choice between strings and what is decoded.
+#[test]
+fn contents_are_decoded_and_a_string_of_a_choice_is_not() {
+    let z = |field: &str| {
+        let source = format!("{SEQ}  - {{id: z, {field}}}\n{TYPES}{INSTANCES}");
+        let read = read(&parsers(&source).unwrap(), &input(2));
+        match (&*read, member(&read, "z")) {
+            ("no match", _) => read,
+            (_, value) => value.unwrap_or("no value").to_string(),
+        }
+    };
+    // The bytes are `zyxw`.
+    for (field, value) in [
+        ("contents: [0x7b, 0x78], process: xor(1)", "\"7b78\""),
+        ("contents: [0x7b, 0x79], process: xor(1)", "no match"),
+        ("contents: 'zy', process: xor(1)", "no match"),
+        ("contents: 'zyxw', process: same", "\"7a797877\""),
+        // It is all that they decode to.
+        ("contents: 'Int(1)', process: said(1)", "\"496e74283129\""),
+        ("contents: 'Int(1', process: said(1)", "no match"),
+        ("contents: [0x7b], process: xor(1), if: n == 3", "no value"),
+        (
+            "contents: [0x7b], process: xor(1 + _index), repeat: expr, repeat-expr: 2",
+            "[\"7b\",\"7b\"]",
+        ),
+        (
+            "size: 2, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}",
+            "\"zy\"",
+        ),
+        (
+            "size: 2, process: xor(1), type: {switch-on: n, cases: {3: str, _: sub}}",
+            "{\"q\":123,\"pe\":124}",
+        ),
+        (
+            "size: 2, process: xor(1), type: {switch-on: n, cases: {3: str, 4: sub}}",
+            "\"7b78\"",
+        ),
+        (
+            "size: 4, terminator: 0x78, process: xor(1), \
+             type: {switch-on: n, cases: {2: strz, _: sub}}",
+            "\"zy\"",
+        ),
+    ] {
+        assert_eq!(z(field), value, "{field}");
     }
 }

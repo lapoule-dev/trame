@@ -2137,6 +2137,20 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "122"),
     },
+    Whole {
+        name: "process/on contents",
+        seq: "  - {id: z, contents: [123], process: xor(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b""#),
+    },
+    Whole {
+        name: "process/on a string",
+        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2763,21 +2777,7 @@ const LEFT: &[Whole] = &[
     // and a stream as the objects they are; what a function written in Rust would
     // be handed is still to be decided, and `same` does not look.
     // The bytes are decoded, then compared.
-    Whole {
-        name: "process/on contents",
-        seq: "  - {id: z, contents: [123], process: xor(1)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7b""#),
-    },
     // Among the types of a choice, a string is read as it stands.
-    Whole {
-        name: "process/on a string",
-        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}}",
-        types: "",
-        instances: "",
-        given: ("z", r#""z""#),
-    },
     Whole {
         name: "expr/an array of integers handed as one of floats",
         seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
