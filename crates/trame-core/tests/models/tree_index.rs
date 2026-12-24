@@ -15,21 +15,15 @@
 //! which of its type parameters it reads as the tree of a syntax.
 
 use std::cell::Cell;
-use std::time::Instant;
 
 use trame_core::expr::Expr;
 use trame_core::hash::Hash;
-use trame_core::lower::lower;
 use trame_core::model::check::{Fault, Step, Wrong, faults};
-use trame_core::model::deps::{Deps, Place};
-use trame_core::model::hash::Hashes;
+use trame_core::model::deps::Place;
 use trame_core::model::tree::{MAX_LOOKED_FROM, Tree};
-use trame_core::model::{
-    Attr, Codec, Extent, Layer, Level, Library, Number, Size, Text, Type, What,
-};
+use trame_core::model::{Attr, Codec, Extent, Layer, Level, Library, Number, Size, Type, What};
 use trame_core::prim::Prim;
 use trame_testing::drawn::{Choices, drawn};
-use trame_testing::threads::in_time;
 
 use crate::written::{path, structure as user};
 use trame_testing::tag;
@@ -971,165 +965,4 @@ fn what_is_given_is_held_to_what_its_own_composite_reads_as_a_tree() {
     };
     assert_eq!(expected.len(), 4);
     assert_eq!(faults(&Tree::new(&library)), expected);
-}
-
-/// So many types beside each other, each of which gives a byte to a
-/// composite that reads it.
-fn giving(count: usize) -> Library {
-    let composite = Type {
-        type_params: vec!["item".into()],
-        seq: vec![held("item")],
-        ..named("one", vec![])
-    };
-    let mut library = Library::alone(Type::default());
-    let hash = library.define(composite);
-    let one = |at: usize| Type {
-        seq: vec![given(hash, vec![byte()])],
-        ..named(&name(at), vec![])
-    };
-    library.roots[0] = named("r", (0..count).map(one).collect());
-    library
-}
-
-// In time.
-
-fn found_in_time(library: Library) -> Vec<Fault> {
-    in_time(move || faults(&Tree::new(&library)))
-}
-
-/// Libraries are checked in a time that grows as they do, each type in the
-/// same time however many there are: eight times as many take about eight
-/// times as long. Were all of them gone over for each it would be
-/// sixty-four. A busy machine weighs on both, so once in a few is enough.
-fn in_proportion(library: impl Fn(usize) -> Library) {
-    let time = |count: usize| {
-        let library = library(count);
-        let start = Instant::now();
-        assert_eq!(found_in_time(library), []);
-        start.elapsed()
-    };
-    let times = (0..6).map(|_| (time(1_000), time(8_000)));
-    let mut seen = Vec::new();
-    for (few, many) in times {
-        if many < 24 * few {
-            return;
-        }
-        seen.push((few, many));
-    }
-    panic!("{seen:?}");
-}
-
-#[test]
-fn many_types_are_checked_in_time() {
-    // Beside each other, each of which reads the last, which is the
-    // furthest to find one by one, or a type that is not there.
-    in_proportion(|count| beside(count, |_| name(count - 1)));
-    in_proportion(|count| beside(count, |_| "nowhere".into()));
-    // Each given to a composite.
-    in_proportion(giving);
-}
-
-// Measures.
-
-/// What something gives, and how long it took to give it.
-fn timed<T>(run: impl FnOnce() -> T) -> (T, String) {
-    let start = Instant::now();
-    let given = std::hint::black_box(run());
-    let ms = start.elapsed().as_secs_f64() * 1e3;
-    (given, format!("{ms:.1} ms"))
-}
-
-/// The numbers of types that are measured: those `TREE_INDEX_SIZES` gives,
-/// with commas between them, or five that double.
-fn sizes() -> Vec<usize> {
-    let sizes = std::env::var("TREE_INDEX_SIZES").unwrap_or("1600,3200,6400,12800,25600".into());
-    sizes.split(',').map(|size| size.parse().unwrap()).collect()
-}
-
-/// Prints how long each thing that looks names up takes on types beside
-/// each other. It checks nothing: `cargo test --release -p trame-core
-/// --test models -- --ignored --nocapture times_on_types`.
-#[test]
-#[ignore = "a measure: it prints times and checks nothing"]
-fn times_on_types_beside_each_other() {
-    type Read = fn(usize, usize) -> String;
-    let shapes: [(&str, Read); 3] = [
-        ("each reads the next", |at, count| name((at + 1) % count)),
-        ("each reads the last", |_, count| name(count - 1)),
-        ("each reads a name that is not there", |_, _| {
-            "nowhere".into()
-        }),
-    ];
-    println!("| Types | What each reads | Tree | Deps | Hashes | Check | Lowering |");
-    println!("|---:|---|---:|---:|---:|---:|---:|");
-    for count in sizes() {
-        for (shape, read) in shapes {
-            let library = beside(count, |at| read(at, count));
-            let (tree, built) = timed(|| Tree::new(&library));
-            let (_, deps) = timed(|| Deps::of(&tree));
-            let (_, hashes) = timed(|| Hashes::of(&tree));
-            let (_, check) = timed(|| faults(&tree));
-            let (_, lowering) = timed(|| lower(&library).is_ok());
-            println!("| {count} | {shape} | {built} | {deps} | {hashes} | {check} | {lowering} |");
-        }
-    }
-}
-
-/// Prints how long the check takes on one choice of many alternatives,
-/// where no name is looked up among many. It checks nothing: `cargo test
-/// --release -p trame-core --test models -- --ignored --nocapture
-/// times_of_the_check_on_a_choice`.
-#[test]
-#[ignore = "a measure: it prints times and checks nothing"]
-fn times_of_the_check_on_a_choice() {
-    let literal = |at: usize| Attr::new(What::Magic(format!("{at:06}").into_bytes()));
-    let choice = |alternatives: Vec<Attr>| Attr::new(What::Text(Text::Choice(alternatives)));
-    // One choice of so many fixed bytes, none of which starts another.
-    let literals = |count: usize| {
-        let root = Type {
-            seq: vec![choice((0..count).map(literal).collect())],
-            ..named("r", vec![])
-        };
-        Library::alone(root)
-    };
-    // One choice of so many types, each of which reads its own bytes.
-    let types = |count: usize| {
-        let one = |at: usize| Type {
-            seq: vec![literal(at)],
-            ..named(&name(at), vec![])
-        };
-        let root = Type {
-            seq: vec![choice((0..count).map(|at| user(&name(at))).collect())],
-            ..named("r", (0..count).map(one).collect())
-        };
-        Library::alone(root)
-    };
-    let shapes: [(&str, &dyn Fn(usize) -> Library); 2] =
-        [("fixed bytes", &literals), ("types", &types)];
-    println!("| Alternatives | Each is | Check |");
-    println!("|---:|---|---:|");
-    for count in sizes() {
-        for (shape, library) in shapes {
-            let library = library(count);
-            let tree = Tree::new(&library);
-            let (_, check) = timed(|| faults(&tree));
-            println!("| {count} | {shape} | {check} |");
-        }
-    }
-}
-
-/// Prints how long the check takes on many uses of a composite that is
-/// given a type. It checks nothing: `cargo test --release -p trame-core
-/// --test models -- --ignored --nocapture times_of_the_check_on_types`.
-#[test]
-#[ignore = "a measure: it prints times and checks nothing"]
-fn times_of_the_check_on_types_given() {
-    println!("| Types that each give a byte to a composite | Check |");
-    println!("|---:|---:|");
-    for count in sizes() {
-        let library = giving(count);
-        let tree = Tree::new(&library);
-        let (_, check) = timed(|| faults(&tree));
-        println!("| {count} | {check} |");
-    }
 }

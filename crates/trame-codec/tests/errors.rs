@@ -3,9 +3,8 @@
 mod common;
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
 
-use common::{data, decoded, encoded, error, in_time, noise, rows};
+use common::{data, decoded, encoded, error, noise, rows};
 use trame_codec::{Codec, Error, Knob, Refused, Settings, Wrong, decode, encode};
 use trame_testing::drawn::drawn;
 use trame_testing::tag;
@@ -453,51 +452,6 @@ fn a_bomb_of_zstandard_is_stopped_whatever_window_it_states() {
     let frame = runs(5);
     let read = decoded(Codec::Zstd, &frame, 5 * BLOCK);
     assert!(read == Ok((frame.len(), vec![b'w'; 5 * BLOCK])));
-}
-
-/// How long each of two calls takes: the shortest of many, taken in turn,
-/// so that a busy machine weighs on both.
-fn shortest(mut calls: [&mut dyn FnMut(); 2]) -> [Duration; 2] {
-    let mut shortest = [Duration::MAX; 2];
-    for _ in 0..25 {
-        for (call, shortest) in calls.iter_mut().zip(&mut shortest) {
-            let start = Instant::now();
-            call();
-            *shortest = start.elapsed().min(*shortest);
-        }
-    }
-    shortest
-}
-
-/// The decoder makes room for four times its input, then for twice as much
-/// each time the room is full: what holds hundreds of times its size is
-/// read in a few turns, in about the time one turn takes. With room for two
-/// bytes more each time, it takes ten times as long and more.
-#[test]
-fn a_stream_that_holds_much_is_read_in_few_turns() {
-    let zeros = vec![0; 256 << 10];
-    for codec in [Codec::Zlib, Codec::Gzip, Codec::Deflate] {
-        let packed = encoded(codec, &zeros, &Settings::default());
-        assert!(packed.len() < zeros.len() / 500);
-        // Bytes after a stream are not read, and count in the room that is
-        // made first: with these, it is made at once for all that comes out.
-        let mut followed = packed.clone();
-        followed.resize(zeros.len() / 4, 0);
-        let (len, used) = (zeros.len(), packed.len());
-        let ([in_turns, in_one], out) = in_time(move || {
-            // Each in a buffer of its own, which is used again.
-            let read = |input: &[u8], out: &mut Vec<u8>| {
-                assert_eq!(decode(codec, input, len, out), Ok(used));
-            };
-            let (mut grown, mut at_once) = (Vec::new(), Vec::new());
-            let mut in_turns = || read(&packed, &mut grown);
-            let mut in_one = || read(&followed, &mut at_once);
-            let times = shortest([&mut in_turns, &mut in_one]);
-            (times, [grown, at_once])
-        });
-        assert!(out[0] == zeros && out[1] == zeros);
-        assert!(in_turns < 4 * in_one, "{codec:?}: {in_turns:?} {in_one:?}");
-    }
 }
 
 #[test]

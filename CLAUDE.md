@@ -173,6 +173,12 @@ long a test may take. What each took is in `target/nextest/default/junit.xml`.
   as a plan: those are broken by hand. Run `cargo test` first: a test that
   already fails counts every break as caught.
 - A test ends on its own whatever the code does: a search has a limit.
+- No test rests on how fast the code runs, which depends on the machine
+  (decision of the maintainer, 2026-12-24). That work stays in proportion
+  is held by a count of steps, the same on every machine
+  (`Tree::new_counted`, `lower_counted`); times are measured by the
+  benches, which fail nothing. A clock only stops what never ends: minutes
+  for what takes a fraction of a second (`trame_testing::threads::in_time`).
 - Parsers and engines are tested on real bytes, not only synthetic ones.
 - Anything that recurses over untrusted input has a stated bound and a test
   that the bound is an error, not a crash.

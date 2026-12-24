@@ -16,7 +16,6 @@ use trame_core::model::{
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
 use trame_testing::model::{expr, literal, named, ty};
-use trame_testing::threads::in_time;
 
 use crate::written::{attr, structure as user, when, with};
 
@@ -313,30 +312,6 @@ fn a_type_that_reads_every_type_of_a_ring_knows_what_they_all_do() {
         types[0].seq.push(literal("a"));
         assert_eq!(all(showing("all", types)), [], "{count}");
     }
-}
-
-// In time.
-
-/// How many types the rings checked in time have. It takes a fraction of a
-/// second; when every type was read again for each thing learnt, they took
-/// minutes.
-const MANY: usize = 4000;
-
-#[test]
-fn a_ring_written_against_its_order_is_checked_in_time() {
-    let both = known(&[(true, true)]);
-    let against = ring(MANY, Last::Both);
-    let with_it: Vec<Type> = against.iter().rev().cloned().collect();
-    assert_eq!(in_time(move || all(showing("t0", against))), both);
-    assert_eq!(in_time(move || all(showing("t0", with_it))), both);
-}
-
-#[test]
-fn a_type_that_reads_every_type_of_a_ring_is_checked_in_time() {
-    assert_eq!(
-        in_time(move || all(showing("all", comb(MANY)))),
-        known(&[(true, true)])
-    );
 }
 
 // The steps.

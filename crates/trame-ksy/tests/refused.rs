@@ -11,11 +11,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use trame_ksy::check::{Fault, Refused, check_alone, check_from};
 use trame_ksy::gallery::ksy_files;
-use trame_ksy::load::{LoadError, load_from};
+use trame_ksy::load::LoadError;
 use trame_testing::directory::Directory;
 use trame_testing::files::{gallery, kaitai};
 use trame_testing::inputs::together;
@@ -336,34 +335,6 @@ fn no_description_that_means_something_is_refused() {
     };
     let dirs = [suite.join("ks_path"), gallery, suite.clone()];
     assert_eq!(refused_of(&suite, &dirs), (339, Vec::new()));
-}
-
-/// The time that reading the gallery takes, with the check and without it.
-/// It passes whatever it finds: a machine that does something else is slow.
-///
-/// ```sh
-/// cargo test --release -p trame-ksy --test refused -- --ignored --nocapture
-/// ```
-#[test]
-#[ignore = "a measure, for a build with optimisations"]
-fn how_long_the_check_of_the_gallery_takes() {
-    let Some(gallery) = gallery() else { return };
-    let files = ksy_files(&gallery).unwrap();
-    let dirs = [gallery];
-    let time = |run: &dyn Fn(&Path)| {
-        let once = |_| {
-            let start = Instant::now();
-            files.iter().for_each(|file| run(file));
-            start.elapsed()
-        };
-        (0..5).map(once).min().unwrap()
-    };
-    let read = time(&|file| drop(load_from(file, &dirs)));
-    let checked = time(&|file| drop(check_from(file, &dirs)));
-    println!(
-        "{} descriptions, the least of 5: read in {read:?}, read and checked in {checked:?}",
-        files.len()
-    );
 }
 
 /// What is told of one description, each line with neither the directory nor

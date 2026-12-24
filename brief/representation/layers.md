@@ -131,9 +131,8 @@ test, to confirm:
 - the bytes deflate writes at effort 6 for one file of the tests
   are held by their length and a hash, at two settings of memory;
 - a stream of deflate that holds hundreds of times its size is
-  read in less than four times the time of one turn. This one is
-  held by the clock alone, the shortest of 25 calls of each: the
-  break it catches changes no result, only the time.
+  read in few turns, each with twice the room of the one before:
+  what is tested is the room of each turn, and not a time.
 
 Found on the way, and not changed:
 - **at efforts 5 and 6 the bytes the encoder of deflate writes
