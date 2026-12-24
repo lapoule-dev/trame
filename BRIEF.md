@@ -4570,9 +4570,11 @@ Raised by the decision on what parsing gives (5.9):
       reads `UTF-16` and `SJIS` as point 89 says, and does not know two
       names of encodings that the compiler lets through.
 
-    **To be decided by the maintainer**: what a function in Rust is handed
-    for a structure, an array of structures or a stream, which Kaitai
-    hands as the objects they are. Three of the 92 wait for it.
+    **Decision of the maintainer (2026-12-24)**: a function in Rust is
+    handed a structure as its data, the tree that the JSON writes; an
+    array of structures as the list of these trees; a stream as its bytes
+    and the current position. Kaitai hands the objects they are. Three of
+    the 92 waited for it.
 107. **Fewer elements than none (5.2, point 48).** Kaitai counts from zero
     up to the number: a count below zero is an empty array, in every
     language it writes. trame gave up on the file. The lowering now makes
