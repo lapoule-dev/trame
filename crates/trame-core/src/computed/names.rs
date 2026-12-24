@@ -684,6 +684,11 @@ impl<S: Source> Env for Scope<'_, '_, S> {
         self.values.whole(value)
     }
 
+    /// What was not read may stand in a list, which has it as nothing.
+    fn item(&self, value: Value) -> Evaluated {
+        self.values.given(value)
+    }
+
     fn element(&self, obj: u64, index: i128) -> Option<Evaluated> {
         let values = self.values;
         let out_of = |len| Err(EvalError::IndexOutOfRange { index, len });

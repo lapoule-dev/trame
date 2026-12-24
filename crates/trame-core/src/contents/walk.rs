@@ -975,10 +975,11 @@ impl<'a> Computing<'a> {
     }
 
     fn element(&self, to: &mut Builder<'a>, item: &Value, lists: usize) -> Result<(), EvalError> {
-        match self.give(to, item, lists)? {
-            true => Ok(()),
-            false => Err(EvalError::Invalid("value of what was not read".into())),
+        // What was not read keeps its place in a list.
+        if !self.give(to, item, lists)? {
+            to.null();
         }
+        Ok(())
     }
 }
 

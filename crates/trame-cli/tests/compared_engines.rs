@@ -441,3 +441,39 @@ fn a_size_is_that_of_the_type_of_what_is_named() {
         ],
     );
 }
+
+/// What was not read keeps its place in a list, and is nothing there.
+#[test]
+fn a_list_may_hold_what_was_not_read() {
+    let more = "  pl: {value: \"pts[1]\", if: n == 9}
+  sl: {value: s, if: n == 9}
+  nl: {value: n, if: n == 9}
+  al: {value: arr, if: n == 9}
+";
+    hold(
+        more,
+        &[
+            ("[pl, pts[1]].size", "2", "2"),
+            ("[pl, pts[1]][1].x", "1", "1"),
+            ("[sl, s][1]", "\"AbcA\"", "\"AbcA\""),
+            ("[nl, 300].size", "2", "2"),
+            ("[nl, 300].last", "300", "300"),
+            ("[al, arr][1][0]", "5", "5"),
+            ("[[nl, 300], [n, 400]][0][1]", "300", "300"),
+        ],
+    );
+    let lists = [
+        ("[nl, 300]", "[null,300]"),
+        ("[sl, s]", "[null,\"AbcA\"]"),
+        ("[nl, 300][0]", ""),
+        ("[pl, pts[1]].first.x", ""),
+    ];
+    for (expr, value) in lists {
+        let source = format!(
+            "{SEQ}{TYPES}{INSTANCES}{more}  w: {{value: {}}}\n",
+            quoted(expr)
+        );
+        let data = read(&parsers(&source).unwrap(), &input(2));
+        assert_eq!(member(&data, "w").unwrap_or_default(), value, "{expr}");
+    }
+}
