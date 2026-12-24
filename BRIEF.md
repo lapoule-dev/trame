@@ -692,6 +692,17 @@ output on any machine and any thread count.
 Every traversal can be parallelised, optimised and distributed: parse,
 serialize, judging and search.
 
+Decisions of the maintainer (2026-12-24):
+
+- many files are read as fast as can be, on a scatter-gather model: the files
+  and the formats already compiled are spread over the machines as fast as
+  can be;
+- discovery can be distributed over several processes and several hosts;
+- an operator for Kubernetes is wished for, to scale out the analysis tools
+  to come.
+
+How this is read, and what it asks for, is in section 14, point 109.
+
 ### 8.5 Comparing searches
 
 Always at equal budget, with at least **10 seeds**, on formats unseen during
@@ -787,7 +798,7 @@ are finished first; discovery comes second.
 Decision of the maintainer (2026-12-23): writing files back is not needed
 now, nor for discovery. It will be done later. It was step 5 of phase 1: it
 then came after phase 2. The decision of the next day puts it after the
-optimised cores (11.3).
+optimised cores and before discovery (11.3).
 
 - **Phase 1** is M0 carried to the end: all of Kaitai's grammar read,
   every enrichment of section 5.2, the engine of section 5.8, and
@@ -840,12 +851,12 @@ Decisions of the maintainer (2026-12-24):
 - what that pass aims at is a batch of files of one format, say twenty of
   MP3, base64, JPEG or Avro: to extract them as fast as can be;
 - once the optimised cores are ready for reading, the way back is done:
-  writing the files again, as fast as can be.
+  writing the files again, as fast as can be. Writing comes before
+  discovery.
 
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
-for each format; and writing, which was to come after discovery (11.1), now
-comes before it. Of the four formats, the gallery of Kaitai describes JPEG
+for each format. Of the four formats, the gallery of Kaitai describes JPEG
 and the tags of an MP3 file. A description of its frames and one of the
 container of Avro are to be written; the records of an Avro file are
 described by the schema in its header, so what reads them is made from it.
@@ -3645,9 +3656,9 @@ Raised by the decision on what parsing gives (5.9):
     then the strings.
 82. **Without writing, until it comes (6.1, 8.0 and 11.1).** The
     maintainer decided on 2026-12-23 that writing comes after discovery.
-    On 2026-12-24 it was put right after the optimised cores (11.3), so
-    before discovery as this is read: what follows then stands only until
-    the writer is there.
+    On 2026-12-24 the maintainer put it right after the optimised cores
+    (11.3), before discovery: what follows then stands only until the
+    writer is there.
     What follows from it is a reading, to confirm:
     - gate 2 (byte-exact round trip) and gate 4 (semantic mutation) of
       the judge need a writer. Until there is one, the judge has gates 1
@@ -4623,6 +4634,27 @@ Raised by the decision on what parsing gives (5.9):
       depends on when it is asked. Where it can be told, in a stream of
       its own, it is that of the end, and in Kaitai too: the structure
       then has a stream of no byte.
+109. **Many files over many machines (5.8, 8.4 and 11.3).** Readings of the
+    decisions of 2026-12-24, to confirm:
+    - one unit of work, whatever carries it: a format named by the hash of
+      its plan, and a file, or a part of one. What it gives depends on
+      nothing else, so it may run anywhere, run twice, and its results are
+      put back in the order of the files. The same unit serves the threads
+      of one process, the processes of one host and several hosts;
+    - a compiled format goes to a host once: the host asks for it by its
+      hash, keeps it, and compiles it from the plan when nobody has it. A
+      file is not sent through the one who shares the work out when the
+      hosts can read it where it is;
+    - the order: the cores of one machine with the pass over the engine
+      (11.3), which settles what a unit is; writing; then processes and
+      hosts, before discovery, whose populations and evaluations are units
+      of the same kind;
+    - the operator comes last, and is thin: it starts and stops workers
+      that also run without it. What it runs, a batch to read or a search
+      to come, is described by a resource of its own;
+    - points 13 (who may write to the shared cache) and 14 (one version of
+      Cranelift for one run) are to be settled before a compiled format
+      goes from one host to another.
 
 ## 15. References
 
