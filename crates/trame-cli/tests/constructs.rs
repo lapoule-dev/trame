@@ -2016,6 +2016,7 @@ const ENCODINGS: &[(&str, &str, &str)] = &[
     ("koi8-r", "c1b3", "аЁ"),
     ("sjis", "88a0b1", "唖ｱ"),
 ];
+
 /// What is left: what Kaitai reads and trame does not yet, each under the
 /// name by which it is refused, where it has one. A name that is there twice
 /// says between parentheses what is meant.
@@ -2185,6 +2186,24 @@ const LEFT: &[Whole] = &[
         types: "  p: {seq: [{id: a, type: u1}, {id: i, type: p, if: a == 122}, {id: m, type: u1}], instances: {far: {pos: _parent.as<p>.m - 119, type: u1, if: a == 121}}}",
         instances: "",
         given: ("far", "65"),
+    },
+    Whole {
+        name: "expr/field that is not read yet (asked for through a structure, once it is read)",
+        seq: r"  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/_parent of a root (the first type inside itself)",
+        seq: r"  - {id: x, type: p, if: n == 2}
+  - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
+  - {id: z, type: u1, if: n == 2}",
+        types: "  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
+        instances: "",
+        given: ("z", "119"),
     },
     // What a choice of types reads is of one sort where its types are.
     Whole {
@@ -2381,6 +2400,20 @@ const LEFT: &[Whole] = &[
     Whole {
         name: "expr/bytes compared with no constant",
         seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9] == b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a computed value compared with bytes (a list of bytes, in a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n]][1] == [2]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/array: min of bytes (one of them being a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n]].min == [2]"}"#,
         types: "",
         instances: "",
         given: ("z", "122"),
@@ -2733,6 +2766,8 @@ const GAPS: &[&str] = &[
     "read: expr/the array it is in, handed while an element is read again",
     "read: expr/element that takes what cannot be named from here",
     "read: expr/field that is read later, in a structure inside itself",
+    "read: expr/field that is not read yet (asked for through a structure, once it is read)",
+    "read: expr/_parent of a root (the first type inside itself)",
     // What a choice of types reads is of one sort where its types are.
     "read: expr/field of a choice of types",
     "read: size of a choice of one type",
@@ -2762,6 +2797,8 @@ const GAPS: &[&str] = &[
     "read: encoding/cannot write a constant",
     "read: to_b in an encoding that is worked out",
     "read: expr/bytes compared with no constant",
+    "read: expr/a computed value compared with bytes (a list of bytes, in a list)",
+    "read: expr/array: min of bytes (one of them being a list)",
     "read: expr/order of bytes",
     "read: expr/a float that has no name as a value",
     "read: expr/_sizeof of what has no fixed size",
