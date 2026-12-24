@@ -137,6 +137,11 @@ impl Lowerer<'_> {
         self.sort_in(scope.ty, it, expr, &mut { LOOKS })
     }
 
+    /// What an expression is in a type, where nothing was just read.
+    pub(super) fn sort_in_type(&self, ty: usize, expr: &Expr) -> Sort {
+        self.sort_in(ty, None, expr, &mut { LOOKS })
+    }
+
     /// Whether an expression is bytes or a string, and which.
     pub(super) fn is_value(&self, scope: &Scope, expr: &Expr) -> Option<Sort> {
         let sort = self.sort_here(scope, expr);
@@ -242,8 +247,9 @@ impl Lowerer<'_> {
         }
     }
 
-    /// What a parameter is, by the type that it is given.
-    fn sort_handed(&self, ty: usize, param: &Param) -> Sort {
+    /// What a parameter is, by the type that it declares, or by what it is
+    /// handed when it declares none.
+    pub(super) fn sort_handed(&self, ty: usize, param: &Param) -> Sort {
         let one = |of: &ValueType| match of {
             ValueType::Bytes => Sort::Bytes,
             ValueType::Str => Sort::Text,
@@ -254,7 +260,13 @@ impl Lowerer<'_> {
         };
         match &param.ty {
             Some(ValueType::Array(of)) => Sort::Many(Box::new(one(of))),
-            of => of.as_ref().map_or(Sort::Other, one),
+            Some(ValueType::Any) | None => {
+                let is = |other: &Param| other.id == param.id;
+                let place = self.nodes[ty].ty.params.iter().position(is);
+                let known = place.and_then(|place| self.texts_handed.get(&(ty, place)));
+                known.cloned().unwrap_or(Sort::Other)
+            }
+            Some(of) => one(of),
         }
     }
 
@@ -354,11 +366,14 @@ impl Lowerer<'_> {
         Some(self.expanded(scope, name, &asked, cond))
     }
 
-    /// One byte of bytes that the rule being written makes, by its place.
-    /// Nothing for anything else.
+    /// One byte of bytes, by its place: of those that the rule being
+    /// written makes, or at a place that is worked out. Nothing for
+    /// anything else: whoever has the bytes says what is at a place that
+    /// is written.
     pub(super) fn byte_made(&mut self, scope: &mut Scope, base: &Expr, at: &Expr) -> Option<Num> {
-        let made = self.is_value(scope, base)? == Sort::Bytes && self.made_here(scope, base);
-        if !made {
+        if self.is_value(scope, base)? != Sort::Bytes
+            || (matches!(at, Expr::Int(_)) && !self.made_here(scope, base))
+        {
             return None;
         }
         let (start, size) = self.place_of(scope, base);
@@ -688,20 +703,40 @@ impl Lowerer<'_> {
         match self.sort_here(scope, expr) {
             Sort::Bytes => self.recipe(scope, expr),
             sort => match self.listed(scope, expr) {
-                Some(items) if items.len() <= MAX_PIECES => {
-                    let byte = |item: &Expr| Piece::Byte(self.num(scope, item));
-                    Recipe {
-                        pieces: items.iter().map(byte).collect(),
-                        ..Recipe::default()
-                    }
-                }
-                Some(_) => self.none(
-                    scope,
-                    format!("expr/bytes made of a list of more than {MAX_PIECES} numbers"),
-                ),
+                Some(items) => self.numbered(scope, &items).unwrap_or_else(|| {
+                    let list = "expr/bytes made of a list of more than";
+                    self.none(scope, format!("{list} {MAX_PIECES} pieces"))
+                }),
                 None => self.none(scope, format!("expr/{} where bytes are taken", said(&sort))),
             },
         }
+    }
+
+    /// What makes bytes of numbers that are each one of them. Nothing when
+    /// that is in more pieces than a plan makes a value of.
+    fn numbered(&mut self, scope: &mut Scope, items: &[Expr]) -> Option<Recipe> {
+        let mut pieces = Vec::new();
+        for item in items {
+            match (self.num(scope, item), pieces.last_mut()) {
+                (Num::Const(byte @ 0..=255), Some(Piece::Const(bytes))) => bytes.push(byte as u8),
+                (Num::Const(byte @ 0..=255), _) => pieces.push(Piece::Const(vec![byte as u8])),
+                (item, _) => pieces.push(Piece::Byte(item)),
+            }
+            if pieces.len() > MAX_PIECES {
+                return None;
+            }
+        }
+        Some(Recipe {
+            pieces,
+            ..Recipe::default()
+        })
+    }
+
+    /// Makes bytes of numbers that are each one of them, and says where they
+    /// are.
+    pub(super) fn bytes_among(&mut self, scope: &mut Scope, items: &[Expr]) -> Option<Place> {
+        let recipe = self.numbered(scope, items)?;
+        Some(self.made(scope, recipe))
     }
 
     /// A number as `to_s` writes it.
@@ -796,7 +831,7 @@ pub(super) fn read_in(name: Option<&str>) -> Result<Encoding, String> {
 }
 
 /// How a refusal names what an expression is.
-fn said(sort: &Sort) -> &'static str {
+pub(super) fn said(sort: &Sort) -> &'static str {
     match sort {
         Sort::Bytes => "bytes",
         Sort::Text => "a string",

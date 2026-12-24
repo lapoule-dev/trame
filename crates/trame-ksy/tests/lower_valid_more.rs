@@ -427,16 +427,15 @@ fn a_string_is_ordered_against_ascii() {
 #[test]
 fn an_order_that_cannot_be_said_is_refused_by_name() {
     let field = |about: &str, valid: &str| {
-        let more = "  - id: other\n    size: 1\n";
+        let more = "  - id: number\n    type: u1\n";
         format!("meta:\n  id: t\nseq:\n{more}  - id: foo\n{about}\n    valid:\n{valid}\n")
     };
     let text = "    size: 2\n    type: str\n    encoding: ";
-    let long = written(&[7; 65]);
     let cases: Vec<(String, String, &str)> = vec![
-        // A bound that is not a constant, or not one of the same sort.
+        // A bound that is not of the same sort.
         (
             "    size: 2".into(),
-            "      min: other".into(),
+            "      min: number".into(),
             "valid/on bytes with other than a constant",
         ),
         (
@@ -449,22 +448,6 @@ fn an_order_that_cannot_be_said_is_refused_by_name() {
             "      min: '[97]'".into(),
             "valid/on a string with other than a constant",
         ),
-        // A string against what is not ASCII.
-        (
-            format!("{text}UTF-8"),
-            "      max: '\"\u{e9}\"'".into(),
-            "valid/min or max on a string that is not ASCII",
-        ),
-        (
-            format!("{text}UTF-16LE"),
-            "      min: '\"\u{e9}\"'".into(),
-            "valid/min or max on a string that is not ASCII",
-        ),
-        (
-            format!("{text}ASCII"),
-            "      min: '\"\u{e9}\"'".into(),
-            "encoding/cannot write a constant",
-        ),
         (
             format!("{text}KOI8-U"),
             "      min: '\"a\"'".into(),
@@ -475,24 +458,21 @@ fn an_order_that_cannot_be_said_is_refused_by_name() {
             "      min: '\"a\"'".into(),
             "encoding/none for a string that is compared",
         ),
-        // A bound longer than a plan writes out.
-        (
-            "    size: 70".into(),
-            format!("      min: '{long}'"),
-            "valid/min or max of more than 64 bytes",
-        ),
     ];
     for (about, valid, expected) in cases {
         let refusals = refused(&field(&about, &valid));
         assert_eq!(refusals, [format!("t/foo: {expected}")], "{valid}");
     }
-    // The longest bound that is written out.
-    let longest = written(&[7; 64]);
-    let source = field("    size: 64", &format!("      max: '{longest}'"));
-    let input = [&[0][..], &[7; 64]].concat();
-    assert!(matches(&lowered(&source), &input));
-    let above = [&[0][..], &[7; 63], &[8]].concat();
-    assert!(!matches(&lowered(&source), &above));
+    // The longest bound that is written out, and a longer one, which the
+    // value is compared with once it is read.
+    for len in [64, 65] {
+        let most = written(&vec![7; len]);
+        let source = field(&format!("    size: {len}"), &format!("      max: '{most}'"));
+        let input = [&[0][..], &vec![7; len]].concat();
+        assert!(matches(&lowered(&source), &input));
+        let above = [&[0][..], &vec![7; len - 1], &[8]].concat();
+        assert!(!matches(&lowered(&source), &above));
+    }
 }
 
 #[test]

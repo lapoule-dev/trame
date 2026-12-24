@@ -105,15 +105,30 @@ impl File {
     }
 }
 
-impl Env for File {
+/// What the expressions of a type name: the fields of [`HEAD`], and what
+/// the type is handed. `_parent` has the fields as well.
+struct Names<'a> {
+    file: &'a File,
+    handed: Vec<(&'a str, Result<Value, EvalError>)>,
+}
+
+impl Env for Names<'_> {
     fn name(&self, name: &str) -> Result<Value, EvalError> {
+        if let Some((_, value)) = self.handed.iter().find(|(param, _)| *param == name) {
+            return value.clone();
+        }
         Ok(match name {
-            "s" => Value::Str(self.s.into()),
-            "n" => Value::Int(self.n.into()),
-            "d" => Value::Str(self.d.into()),
-            "b" => Value::Bytes(self.b.into()),
+            "s" => Value::Str(self.file.s.into()),
+            "n" => Value::Int(self.file.n.into()),
+            "d" => Value::Str(self.file.d.into()),
+            "b" => Value::Bytes(self.file.b.into()),
+            "_parent" => Value::Obj(0),
             _ => return Err(EvalError::UnknownName(name.into())),
         })
+    }
+
+    fn member(&self, _: u64, name: &str) -> Result<Value, EvalError> {
+        self.name(name)
     }
 
     fn lists_are_bytes(&self) -> bool {
@@ -121,21 +136,36 @@ impl Env for File {
     }
 }
 
-/// Reads each file with a field for each of these conditions, read only
-/// where it holds, and holds every engine to what the conditions are for
-/// the expression language: an error in one of them is no match. How many
-/// were false, true, and no match.
-fn hold_as_they_say(conds: &[String]) -> [usize; 3] {
+/// The fields of a type, one for each of these conditions, each read only
+/// where its condition holds.
+fn fields(conds: &[String], indent: &str) -> String {
     let field = |(at, cond): (usize, &String)| {
         let quoted = cond.replace('\'', "''");
-        format!("  - id: same{at}\n    size: 0\n    if: '{quoted}'\n")
+        format!("{indent}- id: same{at}\n{indent}  size: 0\n{indent}  if: '{quoted}'\n")
     };
-    let fields: String = conds.iter().enumerate().map(field).collect();
-    let parsers = parsers(&format!("{HEAD}{fields}"));
+    conds.iter().enumerate().map(field).collect()
+}
+
+/// Reads each file with a description whose fields say which of these
+/// conditions hold ([`fields`]), and holds every engine to what the
+/// conditions are for the expression language: an error in one of them is
+/// no match. `handed` are the parameters that they name, and what each is
+/// where [`HEAD`] is read. How many were false, true, and no match.
+fn holds(source: &str, handed: &[(&str, &str)], conds: &[String]) -> [usize; 3] {
+    let parsers = parsers(source);
     let written: Vec<_> = conds.iter().map(|cond| parse(cond).unwrap()).collect();
     let mut answers = [0; 3];
     for file in &FILES {
-        let each = written.iter().map(|cond| match eval(cond, file) {
+        let around = Names {
+            file,
+            handed: Vec::new(),
+        };
+        let given = |(param, arg): &(_, &str)| (*param, eval(&parse(arg).unwrap(), &around));
+        let names = Names {
+            file,
+            handed: handed.iter().map(given).collect(),
+        };
+        let each = written.iter().map(|cond| match eval(cond, &names) {
             Ok(Value::Bool(holds)) => Some(holds),
             Ok(other) => panic!("{cond} is {other:?}"),
             Err(_) => None,
@@ -144,7 +174,7 @@ fn hold_as_they_say(conds: &[String]) -> [usize; 3] {
         let data = agreed(&parsers, &file.bytes());
         let has = |data: &String, at| data.contains(&format!("\"same{at}\""));
         let found = data.map(|data| (0..conds.len()).map(|at| has(&data, at)).collect());
-        assert_eq!(found, expected, "{conds:?} of {:?}", file.s);
+        assert_eq!(found, expected, "{conds:?} of {:?}\n{source}", file.s);
         match found {
             Some(found) => found
                 .iter()
@@ -153,6 +183,12 @@ fn hold_as_they_say(conds: &[String]) -> [usize; 3] {
         }
     }
     answers
+}
+
+/// The same of conditions in the first type itself.
+fn hold_as_they_say(conds: &[String]) -> [usize; 3] {
+    let source = format!("{HEAD}{}", fields(conds, "  "));
+    holds(&source, &[], conds)
 }
 
 /// Each answer came more often than that: nothing here is empty.
@@ -319,4 +355,339 @@ fn strings_in_two_encodings_are_compared_as_text() {
         }
     }
     all_came(answers, 5);
+}
+
+/// The same of conditions on `p` in a type that is handed this for it, the
+/// parameter being declared so.
+fn hold_of_a_parameter(declared: &str, arg: &str, conds: &[String]) -> [usize; 3] {
+    let quoted = arg.replace('\'', "''");
+    let source = format!(
+        "{HEAD}  - id: taker\n    type: 'taker({quoted})'\ntypes:\n  taker:\n    params:\n      \
+         - id: p\n{declared}    seq:\n{}",
+        fields(conds, "      ")
+    );
+    holds(&source, &[("p", arg)], conds)
+}
+
+/// Strings of every sort: read, made, written, and one of two.
+const STRINGS: &[&str] = &[
+    "s",
+    "d",
+    r#""12""#,
+    "(s + d)",
+    "s.reverse",
+    "n.to_s",
+    "s.substring(0, n)",
+    r#"b.to_s("ISO-8859-1")"#,
+    "(n == 2 ? s : d)",
+    "(n < 2 ? n.to_s : d.reverse)",
+];
+
+/// Bytes of every sort.
+const BYTES: &[&str] = &[
+    "b",
+    "[0x31, 0x32, 0x33]",
+    r#"s.to_b("UTF-8")"#,
+    r#"(n == 2 ? b : d.to_b("ASCII"))"#,
+];
+
+#[test]
+fn a_string_is_handed_to_a_type() {
+    let mut answers = Vec::new();
+    for arg in STRINGS {
+        for conds in [
+            &["p.length > 2", "p.length == 2"][..],
+            &["p.to_i > 9"],
+            &["p.to_i(16) < 0x100"],
+            &[
+                r#"p == "12""#,
+                r#"p != "3""#,
+                r#""AbcA" == p"#,
+                r#"p < "3""#,
+            ],
+            &["p == _parent.s", "p != _parent.d", "p <= _parent.s"],
+            &[r#"p.reverse == "21""#, "p.reverse == p"],
+            &[r#"p.substring(0, 1) == "1""#],
+            &["p.substring(0, _parent.n) == p", "p.substring(1, 2) < p"],
+            &[r#"(p + "x").length == 3"#, r#"p + "x" == "12x""#],
+            &[r#"f"{p}-{p}" == "3-3""#, "_parent.s + p == p + _parent.s"],
+        ] {
+            let conds: Vec<String> = conds.iter().map(|cond| cond.to_string()).collect();
+            answers.push(hold_of_a_parameter("        type: str\n", arg, &conds));
+        }
+    }
+    all_came(answers, 50);
+}
+
+#[test]
+fn bytes_are_handed_to_a_type() {
+    let mut answers = Vec::new();
+    for arg in BYTES {
+        for (declared, conds) in [
+            (
+                "        type: bytes\n",
+                &["p.length > 2", "p.size == 2"][..],
+            ),
+            ("", &["p.first == 0x31", "p.last == 0x33"]),
+            ("        type: bytes\n", &["p.min < 0x31", "p.max > 0x33"]),
+            (
+                "        type: bytes\n",
+                &["p[0] == 0x31", "p[_parent.n] > 0x31"],
+            ),
+            (
+                "        type: bytes\n",
+                &[
+                    "p == [0x31, 0x32, 0x33]",
+                    "p != [0x31]",
+                    "p >= [0x31, 0x32]",
+                ],
+            ),
+            ("", &["p == _parent.b", "p != _parent.b", "p < _parent.b"]),
+            (
+                "        type: bytes\n",
+                &[r#"p.to_s("ISO-8859-1") == "123""#],
+            ),
+            ("", &[r#"p.to_s("ASCII").to_i > 9"#]),
+        ] {
+            let conds: Vec<String> = conds.iter().map(|cond| cond.to_string()).collect();
+            answers.push(hold_of_a_parameter(declared, arg, &conds));
+        }
+    }
+    all_came(answers, 10);
+}
+
+/// What the last field of a file may be held to: `_` is the field, `s`,
+/// `n`, `d` and `b` those of [`HEAD`]. Reads each file with each of these
+/// bytes after it, the field `x` having these keys and this `valid`, and
+/// holds every engine to what `cond` is for the expression language.
+fn held_to(keys: &str, valid: &str, cond: &str, last: &[(&[u8], Value)]) -> [usize; 3] {
+    let lines: String = valid.lines().map(|line| format!("    {line}\n")).collect();
+    let parsers = parsers(&format!("{HEAD}  - id: x\n{keys}{lines}"));
+    let cond = parse(cond).unwrap();
+    let mut answers = [0; 3];
+    for file in &FILES {
+        for (bytes, value) in last {
+            let names = Names {
+                file,
+                handed: vec![("_", Ok(value.clone()))],
+            };
+            // What cannot be worked out is no match, as what does not hold.
+            let expected = eval(&cond, &names).map(|value| value == Value::Bool(true));
+            let input = [file.bytes(), bytes.to_vec()].concat();
+            let found = agreed(&parsers, &input).is_some();
+            let about = format!("{valid}\nof {:?} and {value:?}", file.s);
+            assert_eq!(found, expected == Ok(true), "{about}");
+            answers[expected.map_or(2, usize::from)] += 1;
+        }
+    }
+    answers
+}
+
+/// The ways `valid` compares a field with other values, and what each says.
+fn ways(one: &str, other: &str) -> Vec<(String, String)> {
+    let quoted = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let [first, second] = [quoted(one), quoted(other)];
+    vec![
+        (format!("valid: {first}"), format!("_ == {one}")),
+        (
+            format!("valid:\n  min: {first}\n  max: {second}"),
+            format!("_ >= {one} and _ <= {other}"),
+        ),
+        (
+            format!("valid:\n  any-of: [{first}, {second}, {first}]"),
+            format!("_ == {one} or _ == {other}"),
+        ),
+        (
+            format!("valid:\n  expr: {}", quoted(&format!("_ != {one}"))),
+            format!("_ != {one}"),
+        ),
+    ]
+}
+
+#[test]
+fn a_string_is_held_to_what_a_description_makes() {
+    let long = format!("\"{}\"", "z".repeat(65));
+    let mut answers = Vec::new();
+    for encoding in ["UTF-8", "IBM437", "UTF-16LE"] {
+        let writes = Encoding::named(encoding).unwrap();
+        let texts = ["", "2", "12", "AbcA", "a\u{e9}", "\u{e9}", "zz", "zzz"];
+        let last = texts.map(|text| {
+            let bytes = writes.writings(text, 1).unwrap().remove(0);
+            (bytes, Value::Str(text.into()))
+        });
+        let last: Vec<(&[u8], Value)> = last
+            .iter()
+            .map(|(bytes, value)| (&bytes[..], value.clone()))
+            .collect();
+        let keys = format!("    type: str\n    size-eos: true\n    encoding: {encoding}\n");
+        for (one, other) in [
+            ("s", "d"),
+            ("d", r#""zz""#),
+            ("n.to_s", "(s + d)"),
+            ("s.substring(0, n)", r#""\u00e9""#),
+            (r#""\u00e9""#, &long),
+            (r#""a""#, r#"b.to_s("ASCII")"#),
+        ] {
+            for (valid, cond) in ways(one, other) {
+                answers.push(held_to(&keys, &valid, &cond, &last));
+            }
+        }
+    }
+    all_came(answers, 30);
+}
+
+#[test]
+fn bytes_are_held_to_what_a_description_makes() {
+    let long = format!("[{}]", vec!["0x33"; 65].join(", "));
+    let runs: [&[u8]; 8] = [
+        b"",
+        b"2",
+        b"12",
+        b"xyz",
+        b"333",
+        b"3333",
+        b"zz",
+        b"\x80\x41\x42",
+    ];
+    let mut answers = Vec::new();
+    // Bytes as they stand, and bytes that are decoded first.
+    for (keys, key) in [
+        ("    size-eos: true\n", 0),
+        ("    size-eos: true\n    process: xor(0x5a)\n", 0x5a),
+    ] {
+        let stand = runs.map(|run| run.iter().map(|byte| byte ^ key).collect::<Vec<_>>());
+        let last: Vec<(&[u8], Value)> = stand
+            .iter()
+            .zip(runs)
+            .map(|(bytes, run)| (&bytes[..], Value::Bytes(run.into())))
+            .collect();
+        for (one, other) in [
+            ("b", "[0x7a, 0x7a]"),
+            (r#"n.to_s.to_b("ASCII")"#, "b"),
+            ("[0x31, 0x32]", "[0x33, 0x33, 0x33]"),
+            ("[0x33]", &long),
+            // No match where it is not ASCII.
+            (r#"s.to_b("ASCII")"#, "b"),
+            (r#"d.to_b("UTF-8")"#, r#"(s + d).to_b("UTF-8")"#),
+        ] {
+            for (valid, cond) in ways(one, other) {
+                answers.push(held_to(keys, &valid, &cond, &last));
+            }
+        }
+    }
+    all_came(answers, 10);
+}
+
+#[test]
+fn bytes_that_are_decoded_are_compared_with_a_constant() {
+    let conds = [
+        "x == [0x31, 0x32]",
+        "x != [0x33]",
+        "[0x33, 0x33, 0x33] == x",
+        "x < [0x33]",
+        "x >= b",
+        "x.length == 3 and x == [0x33, 0x33, 0x33]",
+    ];
+    let conds = conds.map(String::from);
+    let mut answers = [0; 2];
+    for size in ["size: 3", "size: 4\n    pad-right: 0", "terminator: 0"] {
+        let source = format!(
+            "{HEAD}  - id: x\n    {size}\n    process: xor(0x20)\n{}",
+            fields(&conds, "  ")
+        );
+        let parsers = parsers(&source);
+        for file in &FILES {
+            for run in [b"12", &b"333"[..], b"3", b"xyz", b"4"] {
+                let mut stands: Vec<u8> = run.iter().map(|byte| byte ^ 0x20).collect();
+                match size {
+                    "size: 3" if run.len() != 3 => continue,
+                    "size: 3" => {}
+                    "terminator: 0" => stands.push(0),
+                    _ => stands.resize(4, 0),
+                }
+                let names = Names {
+                    file,
+                    handed: vec![("x", Ok(Value::Bytes(run.into())))],
+                };
+                let data = agreed(&parsers, &[file.bytes(), stands].concat()).unwrap();
+                for (at, cond) in conds.iter().enumerate() {
+                    let expected = eval(&parse(cond).unwrap(), &names);
+                    let found = data.contains(&format!("\"same{at}\""));
+                    assert_eq!(expected, Ok(Value::Bool(found)), "{cond} of {run:?}");
+                    answers[usize::from(found)] += 1;
+                }
+            }
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 100), "{answers:?}");
+}
+
+#[test]
+fn a_key_is_made_or_handed_or_in_another_structure() {
+    let text = b"warp and weft";
+    let digits =
+        |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let mut answers = [0; 2];
+    for (key, handed) in [
+        ("b", false),
+        (r#"s.to_b("UTF-8")"#, false),
+        (r#"(s + d).to_b("UTF-8")"#, false),
+        (r#"(n == 2 ? b : n.to_s.to_b("ASCII"))"#, false),
+        ("b", true),
+        ("[0x10, 0x20, 0x30]", true),
+        (r#"d.to_b("UTF-16LE")"#, true),
+    ] {
+        let quoted = key.replace('\'', "''");
+        let x = |indent: &str, key: &str| {
+            let keys = [
+                "size-eos: true".to_string(),
+                format!("process: 'xor({key})'"),
+            ];
+            let keys: String = keys
+                .iter()
+                .map(|key| format!("{indent}  {key}\n"))
+                .collect();
+            format!("{indent}- id: x\n{keys}")
+        };
+        let source = match handed {
+            true => format!(
+                "{HEAD}  - id: taker\n    type: 'taker({quoted})'\ntypes:\n  taker:\n    \
+                 params:\n      - id: p\n        type: bytes\n    seq:\n{}",
+                x("      ", "p")
+            ),
+            false => format!("{HEAD}{}", x("  ", &quoted)),
+        };
+        let parsers = parsers(&source);
+        for file in &FILES {
+            let names = Names {
+                file,
+                handed: Vec::new(),
+            };
+            let key = match eval(&parse(key).unwrap(), &names) {
+                Ok(Value::Bytes(key)) => key,
+                other => panic!("{key}: {other:?}"),
+            };
+            let keys = key.iter().cycle();
+            let stands: Vec<u8> = text
+                .iter()
+                .zip(keys)
+                .map(|(byte, key)| byte ^ key)
+                .collect();
+            // A key of no byte decodes nothing.
+            let expected = (!key.is_empty()).then(|| digits(text));
+            let input = match key.is_empty() {
+                true => [file.bytes(), text.to_vec()].concat(),
+                false => [file.bytes(), stands].concat(),
+            };
+            let found = agreed(&parsers, &input);
+            let same = match (&found, &expected) {
+                (Some(data), Some(expected)) => data.contains(&format!(r#""x":"{expected}""#)),
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(same, "{found:?} {key:?}\n{source}");
+            answers[usize::from(found.is_some())] += 1;
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 2), "{answers:?}");
 }

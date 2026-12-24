@@ -9,18 +9,19 @@ use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_PIECES, lower};
 use trame_core::model::Library;
 use trame_core::plan::{self, Op};
+use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
 
+/// A description that means something. What is refused is not held to it:
+/// a library that says more than Kaitai takes may be lowered.
 fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
+    let checked = check_alone(source);
+    Library::alone(checked.unwrap_or_else(|wrong| panic!("{wrong}\n{source}")))
 }
 
 /// What is refused of a description, or `lowered`.
 fn refused(source: &str) -> String {
-    match lower(&library(source)) {
+    match lower(&Library::alone(import(source).unwrap())) {
         Ok(_) => "lowered".into(),
         Err(refused) => {
             let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
@@ -50,6 +51,7 @@ fn makes(lowered: &Lowered) -> usize {
             Op::Many { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
+            | Op::Also(body)
             | Op::At { body, .. }
             | Op::Field { body, .. }
             | Op::Sub { body, .. } => of(body),
@@ -482,4 +484,217 @@ fn a_made_value_that_is_not_there_is_like_no_other() {
     // One that is made of itself is refused.
     let source = choosing("some == s", "  some:\n    value: (s + some).reverse\n");
     assert_eq!(refused(&source), "t/same: instance/defined by itself");
+}
+
+/// A description of a string `s`, a number `n` and bytes `b`, whose last
+/// field is read as a type that is handed this, with these types.
+fn handing(field: &str, types: &str) -> String {
+    format!(
+        "{HEAD}seq:\n  - id: s\n    type: strz\n  - id: n\n    type: u1\n  - id: b\n    \
+         size: 2\n  - id: x\n    type: '{field}'\n{types}"
+    )
+}
+
+#[test]
+fn a_parameter_is_handed_on_and_asked_from_outside() {
+    // From one type to another.
+    let on = |arg: &str| {
+        handing(
+            &format!("one({arg})"),
+            "types:\n  one:\n    params:\n      - id: p\n        type: str\n    seq:\n      \
+             - id: y\n        type: two(p)\n  two:\n    params:\n      - id: q\n        type: str\n    \
+             seq:\n      - id: same\n        size: 0\n        if: q.length == 2 and q == _root.b.to_s(\"ASCII\")\n",
+        )
+    };
+    let cases = [("s", 0), ("s.reverse", 1), ("s + \"\"", 1)];
+    for (arg, makes) in cases {
+        let found = |input: &[u8]| same(&on(arg), input);
+        let palindrome = found(b"aa\0\x01aa");
+        assert_eq!(palindrome.0, Some(true), "{arg}");
+        assert!(palindrome.1 > makes, "{arg}");
+        let straight = !arg.contains("reverse");
+        assert_eq!(found(b"ab\0\x01ab").0, Some(straight), "{arg}");
+        assert_eq!(found(b"ab\0\x01ba").0, Some(!straight), "{arg}");
+        assert_eq!(found(b"aba\0\x01ab").0, Some(false), "{arg}");
+    }
+
+    // Of a structure that was handed it.
+    let source = format!(
+        "{HEAD}seq:\n  - id: s\n    type: strz\n  - id: x\n    type: one(s.reverse)\n  \
+         - id: same\n    size: 0\n    if: 'x.p.length == 2 and x.p == \"ab\" and x.q.length == 3'\n\
+         types:\n  one:\n    params:\n      - id: p\n        type: str\n    seq:\n      \
+         - id: c\n        type: u1\n    instances:\n      q:\n        value: p + \"c\"\n"
+    );
+    assert_eq!(same(&source, b"ba\0\0").0, Some(true));
+    assert_eq!(same(&source, b"ab\0\0").0, Some(false));
+    assert_eq!(same(&source, b"baa\0\0").0, Some(false));
+    // And of the structure above.
+    let source = handing(
+        "one(s + s)",
+        "types:\n  one:\n    params:\n      - id: p\n        type: str\n    seq:\n      \
+         - id: y\n        type: two\n  two:\n    seq:\n      - id: same\n        size: 0\n        \
+         if: _parent.p.length == 4 and _parent.p == \"abab\"\n",
+    );
+    assert_eq!(same(&source, b"ab\0\x01..").0, Some(true));
+    assert_eq!(same(&source, b"ba\0\x01..").0, Some(false));
+}
+
+#[test]
+fn one_value_is_handed_for_two_parameters() {
+    let source = |first: &str, second: &str| {
+        handing(
+            "one(s.reverse, s.reverse)",
+            &format!(
+                "types:\n  one:\n    params:\n      - id: p\n        type: str\n      - id: q\n        \
+                 type: str\n    seq:\n      - id: first\n        size: 0\n        if: '{first}'\n      \
+                 - id: same\n        size: 0\n        if: '{second}'\n"
+            ),
+        )
+    };
+    // Each is compared with constants of its own.
+    let source = source(
+        r#"p == "ab" or p == "x""#,
+        r#"q == "ba" or q == "ab" or q.length == 3"#,
+    );
+    let lowered = lowered(&source);
+    // It is made once.
+    assert_eq!(makes(&lowered), 1);
+    for (s, first, second) in [
+        ("ba", true, true),
+        ("ab", false, true),
+        ("x", true, false),
+        ("xyz", false, true),
+        ("xy", false, false),
+    ] {
+        let data = data_of(&lowered, &[s.as_bytes(), b"\0\x01.."].concat());
+        assert_eq!(data.contains("first"), first, "{s}: {data}");
+        assert_eq!(data.contains("same"), second, "{s}: {data}");
+    }
+}
+
+#[test]
+fn what_is_handed_is_worked_out_past_the_bytes_that_it_is_handed_with() {
+    let source = |field: &str, ty: &str, arg: &str, same: &str| {
+        format!(
+            "{HEAD}seq:\n  - {{id: n, type: u1}}\n  - {{id: x, {field} type: 'one({arg})'}}\n\
+             types:\n  one:\n    params: [{{id: p, type: {ty}}}]\n    \
+             seq: [{{id: same, size: 0, if: 'p == {same}'}}]\n"
+        )
+    };
+    // Where the stream is then: past the bytes that are found first, and
+    // past what ends them.
+    for (field, there) in [
+        ("", 1),
+        ("size: 2,", 3),
+        ("size: 2, process: xor(1),", 3),
+        ("terminator: 0,", 4),
+        ("terminator: 0, consume: false,", 3),
+    ] {
+        for (ty, arg, wanted) in [
+            ("str", "_io.pos.to_s", format!("\"{there}\"")),
+            ("str", "\"<\" + _io.pos.to_s", format!("\"<{there}\"")),
+            (
+                "str",
+                "n == 7 ? _io.pos.to_s : \"?\"",
+                format!("\"{there}\""),
+            ),
+            (
+                "bytes",
+                "_io.pos.to_s.to_b(\"ASCII\")",
+                format!("[{}]", 48 + there),
+            ),
+        ] {
+            let read = |wanted: &str| same(&source(field, ty, arg, wanted), b"\x07ab\0cd").0;
+            assert_eq!(read(&wanted), Some(true), "{field} {arg}");
+            let other = wanted.replace(&there.to_string(), &(there + 1).to_string());
+            let other = other.replace(&(48 + there).to_string(), "48");
+            assert_eq!(read(&other), Some(false), "{field} {arg}");
+        }
+    }
+}
+
+#[test]
+fn an_argument_that_cannot_be_made_is_no_match_where_it_is_used() {
+    let source = |cond: &str| {
+        handing(
+            "one(n == 0 ? s : s.substring(0, 2), n)",
+            &format!(
+                "types:\n  one:\n    params:\n      - id: p\n        type: str\n      - id: n\n        \
+                 type: u1\n    seq:\n      - id: same\n        size: 0\n        if: '{cond}'\n"
+            ),
+        )
+    };
+    let cond = "n == 2 and p.length == 2";
+    assert_eq!(same(&source(cond), b"ab\0\x02..").0, Some(true));
+    assert_eq!(same(&source(cond), b"ab\0\x01..").0, Some(false));
+    assert_eq!(same(&source(cond), b"a\0\x02..").0, None);
+    // It is not used, and it is only said that it is not there.
+    assert_eq!(same(&source(cond), b"a\0\x01..").0, Some(false));
+    // Nothing is made of what the type does not ask.
+    assert_eq!(same(&source("n == 1"), b"a\0\x01.."), (Some(true), 0));
+}
+
+#[test]
+fn what_is_handed_that_is_no_text_is_refused_where_text_is_asked() {
+    // One field hands bytes, and another a number, to a parameter that
+    // does not say what it is: it is never taken for 0.
+    let source = handing(
+        "one(b)",
+        "  - id: z\n    type: one(n)\n\
+         types:\n  one:\n    params:\n      - id: p\n    seq:\n      - id: same\n        size: 0\n        \
+         if: p.length == 2\n",
+    );
+    assert_eq!(refused(&source), "t/z: expr/method: length");
+    let compared = source.replace("p.length == 2", "p == [0x61, 0x62]");
+    let found = refused(&compared);
+    assert_eq!(found, "t/z: expr/a number compared with bytes");
+    // A string where bytes are asked, and a parameter that is itself.
+    let mixed = handing(
+        "one(s)",
+        "types:\n  one:\n    params:\n      - id: p\n        type: str\n    seq:\n      \
+         - id: same\n        size: 0\n        if: p == [0x61, 0x62]\n",
+    );
+    assert_eq!(
+        refused(&mixed),
+        "t::one/same: expr/a string compared with bytes"
+    );
+    let itself = handing(
+        "one(s)",
+        "types:\n  one:\n    params:\n      - id: p\n        type: str\n    seq:\n      \
+         - id: more\n        type: u1\n      - id: next\n        type: one(p)\n        if: more != 0\n      - id: same\n        \
+         size: 0\n        if: p.length == 2\n",
+    );
+    assert_eq!(same(&itself, b"ab\0\x01..\x01\0").0, Some(true));
+    // One that is longer each time is made each time.
+    let longer = itself.replace("one(p)", "one(p + \"a\")");
+    assert_eq!(same(&longer, b"\0\x01..\x01\x01\0").0, Some(true));
+    assert_eq!(same(&longer, b"aaa\0\x01..\x01\x01\0").0, Some(false));
+}
+
+#[test]
+fn a_parameter_that_says_nothing_is_what_it_is_handed_through_so_many_types() {
+    // The first type hands `b` on, and the last asks for its first byte.
+    let through = |types: usize| {
+        let mut source = handing("t1(b)", "types:\n");
+        for at in 1..=types {
+            source += &format!("  t{at}:\n    params:\n      - id: p\n    seq:\n");
+            source += &match at == types {
+                true => "      - id: same\n        size: 0\n        if: p[0] == 0x2e\n".into(),
+                false => format!("      - id: y\n        type: t{}(p)\n", at + 1),
+            };
+        }
+        source
+    };
+    for types in [1, 2, 60] {
+        assert_eq!(same(&through(types), b"\0\x01..").0, Some(true));
+        assert_eq!(same(&through(types), b"\0\x01a.").0, Some(false));
+    }
+    // Through more, it is no longer known to be bytes: an error, and no
+    // wrong value.
+    let found = refused(&through(80));
+    let expected = [
+        "t::t64/y: expr/parameter that is not an integer",
+        "t::t80/same: expr/element of a parameter",
+    ];
+    assert_eq!(found, expected.join(", "));
 }

@@ -212,16 +212,23 @@ fn a_string_in_a_code_page_is_ordered_against_ascii() {
         read(&held(3, "SJIS", valid), &[0x63, 0x82, 0xa0]),
         r#"{"x":"cあ"}"#
     );
-    // A bound that is not ASCII is still not written out.
-    for name in ["IBM437", "SJIS"] {
-        let refusals = refused(&held(2, name, "      min: '\"é\"'"));
-        let expected = match name {
-            "IBM437" => "t/x: valid/min or max on a string that is not ASCII",
-            // Code page 932 has no such character.
-            _ => "t/x: encoding/cannot write a constant",
-        };
-        assert_eq!(refusals, [expected], "{name}");
+    // A bound that is not ASCII is one of characters, whatever bytes write
+    // them: the string is written again in UTF-8. Code page 932 has no such
+    // character, and its strings are put in order with it all the same.
+    let above = |name| held(2, name, "      min: '\"é\"'");
+    // 0x82 is that character in code page 437, 0xe1 is ß and 0x9b is ¢.
+    for (inside, holds) in [
+        (&[0x82, 0x61][..], true),
+        (&[0x82, 0x00], true),
+        (&[0xe1, 0x61], false),
+        (&[0x9b, 0x61], false),
+        (b"zz", false),
+    ] {
+        let found = read(&above("IBM437"), inside);
+        assert_eq!(found != "no match", holds, "{inside:02x?}");
     }
+    assert_eq!(read(&above("SJIS"), &[0x82, 0xa0]), r#"{"x":"あ"}"#);
+    assert_eq!(read(&above("SJIS"), b"zz"), "no match");
 }
 
 #[test]

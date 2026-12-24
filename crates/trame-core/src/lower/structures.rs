@@ -1,6 +1,8 @@
 //! Structures: the rule that a field calls, the values it is handed from
 //! above, and those it gives back.
 
+use std::collections::BTreeSet;
+
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Size, What};
 use crate::plan::build::{also, call_into, num, set, skip, slot};
@@ -15,7 +17,7 @@ use super::numbers::reads_here;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
 use super::process::decodes;
 use super::refusals::NEVER;
-use super::scope::{It, Scope};
+use super::scope::{Handed, It, Scope};
 use super::{Asked, Key, Lowerer};
 
 /// Kaitai works an instance out when it is first asked for: here that may
@@ -91,7 +93,7 @@ impl Lowerer<'_> {
         let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
-            let value = self.argument(scope, param, arg);
+            let value = self.argument(scope, (callee, param), arg);
             scope.flush(&mut before);
             given.push(value);
         }
@@ -267,13 +269,20 @@ impl Lowerer<'_> {
         self.handed_as(scope, (ty, key), expr);
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
-        let known = scope.handed.iter().position(|(known, ..)| known == expr);
+        let among = scope.among.clone();
+        let is =
+            |known: &Handed| known.value == *expr && (among.is_empty() || known.among == among);
+        let known = scope.handed.iter().position(is);
         let compared = known.map_or(scope.handed.len(), |at| at + 1);
         if !self.spend(&scope.at, 1 + compared) {
             return num(0);
         }
         let known = known.map(|at| &scope.handed[at]);
-        let known = known.map(|(_, value, sure)| (value.clone(), sure.clone()));
+        let known = known.map(|known| (known.number.clone(), known.sure.clone()));
+        // Whoever is handed it again asks as well whether it is there.
+        if known.as_ref().is_some_and(|(_, sure)| *sure != num(1)) {
+            self.changed |= self.doubtful.insert((ty, key.to_string()));
+        }
         let (value, sure) = known.unwrap_or_else(|| {
             let outer_ops = std::mem::take(&mut scope.before);
             let outer = scope.doubt.replace(None);
@@ -303,11 +312,18 @@ impl Lowerer<'_> {
                     (value, num(1))
                 }
             };
-            let beside = beside.filter(|_| !late);
-            let beside = beside.map(|(other, value)| (other, value, sure.clone()));
-            scope.handed.extend(beside);
-            let known = (expr.clone(), value.clone(), sure.clone());
-            scope.handed.push(known);
+            let mut known = |value: Expr, among, number: &Num| {
+                scope.handed.push(Handed {
+                    value,
+                    among,
+                    number: number.clone(),
+                    sure: sure.clone(),
+                });
+            };
+            if let Some((other, number)) = beside.filter(|_| !late) {
+                known(other, BTreeSet::new(), &number);
+            }
+            known(expr.clone(), among, &value);
             (value, sure)
         });
         match asks {

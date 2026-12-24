@@ -38,6 +38,16 @@ pub(super) struct Frame {
     pub(super) at: String,
 }
 
+/// A value that was worked out to be handed to a structure, or given back.
+pub(super) struct Handed {
+    pub(super) value: Expr,
+    /// The constants that it may be: which one it is is known among those.
+    pub(super) among: BTreeSet<i64>,
+    pub(super) number: Num,
+    /// Whether what it needs is there.
+    pub(super) sure: Num,
+}
+
 /// Where a rule is in the writing of its body.
 pub(super) struct Scope {
     pub(super) key: Key,
@@ -158,7 +168,7 @@ pub(super) struct Scope {
     /// that every element it needs is there, once it needs one.
     pub(super) doubt: Option<Option<usize>>,
     /// Values handed so far, each with whether it is there.
-    pub(super) handed: Vec<(Expr, Num, Num)>,
+    pub(super) handed: Vec<Handed>,
     /// Bytes and strings made for the attribute being written.
     pub(super) made: Vec<Known>,
 }
