@@ -3,7 +3,7 @@
 //! user guide says: an instance is worked out when it is first asked for,
 //! once, and `_io.pos` is where the stream stands then.
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -736,6 +736,48 @@ fn an_integer_handed_as_a_float_is_a_float() {
         }
     }
     assert_eq!(of("u1", "n"), r#"{"n":3,"z":{"v":1}}"#);
+}
+
+/// The first of two arguments that ask for the same is the one that reads.
+#[test]
+fn an_instance_with_no_position_is_read_for_the_first_that_asks() {
+    let keys = "instances: {i: {type: u1}, j: {type: u1}}
+types: {p: {params: [{id: p, type: u1}, {id: q, type: u1}], seq: [{id: x, size: p, if: q == 2}]}}
+";
+    let of = |args: &str| {
+        let z = format!("id: z, type: \"p({args})\"");
+        read(&with(&["id: a, type: u1", &z], keys), &places(8))
+    };
+    let given = r#"{"a":0,"z":{"x":"03"},"i":2,"j":1}"#;
+    assert_eq!(of("j, i + j - 1"), given);
+    assert_eq!(of("j, j - j + i"), given);
+}
+
+/// A type that nothing defines is read by a function, from a whole byte to a
+/// whole byte: what comes after it starts with a new one, and goes on from
+/// the bits before it where it is not read.
+#[test]
+fn bits_after_a_type_that_nothing_defines_start_at_a_whole_byte() {
+    let description = "
+meta: {id: t, ks-opaque-types: true}
+seq: [{id: a, type: b3}, {id: o, type: outside, if: a == 5}, {id: c, type: b5}, {id: d, type: u1}]
+";
+    let library = Library::alone(import(description).unwrap());
+    let one = Library::alone(import("meta: {id: outside}\nseq: [{id: x, type: u1}]\n").unwrap());
+    let of = |input: &[u8]| {
+        let given = Engine::ALL.map(|engine| {
+            let read = Parser::type_of(&one, engine, &Functions::new()).unwrap();
+            let functions = Functions::new().with_type("outside", read);
+            let parser = Parser::new_with(&library, &[], engine, &functions).unwrap();
+            let data = parser.data(input).unwrap();
+            data.map_or("no match".to_string(), |data| data.json)
+        });
+        assert!(given.iter().all(|one| *one == given[0]), "{given:?}");
+        given[0].clone()
+    };
+    let read = of(&[0b1011_1111, 7, 0b0001_1000, 9]);
+    assert_eq!(read, r#"{"a":5,"o":{"x":7},"c":3,"d":9}"#);
+    assert_eq!(of(&[0b1001_1110, 9]), r#"{"a":4,"c":30,"d":9}"#);
 }
 
 /// Where a structure above stands, for one that it holds.

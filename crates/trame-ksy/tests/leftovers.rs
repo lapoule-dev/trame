@@ -313,6 +313,53 @@ types: {l: {seq: [{id: b, type: u1}]}}
     }
 }
 
+/// Where an array and its index are both read there, a plan has the index
+/// first, and Kaitai the array.
+#[test]
+fn instances_with_no_position_are_read_in_the_order_they_are_asked_for() {
+    let keys = "instances: {i: {type: u1}, j: {type: u1}}
+types: {p: {params: [{id: p, type: u1}, {id: q, type: u1}], seq: [{id: x, size: p}]}}
+";
+    let elsewhere = "instance/with no position, asked for where its stream may be elsewhere";
+    let i = format!("t/i: {elsewhere}");
+    all_refused(
+        keys,
+        &[
+            (
+                &["id: a, type: u1", "id: z, size: \"[j, 5][i - 3]\""],
+                &[&i],
+            ),
+            (&["id: a, type: u1", "id: z, size: \"[i, 5][1]\""], &[]),
+            // One that is asked for again is where it was.
+            (&["id: a, type: u1", "id: z, type: \"p(j, i + j)\""], &[]),
+            (&["id: a, type: u1", "id: z, type: \"p(i, j + i)\""], &[]),
+        ],
+    );
+}
+
+/// How many bits a structure takes is that of its fields, through others: a
+/// round of three bits may be read inside a byte.
+#[test]
+fn structures_in_others_that_take_less_than_a_byte_are_not_repeated() {
+    let keys = |bits: usize| {
+        format!(
+            "types:
+  one: {{seq: [{{id: b, type: b{bits}}}]}}
+  two: {{seq: [{{id: o, type: one}}]}}
+  three: {{seq: [{{id: o, type: two}}]}}
+"
+        )
+    };
+    let less =
+        "t/z: bits/that end inside a byte of a repeated structure that may take less than a byte";
+    for ty in ["one", "two", "three"] {
+        let field = format!("id: z, type: {ty}, repeat: until, repeat-until: _io.pos > 2");
+        let of = |bits: usize| refused(&with(&[&field], &keys(bits)));
+        assert_eq!(of(8), [""; 0], "{ty}");
+        assert_eq!(of(3), [less], "{ty}");
+    }
+}
+
 /// An instance that is read where the stream stands, once its field is
 /// begun: in a round it is one number, that is asked for in any case.
 #[test]
