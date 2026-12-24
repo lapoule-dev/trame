@@ -343,7 +343,7 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
         refused(&showing(&fields, value, piece))
     };
     for (ty, value, construct) in [
-        // The order of strings and of bytes is not kept.
+        // The least of strings and of bytes is no number.
         (
             "type: strz\n    encoding: ASCII",
             "a.min",
@@ -364,13 +364,7 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
         // What an array has no method for.
         ("type: u1", "a.sum", "expr/array: sum"),
         ("type: u1", "a.min.foo", "expr/method: foo"),
-        // The least of strings is no number to ask anything of, nor is
-        // that of numbers a string.
-        (
-            "type: strz\n    encoding: ASCII",
-            "a.min == \"b\" ? 1 : 0",
-            "expr/array: min of strings",
-        ),
+        // Nor is the least of numbers a string.
         (
             "type: u1",
             "a.max == \"b\" ? 1 : 0",
@@ -566,6 +560,10 @@ fn a_list_gives_its_elements_by_their_place() {
         ("words.last != \"aB\"", 4),
         ("words.as<str[]>[1] == \"Cd\"", 4),
         ("[\"aB\", \"Cd\"][0] == \"aB\"", 4),
+        ("words[n - 1] == \"Cd\"", 4),
+        ("words[n - 1] == \"aB\"", 5),
+        ("words.min == \"Cd\"", 4),
+        ("words.max == \"aB\"", 4),
     ] {
         let value = format!("{cond} ? 4 : 5");
         assert_eq!(of_lists(&value, &[2, 4, 9]), Some(expected), "{cond}");
@@ -673,7 +671,7 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("words[0]", "expr/string"),
         ("reals.first", "expr/a float where an integer is wanted"),
         ("both.last", "expr/a structure as a value"),
-        // The order of strings is not worked out.
+        // Nor is the greatest of strings.
         ("words.max", "expr/array: max of strings"),
         ("reals.min", "expr/a float where an integer is wanted"),
         ("both.min", "expr/array: min of structures"),
@@ -693,7 +691,6 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("list.size.foo", "expr/method: foo"),
         // An element at a place that is read, asked for more than the
         // number it is.
-        ("words[n] == \"aB\" ? 1 : 2", PLACE),
         ("both[n].v", PLACE),
         ("list[n].to_i", PLACE),
     ] {
@@ -1243,6 +1240,10 @@ fn an_element_that_is_a_string_of_another_structure_is_asked_of_that_structure()
         ("inner.second == \"q\"", Some(true)),
         ("inner.second == \"p\"", Some(false)),
         ("inner.names[2] == \"q\"", None),
+        // In the array of an element of an array.
+        ("inner.pieces[1].tag[0] == \"s\"", Some(true)),
+        ("inner.pieces[0].tag[0] == \"s\"", Some(false)),
+        ("inner.pieces[1].tag[1] == \"s\"", None),
     ] {
         assert_eq!(of_texts(cond, input), expected, "{cond}");
     }
@@ -1330,15 +1331,10 @@ fn while_an_array_of_strings_is_read_its_elements_are_those_read_so_far() {
 
 #[test]
 fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
-    const PLACE: &str = "expr/element that is a string at a place that is not a constant";
     for (cond, at, construct) in [
-        ("words[n - 2] == \"cd\"", "t/x", PLACE),
-        ("inner.names[n - 2] == \"q\"", "t/x", PLACE),
-        (
-            "raws[n] == [1]",
-            "t/x",
-            "expr/element that is bytes at a place that is not a constant",
-        ),
+        // It is no number.
+        ("words[0] + 1 == 2", "t/x", "expr/element that is a string"),
+        ("words[n]", "t/x", "expr/element that is a string"),
         // A constant of another sort.
         (
             "words[0] == [97, 98]",
@@ -1355,38 +1351,33 @@ fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
             "t::inner",
             "expr/a string compared with bytes",
         ),
-        // What is not which constant it is.
         (
-            "words[0].length == 2",
+            "words[n] == [97, 98]",
             "t/x",
-            "expr/element that is a string",
+            "expr/a string compared with bytes",
         ),
-        (
-            "words[0] == words[1]",
-            "t/x",
-            "expr/element that is a string",
-        ),
-        ("words[0] < \"b\"", "t/x", "expr/element that is a string"),
-        // The array of an element of an array.
-        (
-            "inner.pieces[1].tag[0] == \"s\"",
-            "t::inner",
-            "expr/element that is a string",
-        ),
+        // What a string is not asked.
+        ("words[0].foo == 2", "t/x", "expr/element that is a string"),
     ] {
         let found = refused(&showing(TEXTS, &format!("({cond}) ? 1 : 0"), NAMED));
         assert_eq!(found, [format!("{at}: {construct}")], "{cond}");
     }
-    // The last element, where the next one is read: the field then knows
-    // the element that it is reading.
-    let fields = "  - id: a\n    size: 'a.last == [1] ? 2 : 1'\n    repeat: expr\n    \
-                  repeat-expr: 3\n";
+    // The last element, where one is read again: the field then knows the
+    // element that it is reading.
+    let fields = "  - id: a\n    size: '_index > 0 and a.last == [1] ? 2 : 1'\n    \
+                  repeat: expr\n    repeat-expr: 3\n";
     assert_eq!(
-        refused(&showing(fields, "1", "")),
+        refused(&showing(fields, "a[1].size", "")),
         [
-            "t/a: expr/element that is bytes: the last of the array it is in, \
+            "t/x: expr/element that is bytes: the last of the array it is in, \
           where an element is read"
         ]
+    );
+    // Where the next one is read, it is the one before.
+    let one = lowered(&showing(fields, "1", ""));
+    assert_eq!(
+        data_of(&one, b"\x01ab\x01c"),
+        r#"{"a":["01","6162","01"],"x":"63"}"#
     );
     // An array that is read after.
     let fields = "  - id: early\n    size: 'late[0] == [1] ? 2 : 1'\n  - id: late\n    size: 1\n    \

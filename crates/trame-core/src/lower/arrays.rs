@@ -28,6 +28,7 @@ use super::scope::{Frame, It, Scope};
 use super::{Asked, Lowerer, unsupported};
 
 /// An array that an expression names.
+#[derive(Clone)]
 pub(super) struct Array {
     /// The type that has it, and its place in the sequence of that type.
     pub(super) owner: usize,
@@ -79,6 +80,9 @@ pub(super) struct Again {
     /// The slot of its number, or of each value its structure gives back.
     pub(super) number: Option<usize>,
     pub(super) members: Vec<(Asked, usize)>,
+    /// The slots of where it starts, one more than the address, and of how
+    /// many bytes it is, when it is bytes or a string.
+    pub(super) held: Option<[usize; 2]>,
     /// The slot that says which type was read, for a choice of types.
     pub(super) kind: Option<usize>,
     /// Whether it depends on the element before it.
@@ -394,6 +398,20 @@ impl<'a> Lowerer<'a> {
         if let Some(value) = self.handed_element(scope, &array, &pick, &rest) {
             return value;
         }
+        self.again_at(scope, array, &pick, (member, None))
+    }
+
+    /// Reads an element of an array again, and what is asked of it: a
+    /// member of the structure that it is, or its number, or where the
+    /// bytes or the string that it is start, how many bytes these are
+    /// being kept in the slot `size`.
+    pub(super) fn again_at(
+        &mut self,
+        scope: &mut Scope,
+        array: Array,
+        pick: &Pick,
+        (member, size): (Option<Expr>, Option<usize>),
+    ) -> Num {
         let named = self.array_as(&array);
         let index = pick.index(&named);
         // The constants the value may be are those of the value alone.
@@ -409,7 +427,7 @@ impl<'a> Lowerer<'a> {
         let value = match scope.slots > MAX_KEPT {
             // Refused where the rule ends: nothing more is worth writing.
             true => num(0),
-            false => self.fetch(scope, array, [place, count, index], member, &among),
+            false => self.fetch(scope, array, [place, count, index], (member, size), &among),
         };
         scope.among = among;
         value
@@ -442,6 +460,20 @@ impl<'a> Lowerer<'a> {
         pick: &Pick,
         rest: &[&str],
     ) -> Option<Num> {
+        let element = self.element_as(array, pick)?;
+        let written = rest
+            .iter()
+            .fold(element, |base, name| named_in(Some(base), name));
+        if let "_parent" | "_root" = anchor(&written) {
+            return Some(self.outside(scope, &written));
+        }
+        self.held_by(scope, &written)
+    }
+
+    /// An element that is always the same, of the array of another
+    /// structure, as that structure may be asked for it. Nothing for any
+    /// other.
+    fn element_as(&self, array: &Array, pick: &Pick) -> Option<Expr> {
         // The elements of an array of this type are not named for another.
         array.of.as_ref()?;
         let named = self.array_as(array);
@@ -452,16 +484,15 @@ impl<'a> Lowerer<'a> {
         };
         // One at a place that is written, of an array named by names and
         // such places alone.
-        if !handed_whole(&element) {
-            return None;
-        }
-        let written = rest
-            .iter()
-            .fold(element, |base, name| named_in(Some(base), name));
-        if let "_parent" | "_root" = anchor(&written) {
-            return Some(self.outside(scope, &written));
-        }
-        self.held_by(scope, &written)
+        handed_whole(&element).then_some(element)
+    }
+
+    /// Whether the structure that has an array hands this element of it.
+    pub(super) fn is_handed(&self, scope: &Scope, array: &Array, pick: &Pick) -> bool {
+        self.element_as(array, pick).is_some_and(|element| {
+            matches!(anchor(&element), "_parent" | "_root")
+                || self.holder(scope, &element).is_some()
+        })
     }
 
     /// The field that holds one structure, for a value named through such
@@ -568,7 +599,7 @@ impl<'a> Lowerer<'a> {
         scope: &mut Scope,
         array: Array,
         [place, count, index]: [Num; 3],
-        member: Option<Expr>,
+        (member, size): (Option<Expr>, Option<usize>),
         among: &BTreeSet<i64>,
     ) -> Num {
         let attr = self.attr_at(array.owner, array.field);
@@ -577,6 +608,7 @@ impl<'a> Lowerer<'a> {
             return self.bit_again(scope, &array, [place, count, index]);
         }
         let value = scope.borrow();
+        let held = size.map(|size| [value, size]);
         let mut members = Vec::new();
         let mut sure = None;
         let mut kind = None;
@@ -596,13 +628,14 @@ impl<'a> Lowerer<'a> {
             let code = code.and_then(|ty| self.code(array.owner, array.field, ty));
             kind = code.map(|code| (scope.borrow(), code));
         }
-        let number = member.is_none().then_some(value);
+        let number = (member.is_none() && held.is_none()).then_some(value);
         let again = Again {
             owner: array.owner,
             field: array.field,
             of: array.of.clone(),
             number,
             members,
+            held,
             kind: kind.map(|(kind, _)| kind),
             chained: false,
         };
@@ -625,6 +658,11 @@ impl<'a> Lowerer<'a> {
             .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
         let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
         one.extend(widened(&attr.what, number));
+        // Bytes that are written have nothing to work out as they are read.
+        if let (Some([start, size]), What::Magic(fixed)) = (held, &attr.what) {
+            one.insert(0, set(start, Num::Pos + 1));
+            one.push(set(size, fixed.len() as i64));
+        }
         let single = Attr {
             repeat: None,
             cond: None,
@@ -635,7 +673,7 @@ impl<'a> Lowerer<'a> {
         let size = size.and_then(|bits| i64::try_from(bits / 8).ok());
         // An element is read again up to where its stream ends. A number of
         // a known size does not ask where that is.
-        let end = match (&array.of, number, size) {
+        let end = match (&array.of, number.or(held.map(|[start, _]| start)), size) {
             (_, Some(_), Some(size)) => place.clone() + index.clone() * size + size,
             _ if io.is_some() => self.num(scope, &named_in(io, END)),
             (None, ..) => self.num(scope, &of_io(None, END)),
@@ -770,7 +808,7 @@ impl<'a> Lowerer<'a> {
 }
 
 /// Whether an index is that of the element before the one being read.
-fn is_before(index: &Expr) -> bool {
+pub(super) fn is_before(index: &Expr) -> bool {
     matches!(index, Expr::Binary(BinOp::Sub, a, b)
         if matches!(&**a, Expr::Name(name) if name == "_index") && **b == Expr::Int(1))
 }

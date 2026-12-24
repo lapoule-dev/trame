@@ -7,7 +7,7 @@
 
 use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_PIECES, lower};
-use trame_core::model::Library;
+use trame_core::model::{Library, Repeat};
 use trame_core::plan::{self, Op};
 use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
@@ -632,6 +632,24 @@ fn an_argument_that_cannot_be_made_is_no_match_where_it_is_used() {
     assert_eq!(same(&source(cond), b"a\0\x01..").0, Some(false));
     // Nothing is made of what the type does not ask.
     assert_eq!(same(&source("n == 1"), b"a\0\x01.."), (Some(true), 0));
+    // Handed twice and made once, it is not there for either.
+    let twice = source("n == 1 and p.length == 2 or n == 2 and q.length == 2")
+        .replace(
+            "one(n == 0 ? s : s.substring(0, 2), n)",
+            "one(part, n, part)",
+        )
+        .replace(
+            "    seq:\n      - id: same",
+            "      - id: q\n        type: str\n    seq:\n      - id: same",
+        )
+        + "instances:\n  part:\n    value: s.substring(0, 2)\n";
+    for n in 0..3 {
+        let there = [b"ab\0", &[n][..], b".."].concat();
+        assert_eq!(same(&twice, &there), (Some(n != 0), 1), "{n}");
+        let expected = (n == 0).then_some(false);
+        let not_there = [b"a\0", &[n][..], b".."].concat();
+        assert_eq!(same(&twice, &not_there).0, expected, "{n}");
+    }
 }
 
 #[test]
@@ -697,4 +715,364 @@ fn a_parameter_that_says_nothing_is_what_it_is_handed_through_so_many_types() {
         "t::t80/same: expr/element of a parameter",
     ];
     assert_eq!(found, expected.join(", "));
+}
+
+#[test]
+fn a_type_is_handed_each_element_of_an_array() {
+    let source = format!(
+        "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: names\n    type: strz\n    repeat: expr\n    \
+         repeat-expr: n\n  - id: x\n    type: 'one(names[_index], names[_index] + \"!\")'\n    \
+         repeat: expr\n    repeat-expr: n\n\
+         types:\n  one:\n    params:\n      - id: p\n        type: str\n      - id: q\n        \
+         type: str\n    seq:\n      - id: same\n        size: 'p == \"ab\" and q > \"ab\" ? 1 : 0'\n      \
+         - id: len\n        size: p.length + q.length\n"
+    );
+    let data = data_of(&lowered(&source), b"\x03a\0ab\0\x00123\x07450678");
+    let expected = concat!(
+        r#"{"n":3,"names":["a","ab",""],"#,
+        r#""x":[{"same":"","len":"313233"},{"same":"07","len":"3435303637"},"#,
+        r#"{"same":"","len":"38"}]}"#
+    );
+    assert_eq!(data, expected);
+}
+
+#[test]
+fn while_an_array_is_read_its_elements_are_those_read_so_far() {
+    let array = |keys: &str| {
+        let source = format!(
+            "{HEAD}seq:\n  - id: a\n    type: strz\n{keys}  - id: x\n    size: a.size\n  \
+             - id: rest\n    size-eos: true\n"
+        );
+        lowered(&source)
+    };
+    let sizes = |lowered: &Lowered, input: &[u8]| {
+        let data = data_of(lowered, input);
+        let x = data.split("\"x\":\"").nth(1)?;
+        Some(x.find('"').unwrap() / 2)
+    };
+    // The one that was just read counts, and each of those before it.
+    let until = |cond: &str| {
+        let found = array(&format!("    repeat: until\n    repeat-until: '{cond}'\n"));
+        [&b"b\0bb\0a\0aa\0......"[..], b"bb\0aa\0b\0bb\0......"].map(|input| sizes(&found, input))
+    };
+    assert_eq!(until("a.min == \"a\""), [Some(3), None]);
+    assert_eq!(until("a.max.length == 2"), [Some(2), Some(1)]);
+    assert_eq!(until("_ < a.first"), [Some(3), Some(2)]);
+    assert_eq!(
+        until("_index > 0 and a[_index - 1].length == 1"),
+        [Some(2), Some(4)]
+    );
+    assert_eq!(until("a[_index].length == 1"), [Some(1), Some(3)]);
+    // What says how one is read knows those before it.
+    let source = |size: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: a\n    size: '_index == 0 ? 1 : {size}'\n    repeat: expr\n    \
+             repeat-expr: 3\n"
+        )
+    };
+    let sized = |size: &str| data_of(&lowered(&source(size)), b"\x02\x01\x03456789");
+    for (size, expected) in [
+        ("a[_index - 1].last + 0", ["02", "0103", "343536"]),
+        ("a[_index - 1].length + 1", ["02", "0103", "343536"]),
+        ("a.last.length + 1", ["02", "0103", "343536"]),
+        ("a.max.first + 0", ["02", "0103", "3435"]),
+        ("a.min.first + 0", ["02", "0103", "34"]),
+    ] {
+        let quoted = expected.map(|bytes| format!("\"{bytes}\"")).join(",");
+        assert_eq!(sized(size), format!("{{\"a\":[{quoted}]}}"), "{size}");
+    }
+    // The first has none before it.
+    for size in ["a[_index - 1].length", "a.last.length", "a.min.length"] {
+        let alone = source(size).replace("_index == 0 ? 1 : ", "");
+        assert_eq!(
+            data_of(&lowered(&alone), b"\x01\x01\x01"),
+            "no match",
+            "{size}"
+        );
+    }
+    // Any other is read again, and would have to be to say its own size.
+    let again = "t/a: expr/element that is bytes of the array it is in, \
+                 while an element is read again";
+    assert_eq!(refused(&source("a[0].length")), again);
+}
+
+#[test]
+fn the_least_of_strings_is_kept_as_they_are_read() {
+    let asked = |encoding: &str, cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: a\n    type: str\n    size: 2\n    \
+             encoding: {encoding}\n    repeat: eos\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        )
+    };
+    // Two slots for it, and nothing made: the bytes say the order.
+    let found = lowered(&asked("UTF-8", "a.min == \"ab\""));
+    assert_eq!(makes(&found), 0);
+    // Written again in UTF-8 where they do not.
+    let found = lowered(&asked("UTF-16LE", "a.min == \"b\""));
+    assert_eq!(makes(&found), 1);
+    // One that is no text leaves the array with none, whatever follows,
+    // and only for who asks for it.
+    let source = asked("UTF-16LE", "n == 0 or a.min == \"b\"");
+    for (input, asking) in [
+        (&b"b\0c\0"[..], Some(true)),
+        (b"c\0b\0", Some(true)),
+        (b"c\0a\0b\0", Some(false)),
+        (b"\x00\xd8b\0c\0", None),
+        (b"b\0\x00\xd8c\0", None),
+        (b"c\0b\0\x00\xd8", None),
+        (b"", None),
+    ] {
+        let found = [0, 1].map(|n| same(&source, &[&[n][..], input].concat()).0);
+        assert_eq!(found, [Some(true), asking], "{input:02x?}");
+    }
+    // Of as many as can be read, the one that fails would have moved it.
+    let mut many = library(&asked("UTF-8", "a.min == \"ab\""));
+    many.roots[0].seq[1].repeat = Some(Repeat::Many { min: 0 });
+    let refused = lower(&many).expect_err("a refusal");
+    let why: Vec<_> = refused.iter().map(|one| one.to_string()).collect();
+    assert_eq!(why, ["t/same: expr/array: min of as many as read"]);
+}
+
+#[test]
+fn contents_that_are_repeated_are_found_as_what_is_read() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: s1\n  - id: a\n    contents: [1, 2]\n    \
+             repeat: eos\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        )
+    };
+    let two = |n: i8| [n as u8, 1, 2, 1, 2];
+    for (cond, expected) in [
+        ("a[n].length == 2", [None, Some(true), Some(true), None]),
+        ("a[n][1] == 2", [None, Some(true), Some(true), None]),
+        ("a[1][n] == 1", [None, Some(true), Some(false), None]),
+        ("a[n] == [1, 2]", [None, Some(true), Some(true), None]),
+        ("a[n] > [1, 3]", [None, Some(false), Some(false), None]),
+        ("a.min == a.max", [Some(true); 4]),
+        ("a.min[n + 1] == 1", [Some(true), Some(false), None, None]),
+        (
+            "a.last.to_s(\"ASCII\") == \"\\u0001\\u0002\"",
+            [Some(true); 4],
+        ),
+    ] {
+        let found = [-1, 0, 1, 2].map(|n| same(&source(cond), &two(n)).0);
+        assert_eq!(found, expected, "{cond}");
+    }
+    // An array of none has no least.
+    assert_eq!(same(&source("a.min == [1, 2]"), &[0]).0, None);
+    assert_eq!(
+        same(&source("a.size == 0 or a.min == [1, 2]"), &[0]).0,
+        Some(true)
+    );
+}
+
+#[test]
+fn an_element_of_an_array_that_is_read_later_is_found_in_the_end() {
+    // The size of what the first structure reads at the start is asked of
+    // an array that follows it.
+    let source = |size: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: child\n    type: child\n  - id: a\n    type: strz\n    \
+             repeat: expr\n    repeat-expr: 3\ntypes:\n  child:\n    seq:\n      - id: n\n        \
+             type: u1\n    instances:\n      body:\n        pos: 0\n        size: '{size}'\n"
+        )
+    };
+    let body = |lowered: &Lowered, n: u8| {
+        let data = data_of(lowered, &[&[n][..], b"bbb\0a\0cc\0"].concat());
+        let body = data.split("\"body\":\"").nth(1)?;
+        Some(body.find('"').unwrap() / 2)
+    };
+    for (size, expected) in [
+        ("_parent.a[n].length", [Some(3), Some(1), Some(2), None]),
+        ("_parent.a[n - 1].length", [None, Some(3), Some(1), Some(2)]),
+        ("_parent.a.min.length", [Some(1); 4]),
+        ("_parent.a.max.length", [Some(2); 4]),
+        (
+            "_parent.a[n] < \"b\" ? 4 : 5",
+            [Some(5), Some(4), Some(5), None],
+        ),
+        ("_parent.a.last.length", [Some(2); 4]),
+        ("_parent.a.first.length", [Some(3); 4]),
+    ] {
+        let found = lowered(&source(size));
+        assert_eq!(found.unread, [""; 0], "{size}");
+        assert_eq!([0, 1, 2, 3].map(|n| body(&found, n)), expected, "{size}");
+    }
+}
+
+#[test]
+fn an_array_that_is_not_read_has_no_element() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: s1\n  - id: a\n    type: strz\n    \
+             repeat: expr\n    repeat-expr: 2\n    if: n > 0\n  - id: same\n    size: 0\n    \
+             if: '{cond}'\n"
+        )
+    };
+    for cond in [
+        "a[n - 1] == \"x\"",
+        "a.min == \"x\"",
+        "a[0].length == 1",
+        "a.last < \"y\"",
+    ] {
+        let found = [0, 1].map(|n| same(&source(cond), &[n, b'x', 0, b'y', 0]).0);
+        assert_eq!(found[0], None, "{cond}");
+        assert!(found[1].is_some(), "{cond}");
+        let guarded = source(&format!("n > 0 and {cond}"));
+        assert_eq!(same(&guarded, &[0]).0, Some(false), "{cond}");
+    }
+}
+
+#[test]
+fn what_an_element_that_is_a_value_cannot_be_asked_is_refused_by_name() {
+    let source = |keys: &str, cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: s\n    type: strz\n  - id: a\n{keys}    \
+             repeat: expr\n    repeat-expr: 3\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        )
+    };
+    let strings = |cond: &str| refused(&source("    type: strz\n", cond));
+    // The elements of a list are all bytes or all strings.
+    assert_eq!(
+        strings("[s, a[0].to_b(\"UTF-8\")][n].length == 1"),
+        "t/same: expr/element of a list at a place that is not a constant, \
+         asked for more than its number"
+    );
+    // An encoding that is not known, only where it is needed.
+    let unknown = "    type: strz\n    encoding: EBCDIC\n";
+    assert_eq!(
+        refused(&source(unknown, "a[n].length == 1")),
+        "t/same: encoding/EBCDIC"
+    );
+    // The least of an array, while one of its elements is read again.
+    let least = "    size: '_index > 0 and a.min == [1] ? 2 : 1'\n";
+    assert_eq!(
+        refused(&source(least, "a[n].length == 1")),
+        "t/same: expr/array: min of the array it is in, while an element is read again"
+    );
+}
+
+#[test]
+fn one_of_two_arrays_gives_an_element_of_that_one() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: a\n    type: strz\n    \
+             repeat: expr\n    repeat-expr: 3\n  - id: b\n    type: strz\n    \
+             encoding: UTF-16LE\n    repeat: expr\n    repeat-expr: 2\n  - id: same\n    \
+             size: 0\n    if: '{cond}'\n"
+        )
+    };
+    let read = |n: u8| [&[n][..], b"q\0ab\0z\0a\0\0\0c\0d\0\0\0"].concat();
+    for (cond, expected) in [
+        (
+            "(n < 2 ? a : b)[n] == \"ab\"",
+            [Some(false), Some(true), None],
+        ),
+        (
+            "(n > 1 ? a : b)[n] == \"z\"",
+            [Some(false), Some(false), Some(true)],
+        ),
+        ("(n > 1 ? a : b)[1].length == 2", [Some(true); 3]),
+        (
+            "(n > 1 ? a : b).first > \"b\"",
+            [Some(false), Some(false), Some(true)],
+        ),
+        (
+            "(n > 1 ? a : b).last == \"z\"",
+            [Some(false), Some(false), Some(true)],
+        ),
+        (
+            "(n > 1 ? a : b).max == \"cd\"",
+            [Some(true), Some(true), Some(false)],
+        ),
+        (
+            "(n > 1 ? a : b).min == \"a\"",
+            [Some(true), Some(true), Some(false)],
+        ),
+    ] {
+        let found = [0, 1, 2].map(|n| same(&source(cond), &read(n)).0);
+        assert_eq!(found, expected, "{cond}");
+    }
+}
+
+#[test]
+fn an_element_of_an_array_in_an_element_is_a_value() {
+    // What says how an element is read may be any value of its structure.
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: h\n    type: one\n  - id: hs\n    \
+             type: one\n    repeat: expr\n    repeat-expr: 2\n  - id: same\n    size: 0\n    \
+             if: '{cond}'\ntypes:\n  one:\n    seq:\n      - id: w\n        type: strz\n      \
+             - id: a\n        size: 'f\"0{{w.substring(0, 1)}}\".to_i'\n        repeat: expr\n        \
+             repeat-expr: 'f\"0{{w}}\".length'\n      - id: b\n        type: strz\n        \
+             repeat: expr\n        repeat-expr: 2\n"
+        )
+    };
+    let read = b"\x012\0abcdx\0y\x003\0abcdefr\0s\x001\0qvu\0st\0";
+    for (cond, expected) in [
+        ("h.a[n].length == 2 and h.a[n] == [0x63, 0x64]", true),
+        ("h.a[n - 1] < h.a[n] and h.a[n].last == 0x64", true),
+        ("h.b[n] == \"y\" and h.b[0] == \"x\"", true),
+        ("hs[n].a[n] == [0x76]", true),
+        ("hs[0].a[1] == [0x64, 0x65, 0x66]", true),
+        ("hs[n].b[0] == \"u\"", true),
+        ("hs[n].b[1] == \"s\"", false),
+        ("hs[1].b[1] == \"st\" and hs[0].b[1] == \"s\"", true),
+        ("hs[n].b.last == \"st\"", true),
+        ("hs[n].b.first == \"r\"", false),
+        ("hs.last.b.last.length == 2", true),
+        ("hs[n - 1].b.max == \"s\"", true),
+        ("hs[n].b[n].substring(1, 2) == \"t\"", true),
+    ] {
+        assert_eq!(same(&source(cond), read).0, Some(expected), "{cond}");
+    }
+}
+
+#[test]
+fn a_byte_of_the_last_element_of_another_array_is_handed() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: a\n    size: 2\n    repeat: expr\n    repeat-expr: 2\n  \
+             - id: x\n    type: one\ntypes:\n  one:\n    seq:\n      - id: same\n        \
+             size: 0\n        if: '{cond}'\n"
+        )
+    };
+    // The rule is handed the byte and whether there is one, and not where
+    // the element is.
+    for cond in ["_parent.a.last[1] == 0x64", "_root.a.last[0] == 0x63"] {
+        assert_eq!(same(&source(cond), b"abcd").0, Some(true), "{cond}");
+        let rules = lowered(&source(cond)).plan.rules;
+        let handed = rules.iter().map(|rule| rule.params).max();
+        assert_eq!(handed, Some(2), "{cond}");
+    }
+}
+
+#[test]
+fn a_list_may_have_a_value_that_is_not_there() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: s1\n  - id: s\n    type: strz\n  - id: x\n    \
+             type: strz\n    if: n < 0\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        )
+    };
+    for (cond, expected) in [
+        // It is like no other, and nothing more can be asked of it.
+        ("[x, s][n] == s", [Some(false), Some(true), None]),
+        ("[x, s][n] != s", [Some(true), Some(false), None]),
+        ("[x, s][n] == \"ab\"", [Some(false), Some(true), None]),
+        ("[x, s][n].length == 2", [None, Some(true), None]),
+        ("[x, s + s][n].length == 4", [None, Some(true), None]),
+        ("[x, s].last == s", [Some(true); 3]),
+        ("[x, s].first == s", [Some(false); 3]),
+        // It has no place among the others.
+        ("[x, s].min == s", [None; 3]),
+        ("[s, x].max == s", [None; 3]),
+        ("[s, s + s].max == s + s", [Some(true); 3]),
+    ] {
+        let found = [0, 1, 2].map(|n| same(&source(cond), &[n, b'a', b'b', 0]).0);
+        assert_eq!(found, expected, "{cond}");
+    }
+    // Which it is once it is there.
+    let read = [255, b'a', b'b', 0, b'c', 0];
+    assert_eq!(same(&source("[x, s].max == x"), &read).0, Some(true));
 }

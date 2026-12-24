@@ -38,7 +38,9 @@
 //! the element at a written place is, is kept in a slot of its own for
 //! each such place, set once the element there is read: one operation for
 //! each element and each place. An array that has no element there is no
-//! match where the element is looked for.
+//! match where the element is looked for. What else such an element is
+//! asked, and one at any other place, is asked of it where it is
+//! (`elements`).
 //!
 //! An array that an expression makes is a list written out, a computed
 //! instance that is one, or one of those seen as an array of a type or as
@@ -110,9 +112,24 @@ impl Extreme {
         }
     }
 
+    /// The method that asks for it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Extreme::Least => "min",
+            Extreme::Greatest => "max",
+        }
+    }
+
+    /// Why it is not known while an element of its array is read again:
+    /// what it was so far is not kept.
+    pub(super) fn while_again(self) -> String {
+        let name = self.name();
+        format!("expr/array: {name} of the array it is in, while an element is read again")
+    }
+
     /// The name under which a rule keeps it for the array at a place. No
     /// field has such a name.
-    fn kept_as(self, place: usize) -> String {
+    pub(super) fn kept_as(self, place: usize) -> String {
         match self {
             Extreme::Least => format!("{place} least"),
             Extreme::Greatest => format!("{place} greatest"),
@@ -163,11 +180,9 @@ impl Lowerer<'_> {
             return None;
         };
         // An element that is read again is read where the whole array is
-        // known: what it was so far is not kept.
+        // known.
         if self.stage(scope, &array) == Some(Stage::Again) {
-            let construct =
-                format!("expr/array: {name} of the array it is in, while an element is read again");
-            return Some(self.bad(scope, construct));
+            return Some(self.bad(scope, extreme.while_again()));
         }
         Some(self.extreme(scope, &array, extreme, name))
     }
@@ -301,6 +316,9 @@ impl Lowerer<'_> {
             (Some(value), _) => self.extremes(scope, value, ops),
             (None, Some(&which)) => self.which_at_places(scope, which, ops),
             (None, None) => {}
+        }
+        if value.is_none() {
+            self.extremes_of_texts(scope, ops);
         }
     }
 
@@ -541,7 +559,17 @@ impl Lowerer<'_> {
     fn build(&mut self, scope: &mut Scope, items: &[Expr], but: Option<usize>) {
         let mut spare = None;
         for (place, item) in items.iter().enumerate() {
-            if Some(place) == but || self.sort_of(scope, item).is_some() {
+            if Some(place) == but {
+                continue;
+            }
+            // Bytes or a string that is made may be one that cannot be.
+            if self.is_value(scope, item).is_some() {
+                if self.made_here(scope, item) && self.fixed(scope, item).is_none() {
+                    self.place_of(scope, item);
+                }
+                continue;
+            }
+            if self.sort_of(scope, item).is_some() {
                 continue;
             }
             let value = match self.is_float(scope, item) {
