@@ -1075,7 +1075,7 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
         ),
         // Kaitai decodes bytes, and the bytes a type is read in.
         (
-            "    contents: [1]\n    process: xor(1)",
+            "    contents: []\n    process: xor(1)",
             "process/on contents",
         ),
         (

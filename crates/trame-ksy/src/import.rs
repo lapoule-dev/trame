@@ -782,9 +782,9 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
 
 /// Puts together what the keys of a field said, and refuses what they
 /// cannot say together. A key that Kaitai takes and makes nothing of is
-/// passed over: how `contents` would end, a terminator on a number, how a
-/// terminator is treated where there is none, and padding where nothing has
-/// a size.
+/// passed over: how `contents` would end or be padded, and what size it
+/// would have, a terminator on a number, how a terminator is treated where
+/// there is none, and padding where nothing has a size.
 fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     attr.repeat = match (raw.repeat.as_deref(), raw.repeat_expr, raw.repeat_until) {
         (None, None, None) => None,
@@ -828,6 +828,21 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         other => zero_ended(other),
     };
     let magic = matches!(what, What::Magic(_));
+    let mut counted = None;
+    if let (What::Magic(bytes), Some(_)) = (&what, &attr.process)
+        && !bytes.is_empty()
+    {
+        // As many bytes as are written, and compared once they are decoded:
+        // a field that has the size and the value of these.
+        let count = Expr::Int(bytes.len() as i128);
+        let bytes = bytes.iter().map(|byte| Expr::Int(i128::from(*byte)));
+        attr.valid = Some(Valid {
+            eq: Some(Expr::Array(bytes.collect())),
+            ..Valid::default()
+        });
+        counted = Some(Size::Bytes(count));
+        what = What::Bytes;
+    }
     let number = matches!(what, What::Number(_) | What::Bits { .. });
     // The three flags of a `strz` with no terminator written are kept on a
     // terminator of zero: the one that ends the string of itself, as wide
@@ -849,7 +864,7 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         eos_error: raw.eos_error.unwrap_or(true),
     });
     let size = match (raw.size, raw.size_eos) {
-        _ if magic => None,
+        _ if magic => counted,
         (Some(_), true) => return refuse(node, "attr/size", "size and size-eos together"),
         (Some(size), false) => Some(Size::Bytes(size)),
         (None, true) => Some(Size::ToEnd),
@@ -859,7 +874,7 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         (Some(size), terminator) => Some(Extent::Sized {
             size,
             terminator,
-            pad_right: raw.pad_right,
+            pad_right: raw.pad_right.filter(|_| !magic),
         }),
         (None, _) if number && raw.pad_right.is_some() => {
             return refuse(node, "attr/pad-right", "padding goes with a size");

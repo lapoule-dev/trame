@@ -1349,3 +1349,46 @@ fn an_integer_among_floats_is_handed_as_one() {
         );
     }
 }
+
+/// `contents` is what the bytes are once they are decoded, as many as are
+/// written whatever else is said of them.
+#[test]
+fn contents_are_compared_once_they_are_decoded() {
+    let keys = "instances: {k: {value: _io.pos - 1}, m: {value: 'a == [0, 2]'}}\n";
+    let of = |a: &str| {
+        let a = format!("id: a, contents: [0, 2], {a}");
+        read(&with(&[&a, "id: z, type: u1"], keys), &[1, 3, 1, 3, 4])
+    };
+    let one = r#"{"a":"0002","z":1,"k":1,"m":true}"#;
+    for keys in [
+        "process: xor(1)",
+        "process: xor(k)",
+        "process: xor(1), size: 3",
+        "process: xor(1), size-eos: true",
+        "process: xor(1), pad-right: 3",
+        "process: xor(1), terminator: 3",
+    ] {
+        let last = if keys.contains("(k)") { "1" } else { "2" };
+        let one = one.replace(r#""k":1"#, &format!(r#""k":{last}"#));
+        assert_eq!(of(keys), one, "{keys}");
+    }
+    assert_eq!(of("process: xor(2)"), "no match");
+    assert_eq!(of("process: rol(1)"), "no match");
+    // Each element of an array is, and none where there is no field.
+    let each = "process: xor(1), repeat: expr, repeat-expr: 2";
+    let keys = "instances: {}\n";
+    let fields = [
+        &format!("id: a, contents: [0, 2], {each}"),
+        "id: z, type: u1",
+    ];
+    let input = [1, 3, 1, 3, 4];
+    assert_eq!(
+        read(&with(&fields, keys), &input),
+        r#"{"a":["0002","0002"],"z":4}"#
+    );
+    let fields = [
+        "id: a, contents: b, process: xor(1), if: false",
+        "id: z, type: u1",
+    ];
+    assert_eq!(read(&with(&fields, keys), &input), r#"{"z":1}"#);
+}

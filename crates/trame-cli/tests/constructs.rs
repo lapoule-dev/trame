@@ -2005,6 +2005,13 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#"{"a":122}"#),
     },
+    Whole {
+        name: "contents that are decoded",
+        seq: "  - {id: z, contents: [123, 120], process: xor(1)}\n",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b78""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2922,7 +2929,6 @@ const GAPS: &[&str] = &[
     // What is decoded, and what a function is handed. Kaitai hands a structure
     // and a stream as the objects they are; what a function written in Rust would
     // be handed is still to be decided, and `same` does not look.
-    "read: process/on contents",
     "read: process/on a string",
     "read: expr/an array of integers handed as one of floats",
     "read: process/argument that is a structure",
