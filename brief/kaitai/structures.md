@@ -137,9 +137,8 @@ alone, then reads for good: its bytes are read twice. What is not
 known in the run ahead is not read there. How far the lowering
 looks through instances that wait has a bound, 16, tested; beyond
 it the value is refused as `instance/defined by itself`. A type
-that holds itself and would read itself ahead is refused by a name
-of its own, `expr/field that is read later, in a structure inside
-itself`.
+that holds itself and would read itself ahead was refused by a name
+of its own; it is read now (last section).
 
 This lifts what point 65 left: an instance of a structure read
 inside the instance `x`, that asks for `x`, is read.
@@ -316,3 +315,20 @@ Raised by the worker in what was there, not changed:
   6. It is not in the list of where a plan and Kaitai differ;
 - a parameter with no type is bytes in the guide, and an integer
   for the lowering.
+
+## A structure handed from inside an element, or read ahead inside itself
+
+As built in `lower/lists_handed.rs`, `lower/noted.rs` and `lower/later.rs`, to
+confirm.
+- A function is handed a structure as the run recorded it, and an element that
+  is read again records nothing. So an array is written down as it is read when
+  a function is handed a structure that is inside any of its elements, or when
+  its elements hand structures themselves and something is asked of them: each
+  gives its places and its values once.
+- Still refused by name: a structure handed before it is read, and a value of a
+  type that hands structures, where its rule would read itself ahead for it.
+- A type that is read inside itself, and hands what it reads later to what it
+  holds, is told when it is read ahead, and then reads nothing ahead itself. A
+  structure at some level is so read once for each level around it and once
+  more. The depth of a plan (`MAX_DEPTH`) and the steps of a run bound it: past
+  either the run ends with an error, which a test holds.
