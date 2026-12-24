@@ -299,3 +299,33 @@ types: {i: {params: [{id: p, type: 's4[]'}], seq: [{id: q, type: u1}, {id: r, si
         ),
     ]);
 }
+
+/// Kaitai asks again for an instance whose `if` said no. Where the data
+/// cannot tell what it is in the end, it says so and gives nothing.
+#[test]
+fn an_instance_whose_condition_said_no_is_told_not_known() {
+    let description = |asked: &str, cond: &str| {
+        format!(
+            "meta: {{id: t, encoding: ASCII}}\nseq:\n  - {{id: a, type: u1}}\n  \
+             - {{id: z, type: u1, if: '{asked}'}}\n  - {{id: y, size: 1}}\n\
+             instances: {{w: {{value: _io.pos.to_s, if: {cond}}}}}\n"
+        )
+    };
+    let told = |description: &str| {
+        let library = Library::alone(import(description).unwrap());
+        let parser = Parser::new(&library, Engine::Reference).unwrap();
+        let data = parser.data(&[1, 2, 3]).unwrap().unwrap();
+        (data.json, data.uncomputed.len())
+    };
+    for (asked, cond, wanted, notes) in [
+        (r#"w == "1""#, "_io.pos > 1", r#"{"a":1,"y":"02"}"#, 1),
+        // Nothing asks for it before the end.
+        ("a == 2", "_io.pos > 1", r#"{"a":1,"y":"02","w":"2"}"#, 0),
+        ("a == 2", "_io.pos > 2", r#"{"a":1,"y":"02"}"#, 0),
+        // It says no wherever the stream stands.
+        (r#"w == "1""#, "a > 1", r#"{"a":1,"y":"02"}"#, 0),
+    ] {
+        let told = told(&description(asked, cond));
+        assert_eq!(told, (wanted.to_string(), notes), "{asked} {cond}");
+    }
+}

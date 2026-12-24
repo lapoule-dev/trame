@@ -277,7 +277,7 @@ pub(super) fn asks_for_one(op: &Op, flags: &HashMap<usize, usize>) -> bool {
 
 /// Whether an expression asks where a stream stands, by itself: what the
 /// instances that it names ask is not looked at.
-pub(super) fn says_where(expr: &Expr) -> bool {
+pub(crate) fn says_where(expr: &Expr) -> bool {
     let mut left = vec![expr];
     while let Some(expr) = left.pop() {
         if matches!(expr, Expr::Member(of, name) if is_where(of, name)) {

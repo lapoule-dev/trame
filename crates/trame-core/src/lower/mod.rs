@@ -392,6 +392,7 @@ pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use meanings::Gathered;
 pub use params::MAX_NAMES;
+pub(crate) use reached::says_where;
 pub use rules::MAX_KEPT;
 pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
