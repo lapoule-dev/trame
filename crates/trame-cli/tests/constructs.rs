@@ -1940,6 +1940,13 @@ const WHOLES: &[Whole] = &[
         given: ("w", r#""79""#),
     },
     Whole {
+        name: "integer or float",
+        seq: "",
+        types: "",
+        instances: "  w: {value: '(n == 2 ? 3 : 2.5) / 2'}\n",
+        given: ("w", "1.5"),
+    },
+    Whole {
         name: "structure under an if",
         seq: "
   - {id: l, type: lw}

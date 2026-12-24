@@ -32,6 +32,6 @@ mod stored;
 
 pub use ast::{BinOp, Expr, UnOp};
 pub(crate) use eval::method;
-pub use eval::{Env, EvalError, Value, equal, eval};
+pub use eval::{Env, EvalError, Value, equal, eval, writes_float};
 pub use parse::{ParseError, parse};
 pub use stored::parse_stored;

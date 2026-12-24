@@ -657,6 +657,87 @@ types: {{k: {{seq: [{{id: s, type: str, encoding: ASCII, size: 1}}]}}}}
     }
 }
 
+/// A `?:` between an integer and a float is a float, whichever is taken:
+/// `v` is worked out in the data, and `z` is there when a plan finds that
+/// the same is over 1.
+#[test]
+fn a_choice_between_an_integer_and_a_float_is_a_float() {
+    let of = |value: &str, more: &str| {
+        let keys = format!(
+            "instances: {{v: {{value: '{value}'}}{more}}}
+types:
+  l:
+    seq: [{{id: x, type: u1}}, {{id: g, type: f4}}]
+    instances: {{h: {{value: x * 0.5}}, k: {{value: 'x == 3 ? x : g'}}, m: {{value: 'x == 3 ? x : n'}}, n: {{value: 1}}}}
+"
+        );
+        let z = format!("id: z, type: u1, if: '({value}) > 1'");
+        let fields = [
+            "id: c, type: u1",
+            "id: n, type: u1",
+            "id: g, type: u1",
+            "id: f, type: f4",
+            "id: l, type: l",
+            &z,
+        ];
+        let input = [1, 3, 5, 0, 0, 0x20, 0x40, 3, 0, 0, 0x20, 0x40, 9];
+        let data = read(&with(&fields, &keys), &input);
+        assert!(data.contains("\"z\":9"), "{value} is {data}");
+        let v = data.split("\"v\":").nth(1).unwrap_or(&data);
+        v.split([',', '}']).next().unwrap_or_default().to_string()
+    };
+    for (value, wanted) in [
+        ("(c == 1 ? 3 : 2.5) / 2", "1.5"),
+        ("(c == 0 ? 2.5 : 3) / 2", "1.5"),
+        ("(c == 0 ? 3 : 2.5) / 2", "1.25"),
+        ("(c == 1 ? 3 : -2.5) / 2", "1.5"),
+        ("(c == 1 ? 3 : 1 + 2.5) / 2", "1.5"),
+        ("(c == 1 ? 3 : (c == 2 ? 1 : 2.5)) / 2", "1.5"),
+        ("(c == 1 ? (c == 1 ? 3 : 4) : 2.5) / 2", "1.5"),
+        // A field, an instance and a member, each of its own type.
+        ("(c == 1 ? n : f) / 2", "1.5"),
+        ("(c == 0 ? f : n) / 2", "1.5"),
+        ("(c == 1 ? n : -f) / 2", "1.5"),
+        ("(c == 1 ? n : l.g) / 2", "1.5"),
+        ("(c == 1 ? n : l.h) / 2", "1.5"),
+        ("(c == 1 ? n : l.h * n) / 2", "1.5"),
+        ("l.k / 2", "1.5"),
+        ("(c == 1 ? 3 : f).to_i / 2 + 1", "2"),
+        // Two integers are divided as before, `g` too, which is a float in
+        // the other type.
+        ("(c == 1 ? 7 : 2) / 2", "3"),
+        ("(c == 1 ? n + 4 : g) / 2", "3"),
+        ("l.m / 2 + 1", "2"),
+    ] {
+        assert_eq!(of(value, ""), wanted, "{value}");
+    }
+    assert_eq!(of("w / 2", ", w: {value: 'c == 1 ? n : f'}"), "1.5");
+}
+
+/// So is an integer that is handed to a parameter that is a float.
+#[test]
+fn an_integer_handed_as_a_float_is_a_float() {
+    let of = |ty: &str, given: &str| {
+        let keys = format!(
+            "types:
+  p:
+    params: [{{id: p, type: {ty}}}]
+    seq: [{{id: x, type: u1, if: p / 2 > 1}}]
+    instances: {{v: {{value: p / 2}}}}
+"
+        );
+        let z = format!("id: z, type: p({given})");
+        read(&with(&["id: n, type: u1", &z], &keys), &[3, 9])
+    };
+    let half = r#"{"n":3,"z":{"x":9,"v":1.5}}"#;
+    for ty in ["f4", "f8", "f4be"] {
+        for given in ["n", "3", "3.0"] {
+            assert_eq!(of(ty, given), half, "{given} for {ty}");
+        }
+    }
+    assert_eq!(of("u1", "n"), r#"{"n":3,"z":{"v":1}}"#);
+}
+
 /// Where a structure above stands, for one that it holds.
 #[test]
 fn a_structure_above_is_asked_before_anything_is_read() {
