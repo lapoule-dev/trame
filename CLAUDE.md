@@ -33,7 +33,13 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | Writing files back comes later, after discovery (2026-12-23) | 11.1 |
 | A `process` written outside the description is accepted in Rust (2026-12-23) | 14, point 84 |
 | Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
-| How bit fields behave is read from the code and the tests of Kaitai: read, not ported | 5.2 |
+| How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
+| What Kaitai implements and uses is implemented, documented or not (2026-12-23) | 5.2 |
+| An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | 14, point 84 |
+| A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
+| The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
+| The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
+| `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
 | A composite takes types as parameters, in the model before the engines read composites | 5.7 |
@@ -123,14 +129,14 @@ keeps the stack in order.
   decisions already taken, the tests expected. It does not push, open a PR,
   or edit `BRIEF.md`, `CLAUDE.md`, `README.md` and `reports/`.
 - The brief of a worker says again what the brief of the project says of
-  Kaitai (section 5.2): it is modelled from its public documentation, the
-  source of its compiler is not ported, and how bit fields behave is read
-  from its code and its tests. A worker reports what it read there, and
-  what it chose where nothing settles a behaviour.
+  Kaitai (section 5.2): a construct is modelled from its public
+  documentation, then its test suite, then its code, which is read and
+  neither copied nor translated: the compiler is under the GPL. A worker
+  reports what it read there, and what it chose where nothing settles a
+  behaviour.
 - The integrator reads every diff, rebases the branch on the top of the
-  stack, writes the documents and opens the PR. A PR that touches an engine
-  is a draft until its mutation run is in (see Tests); the integrator makes
-  those runs, one at a time.
+  stack, writes the documents and opens the PR. The integrator makes the
+  mutation runs, one at a time and once every ten PRs (see Tests).
 - What a worker had to decide is reported, and goes to section 14 of the
   brief as a reading to confirm.
 - Each worker has a worktree of its own, and each worktree a build
@@ -161,9 +167,12 @@ cargo test
   test fail; say in the PR which behaviours were checked this way.
 - For the two engines, `cargo-mutants` does the breaking: the files of
   `trame-core/src/plan/` and of `trame-jit/src/`, and no others (decision of
-  the maintainer, 2026-12-23). In those a PR touches, every break it makes
-  is caught by a test or stopped as a hang, or the PR says why not. All
-  other code is broken by hand, as above.
+  the maintainer, 2026-12-23). **It runs once every ten PRs**, not for each
+  (decision of the maintainer, 2026-12-23), over what they changed in those
+  files since the last run. Every break it makes is caught by a test or
+  stopped as a hang, or said why not: that is a PR of its own. No PR waits
+  for a run. All other code is broken by hand, as above, and so is that of
+  the engines in the PR that changes it.
 
   ```sh
   cargo install cargo-mutants --locked   # once

@@ -134,10 +134,16 @@ adopt the `.ksy` file format as its representation.
   constructs: types with `seq` and `instances`, parameters, enums, primitive
   and bit-sized types, sizes and terminators, the three kinds of repetition,
   `switch-on`, substreams, `process`, `contents` and `valid`, and the
-  expression language with `_root`, `_parent` and `_io`. Model it from the
-  public documentation; do not port compiler source. How bit fields
-  behave is read from the code and the tests of Kaitai (decision of the
-  maintainer, 2026-12-22): read, and not ported.
+  expression language with `_root`, `_parent` and `_io`. How a construct
+  behaves is taken from the public documentation, then from the test
+  suite, and where both are silent from the code of Kaitai: read, and
+  not ported (decisions of the maintainer, 2026-12-22 for bit fields,
+  2026-12-23 for every construct). No line of it is copied or
+  translated: its compiler is under the GPL.
+- **Complete.** What Kaitai implements and its descriptions use is
+  implemented in trame, whether it is documented or not: the aim is that
+  whatever a description does with Kaitai, it does with trame (decision
+  of the maintainer, 2026-12-23).
 - **Instances.** Kaitai reads an instance when it is asked for. A plan
   reads them all, since it must say which field covers every byte. An
   instance that cannot be read does not fail the file: it is left out and
@@ -401,6 +407,11 @@ costs little beyond it, and does not change the order of work.
   the description computes from the fields is in it too, and an instance
   that cannot be worked out is told on standard error (section 14, point
   86). The command adds no logic of its own.
+- **A text in JSON or YAML gives the data itself**: its numbers
+  converted and its escapes resolved, as any reader of that syntax gives
+  it. A text of another syntax keeps its tree, in which what comes
+  several times is an array and not a name that comes back (decision of
+  the maintainer, 2026-12-23).
 - **Standard output only.** The command writes what it has to say to
   standard output and the reasons of what failed to standard error. It
   has no option that names a file to write: the shell does that.
@@ -413,6 +424,10 @@ costs little beyond it, and does not change the order of work.
 - **Open: an object file.** The same code written as an object file with a
   C header would serve other languages without trame at run time (section
   14, point 16).
+- **Compared on the values.** The benchmark that the README shows gives
+  the actual values, as the parsers beside it do, and not only where they
+  are. Writing them as JSON is not in the time (decision of the
+  maintainer, 2026-12-23).
 - **Measured.** The M0 report says which share of the public descriptions
   compile, ties each failure to a named construct, and gives run times on a
   few formats.
@@ -805,6 +820,17 @@ possible.
 
 What this asks of trame, and what is missing, is in section 14, point 83.
 
+### 11.3 What comes first
+
+Decisions of the maintainer (2026-12-23):
+
+- the reading of Kaitai is finished first, to its last construct, in the
+  model, the plan and both engines; and with it the benchmark of the README
+  gives the actual values (5.9);
+- then comes a pass over the optimised engine: which native kernels can be
+  added to it (5.8), and the speed that the engines lost since the first
+  measures.
+
 ## 12. Learned proposer (M10, not before)
 
 Only if M5 and M6 are conclusive, and the benchmark holds at least 200
@@ -1037,9 +1063,10 @@ Raised by lowering structures to plans (5.8):
     from the code and the tests of Kaitai, and checked on definitions of
     Kaitai for formats that are tested. Done that way (point 51).
 
-    To confirm: whether Kaitai's code is read in the same way for the
-    other constructs, where its documentation is silent. The brief says
-    of them only that the compiler's source is not ported.
+    Decided since (2026-12-23, section 5.2): Kaitai's code is read in the
+    same way for every construct on which its documentation and its test
+    suite are silent. The readings below that say so are to be settled by
+    it.
 
 Raised by the decision on what parsing gives (5.9):
 
@@ -3652,10 +3679,13 @@ Raised by the decision on what parsing gives (5.9):
     it is judged: it asks for an instance read in decoded bytes from
     outside (point 81).
 
+    An opaque type (`ks-opaque-types`), a type that a description names
+    and does not define, is given in the same way: a function in Rust that
+    reads the stream (decision of the maintainer, 2026-12-23).
+
     Open: how the command `trame parse` is given such a function, since
     it takes no code: it says which are missing and that the library takes
-    them; and opaque types, which are the same idea for a type that reads
-    the stream itself.
+    them.
 85. **Values for the parameters of the first type (11.2, points 81 and
     83).** A type with parameters cannot be read from a file directly:
     something must supply them (user guide, 7.10). For the first type it
