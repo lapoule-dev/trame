@@ -4463,12 +4463,6 @@ Raised by the decision on what parsing gives (5.9):
     - an order against a constant that the encoding of a field cannot
       write is answered, in UTF-8; `==` with it is false.
 
-    **Known to be wrong**: when what first asks is a structure below with
-    no bytes of its own, which has read something already (`x: {type: c}`,
-    `k: {value: _io.pos}`, and in `c` a field `{size: _parent.k}` after
-    another), `k` is where that structure starts and not where the stream
-    then stands. It was so of numbers before this point. To correct.
-
     **Refused, by name**: an instance that is a list, or one of two arrays
     or structures, and that asks where the stream stands; a list with an
     item that is worked out, compared with bytes (`[n, 3] == b`); an
@@ -4720,6 +4714,47 @@ Raised by the decision on what parsing gives (5.9):
     - `x.as<t>` is not checked, and a member that two types have by the
       same name is read from the other one. trame says what the structure
       is and that it is no `t` (`name_as_str` of a Java class).
+112. **When an instance is asked for, and what is read as Kaitai reads it
+    (5.2, points 78, 103 and 106).** What was left of the differences found
+    by comparing trame with the compiler of Kaitai, as built, to confirm.
+
+    Read since: aliases of YAML, and keys merged under `<<`; `contents`
+    with a `process`; a name of a type looked up among all the
+    descriptions that are loaded; a string of a choice whose bytes are
+    decoded; an integer where a float is taken; what an instance kept, told
+    in the data whoever asked for it first. The place where a stream stands
+    is that of the first who asks, within one structure. Three of the 92
+    constructs of point 106 are read with them: a choice of floats that is
+    compared, `contents` with a `process`, a string of a choice with one.
+
+    Refused by name, where trame would give another value than Kaitai:
+    - an instance that depends on where the stream stands, asked for by
+      another structure once the stream has moved (what point 103 said was
+      wrong is this one), or by a field that is begun, or by a field
+      before it and after;
+    - what is handed to an element of an array, and that this element may
+      not ask for;
+    - lists of lists of floats; an item at a place that is worked out of a
+      parameter that is a list; a list that says `_io.pos` itself.
+
+    Chosen, to confirm:
+    - an instance whose `if` says no is no match for whoever needs it.
+      Bytes and strings under such an `if` are equal to nothing, and a
+      computed number is a number whatever its `if`;
+    - an integer handed to a parameter that is a float, or in a list
+      handed to `f8[]`, is a float; a choice between numbers with no case
+      that holds is 0.0 where a float is asked;
+    - the aliases of a file stand for 2^20 nodes at most, and what an alias
+      gives has the lines of its anchor;
+    - an argument that cannot be worked out and that nothing uses is no
+      error;
+    - a name is looked up among the imports of the description, then in the
+      order the descriptions were loaded; Kaitai has the second rule only;
+    - `contents` with a `process` is bytes of that size and a `valid`;
+    - who asks first is looked for 32 structures deep.
+
+    More lenient than Kaitai: a condition between lists of different types
+    is read, and the explicit tags of YAML are passed over.
 
 ## 15. References
 

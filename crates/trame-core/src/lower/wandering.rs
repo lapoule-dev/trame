@@ -95,6 +95,9 @@ pub(super) struct Where {
     /// What the rule is given that it asked for before it read anything.
     at_start: BTreeSet<usize>,
     when: When,
+    /// Whether what is being written is an instance, asked for by a field
+    /// that is begun.
+    pub(super) begun: bool,
     /// What writes the instances that a round of the repetition being
     /// written read, once it is over.
     pub(super) once_over: Vec<Op>,
@@ -136,6 +139,12 @@ impl Scope {
     /// Says that the sequence of the type is read.
     pub(super) fn is_read(&mut self) {
         self.wanders.ended = Some(self.done.clone());
+    }
+
+    /// Whether the stream stands where the field being written starts, for
+    /// what is being written. The first element starts where its field does.
+    pub(super) fn stands(&self) -> bool {
+        self.ahead && !self.wanders.begun && self.wanders.when == When::Here
     }
 
     /// Whether what is being written is asked for whatever the file says.

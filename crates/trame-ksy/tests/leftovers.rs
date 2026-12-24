@@ -405,6 +405,36 @@ fn an_instance_read_by_a_field_that_is_begun() {
     assert_eq!(refused(&with(&key, keys)), begun);
 }
 
+/// The elements of an array are handed what the first of them that asks for
+/// it finds: which one that is, when an element may not ask, no rule says.
+#[test]
+fn what_an_element_may_not_ask_for_is_not_known_by_the_next() {
+    let refused_of = |x: &str, i: &str, b: &str| {
+        let keys =
+            format!("instances: {{x: {x}}}\ntypes: {{i: {{seq: [{i}, {{id: c, type: u1}}]}}}}\n");
+        refused(&with(&["id: a, type: u1", &format!("id: b, {b}")], &keys))
+    };
+    let unsettled = [format!("t/b: {UNSETTLED}")];
+    let (value, read) = ("{value: _io.pos}", "{pos: _io.pos, type: u1}");
+    let perhaps = "{id: d, size: _parent.x, if: _io.pos == 2}";
+    let each = "type: i, repeat: expr, repeat-expr: 3";
+    assert_eq!(refused_of(value, perhaps, each), unsettled);
+    assert_eq!(refused_of(read, perhaps, each), unsettled);
+    let string = "{id: d, size: _parent.x.to_i, if: _io.pos == 2}";
+    assert_eq!(refused_of("{value: _io.pos.to_s}", string, each), unsettled);
+    // By what ends the repetition, once the first element is read.
+    let until = "type: i, repeat: until, repeat-until: x > 1";
+    assert_eq!(refused_of(value, perhaps, until), unsettled);
+    // One structure alone may not ask for it, and each element of an array
+    // may: all find what the first did. So do those that come after another
+    // field asked.
+    assert_eq!(refused_of(value, perhaps, "type: i"), [""; 0]);
+    let always = "{id: d, size: _parent.x}";
+    assert_eq!(refused_of(value, always, each), [""; 0]);
+    let before = "type: i, if: x > 0, repeat: expr, repeat-expr: 3";
+    assert_eq!(refused_of(value, perhaps, before), [""; 0]);
+}
+
 /// `on` and `yes` are one name, which is a name whatever its letters are,
 /// and what is wrong with it is said where it is written.
 #[test]
@@ -635,4 +665,58 @@ fn a_string_alone_is_not_decoded() {
         cases: vec![(None, text), (Some(Expr::Int(2)), What::Bytes)],
     };
     assert_eq!(of(What::Switch(choice)), [""; 0]);
+}
+
+/// What a field may ask for before it is read is not what it asks for once
+/// its bytes are: Kaitai keeps it from where the stream stands at the first
+/// of the two that asks.
+#[test]
+fn a_field_that_may_have_asked_does_not_ask_again_once_it_is_begun() {
+    let read = "r: {pos: _io.pos, type: u1}";
+    let inner = "types: {i: {seq: [{id: d, type: u1}, {id: e, size: _parent.r}]}}\n";
+    let far = "r: {value: _io.pos}, f: {pos: 5, type: u1, valid: {expr: r > 0}}, \
+               g: {pos: 7, type: u1, valid: {expr: r > 0}}";
+    for (at, field, instances) in [
+        ("b", "size: 'a == 1 ? r : 2', process: xor(r)", read),
+        (
+            "b",
+            "type: u1, if: a == 0 or r == 1, valid: {expr: r == 2}",
+            read,
+        ),
+        (
+            "b",
+            "size: 1, repeat: expr, repeat-expr: 'a == 1 ? r : 2', process: xor(r)",
+            read,
+        ),
+        ("b", "type: i, if: a == 0 or r == 1", read),
+        ("b", "type: i, size: 4, if: a == 0 or r == 1", read),
+        // An instance that is read asks from its own place.
+        (
+            "g",
+            "type: u1, if: (a == 1 and f == 5) or (a == 0 and g == 7)",
+            far,
+        ),
+        ("b", "type: u1, if: (a == 1 and f == 5) or r == 1", far),
+        (
+            "f",
+            "type: u1, if: a == 0 or g == 1, valid: {expr: f == 2}",
+            "r: {value: _io.pos}, g: {pos: r, type: u1}, f: {pos: r, type: u1}",
+        ),
+        // And what follows one is asked for as it would be without it.
+        (
+            "c",
+            "type: u1, valid: {expr: f == 5}}\n  - {id: c, type: u1, if: a == 0 or r == 1, \
+             valid: {expr: r == 1}",
+            "r: {pos: _io.pos, type: u1}, f: {pos: 5, type: u1}",
+        ),
+    ] {
+        let field = format!("id: b, {field}");
+        let fields = ["id: a, type: u1", field.as_str(), "id: d, type: u1"];
+        let source = with(&fields, &format!("instances: {{{instances}}}\n{inner}"));
+        assert_eq!(
+            refused(&source),
+            [format!("t/{at}: {UNSETTLED}")],
+            "{field}"
+        );
+    }
 }

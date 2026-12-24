@@ -327,19 +327,23 @@ pub(super) fn naming<'a>(tree: &Tree<'a>) -> Naming<'a> {
 }
 
 /// The names of the instances that may ask for one of this name, itself
-/// included, through others or not, and whether each is one that is read.
+/// included, through others or not, and whether each is one that is read or
+/// may ask through one that is.
 pub(super) fn may_ask<'a>(naming: &Naming<'a>, name: &'a str) -> HashMap<&'a str, bool> {
     let mut found = HashMap::from([(name, false)]);
     let mut left = vec![name];
     while let Some(name) = left.pop() {
+        let through = found[name];
         for one in naming.get(name).into_iter().flatten() {
-            let read = matches!(one.body, InstanceBody::Read { .. });
-            match found.get_mut(one.id.as_str()) {
-                Some(known) => *known |= read,
-                None => {
-                    found.insert(&one.id, read);
-                    left.push(&one.id);
-                }
+            let read = through || matches!(one.body, InstanceBody::Read { .. });
+            // Each is gone through once more at most: when it is known to
+            // be through one that is read.
+            if found
+                .get(one.id.as_str())
+                .is_none_or(|known| read && !known)
+            {
+                found.insert(&one.id, read);
+                left.push(&one.id);
             }
         }
     }

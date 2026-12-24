@@ -24,8 +24,10 @@
 //! rounds and the fields that follow. One that is read, or that such an
 //! instance asks for, is read before the field in any case: another field
 //! that names it is refused, as where it would be read depends on what the
-//! first one asked. Named once the field is begun, it is read there where
-//! that is reached for certain, and refused otherwise.
+//! first one asked. So is one that the elements of an array are handed and
+//! may not ask for: the next element is another field, for that matter.
+//! Named once the field is begun, it is read there where that is reached
+//! for certain, and refused otherwise.
 
 use std::collections::HashMap;
 
@@ -56,6 +58,15 @@ pub(super) const AS_FIRST_ASKED: &str = "as it was first asked for";
 /// out. No field has such a name.
 pub(super) fn known_as(id: &str) -> String {
     format!("{id} is known")
+}
+
+/// Who asked first for an instance that depends on where the stream is.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asker {
+    /// A field, before anything of it is read, by its place in the sequence.
+    Field(usize),
+    /// One that is begun, or an instance that is read for it.
+    Begun(usize, Option<usize>),
 }
 
 impl Lowerer<'_> {
@@ -143,21 +154,37 @@ impl Lowerer<'_> {
     }
 
     /// Says that an instance was asked for by what may not be reached, when
-    /// it is not the same wherever it is first asked for.
-    pub(super) fn asked_perhaps(&self, scope: &mut Scope, index: usize) {
+    /// it is not the same wherever it is first asked for. One that is handed
+    /// to each element of an array, that may not ask for it, is refused: it
+    /// is what it was where the first that does started, and no rule says
+    /// which that is.
+    pub(super) fn asked_perhaps(&mut self, scope: &mut Scope, index: usize) {
         if self.wanders(scope.ty, index) {
-            scope.unsettled.entry(index).or_insert(scope.read);
+            if scope.index.is_some() && scope.wanders.unused() {
+                self.refuse(scope, UNSETTLED);
+            }
+            let asker = asker(scope);
+            scope.unsettled.entry(index).or_insert(asker);
         }
     }
 
-    /// Refuses to ask again, from another field, for an instance that is not
-    /// the same wherever it is first asked for, and that nothing may have
-    /// asked for before: where it is read is not known.
+    /// Refuses to ask again, from where the stream may stand elsewhere, for
+    /// an instance that is not the same wherever it is first asked for, and
+    /// that nothing may have asked for before: where it is read is not
+    /// known.
     pub(super) fn asked_again(&mut self, scope: &Scope, index: usize) {
         let first = scope.unsettled.get(&index);
-        if first.is_some_and(|first| *first != scope.read) {
+        if first.is_some_and(|first| *first != asker(scope)) {
             self.refuse(scope, UNSETTLED);
         }
+    }
+}
+
+/// Who asks for an instance, for what is being written.
+fn asker(scope: &Scope) -> Asker {
+    match scope.stands() {
+        true => Asker::Field(scope.read),
+        false => Asker::Begun(scope.read, scope.reading),
     }
 }
 

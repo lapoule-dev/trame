@@ -951,25 +951,13 @@ fn what_was_kept_is_in_the_data_whoever_asked_for_it_first() {
         "i: {seq: [{id: d, size: _io.pos + _parent.x - 2}, {id: c, type: u1}]}",
         r#"{"a":0,"b":{"d":"0003","c":2},"z":"04050607","x":4}"#,
     );
-    // By the second element, and by none.
-    let keys = |one: &str| {
-        format!(
-            "instances: {{x: {{value: _io.pos}}}}
-types:
-  i:
-    params: [{{id: p, type: u1}}]
-    seq: [{{id: d, size: _parent.x, if: p == {one}}}, {{id: c, type: u1}}]
-"
-        )
-    };
-    let b = "id: b, type: i(_index), repeat: expr, repeat-expr: 3";
-    all_give(
-        &keys("1"),
-        &[(
-            &[a, b],
-            r#"{"a":0,"b":[{"c":1},{"d":"02","c":3},{"c":4}],"x":2}"#,
-        )],
-    );
+    // By the second element, which is the first that is a structure.
+    let keys = "instances: {x: {value: _io.pos}}
+types: {i: {seq: [{id: d, size: _parent.x}, {id: c, type: u1}]}}
+";
+    let b = "id: b, type: {switch-on: _index, cases: {0: u1, _: i}}, repeat: expr, repeat-expr: 3";
+    let given = r#"{"a":0,"b":[1,{"d":"0203","c":4},{"d":"0506","c":7}],"x":2}"#;
+    all_give(keys, &[(&[a, b], given)]);
     // By a key once the bytes are read, by `valid` and by what ends a
     // repetition once the element is.
     let keys = "instances: {x: {value: _io.pos}}
@@ -1451,4 +1439,86 @@ types: {i: {seq: [{id: s, type: str, size: 2}]}}
     let description = with(&fields, keys).replace("le}", "le, encoding: ASCII}");
     let wanted = r#"{"a":0,"b":["AB","C"],"c":"04","k":1,"m":"C"}"#;
     assert_eq!(read(&description, b"\0AB\0C\0\x04"), wanted);
+}
+
+/// An instance that is read goes to its own place, and what it asks for
+/// there first is kept from there: the data does not give what the next name
+/// of the same expression would have had.
+#[test]
+fn what_an_instance_that_is_read_asks_for_first_is_not_told_from_elsewhere() {
+    let far = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: k < 7}}";
+    let through = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: n < 7}}, \
+                   n: {value: k + 0}, m: {value: l}, l: {value: far}";
+    let first = "m: {value: far}, k: {value: _io.pos}, \
+                 far: {pos: 5, type: u1, valid: {expr: k < 7}}";
+    let alone = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: _ < 7}}";
+    for (cond, instances, wanted) in [
+        ("far == 5 and k == 6", far, r#"{"a":0,"b":1,"c":2,"far":5}"#),
+        (
+            "m == 5 and k == 6",
+            through,
+            r#"{"a":0,"b":1,"c":2,"far":5,"m":5,"l":5}"#,
+        ),
+        // Though the data has worked `m` out before.
+        (
+            "m == 5 and k == 6",
+            first,
+            r#"{"a":0,"b":1,"c":2,"m":5,"far":5}"#,
+        ),
+        // Asked for before, it is told: so it is where nothing hides it.
+        (
+            "k == 1 and far == 5",
+            far,
+            r#"{"a":0,"b":1,"c":2,"k":1,"far":5}"#,
+        ),
+        (
+            "far == 5 and k == 1",
+            alone,
+            r#"{"a":0,"b":1,"c":2,"k":1,"far":5}"#,
+        ),
+    ] {
+        let second = format!("id: b, type: u1, if: '{cond}'");
+        let fields = ["id: a, type: u1", second.as_str(), "id: c, type: u1"];
+        let description = with(&fields, &format!("instances: {{{instances}}}\n"));
+        let found = read(&description, b"\x00\x01\x02\x03\x04\x05\x06\x07\x08");
+        assert_eq!(found, wanted, "{cond} {instances}");
+    }
+}
+
+/// Until something of a field is read, all that is said of it asks from
+/// where it starts, and so does the first element of an array.
+#[test]
+fn a_field_that_may_have_asked_asks_again_before_it_is_read() {
+    let input = b"\x00\x02\x02\x03\x04\x05\x06\x07\x08";
+    for (field, wanted) in [
+        (
+            "size: r, if: a == 0 or r == 1",
+            r#"{"a":0,"b":"0202","c":3,"r":2}"#,
+        ),
+        (
+            "type: i, if: a == 0 or r == 1",
+            r#"{"a":0,"b":{"d":"0202"},"c":3,"r":2}"#,
+        ),
+        (
+            "type: j(r), if: a == 0 or r == 1",
+            r#"{"a":0,"b":{"e":2},"c":2,"r":2}"#,
+        ),
+        (
+            "size: r, repeat: expr, repeat-expr: 'a == 1 ? r : 2'",
+            r#"{"a":0,"b":["0202","0304"],"c":5,"r":2}"#,
+        ),
+        (
+            "type: i, repeat: expr, repeat-expr: 'a == 1 ? r : 2'",
+            r#"{"a":0,"b":[{"d":"0202"},{"d":"0304"}],"c":5,"r":2}"#,
+        ),
+    ] {
+        let field = format!("id: b, {field}");
+        let fields = ["id: a, type: u1", field.as_str(), "id: c, type: u1"];
+        let types = match field.contains("type: i") {
+            true => "types: {i: {seq: [{id: d, size: _parent.r}]}}",
+            false => "types: {j: {params: [{id: p, type: u1}], seq: [{id: e, type: u1}]}}",
+        };
+        let after = format!("instances: {{r: {{pos: _io.pos, type: u1}}}}\n{types}\n");
+        assert_eq!(read(&with(&fields, &after), input), wanted, "{field}");
+    }
 }
