@@ -559,3 +559,195 @@ fn a_rule_keeps_a_slot_for_each_value_that_is_written_down() {
         format!("t: type/more than {MAX_KEPT} values kept")
     );
 }
+
+/// What computes a value from a field read after it, in the way that a plan
+/// does not write where the value is asked for.
+#[test]
+fn what_a_value_made_of_a_field_read_later_cannot_be_made_of_is_refused() {
+    let sources = [
+        // An array: 122 in Kaitai, once it is read whole.
+        "seq:
+  - {id: x, type: p}
+  - {id: l, type: u1, repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: 'x.v == 123'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.l.size + _root.l.last + a - a}}}",
+        // Its size as it is read: Kaitai keeps the first, 0.
+        "seq:
+  - {id: x, type: p}
+  - {id: l, type: e, repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: x.v == 3}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.l.size}}}
+  e: {seq: [{id: b, type: u1}, {id: c, type: u1, if: _root.x.v == 1}]}",
+        // Asked for before the field is read: Kaitai has nothing there.
+        "seq:
+  - {id: x, type: p}
+  - {id: z, type: u1, if: 'x.v == 121'}
+  - {id: m, type: u1}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        // By the sequence of the structure itself: the same.
+        "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}
+types:
+  p: {seq: [{id: a, type: u1}, {id: b, type: u1, if: v == 0}], instances: {v: {value: _root.m}}}",
+        // Before the structure is read: the same, whatever the value.
+        "seq:
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 122}
+  - {id: x, type: p}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        "seq:
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 5}
+  - {id: x, type: p}
+  - {id: q, type: u1}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: '1 == 2 ? _root.q : 5'}}}",
+        // Under a condition: 121 in Kaitai, or nothing where it says no.
+        "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 121'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m, if: a == 122}}}",
+        // Where the structure may not be read, itself or one around it.
+        "seq:
+  - {id: n, type: u1}
+  - {id: x, type: p, if: n == 1}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        "seq:
+  - {id: x, type: o}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.p.v == 121}
+types:
+  o: {seq: [{id: n, type: u1}, {id: p, type: p, if: n == 1}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        // Where the stream stands, or what is read at a place.
+        "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 2}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _io.pos + _root.m - _root.m}}}",
+        "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 122}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {pos: _root.m - 121, type: u1}}}",
+        // The last of an array: 241 in Kaitai.
+        "seq:
+  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x[1].v == 241 and x.last.v == 241'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m + a}}}",
+        // A structure whose parent is said: 122 in Kaitai.
+        "seq:
+  - {id: k, type: h}
+  - {id: x, type: p, parent: k}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 122}
+types:
+  h: {seq: [{id: m, type: u1}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m + _root.m - _root.m}}}",
+        // The same one structure further up: 242 in Kaitai.
+        "seq:
+  - {id: k, type: t2}
+  - {id: x, type: o, parent: k}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.p.v == 242}
+types:
+  t2: {seq: [{id: m, type: u1}]}
+  o: {seq: [{id: p, type: p}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent._parent.m + _root.m}}}",
+        // One that the first type reads outside and inside itself.
+        "seq:
+  - {id: n, type: u1}
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: t, type: t, if: n == 122}
+  - {id: z, type: u1, if: x.v == 120}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        "seq:
+  - {id: n, type: u1}
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: t, type: t, if: n == 122}
+  - {id: z, type: u1, if: x.v == 120}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m}}}",
+        // A structure as the value: 121 in Kaitai.
+        "seq:
+  - {id: x, type: p}
+  - {id: s, type: h}
+  - {id: z, type: u1, if: x.v.m == 121}
+types:
+  h: {seq: [{id: m, type: u1}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.s}}}",
+        // One that is read twice, before the field and after it.
+        "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: y, type: p}
+  - {id: z, type: u1, if: 'x.v == 121 and y.v == 121'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+    ];
+    for source in sources {
+        let refused = read(source, INPUT);
+        assert!(
+            refused.contains("expr/field that is not read yet"),
+            "{refused}\n{source}"
+        );
+    }
+    // Beside one that is, both are named: nothing is lifted in part.
+    let source = "seq:
+  - {id: x, type: p}
+  - {id: y, type: q}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == y.v}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}
+  q: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m, if: a == 1}}}";
+    let refused = "expr/field that is not read yet";
+    assert_eq!(
+        read(source, INPUT),
+        format!("t/x: {refused}; t/y: {refused}")
+    );
+}
+
+/// Values that ask for each other are followed as deep as an expression may
+/// be, and within a number of steps.
+#[test]
+fn values_made_of_a_field_read_later_are_followed_within_bounds() {
+    let source = |values: usize, each: &dyn Fn(usize) -> String| {
+        let mut source = String::from(
+            "seq:\n  - {id: x, type: p}\n  - {id: m, type: u1}\n  - {id: z, type: u1, if: x.v0 == 121}\ntypes:\n  p:\n    seq: [{id: a, type: u1}]\n    instances:\n",
+        );
+        for value in 0..values {
+            source += &format!("      v{value}: {{value: '{}'}}\n", each(value));
+        }
+        source + &format!("      v{values}: {{value: _root.m}}\n")
+    };
+    let next = |value| format!("v{}", value + 1);
+    let straight = r#"{"x":{"a":122},"m":121,"z":120}"#;
+    assert_eq!(read(&source(20, &next), INPUT), straight);
+    let refused = "expr/field that is not read yet";
+    assert!(read(&source(62, &next), INPUT).contains(refused));
+    assert!(read(&source(80, &next), INPUT).contains("nested more than 64 deep"));
+    // Each asks twice for the next: fourteen of them ask 2^14 times.
+    let twice = |value| format!("v{0} | v{0}", value + 1);
+    assert_eq!(read(&source(5, &twice), INPUT), straight);
+    assert!(read(&source(14, &twice), INPUT).contains(refused));
+    assert!(read(&source(30, &twice), INPUT).contains("steps in one try"));
+}
