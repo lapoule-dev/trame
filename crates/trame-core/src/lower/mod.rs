@@ -348,6 +348,7 @@ mod streams;
 mod strings;
 mod structures;
 mod text;
+mod tighten;
 mod unplaced;
 mod unsigned;
 mod until;
@@ -952,6 +953,9 @@ impl<'a> Lowerer<'a> {
         if self.refused.is_empty() {
             self.settle_text();
             self.gathered = self.gather();
+            if self.refused.is_empty() && !self.is_stopped() {
+                self.tighten();
+            }
         }
     }
 

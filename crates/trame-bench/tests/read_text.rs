@@ -141,7 +141,10 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
     }
     // Where each file that is not the text stops being it.
     for (file, at) in [
-        ("`text/json` | `comma.json`", "at byte 3, in list/1: "),
+        (
+            "`text/json` | `comma.json`",
+            "at byte 3, in list, after list/0: the byte 5d is not one of [22 ",
+        ),
         ("`text/json` | `two.json`", "at byte 8, after map: "),
         (
             "`text/yaml` | `flow.yaml`",

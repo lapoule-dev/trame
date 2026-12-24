@@ -368,9 +368,13 @@ pub fn yaml() -> Library {
     let measured = || named("next", ahead(user("measured", &[])));
     // Entries at one indentation, blank lines between them. The first may
     // follow something on its line.
-    let entries = |id: &str, before: Attr, first: &str, line: &str| {
-        let more = plain(choice([of("blank"), of_n(line)]));
-        ty(id, &["n"], vec![before, of_n(first), many(0, more)])
+    let entries = |id: &str, before: Vec<Attr>, first: &str, line: &str| {
+        let more = plain(choice([of_n(line), of("blank")]));
+        ty(
+            id,
+            &["n"],
+            [before, vec![of_n(first), many(0, more)]].concat(),
+        )
     };
     // No line of a document starts as its end or as the next one does.
     let indented = |id: &str, entry: &str| {
@@ -445,8 +449,8 @@ pub fn yaml() -> Library {
                 map(of_n("mapping")),
             ]))],
         ),
-        entries("mapping", blanks(), "map_line", "map_line"),
-        entries("sequence", blanks(), "seq_line", "seq_line"),
+        entries("mapping", vec![blanks()], "map_line", "map_line"),
+        entries("sequence", vec![blanks()], "seq_line", "seq_line"),
         indented("map_line", "map_entry"),
         indented("seq_line", "seq_entry"),
         ty(
@@ -508,24 +512,8 @@ pub fn yaml() -> Library {
             &[],
             vec![plain(run(WHITE, 1)), scalar(), of("trailing"), eol()],
         ),
-        entries(
-            "compact_seq",
-            plain(ahead(user("dash", &[]))),
-            "seq_entry",
-            "seq_line",
-        ),
-        entries(
-            "compact_map",
-            plain(ahead(user("key_colon", &[]))),
-            "map_entry",
-            "map_line",
-        ),
-        ty("dash", &[], vec![plain(lit(b"-")), of("after")]),
-        ty(
-            "key_colon",
-            &[],
-            vec![scalar(), plain(run(WHITE, 0)), of("colon")],
-        ),
+        entries("compact_seq", vec![], "seq_entry", "seq_line"),
+        entries("compact_map", vec![], "map_entry", "map_line"),
     ];
     types.extend(yaml_scalars());
     Library::alone(Type {

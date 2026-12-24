@@ -12,8 +12,8 @@ use trame_core::expr::parse;
 use trame_core::lower::{Field, Lowered, Reading, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::{
-    Attr, Extent, Instance, InstanceBody, Library, Number, Param, Repeat, Size, Text, Type, Valid,
-    What, known,
+    Attr, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat, Size, Text,
+    Type, Valid, What, known,
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::Prim;
@@ -913,11 +913,11 @@ fn json_nested_too_deep_is_an_error_not_a_crash() {
         first
     };
     let pair = json();
-    // Each level of JSON is more levels of operations in the plan from the
-    // model than in the plan by hand: it gives up sooner.
+    // The small rules of the model are written where they are read: a level
+    // of JSON is fewer levels of operations than in the plan by hand.
     assert_eq!(
         (first(&pair.lowered.plan), first(&pair.by_hand)),
-        (114, 146)
+        (169, 146)
     );
 }
 
@@ -1276,6 +1276,33 @@ fn told(library: &Library, input: &[u8]) -> String {
         out.push_str(&format!("; {left}"));
     }
     out
+}
+
+#[test]
+fn an_instance_of_a_text_is_decoded_with_what_its_type_is_given() {
+    // The same small type in one structure, given two keys.
+    let mut first = placed("first", "0", What::Bytes);
+    if let InstanceBody::Read { attr, .. } = &mut first.body {
+        attr.process = Some(Process::Xor(parse("key").unwrap()));
+        attr.extent = Some(Extent::Sized {
+            size: Size::Bytes(parse("2").unwrap()),
+            terminator: None,
+            pad_right: None,
+        });
+    }
+    let word = Type {
+        instances: vec![first],
+        ..ty("word", &["key"], vec![named("w", run(DIGIT, 1, None))])
+    };
+    let seq = vec![
+        named("a", user("word", &["1"])),
+        plain(run(ByteSet::of(b";"), 1, None)),
+        named("b", user("word", &["2"])),
+    ];
+    assert_eq!(
+        told(&holding(seq, vec![word]), b"12;34"),
+        r#"{"a":{"w":"12","first":"3033"},"b":{"w":"34","first":"3330"}}"#
+    );
 }
 
 #[test]

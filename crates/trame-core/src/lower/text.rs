@@ -131,7 +131,7 @@ fn spread(
 }
 
 /// Calls `on` for each operation inside this one, then for itself.
-fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
+pub(super) fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(|item| each(item, on)),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => each(body, on),
@@ -405,6 +405,11 @@ impl<'a> Lowerer<'a> {
     pub(super) fn has_text(&self) -> bool {
         let sorts = self.texts.sorts.as_ref();
         sorts.is_some_and(|all| all.iter().any(|sort| sort.text))
+    }
+
+    /// Whether a type is text, once that was asked of one.
+    pub(super) fn is_of_text(&self, ty: usize) -> bool {
+        self.texts.sorts.as_ref().is_some_and(|all| all[ty].text)
     }
 
     /// What a type is for the data.

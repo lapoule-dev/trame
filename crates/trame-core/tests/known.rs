@@ -48,7 +48,7 @@ fn the_hashes_of_the_structures_are_frozen() {
     let expected = [
         "png: 318071b6149c651395c460bf9629f7d5fde1670ad5b91e3c62f8e355eff01b7e",
         "json: af28cf7b74be98173fbda0ebcec7e9a4a31baf8afc6114703f3ab1fa73ea15ef",
-        "yaml: 1078ecfe3d504a2eb2570bc1dd6905becae3d1e8a97b63f457ee53d646e819ae",
+        "yaml: 6ece84202425f93cda3b2536b50fc1407957df6f73905bb75c0df4a516c7b1e0",
         "lines: c7ef6121807e0a4897f8419211366e49a7c32425f2975c3562219468f1918e18",
         "record in json: 144135b5baf2de1188ab619e1ad902502e792ee4b4b6031e4e5575643d8eb246",
         "names: 165ddedda1a22f4185144813c994f4a34a626f12e614accaf7d9072f1fad1387",

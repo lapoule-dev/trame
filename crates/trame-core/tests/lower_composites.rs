@@ -707,19 +707,8 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let there = (2_672 + 2_449 + 17_774, 8_404 + 5_075 + 52_203);
     assert_eq!((matched, not), (there.0 - 318, there.1 - 32));
     assert_eq!((matched, not), (22_577, 65_650));
-    // One use for the members and one for the values, each with the type
-    // inside it.
-    let names = rules(&library);
-    let uses: Vec<&String> = names.iter().filter(|name| name.contains('<')).collect();
-    assert_eq!(
-        uses,
-        [
-            "held<json::value>",
-            "held<json::value>::next",
-            "held<json::member>",
-            "held<json::member>::next",
-        ]
-    );
+    // Each use is text, and small: it is written where it is read.
+    assert_eq!(rules(&library), ["json", "json::value"]);
     // What the composite holds is a piece of the map or of the list that it
     // is used in, given the data of JSON as the model writes it.
     assert_eq!(
@@ -737,9 +726,8 @@ fn json_written_with_a_composite_nested_too_deep_is_an_error() {
     let first = (1..MAX_DEPTH)
         .find(|depth| ends(*depth).is_err())
         .expect("no depth of JSON is refused");
-    // A level of JSON is one rule more than without the composite, which
-    // gives up at 114.
-    assert_eq!(first, 94);
+    // A level of JSON nests as many operations as without the composite.
+    assert_eq!(first, 169);
     assert_eq!(ends(first - 1), Ok(Some(2 * (first - 1))));
     for depth in [first, first + 1, MAX_DEPTH, 100_000] {
         assert_eq!(ends(depth), Err(Error::TooDeep), "{depth}");
