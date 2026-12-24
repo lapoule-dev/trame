@@ -74,7 +74,7 @@ In this order:
    branch adds a file and touches no list;
 3. the tools of integration in the repository, as commands with a name
    (`cargo xtask`): check, measure, compare with Kaitai, break;
-4. the checks run by GitHub for each pull request;
+4. the checks run by GitHub, on `main` alone (decision of the maintainer);
 5. the brief as a tree. It is cut, as it was written: its pages still have to
    be written again so that each says what holds, where it now tells one after
    the other what was built;
