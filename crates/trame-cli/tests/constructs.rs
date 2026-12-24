@@ -700,6 +700,13 @@ const WHOLES: &[Whole] = &[
         given: ("z", "122"),
     },
     Whole {
+        name: "repeat-until cast",
+        seq: r#"  - {id: z, type: str, size: 1, repeat: until, repeat-until: '_.as<str> == "y"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#"["z","y"]"#),
+    },
+    Whole {
         name: "string made of where it was first asked for",
         seq: r#"  - {id: v, size: ve.length - 1}
   - {id: z, size: 've == "b20" ? 3 : 1'}"#,
