@@ -61,7 +61,7 @@ use super::instances::circular;
 use super::later::IN_THE_END;
 use super::once::either;
 use super::paths::{WHICH, handed_whole};
-use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
+use super::reached::says_where;
 use super::scope::{Handed, It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
 
@@ -224,7 +224,7 @@ impl Lowerer<'_> {
                 }
                 let base = self.sort_in(ty, it, base, left);
                 match (base, name.as_str()) {
-                    (base, IN_THE_END | AS_FIRST_ASKED) => base,
+                    (base, IN_THE_END) => base,
                     (Sort::Structure(of), name) => self.sort_named(of, name, left),
                     (Sort::Many(one), "first" | "last" | "min" | "max") => *one,
                     (Sort::Text, "reverse" | IN_UTF8) => Sort::Text,
@@ -353,7 +353,7 @@ impl Lowerer<'_> {
 
     /// Whether a name is that of a computed instance whose value is worked
     /// out from where the stream is: once, where it is first asked for.
-    fn is_kept(&self, scope: &Scope, name: &str) -> bool {
+    pub(super) fn is_kept(&self, scope: &Scope, name: &str) -> bool {
         let computed = self.computed_as(scope, name);
         computed.is_some_and(|(value, cond)| says_where(value) || cond.is_some_and(says_where))
     }
@@ -623,10 +623,6 @@ impl Lowerer<'_> {
             && name == IN_UTF8
         {
             expr = of;
-        }
-        if matches!(expr, Expr::Member(_, name) if name == AS_FIRST_ASKED) {
-            self.refuse(scope, WHOLE_MOVES);
-            return nowhere();
         }
         if let Some(place) = self.place_of_item(scope, expr, Self::place_of) {
             return place;

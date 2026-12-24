@@ -71,7 +71,7 @@ use super::fields::sort;
 use super::floats::worked;
 use super::names::Found;
 use super::paths::WHICH;
-use super::reached::{AS_FIRST_ASKED, says_where};
+use super::reached::as_it_was;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::computed;
@@ -413,13 +413,7 @@ impl Lowerer<'_> {
             Expr::Name(name) => {
                 let (value, _) = computed(self.nodes[from].ty, name)?;
                 let items = self.listed_through(from, value, left.checked_sub(1)?)?;
-                // One that depends on where the stream is has the value it
-                // had where the instance was first asked for.
-                let kept = |item: Expr| match says_where(&item) {
-                    true => Expr::Member(Box::new(item), AS_FIRST_ASKED.into()),
-                    false => item,
-                };
-                Some(items.into_iter().map(kept).collect())
+                Some(items.iter().map(|item| as_it_was(item, name)).collect())
             }
             _ => None,
         }

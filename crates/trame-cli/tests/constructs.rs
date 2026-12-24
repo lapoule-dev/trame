@@ -2543,6 +2543,13 @@ const WHOLES: &[Whole] = &[
         instances: "  w: {value: (x + n) / _io.pos}",
         given: ("z", "122"),
     },
+    Whole {
+        name: "expr/array or structure in an instance that depends on where the stream is",
+        seq: r#"  - {id: z, type: u1, if: "w[0] == 20"}"#,
+        types: "",
+        instances: r#"  w: {value: "[_io.pos, 300]"}"#,
+        given: ("z", "122"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2740,13 +2747,6 @@ const LEFT: &[Whole] = &[
     },
     // Values compared.
     // Where a stream is, when that is asked.
-    Whole {
-        name: "expr/array or structure in an instance that depends on where the stream is",
-        seq: r#"  - {id: z, type: u1, if: "w[0] == 20"}"#,
-        types: "",
-        instances: r#"  w: {value: "[_io.pos, 300]"}"#,
-        given: ("z", "122"),
-    },
     Whole {
         name: "type/arguments that ask first for an instance that depends on where the stream is",
         seq: "  - {id: z, type: pa(w), size: w - 17}",
@@ -2952,7 +2952,6 @@ const GAPS: &[&str] = &[
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
     // Values compared.
     // Where a stream is, when that is asked.
-    "read: expr/array or structure in an instance that depends on where the stream is",
     "read: type/arguments that ask first for an instance that depends on where the stream is",
     "read: instance/that depends on where the stream is, asked for before by a field that may not ask",
     "read: expr/place in a stream that is still read, asked from another structure",
