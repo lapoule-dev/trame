@@ -26,7 +26,7 @@ use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, What};
 use crate::plan::Num;
 use crate::plan::build::num;
-use crate::prim::Prim;
+use crate::prim::{Prim, bits_named};
 
 use super::cases::{as_it_stands, may_stand};
 use super::casts::seen;
@@ -321,11 +321,7 @@ impl<'a> Lowerer<'a> {
         if let Some(prim) = number("").or_else(|| number("le")) {
             return Some(8 * prim.size() as u64);
         }
-        let digits = name.strip_prefix('b').map(|rest| {
-            let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
-            order.unwrap_or(rest)
-        });
-        if let Some(width) = digits.and_then(|digits| digits.parse::<u64>().ok()) {
+        if let Some(width) = bits_named(name) {
             return (1..=64).contains(&width).then_some(width);
         }
         let path: Vec<String> = name.split("::").map(str::to_string).collect();

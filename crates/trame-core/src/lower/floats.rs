@@ -36,8 +36,13 @@
 //! what takes it for the same alone: a float where an integer is taken,
 //! or an integer where a float is, is refused each time it is handed.
 //!
-//! Refused as well: a float in an operation on bits or on conditions, a
-//! float seen as another type, and any method of a float but `to_i`.
+//! A float seen as an integer is cut as `to_i` cuts it, and is then seen as
+//! that integer is; seen as a condition, it is true unless it is zero. What
+//! is seen as a float of four bytes is the nearest of those, kept as the
+//! same float of eight.
+//!
+//! Refused as well: a float in an operation on bits or on conditions, and
+//! any method of a float but `to_i`.
 //!
 //! # What `valid` says of a float
 //!
@@ -68,6 +73,7 @@ use crate::plan::build::{check, float as float_of, num, set, slot};
 use crate::plan::{Num, NumOp, Op};
 
 use super::Lowerer;
+use super::cases::once;
 use super::casts::{Cast, seen};
 use super::divisions::under;
 use super::fields::sort;
@@ -75,10 +81,10 @@ use super::later::IN_THE_END;
 use super::once::either;
 use super::scope::{It, Scope};
 use super::sides::spread;
-use super::unsigned::{HIGH, Span, held_by, integers, read_unsigned};
+use super::unsigned::{HIGH, Span, held_by, integers, on_the_side, read_unsigned};
 
 /// A float where an integer is taken.
-const WANTED: &str = "expr/a float where an integer is wanted";
+pub(super) const WANTED: &str = "expr/a float where an integer is wanted";
 
 /// A float in an operation that integers and conditions have alone.
 const BITS: &str = "expr/bits or logic on a float";
@@ -386,7 +392,8 @@ fn writes_float(expr: &Expr) -> bool {
     let any = |items: &[Expr]| items.iter().any(writes_float);
     match expr {
         Expr::Float(_) => true,
-        Expr::Member(base, _) | Expr::Cast(base, _) | Expr::Unary(_, base) => writes_float(base),
+        Expr::Cast(base, written) => Cast::to_floats(written) || writes_float(base),
+        Expr::Member(base, _) | Expr::Unary(_, base) => writes_float(base),
         Expr::Index(a, b) | Expr::Binary(_, a, b) => writes_float(a) || writes_float(b),
         Expr::Ternary(a, b, c) => [a, b, c].into_iter().any(|one| writes_float(one)),
         Expr::Call(base, _, args) => writes_float(base) || any(args),
@@ -541,6 +548,8 @@ impl Lowerer<'_> {
                     let base = self.nature(ty, it, base, left);
                     Nature::Integer(base.span().seen_as(bits, signed))
                 }
+                Cast::Float { .. } => Nature::Float,
+                Cast::Condition => Nature::Integer(Span::CONDITION),
                 _ => self.cast_to_many(ty, written),
             },
             Expr::Member(base, name) => {
@@ -625,6 +634,8 @@ impl Lowerer<'_> {
         };
         match self.cast(ty, of) {
             Cast::Integer { bits, signed } => Nature::Integers(Span::ANY.seen_as(bits, signed)),
+            Cast::Float { .. } => Nature::Floats,
+            Cast::Condition => Nature::Integers(Span::CONDITION),
             _ => Nature::Plain,
         }
     }
@@ -899,8 +910,18 @@ impl Lowerer<'_> {
                     _ => self.bad(scope, format!("expr/method: {name}")),
                 }
             }
-            Expr::Cast(base, _) if self.is_float(scope, base) => {
-                self.bad(scope, "expr/cast of a float")
+            Expr::Cast(base, written) if float || self.is_float(scope, base) => {
+                match self.cast(scope.ty, written) {
+                    Cast::Float { .. } if !open => self.bad(scope, WANTED),
+                    Cast::Float { single: false } => self.real(scope, base),
+                    Cast::Float { single: true } => self.single(scope, base),
+                    Cast::Integer { bits, signed } => self.cut_to(scope, base, (bits, signed)),
+                    Cast::Condition => {
+                        let value = self.real(scope, base);
+                        worked(NumOp::FNe, value, float_of(0.0))
+                    }
+                    _ => return None,
+                }
             }
             // Which element, at any place of what is written.
             _ if self.float_inside(scope, expr) => self.bad(scope, WANTED),
@@ -1006,6 +1027,62 @@ impl Lowerer<'_> {
         let then = under(then, &cond);
         let other = under(other, &refused);
         either(cond, then, other)
+    }
+
+    /// A number as a float of four bytes, kept as the same one of eight: the
+    /// nearest to it, and the even one of two that are as near.
+    fn single(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        let value = match self.nature_here(scope, expr) {
+            Nature::Float => self.real(scope, expr),
+            // As many bits as a float of four bytes has.
+            whole if whole.span().within(Span::of_bits(25, true)) => {
+                return self.nearest(scope, expr);
+            }
+            // It is brought near once, not to eight bytes and then to four.
+            _ => self.nearest_by(scope, expr, on_the_side),
+        };
+        if let Num::Const(bits) = value {
+            return float_of(f64::from(f64::from_bits(bits as u64) as f32));
+        }
+        // A float of eight bytes has 29 bits more after its point. Without
+        // its sign, one float is above another as its bits are.
+        let value = once(scope, value);
+        let size = once(scope, value.clone() & i64::MAX);
+        let (half, more) = (1 << 28, (1 << 29) - 1);
+        let even = (size.clone() >> 29) & 1;
+        let near = once(scope, (size.clone() + (half - 1) + even) & !more);
+        let bits = |value: f32| f64::from(value).to_bits() as i64;
+        let past = near.clone().above(bits(f32::MAX));
+        let near = either(past, num(bits(f32::INFINITY)), near);
+        // What is no number stays one.
+        let none = size.clone().above(bits(f32::INFINITY));
+        let near = either(none, size.clone(), near);
+        // The least floats of four bytes are all as far apart: so are those
+        // of eight about this number, and a sum is brought near to them.
+        let about = || float_of(1.5 * 2f64.powi(-97));
+        let sum = worked(NumOp::FAdd, size.clone(), about());
+        let least = worked(NumOp::FSub, sum, about());
+        let small = size.below(bits(f32::MIN_POSITIVE));
+        either(small, least, near) | (value & i64::MIN)
+    }
+
+    /// A float seen as an integer: cut toward zero, then seen as any integer
+    /// is. Eight bytes without a sign hold more of them.
+    fn cut_to(&mut self, scope: &mut Scope, whole: &Expr, (bits, signed): (u32, bool)) -> Num {
+        if bits < 64 || signed {
+            let value = self.cut(scope, whole);
+            return self.number_as(scope, value, bits, signed);
+        }
+        let value = self.real(scope, whole);
+        let value = once(scope, value);
+        let least = worked(NumOp::FLe, float_of(-PAST), value.clone());
+        let most = worked(NumOp::FLt, value.clone(), float_of(2.0 * PAST));
+        scope.demand(least & most, Vec::new());
+        // The highest bit is set apart: it is the sign of what is cut.
+        let high = worked(NumOp::FLe, float_of(PAST), value.clone());
+        let past = high.clone() * float_of(PAST);
+        let low = worked(NumOp::ToInt, worked(NumOp::FSub, value, past), num(0));
+        low ^ (high << 63)
     }
 
     /// A float cut toward zero to the integer it holds. One that no

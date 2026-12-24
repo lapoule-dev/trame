@@ -1052,19 +1052,16 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
 "
     );
     for (value, expected) in [
-        ("kind.as<bool>", "expr/cast to bool"),
-        ("kind.as<bool>.to_i", "expr/cast to bool"),
-        ("kind.as<b1>", "expr/cast to bits"),
-        ("kind.as<b12le>", "expr/cast to bits"),
-        ("kind.as<f4>", "expr/cast to a float"),
-        ("kind.as<f8be>", "expr/cast to a float"),
+        ("kind.as<f4>", "expr/a float where an integer is wanted"),
+        ("kind.as<f8be>", "expr/a float where an integer is wanted"),
         ("raw.as<str>", "expr/cast to a string"),
         ("pair.as<bytes>", "expr/cast to bytes"),
         ("items.as<bytes> == [1, 2] ? 1 : 2", "expr/cast to bytes"),
         ("items.as<bytes>[0]", "expr/cast to bytes"),
         ("body.as<struct>.a", "expr/cast to struct"),
         ("body.as<any>.a", "expr/cast to any"),
-        ("_io.as<io>.size", "expr/cast to io"),
+        ("body.as<struct>[0]", "expr/cast to struct"),
+        ("_io.as<io>.a", "expr/cast to io"),
         ("items.as<two[]>[0].n", "expr/cast to an array"),
         ("items.as<u1[]>.size", "expr/cast to an array"),
         ("body.as<nope>.a", "expr/cast to a type that is not found"),
@@ -1092,7 +1089,6 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("items[0].as<one>", "expr/a structure as a value"),
         ("body.as<u1>", "expr/a structure as a value"),
         ("raw.as<u1>", "expr/bytes as a value"),
-        ("real.as<u4>", "expr/cast of a float"),
         ("items.as<u1>", "expr/an array as a value"),
         ("body.as<two>.raw", "expr/bytes as a value"),
         ("body.as<two>.name.first", "expr/string: first"),
@@ -1145,8 +1141,13 @@ fn a_name_of_the_language_is_no_type_of_the_description() {
         *path = vec![name.into()];
         let refused = lower(&library).unwrap_err();
         assert_eq!(refused.len(), 1, "{refused:?}");
-        let to = if name == "str" { "a string" } else { name };
-        assert_eq!(refused[0].construct, format!("expr/cast to {to}"));
+        let construct = match name {
+            // What is seen as a condition is one, whatever types there are.
+            "bool" => "expr/method: a".into(),
+            "str" => "expr/cast to a string".into(),
+            name => format!("expr/cast to {name}"),
+        };
+        assert_eq!(refused[0].construct, construct);
     }
 }
 

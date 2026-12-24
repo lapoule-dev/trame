@@ -11,6 +11,7 @@ use super::arrays::Array;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
+use super::floats::WANTED;
 use super::instances::circular;
 use super::lists_handed::{AS_FLOATS, HANDED};
 use super::names::Found;
@@ -183,9 +184,12 @@ impl Lowerer<'_> {
                     let value = self.num(scope, base);
                     self.number_as(scope, value, bits, signed)
                 }
+                Cast::Condition => self.but_zero(scope, base),
                 _ => {
+                    // One to a type is a member, and one to a float is
+                    // written as floats are.
                     let construct = self.not_cast(scope.ty, written);
-                    self.bad(scope, construct.expect("a cast to a type is a member"))
+                    self.bad(scope, construct.unwrap_or_else(|| WANTED.into()))
                 }
             },
             Expr::SizeOf { ty, bits: false } => {

@@ -120,7 +120,7 @@ impl Span {
     }
 
     /// What an integer of this many bits holds.
-    fn of_bits(bits: u32, signed: bool) -> Span {
+    pub(super) fn of_bits(bits: u32, signed: bool) -> Span {
         match (bits, signed) {
             (0, _) => Span::one(0),
             (bits, true) => Span::new(-1 << (bits - 1), (1 << (bits - 1)) - 1),
@@ -306,6 +306,22 @@ fn less(a: Num, b: Num) -> Num {
         Num::Const(0) => a,
         b => worked(NumOp::Sub, a, b),
     }
+}
+
+/// An integer of 64 bits on the same side of every number of 41 bits, zeros
+/// after them, and that a float of eight bytes is: itself when it is one,
+/// and otherwise with its last bits as one, that says on which side it is.
+pub(super) fn on_the_side(scope: &mut Scope, value: Num, signed: bool) -> Num {
+    let value = light(scope, value);
+    // The bits past the 53 that such a float has.
+    let above = worked(NumOp::Shr, value.clone(), num(53));
+    let long = match signed {
+        true => worked(NumOp::ULt, num(1), above + 1),
+        false => worked(NumOp::Ne, above, num(0)),
+    };
+    let last = value.clone() & 0x7ff;
+    let side = (value.clone() & !0x7ff) | (last.is_not(0) << 11);
+    either(long, side, value)
 }
 
 /// Two conditions at once, each 0 or 1.
@@ -1272,8 +1288,33 @@ impl Lowerer<'_> {
         Some(value.low)
     }
 
+    /// Whether an integer is any but zero.
+    pub(super) fn but_zero(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        let span = self.span(scope, expr);
+        if span.signed() || span.unsigned() {
+            let value = self.num(scope, expr);
+            return match span.within(Span::CONDITION) {
+                true => value,
+                false => worked(NumOp::Ne, value, num(0)),
+            };
+        }
+        let value = self.full(scope, expr);
+        worked(NumOp::Ne, value.low | value.high, num(0))
+    }
+
     /// The float nearest to an integer.
     pub(super) fn nearest(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        self.nearest_by(scope, expr, |_, low, _| low)
+    }
+
+    /// The same of what `by` makes of the 64 bits of the integer, being told
+    /// whether they are read with a sign.
+    pub(super) fn nearest_by(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        by: impl Fn(&mut Scope, Num, bool) -> Num,
+    ) -> Num {
         let span = match self.concerned(scope, expr) {
             true => self.span(scope, expr),
             false => Span::SIGNED,
@@ -1283,16 +1324,19 @@ impl Lowerer<'_> {
                 true => NumOp::FromInt,
                 false => NumOp::FromUnsigned,
             };
-            return worked(with, self.num(scope, expr), num(0));
+            let value = self.num(scope, expr);
+            return worked(with, by(scope, value, span.signed()), num(0));
         }
         let value = self.full(scope, expr);
         let value = self.fit(scope, value);
-        let float = |with| worked(with, value.low.clone(), num(0));
+        let unsigned = by(scope, value.low.clone(), false);
+        let unsigned = worked(NumOp::FromUnsigned, unsigned, num(0));
         match value.span.lo >= 0 {
-            true => float(NumOp::FromUnsigned),
+            true => unsigned,
             false => {
                 let negative = worked(NumOp::Lt, value.high.clone(), num(0));
-                either(negative, float(NumOp::FromInt), float(NumOp::FromUnsigned))
+                let signed = by(scope, value.low.clone(), true);
+                either(negative, worked(NumOp::FromInt, signed, num(0)), unsigned)
             }
         }
     }

@@ -1,6 +1,6 @@
-//! What a choice of types is as a value, by every engine: the compiled one
-//! gives the data that the reference engine gives, and that data was worked
-//! out by hand from the bytes.
+//! What a choice of types is as a value, and what a cast gives, by every
+//! engine: the compiled one gives the data that the reference engine gives,
+//! and that data was worked out by hand from the bytes.
 //!
 //! The files of Kaitai's test suite are read from its submodule when it is
 //! there, with descriptions written for this file.
@@ -274,5 +274,207 @@ seq:
     assert_eq!(
         agreed(&parsers(source), &input),
         r#"{"x":["foo","bar","baz@"],"order":""}"#
+    );
+}
+
+// Casts: the data is worked out from the description as it is written, and
+// what decides how a file is read is worked out by the plan.
+
+#[test]
+fn a_float_is_seen_as_other_numbers() {
+    let source = "
+meta: {id: t, endian: le, encoding: UTF-8}
+seq:
+  - {id: f, type: f8}
+  - {id: s, size: 0, if: 'one == f.as<s1> and long == f.as<u8> and near == f.as<f4>'}
+  - {id: c, size: 0, if: f.as<bool>}
+instances:
+  one: {value: f.as<s1>}
+  long: {value: f.as<u8>}
+  half: {value: f.as<s8>}
+  near: {value: f.as<f4>}
+  bits: {value: '(f * 2).as<b3>'}
+  is: {value: f.as<bool>}
+  list: {value: '[f, f + 1].as<s2[]>'}
+";
+    let input = [0.0f64, -3.7, 0.1, 127.99].map(f64::to_le_bytes);
+    gives(
+        source,
+        &[
+            (
+                &input[0],
+                r#"{"f":0,"s":"","one":0,"long":0,"half":0,"near":0,"bits":0,"is":false,"list":[0,1]}"#,
+            ),
+            (
+                &input[1],
+                concat!(
+                    r#"{"f":-3.7,"s":"","c":"","one":-3,"long":18446744073709551613,"half":-3,"#,
+                    r#""near":-3.700000047683716,"bits":18446744073709551609,"is":true,"#,
+                    r#""list":[-3,-2]}"#,
+                ),
+            ),
+            (
+                &input[2],
+                concat!(
+                    r#"{"f":0.1,"s":"","c":"","one":0,"long":0,"half":0,"#,
+                    r#""near":0.10000000149011612,"bits":0,"is":true,"list":[0,1]}"#,
+                ),
+            ),
+            (
+                &input[3],
+                concat!(
+                    r#"{"f":127.99,"s":"","c":"","one":127,"long":127,"half":127,"#,
+                    r#""near":127.98999786376953,"bits":255,"is":true,"list":[127,128]}"#,
+                ),
+            ),
+        ],
+    );
+    // What a type does not hold is no match where the plan asks for it, and
+    // is not in the data where only the data does.
+    let parsers = parsers(&source.replace("one == f.as<s1> and long == f.as<u8> and ", ""));
+    for (value, rest) in [
+        (
+            128.0f64,
+            r#""long":128,"half":128,"near":128,"bits":256,"is":true,"list":[128,129]}"#,
+        ),
+        (
+            1e19,
+            r#""long":10000000000000000000,"near":9999999980506448000,"is":true}"#,
+        ),
+        (1e39, r#""near":"Infinity","is":true}"#),
+        (f64::INFINITY, r#""near":"Infinity","is":true}"#),
+    ] {
+        let data = agreed(&parsers, &value.to_le_bytes());
+        assert!(data.ends_with(&format!(r#","c":"",{rest}"#)), "{data}");
+    }
+}
+
+#[test]
+fn an_integer_is_seen_as_other_numbers() {
+    let source = "
+meta: {id: t, endian: le, bit-endian: le}
+seq:
+  - {id: n, type: s1}
+  - {id: x, type: b1}
+  - {id: k, type: b7}
+  - {id: s, size: 0, if: 'half == n.as<f4> / 2 and far == (9007199791611904 + n / 4).as<f4> and bits == n.as<b3> and is == n.as<bool>'}
+  - {id: c, type: {switch-on: k.as<b1>, cases: {true: u1, false: u2}}}
+instances:
+  half: {value: n.as<f4> / 2}
+  far: {value: (9007199791611904 + n / 4).as<f4>}
+  bits: {value: n.as<b3>}
+  is: {value: n.as<bool>}
+  same: {value: x.as<bool>}
+  one: {value: 'x.as<b1> ? 1 : 0'}
+  list: {value: '[n, 1].as<f4[]>'}
+  truths: {value: '[n, 1].as<bool[]>'}
+";
+    gives(
+        source,
+        &[
+            (
+                b"\x05\x81\x07",
+                concat!(
+                    r#"{"n":5,"x":true,"k":64,"s":"","c":7,"half":2.5,"far":9007200328482816,"bits":5,"is":true,"#,
+                    r#""same":true,"one":1,"list":[5,1],"truths":[true,true]}"#,
+                ),
+            ),
+            (
+                b"\0\0\x07\x01",
+                concat!(
+                    r#"{"n":0,"x":false,"k":0,"s":"","c":263,"half":0,"far":9007199254740992,"bits":0,"is":false,"#,
+                    r#""same":false,"one":0,"list":[0,1],"truths":[false,true]}"#,
+                ),
+            ),
+            (
+                b"\xff\x02\x07",
+                concat!(
+                    r#"{"n":-1,"x":false,"k":1,"s":"","c":7,"half":-0.5,"far":9007199254740992,"#,
+                    r#""bits":18446744073709551615,"is":true,"same":false,"one":0,"#,
+                    r#""list":[-1,1],"truths":[true,true]}"#,
+                ),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_function_is_handed_what_a_cast_gives() {
+    let source = "
+meta: {id: t, bit-endian: be, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: f, type: f4}
+  - {id: z, size: 1, process: 'said(n.as<bool>, n.as<f4>, f.as<u1>, n.as<b3>, [n, 0].as<bool[]>)'}
+  - {id: y, size: 1, process: 'said((n == 2 ? [n] : [0]).as<bool[]>[0], (n == 2 ? [n] : [0]).as<f4[]>.first)'}
+";
+    let functions = Functions::new().with("said", |args: &[Arg]| {
+        let said = format!("{args:?}").into_bytes();
+        Ok(Box::new(move |_: &[u8]| Ok(said.clone())))
+    });
+    let library = Library::alone(import(source).unwrap());
+    let input = [&b"\x02"[..], &1.5_f32.to_le_bytes(), b".."].concat();
+    let hex = |said: &str| said.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let z: String =
+        hex("[Bool(true), Float(2.0), Int(1), Int(2), List([Bool(true), Bool(false)])]");
+    let y: String = hex("[Bool(true), Float(2.0)]");
+    for engine in Engine::ALL {
+        let parser = Parser::new_with(&library, &[], engine, &functions).unwrap();
+        let data = parser.data(&input).unwrap().expect("a match").json;
+        let all = format!(r#"{{"n":2,"f":1.5,"z":"{z}","y":"{y}"}}"#);
+        assert_eq!(data, all);
+    }
+}
+
+#[test]
+fn the_numbers_of_a_file_are_seen_as_floats() {
+    let Some(input) = of_the_suite("integers_double_overflow.bin") else {
+        return;
+    };
+    // 2^53 - 1 and 2^53 + 1, below zero and above: the first is a float of
+    // eight bytes, and none is one of four.
+    let source = "
+meta: {id: t, endian: be}
+seq:
+  - {id: a, type: s8}
+  - {id: b, type: s8le}
+  - {id: c, type: u8}
+  - {id: d, type: u8le}
+  - {id: e, type: s8, repeat: expr, repeat-expr: 2}
+  - {id: g, type: u8}
+  - {id: eight, size: 0, if: 'c.as<f8> == 9007199254740991 and g.as<f8> == 9007199254740992'}
+  - {id: four, size: 0, if: 'c.as<f4> == g.as<f4> and b.as<f4> == -d.as<f4>'}
+instances:
+  low: {value: '[a.as<f8>, a.as<f4>, e[0].as<f8>]'}
+  back: {value: '[a.as<f8>.as<s8>, e[0].as<f8>.as<s8>]'}
+";
+    let data = agreed(&parsers(source), &input);
+    let rest = concat!(
+        r#","eight":"","four":"","low":[-9007199254740991,-9007199254740992,-9007199254740992],"#,
+        r#""back":[-9007199254740991,-9007199254740992]}"#,
+    );
+    assert!(data.ends_with(rest), "{data}");
+}
+
+#[test]
+fn an_instance_is_read_in_a_stream_that_is_seen_as_one() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: p, size: 3}
+  - {id: l, type: p, size: 2, repeat: eos}
+types:
+  p: {seq: [{id: q, type: u1}]}
+instances:
+  w: {io: a._io.as<io>, pos: 1, type: u1}
+  v: {io: 'l[a.q].as<struct>._io', pos: 0, size-eos: true}
+  s: {value: 'a.as<struct>._io.size + l[1].as<any>.as<p>.q'}
+";
+    gives(
+        source,
+        &[(
+            b"\x01\x02\x03\x04\x05\x06\x07",
+            r#"{"a":{"q":1},"l":[{"q":4},{"q":6}],"w":2,"v":"0607","s":9}"#,
+        )],
     );
 }

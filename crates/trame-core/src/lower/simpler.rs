@@ -7,6 +7,9 @@
 //!   base is a field, an instance that is read, a parameter, or a constant:
 //!   any value that is known to be bytes or a string, `_` where a field
 //!   says what it reads included.
+//! - Nor does a cast to what says less of a value than it is: to `struct`,
+//!   to `io` or to `any`. One that is asked for what such a value does not
+//!   have stays: Kaitai refuses it, whatever the value is.
 //! - An element of a list of constants, at a constant place, is that
 //!   constant: `[[1, 2], [3]][0][1]` is `2`.
 //!
@@ -200,7 +203,12 @@ impl Lowerer<'_> {
             return false;
         };
         let mut any = false;
-        for part in expr.parts_mut() {
+        let more = asks_more(expr);
+        for (place, part) in expr.parts_mut().into_iter().enumerate() {
+            let part = match part {
+                Expr::Cast(base, _) if more && place == 0 => &mut **base,
+                part => part,
+            };
             any |= self.simpler(ty, part, left);
         }
         let instead = match expr {
@@ -226,6 +234,10 @@ impl Lowerer<'_> {
             Some(one) => (one, true),
             None => (written, false),
         };
+        // Whatever it is, it is no less than that.
+        if let "struct" | "io" | "any" = one {
+            return true;
+        }
         // A number seen as an integer is lowered as it is written.
         if !many && matches!(self.cast(from, one), Cast::Integer { .. }) {
             return false;
@@ -277,6 +289,25 @@ impl Lowerer<'_> {
                 many && self.type_of(owner, what).map(Cast::Type) == Some(cast)
             }
         }
+    }
+}
+
+/// Whether an expression asks of a value seen as `struct`, `io` or `any` what
+/// such a value does not have.
+fn asks_more(expr: &Expr) -> bool {
+    let (base, name) = match expr {
+        Expr::Member(base, name) => (base, name.as_str()),
+        Expr::Index(base, _) | Expr::Call(base, ..) => (base, ""),
+        _ => return false,
+    };
+    let Expr::Cast(_, written) = &**base else {
+        return false;
+    };
+    match written.as_str() {
+        "struct" => !matches!(name, "_io" | "_parent"),
+        "io" => !matches!(name, "size" | "pos" | "eof"),
+        "any" => true,
+        _ => false,
     }
 }
 

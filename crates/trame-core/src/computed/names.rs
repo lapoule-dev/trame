@@ -12,7 +12,7 @@ use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
 };
-use crate::prim::{Kind, Prim};
+use crate::prim::{Kind, Prim, bits_named};
 use crate::typing::{self, Typing};
 
 /// What is known of the computed instances of a library before any file is
@@ -507,22 +507,35 @@ impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
     /// A number seen as another keeps its value, as in the lowering: one
     /// that the type cannot hold is an error. Eight bytes are what a plan
     /// keeps of any number, its 64 low bits, read with a sign or without:
-    /// -1 as `u8` is `2^64 - 1`.
+    /// -1 as `u8` is `2^64 - 1`. A float is cut toward zero, and is an error
+    /// where eight bytes do not hold what is left.
     fn cast_number(&self, value: Value, ty: &str, prim: Prim) -> Evaluated {
+        let wrong = |value: &Value| invalid(format!("{} as {ty}", self.show(value)));
         let number = match &value {
             Value::Int(number) => *number,
-            Value::Float(float) if prim.kind() == Kind::Float => {
-                return Ok(Value::Float(match prim.size() {
-                    4 => f64::from(*float as f32),
-                    _ => *float,
-                }));
-            }
+            Value::Float(float) => match prim.kind() {
+                Kind::Float if prim.size() == 4 => {
+                    return Ok(Value::Float(f64::from(*float as f32)));
+                }
+                Kind::Float => return Ok(value),
+                kind => {
+                    let most = match (kind, prim.size()) {
+                        (Kind::Unsigned, 8) => 2.0 * HALF,
+                        _ => HALF,
+                    };
+                    match (-HALF..most).contains(float) {
+                        true => *float as i128,
+                        false => return wrong(&value),
+                    }
+                }
+            },
             Value::Enum { value, .. } => *value,
             Value::Bool(bit) => i128::from(*bit),
-            _ => return invalid(format!("{} as {ty}", self.show(&value))),
+            _ => return wrong(&value),
         };
         let bits = 8 * prim.size() as u32;
         let held = match prim.kind() {
+            Kind::Float if bits == 32 => return Ok(Value::Float(f64::from(number as f32))),
             Kind::Float => return Ok(Value::Float(number as f64)),
             Kind::Unsigned if bits == 64 => return Ok(Value::Int(i128::from(number as u64))),
             Kind::Signed if bits == 64 => return Ok(Value::Int(i128::from(number as i64))),
@@ -534,7 +547,46 @@ impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
             false => invalid(format!("{number} as {ty}")),
         }
     }
+
+    /// The items of a list that is written out, each seen as `ty`: a whole
+    /// number stays the one it is where the type is one of whole numbers, and
+    /// what is no number stays what it is.
+    fn cast_items(&self, mut items: Vec<Value>, ty: &str) -> Evaluated {
+        let whole = match number(ty) {
+            Some(prim) => prim.kind() != Kind::Float,
+            None if is_condition(ty) => false,
+            None if bits_named(ty).is_some() => true,
+            None => return Ok(Value::Array(items)),
+        };
+        for item in &mut items {
+            let value = self
+                .values
+                .given(std::mem::replace(item, Value::Obj(NOTHING)))?;
+            *item = match &value {
+                Value::Float(_) => self.cast(value, ty)?,
+                Value::Int(_) | Value::Bool(_) | Value::Enum { .. } if !whole => {
+                    self.cast(value, ty)?
+                }
+                _ => value,
+            };
+        }
+        Ok(Value::Array(items))
+    }
+
+    /// A number seen as a condition: any but zero is true.
+    fn cast_condition(&self, value: Value, ty: &str) -> Evaluated {
+        Ok(Value::Bool(match value {
+            Value::Bool(bit) => bit,
+            Value::Int(value) | Value::Enum { value, .. } => value != 0,
+            Value::Float(value) => value != 0.0,
+            value => return invalid(format!("{} as {ty}", self.show(&value))),
+        }))
+    }
 }
+
+/// What a number with a sign holds in eight bytes: from less than this to
+/// one below it.
+const HALF: f64 = 9_223_372_036_854_775_808.0;
 
 const STREAM_OF: &str = "stream (`_io`)";
 const SIZE_OF: &str = "size of a type";
@@ -614,6 +666,13 @@ impl<S: Source> Env for Scope<'_, '_, S> {
         if let Some(prim) = number(ty) {
             return self.cast_number(values.given(value)?, ty, prim);
         }
+        if is_condition(ty) {
+            return self.cast_condition(values.given(value)?, ty);
+        }
+        // Bits are held in eight bytes, however many they are.
+        if bits_named(ty).is_some() {
+            return self.cast_number(values.given(value)?, ty, Prim::U64Le);
+        }
         if let "struct" | "io" | "any" = ty {
             return Ok(value);
         }
@@ -627,10 +686,13 @@ impl<S: Source> Env for Scope<'_, '_, S> {
                 value => bytes(value),
             };
         }
-        if ty.ends_with("[]") {
+        if let Some(one) = ty.strip_suffix("[]") {
             return match value {
-                Value::Array(_) => Ok(value),
-                Value::Bytes(bytes) => Ok(numbers(&bytes)),
+                Value::Array(items) => self.cast_items(items, one),
+                Value::Bytes(bytes) => match numbers(&bytes) {
+                    Value::Array(items) => self.cast_items(items, one),
+                    value => Ok(value),
+                },
                 Value::Obj(obj) => match Handle::of(obj) {
                     Handle::Array(_) | Handle::Kept(_) => Ok(value),
                     Handle::Loose(at) if values.loose_count(at).is_some() => Ok(value),
@@ -640,7 +702,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             };
         }
         match (ty, values.given(value)?) {
-            ("str", value @ Value::Str(_)) | ("bool", value @ Value::Bool(_)) => Ok(value),
+            ("str", value @ Value::Str(_)) => Ok(value),
             (_, value) => {
                 let path: Vec<String> = ty.split("::").map(str::to_string).collect();
                 let Some(found) = self.found(|tree, from| tree.find_type(from, &path)) else {
@@ -749,6 +811,11 @@ impl<S: Source> Scope<'_, '_, S> {
 /// The type of numbers of this name, whatever its order.
 fn number(name: &str) -> Option<Prim> {
     Prim::from_name(name).or_else(|| Prim::from_name(&format!("{name}le")))
+}
+
+/// Whether a type of the language is that of a condition.
+fn is_condition(name: &str) -> bool {
+    name == "bool" || bits_named(name) == Some(1)
 }
 
 /// Bytes, from bytes or from a list of numbers that bytes hold.
