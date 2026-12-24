@@ -4360,9 +4360,9 @@ Raised by the decision on what parsing gives (5.9):
     cases; an element of an array or of a list, at a place that is worked
     out, the least and the greatest included. The list of constructions
     of Kaitai that were tried and did not work
-    (`trame-cli/tests/constructs.rs`) is empty. It is a list of what was
-    thought of: what a plan still refuses is under this point and those
-    before it.
+    (`trame-cli/tests/constructs.rs`) was then empty. It was a list of
+    what was thought of: point 106 fills it again from what the lowering
+    refuses.
 
     Chosen by the worker, to confirm:
     - a value that was not read, its `if` not holding, can be part of
@@ -4400,10 +4400,9 @@ Raised by the decision on what parsing gives (5.9):
     or structures, and that asks where the stream stands; a list with an
     item that is worked out, compared with bytes (`[n, 3] == b`); an
     element of an array that a type is handed, where something is read;
-    more than 32 values kept in one type; a radix that is worked out;
-    bytes or a string handed to a function given to the library, unless
-    the description writes them. Kaitai reads all of these; the last two
-    come next.
+    more than 32 values kept in one type. Kaitai reads all of these. A
+    radix that is worked out, and bytes or a string handed to a function
+    given to the library, were refused too and are read since (point 106).
 104. **Instances without end, and what passes a bound of a run (5.2, 5.6,
     points 36, 48 and 52).** As built in `plan/same.rs`, `plan/bound.rs`,
     `lower/again.rs` and `lower/endless.rs`, to confirm. Kaitai reads an
@@ -4500,6 +4499,79 @@ Raised by the decision on what parsing gives (5.9):
     A library takes longer because more of it is read: the instances that
     were left out. That `libc.so.6` takes twice as long is for the pass
     over the compiled engine to look at.
+106. **What a function is handed, and what is left of Kaitai (5.2, points
+    84, 88, 95 and 103).** As built in `plan/function.rs` and
+    `lower/lists_handed.rs`, to confirm. A function of `process`, and one
+    that reads a type the description does not define, are handed what the
+    run holds: a string or bytes that are read or made, and lists, of
+    numbers, conditions, floats, strings, bytes or other lists, as
+    `Arg::List`. What a list is made of is told from the description, as
+    Kaitai does: one whose items are all numbers of one byte is bytes.
+    What is handed is looked for where the function is called, once for
+    both engines, and costs steps; what is not there is no match. The
+    radix of `to_i` may be worked out.
+
+    Chosen by the worker, to confirm:
+    - an array is handed as far as it was read, to its own elements too;
+      one of no element is an empty list, one that was not read is no
+      match;
+    - `[]` alone is refused, as nothing says what it is a list of; cast to
+      an array or to bytes, it is handed;
+    - a list of integers and floats is a list of floats; an enum is handed
+      as its number, and a `u8` as 64 bits with a sign;
+    - a string declared ASCII is handed when its bytes are UTF-8;
+    - 16 lists hold one another at most, and 16 384 expressions at most
+      are looked at to say what a list is made of;
+    - an element that is handed costs a step, and so do 16 bytes of text;
+      making the record of an element costs 2 steps and 24 bytes;
+    - a type given by another parser (`Parser::into_type`) takes no list.
+
+    **What is left.** The list of point 88 was empty, and the lowering
+    still refused by name much that Kaitai reads. Each name that it can
+    refuse with was tried with a description that gives it. Those to which
+    Kaitai gives a value are in `trame-cli/tests/constructs.rs` again, 92
+    of them, each with an example that is run and the name by which trame
+    refuses it: the test fails when one starts to be read, or is refused
+    by another name.
+
+    | What it is about | Constructions |
+    |---|---:|
+    | bits | 5 |
+    | an element of a list that is computed | 8 |
+    | an array asked while it is read, or read again | 10 |
+    | a choice of types as a value | 13 |
+    | casts, and parameters of any type | 10 |
+    | values compared | 13 |
+    | where a stream stands | 11 |
+    | instances with no position | 12 |
+    | `process`, and what a function is handed | 6 |
+
+    The other four are worked out by a plan and not in the data.
+
+    **Checked with Kaitai itself**, by the integrator, outside this
+    repository: each description of `constructs.rs` was compiled by the
+    compiler of Kaitai (the package `kaitai-struct-compiler` of npm,
+    0.12.0-SNAPSHOT20261126.191537.469a5bc) to Python and run on the same
+    bytes.
+    - Of the 92, 85 give the value that is written there. One more is
+      compiled for Nim and Perl alone. Six are refused by the compiler for
+      every language (`to_b`, which it types and does not implement, and
+      lists that are not constant compared with bytes): they are not left
+      to do, and leave the list with the work on their theme.
+    - Of the 809 cases that trame reads already (what functions are
+      handed is not among them), 750 give the same. For the 59 others:
+      trame writes otherwise an enum, a structure that is named twice and
+      a text that is none; it takes what the compiler refuses for Python
+      (`index_of` and `to_b`, two lists compared, two conditions put in
+      order, `to_s` of a list, `_on` beside a choice, a list as a key of
+      `xor`); a choice made on a condition is misread by the Python that
+      is generated; a remainder by zero is an error in Python; and Python
+      reads `UTF-16` and `SJIS` as point 89 says, and does not know two
+      names of encodings that the compiler lets through.
+
+    **To be decided by the maintainer**: what a function in Rust is handed
+    for a structure, an array of structures or a stream, which Kaitai
+    hands as the objects they are. Three of the 92 wait for it.
 
 ## 15. References
 
