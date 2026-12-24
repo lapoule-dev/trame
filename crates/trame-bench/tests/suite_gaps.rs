@@ -156,8 +156,8 @@ fn an_error_that_did_not_come_is_named_in_the_row_of_its_specification() {
 fn a_bit_that_is_not_set_is_false_in_the_data() {
     let description = "
 seq:
-  - {id: off, type: b1}
-  - {id: on, type: b1}
+  - {id: 'off', type: b1}
+  - {id: 'on', type: b1}
   - {id: rest, type: b6}
 ";
     let said = [("off", "false"), ("on", "true"), ("off", "true")];

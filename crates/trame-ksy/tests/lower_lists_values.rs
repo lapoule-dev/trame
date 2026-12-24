@@ -37,7 +37,7 @@ fn read(source: &str, input: &[u8]) -> Option<String> {
 fn asking(fields: &str, more: &str, cond: &str) -> String {
     let cond = cond.replace('\'', "''");
     format!(
-        "meta: {{id: t, endian: le}}\nseq:\n{fields}  - {{id: yes, type: u1, if: '{cond}'}}\n{more}"
+        "meta: {{id: t, endian: le}}\nseq:\n{fields}  - {{id: 'yes', type: u1, if: '{cond}'}}\n{more}"
     )
 }
 

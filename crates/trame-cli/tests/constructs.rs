@@ -1965,6 +1965,24 @@ const WHOLES: &[Whole] = &[
         instances: "  at: {value: _io.pos}\n",
         given: ("w", r#""6f""#),
     },
+    Whole {
+        name: "aliases and merged keys",
+        seq: "
+  - &one {id: u, type: u1}
+  - {<<: *one, id: v}
+  - {<<: [{id: w}, *one]}
+",
+        types: "",
+        instances: "",
+        given: ("w", "120"),
+    },
+    Whole {
+        name: "name that is a boolean",
+        seq: "  - {id: on, type: yes}\n",
+        types: "  true: {seq: [{id: off, type: u1}]}\n",
+        instances: "",
+        given: ("true", r#"{"false":122}"#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.

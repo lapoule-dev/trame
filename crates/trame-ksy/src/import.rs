@@ -71,7 +71,7 @@ impl From<YamlError> for ImportError {
 /// Imports a description of which the text was read already.
 pub fn import_read(doc: &Yaml) -> Res<Type> {
     let id = doc.get("meta").and_then(|meta| meta.get("id"));
-    let Some(id) = id.and_then(Yaml::text) else {
+    let Some(id) = id.and_then(Yaml::word) else {
         return refuse(doc, "meta/no id", "a description names itself in meta.id");
     };
     spec(doc, id)
@@ -115,7 +115,7 @@ fn kind(scalar: &Scalar) -> (Plain, &str) {
 
 /// The text of a key. A key that is not a scalar is refused.
 fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
-    match key.text() {
+    match key.word() {
         Some(text) => Ok(text),
         None => refuse(key, format!("{level}/key"), "a key is a scalar"),
     }
@@ -123,10 +123,10 @@ fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
 
 /// The text of a scalar. Nothing at all is no text.
 fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
-    match value.scalar().map(kind) {
-        Some((Plain::Null, _)) => refuse(value, construct, "nothing is written"),
-        Some((_, text)) => Ok(text),
-        None => refuse(value, construct, "a scalar is expected"),
+    match (value.scalar().map(kind), value.word()) {
+        (Some((Plain::Null, _)), _) => refuse(value, construct, "nothing is written"),
+        (_, Some(text)) => Ok(text),
+        (_, None) => refuse(value, construct, "a scalar is expected"),
     }
 }
 
@@ -547,13 +547,7 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
     for (key, value) in mapping(values, "enum/not a mapping")? {
         let int = integer(key, "enum/value")?;
         let value = value.get("id").unwrap_or(value);
-        // The word that YAML makes a boolean is `true` or `false`, whatever
-        // it is written as.
-        let label = match (text(value, "enum/label")?, value.scalar().map(kind)) {
-            (_, Some((Plain::Bool(value), _))) => value.to_string(),
-            (label, _) => label.to_string(),
-        };
-        named.push((int, label));
+        named.push((int, text(value, "enum/label")?.to_string()));
     }
     Ok(Enum { id, values: named })
 }
@@ -1593,12 +1587,12 @@ enums:
                 "unknown key/param: kind",
             ),
             (
-                "meta:\n  id: t\nparams:\n  - id: a\n    type: No",
+                "meta:\n  id: t\nparams:\n  - id: a\n    type: Nope",
                 5,
                 "param/type",
             ),
             (
-                "meta:\n  id: t\nparams:\n  - id: a\n    enum: No",
+                "meta:\n  id: t\nparams:\n  - id: a\n    enum: Nope",
                 5,
                 "param/enum",
             ),
@@ -1688,7 +1682,7 @@ enums:
                 6,
                 "switch/switch-on",
             ),
-            ("    type: u1\n    enum: No", 6, "attr/enum"),
+            ("    type: u1\n    enum: Nope", 6, "attr/enum"),
             ("    type: u1\n    if: 1 +", 6, "attr/if"),
             ("    type: a\n    parent: 1 +", 6, "attr/parent"),
             (
@@ -1732,7 +1726,7 @@ enums:
             ("    value: 1\n    pos: 2", 6, "instance/value with pos"),
             ("    value: 1 +", 5, "attr/value"),
             ("    value: 1\n    if: 1 +", 6, "attr/if"),
-            ("    value: 1\n    enum: No", 6, "attr/enum"),
+            ("    value: 1\n    enum: Nope", 6, "attr/enum"),
             ("    pos: 1 +\n    type: u1", 5, "attr/pos"),
             ("    io: 1 +\n    type: u1", 5, "attr/io"),
             ("    pos: 1", 5, "attr/bytes with no size"),

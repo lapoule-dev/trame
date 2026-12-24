@@ -370,7 +370,7 @@ fn what_is_not_reached_is_not_looked_for() {
 seq:
   - {{id: n, type: u1}}
   - {{id: m, type: u1}}
-  - {{id: yes, type: u1, if: '{cond}'}}
+  - {{id: 'yes', type: u1, if: '{cond}'}}
   - {{id: rest, size: 4}}
 instances:
   parts: {{pos: m, type: pair, repeat: expr, repeat-expr: 3}}

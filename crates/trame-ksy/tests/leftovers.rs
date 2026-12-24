@@ -1,9 +1,14 @@
 //! What trame refuses by name, where it once gave another value than
 //! Kaitai, and what it reads that it once refused.
 
+use std::fs;
+use std::path::PathBuf;
+
 use trame_core::lower::lower;
 use trame_core::model::Library;
+use trame_ksy::check::{Refused, check_alone, check_from};
 use trame_ksy::import::import;
+use trame_ksy::load::load;
 
 /// What a description says that no plan holds, by name: nothing when a
 /// plan holds it all.
@@ -392,4 +397,67 @@ fn an_instance_read_by_a_field_that_is_begun() {
     // A key is worked out once the bytes are passed over.
     let key = ["id: a, type: u1", "id: x, size: 2, process: xor(r)"];
     assert_eq!(refused(&with(&key, keys)), begun);
+}
+
+/// `on` and `yes` are one name, which is a name whatever its letters are,
+/// and what is wrong with it is said where it is written.
+#[test]
+fn two_words_of_yaml_for_one_boolean_are_one_name() {
+    let wrong = |rest: &str| match check_alone(&format!("meta: {{id: t}}\n{rest}")) {
+        Ok(_) => String::new(),
+        Err(error) => format!("line {}: {}", error.line, error.msg),
+    };
+    let field = |id: &str| format!("  - {{id: {id}, type: u1}}\n");
+    assert_eq!(wrong(&format!("seq:\n{}", field("ON"))), "");
+    assert_eq!(
+        wrong(&format!("seq:\n{}{}", field("on"), field("yes"))),
+        "line 4: /seq/1/id: `true` is already the name of /seq/0/id"
+    );
+    assert_eq!(
+        wrong("types:\n  on: {}\n  yes: {}\n"),
+        "line 4: the key `yes` is already on line 3"
+    );
+    assert_eq!(wrong("types:\n  on: {}\n  'yes': {}\n"), "");
+    assert_eq!(
+        wrong("types:\n  Yes: {seq: [{id: a, type: x}]}\n"),
+        "line 3: /types/true/seq/0/type: no type has the name `x`"
+    );
+}
+
+/// A directory of its own for a test, with these descriptions by their
+/// names.
+fn directory(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("trame-leftovers-{}-{test}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for (name, source) in files {
+        fs::write(dir.join(format!("{name}.ksy")), source).unwrap();
+    }
+    dir
+}
+
+/// So is the name of a description, and that of one it imports.
+#[test]
+fn a_description_may_be_named_by_a_word_of_yaml() {
+    let files = [
+        (
+            "a",
+            "meta: {id: On, imports: [off]}\nseq: [{id: b, type: no}]\n",
+        ),
+        ("false", "meta: {id: No}\n"),
+        ("alone", "meta: {id: t, imports: yes}\n"),
+        ("listed", "meta: {id: t, imports: [a, yes]}\n"),
+    ];
+    let dir = directory("words", &files);
+    let library = load(&dir.join("a.ksy"), &dir).unwrap();
+    let ids: Vec<&str> = library.roots.iter().map(|ty| ty.id.as_str()).collect();
+    assert_eq!(ids, ["true", "false"]);
+    // What is not there is told where it is imported.
+    for (name, place) in [("alone", "/meta/imports"), ("listed", "/meta/imports/1")] {
+        match check_from(&dir.join(format!("{name}.ksy")), &[&dir]) {
+            Err(Refused::Load { at, .. }) => assert_eq!(at.as_deref(), Some(place)),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -832,3 +832,49 @@ fn an_instance_asked_for_in_the_end_is_what_the_whole_structure_left() {
     asked.push("size: 0, if: start < 0");
     assert_eq!(read(&with(&asked, &keys), &input), wanted);
 }
+
+/// What an alias names stands in its place, a field as well as what is
+/// merged in one.
+#[test]
+fn a_description_may_be_written_with_aliases() {
+    let description = "meta: {id: t, endian: le}
+-shared:
+  sized: &sized {type: pair, size: 3}
+  twice: &twice {repeat: expr, repeat-expr: &two 2}
+seq:
+  - &first {id: a, type: u1}
+  - {id: b, <<: *sized}
+  - {<<: [*twice, *sized], id: c, size: *two}
+types:
+  pair:
+    seq: [*first, {id: m, type: u1, valid: &m {min: *two}}, {id: n, type: u1, if: _io.size == 3, valid: *m}]
+";
+    assert_eq!(
+        read(description, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        r#"{"a":1,"b":{"a":2,"m":3,"n":4},"c":[{"a":5,"m":6},{"a":7,"m":8}]}"#
+    );
+    assert_eq!(read(description, &[1, 2, 3, 0, 5, 6, 7, 8]), "no match");
+}
+
+/// A name that YAML makes a boolean is `true` or `false`, whatever word it
+/// is written as, and with quotes it is that word.
+#[test]
+fn a_name_that_yaml_makes_a_boolean_is_true_or_false() {
+    let description = "meta: {id: on, endian: le}
+seq:
+  - {id: on, type: YES}
+  - {id: a, type: yes, repeat: expr, repeat-expr: 2}
+  - {id: 'on', type: u1, enum: TRUE}
+  - {id: 'no', type: {switch-on: 'a[0].b', cases: {2: On}}}
+types: {yes: {seq: [{id: b, type: u1}]}}
+enums: {On: {7: Yes, 8: 'yes', 9: {id: False}}}
+instances: {OFF: {value: 'a[1].b'}}
+";
+    let seven = r#"{"true":{"b":1},"a":[{"b":2},{"b":3}],"on":{"name":"true","value":7},"no":{"b":5},"false":3}"#;
+    assert_eq!(read(description, &[1, 2, 3, 7, 5]), seven);
+    for (byte, name) in [(8, "yes"), (9, "false")] {
+        let named = format!(r#""on":{{"name":"{name}","value":{byte}}}"#);
+        let data = read(description, &[1, 2, 3, byte, 5]);
+        assert!(data.contains(&named), "{data}");
+    }
+}

@@ -164,14 +164,14 @@ types:
       - {id: c, type: str, terminator: 0x40, include: true, if: _root.yes}
     instances: {up: {value: _parent}, top: {value: _root}}
 instances:
-  yes: {value: 'true'}
+  'yes': {value: 'true'}
 ";
     let source = open(
         "t",
         "
 seq: [{id: held, type: holder}]
 types: {holder: {seq: [{id: child, type: child}]}}
-instances: {yes: {value: 'false'}, same: {value: held.child}}
+instances: {'yes': {value: 'false'}, same: {value: held.child}}
 ",
     );
     let found = r#"{"a":"foo","b":"bar","c":{"c":"|baz@","up":{"path":"held/child"},"top":{"path":"held/child"}},"yes":true}"#;
