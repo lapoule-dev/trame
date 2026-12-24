@@ -1078,11 +1078,6 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
             "    contents: []\n    process: xor(1)",
             "process/on contents",
         ),
-        (
-            "    size: 1\n    process: rol(1)\n    type:\n      switch-on: 1\n      cases:\n        \
-             1: strz",
-            "process/on a string",
-        ),
         // A key that is no byte, or that a plan does not find.
         (
             "    size: 1\n    process: xor(\"ab\")",
