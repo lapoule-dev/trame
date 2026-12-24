@@ -3,9 +3,13 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use trame_core::computed::Known;
+use trame_core::json::found;
 use trame_core::lower::lower;
 use trame_core::model::Library;
+use trame_core::plan::run;
 use trame_ksy::check::{Refused, check_alone, check_from};
 use trame_ksy::import::import;
 use trame_ksy::load::load;
@@ -460,4 +464,37 @@ fn a_description_may_be_named_by_a_word_of_yaml() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// A structure that cannot ask for what is looked for is not gone through:
+/// where a stream stands after a thousand takes the work that it takes
+/// after ten, but for the digits.
+#[test]
+fn structures_that_cannot_ask_are_not_gone_through() {
+    let work = |count: usize, x: &str| {
+        let array = format!("id: i, type: i, repeat: expr, repeat-expr: {count}");
+        let keys = format!(
+            "instances: {{x: {{value: {x}}}}}
+types: {{i: {{seq: [{{id: d, type: u1}}, {{id: e, type: u1}}]}}}}
+"
+        );
+        let library =
+            Library::alone(import(&with(&[&array, "id: z, size: x - x"], &keys)).unwrap());
+        let lowered = lower(&library).unwrap();
+        let input = vec![0; 2 * count];
+        let parsed = run(&lowered.plan, &input).unwrap().expect("no match");
+        let known = Arc::new(Known::of(&library, &lowered).unwrap());
+        let mut steps = 1 << 20;
+        found(
+            Some((&library, &known)),
+            &lowered,
+            &parsed,
+            &input,
+            &mut steps,
+        )
+        .unwrap();
+        (1 << 20) - steps
+    };
+    let more = |count: usize| work(count, "_io.pos") - work(count, "5");
+    assert!(more(1000) < more(10) + 5);
 }

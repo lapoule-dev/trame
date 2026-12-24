@@ -520,12 +520,14 @@ fn where_a_stream_stands_is_not_told_when_something_else_may_have_asked() {
     // field of the sequence shows.
     let field = "  - {id: a, type: u1}\n";
     let seen = [
-        // By what is checked of a field once it is read.
-        format!("{field}  - {{id: b, type: u1, valid: {{expr: x > 0}}}}\n"),
+        // By what is checked of a field once it is read, which names it.
+        format!("{field}  - {{id: b, type: u1, valid: {{expr: _ < x}}}}\n"),
+        // By one of several values, which may not be looked at.
+        format!("{field}  - {{id: b, type: u1, valid: {{any-of: [1, x]}}}}\n"),
         // By what ends a repetition.
-        format!("{field}  - {{id: b, type: u1, repeat: until, repeat-until: x > 0}}\n"),
-        // By a structure inside.
-        format!("{field}  - {{id: b, type: inside}}\n"),
+        format!("{field}  - {{id: b, type: u1, repeat: until, repeat-until: _ < x}}\n"),
+        // By a case of a choice.
+        format!("{field}  - {{id: b, type: {{switch-on: a, cases: {{x: u1, _: s1}}}}}}\n"),
         // By an instance that is read.
         format!("{field}  - {{id: b, size: far}}\n  - {{id: c, type: u1}}\n"),
     ];
@@ -536,13 +538,6 @@ fn where_a_stream_stands_is_not_told_when_something_else_may_have_asked() {
     let rest = "instances:
   x: {value: _io.pos}
   far: {pos: x, type: u1}
-types:
-  inside:
-    seq:
-      - {id: d, size: up - up}
-      - {id: c, type: u1}
-    instances:
-      up: {value: _parent.x}
 ";
     let why = "x (t/x): not known how to work it out: \
                `_io.pos` that depends on when it is asked";
