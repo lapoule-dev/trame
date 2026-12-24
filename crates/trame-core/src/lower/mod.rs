@@ -329,6 +329,7 @@ mod elements;
 mod endless;
 mod far_lists;
 mod fields;
+mod first_asked;
 mod float_lists;
 mod floats;
 mod forgets;
@@ -382,7 +383,7 @@ mod values;
 mod wandering;
 mod work;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -944,6 +945,9 @@ struct Lowerer<'a> {
     bits: bits::Known,
     /// What is known of the instances that have a stream forget a byte.
     forgets: forgets::Known,
+    /// The computed instances that change while an array of their type is
+    /// read, by the type and the place of the array.
+    changing: RefCell<HashMap<(usize, usize), first_asked::Changing<'a>>>,
     /// How the structures of text are given: see `meanings`.
     gathered: BTreeMap<Option<u32>, Gathered>,
 }
@@ -1046,6 +1050,7 @@ impl<'a> Lowerer<'a> {
             unplaced: unplaced::Unplaced::default(),
             bits: bits::Known::default(),
             forgets: forgets::Known::default(),
+            changing: RefCell::default(),
             gathered: BTreeMap::new(),
         };
         // The types of every use of a composite are types like the others

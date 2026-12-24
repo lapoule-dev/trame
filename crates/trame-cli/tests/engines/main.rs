@@ -38,6 +38,7 @@ mod rewritten;
 mod same_as_kaitai;
 mod shapes;
 mod skipped;
+mod so_far;
 mod spoilt;
 mod struct_values;
 mod terminators;
