@@ -114,10 +114,13 @@ keeps the stack in order.
 ### Checks before every commit
 
 ```sh
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo xtask check        # formatting, lints, every test
+cargo xtask each main    # formatting and lints of each commit after main
 ```
+
+A step that passes prints one line, one that fails only what failed. While
+working, run the tests that the change concerns and print no more than that:
+`cargo test -q -p trame-ksy --test lower_bits 2>&1 | tail -20`.
 
 ### Tests
 
@@ -284,6 +287,7 @@ crates/
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
                 next to other parsers, the table of the README
+  xtask         the commands of the repository: `cargo xtask`
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
