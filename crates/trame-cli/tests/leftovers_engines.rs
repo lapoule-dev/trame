@@ -951,25 +951,13 @@ fn what_was_kept_is_in_the_data_whoever_asked_for_it_first() {
         "i: {seq: [{id: d, size: _io.pos + _parent.x - 2}, {id: c, type: u1}]}",
         r#"{"a":0,"b":{"d":"0003","c":2},"z":"04050607","x":4}"#,
     );
-    // By the second element, and by none.
-    let keys = |one: &str| {
-        format!(
-            "instances: {{x: {{value: _io.pos}}}}
-types:
-  i:
-    params: [{{id: p, type: u1}}]
-    seq: [{{id: d, size: _parent.x, if: p == {one}}}, {{id: c, type: u1}}]
-"
-        )
-    };
-    let b = "id: b, type: i(_index), repeat: expr, repeat-expr: 3";
-    all_give(
-        &keys("1"),
-        &[(
-            &[a, b],
-            r#"{"a":0,"b":[{"c":1},{"d":"02","c":3},{"c":4}],"x":2}"#,
-        )],
-    );
+    // By the second element, which is the first that is a structure.
+    let keys = "instances: {x: {value: _io.pos}}
+types: {i: {seq: [{id: d, size: _parent.x}, {id: c, type: u1}]}}
+";
+    let b = "id: b, type: {switch-on: _index, cases: {0: u1, _: i}}, repeat: expr, repeat-expr: 3";
+    let given = r#"{"a":0,"b":[1,{"d":"0203","c":4},{"d":"0506","c":7}],"x":2}"#;
+    all_give(keys, &[(&[a, b], given)]);
     // By a key once the bytes are read, by `valid` and by what ends a
     // repetition once the element is.
     let keys = "instances: {x: {value: _io.pos}}

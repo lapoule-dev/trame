@@ -405,6 +405,36 @@ fn an_instance_read_by_a_field_that_is_begun() {
     assert_eq!(refused(&with(&key, keys)), begun);
 }
 
+/// The elements of an array are handed what the first of them that asks for
+/// it finds: which one that is, when an element may not ask, no rule says.
+#[test]
+fn what_an_element_may_not_ask_for_is_not_known_by_the_next() {
+    let refused_of = |x: &str, i: &str, b: &str| {
+        let keys =
+            format!("instances: {{x: {x}}}\ntypes: {{i: {{seq: [{i}, {{id: c, type: u1}}]}}}}\n");
+        refused(&with(&["id: a, type: u1", &format!("id: b, {b}")], &keys))
+    };
+    let unsettled = [format!("t/b: {UNSETTLED}")];
+    let (value, read) = ("{value: _io.pos}", "{pos: _io.pos, type: u1}");
+    let perhaps = "{id: d, size: _parent.x, if: _io.pos == 2}";
+    let each = "type: i, repeat: expr, repeat-expr: 3";
+    assert_eq!(refused_of(value, perhaps, each), unsettled);
+    assert_eq!(refused_of(read, perhaps, each), unsettled);
+    let string = "{id: d, size: _parent.x.to_i, if: _io.pos == 2}";
+    assert_eq!(refused_of("{value: _io.pos.to_s}", string, each), unsettled);
+    // By what ends the repetition, once the first element is read.
+    let until = "type: i, repeat: until, repeat-until: x > 1";
+    assert_eq!(refused_of(value, perhaps, until), unsettled);
+    // One structure alone may not ask for it, and each element of an array
+    // may: all find what the first did. So do those that come after another
+    // field asked.
+    assert_eq!(refused_of(value, perhaps, "type: i"), [""; 0]);
+    let always = "{id: d, size: _parent.x}";
+    assert_eq!(refused_of(value, always, each), [""; 0]);
+    let before = "type: i, if: x > 0, repeat: expr, repeat-expr: 3";
+    assert_eq!(refused_of(value, perhaps, before), [""; 0]);
+}
+
 /// `on` and `yes` are one name, which is a name whatever its letters are,
 /// and what is wrong with it is said where it is written.
 #[test]
