@@ -4476,6 +4476,17 @@ Raised by the decision on what parsing gives (5.9):
     so the bound on numbers no longer stops an array whose elements each
     ask for two of another.
 
+    **Corrected on the way**, three wrong readings that were there before:
+    - a type of a choice could be asked for a value after it was written,
+      and did not give it;
+    - a computed instance kept for several uses was handed 0 for what it
+      needs, when the first use was one that could wait. What a kept
+      instance needs is now needed as soon as anything that names it
+      needs it;
+    - two values that are one number, one needed at once and one later,
+      were taken for each other. A number that was handed is now used
+      again only by what needs it no sooner.
+
     **What it costs**, by the worker, medians of five runs built for
     release on a machine that did other work, one description and one
     file each time; the program that measures is not kept:
