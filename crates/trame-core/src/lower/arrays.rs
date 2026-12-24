@@ -27,6 +27,7 @@ use super::paths::{
 use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
+use super::unsigned::{HIGH, high_beside, is_high, signs_apart};
 use super::wandering::ELSEWHERE;
 use super::{Asked, Lowerer, unsupported};
 
@@ -360,8 +361,11 @@ impl<'a> Lowerer<'a> {
         let asked = &rest[usize::from(cast.is_some())..];
         let one = cast.is_some() || matches!(attr.what, What::User { .. });
         let mut of_holder = None;
+        // Whether it is asked for what a number has above its 64 low bits.
+        let high = asked == [HIGH] && signs_apart(&attr.what);
         match (self.not_kept(scope, &attr.what), one, asked) {
             (None, _, [] | ["to_i"]) => {}
+            _ if high => {}
             (None, _, [WHICH]) => return self.unlike(scope, "a number"),
             (None, _, [name, ..]) => return self.bad(scope, format!("expr/method: {name}")),
             (Some(sort), true, []) => {
@@ -384,7 +388,8 @@ impl<'a> Lowerer<'a> {
             }
             (Some(sort), ..) => return self.bad(scope, format!("expr/element that is {sort}")),
         }
-        let member = (!rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
+        let member =
+            (high || !rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
         let Some(stage) = self.arrive(scope, &array) else {
             return match self.later(scope) {
                 Some(later) => later,
@@ -586,7 +591,11 @@ impl<'a> Lowerer<'a> {
         let value = match self.not_kept(scope, &attr.what) {
             None => {
                 self.changed |= self.kept.insert((scope.ty, name.to_string()));
-                scope.held.get(name).map_or(num(0), |held| slot(*held))
+                let value = scope.held.get(name).map_or(num(0), |held| slot(*held));
+                match rest {
+                    [HIGH] => self.high_of_read(scope, array.field, &value),
+                    _ => value,
+                }
             }
             _ => self.given(scope, array.field, rest),
         };
@@ -598,6 +607,13 @@ impl<'a> Lowerer<'a> {
     /// The same while the array is being read again. That there is one was
     /// checked when the array was first read.
     fn previous(&mut self, scope: &mut Scope, array: &Array, member: Option<Expr>) -> Num {
+        if let Some(again) = &mut scope.again
+            && let (Some(number), Some(kind)) = (again.number, again.kind)
+            && member.as_ref().is_some_and(is_high)
+        {
+            again.chained = true;
+            return high_beside(&slot(number), slot(kind));
+        }
         let value = match member {
             None => scope.again.as_ref().and_then(|again| again.number),
             Some(member) => {
@@ -653,6 +669,8 @@ impl<'a> Lowerer<'a> {
         among: &BTreeSet<i64>,
     ) -> Num {
         let attr = self.attr_at(array.owner, array.field);
+        let high = member.as_ref().is_some_and(is_high);
+        let member = member.filter(|_| !high);
         // Bits are found in the bytes that hold them, by their place.
         if let (What::Bits { .. }, None) = (&attr.what, &member) {
             return self.bit_again(scope, &array, [place, count, index]);
@@ -679,6 +697,9 @@ impl<'a> Lowerer<'a> {
             kind = code.map(|code| (scope.borrow(), code));
         }
         let number = (member.is_none() && held.is_none()).then_some(value);
+        // Whether a number has a sign is kept beside it, where that may be.
+        let sign = number.filter(|_| signs_apart(&attr.what));
+        let sign = sign.map(|_| scope.borrow());
         let again = Again {
             owner: array.owner,
             field: array.field,
@@ -686,7 +707,7 @@ impl<'a> Lowerer<'a> {
             number,
             members,
             held,
-            kind: kind.map(|(kind, _)| kind),
+            kind: kind.map(|(kind, _)| kind).or(sign),
             chained: false,
             called: Vec::new(),
             missed: false,
@@ -769,7 +790,8 @@ impl<'a> Lowerer<'a> {
         }
         // Nothing was read yet, for the first element that asks what the one
         // before it was read as.
-        scope.before.extend(kind.map(|(kind, _)| set(kind, 0)));
+        let told = kind.map(|(kind, _)| kind).or(sign);
+        scope.before.extend(told.map(|kind| set(kind, 0)));
         // Its fields were recorded when the array was read.
         match certain {
             true => scope.before.push(ahead(read)),
@@ -781,6 +803,11 @@ impl<'a> Lowerer<'a> {
         }
         if let Some(sure) = sure {
             scope.demand(slot(sure), Vec::new());
+        }
+        if let Some(sign) = sign.filter(|_| high) {
+            scope
+                .before
+                .push(set(value, high_beside(&slot(value), slot(sign))));
         }
         slot(value)
     }

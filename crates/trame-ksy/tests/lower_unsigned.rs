@@ -1024,19 +1024,18 @@ fn a_type_chosen_by_a_value_may_have_a_sign_or_none() {
     assert!(!named(1, u64::MAX) && named(2, u64::MAX));
     assert!(named(1, TOP) && !named(2, TOP));
     assert!(!named(1, 6) && !named(2, 6));
-    // An array of both kinds does not keep which each was: refused by name
-    // where it matters.
+    // Which kind each element of an array was is kept where it matters.
     let array = "meta:\n  id: t\n  endian: le\nseq:\n  - id: k\n    type: u1\n  - id: a\n    \
                  type:\n      switch-on: k\n      cases:\n        1: u8\n        2: s8\n    \
                  repeat: expr\n    repeat-expr: 2\n  - id: x\n    size: 'a.max > 5 ? 1 : 2'\n";
-    assert_eq!(
-        refused(array),
-        ["expr/array: max of numbers some with a sign and some without"]
-    );
-    assert_eq!(
-        refused(&array.replace("a.max", "a[1]")),
-        ["expr/number with a sign or without, where which it is is not kept"]
-    );
+    for asked in ["a.max", "a[1]", "a.last"] {
+        let source = array.replace("a.max", asked);
+        for (kind, size) in [(1, 1), (2, 2)] {
+            let input = [&[kind][..], &[0xff; 16], &[0; 2]].concat();
+            let taken = read(&source, &input).unwrap().0;
+            assert_eq!(taken, 17 + size, "{asked} of {kind}");
+        }
+    }
     // Its number is known all the same where that does not matter.
     let source = array.replace("a.max > 5 ? 1 : 2", "a[1] & 3");
     let input = [&[1][..], &[7; 16], &[0; 3]].concat();

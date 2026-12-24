@@ -25,6 +25,9 @@ const TYPES: &str = "types:
     instances: {part: {value: 12 / (y - 3)}}
   deep: {seq: [{id: inner, type: pt}]}
   sub: {seq: [{id: q, type: u1}], instances: {pe: {value: q + 1}}}
+  has:
+    seq:
+      - {id: list, type: {switch-on: _root.n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 1}
 ";
 const INSTANCES: &str = "enums: {e: {1: one, 2: two, 3: three}}
 instances:
@@ -651,6 +654,78 @@ fn integers_beside_floats_are_handed_as_floats() {
     ] {
         assert_eq!(said(arg), handed, "{arg}");
     }
+}
+
+/// Numbers of eight bytes some of which have a sign and some of which have
+/// none, by what each element of an array was read as.
+#[test]
+fn which_numbers_of_an_array_have_a_sign_is_kept() {
+    // The first is below zero with a sign, and the second is not.
+    let more = "  both: {pos: 12, type: {switch-on: _index, cases: {0: s8, 1: u8}}, \
+                repeat: expr, repeat-expr: 2}
+  apart: {pos: 12, type: {switch-on: _index, cases: {0: u8, 1: s8}}, \
+                repeat: expr, repeat-expr: 2}
+  chosen: {pos: 12, type: {switch-on: n, cases: {2: u8, 3: s8}}, \
+                repeat: expr, repeat-expr: 1}
+  told: {pos: 4, type: {switch-on: \"_index == 0 ? 0 : told[_index - 1] > 5 ? 1 : 2\", \
+                cases: {0: s8, 1: u8, 2: s8}}, repeat: expr, repeat-expr: 3}
+  having: {pos: 12, type: has}
+  great: {value: chosen.max}
+";
+    hold(
+        more,
+        &[
+            ("both.max", "8608764254616058234", "8608764254616058234"),
+            ("both.min", "-72339059548933583", "-72339059548933583"),
+            ("both.last", "8608764254616058234", "8608764254616058234"),
+            ("both[n - 2]", "-72339059548933583", "-72339059548933583"),
+            ("apart.max", "18374405014160618033", "18374405014160618033"),
+            ("apart.min", "8608764254616058234", "8608764254616058234"),
+            (
+                "apart.first",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "apart[n - 2]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            ("apart[n - 1]", "8608764254616058234", "8608764254616058234"),
+            (
+                "told[n - 1]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            ("told.max", "18374405014160618033", "18374405014160618033"),
+            ("told.min", "4593671620068967173", "4593671620068967173"),
+            ("great", "18374405014160618033", "18374405014160618033"),
+            (
+                "having.list.max",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "having.list[n - 2]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "[both[0], both[1]].min",
+                "-72339059548933583",
+                "-72339059548933583",
+            ),
+            ("both[0] < both[n - 1]", "true", "true"),
+            ("both[n - 2] < 0", "true", "true"),
+            ("apart[n - 2] > apart.last", "true", "true"),
+            ("apart.max > apart[1]", "true", "true"),
+            ("chosen.max > 5", "true", "true"),
+            ("chosen[n - 2] > 5", "true", "true"),
+            ("great > 5", "true", "true"),
+            ("having.list[0] > 5", "true", "true"),
+            ("having.list.last > 5", "true", "true"),
+        ],
+    );
 }
 
 /// A constant with a character that an encoding cannot write is a string

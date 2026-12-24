@@ -58,7 +58,7 @@ use std::collections::HashMap;
 use crate::expr::{self, BinOp, Expr, UnOp};
 use crate::model::{Instance, InstanceBody, Number, Param, ValueType, What};
 use crate::plan::build::{num, set, slot};
-use crate::plan::{Num, NumOp};
+use crate::plan::{Num, NumOp, Op};
 use crate::prim::Kind;
 
 use super::casts::Cast;
@@ -283,6 +283,17 @@ fn high_of(low: &Num, span: Span) -> Num {
     }
 }
 
+/// The high bits of a number that is held in one way or the other, `unsigned`
+/// being 1 when what was read has no sign and 0 otherwise.
+pub(super) fn high_beside(low: &Num, unsigned: Num) -> Num {
+    high_of(low, Span::HELD) & (unsigned - 1)
+}
+
+/// Whether a member is the high bits of a number.
+pub(super) fn is_high(member: &Expr) -> bool {
+    matches!(member, Expr::Name(name) if name == HIGH)
+}
+
 fn plus(a: Num, b: Num) -> Num {
     match (a, b) {
         (Num::Const(0), sum) | (sum, Num::Const(0)) => sum,
@@ -313,6 +324,13 @@ fn or(a: Num, b: Num) -> Num {
         (Num::Const(_), _) | (_, Num::Const(_)) => num(1),
         (a, b) => a | b,
     }
+}
+
+/// A number that is written several times, kept in a slot by `ops`.
+fn light_in(scope: &mut Scope, ops: &mut Vec<Op>, value: Num) -> Num {
+    let kept = scope.borrow();
+    ops.push(set(kept, value));
+    slot(kept)
 }
 
 /// A number, or the one that has the other sign where `negative` is 1.
@@ -691,9 +709,7 @@ impl Lowerer<'_> {
             Expr::Name(name) => match self.choice_named(scope, name) {
                 Some(place) => {
                     let low = self.num(scope, expr);
-                    self.changed |= self.told_apart.insert((scope.ty, place));
-                    let kind = slot(scope.kind(place));
-                    let high = high_of(&low, span) & (kind - 1);
+                    let high = self.high_of_read(scope, place, &low);
                     Wide { low, high, span }
                 }
                 None => {
@@ -715,6 +731,54 @@ impl Lowerer<'_> {
                 Wide { low, high, span }
             }
         }
+    }
+
+    /// The high bits of the number that a field of this type has just read,
+    /// one that may have a sign or not: which it is is kept beside it.
+    pub(super) fn high_of_read(&mut self, scope: &mut Scope, place: usize, low: &Num) -> Num {
+        self.changed |= self.told_apart.insert((scope.ty, place));
+        high_beside(low, slot(scope.kind(place)))
+    }
+
+    /// Keeps the least or the greatest of an array whose numbers may have a
+    /// sign or not, once an element of it is read in the slot `value`: its
+    /// high bits are kept beside it, under a name of their own.
+    pub(super) fn extreme_apart(
+        &mut self,
+        scope: &mut Scope,
+        value: usize,
+        (kept_as, least): (&String, bool),
+    ) -> Vec<Op> {
+        let (kept, high) = (scope.hold(Some(kept_as)), high_as(kept_as));
+        let high = scope.hold(Some(&high));
+        let of = |low: usize, high: Num| Wide {
+            low: slot(low),
+            high,
+            span: Span::HELD,
+        };
+        let mut ops = Vec::new();
+        let since = scope.busy.len();
+        let read = self.high_of_read(scope, scope.place(), &slot(value));
+        let one = of(value, light_in(scope, &mut ops, read));
+        let before = of(kept, slot(high));
+        let better = match least {
+            true => compared(BinOp::Lt, &one, &before),
+            false => compared(BinOp::Lt, &before, &one),
+        };
+        // The first element is both, whatever the slots held.
+        let first = self.name(scope, "_index").is(0);
+        let better = light_in(scope, &mut ops, better | first);
+        let moved =
+            |from: usize, to: Num| set(from, slot(from) + (to - slot(from)) * better.clone());
+        ops.extend([moved(kept, one.low), moved(high, one.high)]);
+        scope.give_back(since, &[]);
+        ops
+    }
+
+    /// The high bits of the least or the greatest of an array of this type,
+    /// kept under this name.
+    pub(super) fn high_of_extreme(&mut self, scope: &mut Scope, kept_as: &str) -> Num {
+        slot(scope.hold(Some(&high_as(kept_as))))
     }
 
     /// The place of a field of this type that chooses between integers
