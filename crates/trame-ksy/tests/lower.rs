@@ -2984,11 +2984,6 @@ seq:
         ),
         ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
         (
-            "str\n    size: 1\n    encoding: ASCII",
-            "\u{e9}",
-            "cannot write a constant",
-        ),
-        (
             "str\n    size: 3\n    encoding: UTF-8",
             "\u{fffd}",
             "cannot write a constant",

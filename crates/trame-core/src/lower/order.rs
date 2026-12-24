@@ -27,7 +27,7 @@ use crate::plan::{ByteSet, Num, Op};
 
 use super::bytes::measured;
 use super::characters::{by_mark, zeros};
-use super::constants::{Fixed, writings};
+use super::constants::{Fixed, NOT_WRITTEN, writings};
 use super::scope::Scope;
 use super::{Cut, Lowerer};
 
@@ -88,6 +88,7 @@ impl Lowerer<'_> {
         let bytes = match Fixed::of(bound).filter(|fixed| fixed.sort() == sort) {
             Some(Fixed::Bytes(bytes)) => Ok(bytes),
             Some(Fixed::Text(text)) => match writings(&text, encoding) {
+                Ok(written) if written.is_empty() => Err(NOT_WRITTEN.to_string()),
                 Ok(_) if text.is_ascii() => Ok(text.into_bytes()),
                 Ok(_) => Err("valid/min or max on a string that is not ASCII".to_string()),
                 Err(construct) => Err(construct),

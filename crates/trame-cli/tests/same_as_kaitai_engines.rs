@@ -588,6 +588,50 @@ fn a_choice_with_no_case_for_the_value_is_all_the_bytes_counted() {
     );
 }
 
+/// Strings are compared as text: one that the encoding of a field cannot
+/// write is never what the field reads.
+#[test]
+fn a_constant_that_an_encoding_cannot_write_is_never_what_is_read() {
+    for (encoding, written, never) in [
+        ("ASCII", &b"ab"[..], "é"),
+        ("windows-1252", &[0xe9, 0x62], "Ж"),
+        ("SJIS", &[0x82, 0xa0], "é"),
+        ("IBM437", b"ab", "あ"),
+    ] {
+        let of = |rest: &str| {
+            let field = format!("  - {{id: s, type: str, size: 2, encoding: {encoding}}}\n");
+            read(
+                &seq(&format!("{field}{rest}"), ""),
+                &[written, b"1"].concat(),
+            )
+        };
+        let text = of("");
+        let text = text.trim_end_matches('}');
+        for (cond, holds) in [
+            (format!("s == '{never}'"), false),
+            (format!("s != '{never}'"), true),
+            (format!("'{never}' == s or s.length == 0"), false),
+            (format!("s.substring(0, 1) == '{never}'"), false),
+            (format!("s.reverse == 'b{never}'"), false),
+        ] {
+            let found = of(&format!(
+                "  - {{id: is, type: str, size: 1, if: \"{cond}\"}}\n"
+            ));
+            let is = if holds { r#","is":"1""# } else { "" };
+            assert_eq!(found, format!("{text}{is}}}"), "{encoding} {cond}");
+        }
+        // Neither is it the case of a choice, nor what a field may be.
+        let choice = format!(
+            "  - {{id: is, type: {{switch-on: s, cases: {{\"'{never}'\": u2, _: u1}}}}}}\n"
+        );
+        assert_eq!(of(&choice), format!(r#"{text},"is":49}}"#), "{encoding}");
+        let valid = format!(
+            "  - {{id: v, type: str, size: 1, encoding: {encoding}, valid: \"'{never}'\"}}\n"
+        );
+        assert_eq!(of(&valid), "no match", "{encoding}");
+    }
+}
+
 /// A list of constants of one byte is bytes, and a cast says of any other
 /// list of bytes that it is one of them. Without it Kaitai takes a list of
 /// fields of one byte for bytes too, and refuses to write it.
