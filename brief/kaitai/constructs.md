@@ -7,16 +7,17 @@ What is read, what is left, what is refused, in the descriptions of the gallery 
 The grammar that the compiler of Kaitai accepts was read on 2026-12-23
 (revision `469a5bcb` of `kaitai_struct_compiler`): the keys of a
 description, its types, the operators and the methods of its expressions, its
-special names, its 35 encodings. Each construct is a small description of
-`crates/trame-cli/tests/constructs.rs`, over the same bytes, with the value it
-gives. An expression is tried twice: in the data, and where a plan decides
+special names, its 35 encodings. Each construct is a small file of
+`crates/trame-cli/tests/constructs/`, read over the same bytes, with the value
+it gives; what is an expression is a line of `constructs.rs`, beside it. An expression is tried twice: in the data, and where a plan decides
 with it. A value is what the compiler of Kaitai gives, run in Python outside
 this repository (package `kaitai-struct-compiler` of npm,
 0.12.0-SNAPSHOT20261126.191537.469a5bc); where Python has a fault of its own
 or does not compile it, what the other languages of Kaitai say.
 
-What is missing is the list `GAPS` of that file, by name: the test fails when
-the list says more or less, or when trame refuses by another name.
+What is missing says so in its file (`# missing`): the test fails when it is
+read after all, when one that says nothing is not, or when trame refuses it by
+another name than its own.
 
 ## Point 81. What is left of Kaitai to read (11.1, step 2)
 
@@ -31,7 +32,7 @@ in it (point 82).
 | bits | 4 | what starts or ends inside a byte, at a place that only the run knows |
 | a list or a structure that is handed | 4 | an element at a place that only the type handed it reads; a structure that is read again |
 
-`grep -c '^    "read: ' crates/trame-cli/tests/constructs.rs` counts them.
+`grep -l '^# missing' crates/trame-cli/tests/constructs/*` names them.
 
 Known besides, not in the list:
 - in a repeated choice, an element of no case and of no size is counted here,
