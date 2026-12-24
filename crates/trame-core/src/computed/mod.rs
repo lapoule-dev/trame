@@ -18,9 +18,10 @@
 //! Names mean what they mean to the lowering ([`crate::lower`]). Kaitai
 //! works an instance out when it is first asked for, and once. Here too,
 //! except that all of them are asked for once the file is read. That
-//! changes nothing of a value but where it stands in its stream:
-//! `_io.pos` and `_io.eof` depend on when they are asked, and `streams`
-//! says which are known.
+//! changes nothing of a value but where it stands in its stream, and how
+//! many elements the arrays around it have: `_io.pos` and `_io.eof` depend
+//! on when they are asked, and `streams` says which are known; `growing`
+//! says it of the size and of the last element of an array.
 //!
 //! An instance whose `if` does not hold is nothing ([`Values::is_nothing`]),
 //! as is one that names a field that was not read. What needs the value of
@@ -60,6 +61,7 @@ use crate::lower::{Sizes, reads_float};
 use crate::model::tree::Tree;
 use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What};
 
+mod growing;
 mod loose;
 mod names;
 mod places;
@@ -251,6 +253,9 @@ struct Structure<'a> {
 #[derive(Clone, Copy)]
 struct Place {
     within: At,
+    /// The place of the field whose key it is, where it is one that says
+    /// how an element is read.
+    field: Option<usize>,
     index: Option<usize>,
     when: When,
 }
@@ -347,6 +352,9 @@ pub struct Values<'a, S> {
     /// What may ask for the instances whose first asking was looked for.
     naming: OnceCell<names::Naming<'a>>,
     may_ask: RefCell<HashMap<&'a str, Rc<HashMap<&'a str, bool>>>>,
+    /// What may be asked for while an array is read, by the type that has the
+    /// array and the place of its field there.
+    asked_with: RefCell<Places<(usize, usize), growing::Asked<'a>>>,
 
     /// How deep the expressions in progress nest.
     depth: Cell<usize>,
@@ -398,6 +406,7 @@ impl<'a, S: Source> Values<'a, S> {
             sizes: OnceCell::new(),
             naming: OnceCell::new(),
             may_ask: RefCell::default(),
+            asked_with: RefCell::default(),
             depth: Cell::new(0),
             left: Cell::new(steps),
             gave_up: Cell::new(false),
@@ -419,6 +428,7 @@ impl<'a, S: Source> Values<'a, S> {
         self.settle(|| {
             let at = Place {
                 within: FIRST,
+                field: None,
                 index: None,
                 when: When::Unknown,
             };
@@ -732,6 +742,7 @@ impl<'a, S: Source> Values<'a, S> {
             };
             let from = Place {
                 within: held.by,
+                field: Some(held.place),
                 index: held.index,
                 when: self.when_called(at, held),
             };
@@ -783,6 +794,7 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let place = Place {
             within: at,
+            field: None,
             index: None,
             when: When::Asked(index),
         };
@@ -811,6 +823,7 @@ impl<'a, S: Source> Values<'a, S> {
             Some(parent) => self.beside(Item::Parent(at), || {
                 let from = Place {
                     within: held.by,
+                    field: Some(held.place),
                     index: held.index,
                     when: When::Unknown,
                 };
@@ -1016,6 +1029,7 @@ impl<'a, S: Source> Values<'a, S> {
         let taken = self.beside(Item::Case(at), || {
             let from = Place {
                 within: held.by,
+                field: Some(held.place),
                 index: held.index,
                 when: self.when_chosen(at, held),
             };

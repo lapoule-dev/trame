@@ -1,0 +1,131 @@
+//! How many elements an array had when something asked.
+//!
+//! The data of a file is worked out once the file is read, and every array
+//! has all its elements by then. Kaitai has worked some of it out before, and
+//! keeps it: what a structure of the array is handed (`type: p(x.size)`), and
+//! an instance that something names where sequences are read. From inside an
+//! element, the array has the elements before that one, and no other.
+//!
+//! What asks stands in an element when the element is a structure around it,
+//! or when it is a key of the element itself. Between the two, what is read
+//! at the place of an instance, and what an instance computes, is worked out
+//! when something asks for the instance: once the array is read, where
+//! nothing that is read with it names one of that name. Where something
+//! does, when it did is not known here, and neither is what the array was:
+//! the value is told, as is one that depends on where a stream stands
+//! (`streams`).
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::names::{asked_by, asked_by_instance, each_name};
+use super::{At, EvalError, Holding, Place, Source, Values, When, unsupported};
+use crate::expr::Expr;
+use crate::model::{Attr, Instance, InstanceBody, What};
+
+/// The names of what may be asked for while an array is read.
+pub(super) type Asked<'a> = Rc<HashSet<&'a str>>;
+
+impl<'a, S: Source> Values<'a, S> {
+    /// How many elements of an array were read when an expression that
+    /// stands at a place asked for them.
+    pub(super) fn count_for(&self, array: At, from: Place) -> Result<usize, EvalError> {
+        let count = self.source.count(array);
+        let Some(held) = self.holdings.borrow().get(&array).copied() else {
+            return Ok(count);
+        };
+        // What asks, from the inside out: a structure, the place of the field
+        // that is read there, and the element of it.
+        let mut at = from.within;
+        let mut field = match from.when {
+            When::Asked(index) => {
+                let after = self.ty(self.structure(at).ty).seq.len();
+                Some((after + index, None))
+            }
+            _ => from.field.map(|place| (place, from.index)),
+        };
+        let mut unsure = false;
+        loop {
+            if let Some((place, index)) = field {
+                if (at, place) == (held.by, held.place) {
+                    return match index {
+                        Some(_) if unsure => unsupported("array that was being read when asked"),
+                        Some(index) => Ok(index),
+                        None => Ok(count),
+                    };
+                }
+                let ty = self.ty(self.structure(at).ty);
+                if let Some(instance) = place.checked_sub(ty.seq.len()) {
+                    let asked = self.asked_with(held);
+                    match asked.contains(&*ty.instances[instance].id) {
+                        true => unsure = true,
+                        false => return Ok(count),
+                    }
+                }
+            }
+            if at == held.by {
+                return Ok(count);
+            }
+            self.spend(1)?;
+            let Some(around) = self.structure(at).held else {
+                return Ok(count);
+            };
+            at = around.by;
+            field = Some((around.place, around.index));
+        }
+    }
+
+    /// What may be asked for while an array is read: what its keys name and
+    /// the sequences of the types that are read in it, what the instances of
+    /// those names do, and so on.
+    fn asked_with(&self, held: Holding<'a>) -> Asked<'a> {
+        let from = self.structure(held.by).ty;
+        let array = (from, held.place);
+        if let Some(known) = self.asked_with.borrow().get(&array) {
+            return Rc::clone(known);
+        }
+        let mut instances: HashMap<&str, Vec<(usize, &'a Instance)>> = HashMap::new();
+        for (ty, node) in self.tree.nodes().iter().enumerate() {
+            for one in &node.ty.instances {
+                instances.entry(&one.id).or_default().push((ty, one));
+            }
+        }
+        let mut names = HashSet::new();
+        let mut types = HashSet::new();
+        let mut exprs: Vec<&'a Expr> = Vec::new();
+        let mut attrs: Vec<(usize, &'a Attr)> = vec![(from, held.attr)];
+        loop {
+            if let Some((from, attr)) = attrs.pop() {
+                exprs.extend(asked_by(attr).all());
+                let read = match &attr.what {
+                    What::Switch(choice) => choice.cases.iter().map(|(_, what)| what).collect(),
+                    what => vec![what],
+                };
+                for ty in read.into_iter().filter_map(|what| self.reads(from, what)) {
+                    if types.insert(ty) {
+                        attrs.extend(self.ty(ty).seq.iter().map(|attr| (ty, attr)));
+                    }
+                }
+            } else if let Some(expr) = exprs.pop() {
+                let mut new = Vec::new();
+                each_name(expr, &mut |name, _| {
+                    if names.insert(name) {
+                        new.extend(instances.get(name).into_iter().flatten());
+                    }
+                });
+                for (ty, one) in new {
+                    exprs.extend(asked_by_instance(one));
+                    if let InstanceBody::Read { attr, .. } = &one.body {
+                        attrs.push((ty, attr));
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        let names = Rc::new(names);
+        let mut known = self.asked_with.borrow_mut();
+        known.insert(array, Rc::clone(&names));
+        names
+    }
+}

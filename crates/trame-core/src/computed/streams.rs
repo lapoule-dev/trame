@@ -131,6 +131,7 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let from = Place {
             within: held.by,
+            field: None,
             index: None,
             when: When::Unknown,
         };
@@ -488,6 +489,7 @@ impl<'a, S: Source> Values<'a, S> {
         let ty = self.ty(ty);
         let place = |index: Option<usize>, stand: Stand| Place {
             within: at,
+            field: None,
             index,
             when: When::Read(stand),
         };
