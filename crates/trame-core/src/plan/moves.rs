@@ -67,7 +67,7 @@ impl Op {
                 default && cases.iter().all(|case| case.body.moves(rules))
             }
             Op::Call { rule, .. } => rules[*rule],
-            Op::Field { body, .. } => body.moves(rules),
+            Op::Field { body, .. } | Op::Open { body, .. } => body.moves(rules),
             // One that never matches: `build::fail`.
             Op::Check(Num::Const(0)) => true,
             // It moves by what is left of the view, which may be nothing.
@@ -78,6 +78,7 @@ impl Op {
             | Op::At { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -115,6 +116,7 @@ impl Op {
             | Op::At { body, .. }
             | Op::Decode { body, .. }
             | Op::Field { body, .. }
+            | Op::Open { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
             | Op::Also(body) => body.add_counted(found),
@@ -128,6 +130,7 @@ impl Op {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => {}
         }

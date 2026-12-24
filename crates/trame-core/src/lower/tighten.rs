@@ -80,6 +80,7 @@ fn size(op: &Op) -> usize {
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => size(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => size(body),
         Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => size(body),
+        Op::Open { body, .. } => size(body),
         Op::Switch { cases, default, .. } => {
             let cases: usize = cases.iter().map(|case| size(&case.body)).sum();
             cases + default.as_deref().map_or(0, size)
@@ -105,17 +106,22 @@ fn calls(op: &Op, on: &mut impl FnMut(usize)) {
         Op::Tried { ways, past } => {
             (ways.iter().chain(&past[..])).for_each(|item| calls(item, on));
         }
-        Op::Call { rule, .. } => on(*rule),
+        Op::Open { rule, body, .. } => {
+            on(*rule);
+            calls(body, on);
+        }
+        Op::Call { rule, .. } | Op::Again { rule, .. } => on(*rule),
         _ => {}
     }
 }
 
 /// Whether an operation holds one that reads or gives other bytes than those
 /// of the text. An instance of a type of text may, and a type that a
-/// function reads does.
+/// function reads does. A rule that says what it reads stays a rule, as they
+/// do.
 fn decodes(op: &Op) -> bool {
     match op {
-        Op::Decode { .. } | Op::Make { .. } => true,
+        Op::Decode { .. } | Op::Make { .. } | Op::Open { .. } => true,
         Op::Seq(items) | Op::Choice(items) => items.iter().any(decodes),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => decodes(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => decodes(body),
@@ -261,8 +267,13 @@ fn moved(op: &mut Op, first: usize) {
             args.iter_mut().for_each(|arg| number(arg, first));
             into.iter_mut().flatten().for_each(|slot| *slot += first);
         }
+        Op::Again { numbers, into, .. } => {
+            numbers.iter_mut().for_each(|value| number(value, first));
+            *into += first;
+        }
         // A rule that has one is never moved.
         Op::Decode { .. }
+        | Op::Open { .. }
         | Op::Make { .. }
         | Op::Seq(_)
         | Op::Choice(_)
@@ -307,7 +318,7 @@ fn reached(mut rules: Vec<Rule>) -> Vec<Rule> {
     rules.retain(|_| (now[at].is_some(), at += 1).0);
     for rule in &mut rules {
         each(&mut rule.body, &mut |op| {
-            if let Op::Call { rule, .. } = op {
+            if let Op::Call { rule, .. } | Op::Open { rule, .. } | Op::Again { rule, .. } = op {
                 *rule = now[*rule].unwrap_or_default();
             }
         });
@@ -496,7 +507,8 @@ impl Look {
                     *known = both(*known, set.inverted());
                 }
             }
-            Op::Let { .. } | Op::Check(_) | Op::Make { .. } => {}
+            Op::Let { .. } | Op::Check(_) | Op::Make { .. } | Op::Again { .. } => {}
+            Op::Open { body, .. } => return self.starts(body, start),
             Op::Call { rule, .. } => start.then(self.rules[*rule]),
             Op::Many { .. }
             | Op::Prim { .. }

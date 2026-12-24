@@ -613,6 +613,7 @@ fn calls(
         | Op::At { body, .. }
         | Op::Decode { body, .. }
         | Op::Field { body, .. }
+        | Op::Open { body, .. }
         | Op::Ahead(body)
         | Op::Not(body)
         | Op::Also(body) => inside(body),
@@ -646,6 +647,7 @@ fn calls(
         | Op::Skip(_)
         | Op::Let { .. }
         | Op::Make { .. }
+        | Op::Again { .. }
         | Op::Check(_)
         | Op::End => {}
     }

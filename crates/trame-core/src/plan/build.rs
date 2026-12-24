@@ -22,6 +22,26 @@ pub fn tried(ways: impl Into<Vec<Op>>, past: [Op; 4]) -> Op {
     }
 }
 
+/// What a rule does, which reads what `rule` does with these numbers, for as
+/// long as it reads it.
+pub fn open(rule: usize, numbers: impl Into<Vec<Num>>, body: Op) -> Op {
+    Op::Open {
+        rule,
+        numbers: numbers.into(),
+        body: Box::new(body),
+    }
+}
+
+/// What `rule` would read here with these numbers is being read already: how
+/// many fields were found before it goes to the slot `into`.
+pub fn again(rule: usize, numbers: impl Into<Vec<Num>>, into: usize) -> Op {
+    Op::Again {
+        rule,
+        numbers: numbers.into(),
+        into,
+    }
+}
+
 /// The body any number of times.
 pub fn many(body: Op) -> Op {
     Op::Many {

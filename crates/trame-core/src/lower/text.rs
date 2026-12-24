@@ -136,6 +136,7 @@ pub(super) fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
         Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(|item| each(item, on)),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => each(body, on),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => each(body, on),
+        Op::Open { body, .. } => each(body, on),
         Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => each(body, on),
         Op::Switch { cases, default, .. } => {
             cases.iter_mut().for_each(|case| each(&mut case.body, on));
@@ -156,6 +157,7 @@ pub(super) fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
         | Op::Call { .. }
         | Op::Let { .. }
         | Op::Make { .. }
+        | Op::Again { .. }
         | Op::Check(_)
         | Op::End => {}
     }

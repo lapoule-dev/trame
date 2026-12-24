@@ -88,6 +88,7 @@ impl Keeps<'_> {
             | Op::Not(body)
             | Op::Also(body)
             | Op::At { body, .. }
+            | Op::Open { body, .. }
             | Op::Decode { body, .. } => self.holds(body),
             Op::Switch { cases, default, .. } => {
                 cases.iter().any(|case| self.holds(&case.body))
@@ -100,6 +101,7 @@ impl Keeps<'_> {
             | Op::Skip(_)
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -172,6 +174,15 @@ impl Keeps<'_> {
                 decoder: decoder.clone(),
                 body: boxed(body),
             },
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => Op::Open {
+                rule: *rule,
+                numbers: numbers.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)
@@ -182,6 +193,7 @@ impl Keeps<'_> {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => op.clone(),
         }
@@ -196,8 +208,13 @@ fn still(op: &Op) -> bool {
         Op::Switch { cases, default, .. } => {
             cases.iter().all(|case| still(&case.body)) && default.as_deref().is_none_or(still)
         }
-        Op::Field { body, .. } => still(body),
-        Op::At { .. } | Op::Ahead(_) | Op::Let { .. } | Op::Make { .. } | Op::Check(_) => true,
+        Op::Field { body, .. } | Op::Open { body, .. } => still(body),
+        Op::At { .. }
+        | Op::Ahead(_)
+        | Op::Let { .. }
+        | Op::Make { .. }
+        | Op::Again { .. }
+        | Op::Check(_) => true,
         // Whatever may move, and what is not looked into.
         Op::Lit(_)
         | Op::Byte(_)

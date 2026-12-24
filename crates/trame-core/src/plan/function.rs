@@ -317,6 +317,7 @@ impl Op {
             | Op::Times { body, .. }
             | Op::Sub { body, .. }
             | Op::At { body, .. }
+            | Op::Open { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
             | Op::Also(body) => body.first_field(),
@@ -361,6 +362,7 @@ impl Op {
             | Op::Times { body, .. }
             | Op::Sub { body, .. }
             | Op::At { body, .. }
+            | Op::Open { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
             | Op::Also(body) => body.add_called(names, rule, field, found),
@@ -374,6 +376,7 @@ impl Op {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => {}
         }
