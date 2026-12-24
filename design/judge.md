@@ -4,10 +4,10 @@ A working document, opened on 2026-12-24. The maintainer decided that the
 judge is the most important part of the project and that its design is worked
 out together before any of it is started. **Nothing here is decided.** Each
 question has a proposal, there to be discussed. What is agreed goes into
-section 6 of `BRIEF.md`, and this file goes away when all of it is settled.
+section 6 of the brief (`brief/judge.md`), and this file goes away when all of it is settled.
 
 It brings together two texts: the questions this file was opened with, and
-the proposals of point 110 of section 14, which came from a study of the
+the proposals of point 110, which came from a study of the
 literature and of the tools of section 2 of the brief. The constants are
 starting points that nothing has tested. The study found no work that shows
 a cost in bits ranking the true structure of a binary file first with one to
@@ -147,7 +147,7 @@ by catching what a byte says of the next.
 ### 6. What becomes of gate 3?
 
 The gate against leaving bytes unexplained asks what a competitor explains
-(point 11 of section 14). The same structure then passes or fails according
+(point 11). The same structure then passes or fails according
 to the others.
 
 *Proposal:* drop it once opaque bytes have the stronger price of question 5,
@@ -273,7 +273,7 @@ in the project.
 - the total is worked out from those parts, and not by adding their costs: a
   column is priced over all its records, and a shared structure is paid once.
   The cost by byte guides the search; a child of a crossover is priced again
-  as a whole (point 10 of section 14);
+  as a whole (point 10);
 - compiled code gives the columns, not a tree;
 - a slow and simple calculator is written first, and the fast one gives the
   same costs to the bit.

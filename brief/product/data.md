@@ -1,0 +1,90 @@
+# What parsing gives
+
+The data as JSON and in memory.
+
+## Point 26. What the JSON holds
+
+Reading to confirm: a structure is an object,
+a repeated field an array, and a field its value: an integer or a
+float as a number, a string decoded as its encoding says, bytes in
+hexadecimal, a value of an enum by its name with its number. Computed
+instances are there, and so are instances read at a position (point
+23). To settle: integers JSON readers do not keep exactly (beyond
+`2^53`), bytes too long to print, and whether each value comes with
+the bytes it was read from. So that no engine can differ from another,
+the values are worked out from what every engine already gives, the
+fields and where they are, with a table the lowering writes beside the
+plan (how the bytes of each field are read, point 25 included), and a
+test compares the JSON of the engines.
+
+As built, to confirm: one line of JSON for each file, `null` for a
+file that is not what the description says. An integer is written in
+full whatever its size: a reader that keeps numbers as doubles loses
+the last digits beyond `2^53`, and a string in their place would make
+the type of a field depend on its value. Bytes are written whole. No
+value comes with its place. A field of one bit is `true` or `false`.
+A float that is not finite is a string. Text in an encoding other
+than ASCII, UTF-8, UTF-16 and ISO-8859-1, or not valid in its own, is
+given as its bytes with the name of the encoding (the encodings that
+Kaitai knows are text too since point 89). A field that was
+not read is absent. Instances are not written yet.
+
+## Point 86. What a description computes, in the data (5.9, point 81)
+
+A
+computed instance (`value:`) is a member of its structure in the
+JSON, among the other instances and in the order they are declared.
+It is worked out by the evaluator of expressions once the fields are
+found, in `trame_core::computed`: no engine has a part in it, and the
+judge of the test suite uses the same code. The judge also holds
+trame to what is written: an assert fails when the data says
+something else than the evaluator. `trame check` computes nothing.
+
+Readings, to confirm:
+- a structure as a value is written where it is,
+  `{"path":"entries/2"}`, and not a second time. The first structure
+  is `{"path":""}`;
+- a list written out whose items are numbers that a byte holds is
+  bytes, in hexadecimal; any other list, and `[]`, is an array;
+- integers are exact, past 64 bits too, where a plan counts on 64
+  bits. A value that is a field of 4 bytes has its digits; any other
+  float has those of 8 bytes;
+- an instance whose `if` does not hold is not there, and neither is
+  one that is only another name of a field that was not read. One
+  that needs such a field is told;
+- what cannot be worked out is not in the data and is told, on
+  standard error for the command (`not computed: ...`) and in
+  `Data::uncomputed` for the library: once for each structure when a
+  value of the file is why, such as a division by zero; once for
+  each instance, with how many others are like it, when trame does
+  not know how;
+- `_io.pos` and `_io.eof` depend on when they are asked, and Kaitai
+  works an instance out when it is first asked for. They are given
+  when that moment is known, and told otherwise. A stream as a value
+  is told;
+- the steps are bounded: four million, and 256 for each byte and each
+  field. Past that the file has no data and an error says so, rather
+  than data with holes;
+- a parameter of the first type (point 85) is no field of the file
+  and is not in the data; what is computed from it is.
+
+To settle: the evaluator is exact where a plan wraps, so that a
+product of two `u4` past 2^63 is one number in the data and another in
+a condition. Kaitai leaves both to the language it writes.
+
+## Point 101. What a file holds, in memory (5.9)
+
+As built, to confirm. The
+library gives the values themselves (`Parser::values`), and the JSON
+of `trame parse` is what they print: one walk makes both, and what a
+type read by a function found is there too. Text and bytes are
+borrowed from the file, or from what its bytes decode to, wherever
+nothing had to change.
+- A name that comes twice in a structure or a map is there twice, and
+  a look by name gives the last.
+- A whole number is there whatever its size, a float of four bytes is
+  told from one of eight, and a structure that stands elsewhere is
+  its path.
+- What holding a found value takes is counted before it is made, at
+  most: a small file that says the same bytes many times is stopped
+  before they are written.

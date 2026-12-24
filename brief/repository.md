@@ -1,0 +1,104 @@
+# The repository
+
+Workspace, engineering rules, how it is made better to work in.
+
+## 10. Workspace
+
+```
+crates/
+  trame-core        views, structure language (Kaitai's grammar, enriched),
+                    parse and serialize, hashing
+  trame-jit         plans compiled to machine code: the only crate that
+                    generates code and calls it
+  trame-ksy         the only crate that knows .ksy: importer, later exporter
+  trame-judge       gates, costs, ledger, held-out records, confidence
+  trame-engines     exact, statistical and pattern engines
+  trame-relations   exact expression search, checksum search
+  trame-search      greedy, beam, MCTS, evolution, bandit, islands
+  trame-bench       generator, labels, ground truth, metrics, runner
+  trame-cli         parse, analyse, bench, explain, export
+reports/            one dated Markdown report per milestone, with numbers
+```
+
+`trame-core` and `trame-judge` have no dependency on search code.
+
+## 13. Engineering rules
+
+- Rust stable, edition 2024, one Cargo workspace. Licence: MIT.
+- `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` green on every PR.
+- Small PRs, one concern each, conventional commit titles.
+- Every parser and engine is tested on real bytes, not only on synthetic ones.
+- A test is written with the behaviour it covers; revert the behaviour once to
+  watch the test fail.
+- Property tests for the round trip, for cache equivalence, for
+  "window costs sum to the total" and for closed operators: from random valid
+  parents, each operator returns a valid individual or none (8.0).
+- No `unsafe` outside a memory-mapped file reader and the crate that runs
+  generated machine code (section 5.8).
+- Generated machine code is checked against the reference executor on every
+  PR that touches either.
+- Parallelism with a work-stealing pool, results independent of thread count.
+  Work can also be distributed over machines (section 8.4).
+- Never report a number without the command, seed and budget that reproduce it.
+- Suspiciously good results are audited before being reported: check for
+  leaks from hidden records and for structures that game the cost model.
+  Keep a small suite of deliberate cheats that the judge must reject.
+
+## Point 113. The repository before what follows (11.3, 13)
+
+Decision of the maintainer (2026-12-24): the repository is refactored before
+what follows, to repeat itself less and to be more productive to work in, for
+an agent in particular; the order below is accepted, and the number of tokens
+is to be optimised too. The target for the brief is a tree, by subject.
+
+What was seen on 2026-12-24, before it began:
+- the tests had more lines than the code: 98,699 in `crates/*/tests`, 85,451
+  in `crates/*/src` (`find ... -name '*.rs' | xargs cat | wc -l`), in 156
+  programs that are each linked (`ls crates/*/tests/*.rs | wc -l`);
+- they wrote the same helpers again: `fn refused` was in 43 places,
+  `fn library` in 39, `fn read` in 34
+  (`grep -rhE '^(pub )?fn refused\(' crates/*/tests | wc -l`);
+- `trame-cli/tests/constructs.rs` held every construct and the list of those
+  that are missing: each branch that added one met the others there;
+- the brief was one file of 290 kB, which `CLAUDE.md` asked to read first;
+- nothing ran the checks but whoever worked: there was no `.github`;
+- what serves to integrate was not in the repository: the tests run side by
+  side, the checks commit by commit, the comparison with Kaitai's compiler,
+  the measures of coverage. It would be lost with the machine.
+
+In this order:
+1. a crate for the tests alone, with one way to say a description, the bytes
+   and what is expected, by both engines; then fewer and larger test programs,
+   by theme;
+2. the constructs as one small file each, the missing ones included, so that a
+   branch adds a file and touches no list;
+3. the tools of integration in the repository, as commands with a name
+   (`cargo xtask`): check, measure, compare with Kaitai, break;
+4. the checks run by GitHub for each pull request;
+5. the brief as a tree. It is cut, as it was written: its pages still have to
+   be written again so that each says what holds, where it now tells one after
+   the other what was built;
+6. in the code, what is written twice: the lowering of numbers, floats,
+   strings and lists, which follow the same expressions, and the data worked
+   out apart from the plan. It is the largest and the least sure: to be looked
+   at before it is promised, with writing in mind, which needs the same walk
+   the other way.
+
+For an agent, what counts is what it must read before it starts, what it must
+run to know that it is right, and what it shares with another one at work. All
+three are tokens. They are measured in bytes, which anyone can count again:
+
+| | before | now |
+|---|---|---|
+| read at the start (`wc -c BRIEF.md CLAUDE.md`) | 308 kB | 20 kB |
+| the largest page of the brief (`wc -c`) | 290 kB | 17 kB |
+| the file opened to add a construct (`wc -c crates/trame-cli/tests/constructs.rs`) | 102 kB | 102 kB |
+
+To confirm:
+- the lots of Kaitai that are being written are finished and integrated first,
+  since moving files under them would cost more than it saves; what touches
+  none of their files starts at once;
+- the index of the decisions leaves `CLAUDE.md`, which every session reads
+  whole, for `brief/decisions.md`;
+- what is new in the brief takes no number: two branches at work would take
+  the same one.

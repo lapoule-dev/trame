@@ -1,63 +1,12 @@
 # trame — working notes
 
-`BRIEF.md` is the specification and holds every decision. Read the sections
-your task is about, found by the index below; never read section 14 whole, it
-is four fifths of the file: search it for a point or a word. This file says
-how work is done in this repository and keeps an index of the decisions taken
-since the brief was first written.
+`BRIEF.md` is the map of the specification, a tree of pages under `brief/`:
+open it first, then only the pages your task is about. This file says how work
+is done in this repository.
 
-## Decisions
-
-A decision is written into the brief, in the PR that records it, and gets a
-row here. They were taken on 2026-12-22 when the row gives no other date.
-
-| Decision | Brief |
-|---|---|
-| Licence: MIT | 13 |
-| Kaitai: its grammar, and `trame-ksy` as the only place for `.ksy` | 3, 5.2, 10 |
-| Text is in scope: YAML, JSON, C source, a Kaitai description | 1, 5.5 |
-| Layers are nodes of the grammar, syntaxes included | 5.3, 5.6 |
-| Composite nodes above the base grammar | 5.3, 5.7 |
-| Every traversal can be parallelised, optimised and distributed | 8.4 |
-| Corpus partitioned by file type, in a store outside git | 9 |
-| Only the possible is proposed | 8.0 |
-| Room for a search in the style of AlphaGo, to be refined | 12.1, M11 |
-| Layer round trip at three levels: exact, lossless tree, frozen | 5.6 |
-| Search and genetics reuse sub-structures, layers and composites | 5.7, 8.3 |
-| The engine compiles every construct to machine code with Cranelift | 5.8, 13 |
-| Compiled programs travel as Cranelift IR for a start; the compilation cache is shared | 5.8 |
-| A parser compiled from a description is a secondary product: a library, then a command | 1, 5.9 |
-| Code is compiled piece by piece: a part already compiled is reused | 5.8 |
-| Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
-| To be studied: functions prepared on the fly, transcribed into Cranelift and compiled at run time (2026-12-24) | 5.8 |
-| Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
-| The command writes to standard output only: writing a file is the shell's work | 5.9 |
-| Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
-| Writing files back comes once the optimised cores are ready for reading, as fast as can be, and before discovery (2026-12-24; on 2026-12-23 it was put off) | 11.1, 11.3 |
-| The judge is the most important part: its design is worked out with the maintainer before it is started (2026-12-24) | 6 |
-| Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
-| A `process` written outside the description is accepted in Rust (2026-12-23) | 14, point 84 |
-| Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
-| Pull requests to Kaitai once all is finished and the judge is built and tested, without annotation of Claude (2026-12-24) | 11.4 |
-| How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
-| What Kaitai implements and uses is implemented, documented or not (2026-12-23) | 5.2 |
-| An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | 14, point 84 |
-| A function in Rust is handed a structure as its data, as in the JSON, an array of them as their list, a stream as its bytes and the current position (2026-12-24) | 14, point 106 |
-| A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
-| The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
-| The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
-| The pass over the optimised engine aims at a batch of files of one format, extracted as fast as can be (2026-12-24) | 11.3 |
-| Before what follows, the repository is refactored, in the order of point 113: less repetition, more productive for an agent, fewer tokens (2026-12-24) | 11.3, 14 |
-| `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
-| An instance that cannot be read is left out and told: the file matches | 5.2 |
-| A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
-| A composite takes types as parameters, in the model before the engines read composites | 5.7 |
-| Kaitai's gallery and test suite are git submodules, pinned: nothing of them is copied | 5.2 |
-| Every definition of those two repositories is read and lowered: the gate of step 2 | 5.2, 11.1 |
-
-What is still open is in section 14 of the brief: decisions awaiting the
-maintainer, readings of decisions to confirm, and points raised while
-implementing.
+A decision of the maintainer is written into the page of its subject, in the
+PR that records it, and gets a row in `brief/decisions.md`. What was chosen
+while building goes to the same page, marked *to confirm*.
 
 ## How we work
 
@@ -136,7 +85,7 @@ keeps the stack in order.
 
 - A worker gets a written brief: the goal, the files it may touch, the
   decisions already taken, the tests expected. It does not push, open a PR,
-  or edit `BRIEF.md`, `CLAUDE.md`, `README.md` and `reports/`.
+  or edit the brief, `CLAUDE.md`, `README.md` and `reports/`.
 - The brief of a worker says again what the brief of the project says of
   Kaitai (section 5.2): a construct is modelled from its public
   documentation, then its test suite, then its code, which is read and
@@ -146,8 +95,8 @@ keeps the stack in order.
 - The integrator reads every diff, rebases the branch on the top of the
   stack, writes the documents and opens the PR. The integrator makes the
   mutation runs, one at a time and once every ten PRs (see Tests).
-- What a worker had to decide is reported, and goes to section 14 of the
-  brief as a reading to confirm.
+- What a worker had to decide is reported, and goes to the page of the brief
+  that it is about, marked *to confirm*.
 - Each worker has a worktree of its own, and each worktree a build
   directory of its own: a program built for one is not the program of
   another, whatever cargo says of its freshness.
@@ -248,7 +197,7 @@ is looked for before the directory that is read. The commands of
 descriptions of the suite need two: `-I kaitai/tests/formats/ks_path -I
 kaitai/formats`.
 
-The other engineering rules are in section 13 of the brief.
+The other engineering rules are in `brief/repository.md`.
 
 ## Layout
 
@@ -341,13 +290,14 @@ kaitai/         Kaitai's public repositories, as submodules: `formats`, the
 design/         working documents on what is not decided yet; what is agreed goes
                 into the brief
 reports/        dated Markdown reports, with the command behind every number
+brief/          the brief, one page for each subject; BRIEF.md is its map
 ```
 
 Milestone in progress: M0 (representation), carried to the end as phase 1
-of two (brief, section 11.1).
+of two (`brief/plan.md`).
 
 ## Keeping this file current
 
-Change it in the same PR that changes a rule or the layout, and add a row to
-the index when a decision enters the brief. It holds rules and pointers, not
-a log of what was done.
+Change it in the same PR that changes a rule or the layout. It is read whole
+at the start of each session: it holds rules and pointers, not a log of what
+was done, and what only some tasks need goes to a page of the brief.
