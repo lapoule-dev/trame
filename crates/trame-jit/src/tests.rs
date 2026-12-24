@@ -421,6 +421,13 @@ fn a_unit_travels_as_text() {
         refused(&without, key, taking_one),
         format!("unit {key} has another signature")
     );
+    // Nor is one that Cranelift would not have: it gives another type.
+    let text = &ir(&without).unwrap()[0].1;
+    let head = &text[..text.find('{').unwrap()];
+    let block = "block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64):";
+    let body = "v5 = iconst.i32 0\n return v5\n";
+    let wrong = refused(&without, key, &format!("{head}{{\n{block}\n{body}}}\n"));
+    assert!(wrong.contains("result 0 has type i32"), "{wrong}");
 }
 
 /// The code kept for a unit.

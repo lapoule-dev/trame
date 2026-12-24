@@ -27,6 +27,11 @@ what generated code reads besides its arguments: it grows only at its
 end, so code made before finds everything where it was, but code made
 after must not be run by a version that came before.
 
+As built, to confirm: Cranelift verifies code that comes as text before it
+compiles it, always. What a process generates itself from a plan that was
+checked is verified in tests, and not in a release build: that took two
+fifths of the time of compiling.
+
 ## Point 18. Tier rule (5.8)
 
 Reading to confirm: a structure is compiled when
