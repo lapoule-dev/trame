@@ -311,6 +311,7 @@
 mod again;
 mod array_values;
 mod arrays;
+mod awaited;
 mod bits;
 mod bytes;
 mod carried;
@@ -374,6 +375,7 @@ mod values;
 mod wandering;
 mod work;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -399,6 +401,7 @@ use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
 use constants::Fixed;
+use refusals::NOT_YET;
 use simpler::Simpler;
 use work::out_of_work;
 
@@ -615,7 +618,21 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
     let mut out: BTreeMap<(usize, usize), Vec<Unsupported>> = BTreeMap::new();
-    let (mut lowered, mut aside) = settle(source, &read, work)?;
+    // What is refused for a field that is not read yet, when a structure that
+    // computes a value from it is read, may be read when the value is asked
+    // for: the library with such values written there, made once.
+    let awaited = OnceCell::new();
+    let written_out = |refused: &[Unsupported]| {
+        let awaits = refused.iter().any(|one| one.construct == NOT_YET);
+        let written = awaits.then(|| awaited.get_or_init(|| awaited::written_out(source)))?;
+        written.as_ref().map(Simpler::source)
+    };
+    let mut now = source;
+    let first = settle(now, &read, work).or_else(|refused| {
+        now = written_out(&refused).ok_or_else(|| refused.clone())?;
+        settle(now, &read, work).map_err(|_| refused)
+    });
+    let (mut lowered, mut aside) = first?;
     // Each instance is kept or left out once. One that is kept may bring
     // types whose own instances are then to be tried. They are tried
     // together, and by halves where that fails.
@@ -634,10 +651,18 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
         while let Some(group) = groups.pop() {
             let mut more = read.clone();
             more.extend(group);
-            match settle(source, &more, work) {
+            match settle(now, &more, work) {
                 Ok(found) => ((lowered, aside), read) = (found, more),
                 Err(refused) if group.len() == 1 => {
-                    out.insert(group[0], refused);
+                    let other = written_out(&refused);
+                    let found =
+                        other.and_then(|other| Some((other, settle(other, &more, work).ok()?)));
+                    match found {
+                        Some((other, found)) => {
+                            (now, (lowered, aside), read) = (other, found, more)
+                        }
+                        None => drop(out.insert(group[0], refused)),
+                    }
                 }
                 Err(_) => {
                     let (first, second) = group.split_at(group.len() / 2);

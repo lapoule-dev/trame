@@ -2265,6 +2265,15 @@ const WHOLES: &[Whole] = &[
         given: ("z", "119"),
     },
     Whole {
+        name: "expr/field that is not read yet (asked for through a structure, once it is read)",
+        seq: r"  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
         name: "expr/_parent of a root (the first type inside itself)",
         seq: r"  - {id: x, type: p, if: n == 2}
   - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
@@ -2440,13 +2449,41 @@ const LEFT: &[Whole] = &[
         given: ("far", "65"),
     },
     Whole {
-        name: "expr/field that is not read yet (asked for through a structure, once it is read)",
+        name: "expr/field that is not read yet (an array, asked for through a structure)",
+        seq: r"  - {id: x, type: p}
+  - {id: l, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: x.v == 121}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.l.first}}}",
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/field that is not read yet (asked for through the last element)",
+        seq: r"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.last.v == 120}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/field that is not read yet (asked for through a structure, under a condition)",
         seq: r"  - {id: x, type: p}
   - {id: m, type: u1}
   - {id: z, type: u1, if: x.v == 121}",
-        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m, if: a == 122}}}",
         instances: "",
         given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/field that is not read yet (asked for through one of two structures of a type)",
+        seq: r"  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: y, type: p}
+  - {id: z, type: u1, if: x.v == y.v}",
+        types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+        instances: "",
+        given: ("z", "119"),
     },
     Whole {
         name: "expr/array that is still being read, for a value worked out when it is asked for",
@@ -2879,7 +2916,10 @@ const GAPS: &[&str] = &[
     "read: expr/element of an array that another structure does not read, at a place that is not a constant",
     // An array asked while its elements are read, or elements read again.
     "read: expr/field that is read later, in a structure inside itself",
-    "read: expr/field that is not read yet (asked for through a structure, once it is read)",
+    "read: expr/field that is not read yet (an array, asked for through a structure)",
+    "read: expr/field that is not read yet (asked for through the last element)",
+    "read: expr/field that is not read yet (asked for through a structure, under a condition)",
+    "read: expr/field that is not read yet (asked for through one of two structures of a type)",
     "read: expr/array that is still being read, for a value worked out when it is asked for",
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
     // What a choice of types reads is of one sort where its types are.

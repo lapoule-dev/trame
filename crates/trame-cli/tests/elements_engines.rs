@@ -443,3 +443,343 @@ types:
         r#"{"n":122,"x":{"k":120,"i":{"n":1,"g":5,"w":120}},"g":6}"#,
     )]);
 }
+
+#[test]
+fn a_value_made_of_a_field_read_later_is_worked_out_where_it_is_asked_for() {
+    gives(&[
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 121'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: o}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.p.v == 242'}
+types:
+  o: {seq: [{id: p, type: p}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m * 2}}}",
+            INPUT,
+            r#"{"x":{"p":{"a":122,"v":242}},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 244'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: w + a}, w: {value: _parent.m + 1}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":244,"w":122},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: y, type: q}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}
+  q: {seq: [{id: b, type: u1, if: _root.x.v == 121}, {id: c, type: u1, if: _parent.x.v == 1}]}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"y":{"b":120}}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: j == 122}
+instances: {j: {value: x.v + 1}}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"z":120,"j":122}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.v == 121}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: o}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: x.p.v == 121}
+types:
+  o: {seq: [{id: p, type: p}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent._parent.m}}}",
+            INPUT,
+            r#"{"x":{"p":{"a":122,"v":121}},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: n, type: u1}
+  - {id: x, type: p(n)}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 122 + 121 * 2 + 120'}
+types:
+  p: {params: [{id: k, type: u1}], seq: [{id: a, type: u1}], instances: {v: {value: _root.m + k + a * 2}}}",
+            INPUT,
+            r#"{"n":122,"x":{"a":121,"v":484},"m":120,"z":119}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+instances:
+  q: {pos: x.v - 121, type: u1}
+  w: {value: x.v + 1}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"q":122,"w":122}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: s, size: x.v - 119}
+  - {id: l, type: u1, repeat: expr, repeat-expr: x.v - 118}
+  - {id: c, type: {switch-on: x.v, cases: {121: u2, 7: u1}}}
+  - {id: g, type: q(x.v), valid: {expr: x.v == 121}}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}
+  q: {params: [{id: k, type: u1}], seq: [{id: b, type: u1, if: k == 121}]}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"s":"7877","l":[122,121,120],"c":31351,"g":{"b":121}}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: l, type: u1, repeat: until, repeat-until: _ == x.v - 1 or _io.eof}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            b"zyzzxab",
+            r#"{"x":{"a":122,"v":121},"m":121,"l":[122,122,120]}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: s, type: h}
+  - {id: z, type: u1, if: x.v == 121}
+types:
+  h: {seq: [{id: m, type: u1}]}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.s.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"s":{"m":121},"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: y, type: q}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m + a}}}
+  q: {seq: [{id: m, type: u1}, {id: a, type: u1}, {id: b, type: u1, if: _root.x.v == 243}]}",
+            INPUT,
+            r#"{"x":{"a":122,"v":243},"m":121,"y":{"m":120,"a":119,"b":122}}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 241 and x.w == 120'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {w: {value: a - 2}, v: {value: _root.m + w}}}",
+            INPUT,
+            r#"{"x":{"a":122,"w":120,"v":241},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: h, type: h}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m}}}
+  h: {seq: [{id: x, type: p}, {id: m, type: u1}, {id: y, type: q}]}
+  q: {seq: [{id: b, type: u1, if: _parent.x.v == 121}]}",
+            INPUT,
+            r#"{"h":{"x":{"a":122,"v":121},"m":121,"y":{"b":120}}}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 122'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: 'a == 122 ? a : _root.m'}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":122},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == 121'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: 'a == 121 ? a : _root.m'}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: m, type: u1}
+  - {id: x, type: p}
+  - {id: k, type: u1}
+  - {id: z, type: u1, if: 'x.v == 242'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m + _root.k}}}",
+            INPUT,
+            r#"{"m":122,"x":{"a":121,"v":242},"k":120,"z":119}"#,
+        ),
+        (
+            "seq:
+  - {id: l, type: h, repeat: expr, repeat-expr: 2}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.m}}}
+  h: {seq: [{id: x, type: p}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 121}]}",
+            INPUT,
+            r#"{"l":[{"x":{"a":122,"v":121},"m":121,"z":120},{"x":{"a":119,"v":122},"m":122}]}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1, if: x.a == 122}
+  - {id: z, type: u1, if: 'x.v == 121'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":121},"m":121,"z":120}"#,
+        ),
+    ]);
+}
+
+#[test]
+fn one_of_every_sort_is_worked_out_where_it_is_asked_for() {
+    gives(&[
+        (
+            r#"seq:
+  - {id: x, type: p}
+  - {id: m, type: str, size: 2}
+  - {id: z, type: u1, if: 'x.v == "yx" and x.v.length == 2'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}"#,
+            INPUT,
+            r#"{"x":{"a":122,"v":"yx"},"m":"yx","z":119}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: f4}
+  - {id: z, type: u1, if: 'x.v > 1.25'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            b"z\x00\x00\xc0?abc",
+            r#"{"x":{"a":122,"v":1.5},"m":1.5,"z":97}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1, enum: e}
+  - {id: z, type: u1, if: 'x.v == 1 and x.w == 121'}
+enums: {e: {121: one}}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: '_root.m == e::one ? 1 : 2'}, w: {value: '_root.m.to_i.as<u1>'}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":1,"w":121},"m":{"name":"one","value":121},"z":120}"#,
+        ),
+        (
+            r#"seq:
+  - {id: x, type: p}
+  - {id: m, type: str, size: 1}
+  - {id: z, type: u1, if: 'x.v == "y-z"'}
+types:
+  p: {seq: [{id: a, type: str, size: 1}], instances: {v: {value: '_root.m + "-" + a'}}}"#,
+            INPUT,
+            r#"{"x":{"a":"z","v":"y-z"},"m":"y","z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v'}
+types:
+  p:
+    seq: [{id: a, type: u1}]
+    instances: {v: {value: 'e::one.to_i == _root.m'}}
+    enums: {e: {121: one}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":true},"m":121,"z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u8}
+  - {id: z, type: u1, if: 'x.v > 1'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            b"\x01\xff\xff\xff\xff\xff\xff\xff\xff\x02",
+            r#"{"x":{"a":1,"v":18446744073709551615},"m":18446744073709551615,"z":2}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, size: 3}
+  - {id: z, type: u1, if: 'x.v[1] == 120 and x.v.size == 3 and x.v == [121, 120, 119]'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":"797877"},"m":"797877","z":122}"#,
+        ),
+        (
+            r#"seq:
+  - {id: x, type: p}
+  - {id: m, type: str, size: 3}
+  - {id: z, type: u1, if: 'x.v == "xw" and x.w == 3'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: '_root.m.substring(1, 3)'}, w: {value: _root.m.length}}}"#,
+            INPUT,
+            r#"{"x":{"a":122,"v":"xw","w":3},"m":"yxw","z":122}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: m, type: u1}
+  - {id: z, type: u1, if: 'x.v == -121 and x.w == 5'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: '-_root.m'}, w: {value: '[4, 5][_root.m - 120]'}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":-121,"w":5},"m":121,"z":120}"#,
+        ),
+        (
+            r#"seq:
+  - {id: x, type: p}
+  - {id: m, type: str, size: 1}
+  - {id: z, type: u1, if: 'x.v == "y!"'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: 'f"{_root.m}!"'}}}"#,
+            INPUT,
+            r#"{"x":{"a":122,"v":"y!"},"m":"y","z":120}"#,
+        ),
+        (
+            "seq:
+  - {id: x, type: p}
+  - {id: b, type: b4}
+  - {id: m, type: b4}
+  - {id: z, type: u1, if: 'x.v == 9'}
+types:
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
+            INPUT,
+            r#"{"x":{"a":122,"v":9},"b":7,"m":9,"z":120}"#,
+        ),
+    ]);
+}

@@ -32,10 +32,25 @@ pub(super) struct Simpler {
 }
 
 impl Simpler {
-    /// Nothing when no expression is written another way. Nothing either
-    /// when a type nests deeper than the stored form keeps, or anything it
-    /// holds: that is refused by name, and not copied.
+    /// Nothing when no expression is written another way.
     pub(super) fn of(source: Source) -> Option<Simpler> {
+        let simpler = |known: &Lowerer, ty, expr: &mut Expr| known.simpler(ty, expr, MAX_DEPTH);
+        Simpler::by(source, may_be_simpler, of_what_is_read, simpler)
+    }
+
+    /// The library with expressions written another way: `may` says of one
+    /// whether it is worth a look, and `write` writes one of this type, once
+    /// `whole` has written those of the type. Both say whether they did.
+    ///
+    /// Nothing when none is. Nothing either when a type nests deeper than
+    /// the stored form keeps, or anything it holds: that is refused by
+    /// name, and not copied.
+    pub(super) fn by(
+        source: Source,
+        may: impl Fn(&Expr) -> bool,
+        whole: impl Fn(&mut Type) -> bool,
+        mut write: impl FnMut(&Lowerer, usize, &mut Expr) -> bool,
+    ) -> Option<Simpler> {
         let mut any = false;
         let roots = source.library.roots.iter().chain(source.again);
         let mut left: Vec<(&Type, usize)> = roots.map(|root| (root, 1)).collect();
@@ -43,7 +58,7 @@ impl Simpler {
             if depth > MAX_TYPE_DEPTH {
                 return None;
             }
-            any |= check::expressions(ty)?.into_iter().any(may_be_simpler);
+            any |= check::expressions(ty)?.into_iter().any(&may);
             left.extend(ty.types.iter().map(|ty| (ty, depth + 1)));
         }
         if !any {
@@ -55,13 +70,13 @@ impl Simpler {
         let mut looked: Option<Lowerer> = None;
         // `None` is the first type of all as its own description reads it
         // again.
-        let mut write = |ty: Option<usize>, whole: &mut Type| {
-            any |= of_what_is_read(whole);
-            each(whole, &mut |expr| {
-                if may_be_simpler(expr) {
+        let mut write = |ty: Option<usize>, one: &mut Type| {
+            any |= whole(one);
+            each(one, &mut |expr| {
+                if may(expr) {
                     let known = looked.get_or_insert_with(|| Lowerer::new(source));
                     let ty = ty.or(known.inside[0]).unwrap_or(0);
-                    any |= known.simpler(ty, expr, MAX_DEPTH);
+                    any |= write(known, ty, expr);
                 }
             });
         };
