@@ -1418,11 +1418,7 @@ impl<'a> Lowerer<'a> {
     /// taken, which its rule gives back.
     fn left_by(&mut self, scope: &mut Scope, callee: usize) -> usize {
         let asked = (callee, of_io(None, TAKEN));
-        let gives = self.gives.entry(callee).or_default();
-        if !gives.contains(&asked.1) {
-            gives.push(asked.1.clone());
-            self.changed = true;
-        }
+        self.gives_back(callee, &asked.1);
         let of_field = self.asked.entry((scope.ty, scope.place())).or_default();
         if !of_field.contains(&asked) {
             of_field.push(asked.clone());

@@ -15,13 +15,11 @@ use crate::plan::{MAX_SLOTS, Num, Op, Rule};
 /// it needs is worked on until the bound is met, and each number that a
 /// rule takes is handed wherever the rule is called. That work has a bound
 /// of its own ([`MAX_WORK`](super::MAX_WORK)), and this one was tried
-/// again under it. With 64, the descriptions of Kaitai's gallery take
-/// 0.7 s to lower where they take a third of a second; with the bound of a
-/// plan, 2.6 s, where they took 378 s. Neither reads more of them: the
-/// instances of `elf` that meet this bound at 32 meet it at 64, and with
-/// the bound of a plan the tries that read them meet the bound on work,
-/// which leaves more of `elf` unread. It goes up when a description is
-/// found that a higher bound reads.
+/// again under it. No description of Kaitai's gallery meets this one: with
+/// 64, and with the bound of a plan, they are lowered to the same plans in
+/// the same time. The one that keeps the most is `ml/gguf`, with 30
+/// numbers in a rule. It goes up when a description is found that a higher
+/// bound reads.
 pub const MAX_KEPT: usize = 32;
 
 const _: () = assert!(MAX_KEPT <= MAX_SLOTS);
@@ -128,6 +126,7 @@ impl<'a> Lowerer<'a> {
             doubt: None,
             handed: Vec::new(),
             made: Vec::new(),
+            alone: None,
         };
         self.enter(&mut scope, entered);
         let mut body = match &ty.endian {
@@ -169,7 +168,7 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|give| {
                 scope.among = self.among_of(index, give);
-                self.handed(&mut scope, index, give, give)
+                self.giving(&mut scope, give)
             })
             .collect();
         if !scope.before.is_empty() {
