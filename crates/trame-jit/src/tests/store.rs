@@ -306,7 +306,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 9] = [
+    let ever: [(u32, &[usize]); 10] = [
         (
             1,
             &[
@@ -392,6 +392,16 @@ fn what_generated_code_reads_changes_with_its_version() {
                 0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
         ),
+        // What makes room for spans, before what a rule gives.
+        (
+            10,
+            &[
+                0, 8, 16, 24, 96, 32, 40, 48, 56, 64, 72, 80, 88, 2144, 2152, 2160,
+                2168, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
     ];
     let now = [
         offset_of!(Context, input),
@@ -406,6 +416,7 @@ fn what_generated_code_reads_changes_with_its_version() {
         offset_of!(Context, host),
         offset_of!(Context, remainder),
         offset_of!(Context, make),
+        offset_of!(Context, grow),
         offset_of!(Context, apart),
         offset_of!(Context, trying),
         offset_of!(Context, opened),
@@ -451,8 +462,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            12,
-            "14bbea1bc01aa230faddb8deac85d1509277dd1e752e87fa47e3d4fe95e01fc3"
+            13,
+            "030a4182b2352a618454fb01d9ed14769a163165f1e7eddfa6ef3279b6d9ae24"
         )
     );
 }

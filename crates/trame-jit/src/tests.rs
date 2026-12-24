@@ -31,6 +31,7 @@ mod made;
 mod numbers;
 mod opaque;
 mod outside;
+mod room;
 mod same;
 mod store;
 mod streams_handed;
@@ -1123,7 +1124,7 @@ fn a_run_gives_up_at_the_same_step_as_the_reference_engine() {
             assert_eq!(taken(&one(0, bytes(set)), &input), steps, "{set:?}");
         }
     }
-    // A run that needs room for spans starts again, and its count with it.
+    // Room for spans takes no step.
     let plan = one(0, many(field(0, byte(digits))));
     assert_eq!(taken(&plan, &[b'7'; 5000]), 5002);
     // As deep as may be: a call that is refused is not counted.

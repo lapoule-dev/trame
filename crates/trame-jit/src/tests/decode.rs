@@ -282,7 +282,8 @@ fn a_unit_that_decodes_holds_no_address_and_is_kept_as_any_other() {
     let text = &texts[0].1;
     let decode = std::mem::offset_of!(Context, decode);
     assert_eq!(text.matches(&format!("v0+{decode}")).count(), 2, "{text}");
-    assert_eq!(text.matches("call_indirect").count(), 2, "{text}");
+    // And one that makes room for both fields.
+    assert_eq!(text.matches("call_indirect").count(), 3, "{text}");
     assert_eq!(text.matches("explicit_slot").count(), 0, "{text}");
     assert_eq!(ir(&plan).unwrap(), texts);
     // From its text, and from a store, it runs as when it was compiled.

@@ -43,6 +43,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem::{MaybeUninit, offset_of, size_of};
 use trame_core::plan::{
@@ -70,13 +71,13 @@ pub(crate) const GAVE_UP: i64 = -7;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 9;
+pub(crate) const LAYOUT: u32 = 10;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 12;
+pub(crate) const CODE: u32 = 13;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -103,6 +104,8 @@ pub(crate) struct Context {
     pub remainder: Remainder,
     /// What `Op::Make` calls.
     pub make: Making,
+    /// What is called where there is no room for more spans.
+    pub grow: Grow,
     /// What the rule that last matched gives back to the one that called
     /// it. It comes after what the code of nearly every rule may read, so
     /// that no place of that depends on how many numbers a rule may give:
@@ -152,6 +155,12 @@ pub(crate) type Remainder = extern "C" fn(i64, i64) -> i64;
 /// of `given`, and gives the address the stream starts at; or one of the
 /// negative codes. The stream being read is the same after as before.
 pub(crate) type Making = unsafe extern "C" fn(*mut Context, i64, i64) -> i64;
+
+/// The function of the host that makes room for so many more spans at least,
+/// `(context, more) -> result`: 0, and `spans` and `span_cap` of the context
+/// say where they are then and how many there is room for; or [`SPANS_FULL`]
+/// when there may be no more of them.
+pub(crate) type Grow = unsafe extern "C" fn(*mut Context, i64) -> i64;
 
 /// What generated code asks the host to decode with.
 pub(crate) mod decoding {
@@ -245,6 +254,7 @@ const BASE: i32 = offset_of!(Context, base) as i32;
 const DECODE: i32 = offset_of!(Context, decode) as i32;
 const REMAINDER: i32 = offset_of!(Context, remainder) as i32;
 const MAKE: i32 = offset_of!(Context, make) as i32;
+const GROW: i32 = offset_of!(Context, grow) as i32;
 const APART: i32 = offset_of!(Context, apart) as i32;
 const TRYING: i32 = offset_of!(Context, trying) as i32;
 const OPENED: i32 = offset_of!(Context, opened) as i32;
@@ -385,11 +395,15 @@ struct Emit<'a, 'b> {
     crosses: bool,
     /// The signatures of the rules called so far, by number of arguments.
     signatures: Vec<(usize, SigRef)>,
+    /// How many fields its body has, each counted once.
+    recorded: i64,
+    /// Where the spans are, while there is room for each field that may come
+    /// before the next place where this is forgotten: see [`Emit::op`].
+    room: Option<Value>,
     tables: &'a mut Tables,
     context: Value,
     record: Value,
     input: Value,
-    spans: Value,
     table_base: Value,
     /// How deep the rule was called.
     depth: Value,
@@ -438,6 +452,16 @@ fn records(op: &Op) -> bool {
     op.holds(&|op| matches!(op, Op::Field { .. } | Op::Call { .. }))
 }
 
+/// How many fields stand in `op`.
+fn recorded(op: &Op) -> i64 {
+    let count = Cell::new(0);
+    op.holds(&|op| {
+        count.set(count.get() + i64::from(matches!(op, Op::Field { .. })));
+        false
+    });
+    count.get()
+}
+
 impl<'a, 'b> Emit<'a, 'b> {
     fn rule(
         mut b: FunctionBuilder<'b>,
@@ -468,7 +492,6 @@ impl<'a, 'b> Emit<'a, 'b> {
         let (leave, too_long) = (b.create_block(), b.create_block());
         let mut emit = Emit {
             input: zero,
-            spans: zero,
             table_base: zero,
             b,
             conv,
@@ -477,6 +500,8 @@ impl<'a, 'b> Emit<'a, 'b> {
             counted: 0,
             crosses: unit.crosses,
             signatures: Vec::new(),
+            recorded: recorded(&rule.body),
+            room: None,
             tables,
             context,
             record,
@@ -498,7 +523,6 @@ impl<'a, 'b> Emit<'a, 'b> {
         emit.guard(shallow, too_deep);
         emit.step();
         emit.input = emit.b.ins().load(I64, field(), context, INPUT);
-        emit.spans = emit.b.ins().load(I64, field(), context, SPANS);
         emit.table_base = emit.word(record::TABLES);
         let fail = emit.b.create_block();
         emit.op(&rule.body, limit, fail, 1);
@@ -608,6 +632,32 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.b.ins().load(I64, field(), self.context, SPAN_LEN)
     }
 
+    /// Goes on where there is room for as many spans as the rule has fields,
+    /// after `count` of them, and says where they are. The host makes it
+    /// where there was not: [`Grow`].
+    fn make_room(&mut self, count: Value) -> Value {
+        let cap = self.b.ins().load(I64, field(), self.context, SPAN_CAP);
+        let left = self.b.ins().isub(cap, count);
+        let enough =
+            (self.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, self.recorded);
+        let (short, write) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(enough, write, &[], short, &[]);
+        self.b.switch_to_block(short);
+        self.b.set_cold_block(short);
+        let mut signature = Signature::new(self.conv);
+        signature.params.extend([AbiParam::new(I64); 2]);
+        signature.returns.push(AbiParam::new(I64));
+        let signature = self.b.import_signature(signature);
+        let host = self.b.ins().load(I64, field(), self.context, GROW);
+        let more = self.b.ins().iconst(I64, self.recorded);
+        let call = (self.b.ins()).call_indirect(signature, host, &[self.context, more]);
+        let grown = self.b.inst_results(call)[0];
+        self.b.def_var(self.result, grown);
+        self.b.ins().brif(grown, self.leave, &[], write, &[]);
+        self.b.switch_to_block(write);
+        self.b.ins().load(I64, field(), self.context, SPANS)
+    }
+
     /// What a catcher keeps to put things back: the position and, when the
     /// body can add spans, how many there were.
     fn mark(&mut self, body: &Op) -> (Value, Option<Value>) {
@@ -624,12 +674,49 @@ impl<'a, 'b> Emit<'a, 'b> {
 
     /// Emits `op`. Control continues after it when it matches and reaches
     /// `fail` when it does not. `level` is how deep `op` stands in its rule.
+    ///
+    /// It may run more than once, or after others than those written before
+    /// it, so nothing is known of the room there is for spans where it starts.
     fn op(&mut self, op: &Op, limit: Value, fail: Block, level: i64) {
+        self.room = None;
+        self.then(op, limit, fail, level);
+    }
+
+    /// Emits `op` where it runs once, right after what was emitted before
+    /// it. What is known of the room for spans holds in it, and what it says
+    /// of that holds after it.
+    ///
+    /// Room is made for as many spans as the rule has fields. Until it is
+    /// forgotten each of them is recorded once at most, so there is room for
+    /// each: what runs more than once is emitted by [`Emit::op`], and so is
+    /// what calls a rule.
+    fn then(&mut self, op: &Op, limit: Value, fail: Block, level: i64) {
+        let room = self.room;
+        self.emit(op, limit, fail, level);
+        // The others may be gone through without their body, or their body
+        // more than once: what it found of the room does not hold after it.
+        let once = matches!(
+            op,
+            Op::Seq(_)
+                | Op::Field { .. }
+                | Op::Sub { .. }
+                | Op::Ahead(_)
+                | Op::Also(_)
+                | Op::At { .. }
+                | Op::Open { .. }
+                | Op::Decode { .. }
+        );
+        if !once {
+            self.room = room.filter(|_| !records(op));
+        }
+    }
+
+    fn emit(&mut self, op: &Op, limit: Value, fail: Block, level: i64) {
         let inside = level + 1;
         match op {
             Op::Seq(items) => items
                 .iter()
-                .for_each(|item| self.op(item, limit, fail, inside)),
+                .for_each(|item| self.then(item, limit, fail, inside)),
             Op::Choice(alternatives) => {
                 let done = self.b.create_block();
                 for alternative in alternatives {
@@ -653,7 +740,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.settle(zero, fail);
                 let (undo, done) = (self.b.create_block(), self.b.create_block());
                 // It is no level of depth.
-                self.op(body, limit, undo, level);
+                self.then(body, limit, undo, level);
                 self.close();
                 self.b.ins().jump(done, &[]);
                 self.b.switch_to_block(undo);
@@ -786,7 +873,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let len = self.length(len, limit, fail);
                 let pos = self.pos();
                 let end = self.b.ins().iadd(pos, len);
-                self.op(body, end, fail, inside);
+                self.then(body, end, fail, inside);
                 let pos = self.pos();
                 let used_up = self.b.ins().icmp(IntCC::Equal, pos, end);
                 self.guard(used_up, fail);
@@ -823,7 +910,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             }
             Op::Ahead(body) => {
                 let mark = self.mark(body);
-                self.op(body, limit, fail, inside);
+                self.then(body, limit, fail, inside);
                 self.restore(mark);
             }
             Op::Not(body) => {
@@ -836,7 +923,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             }
             Op::Also(body) => {
                 let pos = self.pos();
-                self.op(body, limit, fail, inside);
+                self.then(body, limit, fail, inside);
                 self.b.def_var(self.pos, pos);
             }
             Op::At { pos, end, body } => {
@@ -849,7 +936,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                     false => {
                         self.within([from, end], fail);
                         self.b.def_var(self.pos, from);
-                        self.op(body, end, fail, inside);
+                        self.then(body, end, fail, inside);
                     }
                 }
                 self.b.def_var(self.pos, here);
@@ -922,7 +1009,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let end = self.b.ins().iadd(start, len);
                 self.b.def_var(self.pos, start);
                 let (undo, done) = (self.b.create_block(), self.b.create_block());
-                self.op(body, end, undo, inside);
+                self.then(body, end, undo, inside);
                 let pos = self.pos();
                 let used_up = self.b.ins().icmp(IntCC::Equal, pos, end);
                 self.guard(used_up, undo);
@@ -939,17 +1026,13 @@ impl<'a, 'b> Emit<'a, 'b> {
             }
             Op::Field { field: index, body } => {
                 let count = self.span_len();
-                let room = self.b.ins().load(I64, field(), self.context, SPAN_CAP);
-                let full = self.b.ins().icmp(IntCC::Equal, count, room);
-                let (no_room, write) = (self.b.create_block(), self.b.create_block());
-                self.b.ins().brif(full, no_room, &[], write, &[]);
-                self.b.switch_to_block(no_room);
-                let code = self.b.ins().iconst(I64, SPANS_FULL);
-                self.b.def_var(self.result, code);
-                self.b.ins().jump(self.leave, &[]);
-                self.b.switch_to_block(write);
+                let spans = match self.room {
+                    Some(spans) => spans,
+                    None => self.make_room(count),
+                };
+                self.room = Some(spans);
                 let offset = self.b.ins().imul_imm_s(count, SPAN_SIZE);
-                let span = self.b.ins().iadd(self.spans, offset);
+                let span = self.b.ins().iadd(spans, offset);
                 let pos = self.pos();
                 self.b.ins().store(field(), pos, span, SPAN_START);
                 self.b.ins().store(field(), pos, span, SPAN_END);
@@ -962,7 +1045,15 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.ins().store(field(), open, span, SPAN_INSIDE);
                 let more = self.b.ins().iadd_imm_s(count, 1);
                 self.b.ins().store(field(), more, self.context, SPAN_LEN);
-                self.op(body, limit, fail, inside);
+                self.then(body, limit, fail, inside);
+                // Making room for what it holds may have moved them all.
+                let span = match self.room {
+                    Some(same) if same == spans => span,
+                    _ => {
+                        let spans = self.b.ins().load(I64, field(), self.context, SPANS);
+                        self.b.ins().iadd(spans, offset)
+                    }
+                };
                 let pos = self.pos();
                 self.b.ins().store(field(), pos, span, SPAN_END);
                 // Every span recorded since is inside this one. There are
@@ -1148,7 +1239,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.b.switch_to_block(read);
         self.input = self.b.use_var(input);
         let (undo, done) = (self.b.create_block(), self.b.create_block());
-        self.op(body, end, undo, level);
+        self.then(body, end, undo, level);
         self.back_to(outer);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(undo);
