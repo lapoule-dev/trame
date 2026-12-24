@@ -415,6 +415,10 @@ impl Writing {
                     self.tag(2);
                     self.num(value);
                 }
+                Piece::Word(value) => {
+                    self.tag(5);
+                    self.num(value);
+                }
                 Piece::Decimal { value, signed } => {
                     self.tag(if *signed { 3 } else { 4 });
                     self.num(value);
@@ -455,8 +459,13 @@ impl Writing {
                 self.count(of.len());
                 of.iter().for_each(|one| self.bytes(one));
             }
+            Given::Held { of, .. } => {
+                self.tag(5);
+                self.tag(of.lists);
+                self.tag(of.each as u8);
+            }
         }
-        self.num(given.num());
+        given.nums().for_each(|value| self.num(value));
     }
 
     fn num(&mut self, value: &Num) {

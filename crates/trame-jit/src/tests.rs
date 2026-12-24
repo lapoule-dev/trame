@@ -22,6 +22,7 @@ use trame_core::prim::Prim;
 mod decode;
 mod floats;
 mod functions;
+mod handed;
 mod limits;
 mod made;
 mod opaque;

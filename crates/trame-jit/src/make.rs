@@ -19,6 +19,7 @@ const AT: u8 = 1;
 const BYTE: u8 = 2;
 const SIGNED: u8 = 3;
 const UNSIGNED: u8 = 4;
+const WORD: u8 = 5;
 
 /// The kinds of changes, as they are written.
 const ENCODING: u8 = 0;
@@ -39,6 +40,7 @@ pub(crate) fn written(make: &Make) -> Vec<u8> {
             }
             Piece::At { .. } => out.push(AT),
             Piece::Byte(_) => out.push(BYTE),
+            Piece::Word(_) => out.push(WORD),
             Piece::Decimal { signed: true, .. } => out.push(SIGNED),
             Piece::Decimal { signed: false, .. } => out.push(UNSIGNED),
         }
@@ -88,6 +90,7 @@ pub(crate) fn read(
                 len: next(),
             },
             BYTE => Part::Byte(next()),
+            WORD => Part::Word(next()),
             kind @ (SIGNED | UNSIGNED) => Part::Decimal {
                 value: next(),
                 signed: kind == SIGNED,

@@ -1161,7 +1161,7 @@ impl<W: Watch> Machine<'_, W> {
             Decoder::Rotate(by) => How::Rotate(num(by)),
             Decoder::Codec(codec) => How::Codec(*codec),
             Decoder::Function { name, args: given } => {
-                args = given.iter().map(|arg| arg.arg(num(arg.num()))).collect();
+                args = given.iter().map(|arg| arg.worked_out(num)).collect();
                 How::Function {
                     functions: self.functions,
                     name,
@@ -1173,7 +1173,7 @@ impl<W: Watch> Machine<'_, W> {
                 args: given,
                 asked,
             } => {
-                args = given.iter().map(|arg| arg.arg(num(arg.num()))).collect();
+                args = given.iter().map(|arg| arg.worked_out(num)).collect();
                 How::Type(Typed {
                     functions: self.functions,
                     name,

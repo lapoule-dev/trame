@@ -99,7 +99,10 @@
 //!   that the bytes are not what it reads fails, and costs what it read.
 //!   One that was not given to the engine, and one that panics, end the
 //!   run with an error, [`Error::Function`]: a choice does not go on past
-//!   it, since it says nothing of the bytes.
+//!   it, since it says nothing of the bytes. What it is handed that stands
+//!   in the run ([`Given::Held`]) is looked for before: that costs a step
+//!   for each element of a list and one for each [`RUN_STEP`] whole bytes
+//!   of a string, and fails where it does not stand there.
 //! - **A type that is not in the plan** is read by a function as well
 //!   ([`Decoder::Type`]). It is shown the bytes of the view and says how
 //!   many it read: the operation moves past those, and the stream is what
@@ -188,7 +191,10 @@ mod unit;
 pub use bound::Bound;
 pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
-pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
+pub use function::{
+    Arg, Broken, Called, Each, Function, Functions, Given, Handed, Held, MAX_ARGS, MAX_LISTS,
+    Unhanded, one_of,
+};
 pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
 pub use reader::{Left, MOST_MADE, NotRead, Reader};
 pub use run::{
