@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use trame_core::computed::Known;
+use trame_core::expr::Expr;
 use trame_core::json::found;
 use trame_core::lower::lower;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Library, What};
+use trame_core::model::{Attr, Library, Process, Switch, What};
 use trame_core::plan::run;
 use trame_ksy::check::{Refused, check_alone, check_from};
 use trame_ksy::import::import;
@@ -609,4 +610,29 @@ types: {{i: {{seq: [{{id: d, type: u1}}, {{id: e, type: u1}}]}}}}
     };
     let more = |count: usize| work(count, "_io.pos") - work(count, "5");
     assert!(more(1000) < more(10) + 5);
+}
+
+/// Kaitai has no string that is decoded. A choice takes one as its bytes
+/// stand; alone, no description writes it, and a model that holds it is
+/// refused.
+#[test]
+fn a_string_alone_is_not_decoded() {
+    let source = with(&["id: a, type: str, encoding: ASCII, size: 1"], "");
+    let mut library = Library::alone(import(&source).unwrap());
+    let mut of = |what: What| {
+        let field = &mut library.roots[0].seq[0];
+        (field.what, field.process) = (what, Some(Process::Zlib));
+        let found = lower(&library).err().unwrap_or_default();
+        found.iter().map(|one| one.to_string()).collect::<Vec<_>>()
+    };
+    let text = What::Str {
+        zero_ended: false,
+        encoding: Some("ASCII".to_string()),
+    };
+    assert_eq!(of(text.clone()), ["t/a: process/on a string"]);
+    let choice = Switch {
+        on: Expr::Int(1),
+        cases: vec![(None, text), (Some(Expr::Int(2)), What::Bytes)],
+    };
+    assert_eq!(of(What::Switch(choice)), [""; 0]);
 }

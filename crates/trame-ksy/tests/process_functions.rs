@@ -498,7 +498,7 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].to_string(), "t/x: process/function with no name");
     // What cannot be decoded at all, by a function as by anything else.
-    let source = described("seq:\n  - {id: x, contents: [1], process: odd}\n");
+    let source = described("seq:\n  - {id: x, contents: [], process: odd}\n");
     assert_eq!(refused(&source), ["t/x: process/on contents"]);
 }
 

@@ -540,9 +540,10 @@ impl<'a, S: Source> Values<'a, S> {
                     return Err(asked_when("pos"));
                 };
                 // A number that a choice takes has no use for the bytes of
-                // its field.
+                // its field, and a string for what decodes them.
                 let reading = spans.field(element).map(|field| &field.reading);
                 let number = reading.is_some_and(is_number);
+                let decodes = !reading.is_some_and(is_undecoded);
                 if !number && self.any_asks(&size, look, place(index, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
@@ -559,7 +560,7 @@ impl<'a, S: Source> Values<'a, S> {
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
                 };
-                if !number && self.any_asks(&keys, look, place(index, stand))? {
+                if decodes && self.any_asks(&keys, look, place(index, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
                 if self.any_asks(&passed, look, place(index, stand))? {
@@ -746,11 +747,17 @@ fn is_number(reading: &Reading) -> bool {
     matches!(reading, Reading::Number(_) | Reading::Bits { .. })
 }
 
+/// Whether a field that a choice took is read as its bytes stand, though
+/// something decodes them: a number or a string.
+fn is_undecoded(reading: &Reading) -> bool {
+    is_number(reading) || matches!(reading, Reading::Text { .. })
+}
+
 /// The addresses that a field takes, in the stream it is read from.
 fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>> {
-    let number = (spans.field(at)).is_some_and(|field| is_number(&field.reading));
+    let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
     match attr.process {
-        Some(_) if !number => spans.decoded_from(at),
+        Some(_) if !undecoded => spans.decoded_from(at),
         _ => Some(spans.range(at)),
     }
 }

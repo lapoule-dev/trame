@@ -54,7 +54,10 @@
 //! What looks at bytes before they are read (a comparison with a constant,
 //! `valid`) looks at the decoded bytes, once they are. `process` is refused
 //! on anything but bytes and types: a composite, or the type that a use
-//! gives, is a type here.
+//! gives, is a type here. Among the types that a value chooses, only the
+//! bytes of a structure, and those that no case names, are decoded: Kaitai
+//! reads a string or a number there as if nothing were said, and the key is
+//! not worked out for it.
 
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Process, What};
@@ -102,11 +105,14 @@ impl Lowerer<'_> {
                 What::Str { .. } => Some("a string"),
                 What::Number(_) | What::Bits { .. } => Some("a number"),
                 What::Text(_) => Some("text"),
-                // A number of a choice is not of the bytes decoded.
+                // A number of a choice is not of the bytes decoded, and a
+                // string is read as they stand.
                 What::Switch(choice) => {
                     let cases = choice.cases.iter().map(|(_, what)| what);
-                    let number = |what: &&What| matches!(what, What::Number(_) | What::Bits { .. });
-                    cases.filter(|what| !number(what)).find_map(other)
+                    let as_they_stand = |what: &&What| {
+                        matches!(what, What::Number(_) | What::Bits { .. } | What::Str { .. })
+                    };
+                    cases.filter(|what| !as_they_stand(what)).find_map(other)
                 }
                 _ => None,
             }

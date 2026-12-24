@@ -1349,3 +1349,106 @@ fn an_integer_among_floats_is_handed_as_one() {
         );
     }
 }
+
+/// `contents` is what the bytes are once they are decoded, as many as are
+/// written whatever else is said of them.
+#[test]
+fn contents_are_compared_once_they_are_decoded() {
+    let keys = "instances: {k: {value: _io.pos - 1}, m: {value: 'a == [0, 2]'}}\n";
+    let of = |a: &str| {
+        let a = format!("id: a, contents: [0, 2], {a}");
+        read(&with(&[&a, "id: z, type: u1"], keys), &[1, 3, 1, 3, 4])
+    };
+    let one = r#"{"a":"0002","z":1,"k":1,"m":true}"#;
+    for keys in [
+        "process: xor(1)",
+        "process: xor(k)",
+        "process: xor(1), size: 3",
+        "process: xor(1), size-eos: true",
+        "process: xor(1), pad-right: 3",
+        "process: xor(1), terminator: 3",
+    ] {
+        let last = if keys.contains("(k)") { "1" } else { "2" };
+        let one = one.replace(r#""k":1"#, &format!(r#""k":{last}"#));
+        assert_eq!(of(keys), one, "{keys}");
+    }
+    assert_eq!(of("process: xor(2)"), "no match");
+    assert_eq!(of("process: rol(1)"), "no match");
+    // Each element of an array is, and none where there is no field.
+    let each = "process: xor(1), repeat: expr, repeat-expr: 2";
+    let keys = "instances: {}\n";
+    let fields = [
+        &format!("id: a, contents: [0, 2], {each}"),
+        "id: z, type: u1",
+    ];
+    let input = [1, 3, 1, 3, 4];
+    assert_eq!(
+        read(&with(&fields, keys), &input),
+        r#"{"a":["0002","0002"],"z":4}"#
+    );
+    let fields = [
+        "id: a, contents: b, process: xor(1), if: false",
+        "id: z, type: u1",
+    ];
+    assert_eq!(read(&with(&fields, keys), &input), r#"{"z":1}"#);
+}
+
+/// A string that a choice takes is read as its bytes stand, whatever is said
+/// to decode them: what decodes the others is not worked out for it.
+#[test]
+fn a_string_that_a_choice_takes_is_not_decoded() {
+    let fields = [
+        "id: a, type: u1",
+        "id: b, type: {switch-on: a, cases: {0: str, 1: strz, 2: i, 3: u1}}, size: 3, process: xor(k)",
+        "id: c, type: u1",
+        "id: d, size: k - 2",
+    ];
+    let keys = "instances: {k: {value: _io.pos}}
+types: {i: {seq: [{id: s, type: str, size: 2}]}}
+";
+    let description = with(&fields, keys).replace("le}", "le, encoding: ASCII}");
+    for (input, wanted) in [
+        // The key is first asked for past `c`, by `d`, which is not there.
+        (
+            &b"\x00ABC\x01xyz"[..],
+            r#"{"a":0,"b":"ABC","c":1,"d":"78797a","k":5}"#,
+        ),
+        (
+            b"\x01A\0C\x01xyz",
+            r#"{"a":1,"b":"A","c":1,"d":"78797a","k":5}"#,
+        ),
+        // By what decodes the bytes, once they are read.
+        (
+            b"\x02ABC\x01xyz",
+            r#"{"a":2,"b":{"s":"EF"},"c":1,"d":"7879","k":4}"#,
+        ),
+        (b"\x03A\x01xyzt", r#"{"a":3,"b":65,"c":1,"d":"78","k":3}"#),
+        (
+            b"\x04ABC\x01xyz",
+            r#"{"a":4,"b":"454647","c":1,"d":"7879","k":4}"#,
+        ),
+    ] {
+        assert_eq!(read(&description, input), wanted, "{input:?}");
+    }
+    // Its size is asked for before it is read, as that of any other.
+    let fields = [
+        "id: a, type: u1",
+        "id: b, type: {switch-on: a, cases: {0: str}}, size: k + 1, process: xor(1)",
+        "id: d, size: k",
+    ];
+    let description = with(&fields, "instances: {k: {value: _io.pos}}\n");
+    let description = description.replace("le}", "le, encoding: ASCII}");
+    let wanted = r#"{"a":0,"b":"AB","d":"43","k":1}"#;
+    assert_eq!(read(&description, b"\0ABCD"), wanted);
+    // One that a terminator ends goes on past it, and its bytes are asked
+    // for in the data.
+    let fields = [
+        "id: a, type: u1",
+        "id: b, type: {switch-on: a, cases: {0: strz}}, process: xor(1), repeat: expr, repeat-expr: 2",
+        "id: c, size: k",
+    ];
+    let keys = "instances: {k: {value: _io.pos - 5}, m: {value: 'b[1]'}}\n";
+    let description = with(&fields, keys).replace("le}", "le, encoding: ASCII}");
+    let wanted = r#"{"a":0,"b":["AB","C"],"c":"04","k":1,"m":"C"}"#;
+    assert_eq!(read(&description, b"\0AB\0C\0\x04"), wanted);
+}
