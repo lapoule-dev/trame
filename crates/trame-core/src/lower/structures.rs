@@ -281,6 +281,7 @@ impl Lowerer<'_> {
             let written = self.written(expr);
             let value = self.handed_out(scope, written);
             self.handed_whole_number(scope, (ty, key), written);
+            let beside = self.beside_it(scope, expr);
             let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
             let ops = std::mem::replace(&mut scope.before, outer_ops);
@@ -302,6 +303,9 @@ impl Lowerer<'_> {
                     (value, num(1))
                 }
             };
+            let beside = beside.filter(|_| !late);
+            let beside = beside.map(|(other, value)| (other, value, sure.clone()));
+            scope.handed.extend(beside);
             let known = (expr.clone(), value.clone(), sure.clone());
             scope.handed.push(known);
             (value, sure)

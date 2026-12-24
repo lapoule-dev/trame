@@ -74,7 +74,7 @@ impl Lowerer<'_> {
 /// The value of a computed instance of a type, and its condition. Nothing
 /// for a name that is read, or given: a parameter or a field is found
 /// before an instance.
-fn computed<'a>(ty: &'a Type, name: &str) -> Option<(&'a Expr, Option<&'a Expr>)> {
+pub(super) fn computed<'a>(ty: &'a Type, name: &str) -> Option<(&'a Expr, Option<&'a Expr>)> {
     let shadowed = ty.params.iter().any(|param| param.id == name)
         || ty.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
     let instance = ty.instances.iter().find(|one| one.id == name)?;

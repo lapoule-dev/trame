@@ -241,21 +241,25 @@ fn strings_of_a_code_page_are_in_the_order_of_their_characters() {
 }
 
 #[test]
-fn strings_are_refused_where_their_bytes_do_not_say() {
+fn strings_are_compared_in_utf_8_where_their_bytes_do_not_say() {
     let keys = "type: strz";
     let of = |encoding: &str, cond: &str| refused(&two(encoding, keys, keys, cond));
-    // One character is several bytes that are not in its order.
-    for encoding in ["UTF-16LE", "UTF-16BE", "SJIS"] {
-        let expected = format!("t/same: encoding/{encoding} for strings put in order");
-        assert_eq!(of(encoding, "a < b"), expected);
-        assert_eq!(of(encoding, "a >= b"), expected);
-    }
+    let is = |encoding: &str, cond: &str, a: &[u8], b: &[u8]| {
+        // A zero as wide as a character ends each.
+        let zero = &[0, 0][usize::from(!encoding.starts_with("UTF-16"))..];
+        let lowered = lowered(&two(encoding, keys, keys, cond));
+        holds_in(&lowered, &[a, zero, b, zero].concat())
+    };
+    // One character is several bytes that are not in its order: U+0161 and
+    // U+0062, U+FF5E and U+1F600.
+    assert_eq!(is("UTF-16LE", "a < b", b"\x61\x01", b"\x62\0"), Some(false));
+    assert_eq!(is("UTF-16LE", "a >= b", b"\x61\x01", b"\x62\0"), Some(true));
+    let astral = b"\xd8\x3d\xde\x00";
+    assert_eq!(is("UTF-16BE", "a < b", b"\xff\x5e", astral), Some(true));
+    assert_eq!(is("SJIS", "a < b", b"\xb1", b"\x82\xa0"), Some(false));
     // Code page 932 writes some characters in more than one way.
-    assert_eq!(
-        of("SJIS", "a == b"),
-        "t/same: encoding/SJIS for strings compared with each other"
-    );
-    assert_eq!(of("UTF-16BE", "a != b"), "lowered");
+    assert_eq!(is("SJIS", "a == b", b"\x81\xe6", b"\x87\x9a"), Some(true));
+    assert_eq!(is("SJIS", "a != b", b"\x81\xe6", b"\x81\xe7"), Some(true));
     // An encoding that is not known, and none.
     assert_eq!(of("KOI8-U", "a == b"), "t/same: encoding/KOI8-U");
     assert_eq!(of("KOI8-U", "a < b"), "t/same: encoding/KOI8-U");
@@ -264,17 +268,16 @@ fn strings_are_refused_where_their_bytes_do_not_say() {
         refused(none),
         "t/same: encoding/none for a string that is compared"
     );
-    // Strings in two encodings.
-    for cond in ["a == b", "a < b"] {
-        let source = two("ASCII", "type: strz\nencoding: UTF-8", keys, cond);
-        assert_eq!(
-            refused(&source),
-            "t/same: encoding/two for strings compared with each other"
-        );
-    }
-    // A string that is written with a character the code page has not.
-    let source = two("IBM437", keys, keys, "a < \"\u{20ac}\"");
-    assert_eq!(refused(&source), "t/same: encoding/cannot write a constant");
+    // Strings in two encodings, one of which is not known.
+    let source = two("KOI8-U", "type: strz\nencoding: UTF-8", keys, "a == b");
+    assert_eq!(refused(&source), "t/same: encoding/KOI8-U");
+    // A string that is written with a character the code page has not: put
+    // in order it is, and never the same.
+    let source = lowered(&two("IBM437", keys, "size: 0", "a < \"\u{20ac}\""));
+    assert_eq!(holds_in(&source, b"\xb0\0"), Some(false));
+    assert_eq!(holds_in(&source, b"\x80\0"), Some(true));
+    let source = lowered(&two("IBM437", keys, keys, "a == \"\u{20ac}\""));
+    assert_eq!(holds_in(&source, b"\x80\0\0"), Some(false));
     // Bytes and a string are not compared.
     let source = two("ASCII", keys, "size: 1", "a == b");
     assert_eq!(
@@ -388,11 +391,13 @@ fn a_string_joined_from_pieces_is_compared_piece_by_piece() {
     assert_eq!(is("at_a < a", b"?CK\0\0\0"), Some(false));
     assert_eq!(is("both == c", b"ab\0cd\0abcd\0"), Some(true));
     assert_eq!(is("both > c", b"ab\0cd\0abcc\0"), Some(true));
-    // One of the two sides is one value that is read.
-    for cond in ["a + b == b + a", "a + b < c + \"x\"", "at_a >= both"] {
-        let expected = "t/same: expr/a string joined to another";
-        assert_eq!(refused(&source(cond)), expected, "{cond}");
-    }
+    // Two that are joined from several pieces: one of them is made.
+    assert_eq!(is("a + b == b + a", b"ab\0abab\0\0"), Some(true));
+    assert_eq!(is("a + b == b + a", b"ab\0aba\0\0"), Some(false));
+    assert_eq!(is("a + b < c + \"x\"", b"a\0b\0ab\0"), Some(true));
+    assert_eq!(is("a + b < c + \"x\"", b"a\0bx\0ab\0"), Some(false));
+    assert_eq!(is("at_a >= both", b"?\0\0\0"), Some(true));
+    assert_eq!(is("at_a >= both", b"A\0\0\0"), Some(false));
 }
 
 #[test]
@@ -492,12 +497,9 @@ fn values_that_other_structures_hold_are_compared() {
     assert!(data(b"\x00AA\x00BBabcdce").contains("\"after\""));
     // Of another element than the last, bytes are not compared yet.
     let first = last_of.replace("x > list.last", "x > list.first");
-    assert_eq!(refused(&first), "t/after: expr/order of bytes");
+    assert_eq!(refused(&first), "t/after: expr/element that is bytes");
     let second = last_of.replace("x > list.last", "x == list[1]");
-    assert_eq!(
-        refused(&second),
-        "t/after: expr/bytes compared with no constant"
-    );
+    assert_eq!(refused(&second), "t/after: expr/element that is bytes");
 }
 
 #[test]
@@ -1095,8 +1097,7 @@ fn two_strings_joined_are_a_constant_when_they_are_its_head_and_its_tail() {
             r#"n + n == "2""#,
             "expr/a computed value compared with a string",
         ),
-        (r#"a + b < "abc""#, "expr/a string joined to another"),
-        ("(a + b).length == 3", "expr/method: length"),
+        ("(a + b).size == 3", "expr/method: size"),
     ] {
         let refusal = refused(&made("UTF-8", cond));
         assert_eq!(refusal, format!("t/same: {expected}"), "{cond}");
@@ -1243,8 +1244,8 @@ fn what_is_made_of_constants_alone_is_a_constant() {
     let lacking = lowered(&made("UTF-8", r#"("ab" + "cd").substring(1, 9) == "bcd""#));
     assert_eq!(data_of(&lacking, b"\0\0\0r"), "no match");
     // Bytes that are not text in the encoding are not made.
-    let refusal = refused(&made("UTF-8", r#"[0xc3].to_s("UTF-8").length == 1"#));
-    assert_eq!(refusal, "t/same: expr/method: length");
+    let no_text = lowered(&made("UTF-8", r#"[0xc3].to_s("UTF-8").length == 1"#));
+    assert_eq!(data_of(&no_text, b"\0\0\0r"), "no match");
 }
 
 /// Instances that each join the one below so many times, the first of
@@ -1265,14 +1266,18 @@ fn joined_over(leaf: &str, levels: usize, times: usize) -> String {
 #[test]
 fn a_constant_is_made_of_so_many_pieces_and_no_more() {
     // Thirty-two strings and the thirty-one joins between them are what
-    // is looked at; one more string is two more.
+    // is looked at; one more string is two more, and the plan then joins
+    // them.
     assert_eq!(MAX_PIECES, 64);
     let long = |strings: usize| {
         let joined = vec!["\"a\""; strings].join(" + ");
         made("UTF-8", &format!("({joined}).length == {strings}"))
     };
-    assert_eq!(holds_in(&lowered(&long(32)), b"\0\0\0r"), Some(true));
-    assert_eq!(refused(&long(33)), "t/same: expr/method: length");
+    for (strings, slots) in [(32, 0), (33, 3)] {
+        let long = lowered(&long(strings));
+        assert_eq!(long.plan.rules[0].slots, slots);
+        assert_eq!(holds_in(&long, b"\0\0\0r"), Some(true));
+    }
     // Far more pieces than could be looked at one by one: 16 to the power
     // of 8.
     let deep = |cond: &str| {
@@ -1281,9 +1286,11 @@ fn a_constant_is_made_of_so_many_pieces_and_no_more() {
             "seq:\n  - id: same\n    size: 0\n    if: '{cond}'\n{instances}"
         ))
     };
+    // Each is made once, and what they make is more than a run may.
+    let made = lowered(&deep("p7.length == 1"));
     assert_eq!(
-        refused(&deep("p7.length == 1")),
-        "t/same: expr/method: length"
+        plan::run(&made.plan, b""),
+        Err(plan::Error::TooManySteps { most: 1 << 18 })
     );
     assert_eq!(
         refused(&deep("p7 == \"a\"")),
@@ -1730,12 +1737,15 @@ fn a_method_with_arguments_is_asked_of_a_structure_that_is_handed() {
 fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
     let of = |cond: &str| refused(&below(cond));
     // An argument that is not written out is worked out where the method
-    // is, not where the value is.
+    // is, not where the value is: the part is then made there.
     for cond in [
         r#"_parent.name.substring(0, n) == "a""#,
         r#"_parent.name.substring(0, _parent.n) == "a""#,
     ] {
-        assert_eq!(of(cond), "t::box/same: expr/method: substring", "{cond}");
+        let lowered = lowered(&below(cond));
+        assert_eq!(holds_in(&lowered, b"\x01abxy\x01"), Some(true), "{cond}");
+        assert_eq!(holds_in(&lowered, b"\x01baxy\x01"), Some(false), "{cond}");
+        assert_eq!(holds_in(&lowered, b"\x03abxy\x03"), None, "{cond}");
     }
     for cond in [
         "_parent.name.to_i(n) == 1",
@@ -1747,8 +1757,8 @@ fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
     // is.
     assert_eq!(of("_parent.n.foo(1) == 1"), "t/box: expr/method: foo");
     assert_eq!(
-        of("_parent.name.substring(0, 1).length == 1"),
-        "t/box: expr/method: length"
+        of("_parent.name.substring(0, 1).size == 1"),
+        "t/box: expr/method: size"
     );
     assert_eq!(
         of("_parent.name.to_i(40) == 1"),
@@ -1757,9 +1767,11 @@ fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
     // The first type has no structure above it.
     let rest = "seq:\n  - id: name\n    type: str\n    size: 2\n  - id: same\n    size: 0\n    if: _parent.name.substring(0, 1) == \"a\"\n";
     assert_eq!(refused(&described(rest)), "t/same: expr/_parent of a root");
-    // A value seen as of another type is not asked this way.
+    // A value seen as of another type is made where it is asked.
     let rest = "seq:\n  - id: body\n    type:\n      switch-on: 1\n      cases:\n        1: rec\n        2: other\n  - id: same\n    size: 0\n    if: body.as<rec>.name.substring(0, 1) == \"a\"\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  other:\n    seq:\n      - id: name\n        type: u2\n";
-    assert_eq!(refused(&described(rest)), "t/same: expr/method: substring");
+    let seen = lowered(&described(rest));
+    assert_eq!(holds_in(&seen, b"ab"), Some(true));
+    assert_eq!(holds_in(&seen, b"ba"), Some(false));
 }
 
 /// The directory of Kaitai's test suite, when it is there.

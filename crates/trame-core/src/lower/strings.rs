@@ -26,9 +26,10 @@
 //! number. The slot then holds what no answer is: -1 for a byte,
 //! [`NOT_A_NUMBER`] for a number.
 //!
-//! A string that an expression makes is kept nowhere: a plan keeps no
-//! string. It can only be compared with constants, and which constant it
-//! is is known from what it is made of. Bytes read as text (`to_s`) are a
+//! A string that an expression makes is compared with constants without
+//! being made: which constant it is is known from what it is made of. What
+//! else is asked of it is asked of the string itself, which the plan then
+//! makes (`values`). Bytes read as text (`to_s`) are a
 //! constant when they are its bytes in that encoding. A string reversed is
 //! a constant when the string is that constant reversed. A string joined
 //! to a constant is one when the string is the rest of it. A part of a
@@ -125,7 +126,7 @@ pub(super) enum Measure {
 
 /// What an expression asks of bytes or of a string.
 #[derive(Clone, Copy)]
-enum Asked {
+pub(super) enum Asked {
     Size,
     At(u32),
     Last,
@@ -134,6 +135,23 @@ enum Asked {
     Chars,
     Number(u8),
     Start,
+}
+
+impl Asked {
+    /// What is kept of a value to answer, a string being in UTF-8, and what
+    /// that is where there is no answer.
+    pub(super) fn measure(self) -> (Measure, Option<i64>) {
+        match self {
+            Asked::Size => (Measure::Size, None),
+            Asked::Start => (Measure::Start, None),
+            Asked::Chars => (Measure::Chars, None),
+            Asked::At(at) => (Measure::At(at), Some(-1)),
+            Asked::Last => (Measure::Last, Some(-1)),
+            Asked::Min => (Measure::Min, Some(-1)),
+            Asked::Max => (Measure::Max, Some(-1)),
+            Asked::Number(radix) => (Measure::Number(radix), Some(NOT_A_NUMBER)),
+        }
+    }
 }
 
 /// Bytes or a string that an expression names, where they can be asked.
@@ -239,8 +257,19 @@ impl Lowerer<'_> {
         };
         let start = self.answer(scope, Named::Read(place, of), Asked::Start)?;
         let size = self.answer(scope, Named::Read(place, of), Asked::Size)?;
+        let at_place = self.num(scope, index);
+        Some(self.byte_within(scope, (start, size), at_place))
+    }
+
+    /// One byte of bytes, from where they are: no answer for a place that
+    /// they do not have.
+    pub(super) fn byte_within(
+        &mut self,
+        scope: &mut Scope,
+        (start, size): (Num, Num),
+        mut at_place: Num,
+    ) -> Num {
         // The place is worked out once.
-        let mut at_place = self.num(scope, index);
         if !matches!(at_place, Num::Slot(_) | Num::Const(_)) {
             let kept = scope.borrow();
             scope.before.push(set(kept, at_place));
@@ -254,7 +283,7 @@ impl Lowerer<'_> {
             .before
             .push(switch_or(within, [case(0, set(kept, -1))], looked));
         scope.demand(slot(kept).is_not(-1), Vec::new());
-        Some(slot(kept))
+        slot(kept)
     }
 
     /// An operation on two values when one of them is bytes or a string,
@@ -277,7 +306,9 @@ impl Lowerer<'_> {
         };
         // A constant that is named or made, as it would be written.
         let named = |side: &Expr| match self.text_named(scope, side, ALIASES)? {
-            Named::Fixed(fixed) if Fixed::of(side).is_none() => Some(literal(fixed)),
+            Named::Fixed(fixed) if Fixed::of(side).is_none() && !self.has_an_if(scope, side) => {
+                Some(literal(fixed))
+            }
             _ => None,
         };
         // Against what is read: two constants are not compared here.
@@ -312,6 +343,12 @@ impl Lowerer<'_> {
         }
         match made {
             Expr::Call(of, name, args) => match (name.as_str(), &args[..]) {
+                // Of a list, each of its numbers is a byte.
+                ("to_s", [Expr::Str(_)])
+                    if self.is_value(scope, of).is_none() && self.listed(scope, of).is_some() =>
+                {
+                    self.which_there(scope, made)
+                }
                 ("to_s", [Expr::Str(encoding)]) => {
                     let from = |text: &str| {
                         let ways = writings(text, Some(encoding))?;
@@ -466,7 +503,8 @@ impl Lowerer<'_> {
 
     /// Which constant a part of a string is. The string of another
     /// structure is asked of that structure, when the places are written
-    /// out.
+    /// out. Nothing for a part that is only known once it is made: between
+    /// places that are not constants, or of a string that is made.
     fn which_part(&mut self, scope: &mut Scope, of: &Expr, places: [&Expr; 2]) -> Option<Num> {
         let Some(named) = self.text_named(scope, of, ALIASES) else {
             let written = places.iter().all(|place| matches!(place, Expr::Int(_)));
@@ -489,8 +527,7 @@ impl Lowerer<'_> {
         }
         let places = places.map(|place| self.constant(scope.ty, place));
         let [Some(from), Some(to)] = places else {
-            let construct = "expr/string: substring between places that are not constants";
-            return Some(self.bad(scope, construct));
+            return None;
         };
         let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else {
             return Some(missing(scope));
@@ -672,7 +709,23 @@ impl Lowerer<'_> {
                 !matches!(self.attr_at(scope.ty, *place).what, What::Str { .. })
             }
         };
-        let asked = match (is_bytes, name, args) {
+        match self.what_asks(scope, is_bytes, name, args)? {
+            Ok(asked) => self.answer(scope, named, asked),
+            Err(refused) => Some(refused),
+        }
+    }
+
+    /// What a method asks of bytes, or of a string when they are not
+    /// `is_bytes`, or its refusal. Nothing for what is not asked of them
+    /// that way.
+    pub(super) fn what_asks(
+        &mut self,
+        scope: &Scope,
+        is_bytes: bool,
+        name: &str,
+        args: &[Expr],
+    ) -> Option<Result<Asked, Num>> {
+        Some(Ok(match (is_bytes, name, args) {
             (true, "size" | "length", []) => Asked::Size,
             (true, "first", []) => Asked::At(0),
             (true, "last", []) => Asked::Last,
@@ -687,12 +740,11 @@ impl Lowerer<'_> {
                 _ => {
                     let construct =
                         "expr/string: to_i in a radix that is not a constant from 2 to 36";
-                    return Some(self.bad(scope, construct));
+                    return Some(Err(self.bad(scope, construct)));
                 }
             },
             _ => return None,
-        };
-        self.answer(scope, named, asked)
+        }))
     }
 
     /// The answer to what is asked of bytes or of a string: known here for
@@ -710,26 +762,19 @@ impl Lowerer<'_> {
             return Some(self.folded(scope, &Fixed::Bytes(fixed.clone()), asked));
         }
         let encoding = self.written_in(scope.ty, place);
-        let (measure, none) = match asked {
-            Asked::Size => (Measure::Size, None),
-            Asked::Start => (Measure::Start, None),
-            Asked::At(at) => (Measure::At(at), Some(-1)),
-            Asked::Last => (Measure::Last, Some(-1)),
-            Asked::Min => (Measure::Min, Some(-1)),
-            Asked::Max => (Measure::Max, Some(-1)),
-            Asked::Chars => match measured_in(encoding.as_deref()) {
-                Ok(encoding) if encoding.is_of_one_byte() => (Measure::Size, None),
-                Ok(Encoding::Utf32Le | Encoding::Utf32Be) => {
+        if let Asked::Chars | Asked::Number(_) = asked {
+            match (measured_in(encoding.as_deref()), asked) {
+                (Err(construct), _) => return Some(self.bad(scope, construct)),
+                (Ok(encoding), Asked::Chars) if encoding.is_of_one_byte() => {
+                    return Some(self.asked_here(scope, place, Measure::Size));
+                }
+                (Ok(Encoding::Utf32Le | Encoding::Utf32Be), Asked::Chars) => {
                     return Some(self.asked_here(scope, place, Measure::Size) >> 2);
                 }
-                Ok(_) => (Measure::Chars, None),
-                Err(construct) => return Some(self.bad(scope, construct)),
-            },
-            Asked::Number(radix) => match measured_in(encoding.as_deref()) {
-                Ok(_) => (Measure::Number(radix), Some(NOT_A_NUMBER)),
-                Err(construct) => return Some(self.bad(scope, construct)),
-            },
-        };
+                _ => {}
+            }
+        }
+        let (measure, none) = asked.measure();
         let value = self.asked_here(scope, place, measure);
         if let Some(none) = none {
             scope.demand(value.clone().is_not(none), Vec::new());
@@ -938,7 +983,7 @@ fn measured_in(encoding: Option<&str>) -> Result<Encoding, String> {
 /// What works out one thing asked of a value and keeps it in a slot, at
 /// the start of a view that is the value: `encoding` is that of a string.
 /// It does not move.
-fn worked_out(measure: Measure, kept: usize, encoding: Option<Encoding>) -> Vec<Op> {
+pub(super) fn worked_out(measure: Measure, kept: usize, encoding: Option<Encoding>) -> Vec<Op> {
     let held = || slot(kept);
     // Each byte in turn, as long as there is one.
     let each = |with: Op| ahead(many(seq([check(Num::Left.is_not(0)), with, skip(1)])));

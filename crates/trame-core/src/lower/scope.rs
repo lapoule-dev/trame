@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::expr::Expr;
-use crate::plan::build::{case, check, set, slot, switch_or};
+use crate::plan::build::{case, check, choice, set, slot, switch_or};
 use crate::plan::{Num, Op};
 use crate::prim::Order;
 
@@ -13,6 +13,7 @@ use super::arrays::Again;
 use super::bits::Bits;
 use super::instances::Away;
 use super::numbers::reads_left;
+use super::values::Known;
 use super::{Asked, Key};
 
 /// What `_` stands for.
@@ -158,6 +159,8 @@ pub(super) struct Scope {
     pub(super) doubt: Option<Option<usize>>,
     /// Values handed so far, each with whether it is there.
     pub(super) handed: Vec<(Expr, Num, Num)>,
+    /// Bytes and strings made for the attribute being written.
+    pub(super) made: Vec<Known>,
 }
 
 impl Scope {
@@ -228,6 +231,7 @@ impl Scope {
     /// Lets what follows use the slots borrowed since there were this many,
     /// but for these: nothing written from now on reads the others.
     pub(super) fn give_back(&mut self, since: usize, but: &[&Num]) {
+        self.made.clear();
         for slot in self.busy.split_off(since) {
             match but.contains(&&Num::Slot(slot)) {
                 true => self.busy.push(slot),
@@ -251,6 +255,7 @@ impl Scope {
         self.spare.append(&mut self.lasting);
         self.spare.append(&mut self.busy);
         self.handed.clear();
+        self.made.clear();
     }
 
     /// Puts before the field being written what it needs read first.
@@ -303,6 +308,19 @@ impl Scope {
             self.before.push(check(there));
             self.before.extend(then);
         }
+    }
+
+    /// Runs what may fail. For a value that may not be used, it then only
+    /// says that something is not there, and does `otherwise`.
+    pub(super) fn attempt(&mut self, op: Op, otherwise: impl IntoIterator<Item = Op>) {
+        let Some(sure) = self.doubt else {
+            self.before.push(op);
+            return;
+        };
+        let sure = sure.unwrap_or_else(|| self.borrow_for_long());
+        self.doubt = Some(Some(sure));
+        let missing = [set(sure, 0)].into_iter().chain(otherwise);
+        self.before.push(choice([op, Op::Seq(missing.collect())]));
     }
 
     /// Exchanges from where names are looked up.

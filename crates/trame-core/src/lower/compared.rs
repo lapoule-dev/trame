@@ -15,12 +15,14 @@
 //! gives them: byte by byte, each from 0 to 255, and a value that another
 //! starts with comes before it. The loop takes a step of the run for each
 //! byte that the two values share, and two slots that the next field may
-//! use again.
+//! use again. A value that an expression makes is compared once it is made,
+//! as one that is read (`values`).
 //!
 //! One side may be written in the description, or be a string joined from
 //! pieces that are written or read: its byte at a place is then found in
 //! the piece that holds the place. The side that is walked along is one
-//! value that is read. Two sides that are both written are compared here,
+//! value that is read, or that is made for it when each side is joined
+//! from several. Two sides that are both written are compared here,
 //! and nothing is read for them. A side has [`MAX_PIECES`] pieces at most,
 //! through the computed instances that name them: past that it is
 //! refused, and no more of it is looked at.
@@ -33,10 +35,12 @@
 //! any other encoding where a byte is a character, they are in the order
 //! of the characters of the first bytes that differ, which a table gives.
 //! A string that is written is compared as its bytes in the encoding of
-//! what is read. Anything else is refused by name: strings in two
+//! what is read. Anything else is compared in UTF-8, in which the plan
+//! writes again what is read in another encoding: strings in two
 //! encodings, or in one that writes a character in two ways or that says
 //! no order; an order in an encoding where one character is several bytes
-//! that do not say it.
+//! that do not say it. Bytes that are not text in their encoding are then
+//! no match.
 //!
 //! The two values may be in two streams: bytes that are decoded
 //! (`process`), or that are read in decoded bytes, are in a stream of
@@ -70,6 +74,7 @@ use super::Lowerer;
 use super::constants::{Fixed, encoded};
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
+use super::values::{Sort, UTF8, read_in};
 
 /// The member of bytes or of a string that says where their value starts:
 /// one more than its address in the stream, or 0 when it was not read. No
@@ -100,6 +105,19 @@ enum Said<'e> {
         named: &'e Expr,
         text: Option<Option<String>>,
     },
+    /// What an expression makes, or what whoever has it says where it is:
+    /// a string is in UTF-8 there (`values`).
+    Made { value: &'e Expr, text: bool },
+}
+
+/// How the strings of a comparison are compared.
+enum By {
+    /// By their bytes as they stand, in the encoding that all of them are
+    /// in, or by the order of the characters of a code page.
+    Bytes(Option<String>, Option<Encoding>),
+    /// By their bytes in UTF-8, in which those that are in another
+    /// encoding are written again.
+    Utf8,
 }
 
 /// A piece as the loop finds it: bytes that are known here, or where a
@@ -137,11 +155,11 @@ impl<'a> Lowerer<'a> {
             let construct = format!("expr/a string joined from more than {MAX_PIECES} pieces");
             return Some(self.bad(scope, construct));
         }
-        let written = |side: &[Said]| side.iter().all(|said| matches!(said, Said::Fixed(_)));
         if asked == SAME && written(&first) != written(&second) {
             return None;
         }
-        let how = match self.how_they_stand(scope, &first, &second, asked != SAME) {
+        let how = self.how_they_stand(scope, [(a, &first), (b, &second)], asked != SAME);
+        let how = match how {
             Ok(how) => how,
             Err(construct) => return Some(self.bad(scope, construct)),
         };
@@ -184,6 +202,9 @@ impl<'a> Lowerer<'a> {
             };
             Some(Said::Read { named: expr, text })
         };
+        if self.has_an_if(scope, expr) {
+            return self.made_whole(scope, expr, into);
+        }
         match self.text_named(scope, expr, ALIASES) {
             Some(Named::Fixed(fixed)) => {
                 into.push(Said::Fixed(fixed));
@@ -209,29 +230,52 @@ impl<'a> Lowerer<'a> {
                 let shadowed = ty.params.iter().any(|param| param.id == *name)
                     || ty.seq.iter().any(|attr| attr.id.as_ref() == Some(name));
                 let instance = ty.instances.iter().find(|one| one.id == *name)?;
-                match &instance.body {
-                    InstanceBody::Value { value, .. } if !shadowed => {
-                        self.said(scope, value, left.checked_sub(1)?, into)
-                    }
-                    _ => None,
+                let InstanceBody::Value { value, .. } = &instance.body else {
+                    return None;
+                };
+                if shadowed {
+                    return self.made_whole(scope, expr, into);
                 }
-            }
-            _ => {
-                let (ty, attr) = self.field_held(scope, expr)?;
-                into.push(read(ty, attr)?);
+                let from = into.len();
+                self.said(scope, value, left.checked_sub(1)?, into)?;
+                // What is made is made once, for the instance.
+                let made = |said: &Said| matches!(said, Said::Made { .. });
+                if into[from..].iter().any(made) {
+                    into.truncate(from);
+                    return self.made_whole(scope, expr, into);
+                }
                 Some(())
             }
+            _ => match self.field_held(scope, expr) {
+                Some((ty, attr)) => {
+                    into.push(read(ty, attr)?);
+                    Some(())
+                }
+                None => self.made_whole(scope, expr, into),
+            },
         }
     }
 
-    /// How a first side stands to a second: the number that says it, or
-    /// why it is not known. `ordered` says that more is asked than whether
-    /// they are the same.
+    /// A value that is made, or that another structure has, as one piece.
+    /// Nothing for what is neither bytes nor a string.
+    fn made_whole<'e>(
+        &self,
+        scope: &Scope,
+        value: &'e Expr,
+        into: &mut Vec<Said<'e>>,
+    ) -> Option<()> {
+        let text = self.is_value(scope, value)? == Sort::Text;
+        into.push(Said::Made { value, text });
+        Some(())
+    }
+
+    /// How a first side stands to a second, each with its pieces: the
+    /// number that says it, or why it is not known. `ordered` says that
+    /// more is asked than whether they are the same.
     fn how_they_stand(
         &mut self,
         scope: &mut Scope,
-        first: &[Said],
-        second: &[Said],
+        [(one, first), (other, second)]: [(&Expr, &[Said]); 2],
         ordered: bool,
     ) -> Result<Num, String> {
         let sort = |side: &[Said]| match side.first().is_some_and(is_text) {
@@ -242,26 +286,28 @@ impl<'a> Lowerer<'a> {
         if kind != sort(second) {
             return Err(format!("expr/{kind} compared with {}", sort(second)));
         }
-        // The strings that are read are in one encoding, in which what is
-        // written is compared too.
-        let read = |said: &Said| match said {
-            Said::Read { text, .. } => text.clone(),
-            Said::Fixed(_) => None,
+        // One side is walked along: one that is in several pieces is made
+        // whole when no side is in one.
+        let made = |value| {
+            [Said::Made {
+                value,
+                text: kind == "a string",
+            }]
         };
-        let mut encodings = first.iter().chain(second).filter_map(read);
-        let encoding = encodings.next();
-        let page = match &encoding {
-            Some(encoding) => {
-                if encodings.any(|other| !alike(encoding.as_deref(), other.as_deref())) {
-                    return Err("encoding/two for strings compared with each other".into());
-                }
-                by_bytes(encoding.as_deref(), ordered)?
-            }
-            None => None,
+        let (made_first, made_second) = (made(one), made(other));
+        let (first, second) = match (written(first), written(second)) {
+            (true, true) => (first, second),
+            _ if in_one_piece(first) || in_one_piece(second) => (first, second),
+            (true, false) => (first, &made_second[..]),
+            (false, _) => (&made_first[..], second),
         };
-        let encoding = encoding.flatten();
-        let first = self.found(scope, first, encoding.as_deref())?;
-        let second = self.found(scope, second, encoding.as_deref())?;
+        let by = by(first.iter().chain(second), ordered)?;
+        let first = self.found(scope, first, &by)?;
+        let second = self.found(scope, second, &by)?;
+        let page = match by {
+            By::Bytes(_, page) => page,
+            By::Utf8 => None,
+        };
         Ok(match (&first[..], &second[..]) {
             // Nothing is read: it is known here.
             ([] | [Piece::Fixed(_)], [] | [Piece::Fixed(_)]) => {
@@ -279,23 +325,23 @@ impl<'a> Lowerer<'a> {
                 let walked = (start.clone(), size.clone());
                 walk(scope, walked, other, [AFTER, BEFORE], page)
             }
-            _ => return Err(format!("expr/{kind} joined to another")),
+            _ => unreachable!("one side is in one piece"),
         })
     }
 
     /// The pieces of a side as the loop finds them: what is written as its
-    /// bytes, in `encoding` when a string is read, and what is read as
-    /// where it is. Pieces that are written one after the other are one,
-    /// and one of no byte is none.
-    fn found(
-        &mut self,
-        scope: &mut Scope,
-        side: &[Said],
-        encoding: Option<&str>,
-    ) -> Result<Vec<Piece>, String> {
+    /// bytes, in the encoding of what is read, and what is read as where
+    /// it is. Pieces that are written one after the other are one, and one
+    /// of no byte is none.
+    fn found(&mut self, scope: &mut Scope, side: &[Said], by: &By) -> Result<Vec<Piece>, String> {
         let mut pieces: Vec<Piece> = Vec::new();
         for said in side {
-            let bytes = match (said, encoding) {
+            let bytes = match (said, by) {
+                (Said::Made { value, .. }, _) | (Said::Read { named: value, .. }, By::Utf8) => {
+                    let (start, size) = self.place_of(scope, value);
+                    pieces.push(Piece::Read(start, size));
+                    continue;
+                }
                 (Said::Read { named, .. }, _) => {
                     let asked = |name: &str| Expr::Member(Box::new((*named).clone()), name.into());
                     let start = self.num(scope, &asked(BEGIN));
@@ -306,8 +352,11 @@ impl<'a> Lowerer<'a> {
                 (Said::Fixed(Fixed::Bytes(bytes)), _) => bytes.clone(),
                 // Among strings that are all written, the order of their
                 // characters is that of their bytes in UTF-8.
-                (Said::Fixed(Fixed::Text(text)), None) => text.clone().into_bytes(),
-                (Said::Fixed(Fixed::Text(text)), Some(_)) => encoded(text, encoding)?,
+                (Said::Fixed(Fixed::Text(text)), By::Bytes(None, _)) => text.clone().into_bytes(),
+                (Said::Fixed(Fixed::Text(text)), By::Bytes(encoding, _)) => {
+                    encoded(text, encoding.as_deref())?
+                }
+                (Said::Fixed(Fixed::Text(text)), By::Utf8) => encoded(text, Some(UTF8))?,
             };
             match pieces.last_mut() {
                 Some(Piece::Fixed(before)) => before.extend(bytes),
@@ -319,11 +368,62 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// How the pieces of two sides are compared, or why they are not: by their
+/// bytes in the one encoding of what is read, when these say it, and what
+/// is written has bytes there; in UTF-8 otherwise.
+fn by<'e>(pieces: impl Iterator<Item = &'e Said<'e>>, ordered: bool) -> Result<By, String> {
+    let (mut encodings, mut texts) = (Vec::new(), Vec::new());
+    for piece in pieces {
+        match piece {
+            Said::Read { text, .. } => encodings.extend(text.clone()),
+            Said::Made { text: true, .. } => encodings.push(Some(UTF8.into())),
+            Said::Fixed(Fixed::Text(text)) => texts.push(text),
+            Said::Made { .. } | Said::Fixed(Fixed::Bytes(_)) => {}
+        }
+    }
+    let Some(first) = encodings.first() else {
+        return Ok(By::Bytes(None, None));
+    };
+    let name = first.as_deref();
+    let same = encodings.iter().all(|other| alike(name, other.as_deref()));
+    let stand = same.then(|| by_bytes(name, ordered));
+    if let Some(Some(page)) = stand
+        && texts.iter().all(|text| encoded(text, name).is_ok())
+    {
+        return Ok(By::Bytes(first.clone(), page));
+    }
+    for encoding in &encodings {
+        read_in(encoding.as_deref())?;
+    }
+    Ok(By::Utf8)
+}
+
+/// Whether nothing of a side is read.
+fn written(side: &[Said]) -> bool {
+    side.iter().all(|said| matches!(said, Said::Fixed(_)))
+}
+
+/// Whether a side is one value that is read or made, with nothing written
+/// around it.
+fn in_one_piece(side: &[Said]) -> bool {
+    let empty = |fixed: &Fixed| match fixed {
+        Fixed::Bytes(bytes) => bytes.is_empty(),
+        Fixed::Text(text) => text.is_empty(),
+    };
+    let read = side.iter().filter(|said| !matches!(said, Said::Fixed(_)));
+    read.count() == 1
+        && side.iter().all(|said| match said {
+            Said::Fixed(fixed) => empty(fixed),
+            _ => true,
+        })
+}
+
 /// Whether a piece is one of a string.
 fn is_text(said: &Said) -> bool {
     match said {
         Said::Fixed(fixed) => matches!(fixed, Fixed::Text(_)),
         Said::Read { text, .. } => text.is_some(),
+        Said::Made { text, .. } => *text,
     }
 }
 
@@ -347,24 +447,16 @@ fn alike(one: Option<&str>, other: Option<&str>) -> bool {
 }
 
 /// Whether the bytes of strings in this encoding say whether the strings
-/// are the same, or in which order they are when `ordered`: why not
-/// otherwise. The order is that of the bytes, or the one that the table
+/// are the same, or in which order they are when `ordered`: nothing when
+/// they do not. The order is that of the bytes, or the one that the table
 /// of a code page gives to its bytes.
-fn by_bytes(encoding: Option<&str>, ordered: bool) -> Result<Option<Encoding>, String> {
-    let Some(name) = encoding else {
-        return Err("encoding/none for a string that is compared".into());
-    };
-    let Some(encoding) = Encoding::named(name) else {
-        return Err(format!("encoding/{name}"));
-    };
+fn by_bytes(encoding: Option<&str>, ordered: bool) -> Option<Option<Encoding>> {
+    let encoding = Encoding::named(encoding?)?;
     match (encoding, ordered) {
-        (Encoding::Ascii | Encoding::Utf8 | Encoding::Latin1 | Encoding::Utf32Be, _) => Ok(None),
-        (page, _) if page.is_of_one_byte() => Ok(ordered.then_some(page)),
-        (_, true) => Err(format!("encoding/{name} for strings put in order")),
-        (once, false) if once.writes_once() => Ok(None),
-        (_, false) => Err(format!(
-            "encoding/{name} for strings compared with each other"
-        )),
+        (Encoding::Ascii | Encoding::Utf8 | Encoding::Latin1 | Encoding::Utf32Be, _) => Some(None),
+        (page, _) if page.is_of_one_byte() => Some(ordered.then_some(page)),
+        (_, true) => None,
+        (once, false) => once.writes_once().then_some(None),
     }
 }
 

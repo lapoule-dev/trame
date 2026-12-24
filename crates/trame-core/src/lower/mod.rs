@@ -156,7 +156,9 @@
 //! the field is read, and what is refused. A string that an expression
 //! makes (bytes read as text, a part of a string, a string reversed or
 //! joined to a constant) is compared with constants as well: the same
-//! module says from what.
+//! module says from what. What else is asked of one, or of bytes that an
+//! expression makes, is asked once the plan has made it, in a stream of
+//! its own: the module `values` says how.
 //!
 //! A terminator is one byte, wherever it stands. The zero that ends a
 //! string in UTF-16 or in UTF-32 is a whole code unit, two bytes or four,
@@ -353,6 +355,7 @@ mod unplaced;
 mod unsigned;
 mod until;
 mod valid;
+mod values;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

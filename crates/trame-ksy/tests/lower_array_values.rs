@@ -759,7 +759,7 @@ fn a_list_is_looked_for_through_so_many_instances_at_most() {
     // So many instances, each the one before it, and the first a list.
     let through = |count: usize| {
         let mut source = showing("", &format!("list{count}[1]"), "instances:\n");
-        source.push_str("  list1:\n    value: '[1, 200]'\n");
+        source.push_str("  list1:\n    value: '[1000, 200]'\n");
         for at in 2..=count {
             source.push_str(&format!("  list{at}:\n    value: list{}\n", at - 1));
         }
@@ -1366,7 +1366,7 @@ fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
             "t/x",
             "expr/element that is a string",
         ),
-        ("words[0] < \"b\"", "t/x", "expr/order of a string"),
+        ("words[0] < \"b\"", "t/x", "expr/element that is a string"),
         // The array of an element of an array.
         (
             "inner.pieces[1].tag[0] == \"s\"",

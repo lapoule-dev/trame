@@ -1233,6 +1233,21 @@ impl Lowerer<'_> {
         Some(among.iter().map(is).fold(num(0), plus))
     }
 
+    /// A number that is written in decimal, as the 64 bits that hold it, and
+    /// whether it is below zero: nothing where it is held with a sign.
+    pub(super) fn number_to_write(&mut self, scope: &mut Scope, of: &Expr) -> (Num, Option<Num>) {
+        if !self.concerned(scope, of) || self.span(scope, of).signed() {
+            return (self.num(scope, of), None);
+        }
+        let value = self.full(scope, of);
+        let value = self.fit(scope, value).light(scope);
+        let negative = match value.span.lo >= 0 {
+            true => num(0),
+            false => worked(NumOp::Lt, value.high, num(0)),
+        };
+        (value.low, Some(negative))
+    }
+
     /// The least or the greatest of numbers that are written out one by
     /// one, when one of them may be held without a sign alone: `least`
     /// says which, and `high` which half is asked for.
