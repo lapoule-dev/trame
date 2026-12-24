@@ -117,21 +117,15 @@ fn a_name_is_known_whatever_its_case_and_no_other_is() {
     assert_eq!(Encoding::named("cp1251"), Some(Encoding::Windows1251));
     assert_eq!(Encoding::named("windows-1252"), Some(Encoding::Windows1252));
     assert_eq!(Encoding::named("Shift_JIS"), Some(Encoding::ShiftJis));
-    // No order is said; names that the suite makes up; names of encodings
-    // that no description of the two repositories uses.
+    // Names that the suite makes up; names of encodings that no
+    // description of the two repositories uses.
     let unknown = [
         "",
-        "UTF-16",
-        "UTF-32LE",
         "ASCII\\\\x",
         "UTF-8\\'x",
         "SJIS\\\"x",
         "IBM437\\nx",
-        "SHIFT-JIS",
-        "CP932",
-        "437",
-        "LATIN-1",
-        "KOI8-R",
+        "CP950",
         "ÀSCII",
     ];
     for name in unknown {
@@ -928,14 +922,10 @@ fn the_data_holds_text_as_text_and_what_is_not_text_as_bytes_with_the_name_said(
     assert_eq!(text("sjis", &[0x82, 0xb1, 0x82]), raw("sjis", "82b182"));
     assert_eq!(text("SJIS", &[0x80]), raw("SJIS", "80"));
     assert_eq!(text("SJIS", &[0xf0, 0x40]), raw("SJIS", "f040"));
-    // An encoding that is not known, whatever its bytes: no order is
-    // said, a name that the suite makes up, the name of no encoding here.
-    assert_eq!(
-        text("UTF-16", &[0xff, 0xfe, 0x61, 0]),
-        raw("UTF-16", "fffe6100")
-    );
+    // An encoding that is not known, whatever its bytes: a name that the
+    // suite makes up, the name of no encoding here.
     assert_eq!(text("IBM437\\nx", &[0xb0]), raw("IBM437\\\\nx", "b0"));
-    assert_eq!(text("CP932", b"a"), raw("CP932", "61"));
+    assert_eq!(text("CP950", b"a"), raw("CP950", "61"));
     assert_eq!(
         written(None, whole, &[0xb0]),
         "{\"encoding\":null,\"bytes\":\"b0\"}"

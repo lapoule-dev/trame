@@ -257,8 +257,8 @@ fn strings_are_refused_where_their_bytes_do_not_say() {
     );
     assert_eq!(of("UTF-16BE", "a != b"), "lowered");
     // An encoding that is not known, and none.
-    assert_eq!(of("KOI8-R", "a == b"), "t/same: encoding/KOI8-R");
-    assert_eq!(of("KOI8-R", "a < b"), "t/same: encoding/KOI8-R");
+    assert_eq!(of("KOI8-U", "a == b"), "t/same: encoding/KOI8-U");
+    assert_eq!(of("KOI8-U", "a < b"), "t/same: encoding/KOI8-U");
     let none = "meta:\n  id: t\nseq:\n  - id: a\n    type: strz\n  - id: b\n    type: strz\n  - id: same\n    size: 0\n    if: a == b\n";
     assert_eq!(
         refused(none),

@@ -16,6 +16,10 @@ use super::paths::WHICH;
 use super::scope::{It, Scope};
 use super::{Cut, Ender, Lowerer};
 
+/// In how many ways a constant string is written in the encoding of a
+/// field, at most: a plan looks for each.
+pub const MAX_WRITINGS: usize = 64;
+
 /// Bytes or a string written in a description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Fixed {
@@ -253,82 +257,92 @@ impl Lowerer<'_> {
         cut: &Cut,
         fixed: &Fixed,
     ) -> Option<Op> {
-        let fixed = match fixed {
-            Fixed::Bytes(bytes) => bytes.clone(),
-            Fixed::Text(text) => match encoded(text, encoding) {
-                Ok(bytes) => bytes,
+        let written = match fixed {
+            Fixed::Bytes(bytes) => vec![bytes.clone()],
+            Fixed::Text(text) => match writings(text, encoding) {
+                Ok(written) => written,
                 Err(construct) => {
                     self.refuse(scope, construct);
                     return None;
                 }
             },
         };
-        // A terminator as its bytes, and where the constant holds one: at
-        // a multiple of its width, as in the field.
-        let width = |ender: Ender| usize::from(ender.width);
-        let one = |ender: Ender| vec![ender.byte; width(ender)];
-        let ends = |ender: Ender| {
-            let mut units = fixed.chunks_exact(width(ender));
-            let at = units.position(|unit| unit == one(ender))?;
-            Some(at * width(ender))
-        };
-        let at = cut.terminator.and_then(ends);
-        let mut rest = Vec::new();
-        // No terminator in the field: the value goes up to the padding, or
-        // to the end. Padding that makes a terminator would end the value.
-        let last = fixed.last().copied();
-        if at.is_none() && (cut.pad.is_none() || last != cut.pad) {
-            let pad = cut.pad.map(|pad| bytes(ByteSet::of(&[pad])));
-            let ender = cut.terminator.filter(|ender| cut.pad == Some(ender.byte));
-            let none = ender.map(|ender| not(lit(&one(ender))));
-            let mut tail: Vec<Op> = none.into_iter().chain(pad).collect();
-            tail.push(end());
-            rest.push(Op::Seq(tail));
+        let mut ways: Vec<Op> = written
+            .iter()
+            .filter_map(|way| is_value(way, cut))
+            .collect();
+        match ways.len() {
+            0 | 1 => ways.pop(),
+            _ => Some(choice(ways)),
         }
-        match (cut.terminator, at) {
-            // The value stops before a terminator.
-            (Some(ender), None) if !ender.included => {
-                rest.push(seq([lit(&one(ender)), skip(Num::Left)]));
-            }
-            // The value stops after one, whatever follows it: padding is
-            // not looked for once a terminator is found.
-            (Some(ender), Some(at)) if ender.included && at + width(ender) == fixed.len() => {
-                rest.push(skip(Num::Left));
-            }
-            _ => {}
-        }
-        (!rest.is_empty()).then(|| seq([lit(&fixed), choice(rest)]))
     }
 }
 
-/// The bytes of a constant string in the encoding of a field, or why it is
-/// not compared: a decoder must give the constant for these bytes and for
-/// no others.
-///
-/// In the code pages 437, 1251, 1252 and 932 the bytes are those that
-/// [`Encoding::encode`] gives. A constant that code page 932 writes in
-/// more than one way is not written: the field could be any of them.
+/// Matches a view that holds the bytes of a field when its value, once
+/// `cut` is taken off its end, is these bytes. Nothing when it never is.
+fn is_value(fixed: &[u8], cut: &Cut) -> Option<Op> {
+    // A terminator as its bytes, and where the constant holds one: at
+    // a multiple of its width, as in the field.
+    let width = |ender: Ender| usize::from(ender.width);
+    let one = |ender: Ender| vec![ender.byte; width(ender)];
+    let ends = |ender: Ender| {
+        let mut units = fixed.chunks_exact(width(ender));
+        let at = units.position(|unit| unit == one(ender))?;
+        Some(at * width(ender))
+    };
+    let at = cut.terminator.and_then(ends);
+    let mut rest = Vec::new();
+    // No terminator in the field: the value goes up to the padding, or
+    // to the end. Padding that makes a terminator would end the value.
+    let last = fixed.last().copied();
+    if at.is_none() && (cut.pad.is_none() || last != cut.pad) {
+        let pad = cut.pad.map(|pad| bytes(ByteSet::of(&[pad])));
+        let ender = cut.terminator.filter(|ender| cut.pad == Some(ender.byte));
+        let none = ender.map(|ender| not(lit(&one(ender))));
+        let mut tail: Vec<Op> = none.into_iter().chain(pad).collect();
+        tail.push(end());
+        rest.push(Op::Seq(tail));
+    }
+    match (cut.terminator, at) {
+        // The value stops before a terminator.
+        (Some(ender), None) if !ender.included => {
+            rest.push(seq([lit(&one(ender)), skip(Num::Left)]));
+        }
+        // The value stops after one, whatever follows it: padding is
+        // not looked for once a terminator is found.
+        (Some(ender), Some(at)) if ender.included && at + width(ender) == fixed.len() => {
+            rest.push(skip(Num::Left));
+        }
+        _ => {}
+    }
+    (!rest.is_empty()).then(|| seq([lit(fixed), choice(rest)]))
+}
+
+/// The bytes of a constant string in the encoding of a field, as
+/// [`Encoding::encode`] gives them, or why it is not compared: a decoder
+/// gives the constant for these bytes and for no others.
 pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
+    let written = writings(text, encoding)?;
+    let [only] = &written[..] else {
+        return Err("encoding/a constant written in more than one way".into());
+    };
+    Ok(only.clone())
+}
+
+/// All the bytes that are a constant string in the encoding of a field, as
+/// [`Encoding::writings`] gives them, one at least, or why it is not
+/// compared.
+pub(super) fn writings(text: &str, encoding: Option<&str>) -> Result<Vec<Vec<u8>>, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is compared".into());
     };
-    let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
-    let bytes = match name.to_ascii_uppercase().as_str() {
-        "ASCII" | "US-ASCII" => Some(text).filter(|text| text.is_ascii()).map(Into::into),
-        "UTF-8" | "UTF8" => Some(text.into()),
-        "UTF-16LE" => Some(units(u16::to_le_bytes)),
-        "UTF-16BE" => Some(units(u16::to_be_bytes)),
-        _ => match Encoding::named(name) {
-            Some(
-                page @ (Encoding::Ibm437
-                | Encoding::Windows1251
-                | Encoding::Windows1252
-                | Encoding::ShiftJis),
-            ) => page.encode(text),
-            _ => return Err(format!("encoding/{name}")),
-        },
-    };
+    let encoding = Encoding::named(name).ok_or_else(|| format!("encoding/{name}"))?;
+    let written = encoding
+        .writings(text, MAX_WRITINGS)
+        .ok_or_else(|| format!("encoding/a constant written in more than {MAX_WRITINGS} ways"))?;
     // Bytes that are not text may be read as the replacement character.
-    let bytes = bytes.filter(|_| !text.contains(char::REPLACEMENT_CHARACTER));
-    bytes.ok_or_else(|| "encoding/cannot write a constant".into())
+    match written.is_empty() || text.contains(char::REPLACEMENT_CHARACTER) {
+        true => Err("encoding/cannot write a constant".into()),
+        false => Ok(written),
+    }
 }

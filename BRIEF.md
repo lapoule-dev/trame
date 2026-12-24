@@ -1091,8 +1091,8 @@ Raised by the decision on what parsing gives (5.9):
     value comes with its place. A field of one bit is `true` or `false`.
     A float that is not finite is a string. Text in an encoding other
     than ASCII, UTF-8, UTF-16 and ISO-8859-1, or not valid in its own, is
-    given as its bytes with the name of the encoding (four code pages
-    are text too since point 71). A field that was
+    given as its bytes with the name of the encoding (the encodings that
+    Kaitai knows are text too since point 89). A field that was
     not read is absent. Instances are not written yet.
 27. **The checking command.** Reading to confirm: `trame check format.ksy
     file...` says for each file whether it is what the description says,
@@ -2215,7 +2215,7 @@ Raised by the decision on what parsing gives (5.9):
       `max` of "P1"). What is ordered is the value without its
       terminator and its padding. A string is ordered against
       constants written in ASCII, in an encoding that writes ASCII as
-      itself (ASCII, UTF-8, and four code pages since point 71): any
+      itself (ASCII, UTF-8, and every encoding since point 89): any
       other is refused, `valid/min or max
       on a string that is not ASCII`. A bound holds 64 bytes at most,
       refused beyond, `valid/min or max of more than 64 bytes`;
@@ -2889,7 +2889,8 @@ Raised by the decision on what parsing gives (5.9):
       It has one, and 32 stays, on a measure (point 74).
 
 71. **Text in more encodings (5.2, 5.9, points 26, 31 and 46).** As
-    built, to confirm. The data gave text as text in ASCII, UTF-8,
+    built, to confirm (point 89 has gone further: the other encodings,
+    `UTF-16` with no order, constants written in several ways). The data gave text as text in ASCII, UTF-8,
     UTF-16 in either order and ISO-8859-1; in any other encoding it
     was an object with its bytes. The descriptions of the gallery and
     of the suite name four more, counted by the worker: code page 437
@@ -3309,9 +3310,9 @@ Raised by the decision on what parsing gives (5.9):
     string does not have.
 
     **Refused by name**: a place, a radix or the places of a part
-    that are worked out; `to_i` and a part in UTF-16 or UTF-32; the
-    length of a string in an encoding where it cannot be counted
-    (`encoding/{name} for a string that is measured`); a number
+    that are worked out; the length of a string in an encoding that is
+    not known (`encoding/{name} for a string that is measured`; `to_i`
+    and a part in UTF-16 or UTF-32 are read since point 89); a number
     written as text (`n.to_s == "5"`); a made string asked anything
     but which constant it is; bytes behind `process` asked anything;
     and two values that are both read, compared, ordered or joined,
@@ -3403,8 +3404,8 @@ Raised by the decision on what parsing gives (5.9):
       out because four tests of `trame-bench` use `n.to_s + "!"` as
       their example of a value no engine confirms. The patch is in
       the worker's notes, outside the repository;
-    - `to_i` and a part in UTF-16 or UTF-32; a place, a radix or
-      the places of a part that are worked out; two made strings
+    - a place, a radix or the places of a part that are worked out
+      (`to_i` and a part in UTF-16 or UTF-32: point 89); two made strings
       joined to each other; strings with `{}` inside.
 
     Raised by the worker, not changed:
@@ -3586,7 +3587,8 @@ Raised by the decision on what parsing gives (5.9):
     - an instance read in the stream of bytes that were decoded, asked
       from outside (`io: a._io` where `a` has a `process`): left unread;
     - a string in an encoding other than the nine that are known: its
-      bytes are given, with the name of the encoding;
+      bytes are given, with the name of the encoding (point 89 reads all
+      those of Kaitai);
     - 7 instances of `elf` and `rpm`, 6 of them because a rule keeps 32
       values.
 
@@ -3836,7 +3838,7 @@ Raised by the decision on what parsing gives (5.9):
       the least and the greatest of strings, a case or a `valid` that is
       not a constant. A plan keeps numbers only;
     - **encodings**: 26 of the 35 of Kaitai's list, and four outside it
-      that its languages read;
+      that its languages read (done since, point 89);
     - **methods and syntax that the user guide does not have**: `to_b`,
       `index_of`, the remainder of a float, two strings side by side,
       `.5`, `_on`, `ks-zero-copy-substream`;
@@ -3847,6 +3849,59 @@ Raised by the decision on what parsing gives (5.9):
     gallery: an instance read when it is asked for (point 36), opaque
     types (point 84), a rule that keeps more than 32 values, and the
     descriptions that Kaitai refuses and trame accepts (point 44).
+89. **Every encoding that Kaitai knows (5.2, points 71 and 88).** As
+    built in `trame_core::encoding`, to confirm. The 35 encodings of the
+    list of its compiler are read, by all the names it gives them, with
+    UTF-16 and UTF-32 whose name says no order, Windows-31J, EUC-JP,
+    GB2312, GBK, GB18030 and KOI8-R, which a description hands to its
+    language as named. In all of them a string is given as text, compared
+    with a constant, ordered against ASCII (point 58), measured, cut and
+    read as a number (point 75), and ended by a terminator. This takes the
+    place of what points 26, 71, 75 and 78 say of the encodings that are not
+    known. Text by any other name is still given as its bytes, with the
+    name.
+
+    **A constant is looked for in every way it can be written.** Code page
+    932 and Big5 have characters at two places or three, and a text with no
+    order said may start with a mark: a plan tries each writing, 64 at most
+    (`lower::MAX_WRITINGS`), and refuses the constant by name beyond.
+
+    **The tables.** Those of one byte are trame's own, taken from Python
+    and checked against what Perl gives for every byte. Those of several
+    bytes are the tables of `encoding_rs`, which follow the Encoding
+    Standard, corrected where Python and Java both say otherwise; a test
+    compares a digest of every unit with that of Python, and of Java for
+    GB18030.
+
+    Chosen by the worker, who asked Python, Java, Ruby, Perl, the C library
+    of GNU and JavaScript where Kaitai leaves a name to the language, and
+    found that they do not agree. To confirm:
+    - **UTF-16 and UTF-32 with no order**: a mark at the start says it and
+      is not part of the text; without one the high byte comes first, as
+      in Java and Perl. Python takes the order of the machine, Ruby
+      refuses. `strz` ends there with one zero byte, as the compiler of
+      Kaitai has it;
+    - in `UTF-32LE` and `UTF-32BE` a mark is a character, as in Python and
+      Perl; Java takes it off;
+    - **Shift_JIS stays code page 932** (point 71), as in JavaScript and
+      Rust. Python, Java, Ruby and Perl read JIS X 0208 alone by that
+      name: five marks are other characters there;
+    - GB2312 is that standard and no more, as in Python and Java;
+    - GB18030 is its edition of 2022, as in Java and the C library: 19
+      units are other characters in Python and Ruby;
+    - in bytes that are not text, a character is as long as its first byte
+      says, or one byte when the rest is missing.
+
+    **Refused by name**: two strings that are read, compared with each
+    other in an encoding that writes a character in two ways, or put in
+    order in UTF-16, UTF-32LE or an encoding of several bytes; strings in
+    two encodings; `min` and `max` against a bound that is not ASCII.
+
+    Differences from Kaitai that were found, to be taken away since the aim
+    is what Kaitai does (5.2): `type: str` with `terminator: 0` in UTF-16 is
+    ended by one zero byte there and by two here, as `strz` is;
+    `pad-right: 0` is not taken off a wide `strz` there; a constant that the
+    encoding cannot write is refused here.
 
 ## 15. References
 

@@ -722,6 +722,7 @@ mod tests {
         assert_eq!(run(r#"[1.5, 2].max"#), Ok(Int(2)));
         // The encodings that text is read in, by any of their names.
         let text = |name: &str| run(&format!("magic.to_s({name:?})"));
+        assert_eq!(text("utf-16"), Ok(Str("\u{8950}\u{4e47}".into())));
         assert_eq!(text("latin1"), Ok(Str("\u{89}PNG".into())));
         assert_eq!(text("ISO-8859-1"), Ok(Str("\u{89}PNG".into())));
         assert_eq!(text("IBM437"), Ok(Str("ëPNG".into())));
@@ -751,7 +752,7 @@ mod tests {
             Err(EvalError::Invalid(_))
         ));
         assert!(matches!(
-            run(r#"magic.to_s("utf-16")"#),
+            run(r#"magic.to_s("koi8-u")"#),
             Err(EvalError::Unsupported(_))
         ));
         for src in [

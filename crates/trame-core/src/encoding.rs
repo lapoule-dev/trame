@@ -1,39 +1,48 @@
 //! Text encodings: what the names that a description gives them mean, the
 //! text that bytes are, and the bytes of a text.
 //!
-//! A name is matched whatever the case of its letters. These are known, and
-//! no others:
+//! A name is matched whatever the case of its letters, by the list of the
+//! module `names`. These are known, and no others:
 //!
-//! | Encoding | Names | Bytes that are not text |
-//! |---|---|---|
-//! | ASCII | `ASCII`, `US-ASCII` | a byte from 0x80 on |
-//! | UTF-8 | `UTF-8`, `UTF8` | what RFC 3629 does not allow: a byte that starts or continues nothing, a character cut short or written longer than it needs, a surrogate, a number above U+10FFFF |
-//! | UTF-16 | `UTF-16LE`, `UTF-16BE` | an odd number of bytes; a surrogate without its other half |
-//! | ISO-8859-1 | `ISO-8859-1`, `ISO8859-1`, `LATIN1` | none: each byte is the character of its number |
-//! | Code page 437 | `IBM437`, `CP437` | none |
-//! | Windows-1251 | `WINDOWS-1251`, `CP1251` | 0x98 |
-//! | Windows-1252 | `WINDOWS-1252`, `CP1252` | 0x81, 0x8D, 0x8F, 0x90, 0x9D |
-//! | Shift_JIS | `SJIS`, `SHIFT_JIS` | 0x80, 0xA0, 0xFD, 0xFE, 0xFF; a first byte of two (0x81 to 0x9F, 0xE0 to 0xFC) that nothing follows, or that a byte outside 0x40 to 0x7E and 0x80 to 0xFC follows; a pair to which the table gives no character, those that start with 0xF0 to 0xF9 among them |
+//! | Encoding | Bytes that are not text |
+//! |---|---|
+//! | ASCII | a byte from 0x80 on |
+//! | UTF-8 | what RFC 3629 does not allow: a byte that starts or continues nothing, a character cut short or written longer than it needs, a surrogate, a number above U+10FFFF |
+//! | UTF-16LE, UTF-16BE, UTF-16 | an odd number of bytes; a surrogate without its other half |
+//! | UTF-32LE, UTF-32BE, UTF-32 | bytes that are not four by four; a surrogate, a number above U+10FFFF |
+//! | ISO-8859-1 to ISO-8859-16, but ISO-8859-12 | a byte that the table has no character for: none in most of them |
+//! | Windows-1250 to Windows-1258 | the same: 0x98 in Windows-1251; 0x81, 0x8D, 0x8F, 0x90 and 0x9D in Windows-1252 |
+//! | Code pages 437 and 866, KOI8-R | none |
+//! | Shift_JIS, Windows-31J | 0x80, 0xA0, 0xFD, 0xFE, 0xFF; a first byte of two (0x81 to 0x9F, 0xE0 to 0xFC) that nothing follows, or that a byte outside 0x40 to 0x7E and 0x80 to 0xFC follows; a pair to which the table gives no character, those that start with 0xF0 to 0xF9 among them |
+//! | EUC-JP, EUC-KR, Big5, GB2312, GBK | the same, by the bytes and the table of each: a byte that is no character alone, a character cut short, a pair that has none |
+//! | GB18030 | 0x80 and 0xFF; a character cut short; four bytes that are the number of no character |
 //!
-//! UTF-16 is read in the order its name says, and a mark of order at its
-//! start is a character as any other. `UTF-16` with no order is not known:
-//! nothing says which order it is in.
+//! UTF-16 and UTF-32 are read in the order that the name says, and a mark
+//! of order at the start is then a character as any other (U+FEFF). When
+//! the name says no order, a mark at the start does and is not part of the
+//! text: one mark, what follows it is text. Without a mark the high byte
+//! comes first, as RFC 2781 has it and as Java and Perl read it; Python and
+//! the C library of GNU take the order of the machine they run on.
 //!
-//! The four code pages are what the tables that Microsoft registered with
-//! Unicode say, under
-//! `https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/`: `PC/CP437.TXT`,
-//! `WINDOWS/CP1251.TXT`, `WINDOWS/CP1252.TXT` and `WINDOWS/CP932.TXT`. A
-//! byte that a table leaves undefined is not text: nothing is put in its
-//! place. Their lower half is ASCII, the backslash and the tilde of code
-//! page 932 included.
+//! The encodings of one byte are in one table, in the module `pages`: what
+//! Python and Java give for each byte, which is what the standards of ISO
+//! and the tables that Microsoft registered with Unicode say. A byte that
+//! a table leaves undefined is not text: nothing is put in its place.
+//! Their lower half is ASCII, and so is that of code page 932, the
+//! backslash and the tilde included.
 //!
-//! Shift_JIS is code page 932, as in the Encoding Standard
-//! (`https://encoding.spec.whatwg.org/#shift_jis`), which names it `sjis`
-//! too: the pairs of its index are those of `CP932.TXT`. It is decoded by
-//! `encoding_rs`, which follows that standard. Two things that the
-//! standard decodes and that the table leaves undefined are not text here:
-//! the byte 0x80, and the pairs that start with 0xF0 to 0xF9, which stand
-//! for characters that each user defines.
+//! The encodings of one byte or several, those of Chinese, Japanese and
+//! Korean, are in the module `several`, which says what table each has
+//! where tools do not agree. Shift_JIS is code page 932, that is
+//! Windows-31J, as in the Encoding Standard
+//! (`https://encoding.spec.whatwg.org/#shift_jis`), in JavaScript, Go, Rust
+//! and C#: the pairs of its index are those of `WINDOWS/CP932.TXT` under
+//! `https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/`. Python,
+//! Java, Ruby and Perl read the characters of JIS X 0208 alone under this
+//! name, five marks of which are others (0x8160 is U+301C there and U+FF5E
+//! here), and have code page 932 under its own. GB2312 is that standard
+//! and no more, as in Python and Java; the Encoding Standard reads GBK
+//! under this name.
 //!
 //! Decoding takes a time that grows as the number of bytes, and nothing in
 //! it calls itself: the text of `n` bytes is at most `3 n` bytes of UTF-8.
@@ -42,11 +51,18 @@
 //! then bytes are the text exactly when they are those bytes, and a
 //! comparison of text is a comparison of bytes. That is every text an
 //! encoding has, except in code page 932, where 396 characters stand at
-//! two places of the table or at three: a text that holds one of them is
-//! not written.
+//! two places of the table or at three, and in Big5, where four do: a text
+//! that holds one of them is not written. Neither is any text in an
+//! encoding that says no order: it may have the mark of one order before
+//! it, that of the other, or none. All that a text can be is then asked
+//! for ([`Encoding::writings`]): bytes are the text when they are one of
+//! these.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+mod names;
+mod pages;
+mod several;
+
+use pages::{High, byte_of, char_of};
 
 /// An encoding of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,102 +71,125 @@ pub enum Encoding {
     Utf8,
     Utf16Le,
     Utf16Be,
+    /// UTF-16 in the order that the text says at its start.
+    Utf16,
+    Utf32Le,
+    Utf32Be,
+    /// UTF-32 in the order that the text says at its start.
+    Utf32,
     /// ISO-8859-1.
     Latin1,
-    /// Code page 437, of the IBM PC.
-    Ibm437,
+    Iso8859_2,
+    Iso8859_3,
+    Iso8859_4,
+    Iso8859_5,
+    Iso8859_6,
+    Iso8859_7,
+    Iso8859_8,
+    Iso8859_9,
+    Iso8859_10,
+    Iso8859_11,
+    Iso8859_13,
+    Iso8859_14,
+    Iso8859_15,
+    Iso8859_16,
+    Windows1250,
     Windows1251,
     Windows1252,
-    /// Code page 932.
+    Windows1253,
+    Windows1254,
+    Windows1255,
+    Windows1256,
+    Windows1257,
+    Windows1258,
+    /// Code page 437, of the IBM PC.
+    Ibm437,
+    /// Code page 866, Cyrillic.
+    Ibm866,
+    Koi8R,
+    /// Code page 932, by the name of Shift_JIS or by its own.
     ShiftJis,
+    EucJp,
+    EucKr,
+    Big5,
+    Gb2312,
+    Gbk,
+    Gb18030,
 }
-
-/// The names of the encodings, in capitals.
-const NAMES: [(&str, Encoding); 17] = [
-    ("ASCII", Encoding::Ascii),
-    ("US-ASCII", Encoding::Ascii),
-    ("UTF-8", Encoding::Utf8),
-    ("UTF8", Encoding::Utf8),
-    ("UTF-16LE", Encoding::Utf16Le),
-    ("UTF-16BE", Encoding::Utf16Be),
-    ("ISO-8859-1", Encoding::Latin1),
-    ("ISO8859-1", Encoding::Latin1),
-    ("LATIN1", Encoding::Latin1),
-    ("IBM437", Encoding::Ibm437),
-    ("CP437", Encoding::Ibm437),
-    ("WINDOWS-1251", Encoding::Windows1251),
-    ("CP1251", Encoding::Windows1251),
-    ("WINDOWS-1252", Encoding::Windows1252),
-    ("CP1252", Encoding::Windows1252),
-    ("SJIS", Encoding::ShiftJis),
-    ("SHIFT_JIS", Encoding::ShiftJis),
-];
-
-/// The characters of the bytes from 0x80 on; 0 for a byte that is none.
-type High = [u16; 128];
-
-const IBM437: High = [
-    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7, 0x00ea, 0x00eb, 0x00e8, 0x00ef,
-    0x00ee, 0x00ec, 0x00c4, 0x00c5, 0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
-    0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192, 0x00e1, 0x00ed, 0x00f3, 0x00fa,
-    0x00f1, 0x00d1, 0x00aa, 0x00ba, 0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
-    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557,
-    0x255d, 0x255c, 0x255b, 0x2510, 0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
-    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
-    0x2558, 0x2552, 0x2553, 0x256b, 0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
-    0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4, 0x03a6, 0x0398, 0x03a9, 0x03b4,
-    0x221e, 0x03c6, 0x03b5, 0x2229, 0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
-    0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0,
-];
-
-const WINDOWS_1251: High = [
-    0x0402, 0x0403, 0x201a, 0x0453, 0x201e, 0x2026, 0x2020, 0x2021, 0x20ac, 0x2030, 0x0409, 0x2039,
-    0x040a, 0x040c, 0x040b, 0x040f, 0x0452, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-    0x0000, 0x2122, 0x0459, 0x203a, 0x045a, 0x045c, 0x045b, 0x045f, 0x00a0, 0x040e, 0x045e, 0x0408,
-    0x00a4, 0x0490, 0x00a6, 0x00a7, 0x0401, 0x00a9, 0x0404, 0x00ab, 0x00ac, 0x00ad, 0x00ae, 0x0407,
-    0x00b0, 0x00b1, 0x0406, 0x0456, 0x0491, 0x00b5, 0x00b6, 0x00b7, 0x0451, 0x2116, 0x0454, 0x00bb,
-    0x0458, 0x0405, 0x0455, 0x0457, 0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
-    0x0418, 0x0419, 0x041a, 0x041b, 0x041c, 0x041d, 0x041e, 0x041f, 0x0420, 0x0421, 0x0422, 0x0423,
-    0x0424, 0x0425, 0x0426, 0x0427, 0x0428, 0x0429, 0x042a, 0x042b, 0x042c, 0x042d, 0x042e, 0x042f,
-    0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437, 0x0438, 0x0439, 0x043a, 0x043b,
-    0x043c, 0x043d, 0x043e, 0x043f, 0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
-    0x0448, 0x0449, 0x044a, 0x044b, 0x044c, 0x044d, 0x044e, 0x044f,
-];
-
-const WINDOWS_1252: High = [
-    0x20ac, 0x0000, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
-    0x0152, 0x0000, 0x017d, 0x0000, 0x0000, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x0000, 0x017e, 0x0178, 0x00a0, 0x00a1, 0x00a2, 0x00a3,
-    0x00a4, 0x00a5, 0x00a6, 0x00a7, 0x00a8, 0x00a9, 0x00aa, 0x00ab, 0x00ac, 0x00ad, 0x00ae, 0x00af,
-    0x00b0, 0x00b1, 0x00b2, 0x00b3, 0x00b4, 0x00b5, 0x00b6, 0x00b7, 0x00b8, 0x00b9, 0x00ba, 0x00bb,
-    0x00bc, 0x00bd, 0x00be, 0x00bf, 0x00c0, 0x00c1, 0x00c2, 0x00c3, 0x00c4, 0x00c5, 0x00c6, 0x00c7,
-    0x00c8, 0x00c9, 0x00ca, 0x00cb, 0x00cc, 0x00cd, 0x00ce, 0x00cf, 0x00d0, 0x00d1, 0x00d2, 0x00d3,
-    0x00d4, 0x00d5, 0x00d6, 0x00d7, 0x00d8, 0x00d9, 0x00da, 0x00db, 0x00dc, 0x00dd, 0x00de, 0x00df,
-    0x00e0, 0x00e1, 0x00e2, 0x00e3, 0x00e4, 0x00e5, 0x00e6, 0x00e7, 0x00e8, 0x00e9, 0x00ea, 0x00eb,
-    0x00ec, 0x00ed, 0x00ee, 0x00ef, 0x00f0, 0x00f1, 0x00f2, 0x00f3, 0x00f4, 0x00f5, 0x00f6, 0x00f7,
-    0x00f8, 0x00f9, 0x00fa, 0x00fb, 0x00fc, 0x00fd, 0x00fe, 0x00ff,
-];
 
 impl Encoding {
     /// The encoding of this name, when it is known.
     pub fn named(name: &str) -> Option<Encoding> {
-        let named = |(known, _): &&(&str, Encoding)| known.eq_ignore_ascii_case(name);
-        NAMES.iter().find(named).map(|(_, encoding)| *encoding)
+        names::named(name)
+    }
+
+    /// How its characters are written.
+    fn form(self) -> Form {
+        match self {
+            Encoding::Utf8 => Form::Utf8,
+            Encoding::Utf16Le => Form::Utf16(Order::Little),
+            Encoding::Utf16Be => Form::Utf16(Order::Big),
+            Encoding::Utf32Le => Form::Utf32(Order::Little),
+            Encoding::Utf32Be => Form::Utf32(Order::Big),
+            Encoding::Utf16 => Form::Marked(&UTF_16),
+            Encoding::Utf32 => Form::Marked(&UTF_32),
+            Encoding::ShiftJis
+            | Encoding::EucJp
+            | Encoding::EucKr
+            | Encoding::Big5
+            | Encoding::Gb2312
+            | Encoding::Gbk
+            | Encoding::Gb18030 => Form::Several,
+            _ => Form::Page(pages::page(self)),
+        }
+    }
+
+    /// Whether each byte is a character in it, or none.
+    pub(crate) fn is_of_one_byte(self) -> bool {
+        matches!(self.form(), Form::Page(_))
+    }
+
+    /// The marks of order that a text may start with, and none, each with
+    /// the encoding of what follows it: when the name says no order.
+    pub(crate) fn marks(self) -> Option<&'static Marks> {
+        match self.form() {
+            Form::Marked(ways) => Some(ways),
+            _ => None,
+        }
+    }
+
+    /// How many bytes the character that starts with these bytes is, where
+    /// one is a byte or several by a table: the second byte matters in
+    /// GB18030 alone.
+    pub(crate) fn width(self, first: u8, second: Option<u8>) -> usize {
+        several::length(self, first, second)
+    }
+
+    /// Whether no text has two writings in it: two strings are then the
+    /// same when their bytes are, and only then.
+    pub(crate) fn writes_once(self) -> bool {
+        match self.form() {
+            Form::Marked(_) => false,
+            Form::Several => !several::writes_twice(self),
+            _ => true,
+        }
     }
 
     /// The text that these bytes are, or nothing when they are not text in
     /// this encoding.
     pub fn decode(self, bytes: &[u8]) -> Option<String> {
-        match self {
-            Encoding::Ascii => Some(bytes).filter(|bytes| bytes.is_ascii()).map(latin1),
-            Encoding::Utf8 => std::str::from_utf8(bytes).ok().map(str::to_string),
-            Encoding::Utf16Le => utf16(bytes, u16::from_le_bytes),
-            Encoding::Utf16Be => utf16(bytes, u16::from_be_bytes),
-            Encoding::Latin1 => Some(latin1(bytes)),
-            Encoding::Ibm437 => page(&IBM437, bytes),
-            Encoding::Windows1251 => page(&WINDOWS_1251, bytes),
-            Encoding::Windows1252 => page(&WINDOWS_1252, bytes),
-            Encoding::ShiftJis => shift_jis(bytes),
+        match self.form() {
+            Form::Page(high) => bytes.iter().map(|byte| char_of(high, *byte)).collect(),
+            Form::Utf8 => std::str::from_utf8(bytes).ok().map(str::to_string),
+            Form::Utf16(order) => utf16(bytes, order),
+            Form::Utf32(order) => utf32(bytes, order),
+            Form::Marked(ways) => {
+                let mut ways = ways.iter();
+                let (rest, order) =
+                    ways.find_map(|(mark, order)| Some((bytes.strip_prefix(*mark)?, order)))?;
+                order.decode(rest)
+            }
+            Form::Several => several::decode(self, bytes),
         }
     }
 
@@ -158,97 +197,159 @@ impl Encoding {
     /// encoding. Nothing when the encoding cannot write the text, or can
     /// write it in more than one way.
     ///
-    /// Only code page 932 writes a character in more than one way: 396 of
-    /// its characters stand at two places of its table, or at three.
+    /// Code page 932 and Big5 write some characters in more than one way,
+    /// and an encoding that says no order every text.
     pub fn encode(self, text: &str) -> Option<Vec<u8>> {
-        let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order).collect();
-        match self {
-            Encoding::Ascii => Some(text).filter(|text| text.is_ascii()).map(Into::into),
-            Encoding::Utf8 => Some(text.into()),
-            Encoding::Utf16Le => Some(units(u16::to_le_bytes)),
-            Encoding::Utf16Be => Some(units(u16::to_be_bytes)),
-            Encoding::Latin1 => text.chars().map(|c| u8::try_from(c).ok()).collect(),
-            Encoding::Ibm437 => text.chars().map(|c| byte_of(&IBM437, c)).collect(),
-            Encoding::Windows1251 => text.chars().map(|c| byte_of(&WINDOWS_1251, c)).collect(),
-            Encoding::Windows1252 => text.chars().map(|c| byte_of(&WINDOWS_1252, c)).collect(),
-            Encoding::ShiftJis => {
+        match self.form() {
+            Form::Page(high) => text.chars().map(|c| byte_of(high, c)).collect(),
+            Form::Utf8 => Some(text.into()),
+            Form::Utf16(order) => {
+                let units = text.encode_utf16();
+                Some(units.flat_map(|unit| order.of_two(unit)).collect())
+            }
+            Form::Utf32(order) => {
+                let characters = text.chars().map(u32::from);
+                Some(characters.flat_map(|c| order.of_four(c)).collect())
+            }
+            // With the mark of an order, that of the other, or none.
+            Form::Marked(_) => None,
+            Form::Several => {
                 let mut bytes = Vec::new();
                 for c in text.chars() {
-                    bytes.extend(shift_jis_units().get(&c)?.as_ref()?);
+                    match &several::writings(self, c)[..] {
+                        [only] => bytes.extend(only),
+                        _ => return None,
+                    }
                 }
                 Some(bytes)
             }
         }
     }
+
+    /// All the bytes that are a text: none when the encoding cannot write
+    /// it. Nothing when there are more than `most`: a text of `n`
+    /// characters that each stand at two places has 2 to the `n`. It takes
+    /// a time that grows as the text does, and as `most`.
+    pub fn writings(self, text: &str, most: usize) -> Option<Vec<Vec<u8>>> {
+        match self.form() {
+            Form::Several => {}
+            Form::Marked(ways) => {
+                let way = |(mark, order): &(&[u8], Encoding)| {
+                    let written = [mark, &order.encode(text)?[..]].concat();
+                    // A text that starts with a mark needs one before it.
+                    let is = self.decode(&written).as_deref() == Some(text);
+                    is.then_some(written)
+                };
+                let writings: Vec<_> = ways.iter().filter_map(way).collect();
+                return Some(writings).filter(|writings| writings.len() <= most);
+            }
+            _ => {
+                let only: Vec<_> = self.encode(text).into_iter().collect();
+                return Some(only).filter(|only| only.len() <= most);
+            }
+        }
+        let units: Vec<_> = text.chars().map(|c| several::writings(self, c)).collect();
+        if units.iter().any(Vec::is_empty) {
+            return Some(Vec::new());
+        }
+        let mut ways = std::iter::once(1).chain(units.iter().map(Vec::len));
+        ways.try_fold(1, |all, here| Some(all * here).filter(|all| *all <= most))?;
+        let mut writings = vec![Vec::new()];
+        for units in units {
+            if let [only] = &units[..] {
+                writings.iter_mut().for_each(|written| written.extend(only));
+                continue;
+            }
+            let then = |before: &Vec<u8>| {
+                let before = before.clone();
+                units.iter().map(move |unit| [&before[..], unit].concat())
+            };
+            writings = writings.iter().flat_map(then).collect();
+        }
+        Some(writings)
+    }
 }
 
-/// Each byte as the character of its number.
-fn latin1(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| char::from(*byte)).collect()
+/// How the characters of an encoding are written.
+enum Form {
+    /// One byte for each: ASCII, then a table.
+    Page(&'static High),
+    Utf8,
+    /// Units of two bytes, one or two for a character.
+    Utf16(Order),
+    /// Four bytes for each character.
+    Utf32(Order),
+    /// In an order that a mark at the start says: each mark, with the
+    /// encoding of what follows it, the first that is there being taken.
+    Marked(&'static Marks),
+    /// One byte or several, by tables of their own.
+    Several,
+}
+
+/// The marks of order of an encoding, then no mark.
+pub(crate) type Marks = [(&'static [u8], Encoding); 3];
+
+const UTF_16: Marks = [
+    (&[0xff, 0xfe], Encoding::Utf16Le),
+    (&[0xfe, 0xff], Encoding::Utf16Be),
+    (&[], Encoding::Utf16Be),
+];
+
+const UTF_32: Marks = [
+    (&[0xff, 0xfe, 0, 0], Encoding::Utf32Le),
+    (&[0, 0, 0xfe, 0xff], Encoding::Utf32Be),
+    (&[], Encoding::Utf32Be),
+];
+
+/// Which byte of a unit comes first.
+#[derive(Clone, Copy)]
+enum Order {
+    Little,
+    Big,
+}
+
+impl Order {
+    fn two(self, unit: [u8; 2]) -> u16 {
+        match self {
+            Order::Little => u16::from_le_bytes(unit),
+            Order::Big => u16::from_be_bytes(unit),
+        }
+    }
+
+    fn of_two(self, unit: u16) -> [u8; 2] {
+        match self {
+            Order::Little => unit.to_le_bytes(),
+            Order::Big => unit.to_be_bytes(),
+        }
+    }
+
+    fn four(self, unit: [u8; 4]) -> u32 {
+        match self {
+            Order::Little => u32::from_le_bytes(unit),
+            Order::Big => u32::from_be_bytes(unit),
+        }
+    }
+
+    fn of_four(self, unit: u32) -> [u8; 4] {
+        match self {
+            Order::Little => unit.to_le_bytes(),
+            Order::Big => unit.to_be_bytes(),
+        }
+    }
 }
 
 /// Pairs of bytes as the units of UTF-16, in an order.
-fn utf16(bytes: &[u8], order: fn([u8; 2]) -> u16) -> Option<String> {
+fn utf16(bytes: &[u8], order: Order) -> Option<String> {
     let (pairs, rest) = bytes.as_chunks::<2>();
-    let units = pairs.iter().map(|pair| order(*pair));
+    let units = pairs.iter().map(|pair| order.two(*pair));
     let text = char::decode_utf16(units).collect::<Result<String, _>>();
     text.ok().filter(|_| rest.is_empty())
 }
 
-/// The character of a byte in a code page of one byte: ASCII, then the
-/// table.
-fn char_of(high: &High, byte: u8) -> Option<char> {
-    let Some(at) = byte.checked_sub(0x80).map(usize::from) else {
-        return Some(char::from(byte));
-    };
-    match high[at] {
-        0 => None,
-        code => char::from_u32(u32::from(code)),
-    }
-}
-
-/// The byte of a character in a code page of one byte. No character stands
-/// twice in a table.
-fn byte_of(high: &High, c: char) -> Option<u8> {
-    if c.is_ascii() {
-        return u8::try_from(c).ok();
-    }
-    (0x80..=u8::MAX).find(|byte| char_of(high, *byte) == Some(c))
-}
-
-/// The text of bytes in a code page of one byte.
-fn page(high: &High, bytes: &[u8]) -> Option<String> {
-    bytes.iter().map(|byte| char_of(high, *byte)).collect()
-}
-
-/// The text of bytes in code page 932.
-fn shift_jis(bytes: &[u8]) -> Option<String> {
-    let text = encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)?;
-    // What the standard gives where the table says nothing: the byte 0x80
-    // as the character of its number, and the pairs left to each user as
-    // private characters.
-    let made_up = |c: char| c == '\u{80}' || ('\u{e000}'..='\u{e757}').contains(&c);
-    Some(text.into_owned()).filter(|text| !text.contains(made_up))
-}
-
-/// The bytes of each character of code page 932, one or two; none for a
-/// character that stands at several places of the table. It is found by
-/// decoding every byte and every pair, once.
-fn shift_jis_units() -> &'static BTreeMap<char, Option<Vec<u8>>> {
-    static UNITS: OnceLock<BTreeMap<char, Option<Vec<u8>>>> = OnceLock::new();
-    UNITS.get_or_init(|| {
-        let mut units = BTreeMap::new();
-        let all = || 0..=u8::MAX;
-        let pairs = all().flat_map(|first| all().map(move |second| vec![first, second]));
-        for unit in all().map(|byte| vec![byte]).chain(pairs) {
-            let text = shift_jis(&unit).unwrap_or_default();
-            let mut chars = text.chars();
-            // Two bytes that are two characters are no pair.
-            if let (Some(c), None) = (chars.next(), chars.next()) {
-                let twice = |known: &mut Option<Vec<u8>>| *known = None;
-                units.entry(c).and_modify(twice).or_insert(Some(unit));
-            }
-        }
-        units
-    })
+/// Four bytes for each character, in an order.
+fn utf32(bytes: &[u8], order: Order) -> Option<String> {
+    let (units, rest) = bytes.as_chunks::<4>();
+    let characters = units.iter().map(|unit| char::from_u32(order.four(*unit)));
+    let text: Option<String> = characters.collect();
+    text.filter(|_| rest.is_empty())
 }

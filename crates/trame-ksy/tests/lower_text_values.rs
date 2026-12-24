@@ -506,16 +506,12 @@ seq:
 fn what_cannot_be_asked_is_refused_by_name() {
     let one = |source: String| refused(&source).join(", ");
     assert_eq!(
-        one(asking("UTF-16LE", "type: str\nsize: 4", "x.to_i")),
-        "t/n: expr/string: to_i in UTF-16LE"
+        one(asking("KOI8-U", "type: str\nsize: 4", "x.length")),
+        "t/n: encoding/KOI8-U for a string that is measured"
     );
     assert_eq!(
-        one(asking("SJIS", "type: str\nsize: 4", "x.length")),
-        "t/n: encoding/SJIS for a string that is measured"
-    );
-    assert_eq!(
-        one(asking("SJIS", "type: str\nsize: 4", "x.to_i")),
-        "t/n: encoding/SJIS for a string that is measured"
+        one(asking("KOI8-U", "type: str\nsize: 4", "x.to_i")),
+        "t/n: encoding/KOI8-U for a string that is measured"
     );
     let no_encoding = "meta:\n  id: t\nseq:\n  - id: x\n    type: str\n    size: 4\n  - id: n\n    size: x.length\n";
     assert_eq!(
@@ -1052,7 +1048,7 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
             r#"(x + raw.to_s("ASCII")) >= "ab""#,
             "expr/order of a string",
         ),
-        (r#"raw.to_s("KOI8-R") == "a""#, "encoding/KOI8-R"),
+        (r#"raw.to_s("KOI8-U") == "a""#, "encoding/KOI8-U"),
         (
             r#"raw.to_s("ASCII") == "é""#,
             "encoding/cannot write a constant",
@@ -1090,15 +1086,9 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
     let there = held(r#"head.name.substring(0, head.raw.size) == "MM""#);
     assert_eq!(refused(&there), ["t/same: expr/method: substring"]);
     // A part is counted in characters, where that is known.
-    for (encoding, expected) in [
-        ("UTF-16LE", "expr/string: substring in UTF-16LE"),
-        ("UTF-32BE", "expr/string: substring in UTF-32BE"),
-        ("SJIS", "encoding/SJIS for a string that is measured"),
-        ("ISO-8859-1", "encoding/ISO-8859-1"),
-    ] {
-        let cond = r#"x.substring(0, 1) == "a""#;
-        assert_eq!(of(encoding, cond), format!("t/same: {expected}"));
-    }
+    let cond = r#"x.substring(0, 1) == "a""#;
+    let expected = "encoding/KOI8-U for a string that is measured";
+    assert_eq!(of("KOI8-U", cond), format!("t/same: {expected}"));
 }
 
 #[test]

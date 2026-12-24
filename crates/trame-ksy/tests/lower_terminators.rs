@@ -375,16 +375,15 @@ fn a_string_in_utf_16_ends_at_a_zero_of_two_bytes_at_an_even_place() {
 #[test]
 fn only_the_zero_of_a_wide_string_is_wide() {
     // Four bytes in UTF-32: "a", then U+10000, whose two low bytes are
-    // zero. The text is not decoded, its bytes are given.
+    // zero.
     let input = [0x61, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7];
     let source = ended("type: strz\nencoding: UTF-32LE");
-    let expected = r#"{"s":{"encoding":"UTF-32LE","bytes":"6100000000000100"},"rest":"07"}"#;
+    let expected = "{\"s\":\"a\u{10000}\",\"rest\":\"07\"}";
     assert_eq!(data(&source, &input), expected);
     assert_eq!(data(&source, &input[..11]), "no match");
     let source = ended("type: strz\nencoding: UTF-32BE\ninclude: true");
     let input = [0, 0, 0, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 7];
-    let expected =
-        r#"{"s":{"encoding":"UTF-32BE","bytes":"000000610001000000000000"},"rest":"07"}"#;
+    let expected = "{\"s\":\"a\u{10000}\\u0000\",\"rest\":\"07\"}";
     assert_eq!(data(&source, &input), expected);
 
     // A terminator that is not zero is one byte, wherever it stands.

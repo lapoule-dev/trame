@@ -2974,7 +2974,7 @@ seq:
             "a",
             "none for a string that is compared",
         ),
-        ("str\n    size: 1\n    encoding: KOI8-R", "a", "KOI8-R"),
+        ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
         (
             "str\n    size: 1\n    encoding: ASCII",
             "\u{e9}",
@@ -2985,13 +2985,12 @@ seq:
             "\u{fffd}",
             "cannot write a constant",
         ),
-        // UTF-16 is compared whatever ends the string: UTF-32 is not
-        // written yet.
-        ("strz\n    encoding: UTF-32LE", "a", "UTF-32LE"),
+        // A name that is not known, whatever ends the string.
+        ("strz\n    encoding: UTF-7", "a", "UTF-7"),
         (
-            "str\n    size: 4\n    terminator: 0\n    encoding: utf-32be",
+            "str\n    size: 4\n    terminator: 0\n    encoding: utf-7",
             "a",
-            "utf-32be",
+            "utf-7",
         ),
     ];
     for (field, constant, expected) in cases {
