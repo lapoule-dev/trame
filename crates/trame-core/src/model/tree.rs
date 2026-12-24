@@ -190,7 +190,7 @@ impl<'a> Tree<'a> {
             .map(|node| sorted(node.children.clone()))
             .collect();
         // An import that is no description of the library is passed over.
-        let imports = |file| library.imports.get(file).into_iter().flatten();
+        let imports = |file: usize| library.imports.get(file).into_iter().flatten();
         let root = |&file: &usize| roots.get(file).copied();
         let imported = (0..roots.len())
             .map(|file| sorted(imports(file).filter_map(root).collect()))
