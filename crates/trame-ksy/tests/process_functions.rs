@@ -446,17 +446,6 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
                   - {id: magic, contents: [1, 2]}\n  \
                   - {id: fs, type: flags, repeat: expr, repeat-expr: 2}\n";
     for (arg, construct) in [
-        ("raw", "process/argument that is bytes of the file"),
-        (
-            "f.on ? [1] : raw",
-            "process/argument that is bytes of the file",
-        ),
-        (
-            "f.on ? f.on ? word : \"a\" : \"b\"",
-            "process/argument that is a string of the file",
-        ),
-        ("word", "process/argument that is a string of the file"),
-        ("runs.last", "process/argument that is bytes of the file"),
         ("f", "process/argument that is a structure"),
         ("fs[0]", "process/argument that is a structure"),
         ("fs", "process/argument that is an array"),
@@ -482,10 +471,14 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
             "f.on ? [1] : \"a\"",
             "process/argument that is bytes or a string",
         ),
-        // One that is chosen elsewhere than in the argument.
+        // One that is read, and one that is chosen elsewhere.
         (
-            "chosen",
-            "process/argument that is a string that is worked out",
+            "f.on ? [1] : word",
+            "process/argument that is bytes or a string",
+        ),
+        (
+            "f.on ? chosen : raw",
+            "process/argument that is bytes or a string",
         ),
         ("missing", "expr/name not found"),
     ] {
@@ -494,10 +487,10 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
         assert_eq!(found, [format!("t/x: {construct}")], "{arg}");
     }
     // Each of those in the way is told.
-    let found = refused(&with_arguments(before, "raw, 1, f", ""));
+    let found = refused(&with_arguments(before, "many, 1, f", ""));
     let expected = [
         "t/x: process/argument that is a structure",
-        "t/x: process/argument that is bytes of the file",
+        "t/x: process/argument that is an array",
     ];
     assert_eq!(found, expected);
     // More of them than a function takes.
