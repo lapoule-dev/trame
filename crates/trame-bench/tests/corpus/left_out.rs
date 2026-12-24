@@ -1,14 +1,10 @@
 //! Instances left out of the files of a corpus: counted for each file,
 //! compared between the runs, and told apart in the report.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use trame_bench::manifest::HEADER;
 use trame_bench::read::{DATA_LIMIT, Data, Left, Outcome, Row, Told, render};
 use trame_cli::{LeftOut, Missing};
-use trame_core::hash::Hash;
+
+use crate::{fixture, has_line};
 
 /// A byte that says where another is, which nothing asks for, and one
 /// that says how many bytes follow, read from where a third byte says.
@@ -63,38 +59,6 @@ instances:
     contents: Z
 ";
 
-/// A manifest of these files, each with its type and its path, the store
-/// that holds them, and the descriptions above: the three places.
-fn fixture(name: &str, files: &[(&str, &str, &[u8])]) -> [PathBuf; 3] {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&directory);
-    let manifest = directory.join("manifest.tsv");
-    let store = directory.join("store");
-    let descriptions = directory.join("descriptions");
-    fs::create_dir_all(descriptions.join("t")).unwrap();
-    fs::write(descriptions.join("t/far.ksy"), FAR).unwrap();
-    fs::write(descriptions.join("t/boxes.ksy"), BOXES).unwrap();
-    fs::write(descriptions.join("t/letter.ksy"), LETTER).unwrap();
-    let mut text = format!("{HEADER}\n");
-    let commit = "0".repeat(40);
-    for (kind, path, content) in files {
-        let hash = Hash::of(content);
-        let size = content.len();
-        text += &format!("{kind}\tnowhere\t{commit}\t{path}\tunstated\t{size}\t{hash}\n");
-        fs::create_dir_all(store.join(kind)).unwrap();
-        fs::write(store.join(kind).join(hash.to_string()), content).unwrap();
-    }
-    fs::write(&manifest, text).unwrap();
-    [manifest, store, descriptions]
-}
-
-fn has_line(report: &str, line: &str) {
-    assert!(
-        report.lines().any(|one| one == line),
-        "missing {line:?} in:\n{report}"
-    );
-}
-
 #[test]
 fn the_corpus_read_counts_what_each_file_is_without() {
     // Too large for its data to be written: only checking says what it is
@@ -115,18 +79,14 @@ fn the_corpus_read_counts_what_each_file_is_without() {
         ("t/boxes.ksy", "boxes-whole", &[1, 0]),
         ("t/letter.ksy", "large-left", &large),
     ];
-    let [manifest, store, descriptions] = fixture("read-left-out", &files);
-    let mut corpus = Command::new(env!("CARGO_BIN_EXE_corpus"));
-    corpus
-        .arg("read")
-        .arg(&manifest)
-        .arg(&store)
-        .arg(&descriptions);
-    let output = corpus.output().unwrap();
-    let out = String::from_utf8(output.stdout).unwrap();
-    let err = String::from_utf8(output.stderr).unwrap();
+    let fixture = fixture(&files);
+    for (name, description) in [("far", FAR), ("boxes", BOXES), ("letter", LETTER)] {
+        fixture.describe(&format!("t/{name}.ksy"), description);
+    }
+    let ran = fixture.read();
+    let out = &ran.out;
     // A file with instances left out is read: it is no failure.
-    assert_eq!((output.status.code(), err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!((ran.code, &*ran.err), (Some(0), ""), "{out}");
     for line in [
         "| Read whole | 4 | 4 |",
         "| Read in part | 3 | 3 |",
@@ -141,7 +101,7 @@ fn the_corpus_read_counts_what_each_file_is_without() {
         "| `t/far.ksy` | `whole-left` | 3 | whole | whole | yes | same | 3 |",
         "| `t/far.ksy` | `none` | 3 | no match | no match | yes | - | - |",
     ] {
-        has_line(&out, line);
+        ran.has(line);
     }
     let section = "\
 ## Instances left out
@@ -215,16 +175,8 @@ fn runs_that_do_not_leave_out_the_same_differ() {
 
 fn row(reference: Outcome, compiled: Outcome, left_out: Left) -> Row {
     Row {
-        kind: "t".into(),
-        path: "f".into(),
-        size: 4,
-        reference,
-        compiled,
-        data: Data::Same,
         left_out,
-        unread: Some(0),
-        why: None,
-        given: None,
+        ..crate::row(reference, compiled, Data::Same)
     }
 }
 

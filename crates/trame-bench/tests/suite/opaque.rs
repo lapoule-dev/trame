@@ -1,38 +1,20 @@
 //! What the judge of the suite says of types that a description names and
 //! does not define: their values are what the data of trame says of them.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use trame_bench::read::{NotRun, Parsers};
-use trame_bench::suite::data::Data;
-use trame_bench::suite::{Engines, Outcome, Row, read, read_from};
-use trame_core::expr;
-use trame_core::model::Library;
-use trame_ksy::import::import;
-use trame_ksy::yaml;
+use trame_bench::suite::{Engines, Outcome};
 
-/// The data of a file with this JSON, asked for one value.
-fn over(json: &str, asked: &str) -> String {
-    let description = "
-meta: {id: t, ks-opaque-types: true}
+use crate::{Suite, asserts, kaitai, over};
+
+#[test]
+fn a_type_that_is_not_defined_holds_what_the_data_says() {
+    let description = "  ks-opaque-types: true
 seq:
   - {id: a, type: found}
   - {id: b, type: u1}
 instances:
   c: {value: a.n + b}
 ";
-    let library = Library::alone(import(description).unwrap());
-    let read = yaml::load(json).unwrap();
-    let data = Data::new(&library, &read, &[]);
-    match data.eval(&expr::parse(asked).unwrap()) {
-        Ok(value) => data.show(&value),
-        Err(error) => error.to_string(),
-    }
-}
-
-#[test]
-fn a_type_that_is_not_defined_holds_what_the_data_says() {
     let json = r#"{"b":2,"a":{"n":3,"f":0.5,"t":"3","yes":true,"no":false,"none":null,
         "list":[1,[2]],"in":{"n":-4},"named":{"name":"x","value":7},
         "lost":{"encoding":"KOI8-U","bytes":"0a"},"two":{"name":"x","value":"y"}}}"#;
@@ -54,7 +36,7 @@ fn a_type_that_is_not_defined_holds_what_the_data_says() {
         ("a", "a structure"),
         ("a.as<found>.n", "3"),
     ] {
-        assert_eq!(over(json, asked), expected, "{asked}");
+        assert_eq!(over(description, json, asked), expected, "{asked}");
     }
     for (asked, why) in [
         ("a.more", "`more`, which was not found"),
@@ -62,47 +44,21 @@ fn a_type_that_is_not_defined_holds_what_the_data_says() {
         ("a.lost + \"\"", "KOI8-U"),
         ("a._io.pos", "`_io` of a type that is not defined"),
     ] {
-        let said = over(json, asked);
+        let said = over(description, json, asked);
         assert!(said.contains(why), "{asked}: {said}");
     }
 }
 
-/// A suite of one specification, on `t`, among these descriptions, in a
-/// directory of its own, removed at the end.
-struct Suite(PathBuf);
-
-impl Suite {
-    fn new(test: &str, formats: &[(&str, &str)], bytes: &[u8], said: &[(&str, &str)]) -> Suite {
-        let name = format!("trame-suite-opaque-{}-{test}", std::process::id());
-        let suite = Suite(std::env::temp_dir().join(name));
-        let _ = fs::remove_dir_all(&suite.0);
-        for dir in ["formats", "src", "spec/ks"] {
-            fs::create_dir_all(suite.0.join(dir)).unwrap();
-        }
-        for (id, rest) in formats {
-            let source = format!("meta: {{id: {id}, ks-opaque-types: true}}\n{rest}");
-            fs::write(suite.0.join(format!("formats/{id}.ksy")), source).unwrap();
-        }
-        fs::write(suite.0.join("src/t.bin"), bytes).unwrap();
-        let one = |(actual, expected): &(&str, &str)| {
-            format!("  - actual: '{actual}'\n    expected: '{expected}'\n")
-        };
-        let asserts: String = said.iter().map(one).collect();
-        let spec = format!("id: t\ndata: t.bin\nasserts:\n{asserts}");
-        fs::write(suite.0.join("spec/ks/t.kst"), spec).unwrap();
-        suite
+/// A suite of one specification, on `t`, among these descriptions.
+fn suite(formats: &[(&str, &str)], bytes: &[u8], said: &[(&str, &str)]) -> Suite {
+    let suite = Suite::new();
+    for (id, rest) in formats {
+        let source = format!("meta: {{id: {id}, ks-opaque-types: true}}\n{rest}");
+        suite.write(&format!("formats/{id}.ksy"), source);
     }
-
-    fn row(&self) -> Row {
-        let [row] = <[Row; 1]>::try_from(read(&self.0).unwrap()).unwrap();
-        row
-    }
-}
-
-impl Drop for Suite {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+    let spec = format!("id: t\ndata: t.bin\n{}", asserts(said));
+    suite.write("src/t.bin", bytes).write("spec/ks/t.kst", spec);
+    suite
 }
 
 #[test]
@@ -135,11 +91,11 @@ instances: {twice: {value: by * 2}}
         ("a.twice", "4"),
         ("sum", "18"),
     ];
-    let row = Suite::new("given", &formats, &[2, 8, 0, 7], &said).row();
+    let row = suite(&formats, &[2, 8, 0, 7], &said).row();
     assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
     // The engines are asked for what is computed, and read the type too.
     assert_eq!(row.asserts[3].engines, Engines::Hold, "{row:?}");
-    let row = Suite::new("denied", &formats, &[2, 8, 0, 7], &[("sum", "19")]).row();
+    let row = suite(&formats, &[2, 8, 0, 7], &[("sum", "19")]).row();
     assert_eq!(row.outcome, Outcome::Fails, "{row:?}");
     assert_eq!(row.asserts[0].engines, Engines::Deny, "{row:?}");
 }
@@ -160,7 +116,7 @@ fn a_type_without_a_description_is_what_stands_in_the_way() {
         let name = |name: &&str| format!("type/not defined, nor given: {name}");
         names.iter().map(name).collect::<Vec<_>>()
     };
-    let suite = Suite::new("gone", &formats, &[1, 2, 3], &[("a", "1")]);
+    let suite = suite(&formats, &[1, 2, 3], &[("a", "1")]);
     let names = refused(&["far::gone", "gone", "loops"]);
     assert_eq!(suite.row().outcome, Outcome::Refused(names.clone()));
     // Reading the corpus gives none.
@@ -172,12 +128,9 @@ fn a_type_without_a_description_is_what_stands_in_the_way() {
 
 #[test]
 fn the_specifications_of_the_suite_on_types_that_are_not_defined_are_judged() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("spec/ks").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
+    let Some(rows) = kaitai() else {
         return;
-    }
-    let rows = read_from(&suite, &[]).unwrap();
+    };
     for name in ["opaque_external_type", "type_ternary_opaque"] {
         let row = rows.iter().find(|row| row.name == name).expect(name);
         assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");

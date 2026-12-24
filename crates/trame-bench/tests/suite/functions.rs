@@ -1,54 +1,10 @@
 //! Functions of `process` in the benchmark: what the judge of the suite is
 //! given, and what is said of a description that needs another.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use trame_bench::read::{NotRun, Parsers};
-use trame_bench::suite::{Engines, Outcome, Row, read, read_from};
+use trame_bench::suite::{Engines, Outcome};
 
-/// A suite with one description, `t`, in a directory of its own, removed at
-/// the end.
-struct Suite(PathBuf);
-
-impl Suite {
-    fn new(test: &str, description: &str, bytes: &[u8], said: &[(&str, &str)]) -> Suite {
-        let name = format!("trame-suite-functions-{}-{test}", std::process::id());
-        let suite = Suite(std::env::temp_dir().join(name));
-        let _ = fs::remove_dir_all(&suite.0);
-        let one = |(actual, expected): &(&str, &str)| {
-            format!("  - actual: '{actual}'\n    expected: '{expected}'\n")
-        };
-        let asserts: String = said.iter().map(one).collect();
-        for (path, content) in [
-            (
-                "formats/t.ksy",
-                format!("meta:\n  id: t\n{description}").as_bytes(),
-            ),
-            ("src/t.bin", bytes),
-            (
-                "spec/ks/t.kst",
-                format!("id: t\ndata: t.bin\nasserts:\n{asserts}").as_bytes(),
-            ),
-        ] {
-            let path = suite.0.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        }
-        suite
-    }
-
-    fn row(&self) -> Row {
-        let [row] = <[Row; 1]>::try_from(read(&self.0).unwrap()).unwrap();
-        row
-    }
-}
-
-impl Drop for Suite {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::{Suite, asserts, kaitai, row_of};
 
 #[test]
 fn a_function_that_is_not_given_is_what_stands_in_the_way() {
@@ -62,7 +18,8 @@ seq:
         "process/function that is not given: also.gone".to_string(),
         "process/function that is not given: gone".to_string(),
     ];
-    let suite = Suite::new("gone", description, b"abc", &[("a", "[0]")]);
+    let suite = Suite::new();
+    suite.add("t", description, b"abc", &asserts(&[("a", "[0]")]));
     assert_eq!(suite.row().outcome, Outcome::Refused(names.clone()));
     // Reading the corpus gives none.
     let parsers = Parsers::new(&suite.0.join("formats"), "t.ksy");
@@ -99,11 +56,11 @@ instances:
         ("sum", "0x61"),
     ];
     let bytes = [2, 0xff, 0x10, 0xff, 0x10, 0x20];
-    let row = Suite::new("given", description, &bytes, &said).row();
+    let row = row_of(description, &bytes, &said);
     assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
     assert_eq!(row.asserts[5].engines, Engines::Hold, "{row:?}");
     // They are asked: a value that is another one is told by both.
-    let row = Suite::new("denied", description, &bytes, &[("sum", "1")]).row();
+    let row = row_of(description, &bytes, &[("sum", "1")]);
     assert_eq!(row.outcome, Outcome::Fails, "{row:?}");
     assert_eq!(row.asserts[0].engines, Engines::Deny, "{row:?}");
     // What is handed is what the functions of Kaitai take, and no other.
@@ -116,7 +73,8 @@ instances:
     ] {
         let description =
             format!("seq:\n  - {{id: key, type: u1}}\n  - {{id: a, size: 1, process: '{call}'}}\n");
-        let row = Suite::new("other", &description, &[1, 2], &[("key", "1")]).row();
+        let suite = Suite::new();
+        let row = suite.add("t", &description, &[1, 2], "").row();
         let told = matches!(&row.outcome, Outcome::NoMatch(why) if why.contains("handed ["));
         assert!(told, "{call}: {row:?}");
     }
@@ -124,12 +82,9 @@ instances:
 
 #[test]
 fn the_specifications_of_the_suite_that_call_functions_are_judged() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("spec/ks").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
+    let Some(rows) = kaitai() else {
         return;
-    }
-    let rows = read_from(&suite, &[]).unwrap();
+    };
     let row = |name: &str| rows.iter().find(|row| row.name == name).expect(name);
     for (name, asserts) in [
         ("process_custom", 3),

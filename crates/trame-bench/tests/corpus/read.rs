@@ -3,14 +3,13 @@
 //! is tried on rows made by hand.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
-use trame_bench::manifest::HEADER;
-use trame_bench::read::{DATA_LIMIT, Data, Left, NotRun, Outcome, Row, given, render};
+use trame_bench::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, render};
 use trame_cli::Failed;
 use trame_core::hash::Hash;
 use trame_core::plan;
+
+use crate::{Scratch, corpus, has_line, held, row};
 
 /// A magic, then a byte.
 const PAIR: &str = "\
@@ -72,116 +71,33 @@ seq:
 
 const BROKEN: &str = "meta:\n  id: broken\nfoo: 1\n";
 
-/// An empty directory of the test.
-fn scratch(name: &str) -> PathBuf {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap();
-    directory
-}
-
-/// How the store holds a file of the manifest.
-#[derive(Clone, Copy)]
-enum Held {
-    Right,
-    Not,
-    Changed,
-}
-
-struct Fixture {
-    manifest: PathBuf,
-    store: PathBuf,
-    descriptions: PathBuf,
-}
-
-/// A manifest of these files, each with its type and its path, the store
-/// that holds them, and every description above.
-fn fixture(name: &str, files: &[(&str, &str, &[u8], Held)]) -> Fixture {
-    let directory = scratch(name);
-    let fixture = Fixture {
-        manifest: directory.join("manifest.tsv"),
-        store: directory.join("store"),
-        descriptions: directory.join("descriptions"),
-    };
-    fs::create_dir_all(fixture.descriptions.join("t")).unwrap();
+/// These files, and every description above.
+fn fixture(files: &[(&str, &str, &[u8])]) -> Scratch {
+    let fixture = crate::fixture(files);
     for (name, description) in [
-        ("pair", PAIR),
-        ("far", FAR),
-        ("refused", REFUSED),
-        ("deep", DEEP),
-        ("all", ALL),
-        ("broken", BROKEN),
+        ("t/pair.ksy", PAIR),
+        ("t/far.ksy", FAR),
+        ("t/refused.ksy", REFUSED),
+        ("t/deep.ksy", DEEP),
+        ("t/all.ksy", ALL),
+        ("t/broken.ksy", BROKEN),
     ] {
-        fs::write(
-            fixture.descriptions.join(format!("t/{name}.ksy")),
-            description,
-        )
-        .unwrap();
+        fixture.describe(name, description);
     }
-    let mut text = format!("{HEADER}\n");
-    let commit = "0".repeat(40);
-    for (kind, path, content, held) in files {
-        let hash = Hash::of(content);
-        let size = content.len();
-        text += &format!("{kind}\tnowhere\t{commit}\t{path}\tunstated\t{size}\t{hash}\n");
-        let directory = fixture.store.join(kind);
-        fs::create_dir_all(&directory).unwrap();
-        let place = directory.join(hash.to_string());
-        match held {
-            Held::Right => fs::write(place, content).unwrap(),
-            Held::Changed => fs::write(place, vec![b'?'; size]).unwrap(),
-            Held::Not => {}
-        }
-    }
-    fs::write(&fixture.manifest, text).unwrap();
     fixture
 }
 
-struct Run {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-fn run(command: &mut Command) -> Run {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = command.output().unwrap();
-    Run {
-        code: status.code(),
-        out: String::from_utf8(stdout).unwrap(),
-        err: String::from_utf8(stderr).unwrap(),
-    }
-}
-
-impl Fixture {
-    fn read(&self) -> Run {
-        let mut corpus = Command::new(env!("CARGO_BIN_EXE_corpus"));
-        corpus.arg("read").arg(&self.manifest);
-        run(corpus.arg(&self.store).arg(&self.descriptions))
-    }
-}
-
-fn has_line(report: &str, line: &str) {
-    assert!(
-        report.lines().any(|one| one == line),
-        "missing {line:?} in:\n{report}"
-    );
-}
-
 /// Files that both engines read, whatever they say of them.
-const READ: [(&str, &str, &[u8], Held); 4] = [
-    ("t/pair.ksy", "a/whole", b"A\x01", Held::Right),
-    ("t/far.ksy", "a|far", b"\x07\x08", Held::Right),
-    ("t/pair.ksy", "a/part", b"A\x01zz", Held::Right),
-    ("t/pair.ksy", "a/none", b"B\x01", Held::Right),
+const READ: [(&str, &str, &[u8]); 4] = [
+    ("t/pair.ksy", "a/whole", b"A\x01"),
+    ("t/far.ksy", "a|far", b"\x07\x08"),
+    ("t/pair.ksy", "a/part", b"A\x01zz"),
+    ("t/pair.ksy", "a/none", b"B\x01"),
 ];
 
 #[test]
 fn every_file_read_by_both_engines_is_a_success_and_a_report() {
-    let ran = fixture("read-all", &READ).read();
+    let ran = fixture(&READ).read();
     assert_eq!((ran.code, &*ran.err), (Some(0), ""), "{}", ran.out);
     let start = "\
 # The corpus read by both engines
@@ -256,11 +172,11 @@ fn two_runs_give_the_same_bytes_wherever_the_files_are() {
     let files = [
         READ[0],
         READ[1],
-        ("t/broken.ksy", "b", b"x", Held::Right),
-        ("t/none.ksy", "n", b"x", Held::Right),
+        ("t/broken.ksy", "b", b"x"),
+        ("t/none.ksy", "n", b"x"),
     ];
-    let here = fixture("read-here", &files);
-    let there = fixture("read-there", &files);
+    let here = fixture(&files);
+    let there = fixture(&files);
     let first = here.read();
     assert_eq!(first.out, here.read().out);
     assert_eq!(first.out, there.read().out);
@@ -273,22 +189,20 @@ fn two_runs_give_the_same_bytes_wherever_the_files_are() {
 
 #[test]
 fn a_revision_of_the_descriptions_is_named() {
-    let fixture = fixture("read-revision", &READ[..1]);
-    fs::create_dir_all(fixture.descriptions.join(".git")).unwrap();
-    fs::write(fixture.descriptions.join(".git/HEAD"), "abc123\n").unwrap();
-    has_line(&fixture.read().out, "- Revision: `abc123`");
+    let fixture = fixture(&READ[..1]);
+    fixture.describe(".git/HEAD", "abc123\n");
+    fixture.read().has("- Revision: `abc123`");
 }
 
 #[test]
 fn a_file_the_store_does_not_hold_right_is_not_read() {
-    let fixture = fixture(
-        "read-store",
-        &[
-            ("t/pair.ksy", "gone", b"A\x01", Held::Not),
-            ("t/pair.ksy", "changed", b"A\x02", Held::Changed),
-            ("t/pair.ksy", "there", b"A\x03", Held::Right),
-        ],
-    );
+    let fixture = fixture(&[
+        ("t/pair.ksy", "gone", b"A\x01"),
+        ("t/pair.ksy", "changed", b"A\x02"),
+        ("t/pair.ksy", "there", b"A\x03"),
+    ]);
+    fs::remove_file(fixture.0.join(held("t/pair.ksy", b"A\x01"))).unwrap();
+    fixture.write(&held("t/pair.ksy", b"A\x02"), "??");
     let ran = fixture.read();
     assert_eq!(ran.code, Some(1), "{}", ran.err);
     for line in [
@@ -301,7 +215,7 @@ fn a_file_the_store_does_not_hold_right_is_not_read() {
         "| `t/pair.ksy` | `changed` | 2 | not run: file differs from the manifest | \
          not run: file differs from the manifest | - | - | - |",
     ] {
-        has_line(&ran.out, line);
+        ran.has(line);
     }
     let gone = format!(
         "corpus: t/pair.ksy/{} (gone of nowhere): file missing from the store",
@@ -314,15 +228,12 @@ fn a_file_the_store_does_not_hold_right_is_not_read() {
 
 #[test]
 fn a_type_with_no_parser_says_why_once() {
-    let fixture = fixture(
-        "read-refused",
-        &[
-            ("t/refused.ksy", "r1", b"ab", Held::Right),
-            ("t/refused.ksy", "r2", b"cd", Held::Right),
-            ("t/none.ksy", "n", b"x", Held::Right),
-            ("t/broken.ksy", "b", b"x", Held::Right),
-        ],
-    );
+    let fixture = fixture(&[
+        ("t/refused.ksy", "r1", b"ab"),
+        ("t/refused.ksy", "r2", b"cd"),
+        ("t/none.ksy", "n", b"x"),
+        ("t/broken.ksy", "b", b"x"),
+    ]);
     let ran = fixture.read();
     assert_eq!(ran.code, Some(1), "{}", ran.err);
     let refused = "not run: description refused: process/argument that is an empty list";
@@ -339,7 +250,7 @@ fn a_type_with_no_parser_says_why_once() {
             .to_string(),
         format!("| `t/broken.ksy` | `b` | 1 | {broken} | {broken} | - | - | - |"),
     ] {
-        has_line(&ran.out, &line);
+        ran.has(&line);
     }
     // Once for each type, however many files it has.
     assert_eq!(ran.err.lines().count(), 3, "{}", ran.err);
@@ -352,22 +263,15 @@ fn a_type_with_no_parser_says_why_once() {
 #[test]
 fn an_engine_that_gives_up_has_not_read_the_file() {
     let long = [1; 5000];
-    let fixture = fixture(
-        "read-deep",
-        &[("t/deep.ksy", "long", &long[..], Held::Right)],
-    );
+    let fixture = fixture(&[("t/deep.ksy", "long", &long[..])]);
     let ran = fixture.read();
     assert_eq!(ran.code, Some(1), "{}", ran.out);
     let why = format!("gave up: {}", plan::Error::TooDeep);
-    has_line(&ran.out, "| Gave up | 1 | 1 |");
-    has_line(
-        &ran.out,
-        "| `t/deep.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | - | - |",
-    );
-    has_line(
-        &ran.out,
-        &format!("| `t/deep.ksy` | `long` | 5000 | {why} | {why} | yes | - | - |"),
-    );
+    ran.has("| Gave up | 1 | 1 |");
+    ran.has("| `t/deep.ksy` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | - | - |");
+    ran.has(&format!(
+        "| `t/deep.ksy` | `long` | 5000 | {why} | {why} | yes | - | - |"
+    ));
     assert!(ran.err.contains(&format!("reference {why}")), "{}", ran.err);
 }
 
@@ -375,64 +279,31 @@ fn an_engine_that_gives_up_has_not_read_the_file() {
 fn data_is_compared_up_to_one_mebibyte() {
     let most = vec![0; DATA_LIMIT as usize];
     let more = vec![0; DATA_LIMIT as usize + 1];
-    let fixture = fixture(
-        "read-large",
-        &[
-            ("t/all.ksy", "most", &most[..], Held::Right),
-            ("t/all.ksy", "more", &more[..], Held::Right),
-        ],
-    );
+    let fixture = fixture(&[
+        ("t/all.ksy", "most", &most[..]),
+        ("t/all.ksy", "more", &more[..]),
+    ]);
     let ran = fixture.read();
     assert_eq!(ran.code, Some(0), "{}", ran.err);
-    has_line(
-        &ran.out,
-        "| `t/all.ksy` | `most` | 1048576 | whole | whole | yes | same | 1048576 |",
-    );
-    has_line(
-        &ran.out,
-        "| `t/all.ksy` | `more` | 1048577 | whole | whole | yes | over 1 MiB | - |",
-    );
-    has_line(
-        &ran.out,
-        "- Data: 1 same, 0 differ, 0 not written, 1 over 1 MiB",
-    );
+    ran.has("| `t/all.ksy` | `most` | 1048576 | whole | whole | yes | same | 1048576 |");
+    ran.has("| `t/all.ksy` | `more` | 1048577 | whole | whole | yes | over 1 MiB | - |");
+    ran.has("- Data: 1 same, 0 differ, 0 not written, 1 over 1 MiB");
 }
 
 #[test]
 fn nothing_is_run_on_bad_arguments() {
-    let fixture = fixture("read-bad", &READ[..1]);
-    let no_descriptions = Fixture {
-        descriptions: fixture.manifest.clone(),
-        ..fixture
+    let fixture = fixture(&READ[..1]);
+    let mut args = fixture.read_args();
+    args[3] = args[1].clone();
+    let refused = |args: &[String], why: &str| {
+        let ran = corpus(args);
+        assert_eq!((ran.code, &*ran.out), (Some(2), ""));
+        assert!(ran.err.contains(why), "{}", ran.err);
     };
-    let ran = no_descriptions.read();
-    assert_eq!((ran.code, &*ran.out), (Some(2), ""));
-    assert!(ran.err.contains("not a directory"), "{}", ran.err);
-
-    fs::write(&no_descriptions.manifest, "rubbish\n").unwrap();
-    let ran = no_descriptions.read();
-    assert_eq!((ran.code, &*ran.out), (Some(2), ""));
-    assert!(ran.err.contains("line 1"), "{}", ran.err);
-
-    let mut short = Command::new(env!("CARGO_BIN_EXE_corpus"));
-    let ran = run(short.arg("read").arg(&no_descriptions.manifest));
-    assert_eq!(ran.code, Some(2));
-    assert!(ran.err.starts_with("usage:"), "{}", ran.err);
-}
-
-fn row(reference: Outcome, compiled: Outcome, data: Data) -> Row {
-    Row {
-        kind: "t".into(),
-        path: "f".into(),
-        size: 4,
-        reference,
-        compiled,
-        data,
-        left_out: Left::NotTold,
-        unread: Some(0),
-        why: None,
-        given: None,
-    }
+    refused(&args, "not a directory");
+    fixture.write("manifest.tsv", "rubbish\n");
+    refused(&args, "line 1");
+    refused(&args[..2], "usage:");
 }
 
 #[test]
@@ -526,84 +397,4 @@ fn what_the_fields_cover_and_why_a_file_stopped_are_told() {
     ] {
         has_line(&report, line);
     }
-}
-
-/// Bytes read twice, bytes read elsewhere and bytes no field has.
-const OVERLAPPING: &str = "\
-meta:
-  id: overlapping
-seq:
-  - id: inner
-    type: pair
-  - id: skipped
-    size: 0
-instances:
-  again:
-    pos: 1
-    size: 2
-  last:
-    pos: _io.size - 1
-    type: u1
-types:
-  pair:
-    seq:
-      - id: a
-        type: u1
-      - id: b
-        type: u1
-";
-
-/// The bytes a reference run of a description gives to a field.
-fn counted(description: &str, input: &[u8]) -> u64 {
-    let library = trame_core::model::Library {
-        roots: vec![trame_ksy::import::import(description).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    let parser = trame_cli::Parser::new(&library, trame_cli::Engine::Reference).unwrap();
-    given(&parser.fields(input).unwrap().unwrap())
-}
-
-#[test]
-fn a_byte_that_only_a_structure_covers_is_given_to_no_field() {
-    let padded = "\
-meta:
-  id: padded
-seq:
-  - id: inner
-    type: one
-    size: 3
-types:
-  one:
-    seq:
-      - id: a
-        type: u1
-";
-    assert_eq!(counted(padded, b"abc"), 1);
-}
-
-#[test]
-fn a_byte_given_to_two_fields_counts_once() {
-    let count = |input: &[u8]| counted(OVERLAPPING, input);
-    // Bytes 0 and 1 in the structure, 1 and 2 again, and the last.
-    assert_eq!(count(b"abcdef"), 4);
-    assert_eq!(count(b"abc"), 3);
-}
-
-#[test]
-fn a_file_read_elsewhere_to_the_last_byte_is_explained_whole() {
-    let fixture = fixture(
-        "read-given",
-        &[("t/overlapping.ksy", "o", b"abcd", Held::Right)],
-    );
-    fs::write(fixture.descriptions.join("t/overlapping.ksy"), OVERLAPPING).unwrap();
-    let ran = fixture.read();
-    assert_eq!(ran.code, Some(0), "{}", ran.err);
-    has_line(
-        &ran.out,
-        "| `t/overlapping.ksy` | `o` | 4 | part: 2 | part: 2 | yes | same | 4 |",
-    );
-    has_line(
-        &ran.out,
-        "- Explained whole: 1 of 1 files that match and are at most 1 MiB",
-    );
 }

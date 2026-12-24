@@ -5,12 +5,12 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use trame_bench::args::given;
-use trame_bench::manifest::{self, HEADER};
-use trame_core::hash::Hash;
+use trame_bench::manifest;
 use trame_ksy::load::load;
+
+use crate::{Run, Scratch, corpus, fixture, held, named};
 
 /// Reads `inner`, which is in no directory until a test writes it, then a
 /// byte.
@@ -31,76 +31,21 @@ fn inner(magic: u8) -> String {
     format!("meta:\n  id: inner\nseq:\n  - id: magic\n    contents: [{magic}]\n")
 }
 
-/// A manifest of three files of the type `t/outer.ksy`, which start with
-/// `A`, `B` and `C`, the store that holds them, the directory of
-/// descriptions, and beside it the directories a test fills.
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new(name: &str) -> Fixture {
-        let fixture =
-            Fixture(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("imports-{name}")));
-        let _ = fs::remove_dir_all(&fixture.0);
-        fixture.write("descriptions/t/outer.ksy", OUTER);
-        let mut text = format!("{HEADER}\n");
-        let commit = "0".repeat(40);
-        for (path, content) in [("a", b"A\x01"), ("b", b"B\x01"), ("c", b"C\x01")] {
-            let hash = Hash::of(content);
-            text += &format!("t/outer.ksy\tnowhere\t{commit}\t{path}\tunstated\t2\t{hash}\n");
-            fixture.write(&format!("store/t/outer.ksy/{hash}"), content);
-        }
-        fixture.write("manifest.tsv", text);
-        fixture
-    }
-
-    fn at(&self, path: &str) -> String {
-        self.0.join(path).to_str().unwrap().to_string()
-    }
-
-    fn write(&self, path: &str, content: impl AsRef<[u8]>) {
-        let path = self.0.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    /// `read`, with these directories given with `-I` before the others.
-    fn read(&self, dirs: &[&str]) -> Run {
-        let mut args = Vec::new();
-        for dir in dirs {
-            args.extend(["-I".to_string(), self.at(dir)]);
-        }
-        args.extend(self.read_args());
-        run(&args)
-    }
-
-    /// The arguments of `read` without the option.
-    fn read_args(&self) -> [String; 4] {
-        let at = |path| self.at(path);
-        [
-            "read".into(),
-            at("manifest.tsv"),
-            at("store"),
-            at("descriptions"),
-        ]
-    }
+/// Three files of the type `t/outer.ksy`, which start with `A`, `B` and
+/// `C`. Beside their descriptions are the directories that a test fills.
+fn outer() -> Scratch {
+    let files = [("a", b"A\x01"), ("b", b"B\x01"), ("c", b"C\x01")];
+    let fixture = fixture(&files.map(|(path, content)| ("t/outer.ksy", path, &content[..])));
+    fixture.describe("t/outer.ksy", OUTER);
+    fixture
 }
 
-struct Run {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-fn run(args: &[String]) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_corpus"))
-        .args(args)
-        .output();
-    let output = output.unwrap();
-    Run {
-        code: output.status.code(),
-        out: String::from_utf8(output.stdout).unwrap(),
-        err: String::from_utf8(output.stderr).unwrap(),
-    }
+/// `read`, with these directories given with `-I` before the others.
+fn read(fixture: &Scratch, dirs: &[&str]) -> Run {
+    let given = dirs
+        .iter()
+        .flat_map(|dir| ["-I".to_string(), fixture.at(dir)]);
+    corpus(given.chain(fixture.read_args()))
 }
 
 /// What the report says of the three files, in their order.
@@ -118,16 +63,16 @@ fn answers(report: &str) -> Vec<&str> {
 
 #[test]
 fn an_import_is_found_in_a_directory_given_with_the_option() {
-    let fixture = Fixture::new("found");
+    let fixture = outer();
     fixture.write("lib/common/inner.ksy", inner(b'A'));
     // Without the option the description is not read: nothing has `inner`.
-    let ran = fixture.read(&[]);
+    let ran = read(&fixture, &[]);
     assert_eq!(ran.code, Some(1), "{}", ran.out);
     let why = "not run: description unreadable: t/outer.ksy: line 0: import/not found: \
                /common/inner";
     assert_eq!(answers(&ran.out), [why; 3], "{}", ran.out);
     // With it, it is read as any other.
-    let ran = fixture.read(&["lib"]);
+    let ran = read(&fixture, &["lib"]);
     assert_eq!((ran.code, &*ran.err), (Some(0), ""), "{}", ran.out);
     assert_eq!(answers(&ran.out), ["whole", "no match", "no match"]);
     assert!(
@@ -148,11 +93,11 @@ fn an_import_is_found_in_a_directory_given_with_the_option() {
 
 #[test]
 fn the_directories_of_the_option_come_first_in_the_order_given() {
-    let fixture = Fixture::new("order");
+    let fixture = outer();
     fixture.write("lib/common/inner.ksy", inner(b'A'));
     fixture.write("other/common/inner.ksy", inner(b'B'));
     let whole = |dirs: &[&str]| {
-        let ran = fixture.read(dirs);
+        let ran = read(&fixture, dirs);
         assert_eq!(ran.code, Some(0), "{dirs:?}: {}", ran.err);
         let answers = answers(&ran.out);
         let whole = answers.iter().position(|answer| *answer == "whole");
@@ -181,25 +126,23 @@ fn the_directories_of_the_option_come_first_in_the_order_given() {
 
 #[test]
 fn the_option_is_given_anywhere_among_the_arguments() {
-    let fixture = Fixture::new("anywhere");
+    let fixture = outer();
     fixture.write("lib/common/inner.ksy", inner(b'A'));
-    let first = fixture.read(&["lib"]);
+    let first = read(&fixture, &["lib"]);
     assert_eq!(first.code, Some(0), "{}", first.err);
     let option = ["-I".to_string(), fixture.at("lib")];
     for place in 1..=4 {
         let mut args = fixture.read_args().to_vec();
         args.splice(place..place, option.clone());
-        let ran = run(&args);
+        let ran = corpus(&args);
         assert_eq!((ran.code, &ran.out), (Some(0), &first.out), "{args:?}");
     }
     // Text that the model knows is read with no description, and no import.
-    let hash = Hash::of(b"one\n");
-    fixture.write(&format!("store/text/plain/{hash}"), "one\n");
-    let commit = "0".repeat(40);
-    let line = format!("text/plain\tnowhere\t{commit}\tone\tunstated\t4\t{hash}\n");
+    fixture.write(&held("text/plain", b"one\n"), "one\n");
     let manifest = fs::read_to_string(fixture.at("manifest.tsv")).unwrap();
-    fixture.write("manifest.tsv", manifest + &line);
-    let ran = fixture.read(&["lib"]);
+    let manifest = manifest + &named("text/plain", "one", b"one\n");
+    fixture.write("manifest.tsv", manifest);
+    let ran = read(&fixture, &["lib"]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert!(
         ran.out
@@ -209,7 +152,7 @@ fn the_option_is_given_anywhere_among_the_arguments() {
 
 #[test]
 fn nothing_is_run_when_the_option_is_not_what_the_command_takes() {
-    let fixture = Fixture::new("bad");
+    let fixture = outer();
     fixture.write("lib/common/inner.ksy", inner(b'A'));
     let (manifest, store, lib) = (
         fixture.at("manifest.tsv"),
@@ -217,8 +160,7 @@ fn nothing_is_run_when_the_option_is_not_what_the_command_takes() {
         fixture.at("lib"),
     );
     let nothing = |args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        let ran = run(&args);
+        let ran = corpus(args);
         assert_eq!((ran.code, &*ran.out), (Some(2), ""), "{args:?}");
         ran.err
     };
@@ -246,15 +188,15 @@ fn nothing_is_run_when_the_option_is_not_what_the_command_takes() {
         assert!(nothing(args).starts_with("usage:"), "{args:?}");
     }
     // Without it they are what they were.
-    let listed = run(&["list".to_string(), manifest]);
+    let listed = corpus(["list", &manifest]);
     assert_eq!((listed.code, &*listed.out), (Some(0), "t/outer.ksy\t3\n"));
 }
 
 #[test]
 fn a_fault_in_a_directory_of_the_option_is_told_without_its_place() {
-    let fixture = Fixture::new("fault");
+    let fixture = outer();
     fixture.write("lib/common/inner.ksy", "meta:\n  id: inner\nfoo: 1\n");
-    let ran = fixture.read(&["lib"]);
+    let ran = read(&fixture, &["lib"]);
     assert_eq!(ran.code, Some(1), "{}", ran.out);
     let why = "not run: description unreadable: inner.ksy: line 3: unknown key/type: foo: \
                not known";

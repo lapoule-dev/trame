@@ -5,81 +5,23 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use trame_bench::manifest::{self, Entry, HEADER};
+use trame_bench::manifest::{self, Entry};
 use trame_bench::read::{self, Data, Left, NotRun, Outcome, Parsers, Row};
-use trame_core::hash::Hash;
 use trame_core::model::known;
 use trame_core::plan;
+
+use crate::{Scratch, fixture, has_line};
 
 const JSON: &[u8] = b" {\"a\": [1, true, \"x\"], \"b\": {}} \n";
 const YAML: &[u8] = b"# c\na: 1\nb:\n  - x\n  - y: 2 # z\n";
 const PLAIN: &[u8] = b"one\r\n\ntwo\tthree\nlast";
 
-/// A manifest, the store that holds its files, and a directory of
-/// descriptions, empty unless a test writes one.
-struct Fixture {
-    manifest: PathBuf,
-    store: PathBuf,
-    descriptions: PathBuf,
-}
-
-/// These files, each with its type and its path.
-fn fixture(name: &str, files: &[(&str, &str, &[u8])]) -> Fixture {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("text-{name}"));
-    let _ = fs::remove_dir_all(&directory);
-    let fixture = Fixture {
-        manifest: directory.join("manifest.tsv"),
-        store: directory.join("store"),
-        descriptions: directory.join("descriptions"),
-    };
-    fs::create_dir_all(&fixture.descriptions).unwrap();
-    let mut text = format!("{HEADER}\n");
-    let commit = "0".repeat(40);
-    for (kind, path, content) in files {
-        let (hash, size) = (Hash::of(content), content.len());
-        text += &format!("{kind}\tnowhere\t{commit}\t{path}\tunstated\t{size}\t{hash}\n");
-        let directory = fixture.store.join(kind);
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join(hash.to_string()), content).unwrap();
-    }
-    fs::write(&fixture.manifest, text).unwrap();
-    fixture
-}
-
-struct Run {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-impl Fixture {
-    /// What the command gives.
-    fn read(&self) -> Run {
-        let mut corpus = Command::new(env!("CARGO_BIN_EXE_corpus"));
-        corpus.arg("read").arg(&self.manifest);
-        let output = corpus.arg(&self.store).arg(&self.descriptions).output();
-        let output = output.unwrap();
-        Run {
-            code: output.status.code(),
-            out: String::from_utf8(output.stdout).unwrap(),
-            err: String::from_utf8(output.stderr).unwrap(),
-        }
-    }
-
-    /// What reading gives, a row for each file.
-    fn rows(&self) -> Vec<Row> {
-        let entries = manifest::parse(&fs::read(&self.manifest).unwrap()).unwrap();
-        read::read(&entries, &self.store, &self.descriptions, &mut |_| {})
-    }
-}
-
-fn has_line(report: &str, line: &str) {
-    assert!(
-        report.lines().any(|one| one == line),
-        "missing {line:?} in:\n{report}"
-    );
+/// What reading these files gives, a row for each.
+fn rows(fixture: &Scratch) -> Vec<Row> {
+    let entries = manifest::parse(&fs::read(fixture.at("manifest.tsv")).unwrap()).unwrap();
+    let [store, descriptions] = ["store", "descriptions"].map(|path| fixture.0.join(path));
+    read::read(&entries, &store, &descriptions, &mut |_| {})
 }
 
 /// The line of the report that starts so.
@@ -102,7 +44,7 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
         ("text/plain", "caf\u{e9}.txt", "caf\u{e9}\n".as_bytes()),
         ("text/plain", "empty.txt", b""),
     ];
-    let ran = fixture("known", &files).read();
+    let ran = fixture(&files).read();
     // A file that is not what the structure says is read all the same.
     assert_eq!((ran.code, &*ran.err), (Some(0), ""), "{}", ran.out);
     let start = format!(
@@ -137,7 +79,7 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
         "| `text/plain` | `caf\u{e9}.txt` | 6 | no match | no match | yes | - | - |",
         "| `text/plain` | `empty.txt` | 0 | whole | whole | yes | same | 0 |",
     ] {
-        has_line(&ran.out, line);
+        ran.has(line);
     }
     // Where each file that is not the text stops being it.
     for (file, at) in [
@@ -162,7 +104,7 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
 fn a_string_with_escapes_is_given_all_its_bytes() {
     // Two letters, an escape of two bytes and one of six: one string.
     let files: [(&str, &str, &[u8]); 1] = [("text/json", "a", br#"["ab\n\u00e9", 7]"#)];
-    let rows = fixture("escapes", &files).rows();
+    let rows = rows(&fixture(&files));
     assert_eq!((&rows[0].data, rows[0].given), (&Data::Same, Some(11)));
 }
 
@@ -176,18 +118,15 @@ fn text_that_the_model_does_not_know_has_no_description() {
         ("text/jsonl", "a.jsonl", b"1\n2\n"),
         ("json", "a", b"1"),
     ];
-    let ran = fixture("unknown", &files).read();
+    let ran = fixture(&files).read();
     assert_eq!(ran.code, Some(1), "{}", ran.err);
     // The types the model reads are named, and no other.
     assert_eq!(
         line(&ran.out, NAMED),
         format!("{NAMED}`text/plain` (`lines`)")
     );
-    has_line(
-        &ran.out,
-        "| Not run: description missing or unreadable | 5 | 5 |",
-    );
-    has_line(&ran.out, "- Engines agree: 1 of 1 files both ran on");
+    ran.has("| Not run: description missing or unreadable | 5 | 5 |");
+    ran.has("- Engines agree: 1 of 1 files both ran on");
     let missing = "not run: description missing";
     for (kind, path, size) in [
         ("text/csv", "a.csv", 8),
@@ -196,14 +135,10 @@ fn text_that_the_model_does_not_know_has_no_description() {
         ("text/jsonl", "a.jsonl", 4),
         ("json", "a", 1),
     ] {
-        has_line(
-            &ran.out,
-            &format!("| `{kind}` | `{path}` | {size} | {missing} | {missing} | - | - | - |"),
-        );
-        has_line(
-            &ran.out,
-            &format!("| `{kind}` | 1 | 0 | 0 | 0 | 1 | 0 | - | - | - |"),
-        );
+        ran.has(&format!(
+            "| `{kind}` | `{path}` | {size} | {missing} | {missing} | - | - | - |"
+        ));
+        ran.has(&format!("| `{kind}` | 1 | 0 | 0 | 0 | 1 | 0 | - | - | - |"));
         has_line(&ran.err, &format!("corpus: {kind}: description missing"));
     }
     assert_eq!(ran.err.lines().count(), 5, "{}", ran.err);
@@ -216,30 +151,23 @@ fn a_description_of_a_type_comes_before_the_structure_of_the_model() {
         ("text/json", "mine", b"A\x01"),
         ("text/plain", "a.txt", PLAIN),
     ];
-    let fixture = fixture("described", &files);
+    let fixture = fixture(&files);
     let mine =
         "meta:\n  id: mine\nseq:\n  - id: magic\n    contents: [0x41]\n  - id: n\n    type: u1\n";
-    fs::create_dir_all(fixture.descriptions.join("text")).unwrap();
-    fs::write(fixture.descriptions.join("text/json"), mine).unwrap();
+    fixture.describe("text/json", mine);
     let ran = fixture.read();
     assert_eq!((ran.code, &*ran.err), (Some(0), ""), "{}", ran.out);
-    has_line(
-        &ran.out,
-        "| `text/json` | `mine` | 2 | whole | whole | yes | same | 2 |",
-    );
+    ran.has("| `text/json` | `mine` | 2 | whole | whole | yes | same | 2 |");
     assert_eq!(
         line(&ran.out, NAMED),
         format!("{NAMED}`text/plain` (`lines`)")
     );
     // With a description for each, the model reads none, and none is named.
-    fs::write(fixture.descriptions.join("text/plain"), mine).unwrap();
+    fixture.describe("text/plain", mine);
     let ran = fixture.read();
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert!(!ran.out.contains("structure of the model: "), "{}", ran.out);
-    has_line(
-        &ran.out,
-        "| `text/plain` | `a.txt` | 20 | no match | no match | yes | - | - |",
-    );
+    ran.has("| `text/plain` | `a.txt` | 20 | no match | no match | yes | - | - |");
 }
 
 #[test]
@@ -292,10 +220,10 @@ fn the_structures_are_those_of_the_model_and_each_engine_reads_with_its_own() {
 
 #[test]
 fn a_description_is_read_by_each_engine_with_its_own_parser_too() {
-    let fixture = fixture("engines", &[]);
+    let fixture = fixture(&[]);
     let all = "meta:\n  id: all\nseq:\n  - id: all\n    size-eos: true\n";
-    fs::write(fixture.descriptions.join("all.ksy"), all).unwrap();
-    let parsers = Parsers::new(&fixture.descriptions, "all.ksy");
+    fixture.describe("all.ksy", all);
+    let parsers = Parsers::new(&fixture.0.join("descriptions"), "all.ksy");
     let (reference, compiled) = (parsers.reference.unwrap(), parsers.compiled.unwrap());
     assert_eq!((reference.compiled(), compiled.compiled()), (false, true));
 }
@@ -312,8 +240,8 @@ fn text_nested_deeper_than_an_engine_goes_is_given_up_on_and_no_crash() {
         ("text/json", "deep", &deep),
         ("text/yaml", "long", &long),
     ];
-    let fixture = fixture("deep", &files);
-    let rows = fixture.rows();
+    let fixture = fixture(&files);
+    let rows = rows(&fixture);
     let gave_up = Outcome::GaveUp(plan::Error::TooDeep.to_string());
     assert_eq!(rows[0].reference, Outcome::Whole);
     assert_eq!((&rows[0].data, rows[0].given), (&Data::Same, Some(2)));
@@ -328,7 +256,7 @@ fn text_nested_deeper_than_an_engine_goes_is_given_up_on_and_no_crash() {
     }
     let ran = fixture.read();
     assert_eq!(ran.code, Some(1), "{}", ran.out);
-    has_line(&ran.out, "| Gave up | 2 | 2 |");
+    ran.has("| Gave up | 2 | 2 |");
     assert_eq!(ran.err.lines().count(), 2, "{}", ran.err);
 }
 
