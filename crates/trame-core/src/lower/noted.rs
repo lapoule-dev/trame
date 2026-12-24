@@ -5,10 +5,11 @@
 //! asks for another element of its array as it is read, which would read
 //! that one again, and so on; one that starts inside a byte, at a place that
 //! those before it decide; one that is handed what the rule that asks for it
-//! has no name for. The array is then written down: once an element is read,
-//! a record of what elements are asked for is made ([`Op::Make`]), and an
-//! element that is asked for is found in the records. Nothing of the array
-//! is read again.
+//! has no name for; one that hands a structure to a function, or of which one
+//! is handed (`lists_handed`). The array is then written down: once an
+//! element is read, a record of what elements are asked for is made
+//! ([`Op::Make`]), and an element that is asked for is found in the records.
+//! Nothing of the array is read again.
 //!
 //! An array is written down where reading its elements again was refused,
 //! and nowhere else: a lowering that ends with such refusals is done again

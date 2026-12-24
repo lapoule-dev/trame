@@ -29,7 +29,7 @@ fn told(arg: &Arg) -> String {
 /// What a function was handed, as text: `said` gives it in place of the
 /// bytes that it decodes, and the type `said`, which has no byte, is it.
 /// The type `rest` is what its stream has after where it stands.
-fn functions() -> Functions {
+pub(super) fn functions() -> Functions {
     let all = |args: &[Arg]| args.iter().map(told).collect::<Vec<_>>().join(" ");
     Functions::new()
         .with("said", move |args| {
@@ -51,7 +51,7 @@ fn functions() -> Functions {
 }
 
 /// The parsers of a description, one for each engine.
-fn parsers(source: &str, functions: &Functions) -> [Parser; 3] {
+pub(super) fn parsers(source: &str, functions: &Functions) -> [Parser; 3] {
     let library = library(source);
     Engine::ALL.map(|engine| {
         let parser = Parser::new_with(&library, &[], engine, functions);
@@ -61,7 +61,7 @@ fn parsers(source: &str, functions: &Functions) -> [Parser; 3] {
 
 /// Whether these bytes match, which every engine says, with the same data;
 /// and so does the command that checks a file only.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
+pub(super) fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
     let [first, others @ ..] = parsers.each_ref().map(|parser| {
         let found = parser.parse(input).unwrap();
         let checked = parser.check(input).unwrap();

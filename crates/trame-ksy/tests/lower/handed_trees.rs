@@ -273,16 +273,16 @@ fn a_structure_of_one_type_of_a_choice_is_handed_as_the_one_that_was_read() {
     );
 }
 
-/// What a rule recorded is dropped when it read ahead, or again: where its
-/// structure was is then nowhere.
+/// What a rule recorded is dropped when it read ahead: where its structure
+/// was is then nowhere. What it hands to a function is not then what it is
+/// once all is read.
 #[test]
-fn a_structure_that_is_read_later_or_again_is_refused_by_name() {
-    // Of an element that is not the last one read.
-    refuses(
-        &described("seq: [{id: pts, type: pt, repeat: expr, repeat-expr: 3}, {id: x, $}], types: {WORDS, pt: {seq: [{id: q, type: u1}, {id: h, type: hdr}, {id: x, say: '(h)'}]}, hdr: {seq: [{id: a, type: u1}]}}"),
+fn a_structure_that_is_read_later_is_left_out() {
+    unreads(
+        &described("seq: [{id: k, type: kid}, {id: z, type: hdr}, {id: k_too, type: kid}], types: {WORDS, hdr: {seq: [{id: a, type: u1}, {id: x, size: 1, process: 'said(_parent.k)'}]}, kid: {seq: [{id: b, type: u1}], instances: {far: {pos: $}}}}"),
         "
-        size: 1, process: 'said(pts[1].h)' => t/x: expr/a structure that is read later or read again, handed
-        size: 'pts[1].q' => t/x: expr/a value of what hands a structure to a function, read ahead or again
+        0, size: 1, process: 'said(_root.z)' => t::kid/far <- t/k: expr/a structure that is read later or read again, handed
+        '_root.z.x[0]', type: u1 => t::kid/far <- t/k: expr/a value of what hands a structure to a function, read ahead or again
         ",
     );
 }

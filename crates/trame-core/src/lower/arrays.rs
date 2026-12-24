@@ -729,8 +729,10 @@ impl<'a> Lowerer<'a> {
             let Some((callee, inside)) = asked else {
                 return self.bad(scope, "type/not found");
             };
+            // Each element is then written down as it is read, once.
             if let Some(construct) = self.not_read_for(callee, &inside) {
-                return self.bad(scope, construct);
+                self.refuse_again(&scope.at, construct, (array.owner, array.field));
+                return num(0);
             }
             if self.may_miss(&(callee, inside.clone())) {
                 let kept = scope.borrow();
