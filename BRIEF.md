@@ -1985,7 +1985,8 @@ Raised by the decision on what parsing gives (5.9):
     has a name is a member of the structure around it; a choice is an
     object with one member, the alternative read; as many as read is an
     array; a field in which nothing has a name is one string, the bytes
-    it read. Three things follow, for the maintainer:
+    it read. Three things followed, that point 102
+    settles for JSON and YAML, and for names that come several times:
     - a name can come several times in one object, in the order of the
       file: YAML `a: 1` then `b: 2` gives `{"map":{"key":"a","value":"1",
       "key":"b",...}}`, since `model::known` names `key` and `value`
@@ -4299,6 +4300,47 @@ Raised by the decision on what parsing gives (5.9):
     - What holding a found value takes is counted before it is made, at
       most: a small file that says the same bytes many times is stopped
       before they are written.
+102. **JSON and YAML as the data they write (5.9, points 40 and 53).**
+    The decision is the maintainer's; how it is done is to confirm. A
+    piece of a text may say what it is worth (`Meaning`): a constant, a
+    number in a base, a text some pieces of which stand for something
+    else, a character by its number, a list, a map. A structure that
+    holds one value without a name is that value, so a file of JSON is
+    its tree. A name that may come several times in a text is an array
+    where the first one stands, and is absent when there is none. The
+    stored form of the model is at version 4.
+
+    **Held against others**: JSON against `serde_json`, tree by tree and
+    to the bit, on the examples of the RFC, on texts made from a seed and
+    on what cuts and alters them; YAML against `saphyr`, in the same way.
+
+    Chosen by the worker, to confirm:
+    - a whole number that 64 bits do not hold is the nearest float, and
+      `-0` is the float that keeps its sign;
+    - what JSON has no value for has no data: `1e999`, half a character
+      of UTF-16, bytes that are not UTF-8. The library says where and
+      why; a check alone still answers that the file matches;
+    - a key that comes twice is there twice, in both syntaxes;
+    - the scalars of YAML are those of its core schema, its keys too;
+    - a type read by a function is a value of the text that holds it,
+      with a name or without.
+
+    **Not read, of YAML**: the flow style (`[a, b]`, `{a: 1}`), anchors
+    and aliases, tags, block scalars (`|`, `>`), a scalar on several
+    lines, several documents in a file. Such a file is not one that the
+    structure of the model matches.
+
+    **Refused, by name**: a meaning on a piece that may be missing, in a
+    type that is not text, or in another encoding than ASCII and UTF-8.
+
+    The two syntaxes are structures of the model (`model::known`), read
+    through the library: a `.ksy` has no way to say what a text is worth,
+    and `trame parse` takes a `.ksy` only.
+
+    A pass writes the small rules of a text where they are read, and
+    makes a choice whose alternatives start with different bytes a switch
+    on the next one: the same files are read and the same fields found,
+    and JSON nests 168 deep before it is an error, where it did 113.
 
 ## 15. References
 
