@@ -574,14 +574,17 @@ seq:
   - {{id: v, type: u1, enum: some}}
   - {{id: l, type: u1, repeat: expr, repeat-expr: 2}}
   - {{id: r, size: 2}}
-  - {{id: s, type: 'sub(a, l)'}}
+  - {{id: s, type: 'sub(a, l, v)'}}
 instances:
   alias: {{value: a}}
   bytes: {{value: '[a, 3]'}}
   same: {{value: bytes}}
 types:
   sub:
-    params: [{{id: h, type: u1}}, {{id: many, type: 'u1[]'}}]
+    params:
+      - {{id: h, type: u1}}
+      - {{id: many, type: 'u1[]'}}
+      - {{id: k, type: u1, enum: some}}
     seq:
       - {{id: x, type: 'said({arg})'}}
 enums: {{some: {{1: one}}}}
@@ -605,6 +608,10 @@ enums: {{some: {{1: one}}}}
         ("[_root.v]", "List([Int(1)])"),
         ("[_root.a + 0]", "List([Int(7)])"),
         ("[_root.c.as<u1>]", "Bytes([1])"),
+        ("[_root.c.as<s1>]", "Bytes([1])"),
+        ("[k]", "List([Int(1)])"),
+        ("[many]", "List([List([Int(4), Int(5)])])"),
+        ("[_root.l]", "List([List([Int(4), Int(5)])])"),
         ("[_root.alias]", "Bytes([7])"),
         ("[_root.l[0], _root.l.last]", "Bytes([4, 5])"),
         ("[_root.r[0], _root.r.last]", "Bytes([97, 98])"),
