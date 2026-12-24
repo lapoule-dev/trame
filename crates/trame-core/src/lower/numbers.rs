@@ -129,8 +129,10 @@ impl Lowerer<'_> {
             Expr::Call(base, name, args) => {
                 let value = match (name.as_str(), &args[..]) {
                     ("index_of", [wanted]) => self.index_of(scope, base, wanted),
-                    _ => self.call_on_text(scope, base, name, args),
+                    ("to_i", [radix]) => self.in_radix(scope, base, radix),
+                    _ => None,
                 };
+                let value = value.or_else(|| self.call_on_text(scope, base, name, args));
                 if let Some(value) = value.or_else(|| self.of_made(scope, base, name, args)) {
                     return value;
                 }

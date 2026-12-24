@@ -180,26 +180,34 @@ fn digits(radix: u8) -> ByteSet {
     }
 }
 
-/// What keeps in a slot the number that a string writes in a radix, or
-/// [`NOT_A_NUMBER`]. The sign and the digits are those of ASCII, each as
-/// the encoding writes it. It does not move.
-pub(super) fn number(encoding: Encoding, kept: usize, radix: u8) -> Op {
+/// What keeps in a slot the number that a string writes in a radix from 2
+/// to 36, or [`NOT_A_NUMBER`]. The sign and the digits are those of ASCII,
+/// each as the encoding writes it. It does not move.
+pub(super) fn number(encoding: Encoding, kept: usize, radix: &Num) -> Op {
     let held = || slot(kept);
     let read = |encoding: Encoding| {
         let [before, after] = zeros(encoding);
-        let digit = digits(radix);
+        // One that is worked out says of each digit whether it is one.
+        let (most, known) = match radix {
+            Num::Const(radix @ 2..=36) => (*radix as u8, true),
+            _ => (36, false),
+        };
+        let digit = digits(most);
         // A letter is worth 25 more than the digit that has its five low
         // bits.
-        let worth = match radix > 10 {
+        let worth = || match most > 10 {
             true => (peek(0) & 31) + (peek(0) >> 6) * 25 - 16,
             false => peek(0) - i64::from(b'0'),
         };
-        let more = set(kept, held() * i64::from(radix) + worth);
+        let is_one = (!known).then(|| check(worth().below(radix.clone())));
+        let more = set(kept, held() * radix.clone() + worth());
         let zeros = |count: usize| (count > 0).then(|| lit(&vec![0; count]));
         let mut first: Vec<Op> = zeros(before).into_iter().collect();
         let mut one = first.clone();
         first.push(byte(digit));
-        one.extend([ahead(byte(digit)), more, skip(1)]);
+        one.push(ahead(byte(digit)));
+        one.extend(is_one);
+        one.extend([more, skip(1)]);
         one.extend(zeros(after));
         let first = ahead(Op::Seq(first));
         let one = many(Op::Seq(one));

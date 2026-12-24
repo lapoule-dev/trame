@@ -297,14 +297,13 @@ instances:
 
 #[test]
 fn a_computed_value_is_known_as_one_each_time_it_is_named() {
-    let description = "
-seq:
-  - {id: n, type: u1}
-instances:
-  read: {value: n.to_s.to_i(n + 5)}
-";
-    let said = [("read", "5"), ("read", "5")];
-    let judged = judged("again", description, &[5], &said);
+    // One piece more than a plan joins.
+    let digits = "{n}".repeat(65);
+    let description = format!(
+        "seq:\n  - {{id: n, type: u1}}\ninstances:\n  many: {{value: 'f\"{digits}\".length'}}\n"
+    );
+    let said = [("many", "65"), ("many", "65")];
+    let judged = judged("again", &description, &[5], &said);
     for one in &judged {
         assert_eq!(one.verdict, Verdict::Holds);
         assert!(
@@ -900,10 +899,11 @@ fn the_report_has_every_part_and_no_place_of_the_machine() {
 
     // A value that only the evaluator works out is counted, with why.
     let suite = Suite::new("alone");
-    let description = format!("{BYTE}instances:\n  read: {{value: x.to_s.to_i(x + 9)}}\n");
-    suite.add("radix", &description, &[1], &asserts(&[("read", "1")]));
+    let digits = "{x}".repeat(65);
+    let description = format!("{BYTE}instances:\n  many: {{value: 'f\"{digits}\".length'}}\n");
+    suite.add("joined", &description, &[1], &asserts(&[("many", "65")]));
     let report = render(&suite.rows(), &[]);
-    let start = "| `radix` | passes | 1 of 1 | 1 | `expr/";
+    let start = "| `joined` | passes | 1 of 1 | 1 | `expr/";
     assert!(report.lines().any(|one| one.starts_with(start)), "{report}");
 
     let empty = render(&[], &[]);

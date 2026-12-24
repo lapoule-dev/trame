@@ -518,14 +518,6 @@ fn what_cannot_be_asked_is_refused_by_name() {
         refused(no_encoding).join(", "),
         "t/n: encoding/none for a string that is measured"
     );
-    assert_eq!(
-        one(asking("ASCII", "type: str\nsize: 4", "x.to_i(x.length)")),
-        "t/n: expr/string: to_i in a radix that is not a constant from 2 to 36"
-    );
-    assert_eq!(
-        one(asking("ASCII", "type: str\nsize: 4", "x.to_i(37)")),
-        "t/n: expr/string: to_i in a radix that is not a constant from 2 to 36"
-    );
     // What bytes and strings are not asked stays what it was.
     assert_eq!(
         one(asking("ASCII", "size: 4", "x.to_i")),
