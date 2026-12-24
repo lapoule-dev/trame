@@ -72,6 +72,7 @@ use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::constants::{Fixed, encoded};
+use super::fields::named_as;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
 use super::values::{Sort, UTF8, read_in};
@@ -194,7 +195,7 @@ impl<'a> Lowerer<'a> {
             return Some(());
         }
         let read = |ty: usize, attr: &Attr| {
-            let text = match &attr.what {
+            let text = match named_as(&attr.what) {
                 What::Magic(fixed) => return Some(Said::Fixed(Fixed::Bytes(fixed.clone()))),
                 What::Bytes => None,
                 What::Str { encoding, .. } => Some(encoding.clone().or_else(|| self.encoding(ty))),

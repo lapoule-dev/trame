@@ -2653,7 +2653,7 @@ seq:
       switch-on: n
       cases:
         1: pair
-        2: pair
+        2: u1
   - id: pairs
     type: pair
     repeat: expr
@@ -3608,7 +3608,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/a structure as a value",
         ),
         (
-            "    type:\n      switch-on: n\n      cases:\n        1: pair\n    repeat: until\n    repeat-until: _.p == 1",
+            "    type:\n      switch-on: n\n      cases:\n        1: pair\n        2: u1\n    repeat: until\n    repeat-until: _.p == 1",
             "expr/field of a choice of types",
         ),
         (

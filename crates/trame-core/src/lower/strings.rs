@@ -72,7 +72,7 @@ use super::bytes::{measured, text};
 use super::characters::{NOT_A_NUMBER, count, number, part_is};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, MAX_WRITINGS, writings};
-use super::fields::sort;
+use super::fields::{named_as, sort};
 use super::names::Found;
 use super::numbers::word;
 use super::paths::{WHICH, anchor, chain, members, written};
@@ -224,7 +224,7 @@ impl Lowerer<'_> {
         let fixed = match &named {
             Named::Fixed(Fixed::Bytes(fixed)) => Some(fixed.clone()),
             Named::Fixed(Fixed::Text(_)) => return None,
-            Named::Read(place, _) => match &self.attr_at(scope.ty, *place).what {
+            Named::Read(place, _) => match named_as(&self.attr_at(scope.ty, *place).what) {
                 What::Magic(fixed) => Some(fixed.clone()),
                 What::Bytes => None,
                 _ => return None,
@@ -526,7 +526,7 @@ impl Lowerer<'_> {
         let text = match &named {
             Named::Fixed(Fixed::Text(text)) => Some(text.clone()),
             Named::Fixed(Fixed::Bytes(_)) => return None,
-            Named::Read(place, _) => match self.attr_at(scope.ty, *place).what {
+            Named::Read(place, _) => match named_as(&self.attr_at(scope.ty, *place).what) {
                 What::Str { .. } => None,
                 _ => return None,
             },
@@ -671,7 +671,8 @@ impl Lowerer<'_> {
         // Bytes as they stand, a string, or bytes that are written.
         let read = |place: usize, of: Of| {
             let attr = self.attr_at(scope.ty, place);
-            let held = matches!(attr.what, What::Bytes | What::Str { .. } | What::Magic(_));
+            let what = named_as(&attr.what);
+            let held = matches!(what, What::Bytes | What::Str { .. } | What::Magic(_));
             let one = of == Of::It || attr.repeat.is_some() == (of == Of::Last);
             (held && one).then_some(Named::Read(place, of))
         };
@@ -719,9 +720,7 @@ impl Lowerer<'_> {
     ) -> Option<Num> {
         let is_bytes = match &named {
             Named::Fixed(fixed) => matches!(fixed, Fixed::Bytes(_)),
-            Named::Read(place, _) => {
-                !matches!(self.attr_at(scope.ty, *place).what, What::Str { .. })
-            }
+            Named::Read(place, _) => sort(&self.attr_at(scope.ty, *place).what) != Some("a string"),
         };
         let asked = self.what_asks(scope, is_bytes, name, args)?;
         self.answer(scope, named, asked)
@@ -793,7 +792,7 @@ impl Lowerer<'_> {
     /// The encoding of the string that a field reads: its own, or that of
     /// its type.
     fn written_in(&self, ty: usize, place: usize) -> Option<String> {
-        match &self.attr_at(ty, place).what {
+        match named_as(&self.attr_at(ty, place).what) {
             What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(ty)),
             _ => None,
         }
@@ -826,6 +825,15 @@ impl Lowerer<'_> {
         let asked = self.measures.asked.entry((scope.ty, place)).or_default();
         self.changed |= asked.insert(measure);
         slot(scope.hold(Some(&kept_as(place, measure))))
+    }
+
+    /// The slots that keep what the field being written is asked of the
+    /// value it reads.
+    pub(super) fn measured_here(&self, scope: &mut Scope) -> Vec<usize> {
+        let place = scope.place();
+        let asked = self.measures.asked.get(&(scope.ty, place));
+        let kept = |measure: &Measure| scope.hold(Some(&kept_as(place, *measure)));
+        asked.into_iter().flatten().map(kept).collect()
     }
 
     /// What is asked of bytes or of a string that a description writes.

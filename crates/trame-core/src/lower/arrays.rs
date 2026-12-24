@@ -362,7 +362,8 @@ impl<'a> Lowerer<'a> {
             return self.bad(scope, NEVER);
         }
         let asked = &rest[usize::from(cast.is_some())..];
-        let one = cast.is_some() || matches!(attr.what, What::User { .. });
+        let structure = self.type_of(array.owner, &attr.what).is_some();
+        let one = cast.is_some() || structure || matches!(attr.what, What::User { .. });
         let mut of_holder = None;
         // Whether it is asked for what a number has above its 64 low bits.
         let high = asked == [HIGH] && signs_apart(&attr.what);

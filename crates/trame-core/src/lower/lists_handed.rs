@@ -38,7 +38,7 @@ use super::arrays::{Array, Pick, Stage};
 use super::cases::once;
 use super::casts::Cast;
 use super::compared::MAX_PIECES;
-use super::fields::sort;
+use super::fields::{named_as, sort};
 use super::floats::{Nature, worked};
 use super::functions::LEVELS;
 use super::names::Found;
@@ -777,7 +777,7 @@ impl Lowerer<'_> {
         };
         let outer = std::mem::take(&mut scope.before);
         let place = scope.place();
-        let element = match (value, &self.attr_at(scope.ty, place).what) {
+        let element = match (value, named_as(&self.attr_at(scope.ty, place).what)) {
             (Some(value), _) => (slot(value), num(0)),
             (None, What::Magic(fixed)) => {
                 let size = fixed.len() as i64;

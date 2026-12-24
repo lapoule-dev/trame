@@ -117,8 +117,7 @@ impl<'a> Lowerer<'a> {
                     through.next();
                     Some(cast).filter(|cast| self.reads(ty, place, *cast))?
                 }
-                (None, What::User { path, .. }) => self.find_type(ty, path)?,
-                _ => return None,
+                (None, what) => self.type_of(ty, what)?,
             };
         }
         Some((ty, field(ty, last)?))
@@ -193,10 +192,10 @@ impl<'a> Lowerer<'a> {
     /// it is named.
     fn held(&self, owner: usize, field: usize, of: Expr) -> Option<Found> {
         let what = &self.attr_at(owner, field).what;
-        match (sort(what), what) {
-            (_, What::User { .. }) => Some(Found::Structure(self.read_by(owner, field)?, Some(of))),
-            (Some("a structure"), _) => Some(Found::Choice(owner, field, of)),
-            _ => None,
+        match (self.read_by(owner, field), what) {
+            (Some(ty), _) => Some(Found::Structure(ty, Some(of))),
+            (None, What::User { .. }) => None,
+            _ => (sort(what) == Some("a structure")).then_some(Found::Choice(owner, field, of)),
         }
     }
 
@@ -248,10 +247,17 @@ impl<'a> Lowerer<'a> {
         self.type_of(ty, &self.attr_at(ty, field).what)
     }
 
-    /// The type of the structure that is read, named from this type.
+    /// The type of the structure that is read, named from this type: that
+    /// of a choice whose types are all the same one, whatever they are
+    /// handed.
     pub(super) fn type_of(&self, ty: usize, what: &What) -> Option<usize> {
         match what {
             What::User { path, .. } => self.find_type(ty, path),
+            What::Switch(choice) => {
+                let mut all = choice.cases.iter().map(|(_, what)| self.type_of(ty, what));
+                let first = all.next()??;
+                all.all(|next| next == Some(first)).then_some(first)
+            }
             _ => None,
         }
     }

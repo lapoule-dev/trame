@@ -56,7 +56,7 @@ use super::characters::{NOT_A_NUMBER, number};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, encoded};
 use super::divisions::under;
-use super::fields::nothing;
+use super::fields::{named_as, nothing};
 use super::instances::circular;
 use super::later::IN_THE_END;
 use super::once::either;
@@ -262,7 +262,7 @@ impl Lowerer<'_> {
 
     /// What a field reads: `one` for a single element of it.
     fn sort_read(&self, ty: usize, attr: &Attr, one: bool) -> Sort {
-        let sort = match &attr.what {
+        let sort = match named_as(&attr.what) {
             What::Bytes | What::Magic(_) => Sort::Bytes,
             What::Str { .. } => Sort::Text,
             what => self.type_of(ty, what).map_or(Sort::Other, Sort::Structure),
@@ -777,7 +777,7 @@ impl Lowerer<'_> {
         let Some((ty, attr)) = self.read_here(scope, expr) else {
             return self.element_place(scope, expr);
         };
-        let from = match &attr.what {
+        let from = match named_as(&attr.what) {
             What::Magic(fixed) => {
                 let written = Recipe::of(Piece::Const(fixed.clone()));
                 return Some((self.made(scope, written), None));

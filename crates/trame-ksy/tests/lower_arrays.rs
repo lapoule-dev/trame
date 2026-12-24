@@ -1241,7 +1241,7 @@ types:
       switch-on: n
       cases:
         1: piece
-        2: piece
+        2: u1
     repeat: expr
     repeat-expr: 2
   - id: strings
