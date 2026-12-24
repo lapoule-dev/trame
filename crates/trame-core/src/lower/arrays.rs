@@ -146,11 +146,12 @@ impl<'a> Lowerer<'a> {
         with: impl FnOnce(&mut Self, &mut Scope, &Expr) -> T,
     ) -> Option<T> {
         let (of, mut frame) = scope.home.take().expect("an element read again");
+        let owner = scope.ty;
+        scope.swap(&mut frame);
         let written = match &of {
             None => Some(expr.clone()),
-            Some(of) => self.rebased(scope.ty, of, expr),
+            Some(of) => self.rebased(scope, owner, of, expr),
         };
-        scope.swap(&mut frame);
         // It runs where the element is, not before the field being written.
         let ahead = std::mem::replace(&mut scope.ahead, false);
         let value = match written {
@@ -655,7 +656,7 @@ impl<'a> Lowerer<'a> {
             InstanceBody::Value { .. } => None,
         });
         let io = match (io, &array.of) {
-            (Some(io), Some(of)) => match self.rebased(array.owner, of, io) {
+            (Some(io), Some(of)) => match self.rebased(scope, array.owner, of, io) {
                 Some(io) => Some(io),
                 None => return self.bad(scope, UNNAMED),
             },
