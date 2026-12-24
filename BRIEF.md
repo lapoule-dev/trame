@@ -440,7 +440,8 @@ costs little beyond it, and does not change the order of work.
 Decision of the maintainer (2026-12-24): the judge is the most important
 part of the project. Its design is worked out with the maintainer before
 any of it is started. What this section says is what that work starts from,
-and not a specification to implement.
+and not a specification to implement. Proposals for it are in section 14,
+point 110.
 
 One implementation, used by every search. Search code never computes its own
 score. The judge is **frozen before any search work starts** (end of M2) and
@@ -4660,6 +4661,78 @@ Raised by the decision on what parsing gives (5.9):
     - points 13 (who may write to the shared cache) and 14 (one version of
       Cranelift for one run) are to be settled before a compiled format
       goes from one host to another.
+110. **The design of the judge: proposals (6, 9 and 11).** For the
+    maintainer: nothing here is decided, and section 6 stands as it is
+    until it is. It comes from a study of the literature and of the tools
+    of section 2. The constants are starting points that nothing has
+    tested. The study found no work that shows a cost in bits ranking the
+    true structure of a binary file first with one to five samples: the
+    oracle test of M2 would be the first evidence.
+
+    To settle first, since they change what is ranked or refused:
+    - **the cost is the length of a message that can be decoded (6.2).**
+      Every choice is paid for: constants, references to fields, values of
+      an enumeration, the model of a column, each use of a shared
+      structure. A decoder written for the tests builds the files again
+      from the bits that were charged, and from nothing else. Elias-gamma
+      is kept for small integers: it takes 63 bits for `2^31`;
+    - **`Opaque` is priced by a stronger model (6.2).** Against order-0
+      bytes, a structure with no meaning can win on plain text, by
+      catching what a byte says of the next. Proposed: a small mixture of
+      raw bytes and orders 0 to 2, the same for `Opaque`, `bytes(n)` and
+      strings, so that calling text text costs nothing more;
+    - **columns of integers are priced as numbers (6.2)**, by value and by
+      difference, beside the models by byte. A raw model bounds what a
+      column of random bytes can cost;
+    - **`L(trials)` leaves the ranking (6.2).** Inherited by lineage, it
+      gives one structure two costs, according to how it was found, and
+      forgets the trials of the lineages that were dropped. If the code of
+      structures is a complete prefix code, fixed before the files are
+      seen, `L(structure)` already pays for the choice among them. That
+      code is not written, so this is not verified. If it is not complete:
+      `log2(M)` for a budget of `M` candidates declared before the search,
+      the same for all. The ledger stays, as a measure of effort;
+    - **gate 3 (6.1, point 11)** is dropped once `Opaque` has its stronger
+      model, and a structure is claimed only if it saves a least number of
+      bits over everything opaque; or it is kept, and compares with a
+      reference frozen with the judge, never with a competitor;
+    - **a relation is accepted on the bits it saves (6.3)**, over the best
+      other model of its column, its own expression and constants paid.
+      Proposed: at least `7 + log2(T)` bits, for `T` target fields tried.
+      The margin of 4 bits bounds the risk by target, at 1 in 16: over 50
+      fields that depend on nothing, that allows about 3 false relations.
+      And `N * h` takes two counters of the same step for a proof.
+
+    To settle before the judge is frozen:
+    - **gate 4 (6.1)** says which fields and relations it exercised, and
+      "not tested" when there was nothing to change. It does not see a
+      relation that the structure leaves out, a length kept as a plain
+      integer before bytes that run to the end: the cost has to;
+    - **held-out data (6.4)** is a whole file, or a block of records that
+      follow each other, chosen before the search. It is opened once, for
+      the last few candidates, to confirm and not to rank. Of 16 records,
+      1 in 5 hides 3: too few to conclude anything;
+    - **the cost by byte (6.2, 8.3, point 10)** guides the search. A child
+      of a crossover is priced again as a whole;
+    - **confidence (6.5)** comes from the distance in bits to the best
+      structure that disagrees, calibrated by family of formats, and may
+      be "undecided";
+    - **null files (6.6, 9)** also have low entropy, long runs of zeros,
+      and columns of real files shifted against each other;
+    - **the oracle test (11, M2)** asks that no structure that is not
+      equivalent to the true one be clearly cheaper. What is equivalent is
+      decided before the costs are seen. To the decoys are added those a
+      small search finds by minimising the cost of this very judge, which
+      asks whether such a search is allowed before the freeze;
+    - **the thresholds of M2** say whether they are observed or
+      demonstrated. With 95 % confidence (exact binomial bound, one-sided,
+      independent cases), 27 formats of 30 demonstrate 76 %, not 90 %; 20
+      families without a failure demonstrate 86 %, and it takes 29 for
+      90 %; 996 null files of 1,000 demonstrate 99 %.
+
+    The order proposed: these choices; a slow and simple calculator; its
+    decoder; the gates; the acceptance of relations; the exam; then the
+    fast version, which gives the same costs to the bit; then the freeze.
 
 ## 15. References
 
@@ -4675,6 +4748,13 @@ The research behind this brief is summarised in
   https://www.usenix.org/system/files/conference/woot18/woot18-paper-kleber.pdf
 - LearnPADS, POPL 2008:
   https://www.cs.princeton.edu/~dpw/papers/learningpopl08-final.pdf
+- Minimum Description Length Revisited, 2019: https://arxiv.org/abs/1908.08484
+- The Minimum Description Length Principle for Pattern Mining, a survey, 2020:
+  https://arxiv.org/abs/2007.14009
+- Tutorial on Practical Prediction Theory for Classification, JMLR 2005:
+  https://jmlr.org/papers/v6/langford05a.html
+- Generalization in Adaptive Data Analysis and Holdout Reuse, 2015:
+  https://arxiv.org/abs/1506.02629
 - Checksum synthesis, PLAS 2020:
   https://www.eecs.tufts.edu/~chandler/checksums2020.pdf
 - DP-Reverser, USENIX Security 2022:
