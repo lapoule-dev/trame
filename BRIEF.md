@@ -437,6 +437,11 @@ costs little beyond it, and does not change the order of work.
 
 ## 6. The judge
 
+Decision of the maintainer (2026-12-24): the judge is the most important
+part of the project. Its design is worked out with the maintainer before
+any of it is started. What this section says is what that work starts from,
+and not a specification to implement.
+
 One implementation, used by every search. Search code never computes its own
 score. The judge is **frozen before any search work starts** (end of M2) and
 changes afterwards only through a recorded decision and a re-run of the oracle
