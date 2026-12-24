@@ -700,6 +700,14 @@ const WHOLES: &[Whole] = &[
         given: ("z", "122"),
     },
     Whole {
+        name: "string made of where it was first asked for",
+        seq: r#"  - {id: v, size: ve.length - 1}
+  - {id: z, size: 've == "b20" ? 3 : 1'}"#,
+        types: "",
+        instances: r#"  ve: {value: '"b" + _io.pos.to_s'}"#,
+        given: ("z", r#""78777a""#),
+    },
+    Whole {
         name: "index_of in bytes made",
         seq: r#"  - {id: z, size: '(s + "bc").to_b("ASCII").index_of(99)'}"#,
         types: "",

@@ -307,7 +307,7 @@ impl Lowerer<'_> {
         };
         // A constant that is named or made, as it would be written.
         let named = |side: &Expr| match self.text_named(scope, side, ALIASES)? {
-            Named::Fixed(fixed) if Fixed::of(side).is_none() && !self.has_an_if(scope, side) => {
+            Named::Fixed(fixed) if Fixed::of(side).is_none() && !self.has_its_own(scope, side) => {
                 Some(literal(fixed))
             }
             _ => None,
