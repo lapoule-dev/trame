@@ -5,7 +5,7 @@
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, Rule};
+use trame_core::plan::{self, Rule, most_steps, run_bounded};
 use trame_ksy::import::import;
 
 fn library(source: &str) -> Library {
@@ -30,6 +30,13 @@ fn found(lowered: &Lowered, input: &[u8]) -> String {
         out.push_str(&format!("; {left}"));
     }
     out
+}
+
+/// How many steps reading these bytes takes.
+fn steps(lowered: &Lowered, input: &[u8]) -> u64 {
+    let (answer, _, steps) = run_bounded(&lowered.plan, input, most_steps(input.len()));
+    assert!(answer.unwrap().is_some());
+    steps
 }
 
 fn rule<'a>(lowered: &'a Lowered, name: &str) -> &'a Rule {
@@ -179,5 +186,162 @@ types:
     for (which, sum) in [(1, 3 + 1), (3, 5 + 2)] {
         let input = [&[which, 3, 1, 5, 2][..], &[b'x'; 20]].concat();
         assert_eq!(all(&found(&plan, &input), "x"), ["78".repeat(sum)]);
+    }
+}
+
+/// Elements of `size` bytes each, then the one that `which` counts is asked
+/// for how long `x` is.
+fn sized(size: &str) -> String {
+    format!(
+        "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: len
+    type: u1
+  - id: sizes
+    type: u1
+    repeat: expr
+    repeat-expr: 3
+  - id: items
+    size: '{size}'
+    type: item
+    repeat: expr
+    repeat-expr: n
+  - id: which
+    type: u1
+  - id: x
+    size: items[which].v
+types:
+  item:
+    seq:
+      - id: v
+        type: u1
+"
+    )
+}
+
+#[test]
+fn an_element_of_one_size_is_found_by_its_place() {
+    let plan = lowered(&sized("len + 1"));
+    let of = |which: u8| {
+        let mut input = vec![100, 2, 9, 9, 9];
+        (0..100).for_each(|at| input.extend([at % 7, 0xee, 0xee]));
+        input.push(which);
+        input.extend([b'x'; 7]);
+        let data = found(&plan, &input);
+        assert_eq!(all(&data, "x"), ["78".repeat(usize::from(which % 7))]);
+        steps(&plan, &input)
+    };
+    // Whichever it is, none before it is read again.
+    assert_eq!(of(0), of(7));
+    assert_eq!(of(1), of(99));
+    // Who asks for one from elsewhere is handed where they are, how many
+    // there are and their size, and not where the stream ends.
+    let inside = sized("len + 1").replace("    size: items[which].v\n", "    type: asks\n");
+    let asks = "  asks:
+    seq:
+      - id: long
+        size: _parent.items[_parent.which].v
+";
+    let plan = lowered(&format!("{inside}{asks}"));
+    let data = found(&plan, b"\x02\x01\x09\x09\x09\x03\xee\x02\xee\x01abc");
+    assert_eq!(all(&data, "long"), ["6162"]);
+    assert_eq!(rule(&plan, "t::asks").params, 4);
+}
+
+#[test]
+fn bytes_and_strings_of_one_size_are_found_by_their_place() {
+    for sort in ["", "    type: str\n    encoding: ASCII\n"] {
+        let source = format!(
+            "
+meta:
+  id: t
+seq:
+  - id: n
+    type: u1
+  - id: len
+    type: u1
+  - id: items
+    size: len + 1
+    repeat: expr
+    repeat-expr: n
+{sort}  - id: which
+    type: u1
+  - id: key
+    size: len + 1
+{sort}  - id: same
+    type: u1
+    if: items[which] == key
+"
+        );
+        let plan = lowered(&source);
+        let of = |which: u8, key: [u8; 3]| {
+            let mut input = vec![100, 2];
+            (0..100).for_each(|at| input.extend([b'a' + at % 7, b'-', b'-']));
+            input.push(which);
+            input.extend(key);
+            input.push(5);
+            let there = !all(&found(&plan, &input), "same").is_empty();
+            (there, steps(&plan, &input))
+        };
+        // Whichever it is, none before it is read again.
+        assert_eq!(of(0, *b"a--"), of(98, *b"a--"), "{sort}");
+        assert_eq!(of(1, *b"a--"), of(99, *b"a--"), "{sort}");
+        assert!(of(98, *b"a--").0 && !of(99, *b"a--").0, "{sort}");
+    }
+}
+
+#[test]
+fn an_element_of_one_size_that_asks_the_one_before_it_is_read_after_it() {
+    let source = sized("3")
+        .replace(
+            "type: item\n",
+            "type: 'item(_index > 0 ? items[_index - 1].sum : 0)'\n",
+        )
+        .replace("items[which].v", "items[which].sum");
+    let types = "types:
+  item:
+    params:
+      - id: before
+        type: u1
+    instances:
+      sum:
+        value: before + v
+";
+    let plan = lowered(&source.replace("types:\n  item:\n", types));
+    for (which, sum) in [(0, 1), (1, 3), (2, 6), (3, 10)] {
+        let mut input = vec![4, 9, 9, 9, 9];
+        (1..5).for_each(|v| input.extend([v, 0xee, 0xee]));
+        input.push(which);
+        input.extend([b'x'; 12]);
+        assert_eq!(all(&found(&plan, &input), "x"), ["78".repeat(sum)]);
+    }
+}
+
+#[test]
+fn an_element_whose_size_changes_is_read_after_those_before_it() {
+    // By the round, by another array, by where the stream is.
+    for (size, sizes) in [
+        ("_index + 1", [1, 2, 3]),
+        ("sizes[_index]", [2, 1, 4]),
+        ("4 - _io.pos % 2", [3, 4, 4]),
+        ("4 - (_io.pos + _index) % 2", [3, 3, 3]),
+    ] {
+        let plan = lowered(&sized(size));
+        for which in 0..3u8 {
+            let mut input = vec![3, 9, 2, 1, 4];
+            for (at, size) in (1..).zip(sizes) {
+                input.push(at);
+                input.extend(vec![0xee; size - 1]);
+            }
+            input.push(which);
+            input.extend([b'x'; 7]);
+            let data = found(&plan, &input);
+            let long = usize::from(which) + 1;
+            assert_eq!(all(&data, "x"), ["78".repeat(long)], "{size}: {data}");
+        }
     }
 }
