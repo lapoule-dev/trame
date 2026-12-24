@@ -1267,8 +1267,8 @@ Raised by the decision on what parsing gives (5.9):
     bound on its work, the same in both engines. A long list read through
     instances, sound and with no loop, also ends at the limit of depth.
     The bound is there (point 48): those 21 bytes now take milliseconds.
-    The structure that holds itself and the long list still end at the
-    limit of depth.
+    A structure that holds itself is now read once, and what is too deep
+    of a long list is left out: point 104.
 37. **Compiled units on disk (5.8, step 6 of 11.1).** As built, to
     confirm. A store is a directory with one file for each unit: its
     machine code and its tables, under a name that is the hash of the key
@@ -1679,8 +1679,8 @@ Raised by the decision on what parsing gives (5.9):
     - a float held in four bytes is compared as four bytes; bytes that
       are not text in the encoding said count as a value found.
 
-    A fault of trame that the suite shows, to fix: an instance of the
-    type's own type is read without end (point 36, decided). Three
+    A fault of trame that the suite showed, fixed: an instance of the
+    type's own type was read without end (points 36 and 104). Three
     others are fixed: the padding of bytes and strings was cut before
     the terminator was looked for, where Kaitai looks for the terminator
     first, and a string in UTF-16 ended at one zero byte, not at two
@@ -1920,7 +1920,8 @@ Raised by the decision on what parsing gives (5.9):
       plan may be deeper than the one with no field: where an engine
       gives up on it, the file is checked by the plan with no field, as
       before, and the command says that what was left out is not told.
-      One file of the corpus does: the journal of systemd;
+      One file of the corpus did, the journal of systemd, until point
+      104;
     - **Chosen.** A repeated instance whose elements an expression names
       is asked, whoever names it. A description with no sequence, whose
       instances nothing asks for, matches any file and reads no byte of
@@ -1929,13 +1930,11 @@ Raised by the decision on what parsing gives (5.9):
       in a way that cannot be left out`: no description of the gallery or
       of the suite meets it;
     - **Left as it was.** An instance that reads itself (`cast_to_top`
-      in the suite, `iso9660` in the corpus) still takes the engines to
-      their limit of depth: giving up is an error and not a failure, so
-      it cannot be caught as one. It needs the engines to notice a rule
-      entered again at the same place, or to turn too deep inside a tried
-      instance into a failure. An instance with no position (13 in the
-      gallery, none in the suite) is still read in no file: where it
-      would be read is not in the guide;
+      in the suite, `iso9660` in the corpus) took the engines to their
+      limit of depth: it is now found to be what is being read, and one
+      that passes a bound is left out (point 104). An instance with no
+      position (13 in the gallery, none in the suite) was read in no file:
+      point 65 has them now;
     - **Not held by a test.** The corpus read compares what checking
       left out with what writing the data left out. No input was found
       on which they differ, so nothing shows that the comparison is
@@ -4405,6 +4404,51 @@ Raised by the decision on what parsing gives (5.9):
     bytes or a string handed to a function given to the library, unless
     the description writes them. Kaitai reads all of these; the last two
     come next.
+104. **Instances without end, and what passes a bound of a run (5.2, 5.6,
+    points 36, 48 and 52).** As built in `plan/same.rs`, `plan/bound.rs`,
+    `lower/again.rs` and `lower/endless.rs`, to confirm. Kaitai reads an
+    instance when it is asked for; trame reads them all, so a structure
+    that holds itself had no end, and a long list ended the run.
+
+    - **A structure that is being read is not read again.** An instance
+      whose type may lead back to itself first asks whether what it would
+      read is being read around it: the same type, in the same byte order,
+      at the same place of the same stream, in a view of the same size,
+      handed the same values. It then reads nothing, an expression that
+      asks something of it asks that structure, and the data has the way
+      to it: `{"path":"node/then"}`.
+    - **An instance that passes a bound is left out**, and why is told: it
+      is nested too deep, reading it takes too many steps, decodes too
+      many bytes, or what reads its type gave up. The file matches. Where
+      something that the file needs passes a bound, it is still an error.
+    - **What is tried has steps and room of its own**, as many as the rest
+      of the file: it takes nothing from what the file needs, and a run
+      takes at most twice what it took. Once they are spent, each
+      instance that comes after and asks for a step is left out.
+    - Checking and parsing leave out the same instances, in both engines.
+
+    So a list of 5000 nodes, each an instance of the one before, is not
+    read whole: 145 nodes are, and the next is left out.
+
+    Chosen by the worker, to confirm:
+    - `_parent` does not tell two structures apart, unless a value of it
+      is asked for;
+    - the outermost structure is known to be the same as one that reads
+      its type again only when it knows, where it starts, all that this
+      one would be handed. Otherwise it is read once more, and what is
+      inside that one is found;
+    - a structure that is found and is not what `valid` wants of the
+      instance is no match, and is not read again;
+    - an instance with no position that follows one that was found is left
+      out: where the stream would stand is not known;
+    - the ways written in the data take 4 MiB, and 256 bytes for each byte
+      and each field of the file, at most: past that the data is an error.
+
+    **Not found to be the same**, and so read until a bound: a repeated
+    instance, as where its elements end is not known before they are read;
+    one in decoded bytes, or handed bytes or a string that are made, as
+    each time makes a stream of its own; a type that comes back to itself
+    through another description that reads it as an opaque type.
 
 ## 15. References
 

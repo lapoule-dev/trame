@@ -225,7 +225,8 @@ pub struct Streams {
 
 impl Streams {
     /// Those of a run over an input of `len` bytes, which may hold `most`
-    /// bytes, and as many for what is tried ([`Streams::turn`]). The input takes the addresses up to `len`, the end included.
+    /// bytes, and as many for what is tried ([`Streams::turn`]). The input
+    /// takes the addresses up to `len`, the end included.
     pub fn new(len: usize, most: u64) -> Streams {
         Streams {
             list: Vec::new(),
