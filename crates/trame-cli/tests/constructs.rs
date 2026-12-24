@@ -1976,6 +1976,13 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("w", "120"),
     },
+    Whole {
+        name: "name that is a boolean",
+        seq: "  - {id: on, type: yes}\n",
+        types: "  true: {seq: [{id: off, type: u1}]}\n",
+        instances: "",
+        given: ("true", r#"{"false":122}"#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.

@@ -247,7 +247,7 @@ types:
     params:
       - {id: base, type: u1}
       - {id: place, type: u1}
-      - {id: on, type: b1}
+      - {id: 'on', type: b1}
     seq:
       - {id: x, type: u1}
     instances:
@@ -720,7 +720,7 @@ types:
   part:
     params:
       - {id: list, type: bytes}
-      - {id: on, type: b1}
+      - {id: 'on', type: b1}
       - {id: kind, type: u1, enum: k}
     seq:
       - {id: x, type: u1}

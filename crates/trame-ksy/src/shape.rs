@@ -119,10 +119,12 @@ fn short(text: &str) -> String {
     }
 }
 
-/// A key as YAML compares it: two ways to write one number are one key.
+/// A key as YAML compares it: two ways to write one number, or one boolean,
+/// are one key.
 #[derive(PartialEq, Eq, Hash)]
 enum Key<'y> {
     Number(i128),
+    Boolean(bool),
     Text(&'y str),
 }
 
@@ -174,7 +176,11 @@ impl<'y> Shape<'y> {
         for (key, value) in value.pairs() {
             if let Some(scalar) = key.scalar() {
                 let number = scalar.plain.then(|| whole(&scalar.text)).flatten();
-                let same = number.map_or(Key::Text(&scalar.text), Key::Number);
+                let same = match (number, yaml_boolean(key)) {
+                    (Some(number), _) => Key::Number(number),
+                    (_, Some(boolean)) => Key::Boolean(boolean),
+                    _ => Key::Text(&scalar.text),
+                };
                 match first.get(&same) {
                     Some(line) => self.slips.push(Slip {
                         at: None,
@@ -196,7 +202,7 @@ impl<'y> Shape<'y> {
             return self.wanted("a mapping", node);
         };
         for (key, value) in pairs {
-            match key.text() {
+            match key.word() {
                 Some(text) => self.under(Step::Key(text), key.line(), |shape| {
                     look(shape, text, value);
                 }),
@@ -234,7 +240,7 @@ impl<'y> Shape<'y> {
 
     /// The text of a value, told and nothing when there is none.
     fn text(&mut self, wanted: &str, value: &'y Yaml) -> Option<&'y str> {
-        let text = value.text().filter(|_| !is_null(value));
+        let text = value.word().filter(|_| !is_null(value));
         if text.is_none() {
             self.wanted(wanted, value);
         }

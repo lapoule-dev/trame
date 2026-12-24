@@ -112,7 +112,7 @@ fn with_arguments(before: &str, args: &str, rest: &str) -> String {
 const TYPES: &str = "
   flags:
     seq:
-      - {id: on, type: b1}
+      - {id: 'on', type: b1}
       - {id: named, type: b1, enum: yes_no}
       - {id: two, type: b2}
       - {id: rest, type: b4}
@@ -312,7 +312,7 @@ fn a_condition_is_one_through_what_holds_or_hands_it() {
     let source = described(
         "
 seq:
-  - {id: on, type: b1}
+  - {id: 'on', type: b1}
   - {id: inner, type: inner}
 types:
   inner:

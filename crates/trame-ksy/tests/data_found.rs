@@ -78,7 +78,7 @@ instances:
   number: {value: big - 1}
   half: {value: 0.5}
   single: {value: 'singles[0]'}
-  yes: {value: 'true'}
+  'yes': {value: 'true'}
   named: {value: 1, enum: kind}
   list: {value: '[1000, 2]'}
   lists: {value: '[[1000], [2000, 3]]'}

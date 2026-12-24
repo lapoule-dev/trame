@@ -231,10 +231,10 @@ fn place_of_import(doc: &Yaml, written: &str) -> Option<String> {
     let imports = doc.get("meta")?.get("imports")?;
     let mut steps = vec![Step::Key("meta"), Step::Key("imports")];
     // One alone is not in a list.
-    if imports.text() != Some(written) {
+    if imports.word() != Some(written) {
         let mut items = imports.items().iter();
         steps.push(Step::Item(
-            items.position(|one| one.text() == Some(written))?,
+            items.position(|one| one.word() == Some(written))?,
         ));
     }
     Some(path(&steps))
@@ -289,7 +289,7 @@ fn place(doc: &Yaml, steps: &[typing::Step]) -> (String, usize) {
                 .iter()
                 .find(|(name, _)| name.text() == Some(key)),
             typing::Step::Name(key) => {
-                let named = |(name, _): &&(Yaml, Yaml)| name.text() == Some(key);
+                let named = |(name, _): &&(Yaml, Yaml)| name.word() == Some(key);
                 node.pairs().iter().find(named)
             }
             typing::Step::Entry(index, _) => node.pairs().get(*index),
@@ -306,7 +306,7 @@ fn place(doc: &Yaml, steps: &[typing::Step]) -> (String, usize) {
             break;
         };
         (node, line) = (value, key.line());
-        at.push(Step::Key(key.text().unwrap_or_default()));
+        at.push(Step::Key(key.word().unwrap_or_default()));
     }
     (path(&at), line)
 }

@@ -2871,7 +2871,7 @@ meta:
 seq:
   - id: x
 {lines}
-  - id: no
+  - id: 'no'
     size: 1
     if: not ({condition})
 "

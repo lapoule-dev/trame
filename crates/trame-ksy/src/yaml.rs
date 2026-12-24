@@ -62,6 +62,19 @@ impl Yaml {
         self.scalar().map(|s| s.text.as_str())
     }
 
+    /// The text of a scalar that is a name: one that YAML makes a boolean
+    /// is `true` or `false`, whatever it is written as. A field whose `id`
+    /// is `on` is named `true`, as in Kaitai.
+    pub fn word(&self) -> Option<&str> {
+        let scalar = self.scalar()?;
+        let boolean = scalar.plain.then(|| scalar::boolean(&scalar.text));
+        Some(match boolean.flatten() {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => &scalar.text,
+        })
+    }
+
     /// Items of a sequence; empty for anything else.
     pub fn items(&self) -> &[Yaml] {
         match self {
@@ -157,12 +170,12 @@ fn merges(key: &Yaml) -> bool {
 
 /// A key as it is compared with another: `1` is a number, and with quotes a
 /// text.
-type Word = (bool, String);
+type Same = (bool, String);
 
-fn word(key: &Yaml) -> Option<Word> {
-    let key = key.scalar()?;
-    let is_text = !key.plain || scalar::plain(&key.text) == Plain::Text;
-    Some((is_text, key.text.clone()))
+fn same(key: &Yaml) -> Option<Same> {
+    let scalar = key.scalar()?;
+    let is_text = !scalar.plain || scalar::plain(&scalar.text) == Plain::Text;
+    Some((is_text, key.word()?.to_string()))
 }
 
 /// The pairs of a mapping, with those of the mappings under `<<` where it
@@ -176,14 +189,14 @@ fn merged(pairs: Vec<(Yaml, Yaml)>) -> Result<Vec<(Yaml, Yaml)>, Yaml> {
     // Where each key stands, and whether it was merged: it is until the
     // mapping writes it.
     let mut all: Vec<(Yaml, Yaml)> = Vec::new();
-    let mut known: HashMap<Word, (usize, bool)> = HashMap::new();
+    let mut known: HashMap<Same, (usize, bool)> = HashMap::new();
     for (key, value) in pairs {
         if !merges(&key) {
-            match word(&key).and_then(|word| known.get_mut(&word)) {
+            match same(&key).and_then(|same| known.get_mut(&same)) {
                 Some((at, merged @ true)) => (all[*at], *merged) = ((key, value), false),
                 _ => {
                     let at = (all.len(), false);
-                    word(&key).map(|word| known.entry(word).or_insert(at));
+                    same(&key).map(|same| known.entry(same).or_insert(at));
                     all.push((key, value));
                 }
             }
@@ -198,11 +211,11 @@ fn merged(pairs: Vec<(Yaml, Yaml)>) -> Result<Vec<(Yaml, Yaml)>, Yaml> {
                 return Err(key);
             };
             for pair in pairs {
-                let Some(word) = word(&pair.0) else {
+                let Some(same) = same(&pair.0) else {
                     all.push(pair);
                     continue;
                 };
-                if let Entry::Vacant(place) = known.entry(word) {
+                if let Entry::Vacant(place) = known.entry(same) {
                     place.insert((all.len(), true));
                     all.push(pair);
                 }
@@ -437,6 +450,7 @@ mod tests {
             ("<<: *x, a: 9, a: 8", "{a: 9, b: 2, a: 8}"),
             // `1` and `'1'` are two keys, `a` and `'a'` are one.
             ("<<: {1: x, a: y}, '1': 7, 'a': 8", "{1: x, 'a': 8, '1': 7}"),
+            ("<<: {on: x}, yes: y, 'on': z", "{yes: y, 'on': z}"),
             ("<<: {[1]: x}, <<: {[2]: y}", "{[1]: x, [2]: y}"),
             // With quotes it is a key as another.
             ("'<<': *x", "{'<<': {a: 1, b: 2}}"),
