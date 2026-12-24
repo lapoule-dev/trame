@@ -3818,6 +3818,35 @@ Raised by the decision on what parsing gives (5.9):
     float between 2^63 and 2^64 is no integer (`to_i`); a shift by 64 and
     more uses six bits of its count; a size past 2^64 is what is left of
     it.
+88. **Every construct of Kaitai, tried (5.2, point 81).** The grammar that
+    the compiler of Kaitai accepts was read on 2026-12-23 (revision
+    `469a5bcb` of `kaitai_struct_compiler`): the keys of a description,
+    its types, the operators and the methods of its expressions, its
+    special names, its 35 encodings. Each construct is a small
+    description of `crates/trame-cli/tests/constructs.rs`, over the same
+    bytes, with the value it gives. An expression is tried twice: in the
+    data, and where a plan decides with it.
+
+    Of 598 cases, 472 hold. The 126 others are the list `GAPS` of that
+    file, by name, and the test fails when the list says more or less than
+    what is missing. No case gives a wrong value: each gap is refused by
+    name, or told. They are few families:
+    - **a string or bytes as a value** in a plan: given to a type as a
+      parameter, made and then asked something, chosen by a condition,
+      the least and the greatest of strings, a case or a `valid` that is
+      not a constant. A plan keeps numbers only;
+    - **encodings**: 26 of the 35 of Kaitai's list, and four outside it
+      that its languages read;
+    - **methods and syntax that the user guide does not have**: `to_b`,
+      `index_of`, the remainder of a float, two strings side by side,
+      `.5`, `_on`, `ks-zero-copy-substream`;
+    - **the stream of another structure**: an instance that reads bytes
+      decoded for it, `_io.pos` and `_io.eof` in the data.
+
+    What these cases do not show, known from the test suite and the
+    gallery: an instance read when it is asked for (point 36), opaque
+    types (point 84), a rule that keeps more than 32 values, and the
+    descriptions that Kaitai refuses and trame accepts (point 44).
 
 ## 15. References
 
