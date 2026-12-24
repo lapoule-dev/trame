@@ -28,6 +28,7 @@ gives no other date.
 | Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
 | Writing files back comes once the optimised cores are ready for reading, as fast as can be, and before discovery (2026-12-24; on 2026-12-23 it was put off) | 11.1, 11.3 |
 | The judge is the most important part: its design is worked out with the maintainer before it is started (2026-12-24) | 6 |
+| The cost that the judge gives is the size of a real message, not only a formula (2026-12-24) | 6.2 |
 | Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
 | A `process` written outside the description is accepted in Rust (2026-12-23) | point 84 |
 | Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |

@@ -2,9 +2,10 @@
 
 A working document, opened on 2026-12-24. The maintainer decided that the
 judge is the most important part of the project and that its design is worked
-out together before any of it is started. **Nothing here is decided.** Each
-question has a proposal, there to be discussed. What is agreed goes into
-section 6 of the brief (`brief/judge.md`), and this file goes away when all of it is settled.
+out together before any of it is started. **Nothing here is decided, except
+where a question says so.** Each has a proposal, there to be discussed. What
+is agreed goes into section 6 of the brief (`brief/judge.md`), and this file
+goes away when all of it is settled.
 
 It brings together two texts: the questions this file was opened with, and
 the proposals of point 110, which came from a study of the
@@ -60,8 +61,12 @@ A formula that adds up bits can forget something, and the search finds what
 it forgets. A real message cannot: if a program gives the files back from the
 message and from nothing else, everything was paid for.
 
-*Proposal:* the cost **is** the size of such a message, structure included.
+**Decided by the maintainer (2026-12-24):** the cost is the size of a real
+message.
 
+*What follows from it, to confirm:*
+
+- The structure is part of the message.
 - Every choice is paid for: constants, references to fields, values of an
   enumeration, the model of a column, each use of a shared structure.
 - The judge is tested by decoding: a decoder written for the tests gives the
