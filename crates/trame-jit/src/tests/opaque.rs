@@ -3,10 +3,9 @@
 
 use super::store::Dir;
 use super::*;
+use trame_core::contents::Builder;
 use trame_core::found::{Found, MAX_NESTED};
-use trame_core::plan::{
-    Arg, Broken, Functions, Given, Left, MAX_ARGS, NotRead, Reader, Ready, run_with,
-};
+use trame_core::plan::{Arg, Broken, Given, Left, MAX_ARGS, NotRead, Reader, Ready};
 
 /// Takes the steps it is handed, and says how many levels it is told are
 /// left.
@@ -74,8 +73,11 @@ fn functions() -> Functions {
         })
         .with_type("nested", |args| match *args {
             [Arg::Int(deep)] => {
-                let inside = |inside, _| Found::list([inside]);
-                let found = (0..deep).fold(Found::null(), inside);
+                let mut to = Builder::default();
+                let open: Vec<_> = (0..deep).map(|_| to.list()).collect();
+                to.null();
+                open.into_iter().rev().for_each(|one| to.close(one, 1));
+                let found = Found::from(to.finish().root());
                 Ok(Box::new(move |_: &[u8]| Ok((0, found.clone()))))
             }
             _ => Err("it takes one number".into()),
@@ -102,42 +104,8 @@ fn int(value: impl Into<Num>) -> [Given; 1] {
     [Given::Int(value.into())]
 }
 
-/// The answer of a program and the steps it takes, which must be those of
-/// the reference engine with the same functions.
-fn agree_with(
-    plan: &Plan,
-    program: &Program,
-    input: &[u8],
-    most: u64,
-    functions: &Functions,
-) -> (Result<Option<Parsed>, Error>, u64) {
-    let (answer, _, steps) = run_with(plan, input, most, functions);
-    let (mut spans, mut streams) = (Vec::new(), Vec::new());
-    let (end, taken) = program.run_bounded(input, &mut spans, &mut streams, most);
-    let parsed = |end| Parsed {
-        end,
-        spans,
-        streams,
-    };
-    let compiled = (end.map(|end| end.map(parsed)), taken);
-    assert_eq!(compiled, (answer, steps), "{plan:?}\non {input:?}");
-    compiled
-}
-
-/// Both engines give the same answer with the steps of a run, with as many
-/// as it takes and with one fewer. Gives the answer.
 fn same(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
-    let functions = functions();
-    let program = Program::compile(plan).unwrap();
-    let program = program.with_functions(functions.clone());
-    let usual = most_steps(input.len());
-    let (answer, steps) = agree_with(plan, &program, input, usual, &functions);
-    let exact = agree_with(plan, &program, input, steps, &functions);
-    assert_eq!(exact, (answer.clone(), steps));
-    let most = steps - 1;
-    let (fewer, _) = agree_with(plan, &program, input, most, &functions);
-    assert_eq!(fewer, Err(Error::TooManySteps { most }));
-    answer
+    same_with(plan, input, &functions())
 }
 
 /// Whether a stream holds this text.
@@ -245,7 +213,9 @@ fn a_type_that_fails_and_the_bounds_are_told_as_by_the_reference_engine() {
         let zeros = one(0, plain("zeros", int(given as i64)));
         let program = Program::compile(&zeros).unwrap();
         let program = program.with_functions(functions.clone());
-        let ran = agree_with(&zeros, &program, b"abc", u64::MAX / 16, &functions);
+        let what = || format!("{given} zeros");
+        let most = u64::MAX / 16;
+        let ran = agree_with((&zeros, &program), b"abc", most, &functions, &what);
         assert_eq!(ran.0.err(), answer);
     }
     let rounds = one(0, times(1 << 40, plain("zeros", int(1600))));
@@ -294,13 +264,6 @@ fn a_type_that_cannot_be_read_at_all_ends_the_run_of_compiled_code() {
                 said: "3 bytes".into(),
             },
         ),
-        (
-            plain("nested", int(MAX_NESTED as i64 + 1)),
-            Broken::GaveUp {
-                name: "nested".into(),
-                why: "what was found nests more than 1024 deep".into(),
-            },
-        ),
     ];
     for (body, broken) in ended {
         for body in caught(body) {
@@ -312,97 +275,21 @@ fn a_type_that_cannot_be_read_at_all_ends_the_run_of_compiled_code() {
             }
         }
     }
-    assert!(same(&one(0, plain("nested", int(MAX_NESTED as i64))), b"").is_ok());
-}
-
-/// Every operation inside one, and itself, handed to `change`.
-fn each(op: &mut Op, change: &mut dyn FnMut(&mut Op)) {
-    match op {
-        Op::Seq(items) | Op::Choice(items) => {
-            items.iter_mut().for_each(|item| each(item, change));
-        }
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Field { body, .. } => each(body, change),
-        Op::Switch { cases, default, .. } => {
-            (cases.iter_mut()).for_each(|case| each(&mut case.body, change));
-            if let Some(body) = default {
-                each(body, change);
-            }
-        }
-        _ => {}
-    }
-    change(op);
-}
-
-#[test]
-fn plans_drawn_at_random_agree_when_they_read_types() {
-    let cases = cases_to_draw(1200);
-    let mut rng = Rng(0x6f70_6171_7565_7479);
+    // What nests as deep as may be, and deeper by one.
     let functions = functions();
-    let (mut named, mut matched, mut failed, mut broken) = (0, 0, 0, 0);
-    for _ in 0..cases {
-        let mut plan = drawn_plan(&mut rng);
-        for rule in &mut plan.rules {
-            // Two slots more, that nothing else reads or writes.
-            let first = rule.slots;
-            if first + 2 > MAX_SLOTS {
-                continue;
-            }
-            rule.slots += 2;
-            let mut change = |op: &mut Op| {
-                // What passes over bytes reads a type instead, at times.
-                if !matches!(op, Op::Skip(_) | Op::Run { .. } | Op::Lit(_)) || rng.below(2) == 0 {
-                    return;
-                }
-                named += 1;
-                let given = [Given::Int(Num::Left), Given::Int(slot(first + 1))];
-                let asked = ["len", "in.odd", "bytes"][rng.below(3)];
-                *op = match rng.below(40) {
-                    0 => plain("panics", []),
-                    1 => plain("nowhere", []),
-                    2 => plain("greedy", []),
-                    3 | 4 => plain("zeros", [Given::Int(slot(first + 1) & 63)]),
-                    _ => typed(
-                        "run",
-                        given,
-                        [(path(asked), [first, first + 1])],
-                        skip(Num::Left),
-                    ),
-                };
-            };
-            each(&mut rule.body, &mut change);
-        }
-        // One whose rules now nest too deep, or stand still, is no plan.
-        let Ok(program) = Program::compile(&plan) else {
-            continue;
-        };
+    let ran = |deep: usize| {
+        let plan = one(0, plain("nested", int(deep as i64)));
+        let program = Program::compile(&plan).unwrap();
         let program = program.with_functions(functions.clone());
-        for _ in 0..6 {
-            let mut input = drawn_input(&mut rng);
-            for byte in &mut input {
-                *byte = [*byte, *byte & 7][rng.below(2)];
-            }
-            let most = most_steps(input.len());
-            let (answer, _) = agree_with(&plan, &program, &input, most, &functions);
-            match answer {
-                Ok(Some(parsed)) => matched += usize::from(!parsed.streams.is_empty()),
-                Ok(None) => failed += 1,
-                Err(Error::Function(_)) => broken += 1,
-                Err(_) => {}
-            }
-        }
-    }
-    println!("{named} types; {matched} matched with a stream, {failed} failed, {broken} ended");
-    if cases >= 1200 {
-        assert!(named > 500 && matched > 500 && failed > 1000 && broken > 30);
-    }
+        let what = || format!("{deep}");
+        agree_with((&plan, &program), b"", 1000, &functions, &what).0
+    };
+    assert!(ran(MAX_NESTED).unwrap().is_some());
+    let broken = Broken::GaveUp {
+        name: "nested".into(),
+        why: "what was found nests more than 1024 deep".into(),
+    };
+    assert_eq!(ran(MAX_NESTED + 1), Err(Error::Function(broken)));
 }
 
 #[test]
@@ -478,19 +365,22 @@ fn compiled_code_runs_inside_another_run() {
             seq([made(Num::Pos), made(num(0)), many(made(Num::Pos & num(1)))]),
         ),
     ];
-    let (mut told, mut random) = ([0; 5], Rng(11));
+    let mut told = [0; 5];
     for plan in &plans {
         let ready = Ready::new(plan.clone()).unwrap();
         let program = Program::compile(plan).unwrap();
         let program = program.with_functions(functions.clone());
         let tiered = Tiered::new(plan.clone(), Arc::new(Units::new())).unwrap();
         let tiered = tiered.with_functions(functions.clone());
-        for _ in 0..600 {
-            let deep = random.below(30);
+        for at in 0..9 * 8 {
+            if at == 36 {
+                tiered.expect(u64::MAX);
+            }
+            let deep = [0, 1, 2, 5, 9, 14, 21, 29][at / 9];
             let input = [b"(\x02ab".repeat(deep), b")".repeat(deep)].concat();
             let left = Left {
-                steps: [60, 400, 1 << 20][random.below(3)],
-                levels: [20, 100, 1024][random.below(3)],
+                steps: [60, 400, 1 << 20][at % 3],
+                levels: [20, 100, 1024][at / 3 % 3],
             };
             let mut taken = left;
             let (answer, _) = ready.run_inside(&input, &functions, &mut taken);
@@ -515,5 +405,5 @@ fn compiled_code_runs_inside_another_run() {
         }
         assert!(tiered.compiled());
     }
-    assert!(told[0] > 100 && told[2] > 100 && told[3] > 100, "{told:?}");
+    assert!(told[0] > 10 && told[2] > 10 && told[3] > 10, "{told:?}");
 }

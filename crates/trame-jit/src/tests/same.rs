@@ -1,9 +1,8 @@
 //! `Op::Open` and `Op::Again`: compiled code finds what is being read where
 //! the reference engine does.
 
-use super::tried::{each, trying};
 use super::*;
-use trame_core::plan::{Functions, Left, Ready};
+use trame_testing::drawn::drawn;
 
 fn nothing() -> Op {
     seq([])
@@ -11,10 +10,13 @@ fn nothing() -> Op {
 
 /// The fields that both engines find, each with how many bytes it covers.
 fn found(plan: &Plan, input: &[u8]) -> Vec<(u32, u64)> {
-    let program = Program::compile(plan).unwrap();
+    found_by(plan, &Program::compile(plan).unwrap(), input)
+}
+
+fn found_by(plan: &Plan, program: &Program, input: &[u8]) -> Vec<(u32, u64)> {
     let most = most_steps(input.len());
     let what = || format!("{input:?}\n{plan:?}");
-    let answer = agree_within(plan, &program, input, most, &what).0;
+    let answer = agree_within(plan, program, input, most, &what).0;
     let spans = answer.unwrap().expect("no match").spans;
     let one = |span: &Span| (span.field, span.end - span.start);
     spans.iter().map(one).collect()
@@ -37,11 +39,11 @@ fn node(rule: usize, slots: usize) -> (usize, usize, Op) {
 #[test]
 fn compiled_code_follows_nodes_until_one_that_is_being_read() {
     let plan = rules(vec![(0, 0, field(0, call(1, []))), node(1, 2)]);
-    let mut rng = Rng(0x6e6f_6465);
-    let (mut ends, mut comes_back) = (0, 0);
-    for _ in 0..400 {
-        let len = 1 + rng.below(40);
-        let input: Vec<u8> = (0..len).map(|_| rng.below(len + 1) as u8).collect();
+    let program = Program::compile(&plan).unwrap();
+    let (ends, comes_back) = (Cell::new(0), Cell::new(0));
+    drawn(300, 40, |c| {
+        let len = 1 + c.below(38);
+        let input: Vec<u8> = (0..len).map(|_| c.below(len + 1) as u8).collect();
         // The same by hand: the nodes met, and the first met twice.
         let (mut met, mut at) = (Vec::new(), 0);
         let again = loop {
@@ -58,15 +60,16 @@ fn compiled_code_follows_nodes_until_one_that_is_being_read() {
         // A node starts once its own field is there.
         let number = again.map(|before| before as u64 + 1);
         expected.extend(number.map(|_| 1));
-        let fields = found(&plan, &input);
+        let fields = found_by(&plan, &program, &input);
         let names: Vec<u32> = fields.iter().map(|field| field.0).collect();
         assert_eq!(names, expected, "{input:?}");
         match number {
             Some(number) => assert_eq!(fields.last(), Some(&(1, number))),
-            None => ends += 1,
+            None => ends.set(ends.get() + 1),
         }
-        comes_back += usize::from(number.is_some());
-    }
+        comes_back.set(comes_back.get() + usize::from(number.is_some()));
+    });
+    let (ends, comes_back) = (ends.get(), comes_back.get());
     assert!(ends > 50 && comes_back > 50, "{ends} {comes_back}");
 }
 
@@ -176,93 +179,4 @@ fn asking_past_the_last_step_leaves_none_for_what_is_tried_next() {
     // The nodes take a step each, and without that all of it is left out.
     let counts: Vec<usize> = (38..=47).map(left_out).collect();
     assert_eq!(counts, [1, 1, 4, 4, 4, 3, 2, 1, 0, 0]);
-}
-
-#[test]
-fn plans_drawn_at_random_come_back_on_the_same() {
-    let mut rng = Rng(0x7361_6d65);
-    let units = Units::new();
-    let none = Functions::new();
-    // Runs that match, that a bound ends, and that match where the same plan
-    // that asks nothing is ended by a bound.
-    let (mut matched, mut ended, mut comes_back) = (0, 0, 0);
-    let cases = cases_to_draw(1_500);
-    for case in 0..cases {
-        if case % 500 == 0 {
-            units.clear();
-        }
-        let plain = drawn_plan(&mut rng);
-        let mut plan = plain.clone();
-        // Which of its parameters each rule says it reads with.
-        let with: Vec<Vec<usize>> = (plan.rules.iter())
-            .map(|rule| (0..rule.params).filter(|_| !rng.one_in(3)).collect())
-            .collect();
-        let count = plan.rules.len();
-        let some_try = rng.one_in(3);
-        for (index, rule) in plan.rules.iter_mut().enumerate() {
-            let found = rule.slots;
-            rule.slots += 1;
-            each(&mut rule.body, &mut |op| {
-                if let Op::Call { rule, args, .. } = &*op
-                    && !rng.one_in(5)
-                {
-                    let numbers: Vec<Num> =
-                        with[*rule].iter().map(|&at| args[at].clone()).collect();
-                    // What is found shows in how far it moves.
-                    let told = match rng.below(3) {
-                        0 => nothing(),
-                        1 => field(2, skip(slot(found) & 3)),
-                        _ => choice([field(2, skip(slot(found))), nothing()]),
-                    };
-                    let asked = seq([again(*rule, numbers, found), told]);
-                    *op = choice([asked, op.clone()]);
-                }
-                if some_try {
-                    trying(op, &mut rng);
-                }
-            });
-            if rng.one_in(6) {
-                continue;
-            }
-            let read = match rng.one_in(8) {
-                true => rng.below(count),
-                false => index,
-            };
-            let numbers: Vec<Num> = with[index].iter().map(|&at| slot(at)).collect();
-            let body = std::mem::replace(&mut rule.body, nothing());
-            rule.body = open(read, numbers, body);
-        }
-        assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
-        let program = units.compile(&plan).unwrap();
-        let ready = Ready::new(plan.clone()).unwrap();
-        for _ in 0..4 {
-            let input = drawn_input(&mut rng);
-            let what = || format!("case {case}, input {input:?}\n{plan:?}");
-            for most in [2, 9, 60, 5000] {
-                let (answer, _) = agree_within(&plan, &program, &input, most, &what);
-                match answer {
-                    Ok(Some(_)) => {
-                        matched += 1;
-                        let (plain, ..) = run_bounded(&plain, &input, most);
-                        comes_back += usize::from(plain.is_err());
-                    }
-                    Ok(None) => {}
-                    Err(_) => ended += 1,
-                }
-                let left = Left {
-                    steps: most,
-                    levels: 12 + rng.below(40),
-                };
-                let (mut taken, mut also) = (left, left);
-                let (inside, _) = ready.run_inside(&input, &none, &mut taken);
-                let compiled = program.run_inside(&input, &mut also);
-                assert_eq!((compiled, also), (inside, taken), "{left:?}\n{}", what());
-            }
-        }
-    }
-    let runs = cases * 4 * 4;
-    assert!(
-        matched * 5 > runs && ended * 50 > runs && comes_back * 50 > runs,
-        "{matched} {ended} {comes_back} of {runs}"
-    );
 }

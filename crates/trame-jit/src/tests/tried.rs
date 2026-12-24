@@ -3,7 +3,7 @@
 
 use super::*;
 use trame_core::found::Found;
-use trame_core::plan::{Broken, Functions, Left, MAX_FIELDS, NotRead, Reader, Ready, run_with};
+use trame_core::plan::{Broken, Given, Left, MAX_FIELDS, NotRead, Reader};
 
 fn nothing() -> Op {
     seq([])
@@ -42,15 +42,14 @@ fn a_call_too_deep_is_given_up_where_the_reference_engine_does() {
     let mut plan = one(1, field(0, seq([lit(b"("), inside])));
     for slots in [1, 16, 17, 40] {
         plan.rules[0].slots = slots;
-        let deepest = (1..600).find(|&count| {
-            let found = found(&plan, &vec![b'('; count], 1 << 20);
-            found.last() == Some(&(2, 0))
-        });
-        let deepest = deepest.unwrap();
+        let fields = found(&plan, &[b'('; 5000], 1 << 20);
+        let deepest = fields.len() - 1;
         assert!((100..300).contains(&deepest), "{slots}: {deepest}");
-        let fields = found(&plan, &vec![b'('; 5000], 1 << 20);
-        assert_eq!(fields.len(), deepest + 1);
         assert_eq!(fields[0], (0, deepest as u64));
+        assert_eq!(fields[deepest], (2, 0));
+        // One fewer is not too deep.
+        let fewer = found(&plan, &vec![b'('; deepest - 1], 1 << 20);
+        assert_eq!(fewer.last(), Some(&(0, 1)), "{slots}");
     }
 }
 
@@ -151,21 +150,32 @@ fn a_field_too_many_and_a_function_that_breaks_end_a_run_that_tries() {
 
 #[test]
 fn what_is_tried_decodes_as_much_as_the_rest_in_compiled_code_too() {
-    let input = vec![b'x'; 1 << 10];
+    let input = [b'x'; 1 << 16];
     let (bound, most) = (most_decoded(input.len()), u64::MAX / 4);
-    // The same bytes decoded again and again, or made: 1 KiB each time.
-    let fits = (bound >> 10) as i64;
-    let xor = || ahead(decode(Decoder::Xor(num(1)), skip(Num::Left)));
-    let made = || make([held(num(0), num(1 << 10))], [], 1, 2);
-    for add in [xor(), made()] {
-        let plan = |tried: i64, after: i64| {
+    // As many bytes given by a function, again and again, or made: 64 KiB
+    // each time.
+    let zeros = Decoder::Function {
+        name: "zeros".into(),
+        args: vec![Given::Int(num(1 << 16))],
+    };
+    let zeros = sub(0, decode(zeros, skip(Num::Left)));
+    let made = make([held(num(0), num(1 << 16))], [], 1, 2);
+    let functions = trame_testing::plans::functions();
+    let fits = (bound >> 16) as i64;
+    for add in [zeros, made] {
+        let ran = |tried: i64, after: i64| {
             let (tried, after) = (times(tried, add.clone()), times(after, add.clone()));
-            one(3, seq([marked([tried]), after]))
+            let plan = one(3, seq([marked([tried]), after]));
+            let program = Program::compile(&plan).unwrap();
+            let program = program.with_functions(functions.clone());
+            let what = || format!("{plan:?}");
+            let (answer, _) = agree_with((&plan, &program), &input, most, &functions, &what);
+            answer.map(|parsed| parsed.expect("no match").spans.len())
         };
-        assert_eq!(found(&plan(fits, fits), &input, most), []);
-        assert_eq!(found(&plan(fits + 1, fits), &input, most), [(2, 0); 3]);
-        let answer = within(&plan(fits, fits + 1), &input, most).0;
-        assert_eq!(answer, Err(Error::TooMuchDecoded { most: bound }));
+        assert_eq!(ran(fits, 0), Ok(0));
+        assert_eq!(ran(fits + 1, fits), Ok(3));
+        let over = Err(Error::TooMuchDecoded { most: bound });
+        assert_eq!(ran(fits, fits + 1), over);
     }
 }
 
@@ -211,14 +221,11 @@ fn a_reader_that_gives_up_is_gone_past_in_compiled_code_too() {
         // Out of steps, whatever it says.
         (b"?23456789", 2, 0),
     ] {
-        let (answer, _, steps) = run_with(&plan, input, 8, &functions());
+        let what = || format!("{input:?}");
+        let (answer, _) = agree_with((&plan, &program), input, 8, &functions(), &what);
         let parsed = answer.unwrap().unwrap();
         assert_eq!(parsed.spans.last().unwrap().start, starts, "{input:?}");
         assert_eq!(parsed.spans.len(), 1 + code);
-        let (mut spans, mut streams) = (Vec::new(), Vec::new());
-        let compiled = program.run_bounded(input, &mut spans, &mut streams, 8);
-        assert_eq!(compiled, (Ok(Some(parsed.end)), steps));
-        assert_eq!((spans, streams), (parsed.spans, parsed.streams));
     }
     let bare = Program::compile(&one(0, unsure())).unwrap();
     let ends = bare.with_functions(functions()).run(b"?");
@@ -226,111 +233,4 @@ fn a_reader_that_gives_up_is_gone_past_in_compiled_code_too() {
         ends,
         Err(Error::Function(Broken::GaveUp { ref name, .. })) if name == "unsure"
     ));
-}
-
-/// Calls `on` for each operation inside this one, then for itself.
-pub(super) fn each(op: &mut Op, on: &mut dyn FnMut(&mut Op)) {
-    let mut all = |items: &mut [Op]| items.iter_mut().for_each(|item| each(item, on));
-    match op {
-        Op::Seq(items) | Op::Choice(items) => all(items),
-        Op::Tried { ways, past } => {
-            all(ways);
-            all(&mut past[..]);
-        }
-        Op::Switch { cases, default, .. } => {
-            cases.iter_mut().for_each(|case| each(&mut case.body, on));
-            default.iter_mut().for_each(|body| each(body, on));
-        }
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Open { body, .. }
-        | Op::Field { body, .. } => each(body, on),
-        _ => {}
-    }
-    on(op);
-}
-
-/// The same operation, some of what it holds being tried and some past a
-/// bound.
-pub(super) fn trying(op: &mut Op, rng: &mut Rng) {
-    // A call is where a run goes deep, and rounds are where it goes on.
-    let often = match op {
-        Op::Open { .. } => return,
-        Op::Call { .. } | Op::Times { .. } | Op::Many { .. } => 2,
-        _ => 8,
-    };
-    if !rng.one_in(often) {
-        return;
-    }
-    let past = std::array::from_fn(|_| match rng.below(8) {
-        0 => fail(),
-        1 => op.clone(),
-        2 => times(rng.below(4) as i64, nothing()),
-        3 => skip(rng.below(3) as i64),
-        _ => field(rng.below(3) as u32, nothing()),
-    });
-    let mut ways = vec![op.clone()];
-    ways.extend((rng.one_in(2)).then(|| field(rng.below(3) as u32, nothing())));
-    *op = tried(ways, past);
-}
-
-#[test]
-fn plans_drawn_at_random_go_on_past_the_same_bounds() {
-    let mut rng = Rng(0x0074_7269_6564);
-    let units = Units::new();
-    let none = Functions::new();
-    // Runs that match, that a bound ends, and that match where the same
-    // plan with nothing tried is ended by a bound.
-    let (mut matched, mut ended, mut past) = (0, 0, 0);
-    let cases = cases_to_draw(1_500);
-    for case in 0..cases {
-        if case % 500 == 0 {
-            units.clear();
-        }
-        let plain = drawn_plan(&mut rng);
-        let mut plan = plain.clone();
-        for rule in &mut plan.rules {
-            each(&mut rule.body, &mut |op| trying(op, &mut rng));
-        }
-        assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
-        let program = units.compile(&plan).unwrap();
-        let ready = Ready::new(plan.clone()).unwrap();
-        for _ in 0..4 {
-            let input = drawn_input(&mut rng);
-            let what = || format!("case {case}, input {input:?}\n{plan:?}");
-            for most in [1, 2, 5, 9, 14, 60, 5000] {
-                let (answer, steps) = agree_within(&plan, &program, &input, most, &what);
-                assert!(steps <= 2 * most, "{}", what());
-                match answer {
-                    Ok(Some(_)) => {
-                        matched += 1;
-                        let (plain, ..) = run_bounded(&plain, &input, most);
-                        past += usize::from(plain.is_err());
-                    }
-                    Ok(None) => {}
-                    Err(_) => ended += 1,
-                }
-                // The same inside another run.
-                let left = Left {
-                    steps: most,
-                    levels: 12 + rng.below(40),
-                };
-                let (mut taken, mut also) = (left, left);
-                let (inside, _) = ready.run_inside(&input, &none, &mut taken);
-                let compiled = program.run_inside(&input, &mut also);
-                assert_eq!((compiled, also), (inside, taken), "{left:?}\n{}", what());
-            }
-        }
-    }
-    let runs = cases * 4 * 7;
-    assert!(
-        matched * 5 > runs && ended * 50 > runs && past * 50 > runs,
-        "{matched} {ended} {past} of {runs}"
-    );
 }
