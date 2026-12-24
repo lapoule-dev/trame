@@ -243,6 +243,20 @@ pub fn held(pos: impl Into<Num>, len: impl Into<Num>) -> Piece {
     }
 }
 
+/// The eight bytes of a number, the lowest first.
+pub fn word(value: impl Into<Num>) -> Piece {
+    Piece::Word(value.into())
+}
+
+/// Adds an element to a list that a function is handed: `last` is the slot
+/// that holds where its last record is, and holds where the new one is
+/// after. What the element is takes two numbers, as [`Held`](super::Held) says. `size`
+/// is a slot that is written over.
+pub fn record(last: usize, element: (Num, Num), size: usize) -> Op {
+    let pieces = [word(slot(last)), word(element.0), word(element.1)];
+    make(pieces, [], last, size)
+}
+
 /// A number in decimal, read with a sign.
 pub fn decimal(value: impl Into<Num>) -> Piece {
     Piece::Decimal {

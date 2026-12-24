@@ -10,6 +10,14 @@
 //! - bytes and strings that the description writes, or that it chooses with
 //!   `?:` among those it writes: the constants are in the plan, and a number
 //!   says which;
+//! - any other bytes and strings, read or made: where they stand in the run
+//!   and how many bytes they are, a string being in UTF-8 there
+//!   ([`values`](super::values)). What was not read, its `if` not holding,
+//!   is no match, only where it is handed, and so is a string whose bytes
+//!   are not text;
+//! - a list, written, computed or read, of numbers, conditions, floats,
+//!   bytes, strings or lists: an array that is read is one, as far as it was
+//!   read ([`lists_handed`](super::lists_handed));
 //! - a condition: `true`, `false`, what a comparison or `and`, `or`, `not`
 //!   gives, a field of one bit that has no enum, a parameter that is a
 //!   `bool`, `_io.eof`, and what a computed instance or a member of a
@@ -18,26 +26,24 @@
 //! - an integer: anything else that a plan works out. A value of an enum is
 //!   its number, and `u8` is the 64 bits of a plan, below zero from 2^63 on.
 //!
-//! Refused by name, because a plan has no way to hand it: bytes and strings
-//! that are read in the file, or that a computed instance chooses or makes
-//! of those, structures, arrays, lists of other than bytes, and an empty
-//! list, of which nothing says what it is a list of.
+//! Refused by name: a structure and an array of them, of which a plan
+//! keeps no more than it is asked; and what Kaitai refuses too, as nothing
+//! says what it is: an empty list, and values of several sorts in one list
+//! or on the two sides of a condition.
 
 use crate::expr::{self, BinOp, Expr, UnOp};
 use crate::model::{Attr, InstanceBody, ValueType, What};
-use crate::plan::Given;
+use crate::plan::{Each as Every, Given};
 
 use super::Lowerer;
 use super::constants::Fixed;
-use super::names::Found;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
-use super::values::Sort;
 
 /// Through how many expressions inside one another a condition is looked
 /// for, computed instances and members included. It is more than the
 /// lowering goes through to work one out: past that the argument is refused.
-const LEVELS: usize = 4 * expr::MAX_DEPTH;
+pub(super) const LEVELS: usize = 4 * expr::MAX_DEPTH;
 
 /// What is asked of a name: what it is, or what the elements of the array
 /// that it is are.
@@ -56,46 +62,30 @@ impl Lowerer<'_> {
         arg: &Expr,
         group: &str,
     ) -> Option<Given> {
-        let mut written = Vec::new();
-        if let Some(on) = self.one_written(scope, arg, &mut written) {
-            return self.written_arg(scope, &on, written, group);
-        }
-        if let Some(other) = self.not_handed(scope, arg) {
-            self.refuse(scope, format!("{group}/argument that is {other}"));
-            return None;
-        }
-        Some(if self.is_float(scope, arg) {
-            Given::Float(self.real(scope, arg))
-        } else if self.condition(scope.ty, arg, LEVELS) {
-            Given::Bool(self.num(scope, arg))
-        } else {
-            Given::Int(self.num(scope, arg))
-        })
-    }
-
-    /// What an expression is, when a plan has no way to hand that.
-    fn not_handed(&self, scope: &Scope, arg: &Expr) -> Option<&'static str> {
-        if let Some(Named::Fixed(_)) = self.text_named(scope, arg, ALIASES) {
-            return None;
-        }
-        match arg {
-            Expr::Array(items) if items.is_empty() => Some("an empty list"),
-            Expr::Array(_) => Some("a list of other than bytes"),
-            Expr::Ternary(_, then, other) => {
-                let then = self.not_handed(scope, then);
-                then.or_else(|| self.not_handed(scope, other))
+        let of = match self.held_as(scope.ty, arg) {
+            Ok(of) => of,
+            Err(is) => {
+                self.refuse(scope, format!("{group}/argument that is {is}"));
+                return None;
             }
-            _ => match (self.text_held(scope, arg), self.is_value(scope, arg)) {
-                (Some("bytes"), _) => Some("bytes of the file"),
-                (Some(_), _) => Some("a string of the file"),
-                (None, Some(Sort::Bytes)) => Some("bytes that are worked out"),
-                (None, Some(_)) => Some("a string that is worked out"),
-                (None, None) => match self.find(scope, arg)? {
-                    Found::Array(_) => Some("an array"),
-                    _ => Some("a structure"),
-                },
-            },
+        };
+        let mut written = Vec::new();
+        if let (0, Every::Bytes | Every::Str) = (of.lists, of.each)
+            && let Some(on) = self.one_written(scope, arg, &mut written)
+        {
+            return Some(self.written_arg(scope, &on, written));
         }
+        let (first, second) = self.numbers_of(scope, arg, of);
+        Some(match (of.lists, of.each) {
+            (0, Every::Int) => Given::Int(first),
+            (0, Every::Bool) => Given::Bool(first),
+            (0, Every::Float) => Given::Float(first),
+            _ => Given::Held {
+                of,
+                at: first,
+                len: second,
+            },
+        })
     }
 
     /// The constant that an expression is, or the one that its conditions
@@ -118,14 +108,9 @@ impl Lowerer<'_> {
         Some(Expr::Int(place as i128))
     }
 
-    /// One of the constants found by [`Lowerer::one_written`].
-    fn written_arg(
-        &mut self,
-        scope: &mut Scope,
-        on: &Expr,
-        written: Vec<Fixed>,
-        group: &str,
-    ) -> Option<Given> {
+    /// One of the constants found by [`Lowerer::one_written`], which are all
+    /// bytes or all strings.
+    fn written_arg(&mut self, scope: &mut Scope, on: &Expr, written: Vec<Fixed>) -> Given {
         let (mut texts, mut runs) = (Vec::new(), Vec::new());
         for fixed in written {
             match fixed {
@@ -133,21 +118,16 @@ impl Lowerer<'_> {
                 Fixed::Bytes(bytes) => runs.push(bytes),
             }
         }
-        if !texts.is_empty() && !runs.is_empty() {
-            let construct = format!("{group}/argument that is bytes or a string");
-            self.refuse(scope, construct);
-            return None;
-        }
         let on = self.num(scope, on);
-        Some(match texts.is_empty() {
+        match texts.is_empty() {
             true => Given::Bytes { on, of: runs },
             false => Given::Str { on, of: texts },
-        })
+        }
     }
 
     /// Whether an expression is a condition, as a type writes it. `left` is
     /// how many levels may still be looked through.
-    fn condition(&mut self, ty: usize, expr: &Expr, left: usize) -> bool {
+    pub(super) fn condition(&mut self, ty: usize, expr: &Expr, left: usize) -> bool {
         let Some(left) = left.checked_sub(1) else {
             return false;
         };
@@ -180,7 +160,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether an expression is an array of conditions.
-    fn condition_in(&mut self, ty: usize, array: &Expr, left: usize) -> bool {
+    pub(super) fn condition_in(&mut self, ty: usize, array: &Expr, left: usize) -> bool {
         let Some(left) = left.checked_sub(1) else {
             return false;
         };

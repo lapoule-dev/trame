@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Arg, Engine, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -77,12 +77,24 @@ fn quoted(expr: &str) -> String {
     format!("'{}'", expr.replace('\'', "''"))
 }
 
+/// A function that gives what it was handed, in place of the bytes that it
+/// decodes: strings are written between `'`.
+fn functions() -> Functions {
+    Functions::new().with("said", |args: &[Arg]| {
+        let args: Vec<String> = args.iter().map(|arg| format!("{arg:?}")).collect();
+        let said = args.join(" ").replace('"', "'").into_bytes();
+        Ok(Box::new(move |_: &[u8]| Ok(said.clone())))
+    })
+}
+
 /// Whether both engines read the description, and give the field this
 /// value.
 fn given(description: &str, input: &[u8], (field, value): (&str, &str)) -> Result<(), String> {
     let library = Library::alone(import(description).map_err(|error| error.to_string())?);
+    let functions = functions();
     let run = |engine| {
-        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
+        let parser = Parser::new_with(&library, &[], engine, &functions);
+        let parser = parser.map_err(|error| error.to_string())?;
         let data = parser.data(input).map_err(|error| error.to_string())?;
         data.map(|data| data.json).ok_or("no match".to_string())
     };
@@ -201,6 +213,49 @@ fn a_text_is_read_in_its_encoding() {
     };
     hold("text: ", ENCODINGS.iter().map(case).collect());
 }
+
+#[test]
+fn a_function_is_handed_its_arguments() {
+    let case = |(args, handed): &(&str, &str)| {
+        let process = quoted(&format!("said({args})"));
+        let field = format!("  - {{id: z, size: 1, type: words, process: {process}}}\n");
+        let words = "  words: {seq: [{id: said, type: str, size-eos: true}]}\n";
+        let text = description(&field, words, "");
+        let handed = format!("\"{handed}\"");
+        Case::new(format!("handed: {args}"), text, ("said", &handed))
+    };
+    hold("handed: ", HANDED.iter().map(case).collect());
+}
+
+/// The arguments of a function, and what it is handed for them.
+const HANDED: &[(&str, &str)] = &[
+    ("1, true, 1.5", "Int(1) Bool(true) Float(1.5)"),
+    ("n, f, n == 2, en", "Int(2) Float(1.5) Bool(true) Int(3)"),
+    ("e::two", "Int(2)"),
+    ("\"a\", [1, 2]", "Str('a') Bytes([1, 2])"),
+    ("s, b", "Str('AbcA') Bytes([5, 3, 1, 9])"),
+    ("s.reverse, n.to_s", "Str('AcbA') Str('2')"),
+    ("s + d", "Str('AbcA1234')"),
+    ("s.substring(1, 3)", "Str('bc')"),
+    (
+        "s.to_b(\"UTF-16LE\")",
+        "Bytes([65, 0, 98, 0, 99, 0, 65, 0])",
+    ),
+    ("s.to_b(\"UTF-8\").to_s(\"ASCII\")", "Str('AbcA')"),
+    ("strs[1], strs.last", "Str('cA') Str('cA')"),
+    ("sb.q, pts[1].y", "Int(5) Int(9)"),
+    ("arr", "List([Int(5), Int(3), Int(1)])"),
+    ("strs", "List([Str('Ab'), Str('cA')])"),
+    ("flts", "List([Float(1.5)])"),
+    ("[n, 300]", "List([Int(2), Int(300)])"),
+    ("[s, d]", "List([Str('AbcA'), Str('1234')])"),
+    ("[b, b]", "List([Bytes([5, 3, 1, 9]), Bytes([5, 3, 1, 9])])"),
+    ("[f, 1]", "List([Float(1.5), Float(1.0)])"),
+    ("[n == 2, false]", "List([Bool(true), Bool(false)])"),
+    ("[sb.q, 2]", "Bytes([5, 2])"),
+    ("[sb.q, 2].as<u1[]>", "List([Int(5), Int(2)])"),
+    ("n == 2 ? arr : [n]", "List([Int(5), Int(3), Int(1)])"),
+];
 
 /// An expression, its value in the data, and its value as an expression that
 /// writes it.

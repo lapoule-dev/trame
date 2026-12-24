@@ -560,7 +560,7 @@ impl Context {
 /// [`decoding::FUNCTION`] and for [`decoding::TYPE`], `a` is the address of
 /// `b` bytes that may be read during the call, and that nothing writes
 /// meanwhile. For the second, they are what [`function::written`] wrote, and
-/// `given` in the context holds a number for each argument they say. For the
+/// `given` in the context holds the numbers of each argument they say. For the
 /// third, they are what [`function::written_type`] wrote, and `given` holds
 /// one number more after those.
 unsafe extern "C" fn decode(
@@ -608,7 +608,7 @@ unsafe extern "C" fn decode(
         context.steps -= steps;
         return found.map_or(emit::FAIL, |spans| spans as i64);
     }
-    let (named, args, asked);
+    let (named, args, typed);
     let given = context.given.as_mut_ptr().cast::<i64>();
     // SAFETY: generated code writes a number at each place that is asked for
     // here, just before this call: see each kind that asks. There are fewer
@@ -631,10 +631,9 @@ unsafe extern "C" fn decode(
             // tables of its unit: `Emit::function`. The program keeps them,
             // and nothing writes them, as long as it runs.
             let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
-            // The code wrote a number for each argument it says in
-            // `written`, at the place of the argument, and no other is asked
-            // for. As for the number of a codec below: there is no other
-            // writing.
+            // The code wrote the numbers of each argument it says in
+            // `written`, one after the other, and no other is asked for. As
+            // for the number of a codec below: there is no other writing.
             match function::read(written, number) {
                 Some(read) => (named, args) = read,
                 None => return emit::FAIL,
@@ -650,15 +649,15 @@ unsafe extern "C" fn decode(
             let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
             // As for a function, and after those how deep the run is.
             match function::read_type(written, number) {
-                Some(read) => (named, args, asked) = read,
+                Some(read) => typed = read,
                 None => return emit::FAIL,
             }
             How::Type(Typed {
                 functions: host.functions,
-                name: named,
-                args: &args,
-                asked: &asked,
-                levels: MAX_DEPTH.saturating_sub(number(args.len()) as usize),
+                name: typed.name,
+                args: &typed.args,
+                asked: &typed.asked,
+                levels: MAX_DEPTH.saturating_sub(typed.depth as usize),
             })
         }
         // The number of a codec is its place among all of them.
@@ -965,10 +964,11 @@ impl Program {
             // tables of the unit. For a function that is not in the plan,
             // these are the address and the length of what `emit` wrote for
             // that call in the same tables, and the code has just written
-            // in `given` a number for each argument that says. A type that
-            // is not in the plan is said the same way, with one number more
-            // in `given`, how deep the run is: a checked plan hands
-            // `MAX_ARGS` arguments at most, fewer than `given` has places.
+            // in `given` the one or two numbers of each argument that says.
+            // A type that is not in the plan is said the same way, with one
+            // number more in `given`, how deep the run is: a checked plan
+            // hands `MAX_ARGS` arguments at most, and `given` has more
+            // places than two for each and that one, which `emit` asserts.
             // For a type the first place of `given` says, when that call
             // gives a stream, where the bytes that were read end: an address
             // from the position to the limit that the call was given. The

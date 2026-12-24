@@ -41,7 +41,8 @@
 //! deep: one that needs much of it takes a thread of its own.
 
 use super::reader::TypeMaker;
-use super::{Decoder, Num, Op, Plan};
+use super::stream::{Stream, bytes_at};
+use super::{Decoder, Num, Op, Plan, RUN_STEP};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -65,8 +66,11 @@ impl<F: Fn(&[u8]) -> Result<Vec<u8>, String>> Function for F {
     }
 }
 
+/// The most lists that hold one another, in an argument of a function.
+pub const MAX_LISTS: u8 = 16;
+
 /// An argument handed to a function.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Arg<'a> {
     /// A number: signed, 64 bits wide, as those of a plan are.
     Int(i64),
@@ -74,10 +78,15 @@ pub enum Arg<'a> {
     Bool(bool),
     Str(&'a str),
     Bytes(&'a [u8]),
+    /// An array: its elements in their order, all of one sort. The run
+    /// takes a step for each, so there are as many as it has steps left at
+    /// most; [`MAX_LISTS`] lists hold one another at most.
+    List(Vec<Arg<'a>>),
 }
 
 /// An argument of a function as a plan says it: numbers are worked out where
-/// the decoder stands, strings and bytes are constants of the plan.
+/// the decoder stands; strings and bytes are constants of the plan, or stand
+/// somewhere in the run, where a list does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Given {
     Int(Num),
@@ -95,36 +104,197 @@ pub enum Given {
         on: Num,
         of: Vec<Vec<u8>>,
     },
+    /// What stands in the run, in the input or in a stream: bytes or a
+    /// string of `len` bytes from the address `at`, or a list of `len`
+    /// elements whose last record is at that address ([`Held`]). The
+    /// decoder fails when that does not stand there.
+    Held {
+        of: Held,
+        at: Num,
+        len: Num,
+    },
 }
 
 impl Given {
-    /// The number it works out.
-    pub fn num(&self) -> &Num {
-        match self {
-            Given::Int(value) | Given::Bool(value) | Given::Float(value) => value,
-            Given::Str { on, .. } | Given::Bytes { on, .. } => on,
-        }
+    /// The numbers it works out: one, or two.
+    pub fn nums(&self) -> impl Iterator<Item = &Num> {
+        let (first, second) = match self {
+            Given::Int(value) | Given::Bool(value) | Given::Float(value) => (value, None),
+            Given::Str { on, .. } | Given::Bytes { on, .. } => (on, None),
+            Given::Held { at, len, .. } => (at, Some(len)),
+        };
+        [first].into_iter().chain(second)
     }
 
-    /// The same, to put another in its place.
-    pub(crate) fn num_mut(&mut self) -> &mut Num {
-        match self {
-            Given::Int(value) | Given::Bool(value) | Given::Float(value) => value,
-            Given::Str { on, .. } | Given::Bytes { on, .. } => on,
-        }
+    /// The same, to put others in their place.
+    pub(crate) fn nums_mut(&mut self) -> impl Iterator<Item = &mut Num> {
+        let (first, second) = match self {
+            Given::Int(value) | Given::Bool(value) | Given::Float(value) => (value, None),
+            Given::Str { on, .. } | Given::Bytes { on, .. } => (on, None),
+            Given::Held { at, len, .. } => (at, Some(len)),
+        };
+        [first].into_iter().chain(second)
     }
 
-    /// What is handed once that number is worked out. The plan is checked:
+    /// What is handed, each number worked out by `num`. The plan is checked:
     /// there is a constant to choose.
-    pub fn arg(&self, value: i64) -> Arg<'_> {
-        match self {
-            Given::Int(_) => Arg::Int(value),
-            Given::Bool(_) => Arg::Bool(value != 0),
-            Given::Float(_) => Arg::Float(f64::from_bits(value as u64)),
-            Given::Str { of, .. } => Arg::Str(&of[one_of(value, of.len())]),
-            Given::Bytes { of, .. } => Arg::Bytes(&of[one_of(value, of.len())]),
+    pub(super) fn worked_out(&self, num: impl Fn(&Num) -> i64) -> Handed<'_> {
+        let known = match self {
+            Given::Int(value) => Arg::Int(num(value)),
+            Given::Bool(value) => Arg::Bool(num(value) != 0),
+            Given::Float(value) => Arg::Float(f64::from_bits(num(value) as u64)),
+            Given::Str { on, of } => Arg::Str(&of[one_of(num(on), of.len())]),
+            Given::Bytes { on, of } => Arg::Bytes(&of[one_of(num(on), of.len())]),
+            Given::Held { of, at, len } => {
+                let (of, at, len) = (*of, num(at), num(len));
+                return Handed::Held { of, at, len };
+            }
+        };
+        Handed::Known(known)
+    }
+}
+
+/// What stands at an address, for a function: a string, which is text in
+/// UTF-8, bytes, or a list.
+///
+/// A list is a chain of records, one for each element, which the plan makes
+/// ([`Op::Make`]) in the order of the elements. A record is three numbers of
+/// eight bytes ([`Piece::Word`](super::Piece::Word)): the address of the
+/// record before it, which is not looked at in the first one, then two that
+/// say what the element is. A number, a condition and a float are the first
+/// of the two; a string, bytes and a list are both, as in [`Given::Held`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// How many lists hold one another there: none for a string or bytes,
+    /// [`MAX_LISTS`] at most.
+    pub lists: u8,
+    /// What is in the innermost of them, or what is there without one.
+    pub each: Each,
+}
+
+/// What each element of a list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Each {
+    Int,
+    /// False for zero, true for any other number.
+    Bool,
+    /// The 64 bits of a float of eight bytes.
+    Float,
+    Str,
+    Bytes,
+}
+
+impl Each {
+    /// All of them. What is written of a plan says the place of one here: a
+    /// new one goes last.
+    pub const ALL: [Each; 5] = [Each::Int, Each::Bool, Each::Float, Each::Str, Each::Bytes];
+}
+
+/// An argument with its numbers worked out, as an engine hands it on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Handed<'a> {
+    Known(Arg<'a>),
+    /// [`Given::Held`]: it is looked for where the function is called.
+    Held {
+        of: Held,
+        at: i64,
+        len: i64,
+    },
+}
+
+/// Why something that a function was to be handed is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unhanded {
+    /// It is not bytes of the run, or not a list that the run made.
+    Nowhere,
+    /// The bytes are not text in UTF-8.
+    NotText,
+}
+
+/// How many bytes a record of a list is.
+const RECORD: usize = 3 * size_of::<i64>();
+
+/// What a function is handed, in a run over `input` that has these streams,
+/// or the place of the argument that is not there. A step is taken for each
+/// element of a list, and one for each [`RUN_STEP`] whole bytes of a string:
+/// nothing when there are fewer left.
+pub(super) fn handed<'a>(
+    input: &'a [u8],
+    streams: &'a [Stream],
+    args: &[Handed<'a>],
+    left: &mut u64,
+) -> Option<Result<Vec<Arg<'a>>, (usize, Unhanded)>> {
+    let mut found = Vec::with_capacity(args.len());
+    for (place, arg) in args.iter().enumerate() {
+        let one = match arg {
+            Handed::Known(known) => Ok(known.clone()),
+            Handed::Held { of, at, len } => held(input, streams, *of, [*at, *len], left)?,
+        };
+        match one {
+            Ok(one) => found.push(one),
+            Err(why) => return Some(Err((place, why))),
         }
     }
+    Some(Ok(found))
+}
+
+/// What stands at an address. It goes as deep as lists hold one another:
+/// [`MAX_LISTS`] for a checked plan.
+fn held<'a>(
+    input: &'a [u8],
+    streams: &'a [Stream],
+    of: Held,
+    [at, len]: [i64; 2],
+    left: &mut u64,
+) -> Option<Result<Arg<'a>, Unhanded>> {
+    // A number below zero is an address past every stream, and no bytes end
+    // before they start: both are nowhere.
+    let there =
+        |at: i64, len: i64| bytes_at(input, streams, at as u64, at.wrapping_add(len) as u64);
+    let Some(inside) = of.lists.checked_sub(1) else {
+        let one = match (of.each, there(at, len)) {
+            (Each::Int, _) => Ok(Arg::Int(at)),
+            (Each::Bool, _) => Ok(Arg::Bool(at != 0)),
+            (Each::Float, _) => Ok(Arg::Float(f64::from_bits(at as u64))),
+            (Each::Str | Each::Bytes, None) => Err(Unhanded::Nowhere),
+            (Each::Bytes, Some(bytes)) => Ok(Arg::Bytes(bytes)),
+            (Each::Str, Some(bytes)) => {
+                *left = left.checked_sub(bytes.len() as u64 / RUN_STEP)?;
+                let text = str::from_utf8(bytes);
+                text.map(Arg::Str).map_err(|_| Unhanded::NotText)
+            }
+        };
+        return Some(one);
+    };
+    let Ok(len) = u64::try_from(len) else {
+        return Some(Err(Unhanded::Nowhere));
+    };
+    let of = Held {
+        lists: inside,
+        ..of
+    };
+    // From the last record to the first.
+    let (mut items, mut record) = (Vec::new(), at);
+    for _ in 0..len {
+        *left = left.checked_sub(1)?;
+        let Some(bytes) = there(record, RECORD as i64) else {
+            return Some(Err(Unhanded::Nowhere));
+        };
+        let word = |nth: usize| {
+            let from = nth * size_of::<i64>();
+            let word = bytes[from..]
+                .first_chunk()
+                .expect("a record is three words");
+            i64::from_le_bytes(*word)
+        };
+        match held(input, streams, of, [word(1), word(2)], left)? {
+            Ok(item) => items.push(item),
+            Err(why) => return Some(Err(why)),
+        }
+        record = word(0);
+    }
+    items.reverse();
+    Some(Ok(Arg::List(items)))
 }
 
 /// The place, among `count` constants, of the one that a number chooses:

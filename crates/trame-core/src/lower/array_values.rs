@@ -61,7 +61,7 @@
 //! greatest: no match where one is looked for.
 
 use crate::expr::Expr;
-use crate::model::{InstanceBody, Repeat};
+use crate::model::Repeat;
 use crate::plan::build::{num, set, slot};
 use crate::plan::{Num, NumOp, Op};
 
@@ -75,6 +75,7 @@ use super::paths::WHICH;
 use super::reached::{AS_FIRST_ASKED, says_where};
 use super::refusals::NOT_YET;
 use super::scope::Scope;
+use super::sides::computed;
 use super::unsigned::{HIGH, read_unsigned, signs_apart};
 
 /// Through how many computed instances a list is looked for.
@@ -313,6 +314,7 @@ impl Lowerer<'_> {
         if scope.index.is_none() {
             return;
         }
+        self.chained_as_read(scope, value, ops);
         match (value, scope.which.get(&scope.place())) {
             (Some(value), _) => self.extremes(scope, value, ops),
             (None, Some(&which)) => self.which_at_places(scope, which, ops),
@@ -373,11 +375,16 @@ impl Lowerer<'_> {
     /// a computed instance that is one, or one of those seen as an array
     /// of a type or as bytes. Nothing for anything else.
     pub(super) fn listed(&self, scope: &Scope, expr: &Expr) -> Option<Vec<Expr>> {
-        self.listed_through(scope, expr, ALIASES)
+        self.listed_in(scope.ty, expr)
+    }
+
+    /// The same of an expression as a type writes it.
+    pub(super) fn listed_in(&self, ty: usize, expr: &Expr) -> Option<Vec<Expr>> {
+        self.listed_through(ty, expr, ALIASES)
     }
 
     /// The same, through `left` computed instances at most.
-    fn listed_through(&self, scope: &Scope, expr: &Expr, left: usize) -> Option<Vec<Expr>> {
+    fn listed_through(&self, from: usize, expr: &Expr, left: usize) -> Option<Vec<Expr>> {
         match expr {
             Expr::Array(items) => Some(items.clone()),
             Expr::Cast(base, written) => {
@@ -385,27 +392,17 @@ impl Lowerer<'_> {
                     "bytes" => "u1",
                     written => written.strip_suffix("[]")?,
                 };
-                let items = self.listed_through(scope, base, left)?;
+                let items = self.listed_through(from, base, left)?;
                 // A number is another once it is seen as a type of number.
                 let seen = |item| Expr::Cast(Box::new(item), of.to_string());
-                Some(match self.cast(scope.ty, of) {
+                Some(match self.cast(from, of) {
                     Cast::Integer { .. } => items.into_iter().map(seen).collect(),
                     _ => items,
                 })
             }
             Expr::Name(name) => {
-                let ty = self.nodes[scope.ty].ty;
-                let instance = ty.instances.iter().find(|instance| instance.id == *name)?;
-                let InstanceBody::Value { value, .. } = &instance.body else {
-                    return None;
-                };
-                // A parameter or a field is found before an instance.
-                let shadowed = ty.params.iter().any(|param| param.id == *name)
-                    || ty.seq.iter().any(|attr| attr.id.as_ref() == Some(name));
-                if shadowed {
-                    return None;
-                }
-                let items = self.listed_through(scope, value, left.checked_sub(1)?)?;
+                let (value, _) = computed(self.nodes[from].ty, name)?;
+                let items = self.listed_through(from, value, left.checked_sub(1)?)?;
                 // One that depends on where the stream is has the value it
                 // had where the instance was first asked for.
                 let kept = |item: Expr| match says_where(&item) {
@@ -564,7 +561,7 @@ impl Lowerer<'_> {
     /// Works out the numbers of a list, as Kaitai does before it asks
     /// anything of the list: all but the one at the place `but`, which
     /// whoever asks for it works out.
-    fn build(&mut self, scope: &mut Scope, items: &[Expr], but: Option<usize>) {
+    pub(super) fn build(&mut self, scope: &mut Scope, items: &[Expr], but: Option<usize>) {
         let mut spare = None;
         for (place, item) in items.iter().enumerate() {
             if Some(place) == but {

@@ -5,7 +5,7 @@
 //! steps and give up at the same point. The rules are stated in the module
 //! above.
 
-use super::function::{Arg, Broken, Functions, Given};
+use super::function::{Broken, Functions, Given, Handed, Unhanded, handed};
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
 use super::reader::{Left, Made, NotRead};
 use super::{Num, RUN_STEP};
@@ -80,7 +80,7 @@ impl Decoder {
             Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None, &[][..]),
             Decoder::Function { args, .. } | Decoder::Type { args, .. } => (None, None, &args[..]),
         };
-        (first.into_iter().chain(second)).chain(args.iter().map(Given::num))
+        (first.into_iter().chain(second)).chain(args.iter().flat_map(Given::nums))
     }
 }
 
@@ -99,7 +99,7 @@ pub enum How<'a> {
         /// Those the engine was given.
         functions: &'a Functions,
         name: &'a str,
-        args: &'a [Arg<'a>],
+        args: &'a [Handed<'a>],
     },
     Type(Typed<'a>),
 }
@@ -110,7 +110,7 @@ pub struct Typed<'a> {
     /// Those the engine was given.
     pub functions: &'a Functions,
     pub name: &'a str,
-    pub args: &'a [Arg<'a>],
+    pub args: &'a [Handed<'a>],
     pub asked: &'a [Vec<String>],
     /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
     pub levels: usize,
@@ -148,6 +148,13 @@ pub enum Undecoded {
     /// The key is not bytes of the run, or is no byte at all: `len` bytes
     /// from the address `pos`.
     Key { pos: i64, len: i64 },
+    /// What the function or the type of that name was to be handed at this
+    /// place, counted from 0, is not there.
+    Argument {
+        name: String,
+        place: usize,
+        why: Unhanded,
+    },
     /// The function of that name says that they are not what it reads, or
     /// that its arguments are not what it takes, in these words.
     Function { name: String, why: String },
@@ -332,7 +339,15 @@ impl Streams {
                 name,
                 args,
             } => {
-                let given = functions.decode(name, args, raw);
+                let args = match handed(input, &self.list, args, left) {
+                    Some(Ok(args)) => args,
+                    Some(Err((place, why))) => {
+                        let name = name.into();
+                        return Ok(Err(Undecoded::Argument { name, place, why }));
+                    }
+                    None => return Err(no_step(left)),
+                };
+                let given = functions.decode(name, &args, raw);
                 let given = match given.map_err(Over::Function)? {
                     Ok(given) => given,
                     Err(why) => {
@@ -387,13 +402,21 @@ impl Streams {
         let Typed { name, asked, .. } = typed;
         let raw = bytes_at(input, &self.list, pos, pos + len as u64).unwrap_or_default();
         take(left, 1)?;
+        let args = match handed(input, &self.list, typed.args, left) {
+            Some(Ok(args)) => args,
+            Some(Err((place, why))) => {
+                let name = name.into();
+                return Ok(Err(Undecoded::Argument { name, place, why }));
+            }
+            None => return Err(no_step(left)),
+        };
         let mut room = Left {
             steps: *left,
             levels: typed.levels,
         };
         let read = typed
             .functions
-            .read(name, typed.args, raw, &mut room, &mut self.made);
+            .read(name, &args, raw, &mut room, &mut self.made);
         // It takes steps and gives none.
         *left = room.steps.min(*left);
         let given_up = |why| {
@@ -502,6 +525,11 @@ impl Streams {
                 digits[0] = u8::try_from(value).map_err(|_| Unmade::Byte(value))?;
                 Ok(&digits[..1])
             }
+            Part::Word(value) => {
+                let word = &mut digits[..size_of::<i64>()];
+                word.copy_from_slice(&value.to_le_bytes());
+                Ok(word)
+            }
             Part::Decimal { value, signed } => Ok(decimal(value, signed, digits)),
         }
     }
@@ -559,6 +587,12 @@ fn over(room: u64, paid: u64, left: &mut u64) -> Over {
         }
         false => Over::Bytes,
     }
+}
+
+/// The run ends where more steps are asked for than there are left.
+fn no_step(left: &mut u64) -> Over {
+    *left = 0;
+    Over::Steps
 }
 
 /// Takes `count` steps, or all there are when there are fewer, and then

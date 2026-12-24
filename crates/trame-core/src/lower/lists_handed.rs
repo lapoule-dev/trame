@@ -1,0 +1,633 @@
+//! What a function is handed that is more than a number: bytes, a string,
+//! or a list, of numbers, of those, or of other lists.
+//!
+//! What an expression is, Kaitai tells from the description alone, and so
+//! does this module ([`Held`]): from where the function is named, through
+//! the computed instances and the structures that the expression goes by.
+//!
+//! - A list is bytes when each item is a number of one byte: one written
+//!   from 0 to 255, a `u1` or an `s1` that is read, handed or seen as one, or
+//!   one of bytes. A number of bits, and what is worked out of others, is
+//!   none, whatever it may be. A list seen as an array (`as<u1[]>`) is one.
+//! - The items of a list are of one sort, and so are the two sides of a
+//!   condition: Kaitai refuses any other. Integers beside floats are
+//!   floats.
+//!
+//! A plan has no list. What it hands is a chain of records that it makes
+//! ([`Op::Make`]), one for each element, each saying where the one before is:
+//!
+//! - The chain of a list that an expression makes is made where the
+//!   function is named, each item being worked out in turn.
+//! - An array that is read makes a record as each element is, and keeps where
+//!   the last one is in a slot, 0 for an array that is not read: its `if`
+//!   not holding. Only one that is handed does, which is known the next
+//!   time everything is written. The array of another structure is asked of
+//!   that structure, as its size is.
+//!
+//! While an array is read, a function is handed the elements that were read
+//! before: Kaitai adds each to the array as it is read.
+
+use crate::encoding::Encoding;
+use crate::expr::{self, Expr};
+use crate::model::{Attr, InstanceBody, Number, Repeat, Type, ValueType, What};
+use crate::plan::build::{num, record, set, slot};
+use crate::plan::{Each, Held, MAX_LISTS, Num, Op};
+
+use super::Lowerer;
+use super::arrays::{Array, Pick, Stage};
+use super::compared::MAX_PIECES;
+use super::fields::sort;
+use super::floats::Nature;
+use super::functions::LEVELS;
+use super::names::Found;
+use super::refusals::NOT_YET;
+use super::scope::Scope;
+use super::sides::computed;
+use super::strings::Measure;
+use super::values::{Place, Sort, nowhere, read_in};
+
+/// The member of what a function is handed that says where it is: for a
+/// list, one that only the rule which has it knows. No description can
+/// write it.
+pub(super) const HANDED: &str = "where it is handed";
+
+/// How many expressions are looked at to say what one is, the items of
+/// lists and what computed instances stand for included.
+const LOOKS: usize = 1 << 14;
+
+/// What is refused, as the argument that it is.
+const LONG: &str = "made of more expressions than are looked at";
+const DEEP: &str = "a list inside more others than a plan hands";
+const EITHER: &str = "bytes or a string";
+const EMPTY: &str = "an empty list";
+const SEVERAL: &str = "of several sorts";
+const STRUCTURE: &str = "a structure";
+const STRUCTURES: &str = "an array of structures";
+
+/// An array of integers that stands beside one of floats: its records are
+/// made as it is read.
+const AS_FLOATS: &str = "expr/an array of integers handed as one of floats";
+
+/// What may still be looked at to say what an expression is.
+struct Looks {
+    /// Expressions, wherever they stand.
+    left: usize,
+    /// Those inside one another.
+    levels: usize,
+}
+
+impl Looks {
+    /// Takes this many expressions, when they are left.
+    fn take(&mut self, count: usize) -> bool {
+        let left = self.left.checked_sub(count);
+        self.left = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
+/// The name under which a rule keeps where the chain of the array at a
+/// place is. No field has such a name.
+fn kept_as(place: usize) -> String {
+    format!("{place} handed")
+}
+
+/// An integer.
+const NUMBER: Held = Held {
+    lists: 0,
+    each: Each::Int,
+};
+
+/// What one value or the other is, or the reason why they are nothing that
+/// is handed.
+fn alike(one: Held, other: Held) -> Result<Held, &'static str> {
+    let each = match (one.each, other.each) {
+        _ if one.lists != other.lists => return Err(SEVERAL),
+        (one, other) if one == other => one,
+        (Each::Int, Each::Float) | (Each::Float, Each::Int) => Each::Float,
+        (Each::Bytes, Each::Str) | (Each::Str, Each::Bytes) => return Err(EITHER),
+        _ => return Err(SEVERAL),
+    };
+    Ok(Held { each, ..one })
+}
+
+/// Whether a member of an array, of a list or of bytes is an element of it.
+fn is_element(name: &str) -> bool {
+    matches!(name, "first" | "last" | "min" | "max")
+}
+
+/// Whether a number is an integer of one byte, which has no byte order.
+fn is_a_byte(number: Number) -> bool {
+    matches!(number, Number::Exact(prim) if prim.size() == 1)
+}
+
+/// The field of a type that is read by this name, or the instance that is.
+fn read_by<'a>(ty: &'a Type, name: &str) -> Option<&'a Attr> {
+    let field = ty.seq.iter().find(|attr| attr.id.as_deref() == Some(name));
+    field.or_else(|| {
+        let instance = ty.instances.iter().find(|one| one.id == name)?;
+        match &instance.body {
+            InstanceBody::Read { attr, .. } => Some(attr),
+            InstanceBody::Value { .. } => None,
+        }
+    })
+}
+
+/// The first and the second number of what is handed, from where it is and
+/// how much of it there is: bytes stand one before, and a list that is
+/// nowhere has less than no element.
+fn numbers(of: Held, (start, size): Place) -> (Num, Num) {
+    match of.lists {
+        0 => (start - 1, size),
+        // Every bit of a number below zero, whatever the size is.
+        _ => (start.clone(), size | (num(0) - start.is(0))),
+    }
+}
+
+impl Lowerer<'_> {
+    /// What an expression is that a type hands, or how a refusal names it.
+    pub(super) fn held_as(&mut self, ty: usize, expr: &Expr) -> Result<Held, &'static str> {
+        let mut looks = Looks {
+            left: LOOKS,
+            levels: LEVELS,
+        };
+        self.looked_as(ty, expr, &mut looks)
+    }
+
+    fn looked_as(
+        &mut self,
+        ty: usize,
+        expr: &Expr,
+        looks: &mut Looks,
+    ) -> Result<Held, &'static str> {
+        if !looks.take(1) {
+            return Err(LONG);
+        }
+        // It is more than the lowering goes through to work one out: the
+        // number that it would be is then refused by name.
+        if looks.levels == 0 {
+            return Ok(NUMBER);
+        }
+        looks.levels -= 1;
+        let found = self.look_as(ty, expr, looks);
+        looks.levels += 1;
+        found
+    }
+
+    fn look_as(&mut self, ty: usize, expr: &Expr, looks: &mut Looks) -> Result<Held, &'static str> {
+        match expr {
+            Expr::Ternary(_, then, other) => {
+                let then = self.looked_as(ty, then, looks)?;
+                return alike(then, self.looked_as(ty, other, looks)?);
+            }
+            _ if let Some(items) = self.listed_in(ty, expr) => {
+                return self.list_as(ty, expr, &items, looks);
+            }
+            Expr::Name(name) if let Some((value, _)) = computed(self.nodes[ty].ty, name) => {
+                return self.looked_as(ty, value, looks);
+            }
+            Expr::Index(of, _) => return self.one_of_as(ty, of, looks),
+            Expr::Member(of, name) => match self.structure_named(ty, of) {
+                Some(of) => return self.looked_as(of, &Expr::Name(name.clone()), looks),
+                None if is_element(name) => return self.one_of_as(ty, of, looks),
+                None => {}
+            },
+            _ => {}
+        }
+        let one = |each| Ok(Held { lists: 0, each });
+        let many = |each| Ok(Held { lists: 1, each });
+        let mut array = false;
+        match self.sort_in_type(ty, expr) {
+            Sort::Bytes => return one(Each::Bytes),
+            Sort::Text => return one(Each::Str),
+            Sort::Structure(_) => return Err(STRUCTURE),
+            Sort::Many(of) => match *of {
+                Sort::Bytes => return many(Each::Bytes),
+                Sort::Text => return many(Each::Str),
+                Sort::Structure(_) => return Err(STRUCTURES),
+                Sort::Many(_) | Sort::Other => array = true,
+            },
+            Sort::Other => {}
+        }
+        match self.nature_in(ty, expr) {
+            Nature::Float => return one(Each::Float),
+            Nature::Floats => return many(Each::Float),
+            _ => {}
+        }
+        if self.is_any(ty, expr) {
+            return Err(if array { STRUCTURES } else { STRUCTURE });
+        }
+        let condition = match array {
+            true => self.condition_in(ty, expr, LEVELS),
+            false => self.condition(ty, expr, LEVELS),
+        };
+        let each = if condition { Each::Bool } else { Each::Int };
+        if array { many(each) } else { one(each) }
+    }
+
+    /// Whether a name is that of a structure of a type that is not said, or
+    /// chosen as the file is read, or of an array of those.
+    fn is_any(&self, ty: usize, expr: &Expr) -> bool {
+        let Expr::Name(name) = expr else {
+            return false;
+        };
+        let ty = self.nodes[ty].ty;
+        if let Some(param) = ty.params.iter().find(|param| param.id == *name) {
+            let one = match &param.ty {
+                Some(ValueType::Array(one)) => Some(&**one),
+                one => one.as_ref(),
+            };
+            return matches!(one, Some(ValueType::Struct));
+        }
+        read_by(ty, name).is_some_and(|attr| sort(&attr.what) == Some("a structure"))
+    }
+
+    /// What the items of a list make of it.
+    fn list_as(
+        &mut self,
+        ty: usize,
+        list: &Expr,
+        items: &[Expr],
+        looks: &mut Looks,
+    ) -> Result<Held, &'static str> {
+        if !looks.take(items.len()) {
+            return Err(LONG);
+        }
+        let bytes = match self.seen_as(ty, list) {
+            Some(written) => written == "bytes",
+            None => (items.iter()).all(|item| self.is_one_byte(ty, item, looks)),
+        };
+        let mut all = None;
+        for item in items {
+            let one = match self.looked_as(ty, item, looks) {
+                Err(STRUCTURE) => return Err(STRUCTURES),
+                one => one?,
+            };
+            all = Some(all.map_or(Ok(one), |all| alike(all, one))?);
+        }
+        let all = all.ok_or(EMPTY)?;
+        match all.lists {
+            _ if bytes => Ok(Held {
+                lists: 0,
+                each: Each::Bytes,
+            }),
+            MAX_LISTS.. => Err(DEEP),
+            lists => Ok(Held {
+                lists: lists + 1,
+                ..all
+            }),
+        }
+    }
+
+    /// What an element is of an array, of a list or of bytes.
+    fn one_of_as(&mut self, ty: usize, of: &Expr, looks: &mut Looks) -> Result<Held, &'static str> {
+        match self.looked_as(ty, of, looks) {
+            Ok(Held { lists: 0, .. }) => Ok(NUMBER),
+            Ok(Held { lists, each }) => Ok(Held {
+                lists: lists - 1,
+                each,
+            }),
+            Err(STRUCTURES) => Err(STRUCTURE),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// Whether an expression is a number of one byte, as the description
+    /// says it.
+    fn is_one_byte(&mut self, ty: usize, expr: &Expr, looks: &mut Looks) -> bool {
+        self.bytes_looked(looks, |own, looks| own.look_one_byte(ty, expr, looks))
+    }
+
+    /// The same of each element, of an array, of a list or of bytes.
+    fn has_one_byte_each(&mut self, ty: usize, of: &Expr, looks: &mut Looks) -> bool {
+        self.bytes_looked(looks, |own, looks| own.look_one_byte_each(ty, of, looks))
+    }
+
+    /// Whether what is looked at one level further holds, which it does not
+    /// once no more is looked at.
+    fn bytes_looked(
+        &mut self,
+        looks: &mut Looks,
+        holds: impl FnOnce(&mut Self, &mut Looks) -> bool,
+    ) -> bool {
+        if !looks.take(1) || looks.levels == 0 {
+            return false;
+        }
+        looks.levels -= 1;
+        let holds = holds(self, looks);
+        looks.levels += 1;
+        holds
+    }
+
+    fn look_one_byte(&mut self, ty: usize, expr: &Expr, looks: &mut Looks) -> bool {
+        match expr {
+            Expr::Int(value) => (0..=255).contains(value),
+            Expr::Ternary(_, then, other) => {
+                self.is_one_byte(ty, then, looks) && self.is_one_byte(ty, other, looks)
+            }
+            Expr::Cast(_, written) => matches!(written.as_str(), "u1" | "s1"),
+            Expr::Name(name) => match computed(self.nodes[ty].ty, name) {
+                Some((value, _)) => self.is_one_byte(ty, value, looks),
+                None => self.reads_one_byte(ty, name, false),
+            },
+            Expr::Index(of, _) => self.has_one_byte_each(ty, of, looks),
+            Expr::Member(of, name) => match self.structure_named(ty, of) {
+                Some(of) => self.is_one_byte(of, &Expr::Name(name.clone()), looks),
+                None => is_element(name) && self.has_one_byte_each(ty, of, looks),
+            },
+            _ => false,
+        }
+    }
+
+    fn look_one_byte_each(&mut self, ty: usize, of: &Expr, looks: &mut Looks) -> bool {
+        if self.sort_in_type(ty, of) == Sort::Bytes {
+            return true;
+        }
+        if let Some(items) = self.listed_in(ty, of) {
+            let taken = looks.take(items.len());
+            return taken && items.iter().all(|item| self.is_one_byte(ty, item, looks));
+        }
+        match of {
+            Expr::Ternary(_, then, other) => {
+                self.has_one_byte_each(ty, then, looks) && self.has_one_byte_each(ty, other, looks)
+            }
+            Expr::Name(name) => match computed(self.nodes[ty].ty, name) {
+                Some((value, _)) => self.has_one_byte_each(ty, value, looks),
+                None => self.reads_one_byte(ty, name, true),
+            },
+            Expr::Member(of, name) => match self.structure_named(ty, of) {
+                Some(of) => self.has_one_byte_each(of, &Expr::Name(name.clone()), looks),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a type reads a number of one byte by this name, or is handed
+    /// one, or an array of them. One of an enum is a value of that enum.
+    fn reads_one_byte(&self, ty: usize, name: &str, array: bool) -> bool {
+        let ty = self.nodes[ty].ty;
+        if let Some(param) = ty.params.iter().find(|param| param.id == name) {
+            let one = match (&param.ty, array) {
+                (Some(ValueType::Array(one)), true) => Some(&**one),
+                (one, false) => one.as_ref(),
+                _ => None,
+            };
+            let one = matches!(one, Some(ValueType::Number(number)) if is_a_byte(*number));
+            return one && param.enum_name.is_none();
+        }
+        read_by(ty, name).is_some_and(|attr| {
+            let one = matches!(&attr.what, What::Number(number) if is_a_byte(*number));
+            one && attr.enum_name.is_none() && attr.repeat.is_some() == array
+        })
+    }
+
+    /// The two numbers that say what a function is handed, or an element of
+    /// a list: its value and nothing, or where it is.
+    pub(super) fn numbers_of(&mut self, scope: &mut Scope, expr: &Expr, of: Held) -> (Num, Num) {
+        match (of.lists, of.each) {
+            (0, Each::Int | Each::Bool) => (self.num(scope, expr), num(0)),
+            (0, Each::Float) => (self.real(scope, expr), num(0)),
+            _ => {
+                let place = self.placed_as(scope, expr, of);
+                numbers(of, place)
+            }
+        }
+    }
+
+    /// Where bytes, a string or a list are that a function is handed, 0 when
+    /// they are nowhere, and how many bytes or elements they are.
+    fn placed_as(&mut self, scope: &mut Scope, expr: &Expr, of: Held) -> Place {
+        if !self.spend(&scope.at, 1) {
+            return nowhere();
+        }
+        if scope.depth >= expr::MAX_DEPTH {
+            let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
+            self.refuse(scope, construct);
+            return nowhere();
+        }
+        if scope.home.is_some() {
+            let stands =
+                |own: &mut Self, scope: &mut Scope, expr: &Expr| own.placed_as(scope, expr, of);
+            let place = self.carried_home(scope, expr, stands);
+            return place.unwrap_or_else(nowhere);
+        }
+        scope.depth += 1;
+        let place = self.standing(scope, expr, of);
+        scope.depth -= 1;
+        place
+    }
+
+    fn standing(&mut self, scope: &mut Scope, expr: &Expr, of: Held) -> Place {
+        let stands =
+            |own: &mut Self, scope: &mut Scope, expr: &Expr| own.placed_as(scope, expr, of);
+        if self.is_value(scope, expr).is_some() {
+            return self.place_of(scope, expr);
+        }
+        match expr {
+            Expr::Ternary(cond, then, other) => {
+                return self.place_either(scope, cond, [then, other], stands);
+            }
+            Expr::Name(name) if self.computed_as(scope, name).is_some() => {
+                return self.place_named(scope, name, stands);
+            }
+            _ => {}
+        }
+        if let Some(items) = self.listed(scope, expr) {
+            if of.lists > 0 {
+                return self.chained(scope, &items, of);
+            }
+            return self.bytes_among(scope, &items).unwrap_or_else(|| {
+                let list = "expr/bytes made of a list of more than";
+                self.refuse(scope, format!("{list} {MAX_PIECES} pieces"));
+                nowhere()
+            });
+        }
+        if let Some(place) = self.item_stands(scope, expr, of) {
+            return place;
+        }
+        if self.held_as(scope.ty, expr) != Ok(of) {
+            self.refuse(scope, AS_FLOATS);
+            return nowhere();
+        }
+        let start = match self.find(scope, expr) {
+            Some(Found::Array(array @ Array { of: None, .. })) => self.chain_kept(scope, &array),
+            _ => self.num(scope, &Expr::Member(Box::new(expr.clone()), HANDED.into())),
+        };
+        let size = Expr::Member(Box::new(expr.clone()), "size".into());
+        (start, self.num(scope, &size))
+    }
+
+    /// Where an item of a list of lists is. Nothing for anything else.
+    fn item_stands(&mut self, scope: &mut Scope, expr: &Expr, of: Held) -> Option<Place> {
+        let (list, pick) = match expr {
+            Expr::Index(list, at) => (list, Pick::At(at)),
+            Expr::Member(list, name) if name == "first" => (list, Pick::First),
+            Expr::Member(list, name) if name == "last" => (list, Pick::Last),
+            _ => return None,
+        };
+        let items = self.listed(scope, list)?;
+        let at = match pick {
+            Pick::First => Some(0),
+            Pick::Last => items.len().checked_sub(1),
+            Pick::At(at) => match self.constant(scope.ty, at) {
+                Some(at) => usize::try_from(at).ok(),
+                None => {
+                    let stands = |own: &mut Self, scope: &mut Scope, expr: &Expr| {
+                        own.placed_as(scope, expr, of)
+                    };
+                    return Some(self.place_at(scope, &items, at, stands));
+                }
+            },
+        };
+        let Some((at, item)) = at.and_then(|at| Some((at, items.get(at)?))) else {
+            scope.demand(num(0), Vec::new());
+            return Some(nowhere());
+        };
+        self.build(scope, &items, Some(at));
+        Some(self.placed_as(scope, item, of))
+    }
+
+    /// Where what a member [`HANDED`] is asked of is, when it is the rule
+    /// being written that has it: what it computes, or an array that it
+    /// reads.
+    pub(super) fn stands_here(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Num> {
+        let here = match expr {
+            Expr::Name(name) if self.computed_as(scope, name).is_some() => true,
+            Expr::Ternary(..) => true,
+            _ => {
+                let found = self.find(scope, expr);
+                self.listed(scope, expr).is_some()
+                    || matches!(found, Some(Found::Array(Array { of: None, .. })))
+            }
+        };
+        here.then(|| match self.held_as(scope.ty, expr) {
+            Ok(of) => self.placed_as(scope, expr, of).0,
+            Err(is) => self.bad(scope, format!("expr/{is} handed")),
+        })
+    }
+
+    /// Makes the chain of a list that an expression makes, and says where
+    /// its last record is.
+    fn chained(&mut self, scope: &mut Scope, items: &[Expr], of: Held) -> Place {
+        let of = Held {
+            lists: of.lists - 1,
+            ..of
+        };
+        let (last, size) = (scope.borrow(), scope.borrow());
+        scope.before.push(set(last, 1));
+        for item in items {
+            if !self.spend(&scope.at, 1) {
+                break;
+            }
+            let since = scope.busy.len();
+            let element = self.numbers_of(scope, item, of);
+            scope.attempt(record(last, element, size), [set(last, 0)]);
+            // The slots of one item are free for the next: a rule has few.
+            scope.give_back(since, &[]);
+        }
+        (slot(last), num(items.len() as i64))
+    }
+
+    /// Where the chain of an array of this type is. Asking for it is what
+    /// makes the array make it, the next time everything is written.
+    fn chain_kept(&mut self, scope: &mut Scope, array: &Array) -> Num {
+        let attr = self.attr_at(array.owner, array.field);
+        // A round that fails has made what a round that counts would.
+        if let Some(Repeat::Many { .. }) = attr.repeat {
+            return self.bad(scope, "expr/an array of as many as read, handed");
+        }
+        let stage = match self.arrive(scope, array) {
+            Some(Stage::Again) => {
+                let construct = "expr/the array it is in, handed while an element is read again";
+                return self.bad(scope, construct);
+            }
+            stage => stage,
+        };
+        // Asked for later, it is the array read to its end.
+        let late = match stage {
+            None => true,
+            Some(Stage::Past) => false,
+            Some(_) => self.in_the_end(scope),
+        };
+        if late {
+            return match self.later(scope) {
+                Some(later) => later,
+                None => self.bad(scope, NOT_YET),
+            };
+        }
+        if let Some("bytes" | "a string") = sort(&attr.what) {
+            for measure in [Measure::Start, Measure::Size] {
+                self.asked_here(scope, array.field, measure);
+            }
+        } else {
+            let element = self.name_at(array.owner, array.field).to_string();
+            self.changed |= self.kept.insert((scope.ty, element));
+        }
+        // The slot is known before the array fills it: an element may ask.
+        let kept_as = kept_as(array.field);
+        let last = scope.hold(Some(&kept_as));
+        self.changed |= self.kept.insert((scope.ty, kept_as));
+        slot(last)
+    }
+
+    /// Whether the array being read makes a chain of its elements, and the
+    /// slot that says where that is.
+    fn chain_here(&self, scope: &mut Scope) -> Option<usize> {
+        let kept_as = kept_as(scope.place());
+        let asked = self.kept.contains(&(scope.ty, kept_as.clone()));
+        asked.then(|| scope.hold(Some(&kept_as)))
+    }
+
+    /// What says that the array to be read is there, before its first
+    /// element: a chain of none.
+    pub(super) fn chain_started(&mut self, scope: &mut Scope, ops: &mut Vec<Op>) {
+        ops.extend(self.chain_here(scope).map(|last| set(last, 1)));
+    }
+
+    /// What adds the element that was just read to the chain of its array,
+    /// `value` being the slot of the number that it is.
+    pub(super) fn chained_as_read(
+        &mut self,
+        scope: &mut Scope,
+        value: Option<usize>,
+        ops: &mut Vec<Op>,
+    ) {
+        let Some(last) = self.chain_here(scope) else {
+            return;
+        };
+        let outer = std::mem::take(&mut scope.before);
+        let place = scope.place();
+        let element = match (value, &self.attr_at(scope.ty, place).what) {
+            (Some(value), _) => (slot(value), num(0)),
+            (None, What::Magic(fixed)) => {
+                let size = fixed.len() as i64;
+                (Num::Pos - size, num(size))
+            }
+            (None, what) => {
+                let start = self.asked_here(scope, place, Measure::Start);
+                let size = self.asked_here(scope, place, Measure::Size);
+                let encoding = match what {
+                    What::Str { encoding, .. } => {
+                        let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
+                        Some(read_in(encoding.as_deref()))
+                    }
+                    _ => None,
+                };
+                let (start, size) = match encoding {
+                    None | Some(Ok(Encoding::Ascii | Encoding::Utf8)) => (start, size),
+                    // One that is no text is nowhere, and so is the list.
+                    Some(Ok(from)) => self.in_utf8_or_nowhere(scope, (start, size), from),
+                    Some(Err(construct)) => {
+                        self.refuse(scope, construct);
+                        nowhere()
+                    }
+                };
+                (start - 1, size)
+            }
+        };
+        let size = scope.borrow();
+        ops.append(&mut scope.before);
+        ops.push(record(last, element, size));
+        scope.before = outer;
+    }
+}

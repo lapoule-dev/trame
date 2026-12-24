@@ -77,7 +77,7 @@ impl Lowerer<'_> {
     /// bytes.
     pub(super) fn list_of_bytes(&mut self, scope: &Scope, list: &Expr) -> Option<Vec<Expr>> {
         let items = self.listed(scope, list)?;
-        if self.seen_as_array(scope, list) {
+        if (self.seen_as(scope.ty, list)).is_some_and(|written| written.ends_with("[]")) {
             return None;
         }
         let each = match items.is_empty() {
@@ -103,26 +103,29 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Whether a list is seen as an array of a type, where it is written or
-    /// by a computed instance that it is named through.
-    fn seen_as_array(&self, scope: &Scope, list: &Expr) -> bool {
+    /// The type that a list is seen as, where it is written or by a computed
+    /// instance that it is named through: an array of one, or `bytes`.
+    pub(super) fn seen_as<'e>(&self, ty: usize, list: &'e Expr) -> Option<&'e str>
+    where
+        Self: 'e,
+    {
         let mut list = list;
         for _ in 0..=ALIASES {
             let name = match list {
-                Expr::Cast(_, written) => return written.ends_with("[]"),
+                Expr::Cast(_, written) => return Some(written),
                 Expr::Name(name) => name,
-                _ => return false,
+                _ => return None,
             };
-            let mut instances = self.nodes[scope.ty].ty.instances.iter();
+            let mut instances = self.nodes[ty].ty.instances.iter();
             match instances.find(|one| one.id == *name) {
                 Some(Instance {
                     body: InstanceBody::Value { value, .. },
                     ..
                 }) => list = value,
-                _ => return false,
+                _ => return None,
             }
         }
-        false
+        None
     }
 
     /// Whether an expression is one of the bytes of bytes that it names.

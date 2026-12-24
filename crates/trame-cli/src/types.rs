@@ -254,14 +254,15 @@ fn on_its_own_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 /// An argument as a value of a parameter: text is text, not the writing of
 /// a number, and a boolean that a plan could not know for one is 0 or 1.
 fn value(param: &Param, arg: &Arg<'_>) -> Option<Value> {
-    Some(match (*arg, &param.ty) {
-        (Arg::Int(bit @ 0..=1), Some(ValueType::Bool)) => Value::Bool(bit == 1),
-        (Arg::Int(value), _) => Value::Int(value.into()),
-        (Arg::Float(value), _) => Value::Float(value),
-        (Arg::Bool(value), _) => Value::Bool(value),
-        (Arg::Bytes(bytes), _) => Value::Bytes(bytes.into()),
-        (Arg::Str(text), Some(ValueType::Str)) => Value::Text(text.into()),
+    Some(match (arg, &param.ty) {
+        (Arg::Int(bit @ 0..=1), Some(ValueType::Bool)) => Value::Bool(*bit == 1),
+        (Arg::Int(value), _) => Value::Int((*value).into()),
+        (Arg::Float(value), _) => Value::Float(*value),
+        (Arg::Bool(value), _) => Value::Bool(*value),
+        (Arg::Bytes(bytes), _) => Value::Bytes((*bytes).into()),
+        (Arg::Str(text), Some(ValueType::Str)) => Value::Text((*text).into()),
         (Arg::Str(_), _) => return None,
+        (Arg::List(_), _) => return None,
     })
 }
 

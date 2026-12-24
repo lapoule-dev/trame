@@ -143,6 +143,9 @@ impl<'a> Lowerer<'a> {
             scope.places.insert(scope.place(), start);
             ops.push(set(start, Num::Pos));
         }
+        if attr.repeat.is_some() {
+            self.chain_started(scope, &mut ops);
+        }
 
         // An instance that has the name of a field cannot be named.
         let name = match scope.reading {

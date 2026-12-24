@@ -492,8 +492,8 @@ types:
         )))
     };
     let expected = [
-        ("s", "t/a: type/argument that is a string of the file"),
-        ("l", "t/a: type/argument that is an array"),
+        ("s", "lowered"),
+        ("l", "lowered"),
         ("[]", "t/a: type/argument that is an empty list"),
         ("a", "t/a: type/argument that is a structure"),
     ];

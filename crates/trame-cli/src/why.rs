@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::Meaning;
-use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unmade};
+use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unhanded, Unmade};
 
 /// The most bytes of a constant that are written out.
 const SHOWN: usize = 16;
@@ -285,6 +285,15 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         }
         Reason::Undecoded(Undecoded::Key { len, .. }) => {
             format!("what follows is decoded with a key of {len} bytes, which is none")
+        }
+        // What it is handed is counted as a person counts: from 1.
+        Reason::Undecoded(Undecoded::Argument { name, place, why }) => {
+            let why = match why {
+                Unhanded::Nowhere => "is not there",
+                Unhanded::NotText => "is not text",
+            };
+            let place = place + 1;
+            format!("the argument {place} of `{name}` {why}")
         }
         // What went wrong is said by who wrote the function.
         Reason::Undecoded(Undecoded::Function { name, why }) => {

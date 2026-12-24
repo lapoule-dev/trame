@@ -47,6 +47,10 @@ fn told(arg: &Arg) -> String {
         Arg::Bool(value) => format!("{value}"),
         Arg::Str(value) => format!("'{value}'"),
         Arg::Bytes(value) => format!("{value:02x?}"),
+        Arg::List(items) => {
+            let items: Vec<String> = items.iter().map(told).collect();
+            format!("[{}]", items.join(" "))
+        }
     }
 }
 
@@ -301,11 +305,9 @@ fn a_condition_is_one_through_what_holds_or_hands_it() {
         "{found}"
     );
     let whole = with_arguments(all, "1", "").replace("said(all[0], all[1])", "said(all)");
-    let found = refused(&whole);
-    assert_eq!(
-        found,
-        ["t::all_flags/x: expr/parameter that is not an integer"]
-    );
+    let found = data(&whole, &[0b1000_0000, b'a', b'b']);
+    let wanted = r#""said":"[true false false false false false false false]|a""#;
+    assert!(found.contains(wanted), "{found}");
     // A structure above, and the first one.
     let source = described(
         "
@@ -442,46 +444,30 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
                   - {id: magic, contents: [1, 2]}\n  \
                   - {id: fs, type: flags, repeat: expr, repeat-expr: 2}\n";
     for (arg, construct) in [
-        ("raw", "process/argument that is bytes of the file"),
-        (
-            "f.on ? [1] : raw",
-            "process/argument that is bytes of the file",
-        ),
-        (
-            "f.on ? f.on ? word : \"a\" : \"b\"",
-            "process/argument that is a string of the file",
-        ),
-        ("word", "process/argument that is a string of the file"),
-        ("runs.last", "process/argument that is bytes of the file"),
         ("f", "process/argument that is a structure"),
         ("fs[0]", "process/argument that is a structure"),
-        ("fs", "process/argument that is an array"),
-        ("many", "process/argument that is an array"),
+        ("fs", "process/argument that is an array of structures"),
+        ("[f, f]", "process/argument that is an array of structures"),
+        ("[1, true]", "process/argument that is of several sorts"),
+        ("[many, 1]", "process/argument that is of several sorts"),
+        ("[f.on, \"a\"]", "process/argument that is of several sorts"),
         (
-            "[1, 256]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[f.n]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[true]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[\"a\"]",
-            "process/argument that is a list of other than bytes",
+            "f.on ? many : 1",
+            "process/argument that is of several sorts",
         ),
         ("[]", "process/argument that is an empty list"),
         (
             "f.on ? [1] : \"a\"",
             "process/argument that is bytes or a string",
         ),
-        // One that is chosen elsewhere than in the argument.
+        // One that is read, and one that is chosen elsewhere.
         (
-            "chosen",
-            "process/argument that is a string that is worked out",
+            "f.on ? [1] : word",
+            "process/argument that is bytes or a string",
+        ),
+        (
+            "f.on ? chosen : raw",
+            "process/argument that is bytes or a string",
         ),
         ("missing", "expr/name not found"),
     ] {
@@ -490,10 +476,10 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
         assert_eq!(found, [format!("t/x: {construct}")], "{arg}");
     }
     // Each of those in the way is told.
-    let found = refused(&with_arguments(before, "raw, 1, f", ""));
+    let found = refused(&with_arguments(before, "fs, 1, f", ""));
     let expected = [
         "t/x: process/argument that is a structure",
-        "t/x: process/argument that is bytes of the file",
+        "t/x: process/argument that is an array of structures",
     ];
     assert_eq!(found, expected);
     // More of them than a function takes.

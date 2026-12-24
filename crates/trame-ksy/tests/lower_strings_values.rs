@@ -1332,7 +1332,7 @@ fn any_bytes_are_asked_where_a_byte_is() {
 }
 
 #[test]
-fn no_function_is_handed_what_a_plan_makes() {
+fn a_function_is_handed_what_a_plan_makes() {
     let source = |field: &str, arg: &str| {
         let field = field.replace("()", &format!("({arg})"));
         let head = HEAD.replace("  id: t\n", "  id: t\n  ks-opaque-types: true\n");
@@ -1345,16 +1345,22 @@ fn no_function_is_handed_what_a_plan_makes() {
         ("size: 2, process: 'mine()'", "process"),
         ("type: 'other()'", "type"),
     ] {
-        for (arg, is) in [
-            ("s", "a string of the file"),
-            ("s + \"a\"", "a string that is worked out"),
-            ("n.to_s", "a string that is worked out"),
-            ("s.to_b(\"ASCII\")", "bytes that are worked out"),
-            ("n == 1 ? \"a\" : s.reverse", "a string that is worked out"),
+        for (arg, held) in [
+            ("s", 1),
+            ("s + \"a\"", 1),
+            ("n.to_s", 1),
+            ("s.to_b(\"ASCII\")", 1),
+            ("n == 1 ? \"a\" : s.reverse", 1),
+            ("n == 1 ? \"a\" : \"b\"", 0),
         ] {
-            let wanted = format!("t/x: {group}/argument that is {is}");
-            assert_eq!(refused(&source(field, arg)), wanted, "{arg}");
+            let plan = lowered(&source(field, arg)).plan;
+            let of_it = format!("{:?}", plan.rules).matches("Held {").count();
+            // The word is in the name of the form and in what it holds.
+            assert_eq!(of_it, 2 * held, "{arg}");
         }
+        let either = refused(&source(field, "n == 1 ? s : s.to_b(\"ASCII\")"));
+        let wanted = format!("t/x: {group}/argument that is bytes or a string");
+        assert_eq!(either, wanted);
     }
 }
 

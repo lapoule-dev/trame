@@ -359,17 +359,28 @@ impl Lowerer<'_> {
 
     /// Where an element of a list is that an expression writes.
     fn place_listed(&mut self, scope: &mut Scope, items: &[Expr], one: &One) -> Place {
-        let at = match one {
-            One::Picked(Pick::At(index)) => {
-                let at = self.num(scope, index);
-                once(scope, at)
-            }
-            One::Kept(extreme) => return self.extreme_of(scope, items, *extreme),
+        match one {
+            One::Picked(Pick::At(index)) => self.place_at(scope, items, index, Self::place_of),
+            One::Kept(extreme) => self.extreme_of(scope, items, *extreme),
             One::Picked(Pick::First | Pick::Last) => unreachable!("one that is always the same"),
-        };
+        }
+    }
+
+    /// Where the item of a list is that is at a place which is worked out,
+    /// as `stands` says it of each.
+    pub(super) fn place_at(
+        &mut self,
+        scope: &mut Scope,
+        items: &[Expr],
+        index: &Expr,
+        stands: impl Fn(&mut Self, &mut Scope, &Expr) -> Place,
+    ) -> Place {
+        let at = self.num(scope, index);
+        let at = once(scope, at);
         let within = at.clone().at_least(0) & at.clone().below(items.len() as i64);
         scope.demand(within, Vec::new());
-        self.one_of(scope, items, |_, place, _, _| at.clone().is(place as i64))
+        let is = |_: &mut Scope, place: usize, _: &Place, _: &Place| at.clone().is(place as i64);
+        self.one_of(scope, items, stands, is)
     }
 
     /// Where the least or the greatest value of a list is.
@@ -388,7 +399,7 @@ impl Lowerer<'_> {
             };
             return self.place_of(scope, &literal(found));
         }
-        self.one_of(scope, items, |scope, place, one, best| {
+        self.one_of(scope, items, Self::place_of, |scope, place, one, best| {
             // What is not there comes neither before nor after another.
             scope.demand(one.0.clone().is_not(0), Vec::new());
             if place == 0 {
@@ -407,6 +418,7 @@ impl Lowerer<'_> {
         &mut self,
         scope: &mut Scope,
         items: &[Expr],
+        stands: impl Fn(&mut Self, &mut Scope, &Expr) -> Place,
         mut is: impl FnMut(&mut Scope, usize, &Place, &Place) -> Num,
     ) -> Place {
         let (start, size) = (scope.borrow(), scope.borrow());
@@ -414,7 +426,7 @@ impl Lowerer<'_> {
         let found = (slot(start), slot(size));
         for (place, item) in items.iter().enumerate() {
             let since = scope.busy.len();
-            let one = self.place_of(scope, item);
+            let one = stands(self, scope, item);
             let held = is(scope, place, &one, &found);
             let held = once(scope, held);
             scope.before.push(moved(size, one.1, &held));

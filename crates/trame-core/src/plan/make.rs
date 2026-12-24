@@ -51,6 +51,8 @@ pub enum Piece {
     At { pos: Num, len: Num },
     /// The byte that this number is. It fails for a number that is none.
     Byte(Num),
+    /// The eight bytes of a number, the lowest first.
+    Word(Num),
     /// A number in decimal: its digits, with no zero before them, after a
     /// `-` when it is below zero. It is read with a sign or without one.
     Decimal { value: Num, signed: bool },
@@ -76,7 +78,9 @@ impl Make {
     pub fn nums(&self) -> impl Iterator<Item = &Num> {
         let pieces = self.pieces.iter().map(|piece| match piece {
             Piece::Const(_) => [None, None],
-            Piece::Byte(value) | Piece::Decimal { value, .. } => [Some(value), None],
+            Piece::Byte(value) | Piece::Word(value) | Piece::Decimal { value, .. } => {
+                [Some(value), None]
+            }
             Piece::At { pos, len } => [Some(pos), Some(len)],
         });
         let changes = self.changes.iter().map(|change| match change {
@@ -98,6 +102,7 @@ impl Make {
                 len: num(len),
             },
             Piece::Byte(value) => Part::Byte(num(value)),
+            Piece::Word(value) => Part::Word(num(value)),
             Piece::Decimal { value, signed } => Part::Decimal {
                 value: num(value),
                 signed: *signed,
@@ -125,6 +130,7 @@ pub enum Part<'a> {
     Const(&'a [u8]),
     At { pos: i64, len: i64 },
     Byte(i64),
+    Word(i64),
     Decimal { value: i64, signed: bool },
 }
 
