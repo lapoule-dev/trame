@@ -18,7 +18,7 @@ use super::names::Found;
 use super::noted::NOTED;
 use super::once::either;
 use super::paths::{END, PAST_START, PLACE, START, WHICH, anchor, chain, of_stream, strip};
-use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
+use super::reached::{as_it_was, of_first_asked};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
 use super::sides::spread;
@@ -369,8 +369,9 @@ impl Lowerer<'_> {
         if let Some(either) = spread(whole) {
             return self.num(scope, &either);
         }
-        if name == AS_FIRST_ASKED {
-            return self.bad(scope, WHOLE_MOVES);
+        if let Some(id) = of_first_asked(name) {
+            let kept = self.first_asked(scope, base, id);
+            return kept.unwrap_or_else(|| self.num(scope, base));
         }
         if name == WHICH {
             match base {
@@ -505,11 +506,9 @@ impl Lowerer<'_> {
                     return self.bad(scope, construct);
                 }
                 // It is the one it was where it was first asked for.
-                if says_where(value) {
-                    return self.bad(scope, WHOLE_MOVES);
-                }
+                let value = as_it_was(value, first);
                 let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
-                let written = rest.iter().fold(value.clone(), member);
+                let written = rest.iter().fold(value, member);
                 scope.expanding.push(instance.id.clone());
                 let value = self.num(scope, &written);
                 scope.expanding.pop();

@@ -1210,9 +1210,8 @@ fn a_cast_to_a_type_with_parameters_sees_what_was_read() {
 }
 
 #[test]
-fn what_may_fail_is_not_worked_out_ahead_of_where_it_is_used() {
-    // The instance keeps the place in the stream of its first use, whether
-    // that use is reached or not: a cast there could fail for nothing.
+fn what_may_fail_is_worked_out_only_where_it_is_reached() {
+    // The instance keeps the place in the stream of its first use.
     let of = |value: &str| {
         showing(
             "  - id: n\n    type: s1\n",
@@ -1220,9 +1219,13 @@ fn what_may_fail_is_not_worked_out_ahead_of_where_it_is_used() {
             &format!("instances:\n  here:\n    value: {value}\n"),
         )
     };
-    let construct = "t/x: expr/cast in an instance that depends on where the stream is";
-    assert_eq!(refused(&of("_io.pos.as<u1>")), [construct]);
-    assert_eq!(refused(&of("_io.pos + n.as<u1>")), [construct]);
+    let plan = lowered(&of("_io.pos.as<u1>")).plan;
+    assert_eq!(shown(&plan, &long(b"\x02")), Some(1));
+    let plan = lowered(&of("_io.pos + n.as<u1>")).plan;
+    assert_eq!(shown(&plan, &long(b"\x02")), Some(3));
+    assert_eq!(shown(&plan, &long(b"\xff")), None);
+    let plan = lowered(&of("_io.pos + n.as<u1>").replace("here'", "n < 0 ? 7 : here'")).plan;
+    assert_eq!(shown(&plan, &long(b"\xff")), Some(7));
     let plan = lowered(&of("_io.pos.as<u8> + n")).plan;
     assert_eq!(shown(&plan, &long(b"\x02")), Some(3));
 }

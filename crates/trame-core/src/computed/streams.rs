@@ -48,12 +48,12 @@ use std::collections::HashMap;
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::{
-    At, DEPTH, Evaluated, Handle, Held, Holding, Item, Place, STREAM, Source, Stop, Values, When,
-    handle, unsupported,
+    At, DEPTH, Evaluated, Handle, Held, Holding, Item, NOTHING, Place, STREAM, Source, Stop,
+    Values, When, handle, unsupported,
 };
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::json::kept;
-use crate::lower::{Reading, cut, ender_width};
+use crate::lower::{Reading, cut, ender_width, says_where};
 use crate::model::{Attr, Extent, InstanceBody, Terminator, What};
 
 /// How many structures inside one another are walked along to find who asks
@@ -432,8 +432,35 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where the stream of a structure stands when an instance of it is
     /// first asked for ([`Stand::told`]).
     pub(super) fn position(&self, at: At, index: usize) -> Evaluated {
+        let stand = match self.until_asked(at, index)? {
+            Walked::Asked(stand) => return stand.told(),
+            Walked::Read(stand) => stand,
+        };
+        // Nothing in the sequence asks for it. What reads an instance at a
+        // position may, in the middle of reading it.
+        let naming = self.naming(&self.ty(self.structure(at).ty).instances[index].id);
+        let midway = naming.keys().any(|name| self.known.asked_midway(name));
+        match self.owner(at)? == at && !midway {
+            true => stand.told(),
+            false => unknown("pos"),
+        }
+    }
+
+    /// What an instance of a structure is whose `if` said no the first time:
+    /// nothing, or not known when that said where the stream stood. Kaitai
+    /// asks for it again the next time.
+    pub(super) fn left_out(&self, at: At, index: usize, cond: &Expr) -> Evaluated {
+        match says_where(cond) && matches!(self.until_asked(at, index)?, Walked::Asked(_)) {
+            true => unknown("pos"),
+            false => Ok(Value::Obj(NOTHING)),
+        }
+    }
+
+    /// Goes along the sequence of a structure until something in it asks for
+    /// an instance of it.
+    fn until_asked(&self, at: At, index: usize) -> Result<Walked, EvalError> {
         let Some(spans) = self.source.spans() else {
-            return unknown("pos");
+            return Err(asked_when("pos"));
         };
         let ty = self.ty(self.structure(at).ty);
         let naming = self.naming(&ty.instances[index].id);
@@ -448,17 +475,7 @@ impl<'a, S: Source> Values<'a, S> {
             inside: naming.keys().any(through),
             nested: 0,
         };
-        let stand = match self.walk(spans, look, at, self.enters(spans, at)?)? {
-            Walked::Asked(stand) => return stand.told(),
-            Walked::Read(stand) => stand,
-        };
-        // Nothing in the sequence asks for it. What reads an instance at a
-        // position may, in the middle of reading it.
-        let midway = naming.keys().any(|name| self.known.asked_midway(name));
-        match self.owner(at)? == at && !midway {
-            true => stand.told(),
-            false => unknown("pos"),
-        }
+        self.walk(spans, look, at, self.enters(spans, at)?)
     }
 
     /// Goes along the sequence of a structure, from where its stream stands
@@ -491,6 +508,9 @@ impl<'a, S: Source> Values<'a, S> {
             let read = may_ask(&asked.read);
             let cond = may_ask(asked.cond.as_slice());
             let count = may_ask(asked.count.as_slice());
+            // Once a type of a choice is handed its arguments, one of them
+            // may have asked first.
+            let chosen_with = !may_ask(&asked.after).is_empty();
             if self.any_asks(&cond, look, place(None, stand))? {
                 return Ok(Walked::Asked(stand));
             }
@@ -526,6 +546,9 @@ impl<'a, S: Source> Values<'a, S> {
                 self.spend(1)?;
                 let index = count.map(|_| nth_of_all);
                 if self.any_asks(&each, look, place(index, stand))? {
+                    if chosen_with && nth_of_all > 0 {
+                        return Err(asked_when("pos"));
+                    }
                     return Ok(Walked::Asked(stand));
                 }
                 let element = match index {
@@ -583,11 +606,15 @@ impl<'a, S: Source> Values<'a, S> {
                     }
                 }
                 if self.any_asks(&read, look, place(index, stand))? {
+                    // Of one that is given bytes, both are asked past them.
+                    if chosen_with && attr.extent.is_none() {
+                        return Err(asked_when("pos"));
+                    }
                     return Ok(Walked::Asked(stand));
                 }
             }
             // From here on, it may have been asked for in the middle.
-            if !may_ask(&asked.after).is_empty() {
+            if chosen_with {
                 return Err(asked_when("pos"));
             }
         }

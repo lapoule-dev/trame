@@ -29,6 +29,7 @@ use super::compared::{BEGIN, BYTES};
 use super::instances::circular;
 use super::lists_handed::HANDED;
 use super::paths::WHICH;
+use super::reached::as_it_was;
 use super::scope::Scope;
 use super::sides::{bottom, computed, under};
 use super::strings::ALIASES;
@@ -54,7 +55,13 @@ impl Lowerer<'_> {
                 break;
             };
             if let Some(cond) = cond {
-                let holds = self.its_if(scope, name, cond)?;
+                // It says no where the instance was first asked for: one that
+                // is kept, bytes or a string, is nowhere then.
+                let kept = self.is_kept(scope, name) && self.is_value(scope, from).is_some();
+                let holds = match kept {
+                    true => self.place_of(scope, from).0,
+                    false => self.its_if(scope, name, &as_it_was(cond, name))?,
+                };
                 scope.demand(holds, Vec::new());
             }
             from = bottom(value);

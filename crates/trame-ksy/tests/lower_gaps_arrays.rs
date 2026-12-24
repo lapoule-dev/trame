@@ -906,27 +906,18 @@ const NUMBERS: &str = "  - id: n
 ";
 
 #[test]
-fn an_instance_that_takes_an_element_depends_on_the_stream_in_no_part_of_it() {
-    let moving = "t/x: expr/element in an instance that depends on where the stream is";
-    for (value, cond) in [
-        // An index that is worked out only when there are elements enough.
-        ("n > 2 ? a[_io.pos - 7] : 0", ""),
-        ("n < 3 ? 0 : a[_io.pos - 7]", ""),
-        ("(n > 2 and a[_io.pos - 7] == 7) ? 1 : 2", ""),
-        // What says whether the element is looked for at all.
-        ("a[1]", "    if: _io.pos > 4\n"),
-        ("a[1]", "    if: not _io.eof\n"),
-    ] {
-        let types = format!("instances:\n  here:\n    value: '{value}'\n{cond}");
-        assert_eq!(
-            refused(&showing(NUMBERS, "here", &types)),
-            [moving],
-            "{value} {cond}"
-        );
-    }
-    // The same that depend on a field are worked out.
+fn an_instance_that_takes_an_element_may_depend_on_the_stream_in_any_part_of_it() {
     let input = long(b"\x03\x05\0\x06\0\x07\0");
     for (value, cond, expected) in [
+        // An index that is worked out only when there are elements enough.
+        ("n > 2 ? a[_io.pos - 7] : 0", "", 5),
+        ("n < 3 ? 0 : a[_io.pos - 7]", "", 5),
+        ("(n > 2 and a[_io.pos - 7] == 7) ? 1 : 2", "", 2),
+        ("n > 3 ? a[_io.pos] : 4", "", 4),
+        // What says whether the element is looked for at all.
+        ("a[1]", "    if: _io.pos > 4\n", 6),
+        ("a[1]", "    if: not _io.eof\n", 6),
+        // The same that depend on a field.
         ("n > 2 ? a[n - 1] : 0", "", 7),
         ("a[1]", "    if: n > 1\n", 6),
     ] {

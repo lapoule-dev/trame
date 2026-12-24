@@ -33,12 +33,13 @@ use std::collections::HashMap;
 
 use crate::expr::Expr;
 use crate::model::{Attr, Repeat};
-use crate::plan::build::{case, set, slot, switch_or};
+use crate::plan::build::{case, num, set, slot, switch_or};
 use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::fields::nothing;
 use super::scope::Scope;
+use super::sides::computed;
 use super::wandering::is_where;
 
 /// What is refused of an instance that depends on where the stream is.
@@ -50,9 +51,9 @@ const UNSETTLED: &str =
 pub(super) const WHOLE_MOVES: &str =
     "expr/array or structure in an instance that depends on where the stream is";
 
-/// The member of an item of a list that is what it was where the instance
-/// which is the list was first asked for. No description can write it.
-pub(super) const AS_FIRST_ASKED: &str = "as it was first asked for";
+/// How the name ends of a member that is what an expression was where a
+/// computed instance was first asked for. No description can write it.
+const FIRST_ASKED: &str = " was first asked for";
 
 /// The name under which a rule keeps whether a computed instance was worked
 /// out. No field has such a name.
@@ -69,7 +70,76 @@ pub(super) enum Asker {
     Begun(usize, Option<usize>),
 }
 
+/// What an expression was where the instance of this name was first asked
+/// for.
+fn as_first_asked(expr: Expr, id: &str) -> Expr {
+    Expr::Member(Box::new(expr), format!("as {id}{FIRST_ASKED}"))
+}
+
+/// The instance that such a member names.
+pub(super) fn of_first_asked(name: &str) -> Option<&str> {
+    name.strip_prefix("as ")?.strip_suffix(FIRST_ASKED)
+}
+
+/// The value of a computed instance of this name, where it is no number of
+/// its own: a list, or one of two arrays or structures. It is written out
+/// at each place that names it, so where it says that a stream stands, it
+/// says where that stood when the instance was first asked for.
+pub(super) fn as_it_was(value: &Expr, id: &str) -> Expr {
+    let mut value = value.clone();
+    value.put(&|part| match part {
+        Expr::Member(of, name) if is_where(of, name) => Some(as_first_asked(part.clone(), id)),
+        _ => None,
+    });
+    value
+}
+
+/// The parts of an expression that say where a stream stands.
+fn wheres(expr: &Expr) -> Vec<&Expr> {
+    let (mut wheres, mut left) = (Vec::new(), vec![expr]);
+    while let Some(part) = left.pop() {
+        match part {
+            Expr::Member(of, name) if is_where(of, name) => wheres.push(part),
+            _ => left.extend(part.parts()),
+        }
+    }
+    wheres
+}
+
 impl Lowerer<'_> {
+    /// Asks for a computed instance that is written out at each place that
+    /// names it, the first time that is reached: all that it says of where a
+    /// stream stands is kept from there. Gives the slot of what `part` says.
+    pub(super) fn first_asked(&mut self, scope: &mut Scope, part: &Expr, id: &str) -> Option<Num> {
+        let ty = self.nodes[scope.ty].ty;
+        let elsewhere = scope.home.is_some() || scope.again.is_some();
+        let Some((value, cond)) = computed(ty, id).filter(|_| !elsewhere) else {
+            return Some(self.bad(scope, WHOLE_MOVES));
+        };
+        if let Some(construct) = self.first_named(scope) {
+            return Some(self.bad(scope, construct));
+        }
+        let mut stands = wheres(value);
+        stands.extend(cond.map(wheres).unwrap_or_default());
+        let known = scope.hold(Some(&known_as(&format!("all of {id}"))));
+        let kept = |scope: &mut Scope, of: &Expr| scope.hold(Some(&format!("{of} where {id}")));
+        let mark = scope.mark();
+        let mut work = Vec::new();
+        for of in &stands {
+            let value = self.perhaps(scope, |this, scope| this.num(scope, of));
+            work.append(&mut scope.before.split_off(mark.0));
+            let kept = kept(scope, of);
+            work.push(set(kept, value));
+        }
+        // Where its `if` says no, it is asked for again the next time.
+        let holds = cond.map(|cond| self.perhaps(scope, |this, scope| this.num(scope, cond)));
+        work.append(&mut scope.before.split_off(mark.0));
+        work.push(set(known, holds.unwrap_or(num(1))));
+        let once = switch_or(slot(known), [case(0, Op::Seq(work))], nothing());
+        scope.before.push(once);
+        stands.contains(&part).then(|| slot(kept(scope, part)))
+    }
+
     /// What `write` writes, where Kaitai may not reach it.
     pub(super) fn perhaps<T>(
         &mut self,
@@ -207,7 +277,7 @@ pub(super) fn asks_for_one(op: &Op, flags: &HashMap<usize, usize>) -> bool {
 
 /// Whether an expression asks where a stream stands, by itself: what the
 /// instances that it names ask is not looked at.
-pub(super) fn says_where(expr: &Expr) -> bool {
+pub(crate) fn says_where(expr: &Expr) -> bool {
     let mut left = vec![expr];
     while let Some(expr) = left.pop() {
         if matches!(expr, Expr::Member(of, name) if is_where(of, name)) {

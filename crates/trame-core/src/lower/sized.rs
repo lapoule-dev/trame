@@ -24,7 +24,7 @@ use crate::prim::{Kind, Order, Prim};
 use super::Lowerer;
 use super::casts::{Cast, seen};
 use super::later::IN_THE_END;
-use super::reached::AS_FIRST_ASKED;
+use super::reached::of_first_asked;
 use super::values::LOOKS;
 
 /// What an expression is.
@@ -84,7 +84,8 @@ impl<'a> Lowerer<'a> {
                 }
                 let base = self.is(ty, it, base, left)?;
                 match name.as_str() {
-                    IN_THE_END | AS_FIRST_ASKED => Some(base),
+                    IN_THE_END => Some(base),
+                    name if of_first_asked(name).is_some() => Some(base),
                     name => match self.is_structure(&base) {
                         Some(of) => self.is_named(of, name, left),
                         None if matches!(name, "first" | "last" | "min" | "max") => {

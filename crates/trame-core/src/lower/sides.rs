@@ -20,7 +20,7 @@ use crate::model::{InstanceBody, Type};
 use crate::plan::Num;
 
 use super::Lowerer;
-use super::reached::{WHOLE_MOVES, says_where};
+use super::reached::as_it_was;
 use super::scope::Scope;
 use super::strings::ALIASES;
 
@@ -46,28 +46,22 @@ impl Lowerer<'_> {
             return None;
         }
         // It is the one it was where it was first asked for.
-        if says_where(start) || says_where(value) || cond.is_some_and(says_where) {
-            return Some(self.bad(scope, WHOLE_MOVES));
-        }
-        let written = put(whole, bottom(whole), value);
-        Some(self.expanded(scope, name, &written, cond))
+        let cond = cond.map(|cond| as_it_was(cond, name));
+        let written = put(whole, bottom(whole), &as_it_was(value, name));
+        Some(self.expanded(scope, name, &written, cond.as_ref()))
     }
 
     /// The condition and the two sides of a choice between two things: one
     /// that an expression writes, or that the computed instance it names
-    /// is. An instance that has a condition of its own is none here, nor is
-    /// one that depends on where the stream is.
+    /// is. An instance that has a condition of its own is none here.
     pub(super) fn choice(&self, scope: &Scope, expr: &Expr) -> Option<(Expr, [Expr; 2])> {
         let ty = self.nodes[scope.ty].ty;
-        let mut expr = expr;
+        let mut expr = expr.clone();
         for _ in 0..=ALIASES {
             match expr {
-                Expr::Ternary(cond, one, other) => {
-                    let sides = [one, other].map(|side| Expr::clone(side));
-                    return Some((Expr::clone(cond), sides));
-                }
-                Expr::Name(name) => match computed(ty, name)? {
-                    (value, None) if !says_where(value) => expr = value,
+                Expr::Ternary(cond, one, other) => return Some((*cond, [*one, *other])),
+                Expr::Name(name) => match computed(ty, &name)? {
+                    (value, None) => expr = as_it_was(value, &name),
                     _ => return None,
                 },
                 _ => return None,

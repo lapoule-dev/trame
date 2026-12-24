@@ -787,7 +787,7 @@ impl<'a, S: Source> Values<'a, S> {
         if let Some(cond) = cond
             && !self.holds(cond, place)?
         {
-            return Ok(Value::Obj(NOTHING));
+            return self.left_out(at, index, cond);
         }
         let value = self.work_out(value, place)?;
         self.of_enum(enum_name.as_ref(), ty, value)

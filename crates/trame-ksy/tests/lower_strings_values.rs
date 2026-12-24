@@ -1543,7 +1543,7 @@ fn an_instance_that_is_read_asks_for_one_that_moves_in_any_case() {
 /// What a plan keeps is a number, or where a value is: not a list, nor
 /// which of two arrays or structures an instance is.
 #[test]
-fn a_list_or_a_choice_that_moves_is_refused() {
+fn a_list_or_a_choice_that_moves_is_kept_from_where_it_is_first_asked_for() {
     let source = |value: &str, asked: &str| {
         format!(
             "{HEAD}seq:\n  - {{id: n, type: u1}}\n  \
@@ -1556,8 +1556,8 @@ fn a_list_or_a_choice_that_moves_is_refused() {
              types: {{held: {{seq: [{{id: a, type: u1}}]}}}}\n"
         )
     };
-    let refusal = "t/x: expr/array or structure in an instance that depends on where the \
-                   stream is";
+    // `x` starts 13 bytes in.
+    let input = b"\x01aabbbb\x02\x03\x05\x04\x06\x07ABCDEFGHIJKLMNOPQRSTUVW";
     for (moves, stands, asked) in [
         ("[_io.pos.to_s, \"a\"]", "[n.to_s, \"a\"]", "k[0].length"),
         ("[_io.pos.to_s, \"a\"]", "[n.to_s, \"a\"]", "k.min.length"),
@@ -1581,12 +1581,16 @@ fn a_list_or_a_choice_that_moves_is_refused() {
         ),
         ("_io.pos == 9 ? one : two", "n == 9 ? one : two", "k.a"),
     ] {
-        assert_eq!(refused(&source(moves, asked)), refusal, "{moves} {asked}");
-        assert_eq!(
-            refused(&source(stands, asked)),
-            "lowered",
-            "{stands} {asked}"
-        );
+        let moves = moves
+            .replace("9", "13")
+            .replace("_io.pos,", "_io.pos - 12,");
+        let moves = moves.replace("_io.pos.to_s", "(_io.pos - 12).to_s");
+        let stands = stands.replace("9", "1");
+        let data = |value: &str| data_of(&lowered(&source(value, asked)), input);
+        let read = |data: String| data.split("\"x\":").nth(1).map(str::to_string);
+        assert!(read(data(&moves)).is_some(), "{moves} {asked}");
+        let kept = |data: String| data.split("\"k\":").next().map(str::to_string);
+        assert_eq!(kept(data(&moves)), kept(data(&stands)), "{moves} {asked}");
     }
 }
 

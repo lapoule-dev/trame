@@ -1612,15 +1612,16 @@ fn slots_are_used_again_from_one_instance_to_the_next() {
 }
 
 #[test]
-fn an_instance_that_depends_on_the_position_takes_no_element() {
+fn an_instance_that_depends_on_the_position_takes_an_element_from_there() {
     let types = "instances:
   here:
     value: a[_io.pos - 7]
 ";
-    assert_eq!(
-        refused(&showing(NUMBERS, "here", types)),
-        ["t/x: expr/element in an instance that depends on where the stream is"]
-    );
+    let plan = lowered(&showing(NUMBERS, "here", types)).plan;
+    assert_eq!(shown(&plan, &long(b"\x03\x05\0\x06\0\x07\0")), Some(5));
+    // There is no element before the first, nor after the last.
+    assert_eq!(shown(&plan, &long(b"\x02\x05\0\x06\0")), None);
+    assert_eq!(shown(&plan, &long(&[9; 1])), None);
 }
 
 #[test]
