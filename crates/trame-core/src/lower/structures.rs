@@ -97,6 +97,10 @@ impl Lowerer<'_> {
             scope.flush(&mut before);
             given.push(value);
         }
+        // What it gives is what is asked of it so far.
+        if let (Some(_), Some(again)) = (&scope.home, &mut scope.again) {
+            again.called.push(callee);
+        }
         // Which of them is where the stream of the callee starts.
         let mut start = None;
         scope.expanding.push(INSIDE.into());
