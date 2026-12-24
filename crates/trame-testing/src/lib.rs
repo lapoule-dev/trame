@@ -6,6 +6,8 @@
 //!   or what is refused of it, and what the reference engine reads with it.
 //! - `engines` (feature `engines`): the same description read by every
 //!   engine at once.
+//! - `agreement` (feature `engines`): the same of a file, of the suite of
+//!   Kaitai Struct as well, with its fields and what checking it says.
 //! - [`descriptions`]: descriptions drawn at random, which mean something.
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
@@ -19,6 +21,8 @@
 //! would see twice that crate and what depends on it. [`drawn`] and
 //! [`threads`] know none of them, and are for every test.
 
+#[cfg(feature = "engines")]
+pub mod agreement;
 pub mod descriptions;
 pub mod drawn;
 #[cfg(feature = "engines")]

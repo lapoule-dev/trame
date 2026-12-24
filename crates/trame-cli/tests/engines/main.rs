@@ -1,6 +1,7 @@
 //! The same data, read by every engine.
 
 mod array_values;
+mod asked;
 mod bits;
 mod bytes_compared;
 mod choices_values;
@@ -28,8 +29,10 @@ mod lower_work;
 mod outside;
 mod past_the_end;
 mod places;
+mod rewritten;
 mod same_as_kaitai;
 mod skipped;
+mod spoilt;
 mod strings_values;
 mod struct_values;
 mod terminators;
