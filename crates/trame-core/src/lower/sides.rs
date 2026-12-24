@@ -20,6 +20,7 @@ use crate::model::{InstanceBody, Type};
 use crate::plan::Num;
 
 use super::Lowerer;
+use super::reached::{WHOLE_MOVES, says_where};
 use super::scope::Scope;
 use super::strings::ALIASES;
 
@@ -44,13 +45,18 @@ impl Lowerer<'_> {
         if !matches!(start, Expr::Ternary(..)) {
             return None;
         }
+        // It is the one it was where it was first asked for.
+        if says_where(start) || says_where(value) || cond.is_some_and(says_where) {
+            return Some(self.bad(scope, WHOLE_MOVES));
+        }
         let written = put(whole, value);
         Some(self.expanded(scope, name, &written, cond))
     }
 
     /// The condition and the two sides of a choice between two things: one
     /// that an expression writes, or that the computed instance it names
-    /// is. An instance that has a condition of its own is none here.
+    /// is. An instance that has a condition of its own is none here, nor is
+    /// one that depends on where the stream is.
     pub(super) fn choice(&self, scope: &Scope, expr: &Expr) -> Option<(Expr, [Expr; 2])> {
         let ty = self.nodes[scope.ty].ty;
         let mut expr = expr;
@@ -61,7 +67,7 @@ impl Lowerer<'_> {
                     return Some((Expr::clone(cond), sides));
                 }
                 Expr::Name(name) => match computed(ty, name)? {
-                    (value, None) => expr = value,
+                    (value, None) if !says_where(value) => expr = value,
                     _ => return None,
                 },
                 _ => return None,

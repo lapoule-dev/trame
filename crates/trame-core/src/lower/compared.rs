@@ -202,7 +202,7 @@ impl<'a> Lowerer<'a> {
             };
             Some(Said::Read { named: expr, text })
         };
-        if self.has_an_if(scope, expr) {
+        if self.has_its_own(scope, expr) {
             return self.made_whole(scope, expr, into);
         }
         match self.text_named(scope, expr, ALIASES) {

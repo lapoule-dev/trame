@@ -30,13 +30,20 @@
 //! is made in each round. All the bytes that a run makes are bounded with
 //! those that it decodes ([`plan`](crate::plan)).
 //!
+//! A computed instance is written out where it is named, as one that is a
+//! number is. One that asks where the stream stands is worked out once, by
+//! what first asks for it where that is reached
+//! ([`reached`](super::reached)): its two numbers are kept, and any later
+//! one finds them. One whose `if` did not hold has no value to keep, and is
+//! asked again.
+//!
 //! Where Kaitai's documentation says nothing, this is what is taken: a
 //! value that was not read, its `if` not holding, can be part of nothing
 //! that is made, which is no match.
 
 use crate::encoding::Encoding;
 use crate::expr::{self, BinOp, Expr};
-use crate::model::{Attr, InstanceBody, Param, ValueType, What};
+use crate::model::{Attr, Instance, InstanceBody, Param, ValueType, What};
 use crate::plan::build::{at, case, choice, end, held, lit, make, num, seq, set, slot, switch_or};
 use crate::plan::{Change, MAX_CHANGES, Num, Op, Piece};
 
@@ -46,10 +53,12 @@ use super::casts::{Cast, seen};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, encoded};
 use super::divisions::under;
+use super::fields::nothing;
 use super::instances::circular;
 use super::later::IN_THE_END;
 use super::once::either;
 use super::paths::WHICH;
+use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
 use super::scope::{It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
 
@@ -205,7 +214,7 @@ impl Lowerer<'_> {
                 }
                 let base = self.sort_in(ty, it, base, left);
                 match (base, name.as_str()) {
-                    (base, IN_THE_END) => base,
+                    (base, IN_THE_END | AS_FIRST_ASKED) => base,
                     (Sort::Structure(of), name) => self.sort_named(of, name, left),
                     (Sort::Many(one), "first" | "last" | "min" | "max") => *one,
                     (Sort::Text, "reverse" | IN_UTF8) => Sort::Text,
@@ -307,20 +316,28 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Whether an expression is the name of a computed instance that has a
-    /// value only where its `if` holds.
-    pub(super) fn has_an_if(&self, scope: &Scope, expr: &Expr) -> bool {
+    /// Whether an expression is the name of a computed instance that is not
+    /// its value wherever it is named: it has one only where its `if` holds,
+    /// or keeps the one it had where it was first asked for.
+    pub(super) fn has_its_own(&self, scope: &Scope, expr: &Expr) -> bool {
         let Expr::Name(name) = expr else {
             return false;
         };
         let computed = self.computed_as(scope, name);
-        computed.is_some_and(|(_, cond)| cond.is_some())
+        computed.is_some_and(|(_, cond)| cond.is_some()) || self.is_kept(scope, name)
+    }
+
+    /// Whether a name is that of a computed instance whose value is worked
+    /// out from where the stream is: once, where it is first asked for.
+    fn is_kept(&self, scope: &Scope, name: &str) -> bool {
+        let computed = self.computed_as(scope, name);
+        computed.is_some_and(|(value, cond)| says_where(value) || cond.is_some_and(says_where))
     }
 
     /// The field that reads bytes or a string, and the type it stands in,
     /// when an expression names one that is asked what it reads.
     pub(super) fn read_here(&self, scope: &Scope, expr: &Expr) -> Option<(usize, &Attr)> {
-        if self.has_an_if(scope, expr) {
+        if self.has_its_own(scope, expr) {
             return None;
         }
         match self.text_named(scope, expr, ALIASES) {
@@ -347,9 +364,11 @@ impl Lowerer<'_> {
         if !here || self.of_a_float(scope, base) {
             return None;
         }
-        // One that is named is asked as what it stands for.
+        // One that is named is asked as what it stands for, but where it
+        // keeps what it was.
+        let named = |name: &String| !self.is_kept(scope, name);
         let place_asked = matches!(name, BEGIN | BYTES);
-        if !place_asked && matches!(base, Expr::Name(_)) {
+        if !place_asked && matches!(base, Expr::Name(name) if named(name)) {
             return None;
         }
         let asked = match self.what_asks(scope, sort == Sort::Bytes, name, args)? {
@@ -379,6 +398,9 @@ impl Lowerer<'_> {
         let Expr::Name(name) = base else {
             return None;
         };
+        if self.is_kept(scope, name) {
+            return None;
+        }
         let (value, cond) = self.computed_as(scope, name)?;
         let asked = ask(value.clone());
         Some(self.expanded(scope, name, &asked, cond))
@@ -457,9 +479,13 @@ impl Lowerer<'_> {
         Some(slot(kept))
     }
 
-    /// Which constant a computed instance that has an `if` is: none when
-    /// that does not hold. Nothing for any other name.
+    /// Which constant a computed instance is that has an `if`, none when
+    /// that does not hold, or that keeps what it was. Nothing for any other
+    /// name.
     pub(super) fn which_under(&mut self, scope: &mut Scope, name: &str) -> Option<Num> {
+        if self.is_kept(scope, name) {
+            return self.which_there(scope, &Expr::Name(name.to_string()));
+        }
         let (value, cond) = self.computed_as(scope, name)?;
         let cond = cond?;
         let among = std::mem::take(&mut scope.among);
@@ -508,6 +534,10 @@ impl Lowerer<'_> {
         {
             expr = of;
         }
+        if matches!(expr, Expr::Member(_, name) if name == AS_FIRST_ASKED) {
+            self.refuse(scope, WHOLE_MOVES);
+            return nowhere();
+        }
         if let Some((place, from)) = self.read_place(scope, expr) {
             let Some(from) = from else {
                 return place;
@@ -521,7 +551,7 @@ impl Lowerer<'_> {
             return place;
         }
         let written = self.text_named(scope, expr, ALIASES);
-        if matches!(written, Some(Named::Fixed(_))) && !self.has_an_if(scope, expr) {
+        if matches!(written, Some(Named::Fixed(_))) && !self.has_its_own(scope, expr) {
             let recipe = self.recipe(scope, expr);
             return self.made(scope, recipe);
         }
@@ -564,6 +594,7 @@ impl Lowerer<'_> {
             return nowhere();
         }
         scope.expanding.push(name.to_string());
+        let mark = scope.mark();
         let holds = cond.map(|cond| {
             let holds = self.num(scope, cond);
             once(scope, holds)
@@ -577,7 +608,38 @@ impl Lowerer<'_> {
             }
         };
         scope.expanding.pop();
-        place
+        match self.is_kept(scope, name) {
+            true => self.kept_from_there(scope, name, place, mark),
+            false => place,
+        }
+    }
+
+    /// Keeps where the value of a computed instance is that depends on where
+    /// the stream is: what was written for it since `mark` runs where it is
+    /// named, when nothing has given it a value yet.
+    fn kept_from_there(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+        place: Place,
+        mark: (usize, usize),
+    ) -> Place {
+        let part = |of: &str| format!("{name}: {of}");
+        let start = scope.hold(Some(&part(BEGIN)));
+        let size = scope.hold(Some(&part(BYTES)));
+        let mut work = scope.before.split_off(mark.0);
+        work.extend([set(size, place.1), set(start, place.0)]);
+        let made = switch_or(slot(start), [case(0, Op::Seq(work))], nothing());
+        scope.before.push(made);
+        let is = |one: &Instance| one.id == name;
+        let instances = &self.nodes[scope.ty].ty.instances;
+        if let Some(index) = instances.iter().position(is) {
+            self.asked_again(scope, index);
+            if scope.tried {
+                self.asked_perhaps(scope, index);
+            }
+        }
+        (slot(start), slot(size))
     }
 
     /// The other of the two numbers of a value that is made, where one of
@@ -638,7 +700,7 @@ impl Lowerer<'_> {
         if !self.spend(&scope.at, 1) {
             return Recipe::default();
         }
-        if self.has_an_if(scope, expr) {
+        if self.has_its_own(scope, expr) {
             return Recipe::at(self.place_of(scope, expr));
         }
         match self.text_named(scope, expr, ALIASES) {

@@ -409,8 +409,10 @@ impl Lowerer<'_> {
         let moved = || scope.before[mark.0..].iter().any(moved);
         let late = scope.held.contains_key(&known_as(&instance.id));
         let kept = scope.ahead && (moves(&value) || moved());
+        // Bytes that cannot be made are no match only where it is reached.
+        let made = scope.before[mark.0..].iter().any(makes);
         if let Some(index) = index
-            && (late || kept && scope.perhaps && scope.doubt.is_none())
+            && (late || kept && (scope.perhaps || made) && scope.doubt.is_none())
         {
             return self.kept_when_reached(scope, (index, &instance.id), value, mark);
         }
@@ -537,6 +539,19 @@ pub(super) fn fills(op: &Op, may_check: bool) -> bool {
         Op::Switch { cases, default, .. } => {
             let bodies = cases.iter().map(|case| &case.body);
             (bodies.chain(default.as_deref())).all(|op| fills(op, may_check))
+        }
+        _ => false,
+    }
+}
+
+/// Whether an operation makes bytes.
+fn makes(op: &Op) -> bool {
+    match op {
+        Op::Make { .. } => true,
+        Op::Seq(items) | Op::Choice(items) => items.iter().any(makes),
+        Op::Switch { cases, default, .. } => {
+            let bodies = cases.iter().map(|case| &case.body);
+            bodies.chain(default.as_deref()).any(makes)
         }
         _ => false,
     }

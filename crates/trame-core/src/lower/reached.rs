@@ -39,6 +39,15 @@ use super::unplaced::{Said, said};
 const UNSETTLED: &str =
     "instance/that depends on where the stream is, asked for before by a field that may not ask";
 
+/// What is refused of an instance that is a list, or one of two arrays or
+/// structures, and depends on where the stream is.
+pub(super) const WHOLE_MOVES: &str =
+    "expr/array or structure in an instance that depends on where the stream is";
+
+/// The member of an item of a list that is what it was where the instance
+/// which is the list was first asked for. No description can write it.
+pub(super) const AS_FIRST_ASKED: &str = "as it was first asked for";
+
 /// The name under which a rule keeps whether a computed instance was worked
 /// out. No field has such a name.
 pub(super) fn known_as(id: &str) -> String {
@@ -116,8 +125,6 @@ impl Lowerer<'_> {
         self.asked_again(scope, index);
         if scope.tried {
             self.asked_perhaps(scope, index);
-        } else if scope.ahead && !scope.perhaps {
-            scope.done.insert(index);
         }
         slot(kept)
     }
@@ -197,6 +204,19 @@ pub(super) fn asks_for_one(op: &Op, flags: &HashMap<usize, usize>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether an expression asks where a stream stands, by itself: what the
+/// instances that it names ask is not looked at.
+pub(super) fn says_where(expr: &Expr) -> bool {
+    let mut left = vec![expr];
+    while let Some(expr) = left.pop() {
+        if matches!(expr, Expr::Member(of, name) if is_where(of, name)) {
+            return true;
+        }
+        left.extend(expr.parts());
+    }
+    false
 }
 
 /// Whether a member is one of a stream that changes as it is read.
