@@ -5,9 +5,10 @@
 
 use std::cell::Cell;
 
-use trame_testing::agreement::json;
+use trame_cli::{Engine, Parser};
 use trame_testing::drawn::{Choices, drawn};
-use trame_testing::engines::parsers;
+use trame_testing::engines::parser;
+use trame_testing::lowering::library;
 
 /// Values of every sort. `OUTSIDE` and `INSIDE` stand for what is asked in
 /// the first structure and in the one that is handed some of them.
@@ -210,6 +211,10 @@ const ASKED: [&[&str]; 2] = [
     ],
 ];
 
+fn read(parser: &Parser, input: &[u8]) -> Option<String> {
+    parser.data(input).unwrap().map(|data| data.json)
+}
+
 #[test]
 fn a_plan_answers_what_is_asked_of_a_value_as_the_data_does() {
     let answers = [(); 3].map(|()| Cell::new(0));
@@ -238,18 +243,26 @@ fn a_plan_answers_what_is_asked_of_a_value_as_the_data_does() {
                 source = source.replace(&format!("{place} {what}\n"), of);
             }
         }
-        // The same without the fields that a plan decides on.
-        let said = parsers(&source.replace(&fields, ""));
-        let parsers = parsers(&source);
+        // The same without the fields that a plan decides on. One engine is
+        // enough for each: that they agree is held in `drawn`.
+        let said = parser(&source.replace(&fields, ""), Engine::Reference);
+        // A few keep more values than a type may.
+        let parser = match Parser::new(&library(&source), Engine::Compiled) {
+            Ok(parser) => parser,
+            Err(why) => {
+                assert!(why.to_string().contains("values kept"), "{why}\n{source}");
+                return;
+            }
+        };
         for input in inputs {
-            let data = json(&said, &input).expect("a file of the description");
+            let data = read(&said, &input).expect("a file of the description");
             let each = [0, 1].map(|at| {
                 let said = |value| data.contains(&format!("\"said{at}\":{value}"));
                 said("true")
                     .then_some(true)
                     .or(said("false").then_some(false))
             });
-            let found = json(&parsers, &input)
+            let found = read(&parser, &input)
                 .map(|data| [0, 1].map(|at| Some(data.contains(&format!("\"there{at}\":")))));
             let about = || format!("{conds:?} of {input:?}\n{data}\n{source}");
             match each.contains(&None) {

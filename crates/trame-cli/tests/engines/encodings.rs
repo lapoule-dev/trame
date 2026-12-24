@@ -20,6 +20,15 @@ fn data(source: &str, input: &[u8]) -> Option<String> {
 /// Reads fields, then asks each of these things of them, by the plan and
 /// of the data: each must be what is said beside it.
 fn ask(fields: &str, input: &[u8], asked: &[(String, bool)]) {
+    ask_each(fields, &[(input, asked)]);
+}
+
+/// Things asked of a string, and whether each holds.
+type Asked = [(String, bool)];
+
+/// The same of several inputs, each with what the same things are of it.
+fn ask_each(fields: &str, cases: &[(&[u8], &Asked)]) {
+    let asked = cases[0].1;
     let mut source = format!("meta:\n  id: t\n  endian: le\nseq:\n{fields}");
     for (at, (asked, _)) in asked.iter().enumerate() {
         source += &format!("  - id: plan{at}\n    size: 0\n    if: '{asked}'\n");
@@ -30,12 +39,15 @@ fn ask(fields: &str, input: &[u8], asked: &[(String, bool)]) {
     for (at, (asked, _)) in asked.iter().enumerate() {
         source += &format!("  data{at}:\n    value: '{asked}'\n");
     }
-    let data = data(&source, input).unwrap_or_else(|| panic!("no match\n{source}"));
-    for (at, (asked, holds)) in asked.iter().enumerate() {
-        let of_plan = data.contains(&format!("\"plan{at}\":"));
-        assert_eq!(of_plan, *holds, "{asked} by the plan\n{fields}{data}");
-        let of_data = data.contains(&format!("\"data{at}\":true"));
-        assert_eq!(of_data, *holds, "{asked} of the data\n{fields}{data}");
+    let parsers = parsers(&source);
+    for (input, asked) in cases {
+        let data = json(&parsers, input).unwrap_or_else(|| panic!("no match\n{source}"));
+        for (at, (asked, holds)) in asked.iter().enumerate() {
+            let of_plan = data.contains(&format!("\"plan{at}\":"));
+            assert_eq!(of_plan, *holds, "{asked} by the plan\n{fields}{data}");
+            let of_data = data.contains(&format!("\"data{at}\":true"));
+            assert_eq!(of_data, *holds, "{asked} of the data\n{fields}{data}");
+        }
     }
 }
 
@@ -286,10 +298,10 @@ fn two_strings_in_an_encoding_of_one_byte_are_in_the_order_of_their_characters()
         let mut other: Vec<u8> = bytes.clone();
         other.reverse();
         let reversed: String = text.chars().rev().collect();
-        for (second, bytes_of) in [(*text, &bytes), (&reversed, &other)] {
-            let fields = [("s", name), ("t", name)]
-                .map(|(id, name)| string(id, name, bytes.len(), ""))
-                .concat();
+        let fields = [("s", name), ("t", name)]
+            .map(|(id, name)| string(id, name, bytes.len(), ""))
+            .concat();
+        let cases = [(*text, &bytes), (&reversed, &other)].map(|(second, bytes_of)| {
             let asked = [
                 ("s == t".to_string(), *text == second),
                 ("s != t".to_string(), *text != second),
@@ -300,8 +312,14 @@ fn two_strings_in_an_encoding_of_one_byte_are_in_the_order_of_their_characters()
                     format!("{text}a").as_str() > second,
                 ),
             ];
-            ask(&fields, &[&bytes[..], bytes_of].concat(), &asked);
-        }
+            ([&bytes[..], bytes_of].concat(), asked)
+        });
+        ask_each(
+            &fields,
+            &cases
+                .each_ref()
+                .map(|(input, asked)| (&input[..], &asked[..])),
+        );
     }
 }
 

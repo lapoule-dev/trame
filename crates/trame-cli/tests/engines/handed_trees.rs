@@ -167,12 +167,17 @@ fn keeping() -> (Functions, Kept) {
     (functions, kept)
 }
 
-/// What each engine hands to `kept` over these bytes, which is the same,
-/// with the data of the file.
-fn handed(source: &str, input: &[u8]) -> (Option<String>, Vec<String>) {
+/// What gives, of some bytes, the data and what each engine hands to `kept`
+/// over them, which is the same.
+fn handing(source: &str) -> impl Fn(&[u8]) -> (Option<String>, Vec<String>) {
     let (functions, kept) = keeping();
     let parsers = parsers(source, &functions);
-    let data = agreed(&parsers, input);
+    move |input| handed(&parsers, &kept, input)
+}
+
+fn handed(parsers: &[Parser; 3], kept: &Kept, input: &[u8]) -> (Option<String>, Vec<String>) {
+    kept.lock().unwrap().clear();
+    let data = agreed(parsers, input);
     // By each engine, for the data and for the check.
     let kept = kept.lock().unwrap();
     let each = kept.len() / 6;
@@ -230,7 +235,8 @@ enums: {e: {1: one}}
 #[test]
 fn a_structure_is_handed_as_the_data_of_the_file_has_it() {
     let input = b"\x07\x01\xb5ab\x00\xff\x05\x06\xfe\xff\x02\x10cd\x01\x02\x08\x09\x02\x03\x04\x05";
-    let (data, kept) = handed(VALUES, input);
+    let handed = handing(VALUES);
+    let (data, kept) = handed(input);
     let data = data.unwrap();
     let names = ["h", "all", "", "s", "in", "far", "fars"];
     assert_eq!(kept.len(), names.len());
@@ -245,11 +251,11 @@ fn a_structure_is_handed_as_the_data_of_the_file_has_it() {
     // Whatever the bytes are, the engines agree.
     let mut there = 0;
     for at in 0..input.len() {
-        there += usize::from(handed(VALUES, &input[..at]).0.is_some());
+        there += usize::from(handed(&input[..at]).0.is_some());
         for byte in [0, 1, 0x80, 0xff] {
             let mut damaged = input.to_vec();
             damaged[at] = byte;
-            there += usize::from(handed(VALUES, &damaged).0.is_some());
+            there += usize::from(handed(&damaged).0.is_some());
         }
     }
     assert!(there > 40, "{there}");
@@ -364,9 +370,9 @@ types:
     let parsers = parsers(source, &functions);
     assert!(agreed(&parsers, &[1; 100]).is_some());
     for parser in &parsers {
-        let error = parser.parse(&[1; 30_000]).unwrap_err().to_string();
+        let error = parser.parse(&[1; 3_000]).unwrap_err().to_string();
         assert!(error.contains("steps"), "{error}");
-        assert!(parser.check(&[1; 30_000]).is_err());
+        assert!(parser.check(&[1; 3_000]).is_err());
     }
 }
 

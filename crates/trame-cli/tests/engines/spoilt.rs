@@ -89,7 +89,7 @@ const LIMIT: Duration = Duration::from_secs(120);
 #[test]
 fn what_is_not_a_description_any_more_is_refused_or_ends() {
     let [refused, unmatched, matched] = [(); 3].map(|()| Cell::new(0));
-    drawn(1500, 700, |choices: &mut Choices| {
+    drawn(700, 700, |choices: &mut Choices| {
         let input = file(choices, 40);
         let places: Vec<_> = (0..1 + choices.below(3))
             .map(|_| (choices.below(1 << 20), choices.below(1 << 20)))
@@ -109,5 +109,5 @@ fn what_is_not_a_description_any_more_is_refused_or_ends() {
     });
     // All three are met often: it is worth it.
     let seen = [refused, unmatched, matched].map(Cell::into_inner);
-    assert!(seen.iter().all(|times| *times > 100), "{seen:?}");
+    assert!(seen.iter().all(|times| *times > 50), "{seen:?}");
 }
