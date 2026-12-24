@@ -191,7 +191,7 @@ impl Lowerer<'_> {
         // An element that is read again is read where the whole array is
         // known.
         if self.stage(scope, &array) == Some(Stage::Again) {
-            return Some(self.bad(scope, extreme.while_again()));
+            return Some(self.bad_again(scope, extreme.while_again()));
         }
         Some(self.extreme(scope, &array, extreme, name))
     }
@@ -282,7 +282,7 @@ impl Lowerer<'_> {
                     "expr/element that is {sort}: the last of the array it is in, \
                      where an element is read"
                 );
-                return self.bad(scope, construct);
+                return self.bad_again(scope, construct);
             }
             _ => {}
         }
@@ -319,6 +319,7 @@ impl Lowerer<'_> {
             return;
         }
         self.chained_as_read(scope, value, ops);
+        self.noted_as_read(scope, value, ops);
         match (value, scope.which.get(&scope.place())) {
             (Some(value), _) => self.extremes(scope, value, ops),
             (None, Some(&which)) => self.which_at_places(scope, which, ops),

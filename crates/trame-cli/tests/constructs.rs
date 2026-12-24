@@ -2181,6 +2181,98 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "122"),
     },
+    // An array asked while its elements are read, or elements read again.
+    Whole {
+        name: "bits/element read again from a place that a value decides",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[n - 1].a"}"#,
+        types: "  p: {seq: [{id: a, type: b1}, {id: c, type: b2}, {id: g, type: b8, if: a}]}",
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/element of the array it is in, other than the one before it",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[2].c == 121"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[0].a == 122"}]}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/element read again inside itself",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].c == 119"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[_root.n - 2].c == 121"}]}"#,
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element that is bytes of the array it is in, while an element is read again",
+        seq: r#"  - {id: x, size: "_index == 0 ? 1 : x[0].length + 1", repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[n].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7978""#),
+    },
+    Whole {
+        name: "expr/element that is bytes: the last of the array it is in, where an element is read",
+        seq: r#"  - {id: x, size: "_index > 0 and x.last == [122] ? 2 : 1", repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[1].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "expr/array: min of the array it is in, while an element is read again",
+        seq: r#"  - {id: x, type: str, size: '_index > 0 and x.min == "z" ? 2 : 1', repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[1].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "expr/the array it is in, handed while an element is read again",
+        seq: r#"  - {id: x, size: 1, process: same(x), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[1][0] == 121"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/element that takes what cannot be named from here",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: z, size: "x[_index].l[1].v - 118", repeat: expr, repeat-expr: 2}"#,
+        types: r"  p: {seq: [{id: c, type: u1}, {id: l, type: r(c), repeat: expr, repeat-expr: 2}]}
+  r: {params: [{id: k, type: u4}], seq: [{id: v, type: u1, if: k > 0}]}",
+        instances: "",
+        given: ("z", r#"["7877","7a7978"]"#),
+    },
+    Whole {
+        name: "element read again inside itself, of the type that each chooses",
+        seq: r#"  - {id: x, type: {switch-on: _index % 2, cases: {0: p(_index), 1: pt}}, repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[2].as<p>.c == 122"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[1].as<pt>.y == 120"}]}"#,
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "element read again inside itself, by an array that it holds",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].l[0].w == 122"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: l, type: r(i), repeat: expr, repeat-expr: "i == 0 ? 1 : 2"}]}
+  r: {params: [{id: k, type: u1}], seq: [{id: v, type: u1}, {id: w, type: u1, if: "k == 1 and _parent._parent.x[0].l[0].v == 121"}]}"#,
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/_parent of a root (the first type inside itself)",
+        seq: r"  - {id: x, type: p, if: n == 2}
+  - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
+  - {id: z, type: u1, if: n == 2}",
+        types: "  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
+        instances: "",
+        given: ("z", "119"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2315,14 +2407,6 @@ const LEFT: &[Whole] = &[
         instances: "",
         given: ("z", r#"[{"a":3},{"a":6},{"a":4}]"#),
     },
-    Whole {
-        name: "bits/element read again from a place that a value decides",
-        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 3}
-  - {id: z, type: u1, if: "x[n - 1].a"}"#,
-        types: "  p: {seq: [{id: a, type: b1}, {id: c, type: b2}, {id: g, type: b8, if: a}]}",
-        instances: "",
-        given: ("z", "119"),
-    },
     // An element of a list that a value of the description holds.
     Whole {
         name: "expr/element of a parameter",
@@ -2349,63 +2433,6 @@ const LEFT: &[Whole] = &[
     },
     // An array asked while its elements are read, or elements read again.
     Whole {
-        name: "expr/element of the array it is in, other than the one before it",
-        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
-  - {id: z, type: u1, if: "x[2].c == 121"}"#,
-        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[0].a == 122"}]}"#,
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/element read again inside itself",
-        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 2}
-  - {id: z, type: u1, if: "x[1].c == 119"}"#,
-        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[_root.n - 2].c == 121"}]}"#,
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/element that is bytes of the array it is in, while an element is read again",
-        seq: r#"  - {id: x, size: "_index == 0 ? 1 : x[0].length + 1", repeat: expr, repeat-expr: 3}
-  - {id: z, size: "x[n].length"}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""7978""#),
-    },
-    Whole {
-        name: "expr/element that is bytes: the last of the array it is in, where an element is read",
-        seq: r#"  - {id: x, size: "_index > 0 and x.last == [122] ? 2 : 1", repeat: expr, repeat-expr: 3}
-  - {id: z, size: "x[1].length"}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""7a79""#),
-    },
-    Whole {
-        name: "expr/array: min of the array it is in, while an element is read again",
-        seq: r#"  - {id: x, type: str, size: '_index > 0 and x.min == "z" ? 2 : 1', repeat: expr, repeat-expr: 3}
-  - {id: z, size: "x[1].length"}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""7a79""#),
-    },
-    Whole {
-        name: "expr/the array it is in, handed while an element is read again",
-        seq: r#"  - {id: x, size: 1, process: same(x), repeat: expr, repeat-expr: 3}
-  - {id: z, type: u1, if: "x[1][0] == 121"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "119"),
-    },
-    Whole {
-        name: "expr/element that takes what cannot be named from here",
-        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
-  - {id: z, size: "x[_index].l[1].v - 118", repeat: expr, repeat-expr: 2}"#,
-        types: r"  p: {seq: [{id: c, type: u1}, {id: l, type: r(c), repeat: expr, repeat-expr: 2}]}
-  r: {params: [{id: k, type: u4}], seq: [{id: v, type: u1, if: k > 0}]}",
-        instances: "",
-        given: ("z", r#"["7877","7a7978"]"#),
-    },
-    Whole {
         name: "expr/field that is read later, in a structure inside itself",
         seq: "  - {id: x, type: p}",
         types: "  p: {seq: [{id: a, type: u1}, {id: i, type: p, if: a == 122}, {id: m, type: u1}], instances: {far: {pos: _parent.as<p>.m - 119, type: u1, if: a == 121}}}",
@@ -2422,13 +2449,20 @@ const LEFT: &[Whole] = &[
         given: ("z", "120"),
     },
     Whole {
-        name: "expr/_parent of a root (the first type inside itself)",
-        seq: r"  - {id: x, type: p, if: n == 2}
-  - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
-  - {id: z, type: u1, if: n == 2}",
-        types: "  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
+        name: "expr/array that is still being read, for a value worked out when it is asked for",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[2].c == 119"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[0].m == 2"}], instances: {m: {value: _parent.x.size}}}"#,
         instances: "",
-        given: ("z", "119"),
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element asked for what depends on where its stream stands when it is asked for",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[2].c == 119"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[0].m == 23"}], instances: {m: {value: _io.pos}}}"#,
+        instances: "",
+        given: ("z", "122"),
     },
     // What a choice of types reads is of one sort where its types are.
     Whole {
@@ -2839,22 +2873,15 @@ const GAPS: &[&str] = &[
     "read: bits/in a repeated choice that starts inside a byte",
     "read: bits/in a choice that each element makes",
     "read: bits/that end inside a byte of a repeated structure that may take less than a byte",
-    "read: bits/element read again from a place that a value decides",
     // An element of a list that a value of the description holds.
     "read: expr/element of a parameter",
     "read: expr/element of an array that an element of an array does not read",
     "read: expr/element of an array that another structure does not read, at a place that is not a constant",
     // An array asked while its elements are read, or elements read again.
-    "read: expr/element of the array it is in, other than the one before it",
-    "read: expr/element read again inside itself",
-    "read: expr/element that is bytes of the array it is in, while an element is read again",
-    "read: expr/element that is bytes: the last of the array it is in, where an element is read",
-    "read: expr/array: min of the array it is in, while an element is read again",
-    "read: expr/the array it is in, handed while an element is read again",
-    "read: expr/element that takes what cannot be named from here",
     "read: expr/field that is read later, in a structure inside itself",
     "read: expr/field that is not read yet (asked for through a structure, once it is read)",
-    "read: expr/_parent of a root (the first type inside itself)",
+    "read: expr/array that is still being read, for a value worked out when it is asked for",
+    "read: expr/element asked for what depends on where its stream stands when it is asked for",
     // What a choice of types reads is of one sort where its types are.
     "read: expr/field of a choice of types",
     "read: expr/a structure compared with a string",

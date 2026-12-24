@@ -790,10 +790,9 @@ fn while_an_array_is_read_its_elements_are_those_read_so_far() {
             "{size}"
         );
     }
-    // Any other is read again, and would have to be to say its own size.
-    let again = "t/a: expr/element that is bytes of the array it is in, \
-                 while an element is read again";
-    assert_eq!(refused(&source("a[0].length")), again);
+    // Any other would be read again, and would have to be to say its own
+    // size: it is written down.
+    assert_eq!(sized("a[0].length"), r#"{"a":["02","01","03"]}"#);
 }
 
 #[test]
@@ -944,12 +943,23 @@ fn what_an_element_that_is_a_value_cannot_be_asked_is_refused_by_name() {
         refused(&source(unknown, "a[n].length == 1")),
         "t/same: encoding/EBCDIC"
     );
-    // The least of an array, while one of its elements is read again.
-    let least = "    size: '_index > 0 and a.min == [1] ? 2 : 1'\n";
-    assert_eq!(
-        refused(&source(least, "a[n].length == 1")),
-        "t/same: expr/array: min of the array it is in, while an element is read again"
+}
+
+#[test]
+fn an_element_that_the_least_before_it_sizes_is_asked_for_by_its_place() {
+    let source = format!(
+        "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: a\n    \
+         size: '_index > 0 and a.min == [1] ? 2 : 1'\n    repeat: expr\n    repeat-expr: 3\n  \
+         - id: same\n    size: 0\n    if: 'a[n].length == 1'\n"
     );
+    // The least is 1 from the first on, or from the second.
+    for (from, alone) in [
+        ([1, 2], [true, false, false]),
+        ([2, 1], [true, true, false]),
+    ] {
+        let is = |n: usize| same(&source, &[&[n as u8][..], &from, &[3, 4, 5]].concat()).0;
+        assert_eq!([0, 1, 2].map(is), alone.map(Some), "{from:?}");
+    }
 }
 
 #[test]

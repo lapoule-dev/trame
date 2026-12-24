@@ -546,20 +546,23 @@ fn where_bits_go_through_many_types_is_found_once_for_each() {
 }
 
 #[test]
-fn an_element_that_shares_a_byte_is_not_read_again() {
-    // Where it starts in its byte is not kept.
+fn an_element_that_shares_a_byte_is_asked_for_by_its_place() {
+    // Where it starts in its byte is not kept: what it gives is.
     let types = "types: {nibbles: {seq: [{id: x, type: b12}]}}\n";
     let fields = "  - {id: n, type: u1}\n  - {id: l, type: nibbles, repeat: expr, \
                   repeat-expr: 2}\n  - {id: y, type: u1, if: 'l[n].x == 291'}\n";
     let data = read(&seq(fields, types), &[0, 0x12, 0x34, 0x56, 7]);
-    assert!(data.contains("bits/element read again"), "{data}");
+    assert_eq!(data, r#"{"n":0,"l":[{"x":291},{"x":1110}],"y":7}"#);
+    let data = read(&seq(fields, types), &[1, 0x45, 0x61, 0x23, 7]);
+    assert_eq!(data, r#"{"n":1,"l":[{"x":1110},{"x":291}],"y":7}"#);
     // One that takes whole bytes is, where the first starts at one.
     let whole = types.replace("b12", "b16");
     let data = read(&seq(fields, &whole), &[1, 0x12, 0x34, 1, 0x23, 7]);
     assert_eq!(data, r#"{"n":1,"l":[{"x":4660},{"x":291}],"y":7}"#);
     let after = fields.replace("- {id: l", "- {id: b, type: b4}\n  - {id: l");
-    let data = read(&seq(&after, &whole), &[1, 0x12, 0x34, 1, 0x23, 7]);
-    assert!(data.contains("bits/element read again"), "{data}");
+    let input = [1, 0x51, 0x23, 0x40, 0x12, 0x30, 7];
+    let data = read(&seq(&after, &whole), &input);
+    assert_eq!(data, r#"{"n":1,"b":5,"l":[{"x":4660},{"x":291}],"y":7}"#);
 }
 
 /// A choice that has a size, and no case for the value, reads the bytes of

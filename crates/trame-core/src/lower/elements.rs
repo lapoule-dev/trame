@@ -242,7 +242,7 @@ impl Lowerer<'_> {
                     "expr/element that is {kind} of the array it is in, \
                      while an element is read again"
                 );
-                return late(self.bad(scope, construct));
+                return late(self.bad_again(scope, construct));
             }
             // The slots of the field have it still.
             Some(Stage::Before) if matches!(pick, Pick::At(index) if is_before(index)) => {
@@ -276,7 +276,8 @@ impl Lowerer<'_> {
             return refused(self, format!("expr/array: {name} of as many as read"));
         }
         if self.stage(scope, array) == Some(Stage::Again) {
-            return refused(self, extreme.while_again());
+            self.bad_again(scope, extreme.while_again());
+            return nowhere();
         }
         if self.arrive(scope, array).is_none() {
             let late = match self.later(scope) {

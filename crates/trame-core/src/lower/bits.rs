@@ -862,7 +862,7 @@ impl<'a> Lowerer<'a> {
         let entered = self.bits.entered.contains(&ty) && first != Start::Whole;
         let crossed = self.crossed(ty, attr, before, &ends).is_some();
         if inside_a_byte(&attr.what) || crossed || entered {
-            self.refuse(scope, AGAIN);
+            self.refuse_again(&scope.at, AGAIN, (ty, field));
         }
     }
 
@@ -1424,7 +1424,7 @@ impl<'a> Lowerer<'a> {
     /// taken, which its rule gives back.
     fn left_by(&mut self, scope: &mut Scope, callee: usize) -> usize {
         let asked = (callee, of_io(None, TAKEN));
-        self.gives_back(callee, &asked.1);
+        self.gives_back(scope, callee, &asked.1);
         let of_field = self.asked.entry((scope.ty, scope.place())).or_default();
         if !of_field.contains(&asked) {
             of_field.push(asked.clone());
@@ -1525,7 +1525,8 @@ impl<'a> Lowerer<'a> {
             None => Some(0),
         };
         let Some(first) = first else {
-            return self.bad(scope, AGAIN);
+            self.refuse_again(&scope.at, AGAIN, (array.owner, array.field));
+            return num(0);
         };
         let value = scope.borrow();
         let bit = known(index.clone() * width as i64 + first as i64);

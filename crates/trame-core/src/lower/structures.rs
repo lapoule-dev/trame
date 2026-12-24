@@ -19,7 +19,7 @@ use super::process::decodes;
 use super::refusals::NEVER;
 use super::scope::{Handed, It, Scope};
 use super::wandering::ELSEWHERE;
-use super::{Asked, Key, Lowerer};
+use super::{Asked, Key, Lowerer, ReadAgain};
 
 /// Kaitai works an instance out when it is first asked for: here that may
 /// be before the bytes of a type are read, or after, or not at all.
@@ -110,9 +110,13 @@ impl Lowerer<'_> {
         let rule = self.rule(key);
         let narrowed = attr.extent.is_some();
         let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
-        if let Some((_, home)) = &scope.home {
-            let reader = self.index[&scope.key];
-            self.again.insert((reader, rule, home.at.clone()));
+        if let (Some((_, home)), Some(again)) = (&scope.home, &scope.again) {
+            self.again.insert(ReadAgain {
+                reader: self.index[&scope.key],
+                element: rule,
+                array: (again.owner, again.field),
+                at: home.at.clone(),
+            });
         }
         let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
@@ -317,6 +321,7 @@ impl Lowerer<'_> {
         // for what is always handed, and one asked for later says nothing
         // of what is needed at once.
         let (always, when) = (scope.alone.is_none(), self.when(scope));
+        let for_after = self.is_for_after(scope);
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
         let among = scope.among.clone();
@@ -326,7 +331,8 @@ impl Lowerer<'_> {
         let is = |known: &Handed| {
             let worth = among.is_empty() || known.among == among;
             let soon = known.when <= when && (known.always || !always);
-            known.value == *expr && worth && soon && known.around == wandering
+            let after = known.for_after || !for_after;
+            known.value == *expr && worth && soon && after && known.around == wandering
         };
         let known = scope.handed.iter().position(is);
         let compared = known.map_or(scope.handed.len(), |at| at + 1);
@@ -384,6 +390,7 @@ impl Lowerer<'_> {
                     always,
                     when,
                     around: wandering,
+                    for_after,
                 });
             };
             if let Some((other, number)) = beside.filter(|_| !late) {
@@ -467,10 +474,22 @@ impl Lowerer<'_> {
         self.kept_of(scope, field, asked)
     }
 
-    /// The slot of a value that the structure of a field gives back.
+    /// The slot of a value that the structure of a field gives back, once it
+    /// is known to be there.
     fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
+        let found = self.keeps_of(scope, field, asked.clone());
+        if self.may_miss(&asked) {
+            let (callee, value) = asked;
+            let there = self.kept_of(scope, field, (callee, there(value)));
+            scope.demand(there, Vec::new());
+        }
+        found
+    }
+
+    /// The slot of such a value, whether it is there or not.
+    pub(super) fn keeps_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
         let (callee, value) = &asked;
-        self.gives_back(*callee, value);
+        self.gives_back(scope, *callee, value);
         let of_field = self.asked.entry((scope.ty, field)).or_default();
         if !of_field.contains(&asked) {
             of_field.push(asked.clone());
@@ -478,7 +497,7 @@ impl Lowerer<'_> {
         }
         self.hand_on(scope, *callee, value);
         let kept = |(at, of, _): &&(usize, Asked, usize)| *at == field && *of == asked;
-        let found = match scope.members.iter().find(kept) {
+        match scope.members.iter().find(kept) {
             Some((.., kept)) => slot(*kept),
             // Of the element before the one being read: the call that keeps
             // it comes next.
@@ -486,13 +505,7 @@ impl Lowerer<'_> {
                 slot(scope.member(field, &asked))
             }
             None => num(0),
-        };
-        if self.may_miss(&asked) {
-            let (callee, value) = asked;
-            let there = self.kept_of(scope, field, (callee, there(value)));
-            scope.demand(there, Vec::new());
         }
-        found
     }
 
     /// A value of a structure above. A root is its own `_root`; any other
@@ -503,6 +516,12 @@ impl Lowerer<'_> {
         }
         match (anchor(whole), self.nodes[scope.ty].parent) {
             ("_root", None) => self.num(scope, &strip(whole)),
+            // Read again inside itself, the type has one there, and the
+            // outermost structure alone has none.
+            ("_parent", None) if self.inner(scope.ty) != scope.ty => {
+                scope.demand(num(0), Vec::new());
+                num(0)
+            }
             ("_parent", None) => self.bad(scope, "expr/_parent of a root"),
             _ => self.need(scope, whole.clone()),
         }

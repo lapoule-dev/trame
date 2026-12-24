@@ -29,7 +29,7 @@ use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::unsigned::{HIGH, high_beside, is_high, signs_apart};
 use super::wandering::ELSEWHERE;
-use super::{Asked, Lowerer, unsupported};
+use super::{Asked, Lowerer};
 
 /// How many elements may be read again to read one again, itself included.
 ///
@@ -64,7 +64,7 @@ pub(super) enum Pick<'e> {
 
 impl Pick<'_> {
     /// The place of the element in the array that is named so.
-    fn index(&self, array: &Expr) -> Expr {
+    pub(super) fn index(&self, array: &Expr) -> Expr {
         match self {
             Pick::At(index) => (*index).clone(),
             Pick::First => Expr::Int(0),
@@ -174,7 +174,7 @@ impl<'a> Lowerer<'a> {
         let value = match written {
             Some(written) => Some(with(self, scope, &written)),
             None => {
-                self.refuse(scope, UNNAMED);
+                self.bad_again(scope, UNNAMED);
                 None
             }
         };
@@ -287,6 +287,9 @@ impl<'a> Lowerer<'a> {
             && self.in_the_end(scope)
         {
             return self.count_in_the_end(scope, field);
+        }
+        if stage != Stage::Past {
+            self.is_so_far(scope);
         }
         match stage {
             Stage::Again | Stage::Before => self.name(scope, "_index"),
@@ -420,10 +423,15 @@ impl<'a> Lowerer<'a> {
             _ => true,
         };
         match stage {
-            Stage::Again if before || last => return self.previous(scope, &array, member),
+            Stage::Again if before || last => {
+                if last {
+                    self.is_so_far(scope);
+                }
+                return self.previous(scope, &array, member);
+            }
             Stage::Again => {
                 let construct = "expr/element of the array it is in, other than the one before it";
-                return self.bad(scope, construct);
+                return self.bad_again(scope, construct);
             }
             Stage::Before if before || last => return self.latest(scope, &array, &rest),
             Stage::After | Stage::Past if last && array.of.is_none() => {
@@ -454,12 +462,16 @@ impl<'a> Lowerer<'a> {
         pick: &Pick,
         (member, size): (Option<Expr>, Option<usize>),
     ) -> Num {
+        if self.is_noted(&array) {
+            return self.in_notes(scope, &array, pick, (member, size));
+        }
         let named = self.array_as(&array);
         let index = pick.index(&named);
         // Refused as soon as it is one too many: nothing more is worth
         // writing.
         let around = scope.within;
         if around >= MAX_AGAIN {
+            self.noted_if_any(&array);
             let construct = format!("expr/more than {MAX_AGAIN} elements read again for one");
             return self.bad(scope, construct);
         }
@@ -468,7 +480,8 @@ impl<'a> Lowerer<'a> {
         let among = std::mem::take(&mut scope.among);
         let since = scope.busy.len();
         let place = self.num(scope, &named_in(Some(named.clone()), PLACE));
-        let count = self.num(scope, &named_in(Some(named), "size"));
+        let many = named_in(Some(named), "size");
+        let count = self.bounding(scope, |lowerer, scope| lowerer.num(scope, &many));
         let mut index = self.num(scope, &index);
         if reads_here(&index) {
             let kept = scope.borrow();
@@ -477,7 +490,10 @@ impl<'a> Lowerer<'a> {
         }
         let value = match scope.slots > MAX_KEPT {
             // Refused where the rule ends: nothing more is worth writing.
-            true => num(0),
+            true => {
+                self.noted_if_any(&array);
+                num(0)
+            }
             false => self.fetch(scope, array, [place, count, index], (member, size), &among),
         };
         // Where the element is and which one it is are only for reading it:
@@ -654,7 +670,7 @@ impl<'a> Lowerer<'a> {
         }
         for value in wanted {
             self.hand_on(scope, callee, &value);
-            self.gives_again(callee, &value);
+            self.gives_again(scope, callee, &value);
         }
     }
 
@@ -722,7 +738,10 @@ impl<'a> Lowerer<'a> {
         let io = match (io, &array.of) {
             (Some(io), Some(of)) => match self.rebased(scope, array.owner, of, io) {
                 Some(io) => Some(io),
-                None => return self.bad(scope, UNNAMED),
+                None => {
+                    self.refuse_again(&scope.at, UNNAMED, (array.owner, array.field));
+                    return num(0);
+                }
             },
             (io, _) => io.cloned(),
         };
@@ -918,8 +937,8 @@ impl<'a> Lowerer<'a> {
     /// inside that element: reading each one again would read again those
     /// inside it, and so on.
     pub(super) fn refuse_endless(&mut self) {
-        for (_, _, at) in self.endless() {
-            self.refused.insert(unsupported(&at, AGAIN_INSIDE));
+        for again in self.endless() {
+            self.refuse_again(&again.at, AGAIN_INSIDE, again.array);
         }
         self.again.clear();
     }

@@ -121,14 +121,17 @@ fn the_first_structure_has_no_parent_whichever_way_it_is_asked() {
     // description there is one more structure, which is not the parent.
     let said = [("_parent._io.size", "2")];
     let alone = "seq:\n  - {id: n, type: u1}\n  - {id: m, type: u1}\n";
-    for (test, description) in [("orphan-list", LIST), ("orphan", alone)] {
-        let judged = judged(test, description, &[9, 1], &said);
-        assert!(
-            matches!(judged[0].verdict, Verdict::NotJudged(_)),
-            "{judged:?}"
-        );
-        assert_eq!(refused(&judged[0]), ["expr/_parent of a root"]);
-    }
+    let judged_alone = judged("orphan", alone, &[9, 1], &said);
+    assert!(
+        matches!(judged_alone[0].verdict, Verdict::NotJudged(_)),
+        "{judged_alone:?}"
+    );
+    assert_eq!(refused(&judged_alone[0]), ["expr/_parent of a root"]);
+    // Of a type that has a parent where it is read inside itself, the first
+    // structure says that it has none.
+    let judged = judged("orphan-list", LIST, &[9, 1], &said);
+    assert!(matches!(judged[0].verdict, Verdict::Fails(_)), "{judged:?}");
+    assert_eq!(judged[0].engines, Engines::Deny, "{judged:?}");
 }
 
 /// A first type that reads itself, with types and an enum of its own.

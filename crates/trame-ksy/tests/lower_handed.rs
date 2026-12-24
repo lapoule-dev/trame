@@ -1664,7 +1664,7 @@ types:
 }
 
 #[test]
-fn an_element_asked_for_where_sequences_are_read_stays_refused() {
+fn an_element_asked_for_where_sequences_are_read_is_one_that_was_read() {
     let asked = |size: &str| {
         format!(
             "
@@ -1689,15 +1689,17 @@ types:
         )
     };
     // The one before: reading it again would read again the one before
-    // it, back to the first.
-    let again = ["t::item/pad: expr/element read again inside itself"];
+    // it, back to the first. It is written down.
+    let input = b"\x02\x01ab\x03cde";
     assert_eq!(
-        refused(&asked("idx == 0 ? 0 : _parent.items[idx - 1].ofs")),
-        again
+        read(&asked("idx == 0 ? 0 : _parent.items[idx - 1].ofs"), input),
+        r#"{"items":[{"ofs":2,"pad":""},{"ofs":1,"pad":"6162"},{"ofs":3,"pad":"63"}]}"#
     );
-    // The one after, which Kaitai has not read yet: a plan does not know
-    // which side of the element a number is, and says the same.
-    assert_eq!(refused(&asked("_parent.items[idx + 1].ofs")), again);
+    // The one after, which Kaitai has not read yet, is not there.
+    assert_eq!(
+        read(&asked("_parent.items[idx + 1].ofs"), input),
+        "no match"
+    );
 }
 
 /// The chunks of a picture, each with the body of the chunk after it,

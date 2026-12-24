@@ -62,7 +62,7 @@ impl Lowerer<'_> {
     /// is written.
     fn carried(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
         let (callee, value) = &asked;
-        self.gives_back(*callee, value);
+        self.gives_back(scope, *callee, value);
         for kept in [&mut self.asked, &mut self.measures.carried] {
             let of_field = kept.entry((scope.ty, field)).or_default();
             if !of_field.contains(&asked) {
