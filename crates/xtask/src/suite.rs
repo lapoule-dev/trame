@@ -1,12 +1,8 @@
-//! Every test of the workspace: built once, then as many test programs at a
-//! time as there are cores. Cargo runs them one after the other.
+//! Every test of the workspace: `cargo nextest` runs each in a process of its
+//! own, over all the cores, and cargo those of the documentation.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-use serde_json::Value;
+use std::path::Path;
+use std::time::Instant;
 
 use super::{cargo, output, short};
 
@@ -14,158 +10,114 @@ use super::{cargo, output, short};
 const SHOWN: usize = 8;
 const LINES: usize = 12;
 
-/// A test program, and where it runs: in its crate, as cargo runs it.
-struct Program {
-    name: String,
-    path: PathBuf,
-    at: PathBuf,
-}
+/// How many of the longest tests are named.
+const LONGEST: usize = 3;
 
-/// What a test program said.
-struct Ran {
-    name: String,
-    took: Duration,
-    ended_well: bool,
-    said: String,
-}
+const MISSING: &str = "cargo-nextest is needed (cargo install cargo-nextest --locked)";
 
 /// Builds and runs every test. Gives one line, or what failed.
 pub fn run(root: &Path) -> Result<String, String> {
+    output(cargo(root, &["nextest", "--version"])).map_err(|_| MISSING)?;
     let begun = Instant::now();
-    let build = ["test", "--no-run", "--quiet", "--message-format=json"];
-    let programs = programs(&output(cargo(root, &build)).map_err(|why| errors(&why))?);
-    let built = begun.elapsed();
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let ran = Mutex::new(Vec::new());
-    let left = Mutex::new(programs.iter());
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let said = ended("documentation", cargo(root, &["test", "--quiet", "--doc"]));
-            ran.lock().unwrap().push(said);
-        });
-        for _ in 0..cores {
-            scope.spawn(|| {
-                loop {
-                    let Some(program) = left.lock().unwrap().next() else {
-                        break;
-                    };
-                    let mut command = Command::new(&program.path);
-                    command.current_dir(&program.at);
-                    command.args(["--quiet", "--test-threads=2"]);
-                    let said = ended(&program.name, command);
-                    ran.lock().unwrap().push(said);
-                }
-            });
-        }
-    });
-    let times = (built, begun.elapsed() - built);
-    summary(ran.into_inner().unwrap(), times)
-}
-
-/// The test programs that cargo says it built.
-fn programs(messages: &str) -> Vec<Program> {
-    let messages = messages
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok());
-    let program = |message: Value| {
-        let test = message["profile"]["test"].as_bool()?;
-        let manifest = Path::new(message["manifest_path"].as_str()?);
-        test.then_some(Program {
-            name: message["target"]["name"].as_str()?.into(),
-            path: message["executable"].as_str()?.into(),
-            at: manifest.parent()?.into(),
-        })
-    };
-    messages.filter_map(program).collect()
-}
-
-/// The errors of a build that failed, without the messages around them.
-fn errors(said: &str) -> String {
-    let rendered = said.lines().filter_map(|line| {
-        let message: Value = serde_json::from_str(line).ok()?;
-        let error = message["message"]["level"] == "error";
-        let text = message["message"]["rendered"].as_str()?;
-        error.then(|| short(text, LINES))
-    });
-    let rendered: Vec<String> = rendered.take(SHOWN).collect();
-    match rendered.is_empty() {
-        true => short(said, LINES),
-        false => format!("the tests do not build:\n{}", rendered.join("\n")),
-    }
-}
-
-/// Runs a program to its end.
-fn ended(name: &str, mut command: Command) -> Ran {
-    let begun = Instant::now();
-    let (ended_well, said) = match command.output() {
-        Ok(out) => {
-            let both = [out.stdout, out.stderr].concat();
-            let said = String::from_utf8_lossy(&both).into_owned();
-            (out.status.success(), said)
-        }
-        Err(error) => (false, error.to_string()),
-    };
-    Ran {
-        name: name.into(),
-        took: begun.elapsed(),
-        ended_well,
-        said,
-    }
-}
-
-/// One line for all the tests, or what failed.
-fn summary(mut ran: Vec<Ran>, (built, run): (Duration, Duration)) -> Result<String, String> {
-    let count = |what: &str| -> usize { ran.iter().map(|one| counted(&one.said, what)).sum() };
-    let (passed, failed, ignored) = (count("passed"), count("failed"), count("ignored"));
-    let bad: Vec<&Ran> = ran.iter().filter(|one| !one.ended_well).collect();
-    let mut told: Vec<String> = bad.iter().take(SHOWN).map(|one| failures(one)).collect();
-    let programs = ran.len();
-    let line = format!("{programs} test programs: {passed} passed, {failed} failed");
-    if !bad.is_empty() {
-        told.push(format!("{line}, in {} programs", bad.len()));
-        return Err(told.join("\n"));
-    }
-    ran.sort_by_key(|one| std::cmp::Reverse(one.took));
-    let slow = ran.iter().take(3);
-    let slow: Vec<String> = slow
-        .map(|one| format!("{} {} s", one.name, one.took.as_secs()))
-        .collect();
+    let every = ["nextest", "run", "--cargo-quiet", "--show-progress=none"];
+    let said = all_said(cargo(root, &every)).map_err(|said| failures(&said))?;
+    let documented = ["test", "--quiet", "--doc"];
+    let documented = all_said(cargo(root, &documented)).map_err(|said| short(&said, 40))?;
+    let took = std::fs::read_to_string(root.join("target/nextest/default/junit.xml"));
+    let longest = longest(&took.unwrap_or_default());
     Ok(format!(
-        "{line}, {ignored} ignored; built in {} s, run in {} s; the longest: {}",
-        built.as_secs(),
-        run.as_secs(),
-        slow.join(", ")
+        "{}; {} in the documentation; {} s with the build; the longest: {}",
+        summary(&said).unwrap_or("no summary"),
+        passed(&documented),
+        begun.elapsed().as_secs(),
+        longest.join(", ")
     ))
 }
 
-/// The number before a word in the lines that sum up a test program.
-fn counted(said: &str, what: &str) -> usize {
+/// What a command says on both its outputs, whether it ends well or not.
+fn all_said(mut command: std::process::Command) -> Result<String, String> {
+    let out = command.output().map_err(|error| error.to_string())?;
+    let both = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&both).into_owned();
+    match out.status.success() {
+        true => Ok(said),
+        false => Err(said),
+    }
+}
+
+/// The line that sums up the run, without the time.
+fn summary(said: &str) -> Option<&str> {
+    let line = said.lines().find(|line| line.contains(" Summary ["))?;
+    Some(line.split_once("] ")?.1)
+}
+
+/// How many tests passed, by the lines that sum up each test program.
+fn passed(said: &str) -> usize {
     let sums = said
         .lines()
-        .filter(|line| line.starts_with("test result: "));
-    let number = |line: &str| {
-        let part = line.split("; ").find(|part| part.ends_with(what))?;
-        part.split(' ').rev().nth(1)?.parse::<usize>().ok()
-    };
+        .filter_map(|line| line.strip_prefix("test result: ok. "));
+    let number = |line: &str| line.split(' ').next()?.parse::<usize>().ok();
     sums.filter_map(number).sum()
 }
 
-/// The tests that failed in a program, each with the first lines of what it
-/// said, or the end of what the program said when it names none.
-fn failures(ran: &Ran) -> String {
-    let each = ran.said.split("\n---- ").skip(1).map(|one| {
-        let one = one.split("\n\nfailures:\n").next().unwrap_or(one);
-        format!("---- {}", short(one, LINES))
-    });
-    let each: Vec<String> = each.take(SHOWN).collect();
-    let said = match each.is_empty() {
-        true => {
-            let lines: Vec<&str> = ran.said.lines().collect();
-            lines[lines.len().saturating_sub(LINES)..].join("\n")
-        }
-        false => each.join("\n"),
+/// The names of the tests that took the most time, and how long.
+fn longest(junit: &str) -> Vec<String> {
+    let attribute = |case: &str, name: &str| {
+        let after = case.split_once(&format!(" {name}=\""))?.1;
+        Some(after.split_once('"')?.0.to_string())
     };
-    format!("FAILED in {}\n{said}", ran.name)
+    let took = |case: &str| {
+        let seconds: f64 = attribute(case, "time")?.parse().ok()?;
+        Some((seconds, attribute(case, "name")?))
+    };
+    let mut all: Vec<_> = junit.split("<testcase").skip(1).filter_map(took).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let named = all.iter().take(LONGEST);
+    named
+        .map(|(took, name)| format!("{name} {took:.0} s"))
+        .collect()
+}
+
+/// The tests that failed, each with the first lines of why, or what was said
+/// when nothing ran.
+fn failures(said: &str) -> String {
+    let Some(summary) = summary(said) else {
+        return short(said, 40);
+    };
+    // After the summary, each test that failed: a line that names it, then
+    // what it wrote, further to the right.
+    let after = said.lines().skip_while(|line| !line.contains(" Summary ["));
+    let mut each: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in after.skip(1) {
+        let names = line.contains(" [ ") && line.contains("s] ");
+        match each.last_mut() {
+            _ if names => each.push((line.trim_start(), Vec::new())),
+            Some((_, lines)) if line.starts_with("    ") => lines.push(line.trim_end()),
+            _ => {}
+        }
+    }
+    let mut told: Vec<String> = (each.iter().take(SHOWN))
+        .map(|(name, lines)| format!("{name}\n{}", short(&why(lines).join("\n"), LINES)))
+        .collect();
+    told.push(summary.into());
+    told.join("\n")
+}
+
+/// What a test wrote, from where it stopped when it says so, and without what
+/// the program around it adds.
+fn why<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let stopped = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("thread '"));
+    let added = [
+        "running 1 test",
+        "failures:",
+        "test result: ",
+        "note: run with `RUST_BACKTRACE",
+    ];
+    let own = |line: &&&str| !added.iter().any(|one| line.trim_start().starts_with(one));
+    let lines = &lines[stopped.unwrap_or(0)..];
+    lines.iter().filter(own).copied().collect()
 }
 
 #[cfg(test)]
@@ -173,96 +125,70 @@ mod tests {
     use super::*;
 
     const FAILED: &str = "
-running 3 tests
-..F
-failures:
+    Starting 12 tests across 1 binary
+────────────
+     Summary [   3.015s] 12 tests run: 9 passed, 2 failed, 1 timed out, 0 skipped
+     TIMEOUT [   3.012s] xtask::bin/xtask broken::four
+  stdout ───
 
----- a_test stdout ----
-thread 'a_test' panicked at x.rs:1:
-left: 1
+    running 1 test
 
----- other stdout ----
-thread 'other' panicked at y.rs:2:
+    (test timed out)
 
+        FAIL [   0.035s] xtask::bin/xtask broken::one
+  stdout ───
 
-failures:
-    a_test
-    other
+    running 1 test
+    what it wrote
+    test broken::one ... FAILED
 
-test result: FAILED. 1 passed; 2 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.1s
+    failures:
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out
+
+  stderr ───
+
+    thread 'broken::one' (1863) panicked at crates/xtask/src/main.rs:174:51:
+      left: 1
+     right: 2
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+error: test run failed
 ";
 
-    fn ran(name: &str, seconds: u64, ended_well: bool, said: &str) -> Ran {
-        Ran {
-            name: name.into(),
-            took: Duration::from_secs(seconds),
-            ended_well,
-            said: said.into(),
-        }
-    }
-
-    const TIMES: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(7));
-
     #[test]
-    fn all_well_is_one_line() {
-        let ok = "test result: ok. 12 passed; 0 failed; 3 ignored; 0 measured\n";
-        let twice = ok.repeat(2);
-        let all = vec![ran("short", 1, true, ok), ran("long", 9, true, &twice)];
-        let line = "2 test programs: 36 passed, 0 failed, 9 ignored; built in 5 s, \
-                    run in 7 s; the longest: long 9 s, short 1 s";
-        assert_eq!(summary(all, TIMES).as_deref(), Ok(line));
+    fn only_what_failed_is_shown_and_why() {
+        let shown = "TIMEOUT [   3.012s] xtask::bin/xtask broken::four
+    (test timed out)
+FAIL [   0.035s] xtask::bin/xtask broken::one
+    thread 'broken::one' (1863) panicked at crates/xtask/src/main.rs:174:51:
+      left: 1
+     right: 2
+12 tests run: 9 passed, 2 failed, 1 timed out, 0 skipped";
+        assert_eq!(failures(FAILED), shown);
+        // Nothing ran: what was said is why.
+        assert_eq!(failures("error: no such\nthing\n"), "error: no such\nthing");
     }
 
     #[test]
-    fn only_what_failed_is_shown() {
-        let ok = "test result: ok. 12 passed; 0 failed; 3 ignored; 0 measured\n";
-        let all = vec![ran("good", 1, true, ok), ran("bad", 1, false, FAILED)];
-        let shown = "FAILED in bad
----- a_test stdout ----
-thread 'a_test' panicked at x.rs:1:
-left: 1
----- other stdout ----
-thread 'other' panicked at y.rs:2:
-2 test programs: 13 passed, 2 failed, in 1 programs";
-        assert_eq!(summary(all, TIMES).unwrap_err(), shown);
+    fn what_ran_is_counted() {
+        let documented = "running 2 tests\ntest result: ok. 2 passed; 0 failed\n";
+        assert_eq!(passed(&documented.repeat(3)), 6);
+        assert_eq!(passed("test result: FAILED. 2 passed; 1 failed\n"), 0);
     }
 
     #[test]
-    fn a_program_that_stops_short_fails_with_the_end_of_what_it_said() {
-        let said: String = (0..30).map(|line| format!("line {line}\n")).collect();
-        let why = summary(vec![ran("stopped", 1, false, &said)], TIMES).unwrap_err();
-        assert!(why.starts_with("FAILED in stopped\nline 18\n"), "{why}");
-        assert!(why.contains("line 29\n1 test programs: 0 passed"), "{why}");
-    }
-
-    #[test]
-    fn a_test_program_is_one_that_cargo_built_for_tests() {
-        let of = |test: bool, path: &str| {
-            format!(
-                r#"{{"profile":{{"test":{test}}},"manifest_path":"/w/a/Cargo.toml","target":{{"name":"n"}},"executable":{path}}}"#
-            )
+    fn the_longest_tests_are_named() {
+        let case = |name: &str, time: &str| {
+            format!(r#"<testcase name="{name}" classname="c" timestamp="t" time="{time}"/>"#)
         };
-        let messages = [
-            of(true, r#""/t/one""#),
-            of(false, r#""/t/two""#),
-            of(true, "null"),
-            r#"{"reason":"build-finished"}"#.into(),
-            "not JSON".into(),
+        let all = [
+            case("a", "0.5"),
+            case("b", "12.4"),
+            case("c", "3"),
+            case("d", "7"),
         ];
-        let found = programs(&messages.join("\n"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].path, Path::new("/t/one"));
-        assert_eq!(found[0].at, Path::new("/w/a"));
-    }
-
-    #[test]
-    fn a_build_that_fails_shows_its_errors() {
-        let said = r#"{"message":{"level":"warning","rendered":"w"}}
-{"message":{"level":"error","rendered":"error: one\n --> x.rs:1\n"}}"#;
-        assert_eq!(
-            errors(said),
-            "the tests do not build:\nerror: one\n --> x.rs:1"
-        );
-        assert_eq!(errors("no JSON at all"), "no JSON at all");
+        assert_eq!(longest(&all.concat()), ["b 12 s", "d 7 s", "c 3 s"]);
+        assert_eq!(longest("nothing"), [""; 0]);
     }
 }
