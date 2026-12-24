@@ -234,6 +234,14 @@ error how far it was read and what stopped it. For the same PNG cut after
 at byte 37, in chunks/1/type: the end comes too soon: 4 bytes wanted, 3 left
 ```
 
+A description that means nothing somewhere is not run: both commands say
+all that is wrong in it, and where.
+
+```
+trame: wrong in the description:
+  /formats/png.ksy: line 12: /seq/0/if: a boolean is wanted, and this is a whole number
+```
+
 A part of a file that is read at a position, and that nothing else in the
 file needs, does not fail the file when it cannot be read there: the file
 matches without it, and both commands say so on standard error. For a

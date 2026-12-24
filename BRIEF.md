@@ -1610,9 +1610,9 @@ Raised by the decision on what parsing gives (5.9):
     error, most of a kind trame does not look for: the type of an
     expression (38), a name that names nothing (24), an identifier
     misspelt or given twice (18). To settle: whether refusing them is
-    asked of trame, which reads descriptions and does not write them. An
-    import that starts with `/` was looked for in one directory, where
-    the suite needs several: done (point 49).
+    asked of trame, which reads descriptions and does not write them
+    (done since, point 94). An import that starts with `/` was looked for
+    in one directory, where the suite needs several: done (point 49).
 45. **Composites that take types (5.7).** Decided (2026-12-22): types as
     parameters, in the model before the engines read composites. As
     built, to confirm. A composite, the first type of its description,
@@ -3856,7 +3856,8 @@ Raised by the decision on what parsing gives (5.9):
     What these cases do not show, known from the test suite and the
     gallery: an instance read when it is asked for (point 36), opaque
     types (point 84), a rule that keeps more than 32 values, and the
-    descriptions that Kaitai refuses and trame accepts (point 44).
+    descriptions that Kaitai refuses and trame accepts (point 44, done
+    since, point 94).
 89. **Every encoding that Kaitai knows (5.2, points 71 and 88).** As
     built in `trame_core::encoding`, to confirm. The 35 encodings of the
     list of its compiler are read, by all the names it gives them, with
@@ -4056,6 +4057,42 @@ Raised by the decision on what parsing gives (5.9):
     data and bytes in Kaitai; `['65']` in `contents` is text here and a byte
     there; `any-of` with one value and `xor` with no parentheses are
     refused.
+94. **Descriptions that Kaitai refuses (5.2, points 44 and 88).** As built
+    in `trame_core::typing` and `trame_ksy::check`, to confirm. Of the 156
+    descriptions of the suite, 43 were refused. Now 144 are, each at the
+    place that its file states, in words of trame; 10 are read with a
+    warning, as Kaitai's compiler does (the usual name of an encoding,
+    `len_` and `num_` before the name of what they measure); 2 have nothing
+    wrong, and are only imported by some that have. None of the gallery nor
+    of the rest of the suite is refused.
+
+    **What is looked at**: the text of each file (keys, ids, bytes,
+    versions, a key written twice), then what the importer says, then what
+    each expression is and what its place wants, over all the files. All the
+    faults found are told at once, one line for each. A library that no file
+    holds is looked at in the same way when a parser is made of it. A type
+    that is not found is a fault, but in a description that sets
+    `ks-opaque-types`.
+
+    Chosen by the worker, to confirm:
+    - the command tells the warnings with `--warnings` only, and the library
+      with `Parser::warnings`;
+    - some of what Kaitai refuses is taken: a whole number for a parameter
+      that is a float (point 80), `contents` with `valid`, several keys of
+      `valid` together, `valid: {}`, `zlib(...)`;
+    - a parameter with no type is bytes here, as the user guide says, and a
+      whole number in the lowering (point 73);
+    - an expression, with the values it names, is followed through 256
+      levels at once; a chain of instances has no bound;
+    - `ks-version` is taken from 0.6 to 0.12;
+    - what composites, type parameters and layers hold has no kind: nothing
+      is told of it.
+
+    **Measured by the worker**: the reports on the gallery, the suite and
+    the corpus are the same but for one line, the description
+    `imports_params_def_enum_imported`, of which the refused expressions
+    are named otherwise. The check of the whole gallery takes 38 ms, beside
+    64 ms to read it.
 
 ## 15. References
 
