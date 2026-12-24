@@ -48,6 +48,16 @@ enum One<'e> {
     Kept(Extreme),
 }
 
+impl<'e> One<'e> {
+    /// The place that is written for it, or worked out.
+    fn place(&self) -> Option<&'e Expr> {
+        match self {
+            One::Picked(Pick::At(index)) => Some(index),
+            _ => None,
+        }
+    }
+}
+
 /// The names under which a rule keeps where the least or the greatest
 /// element of an array starts and how many bytes it is. No field has such
 /// a name.
@@ -94,7 +104,7 @@ impl Lowerer<'_> {
             return true;
         }
         // One that is written at a written place is found by its name.
-        if self.listed(scope, base).is_some() {
+        if self.listed_for(scope, base, one.place()).is_some() {
             return !self.always_same(scope, &one);
         }
         match (self.find(scope, base), one) {
@@ -108,7 +118,13 @@ impl Lowerer<'_> {
     /// Whether an expression is an element of a list that the rule being
     /// written makes.
     pub(super) fn of_a_list(&self, scope: &Scope, expr: &Expr) -> bool {
-        taken(expr).is_some_and(|(base, _)| self.listed(scope, base).is_some())
+        taken(expr).is_some_and(|(base, one)| self.listed_for(scope, base, one.place()).is_some())
+    }
+
+    /// Whether an expression is an element that is bytes or a string,
+    /// whoever has the list or the array.
+    pub(super) fn is_an_element(&self, scope: &Scope, expr: &Expr) -> bool {
+        self.taken_of_texts(scope, expr).is_some()
     }
 
     /// Whether a value is one of an element that is a structure.
@@ -177,7 +193,7 @@ impl Lowerer<'_> {
         if let Some(either) = spread(expr) {
             return Some((self.place_of(scope, &either), None));
         }
-        if let Some(items) = self.listed(scope, base) {
+        if let Some(items) = self.listed_for(scope, base, one.place()) {
             return Some((self.place_listed(scope, &items, &one), None));
         }
         let Some(Found::Array(array)) = self.find(scope, base) else {

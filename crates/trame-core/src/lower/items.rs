@@ -62,7 +62,7 @@ impl Lowerer<'_> {
                 _ => None,
             };
             if let Some((list, at)) = taken
-                && let Some(items) = self.listed(scope, list)
+                && let Some(items) = self.listed_for(scope, list, at.map(|at| &**at))
             {
                 break (items, at);
             }

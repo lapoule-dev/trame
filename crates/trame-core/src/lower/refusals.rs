@@ -36,8 +36,7 @@ pub(super) const SO_FAR: &str =
 pub(super) const STANDS: &str =
     "expr/element asked for what depends on where its stream stands when it is asked for";
 
-/// The high bits of a number that nothing keeps: an element of an array
-/// whose type is chosen by a value, say.
+/// The high bits of a number that nothing keeps.
 pub(super) const EITHER: &str = "expr/number with a sign or without, where which it is is not kept";
 
 /// The same of one that is kept from where the stream is, before it is known

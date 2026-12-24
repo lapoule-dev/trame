@@ -168,7 +168,7 @@ impl Lowerer<'_> {
                 },
                 "_parent" => self.of_parent(scope, attr, callee, &need),
                 name if self.takes_whole(callee, name) => {
-                    self.of_argument(scope, callee, args, &need)
+                    self.of_argument(scope, attr, (callee, args), &need)
                 }
                 _ if abroad => self.bad(scope, "expr/_root of another description"),
                 _ => self.handed(scope, callee, &need, &need),

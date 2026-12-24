@@ -25,8 +25,7 @@
 //!   one of which is none has no least and no greatest, no match only where
 //!   Kaitai looks for it.
 //! - Numbers are compared as those they are, elements of eight bytes
-//!   without a sign included. Where an array may hold those and numbers
-//!   with a sign, by a choice of types, neither is kept.
+//!   without a sign included.
 //!
 //! The least and the greatest of the array of another structure are asked
 //! of that structure, as any value of it.
@@ -87,14 +86,13 @@ const PLACE_READ: &str = "expr/element of a list at a place that is not a consta
                           asked for more than its number";
 
 /// An element of an array that the structure of a field makes or is
-/// handed, at a place that is read here: that structure is asked for one
-/// number, and which one it is has to be written.
+/// handed, at a place that is worked out here, when no description says
+/// how many elements there are to ask that structure for (`far_lists`).
 const PLACE_ELSEWHERE: &str = "expr/element of an array that another structure does not read, \
                                at a place that is not a constant";
 
-/// An element of an array that an element of an array makes or is handed:
-/// an element that is read again gives fields and what is computed of
-/// them, and no element of those.
+/// An element of an array that an element of an array makes or is handed,
+/// when that element is of one of several types.
 const OF_AN_ELEMENT: &str = "expr/element of an array that an element of an array does not read";
 
 /// The least or the greatest element of an array.

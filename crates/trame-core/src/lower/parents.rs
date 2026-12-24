@@ -150,7 +150,7 @@ impl Lowerer<'_> {
 /// A value of the structure above, as the structure that reads writes it
 /// when the parent is what `parent` names there: `_parent.x` is the `x` of
 /// that.
-fn put(parent: &Expr, need: &Expr) -> Expr {
+pub(super) fn put(parent: &Expr, need: &Expr) -> Expr {
     match need {
         Expr::Member(base, name) => Expr::Member(Box::new(put(parent, base)), name.clone()),
         // Only an element with a constant for index is handed.

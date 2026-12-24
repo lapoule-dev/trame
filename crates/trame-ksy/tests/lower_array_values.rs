@@ -867,6 +867,18 @@ fn the_structure_that_a_field_holds_gives_an_element_at_a_written_place() {
         ("outer.many.last.raw[0]", Some(1)),
         ("outer.many[n - 2].raw[0]", Some(3)),
         ("one.as<piece>.twice[1]", Some(10)),
+        // At a place that is worked out here.
+        ("one.twice[n - 1]", Some(10)),
+        ("one.twice[n + 1]", None),
+        ("one.as<piece>.twice[n - 1]", Some(10)),
+        ("outer.inner.twice[n - 1]", Some(16)),
+        ("of_both.all[n - 1].v", Some(6)),
+        // Of a structure that is an element of an array.
+        ("outer.many[1].twice[1]", Some(2)),
+        ("outer.many.last.twice[0]", Some(1)),
+        ("outer.many[n - 2].twice[1]", Some(6)),
+        ("outer.many[1].twice[n - 1]", Some(2)),
+        ("outer.many[2].twice[1]", None),
         // An element that is a structure, a string.
         ("of_both.all[0].v", Some(5)),
         ("of_both.all[1].v", Some(6)),
@@ -910,21 +922,12 @@ fn the_element_that_a_repetition_just_read_gives_an_element_too() {
 fn what_the_structure_of_a_field_cannot_give_is_refused_by_name() {
     const PLACE: &str = "expr/element of an array that another structure does not read, \
                          at a place that is not a constant";
-    const ELEMENT: &str = "expr/element of an array that an element of an array does not read";
     for (value, at, construct) in [
-        // The place is worked out here, and the array is known there.
-        ("one.twice[n]", "t/x", PLACE),
-        ("of_read.nums[n]", "t/x", PLACE),
-        ("outer.inner.twice[n]", "t/x", PLACE),
-        ("of_both.all[n].v", "t/x", PLACE),
-        ("one.as<piece>.twice[n - 1]", "t/x", PLACE),
-        ("one.twice[n][0]", "t/x", PLACE),
-        // An element of an array gives no element of what it makes.
-        ("outer.many[1].twice[1]", "t::outer", ELEMENT),
-        ("outer.many.last.twice[0]", "t::outer", ELEMENT),
-        ("outer.many[n].twice[1]", "t/x", ELEMENT),
-        ("outer.many[1].twice[n]", "t/x", ELEMENT),
+        // Two fields hand lists of two lengths: how many elements this one
+        // has is not known here, where the place is.
+        ("of_read.nums[n - 1]", "t/x", PLACE),
         // What is no array has no element, here or there.
+        ("one.twice[n][0]", "t/x", PLACE),
         ("one[0]", "t/x", "expr/element of an array"),
         ("one[0].v", "t/x", "expr/element of an array"),
         ("nope.twice[0]", "t/x", "expr/element of an array"),

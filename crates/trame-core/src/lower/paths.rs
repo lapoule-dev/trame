@@ -149,7 +149,8 @@ pub(super) fn strip(expr: &Expr) -> Expr {
     match expr {
         Expr::Member(base, name) if matches!(**base, Expr::Name(_)) => Expr::Name(name.clone()),
         Expr::Member(base, name) => Expr::Member(Box::new(strip(base)), name.clone()),
-        // Only an element with a constant for index is handed.
+        // The place is a constant, or one that whoever hands the element
+        // has written.
         Expr::Index(base, index) => Expr::Index(Box::new(strip(base)), index.clone()),
         Expr::Call(base, name, args) => {
             Expr::Call(Box::new(strip(base)), name.clone(), args.clone())
@@ -213,7 +214,7 @@ pub(super) fn of_io(of: Option<Expr>, name: &str) -> Expr {
 }
 
 /// Whether an expression has this name in it.
-fn mentions(expr: &Expr, sought: &str) -> bool {
+pub(super) fn mentions(expr: &Expr, sought: &str) -> bool {
     let any = |items: &[Expr]| items.iter().any(|item| mentions(item, sought));
     match expr {
         Expr::Name(name) => name == sought,

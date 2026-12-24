@@ -103,10 +103,15 @@ fn quoted(expr: &str) -> String {
 /// what a plan decides that it is: the same value, written as an
 /// expression. `more` is added to the instances.
 fn hold(more: &str, cases: &[(&str, &str, &str)]) {
+    hold_in("", more, cases);
+}
+
+/// The same with more types.
+fn hold_in(types: &str, more: &str, cases: &[(&str, &str, &str)]) {
     for (expr, value, same) in cases {
         let holds = quoted(&format!("({expr}) == {same}"));
         let source = format!(
-            "{SEQ}  - {{id: z, type: u1, if: {holds}}}\n{TYPES}{INSTANCES}{more}  \
+            "{SEQ}  - {{id: z, type: u1, if: {holds}}}\n{TYPES}{types}{INSTANCES}{more}  \
              w: {{value: {}}}\n",
             quoted(expr)
         );
@@ -120,16 +125,22 @@ fn hold(more: &str, cases: &[(&str, &str, &str)]) {
 /// Holds each expression to having no value: none in the data, and no match
 /// where a plan needs it.
 fn without_value(more: &str, cases: &[&str]) {
+    without_value_in("", more, cases);
+}
+
+/// The same with more types.
+fn without_value_in(types: &str, more: &str, cases: &[&str]) {
     for expr in cases {
         let data = format!(
-            "{SEQ}{TYPES}{INSTANCES}{more}  w: {{value: {}}}\n",
+            "{SEQ}{TYPES}{types}{INSTANCES}{more}  w: {{value: {}}}\n",
             quoted(expr)
         );
         let parsers = parsers(&data).unwrap_or_else(|why| panic!("{expr}: {why}"));
         let data = read(&parsers, &input(2));
         assert_eq!(member(&data, "w"), None, "{expr}: {data}");
         let needed = quoted(&format!("({expr}) == ({expr})"));
-        let plan = format!("{SEQ}  - {{id: z, type: u1, if: {needed}}}\n{TYPES}{INSTANCES}{more}");
+        let plan =
+            format!("{SEQ}  - {{id: z, type: u1, if: {needed}}}\n{TYPES}{types}{INSTANCES}{more}");
         let parsers = self::parsers(&plan).unwrap_or_else(|why| panic!("{expr}: {why}"));
         assert_eq!(read(&parsers, &input(2)), "no match", "{expr}");
     }
@@ -750,6 +761,224 @@ fn a_constant_that_an_encoding_cannot_write_is_compared() {
             ("many != \"\u{fffd}\"", "true", "true"),
             ("many < \"\u{e9}\"", "true", "true"),
             ("written == \"\u{fffd}\"", "true", "true"),
+        ],
+    );
+}
+
+/// Structures that compute lists.
+const MAKERS: &str = "  p:
+    seq: [{id: a, type: u1}, {id: c, type: u1}]
+    instances:
+      l: {value: \"[a, 300]\"}
+      ls: {value: \"['zy', c.to_s]\"}
+      lb: {value: \"[[a, c].as<bytes>, _root.b]\"}
+      lf: {value: \"[1.5, _root.f * 2]\"}
+      lp: {value: \"[me, _root.other]\"}
+      me: {pos: 0, type: v}
+      ll: {value: \"[[a, 300], [c, 400]]\"}
+      lu: {value: \"[u, 5]\"}
+      u: {pos: 0, type: u8}
+      ar: {pos: 0, type: u2, repeat: expr, repeat-expr: 2}
+      lr: {value: ar}
+      lt: {value: \"a > 1 ? l : ll[1]\"}
+  v:
+    seq: [{id: v, type: u1}, {id: o, type: u1}]
+    instances: {ln: {value: \"[v, o, 700]\"}}
+  holds: {seq: [{id: xs, type: p, repeat: expr, repeat-expr: 2}, {id: one, type: p}]}
+  told: {seq: [{id: v, size-eos: true}], instances: {l: {value: \"[v[0], v.size + 300]\"}}}
+";
+const MADE: &str = "  x: {pos: 6, type: p}
+  xs: {pos: 4, type: p, repeat: expr, repeat-expr: 2}
+  ys: {pos: 4, type: {switch-on: _index, cases: {0: v, 1: p}}, repeat: expr, repeat-expr: 2}
+  none: {pos: 4, type: p, repeat: expr, repeat-expr: n - 2}
+  other: {pos: 5, type: v}
+  held: {pos: 8, type: holds}
+  first: {pos: 4, type: v, repeat: until, repeat-until: \"_.ln[0] == 1\"}
+  second: {pos: 4, type: v, repeat: until, repeat-until: \"_.ln[n - 2] == 1\"}
+  third: {pos: 4, type: v, repeat: until, repeat-until: \"_index > 0 and third[_index - 1].ln[1] == 3\"}
+  sized: {pos: 4, type: told, size: \"_index == 0 ? 1 : sized[_index - 1].l[n - 1] - 299\", \
+          repeat: expr, repeat-expr: 3}
+";
+
+/// An element of a list that another structure computes, at a place that is
+/// worked out where it is asked for.
+#[test]
+fn an_element_of_a_list_of_another_structure_is_found_at_any_place() {
+    hold_in(
+        MAKERS,
+        MADE,
+        &[
+            ("x.l[n - 1]", "300", "300"),
+            ("x.l[n - 2]", "1", "1"),
+            ("x.l[1 + 0]", "300", "300"),
+            ("x.ls[n - 2]", "\"zy\"", "\"zy\""),
+            ("x.ls[n - 1].length", "1", "1"),
+            ("x.ls[n - 1].to_i(16)", "9", "9"),
+            ("x.ls[1].to_i(16)", "9", "9"),
+            ("x.lb[n - 1]", "\"05030109\"", "[5, 3, 1, 9]"),
+            ("x.lb[n - 2][n - 1]", "9", "9"),
+            ("x.lf[n - 1]", "3", "3.0"),
+            ("x.lp[n - 1].o", "1", "1"),
+            ("x.lp[n - 1].ln[n]", "700", "700"),
+            ("x.ll[n - 1][n - 1]", "400", "400"),
+            ("x.ll[n - 1].size", "2", "2"),
+            ("x.ll.last[n - 1]", "400", "400"),
+            ("x.ll.first[n - 1]", "300", "300"),
+            ("x.ll[n - 2].max", "300", "300"),
+            ("x.lu[n - 2] > 5", "true", "true"),
+            ("x.lr[n - 1]", "16739", "16739"),
+            ("x.lt[n - 1]", "400", "400"),
+            ("held.one.l[n - 1]", "300", "300"),
+            // An element that was just read, or the one before it.
+            ("first.size", "2", "2"),
+            ("second.size", "2", "2"),
+            ("third.size", "2", "2"),
+            ("sized[n].v.size", "3", "3"),
+        ],
+    );
+}
+
+/// The same of a structure that is an element of an array: it is read again
+/// for that.
+#[test]
+fn an_element_of_an_array_gives_those_of_its_lists() {
+    hold_in(
+        MAKERS,
+        MADE,
+        &[
+            ("xs[1].l[0]", "1", "1"),
+            ("xs[1].l[n - 1]", "300", "300"),
+            ("xs[n - 2].l[0]", "5", "5"),
+            ("xs.last.l[n - 2]", "1", "1"),
+            ("xs[1].ls[0]", "\"zy\"", "\"zy\""),
+            ("xs[1].ls[1].to_i(16)", "9", "9"),
+            ("xs[1].ls[n - 1].length", "1", "1"),
+            ("xs[1].lb[0][1]", "9", "9"),
+            ("xs[1].lb[1][n - 2]", "5", "5"),
+            ("xs[1].lf[1]", "3", "3.0"),
+            ("xs[1].lf[n - 1]", "3", "3.0"),
+            ("xs[1].lp[0].o", "98", "98"),
+            ("xs[1].lp[n - 1].ln[n]", "700", "700"),
+            ("xs[1].ll[1][0]", "9", "9"),
+            ("xs[n - 1].ll[n - 1][n - 1]", "400", "400"),
+            ("xs[n - 1].lu[0] > 5", "true", "true"),
+            ("xs[0].lr[1]", "16739", "16739"),
+            ("xs[0].lt[n - 1]", "300", "300"),
+            // Of one of two types: the one that it is seen as.
+            ("ys[1].as<p>.l[0]", "1", "1"),
+            ("ys[1].as<p>.l[n - 1]", "300", "300"),
+            ("held.xs[1].l[1]", "300", "300"),
+            ("held.xs[1].l[n - 1]", "300", "300"),
+            ("held.xs[n - 1].ll[n - 1][0]", "63", "63"),
+        ],
+    );
+    // An array that has no element, or none there.
+    without_value_in(
+        MAKERS,
+        MADE,
+        &[
+            "none.last.l[0]",
+            "none.last.l[n - 1]",
+            "xs[n].l[0]",
+            "xs[1].l[n]",
+        ],
+    );
+}
+
+/// Holds what a type asks of the list `p` that it is handed, beside the
+/// number `i`, which is 1: the byte that it reads itself is 122.
+fn handed(more: &str, cases: &[(&str, &str, &str, &str, &str)]) {
+    for (ty, list, asked, value, same) in cases {
+        let types = format!(
+            "  pa: {{params: [{{id: p, type: {}}}, {{id: i, type: u1}}], \
+             seq: [{{id: own, type: u1}}], instances: {{r: {{value: {}}}}}}}\n",
+            quoted(ty),
+            quoted(asked)
+        );
+        let list = quoted(&format!("pa({list}, n - 1)"));
+        let more = format!("{more}  k: {{pos: 20, type: {list}}}\n");
+        hold_in(&types, &more, &[("k.r", value, same)]);
+    }
+}
+
+/// An element of a list that a type is handed, at a place that whoever hands
+/// the list knows, or at one that the type alone does.
+#[test]
+fn an_element_of_a_list_that_is_handed_is_found_at_any_place() {
+    handed(
+        "  four: {pos: 4, type: u2, repeat: expr, repeat-expr: 4}
+  some: {pos: 4, type: u1, repeat: expr, repeat-expr: n + 2}\n",
+        &[
+            // Of an array, by a number of the structure above or by another
+            // that is handed.
+            ("u1[]", "arr", "p[_root.n]", "1", "1"),
+            ("u1[]", "arr", "p[_parent.n - 1] * 2", "6", "6"),
+            ("u1[]", "arr", "p[i + 1]", "1", "1"),
+            ("u1[]", "arr", "p[i > 0 ? 3 : 0]", "9", "9"),
+            // How long the array is only a field says.
+            ("u1[]", "some", "p[i > 0 ? 3 : 0]", "9", "9"),
+            ("u1[]", "some", "p[_root.n - i]", "3", "3"),
+            ("f4[]", "flts", "p[_root.n - 2]", "1.5", "1.5"),
+            ("str[]", "strs", "p[_root.n - 1]", "\"cA\"", "\"cA\""),
+            ("str[]", "strs", "p[i].length", "2", "2"),
+            ("str[]", "strs", "p[_root.n - 2].to_i(16)", "171", "171"),
+            ("bytes[]", "[b, [n, 3].as<bytes>]", "p[i][0]", "2", "2"),
+            ("pt[]", "pts", "p[_root.n - 1].y", "9", "9"),
+            // By one that the type reads: the list says how long it is.
+            ("u2[]", "[n, 300]", "p[own - 121]", "300", "300"),
+            ("f8[]", "[1.5, f, n * 1.0]", "p[own - 120]", "2", "2.0"),
+            (
+                "str[]",
+                "[\"x\", s]",
+                "p[own - 121]",
+                "\"AbcA\"",
+                "\"AbcA\"",
+            ),
+            (
+                "bytes[]",
+                "[b, [n, 3].as<bytes>]",
+                "p[own - 121][own - 122]",
+                "2",
+                "2",
+            ),
+            ("pt[]", "[pts[1], pts[0]]", "p[own - 121].y", "3", "3"),
+            ("u1[]", "arr", "p[own - 119]", "9", "9"),
+            (
+                "u2[]",
+                "four",
+                "p[own - 121] + p[own - 120]",
+                "2305",
+                "2305",
+            ),
+        ],
+    );
+}
+
+/// `_parent` in the place of an element is the structure that the field
+/// gives as the parent, not the one that has the field.
+#[test]
+fn the_parent_that_a_field_gives_says_which_element_is_handed() {
+    hold_in(
+        "  pa: {params: [{id: p, type: 'u1[]'}], instances: {r: {value: 'p[_parent.q - 3]'}}}
+  hs: {seq: [{id: s, type: sub}]}
+  pc:
+    params: [{id: p, type: 'u1[]'}]
+    seq: [{id: own, type: u1}, {id: v, type: u1, if: 'p[_root._io.pos - 21] == 5'}]
+  pb: {params: [{id: p, type: 'u1[]'}], instances: {r: {value: 'p[_parent.o - 121]'}}}
+  other: {seq: [{id: o, type: u1}, {id: j, type: pb(_root.arr)}]}
+",
+        "  k: {pos: 0, type: pa(arr), parent: sb}
+  k2: {pos: 20, type: other}
+  k4: {pos: 20, type: pc(arr)}
+  k3: {pos: 5, type: pa(arr), parent: held_sub.s}
+  held_sub: {pos: 5, type: hs}
+",
+        &[
+            ("k.r", "1", "1"),
+            ("k2.j.r", "3", "3"),
+            ("k3.r", "5", "5"),
+            // Where the stream is differs from where the list was handed.
+            ("k4.v", "121", "121"),
         ],
     );
 }

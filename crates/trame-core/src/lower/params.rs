@@ -27,8 +27,10 @@
 //! - a stream that is handed is where it starts and how many bytes it
 //!   has: an instance may be read in it (`io: stream`);
 //! - an array is its size and those of its elements that are named by a
-//!   place written out (`blocks[1]`, `blocks.last`); of a list written out,
-//!   such an element is the one written there;
+//!   place that is known where it is handed (`blocks[1]`, `blocks.last`,
+//!   `blocks[_root.kind]`), and at any other place when the description
+//!   says how many elements there are (`far_lists`); of a list written out,
+//!   an element is the one written there;
 //! - bytes and a string are where they are and how many bytes they are
 //!   (`values`), what is asked of them, and which constant they are; what
 //!   the argument makes is made where it is handed;
@@ -61,7 +63,7 @@
 //! gives back nothing that says which type was read.
 
 use crate::expr::Expr;
-use crate::model::{Param, ValueType, What};
+use crate::model::{Attr, Param, ValueType, What};
 use crate::plan::Num;
 use crate::plan::build::num;
 
@@ -102,7 +104,7 @@ const PLACED: &str = "where a handed stream stands";
 
 /// Whether a parameter does not say what it is: it declares no type, or
 /// any.
-fn undeclared(param: &Param) -> bool {
+pub(super) fn undeclared(param: &Param) -> bool {
     matches!(param.ty, None | Some(ValueType::Any))
 }
 
@@ -269,17 +271,21 @@ impl Lowerer<'_> {
     pub(super) fn of_argument(
         &mut self,
         scope: &mut Scope,
-        callee: usize,
-        args: &[Expr],
+        attr: &Attr,
+        (callee, args): (usize, &[Expr]),
         need: &Expr,
     ) -> Num {
+        if self.asks_another_root(scope, callee, need) {
+            return self.bad(scope, "expr/_root of another description");
+        }
+        let as_reader = |at: &Expr| self.as_reader((callee, args), attr.parent.as_ref(), at);
         let params = self.nodes[callee].ty.params.iter();
         let mut handed = params
             .zip(args)
             .filter(|(param, _)| param.id == anchor(need));
         let written = handed
             .next()
-            .map_or_else(|| need.clone(), |(_, arg)| put(arg, need));
+            .map_or_else(|| need.clone(), |(_, arg)| put(arg, need, &as_reader));
         if stands(need).is_none() {
             return self.handed(scope, callee, need, &written);
         }
@@ -421,10 +427,12 @@ impl Lowerer<'_> {
 /// What a type asks of a parameter, as whoever hands the parameter writes
 /// it: the argument in place of the name. Of a list written out, the
 /// size, the first and the last element, and the element at a place
-/// written out are what is written there.
-fn put(arg: &Expr, need: &Expr) -> Expr {
+/// written out are what is written there. `as_reader` says a place that is
+/// worked out as whoever hands the parameter writes it.
+fn put(arg: &Expr, need: &Expr, as_reader: &impl Fn(&Expr) -> Expr) -> Expr {
+    let of = |base: &Expr| put(arg, base, as_reader);
     match need {
-        Expr::Member(base, name) => match (put(arg, base), name.as_str()) {
+        Expr::Member(base, name) => match (of(base), name.as_str()) {
             (Expr::Array(items), "size") => Expr::Int(items.len() as i128),
             (Expr::Array(mut items), "first") if !items.is_empty() => items.swap_remove(0),
             (Expr::Array(mut items), "last") if !items.is_empty() => {
@@ -432,17 +440,15 @@ fn put(arg: &Expr, need: &Expr) -> Expr {
             }
             (base, _) => Expr::Member(Box::new(base), name.clone()),
         },
-        Expr::Index(base, index) => match (put(arg, base), &**index) {
+        Expr::Index(base, index) => match (of(base), &**index) {
             (Expr::Array(mut items), Expr::Int(at))
                 if usize::try_from(*at).is_ok_and(|at| at < items.len()) =>
             {
                 items.swap_remove(*at as usize)
             }
-            (base, _) => Expr::Index(Box::new(base), index.clone()),
+            (base, index) => Expr::Index(Box::new(base), Box::new(as_reader(index))),
         },
-        Expr::Call(base, name, args) => {
-            Expr::Call(Box::new(put(arg, base)), name.clone(), args.clone())
-        }
+        Expr::Call(base, name, args) => Expr::Call(Box::new(of(base)), name.clone(), args.clone()),
         _ => arg.clone(),
     }
 }
