@@ -1,7 +1,7 @@
 [package]
 name = "trame-bench"
 version = "0.0.0"
-description = "The benchmark: for now the corpus and the test suite of Kaitai Struct"
+description = "The benchmark: for now the corpus, the test suite of Kaitai Struct, and the time from bytes to values"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -21,3 +21,19 @@ path = "src/bin/suite.rs"
 trame-cli = { path = "../trame-cli" }
 trame-core = { path = "../trame-core" }
 trame-ksy = { path = "../trame-ksy" }
+
+[dev-dependencies]
+base64 = "0.23.1"
+base64-simd = "0.8.0"
+hound = "3.5"
+img-parts = "0.4.2"
+jpeg-encoder = "0.7.1"
+png = "0.18.1"
+saphyr = "0.4.1"
+serde_json = "1.0.157"
+simd-json = "0.19.0"
+trame-codec = { path = "../trame-codec" }
+
+[[bench]]
+name = "values"
+harness = false
