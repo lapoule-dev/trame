@@ -303,14 +303,16 @@ impl Lowerer<'_> {
         };
         self.handed_as(scope, (ty, key), expr);
         // One worked out only where the rule is read for good is no value
-        // for what is always handed.
-        let always = scope.alone.is_none();
+        // for what is always handed, and one asked for later says nothing
+        // of what is needed at once.
+        let (always, when) = (scope.alone.is_none(), self.when(scope));
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
         let among = scope.among.clone();
         let is = |known: &Handed| {
             let worth = among.is_empty() || known.among == among;
-            known.value == *expr && worth && (known.always || !always)
+            let soon = known.when <= when && (known.always || !always);
+            known.value == *expr && worth && soon
         };
         let known = scope.handed.iter().position(is);
         let compared = known.map_or(scope.handed.len(), |at| at + 1);
@@ -366,6 +368,7 @@ impl Lowerer<'_> {
                     number: number.clone(),
                     sure: sure.clone(),
                     always,
+                    when,
                 });
             };
             if let Some((other, number)) = beside.filter(|_| !late) {
