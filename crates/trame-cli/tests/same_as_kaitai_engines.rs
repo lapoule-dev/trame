@@ -108,6 +108,10 @@ fn a_stream_stands_at_the_terminator_that_is_left() {
         read(&after(left), b"ab,"),
         r#"{"z":"61622c","here":{"got":2},"two":44}"#
     );
+    // A value that is first asked for there keeps that place.
+    let fields = format!("  - {{id: z, {left}}}\n  - {{id: two, type: u1, if: v == 2}}\n");
+    let source = seq(&fields, "instances: {v: {value: _io.pos}}\n");
+    assert_eq!(read(&source, b"ab,"), r#"{"z":"61622c","two":44,"v":2}"#);
     // It is not one of the characters, whatever they end with.
     let open = "type: strz, encoding: UTF-16LE, include: true, consume: false, eos-error: false";
     let here = |bytes: &[u8]| {
@@ -875,6 +879,13 @@ fn what_a_type_is_handed_is_worked_out_once_its_bytes_are_read() {
     assert_eq!(
         read(&source, b"abcdefgh"),
         r#"{"a":{"m":"61","got":3},"b":"656667","here":3}"#
+    );
+    // The data has that number too, whatever is read after.
+    let fields = "  - {id: a, type: at(here), size: 4}\n  - {id: b, type: u1}\n";
+    let here = "instances: {here: {value: _io.pos - 1}}\n";
+    assert_eq!(
+        read(&seq(fields, &format!("{TOLD}{here}")), b"abcde"),
+        r#"{"a":{"m":"61","got":3},"b":101,"here":3}"#
     );
     // And so does a number that does not depend on it, beside one that does.
     let fields = "  - {id: a0, type: u1}
