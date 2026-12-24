@@ -369,91 +369,20 @@ impl Drawn {
     }
 }
 
-/// What is known of a value that the evaluator works out, beside it.
-#[derive(Clone, Copy, Default)]
-struct Judged {
-    /// A number of eight bytes without a sign has a part in it.
-    wide: bool,
-    /// One that has none has wrapped at 64 bits: the plan then has another
-    /// number, as it always did.
-    wraps: bool,
-    /// Something in it is a number that 64 bits do not hold either way.
-    past: bool,
-}
-
-/// Judges an expression, following what the evaluator works out of it.
-fn judge(expr: &Expr, read: &Reading) -> Judged {
-    let value = match eval(expr, read) {
-        Ok(Value::Int(value)) => Some(value),
-        _ => None,
-    };
-    let with = |parts: &[Judged]| Judged {
-        wide: parts.iter().any(|one| one.wide),
-        wraps: parts.iter().any(|one| one.wraps),
-        past: parts.iter().any(|one| one.past),
-    };
-    let mut judged = match expr {
-        Expr::Name(name) => match read.instance(name) {
-            Some(value) => judge(value, read),
-            None => Judged {
-                wide: matches!(name.as_str(), "a" | "b" | "f"),
-                ..Judged::default()
-            },
-        },
-        Expr::Int(value) => Judged {
-            wide: *value >= HALF,
-            ..Judged::default()
-        },
-        Expr::Unary(op, of) => match (op, &**of) {
-            // Read as one number, which has a sign.
-            (UnOp::Neg, Expr::Int(value)) => Judged {
-                wide: *value > HALF,
-                ..Judged::default()
-            },
-            _ => judge(of, read),
-        },
-        Expr::Binary(_, a, b) => with(&[judge(a, read), judge(b, read)]),
-        Expr::Ternary(cond, then, other) => {
-            let holds = eval(cond, read) == Ok(Value::Bool(true));
-            let side = judge(if holds { then } else { other }, read);
-            let (then, other) = (may_be_wide(then, read), may_be_wide(other, read));
-            let cond = Judged {
-                wide: then || other,
-                ..judge(cond, read)
-            };
-            with(&[cond, side])
+/// Whether something that the evaluator works out for an expression is a
+/// number that 64 bits do not hold, with a sign or without.
+fn past(expr: &Expr, read: &Reading) -> bool {
+    let whole =
+        matches!(eval(expr, read), Ok(Value::Int(value)) if !(-HALF..2 * HALF).contains(&value));
+    whole
+        || match expr {
+            Expr::Name(name) => (read.instance(name)).is_some_and(|value| past(value, read)),
+            Expr::Ternary(cond, then, other) => {
+                let holds = eval(cond, read) == Ok(Value::Bool(true));
+                past(cond, read) || past(if holds { then } else { other }, read)
+            }
+            _ => (expr.parts().into_iter()).any(|part| past(part, read)),
         }
-        Expr::Cast(of, ty) => Judged {
-            wide: ty == "u8",
-            ..judge(of, read)
-        },
-        other => panic!("{other:?}"),
-    };
-    if let Some(value) = value {
-        judged.wraps |= !judged.wide && !(-HALF..HALF).contains(&value);
-        judged.past |= !(-HALF..2 * HALF).contains(&value);
-    }
-    judged
-}
-
-/// Whether a number of eight bytes without a sign has a part in an
-/// expression, whatever it is worth.
-fn may_be_wide(expr: &Expr, read: &Reading) -> bool {
-    let wide = |expr: &Expr| may_be_wide(expr, read);
-    match expr {
-        Expr::Name(name) => match read.instance(name) {
-            Some(value) => wide(value),
-            None => matches!(name.as_str(), "a" | "b" | "f"),
-        },
-        Expr::Int(value) => *value >= HALF,
-        Expr::Unary(UnOp::Neg, of) if matches!(**of, Expr::Int(_)) => {
-            matches!(**of, Expr::Int(value) if value > HALF)
-        }
-        Expr::Unary(_, of) => wide(of),
-        Expr::Binary(_, a, b) | Expr::Ternary(_, a, b) => wide(a) || wide(b),
-        Expr::Cast(_, ty) => ty == "u8",
-        other => panic!("{other:?}"),
-    }
 }
 
 /// Compares conditions drawn at random with what the evaluator says of
@@ -463,7 +392,7 @@ fn compared(asked: Asked, instances: usize, seed: u64, cases: usize) {
         state: seed,
         names: Vec::new(),
     };
-    let (mut right, mut none, mut past, mut wrapped) = (0, 0, 0, 0);
+    let (mut right, mut none, mut far) = (0, 0, 0);
     let mut refusals = 0;
     for case in 0..cases {
         drawn.names.clear();
@@ -499,16 +428,11 @@ fn compared(asked: Asked, instances: usize, seed: u64, cases: usize) {
                 fields: drawn.read(),
                 instances: &written,
             };
-            let judged = judge(&cond, &read);
-            if judged.wraps {
-                wrapped += 1;
-                continue;
-            }
             let found = said(&plan, &read.fields);
             let what = || format!("{source}{cond}\n{:?}", read.fields);
             match eval(&cond, &read) {
                 Ok(Value::Bool(wanted)) => match found {
-                    None if judged.past => past += 1,
+                    None if past(&cond, &read) => far += 1,
                     // What is kept is worked out whether it is used or not.
                     None if asked == Asked::Moving && !read.all_there() => none += 1,
                     found => {
@@ -527,17 +451,14 @@ fn compared(asked: Asked, instances: usize, seed: u64, cases: usize) {
             }
         }
     }
-    eprintln!(
-        "{asked:?}: {right} right, {none} without an answer, {past} past, \
-         {wrapped} wrapped, {refusals} refused"
-    );
+    eprintln!("{asked:?}: {right} right, {none} without an answer, {far} past, {refusals} refused");
     // What is kept from where the stream is may hold no check.
     let (least, most) = match asked {
         Asked::Moving => (9, 2),
         _ => (11, 5),
     };
     assert!(right > least * cases, "{right} of {cases}");
-    assert!(past * 5 < right, "{past} of {right}");
+    assert!(far * 5 < right, "{far} of {right}");
     assert!(refusals * most < cases, "{refusals} of {cases}");
 }
 
@@ -1477,7 +1398,7 @@ fn a_description_without_such_a_number_is_written_as_it_was() {
              switch-on: a - b\n      cases:\n        1: u1\n        -1: s1\n"
         )
     };
-    for ty in ["u1", "u4", "s8", "b63"] {
+    for ty in ["u1", "u4", "s4", "b32"] {
         assert_eq!(operations(&source(ty)), 0, "{ty}");
     }
     assert!(operations(&source("u8")) > 4);
@@ -1487,11 +1408,28 @@ fn a_description_without_such_a_number_is_written_as_it_was() {
                  type: u4\n  - id: c\n    size: a + b\n  - id: d\n    \
                  size: '(a == 5 and b > 3 and a & 1 == 1) ? 1 : 2'\n";
     assert_eq!(operations(sized), 0);
-    // Where no number of eight bytes without a sign has a part, a product
-    // wraps as it did; one of its numbers seen as such makes it whole.
-    let fields = "  - id: a\n    type: u4\n  - id: b\n    type: u4\n  - id: c\n    type: u8\n";
+}
+
+/// Whatever numbers it is worked out from: Kaitai leaves what they wrap at to
+/// the language it writes, and Python has all of it.
+#[test]
+fn what_is_worked_out_is_exact_past_64_bits() {
+    let fields = "  - id: a\n    type: u4\n  - id: b\n    type: u4\n  - id: c\n    type: s8\n";
     let of = |cond: &str| asked(fields, "", cond, &[0xff; 16]);
-    assert_eq!(of("a * b > 1"), Some(false));
-    assert_eq!(of("a.as<u8> * b > 1"), Some(true));
-    assert_eq!(of("a.as<u8> * b == 18446744065119617025"), Some(true));
+    for cond in [
+        "a * b > 1",
+        "a.as<u8> * b > 1",
+        "a * b == 18446744065119617025",
+        "a * b * a > a * b",
+        "(a * b).to_s == '18446744065119617025'",
+        "(a * b) % 10 == 5",
+        "(a << 32) > 0",
+        "c + 9223372036854775807 + 2 > 0",
+        "c - 9223372036854775807 - 1 < 0",
+        "-(c - 9223372036854775807) > 0",
+    ] {
+        let cond = cond.replace('\'', "\"");
+        assert_eq!(of(&cond), Some(true), "{cond}");
+        assert_eq!(of(&format!("not ({cond})")), Some(false), "{cond}");
+    }
 }

@@ -430,29 +430,25 @@ instances:
 
 #[test]
 fn a_value_on_which_the_evaluator_and_the_engines_differ_is_a_failure() {
-    // A plan works numbers out in 64 bits: the product of two of four
-    // bytes above 2^63 is below zero there, and the evaluator keeps it as
-    // it is written.
+    // A plan does not hold the number that a text writes past 2^63, and
+    // the evaluator keeps it as it is written.
     let description = "
 seq:
-  - {id: big, type: u4le}
-  - {id: other, type: u4le}
+  - {id: big, type: strz, encoding: ASCII}
+  - {id: other, type: u1}
 instances:
-  above: {value: big * other > 1}
-  low: {value: big & 255}
+  above: {value: big.to_i > 1}
+  low: {value: other & 15}
 ";
-    let said = [("above", "true"), ("above", "false"), ("low", "255")];
-    let judged = judged(description, &[0xff; 8], &said);
+    let said = [("above", "true"), ("above", "false"), ("low", "15")];
+    let judged = judged(description, b"9223372036854775808\0\xff", &said);
     let told = "the value expected by the evaluator, another by the engines";
     assert_eq!(
         (found(&judged[0]), &judged[0].engines),
         (told, &Engines::Deny)
     );
     // What the evaluator finds is what is told, whatever the engines say.
-    assert_eq!(
-        (found(&judged[1]), &judged[1].engines),
-        ("true", &Engines::Hold)
-    );
+    assert_eq!(found(&judged[1]), "true");
     all_hold(&judged[2..], &Engines::Hold);
 }
 

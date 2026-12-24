@@ -118,7 +118,7 @@ fn a_count_that_can_only_be_one_of_a_plan_is_written_as_it_is() {
     let plan = |cond: &str| format!("{:?}", lowered(&asking(cond)).plan);
     for (op, with) in [("<<", "Shl"), (">>", "Shr")] {
         for by in ["0", "3", "63", "(n & 63)", "(n % 64)", "(n > 5 ? 1 : 2)"] {
-            let [shifted, other] = [op, "^"].map(|op| plan(&format!("a {op} {by} == 1")));
+            let [shifted, other] = [op, "^"].map(|op| plan(&format!("(a {op} {by}) & 1 == 1")));
             assert!(shifted.contains(with), "{op} {by}");
             assert_eq!(shifted.replace(with, "Xor"), other, "{op} {by}");
         }

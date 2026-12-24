@@ -1,10 +1,10 @@
-//! Numbers of eight bytes without a sign: what a number of the plan stands
-//! for, and what an operation makes of one that a number with a sign does
-//! not hold.
+//! Numbers that 64 bits do not hold with a sign: what a number of the plan
+//! stands for, and what an operation makes of one.
 //!
 //! A plan keeps a number as 64 bits and says nothing of its sign. A field
 //! of eight bytes without a sign (`u8`, `b64`) may be `2^63` and more, and
-//! its 64 bits are then those of a negative number. Adding, subtracting,
+//! its 64 bits are then those of a negative number. So may the product of
+//! two fields of four bytes, and a sum of eight may be past `2^64`. Adding, subtracting,
 //! multiplying, shifting to the left and the operations on bits give the
 //! right 64 bits all the same. Whatever looks at a number as a whole does
 //! not: a comparison, a division, a shift to the right, a cast to a
@@ -16,8 +16,7 @@
 //! numbers may be:
 //!
 //! - both are held with a sign: the operation is the one of numbers with a
-//!   sign, as in every description without such a field. The plan of a
-//!   description that has none is what it always was;
+//!   sign, as in nearly every description;
 //! - both are held without a sign: the operation is the one that reads 64
 //!   bits so;
 //! - otherwise the numbers are worked out in full, as 128 bits ([`Wide`]):
@@ -43,27 +42,25 @@
 //! divided or made a float and 64 bits hold it neither way, there is no
 //! match, only where Kaitai looks for it.
 //!
-//! What stays as it was: an expression in which no number of eight bytes
-//! without a sign has a part wraps at 64 bits, so the product of two
-//! fields of four bytes that is `2^63` and more is a negative number, in a
-//! description that has such a field as in one that has none. One of the
-//! two seen as `u8` gives the product. The number that a string of the
-//! file writes wraps in the same way. A size, a count or a place is taken
-//! by its 64 low bits: `2^63` and more is a negative number there, which
-//! fails as it should, and a sum past `2^64` is what is left of it. A count
-//! that is less than zero by what it is worked out from is zero.
+//! What a number is worked out from is numbers of the description: how many
+//! bytes a stream has and what a type of the file holds. Nothing else is
+//! known of a parameter without a type: it is a number with a sign. The
+//! number that a string of the file writes wraps at 64 bits. A size, a
+//! count or a place is taken by its 64 low bits: `2^63` and more is a
+//! negative number there, which fails as it should, and a sum past `2^64`
+//! is what is left of it. A count that is less than zero by what it is
+//! worked out from is zero.
 
 use std::collections::HashMap;
 
 use crate::expr::{self, BinOp, Expr, UnOp};
-use crate::model::{Instance, InstanceBody, Number, Param, ValueType, What};
+use crate::model::{InstanceBody, Number, ValueType, What};
 use crate::plan::build::{num, set, slot};
 use crate::plan::{Num, NumOp, Op};
 use crate::prim::Kind;
 
-use super::casts::Cast;
 use super::divisions::{divides, sound};
-use super::floats::{Nature, worked};
+use super::floats::{Nature, Of, worked};
 use super::instances::{fills, moved, moves};
 use super::once::either;
 use super::reached::known_as;
@@ -81,10 +78,6 @@ pub(super) const HIGH: &str = "its high bits";
 pub(super) struct Span {
     pub(super) lo: i128,
     hi: i128,
-    /// Whether a number of eight bytes without a sign has a part in it.
-    /// Where none has, both ends are numbers that 64 bits hold with a
-    /// sign, and what is worked out from it wraps as it always did.
-    wide: bool,
 }
 
 /// The highest power of two that a number of a plan has with a sign.
@@ -98,6 +91,9 @@ impl Span {
     const HELD: Span = Span::new(-HALF, 2 * HALF - 1);
     /// A size, a place or a count.
     pub(super) const COUNT: Span = Span::new(0, HALF - 1);
+    /// How many bytes, elements or characters there are of what is read, and
+    /// a place among them: no machine has a memory of `2^56` bytes.
+    pub(super) const THERE: Span = Span::new(0, 1 << 56);
     pub(super) const CONDITION: Span = Span::new(0, 1);
     pub(super) const BYTE: Span = Span::new(0, 255);
     /// By how much a plan shifts a number.
@@ -106,16 +102,7 @@ impl Span {
     pub(super) const ANY: Span = Span::new(i128::MIN, i128::MAX);
 
     pub(super) const fn new(lo: i128, hi: i128) -> Span {
-        let wide = lo < -HALF || HALF <= hi;
-        Span { lo, hi, wide }
-    }
-
-    /// The same numbers, worked out from others.
-    fn from(self, others: bool) -> Span {
-        Span {
-            wide: self.wide || others,
-            ..self
-        }
+        Span { lo, hi }
     }
 
     pub(super) const fn one(value: i128) -> Span {
@@ -147,8 +134,7 @@ impl Span {
 
     /// The least span that holds both.
     pub(super) fn or(self, other: Span) -> Span {
-        let all = Span::new(self.lo.min(other.lo), self.hi.max(other.hi));
-        all.from(self.wide || other.wide)
+        Span::new(self.lo.min(other.lo), self.hi.max(other.hi))
     }
 
     /// Those that the other holds: all of the other when it holds none.
@@ -160,17 +146,9 @@ impl Span {
         }
     }
 
-    /// What an operation makes of numbers of these, as the plan keeps it.
-    /// One that no number of eight bytes without a sign has a part in
-    /// wraps, and gives a number with a sign.
+    /// What an operation makes of numbers of these.
     pub(super) fn of(op: BinOp, a: Span, b: Span) -> Span {
-        let reach = Span::reach(op, a, b).unwrap_or(Span::ANY);
-        let wide = a.wide || b.wide;
-        match op {
-            _ if !(wide || reach.signed()) => Span::SIGNED,
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => reach,
-            _ => reach.from(wide),
-        }
+        Span::reach(op, a, b).unwrap_or(Span::ANY)
     }
 
     /// The numbers that these are once they are seen as integers of a type:
@@ -178,11 +156,10 @@ impl Span {
     /// are then numbers of that type.
     pub(super) fn seen_as(self, bits: u32, signed: bool) -> Span {
         let of_type = Span::of_bits(bits, signed);
-        let seen = match bits >= 64 && !self.within(of_type) {
+        match bits >= 64 && !self.within(of_type) {
             true => of_type,
             false => self.cut(of_type),
-        };
-        seen.from(of_type.wide)
+        }
     }
 
     pub(super) fn negated(self) -> Span {
@@ -191,7 +168,7 @@ impl Span {
 
     /// Every bit the other way round: -1 less the number.
     pub(super) fn inverted(self) -> Span {
-        Span::new(!self.hi, !self.lo).from(self.wide)
+        Span::new(!self.hi, !self.lo)
     }
 
     /// What an operation makes of them, in numbers that do not wrap.
@@ -535,6 +512,15 @@ pub(super) fn held_by(ty: Option<&ValueType>) -> Span {
 }
 
 impl Nature {
+    /// The integers that it is, or that an array of it has.
+    fn integers(self) -> Option<Span> {
+        match self {
+            Nature::Integer(span) | Nature::Integers(span) => Some(span),
+            Nature::Inside(_, Of::Integers(span)) => Some(span),
+            _ => None,
+        }
+    }
+
     /// The numbers that a value of this nature may be. What is no number
     /// is asked nothing that depends on it.
     pub(super) fn span(self) -> Span {
@@ -547,66 +533,62 @@ impl Nature {
 }
 
 impl Lowerer<'_> {
-    /// Whether the library has a number of eight bytes without a sign that
-    /// a name may stand for.
+    /// Whether the library has a number that 64 bits do not hold with a
+    /// sign and that a name may stand for. Looked for once, before it is
+    /// told what anything is.
     pub(super) fn any_wide(&mut self) -> bool {
         if let Some(any) = self.unsigned.any {
             return any;
         }
-        let mut any = false;
-        for (index, node) in self.nodes.iter().enumerate() {
-            let ty = node.ty;
-            let instance = |instance: &Instance| match &instance.body {
-                InstanceBody::Read { attr, .. } => read_unsigned(&attr.what),
-                InstanceBody::Value { value, .. } => self.writes_wide(index, value),
-            };
-            let takes = |param: &Param| !held_by(param.ty.as_ref()).signed();
-            any |= ty.params.iter().any(takes)
-                || ty.seq.iter().any(|attr| read_unsigned(&attr.what))
-                || ty.instances.iter().any(instance);
+        // Where there is none, what is not known is a number with a sign.
+        self.unsigned.any = Some(false);
+        let any = (0..self.nodes.len()).any(|index| self.has_wide(index));
+        if any {
+            self.unsigned.any = Some(true);
+            self.unsigned.named.clear();
+            self.floats.values.clear();
         }
-        self.unsigned.any = Some(any);
         any
     }
 
-    /// Whether an expression writes a number that is held without a sign
-    /// alone, or sees one as such.
-    fn writes_wide(&self, ty: usize, expr: &Expr) -> bool {
-        let writes = |expr: &Expr| self.writes_wide(ty, expr);
-        let any = |items: &[Expr]| items.iter().any(writes);
-        let cast = |written: &str| {
-            let of = written.strip_suffix("[]").unwrap_or(written);
-            let wide = Cast::Integer {
-                bits: 64,
-                signed: false,
-            };
-            self.cast(ty, of) == wide
-        };
-        match expr {
-            Expr::Int(_) | Expr::EnumLit { .. } => {
-                let value = self.known(ty, expr);
-                value.is_some_and(|value| !Span::one(value).signed())
-            }
-            Expr::Cast(base, written) => cast(written) || writes(base),
-            Expr::Member(base, _) | Expr::Unary(_, base) => writes(base),
-            Expr::Index(a, b) | Expr::Binary(_, a, b) => writes(a) || writes(b),
-            Expr::Ternary(a, b, c) => writes(a) || writes(b) || writes(c),
-            Expr::Call(base, _, args) => writes(base) || any(args),
-            Expr::Array(items) | Expr::Interp(items) => any(items),
-            _ => false,
+    /// Whether a type has one: a field, a parameter or an instance.
+    fn has_wide(&mut self, index: usize) -> bool {
+        let ty = self.nodes[index].ty;
+        ty.params
+            .iter()
+            .any(|param| !held_by(param.ty.as_ref()).signed())
+            || ty.seq.iter().any(|attr| read_unsigned(&attr.what))
+            || (ty.instances.iter()).any(|instance| match &instance.body {
+                InstanceBody::Read { attr, .. } => read_unsigned(&attr.what),
+                InstanceBody::Value { .. } => {
+                    let named = Expr::Name(instance.id.clone());
+                    let span = self.nature_in(index, &named).integers();
+                    span.is_some_and(|span| !span.signed())
+                }
+            })
+    }
+
+    /// Whether an expression, or a part of it, may be a number that 64 bits
+    /// do not hold with a sign: some of it is then worked out in full.
+    pub(super) fn in_full(&mut self, scope: &Scope, expr: &Expr) -> bool {
+        self.any_wide()
+            || !self.span(scope, expr).signed()
+            || (expr.parts().into_iter()).any(|part| self.in_full(scope, part))
+    }
+
+    /// The numbers that a value may be. One that is not known is one that a
+    /// name of the library stands for.
+    pub(super) fn numbers(&self, nature: Nature) -> Span {
+        match (nature, self.unsigned.any) {
+            (Nature::Unknown, Some(false)) => Span::SIGNED,
+            (nature, _) => nature.span(),
         }
     }
 
-    /// Whether what an expression is worth may be held without a sign
-    /// alone. Where it may not, it is written as it always was, and
-    /// nothing is looked up for it.
-    pub(super) fn concerned(&mut self, scope: &Scope, expr: &Expr) -> bool {
-        self.any_wide() || self.writes_wide(scope.ty, expr)
-    }
-
     /// The numbers that an expression may be where it is written.
-    fn span(&mut self, scope: &Scope, expr: &Expr) -> Span {
-        self.nature_here(scope, expr).span()
+    pub(super) fn span(&mut self, scope: &Scope, expr: &Expr) -> Span {
+        let nature = self.nature_here(scope, expr);
+        self.numbers(nature)
     }
 
     /// A number that is no match unless 64 bits hold it, with a sign or
@@ -1079,7 +1061,7 @@ impl Lowerer<'_> {
             op,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
         );
-        if !(parts || compares) || !(self.concerned(scope, a) || self.concerned(scope, b)) {
+        if !(parts || compares) {
             return None;
         }
         let (of_a, of_b) = (self.span(scope, a), self.span(scope, b));
@@ -1109,9 +1091,6 @@ impl Lowerer<'_> {
         with: &Expr,
     ) -> Option<Num> {
         let span = integers(what)?;
-        if span.signed() && !self.concerned(scope, with) {
-            return None;
-        }
         let of_with = self.span(scope, with);
         if span.signed() && of_with.signed() {
             return None;
@@ -1157,10 +1136,6 @@ impl Lowerer<'_> {
         on: &Expr,
         among: &[Option<i128>],
     ) -> Option<Num> {
-        let past = |one: &Option<i128>| one.is_some_and(|value| !Span::one(value).signed());
-        if !(self.concerned(scope, on) || among.iter().any(past)) {
-            return None;
-        }
         let span = self.span(scope, on);
         let known = |value: &i128| Span::one(*value).within(span.held());
         if (span.signed() || span.unsigned()) && among.iter().flatten().all(known) {
@@ -1184,9 +1159,6 @@ impl Lowerer<'_> {
     /// match for any other. `held` is what 64 bits hold with a sign or
     /// without.
     pub(super) fn held_in(&mut self, scope: &mut Scope, expr: &Expr, held: Span) -> Num {
-        if !self.concerned(scope, expr) {
-            return self.num(scope, expr);
-        }
         let span = self.span(scope, expr);
         if span.within(held) {
             return self.num(scope, expr);
@@ -1221,10 +1193,8 @@ impl Lowerer<'_> {
         (ty, key): (usize, &Expr),
         given: &Expr,
     ) {
-        if !self.any_wide() {
-            return;
-        }
-        let taken = self.nature_in(ty, key).span();
+        let taken = self.nature_in(ty, key);
+        let taken = self.numbers(taken);
         if !(taken.signed() || taken.unsigned()) {
             return;
         }
@@ -1245,7 +1215,7 @@ impl Lowerer<'_> {
         base: &Expr,
         (bits, signed): (u32, bool),
     ) -> Option<Num> {
-        if bits >= 64 || !self.concerned(scope, base) || self.span(scope, base).signed() {
+        if bits >= 64 || self.span(scope, base).signed() {
             return None;
         }
         let value = self.full(scope, base);
@@ -1282,10 +1252,7 @@ impl Lowerer<'_> {
         expr: &Expr,
         by: impl Fn(&mut Scope, Num, bool) -> Num,
     ) -> Num {
-        let span = match self.concerned(scope, expr) {
-            true => self.span(scope, expr),
-            false => Span::SIGNED,
-        };
+        let span = self.span(scope, expr);
         if span.signed() || span.unsigned() {
             let with = match span.signed() {
                 true => NumOp::FromInt,
@@ -1316,7 +1283,7 @@ impl Lowerer<'_> {
         of: &Expr,
         among: &[(i128, i64)],
     ) -> Option<Num> {
-        if !self.concerned(scope, of) || self.span(scope, of).signed() {
+        if self.span(scope, of).signed() {
             return None;
         }
         let value = self.full(scope, of);
@@ -1330,7 +1297,7 @@ impl Lowerer<'_> {
     /// A number that is written in decimal, as the 64 bits that hold it, and
     /// whether it is below zero: nothing where it is held with a sign.
     pub(super) fn number_to_write(&mut self, scope: &mut Scope, of: &Expr) -> (Num, Option<Num>) {
-        if !self.concerned(scope, of) || self.span(scope, of).signed() {
+        if self.span(scope, of).signed() {
             return (self.num(scope, of), None);
         }
         let value = self.full(scope, of);
@@ -1352,12 +1319,11 @@ impl Lowerer<'_> {
         least: bool,
         high: bool,
     ) -> Option<Num> {
-        let concerned = items.iter().any(|item| self.concerned(scope, item));
-        if !concerned || items.iter().all(|item| self.span(scope, item).signed()) {
-            return None;
-        }
         let spans: Vec<Span> = items.iter().map(|item| self.span(scope, item)).collect();
         let all = spans.into_iter().reduce(Span::or)?;
+        if all.signed() {
+            return None;
+        }
         let kept = (scope.borrow(), scope.borrow());
         let best = || Wide {
             low: slot(kept.0),

@@ -81,6 +81,7 @@ use super::later::IN_THE_END;
 use super::once::either;
 use super::scope::{It, Scope};
 use super::sides::spread;
+use super::sizes::bytes_for;
 use super::unsigned::{HIGH, Span, held_by, integers, on_the_side, read_unsigned};
 
 /// A float where an integer is taken.
@@ -207,7 +208,7 @@ pub(super) struct Floats {
     any: Option<bool>,
     /// What each computed instance is, as a type and the place of the
     /// instance in it. Nothing while it is being looked for.
-    values: HashMap<(usize, usize), Option<Nature>>,
+    pub(super) values: HashMap<(usize, usize), Option<Nature>>,
     /// How deep the expression is that may be a float: whoever takes it
     /// knows that it is one. The first float written at that depth is the
     /// one, and none below it.
@@ -454,6 +455,11 @@ pub(super) fn float_of_case(choice: &What, case: &What, kept: Option<usize>) -> 
     Some(set(kept, worked(from, slot(kept), num(0))))
 }
 
+/// A size that a description says without a file.
+fn sizing(known: Option<u64>) -> Nature {
+    Nature::Integer(known.map_or(Span::COUNT, |known| Span::one(known.into())))
+}
+
 impl Lowerer<'_> {
     /// Whether the library has a float at all. In one that has none, only
     /// a number written out with a point is a float, and it is seen where
@@ -518,8 +524,8 @@ impl Lowerer<'_> {
                 let inner = self.nature(ty, it, inner, left);
                 match (op, inner) {
                     (UnOp::Neg, Nature::Float) => Nature::Float,
-                    (UnOp::Neg, inner) => Nature::Integer(inner.span().negated()),
-                    (UnOp::BitNot, inner) => Nature::Integer(inner.span().inverted()),
+                    (UnOp::Neg, inner) => Nature::Integer(self.numbers(inner).negated()),
+                    (UnOp::BitNot, inner) => Nature::Integer(self.numbers(inner).inverted()),
                     (UnOp::Not, _) => Nature::Integer(Span::CONDITION),
                 }
             }
@@ -534,7 +540,7 @@ impl Lowerer<'_> {
                     // Two strings that are joined, or two integers of
                     // which nothing is known.
                     (Nature::Plain, Nature::Plain) => Nature::Plain,
-                    (a, b) => Nature::Integer(Span::of(*op, a.span(), b.span())),
+                    (a, b) => Nature::Integer(Span::of(*op, self.numbers(a), self.numbers(b))),
                 }
             }
             // One side is enough: the other is then made a float.
@@ -546,7 +552,7 @@ impl Lowerer<'_> {
                 Cast::Type(seen) => Nature::Structure(seen),
                 Cast::Integer { bits, signed } => {
                     let base = self.nature(ty, it, base, left);
-                    Nature::Integer(base.span().seen_as(bits, signed))
+                    Nature::Integer(self.numbers(base).seen_as(bits, signed))
                 }
                 Cast::Float { .. } => Nature::Float,
                 Cast::Condition => Nature::Integer(Span::CONDITION),
@@ -575,12 +581,16 @@ impl Lowerer<'_> {
                     }
                     (Nature::Integer(span), "to_i") => Nature::Integer(span),
                     (Nature::Unknown, _) => self.somewhere(name, left),
-                    (_, "size" | "length" | "pos" | "_sizeof") => Nature::Integer(Span::COUNT),
+                    (_, "size" | "length" | "pos") => Nature::Integer(Span::THERE),
+                    (_, "_sizeof") => Nature::Integer(Span::COUNT),
                     _ => Nature::Plain,
                 }
             }
             Expr::Index(base, _) => self.nature(ty, it, base, left).element(),
-            Expr::SizeOf { .. } => Nature::Integer(Span::COUNT),
+            Expr::SizeOf { ty: name, bits } => {
+                let known = self.bits_of_name(ty, name);
+                sizing(known.map(|known| if *bits { known } else { bytes_for(known) }))
+            }
             Expr::Call(base, name, args) => match (&**base, name.as_str(), &args[..]) {
                 (Expr::Str(text), "to_i", [Expr::Int(radix @ 2..=36)]) => {
                     written_as(text, *radix as u32)
@@ -602,7 +612,8 @@ impl Lowerer<'_> {
         self.unsigned.named.insert(name.into(), Nature::Unknown);
         let mut all = match name {
             // What an array, bytes or a string has too.
-            "size" | "length" | "pos" | "_sizeof" => Some(Span::COUNT),
+            "size" | "length" | "pos" => Some(Span::THERE),
+            "_sizeof" => Some(Span::COUNT),
             _ => None,
         };
         let more = matches!(name, "first" | "last" | "min" | "max" | "to_i");
@@ -653,7 +664,8 @@ impl Lowerer<'_> {
             }
             "_root" => return Nature::Structure(self.top(ty)),
             "_parent" => return self.above[ty].map_or(Nature::Unknown, Nature::Structure),
-            "_index" | "_sizeof" => return Nature::Integer(Span::COUNT),
+            "_index" => return Nature::Integer(Span::THERE),
+            "_sizeof" => return sizing(self.bits_of_type(ty).map(bytes_for)),
             "_io" => return Nature::Plain,
             _ => {}
         }
@@ -744,12 +756,17 @@ impl Lowerer<'_> {
     /// What an expression is where it is written.
     pub(super) fn nature_here(&mut self, scope: &Scope, expr: &Expr) -> Nature {
         let it = (!matches!(scope.it, It::Nothing)).then(|| scope.place());
-        self.nature(scope.ty, it, expr, LEVELS)
+        self.nature_from(scope.ty, it, expr)
     }
 
     /// What a value is as this type writes it.
     pub(super) fn nature_in(&mut self, ty: usize, value: &Expr) -> Nature {
-        self.nature(ty, None, value, LEVELS)
+        self.nature_from(ty, None, value)
+    }
+
+    fn nature_from(&mut self, ty: usize, it: Option<usize>, expr: &Expr) -> Nature {
+        self.any_wide();
+        self.nature(ty, it, expr, LEVELS)
     }
 
     /// Whether an expression is a float where it is written.
@@ -762,7 +779,7 @@ impl Lowerer<'_> {
     pub(super) fn structure_named(&mut self, ty: usize, expr: &Expr) -> Option<usize> {
         // Names are looked up here whether the library has a float or not.
         let any = self.floats.any.replace(true);
-        let nature = self.nature(ty, None, expr, LEVELS);
+        let nature = self.nature_in(ty, expr);
         self.floats.any = any;
         match nature {
             Nature::Structure(of) => Some(of),
@@ -835,7 +852,7 @@ impl Lowerer<'_> {
         if !self.any_float() {
             return;
         }
-        let wanted = self.nature(ty, None, key, LEVELS) == Nature::Float;
+        let wanted = self.nature_in(ty, key) == Nature::Float;
         let written = self.written(written);
         match (wanted, self.is_float(scope, written)) {
             (true, false) => self.refuse(scope, "expr/an integer handed where a float is taken"),

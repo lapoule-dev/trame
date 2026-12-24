@@ -102,6 +102,9 @@ fn a_plan_decides_what_the_data_says() {
     drawn(400, 400, |choices| {
         let mut drawing = Drawing::default();
         drawing.fields(choices);
+        // Where the stream is does not change between the two: past the bits
+        // of a byte that was begun.
+        drawing.then("whole", "size: 0");
         let said = drawing.expr(choices, Sort::Flag, 3);
         drawing.then("there", &format!("size: 0, if: '{said}'"));
         drawing.instance("said", &format!("value: '{said}'"));

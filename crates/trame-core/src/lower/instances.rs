@@ -476,9 +476,9 @@ impl Lowerer<'_> {
         }
         if kept {
             // It is kept before the field, whether it is used there or not.
-            // The parts that a number without a sign is worked out from go
-            // with it, when there is nothing to check among them.
-            let parts = self.casts == casts && self.concerned(scope, written);
+            // The parts that a number is worked out from in full go with it,
+            // when there is nothing to check among them.
+            let parts = self.casts == casts && self.in_full(scope, written);
             let ops = &scope.before[mark.0..];
             let filled = scope.doubt.is_none() && ops.iter().all(|op| fills(op, false));
             if !(ops.is_empty() || parts && filled) {
