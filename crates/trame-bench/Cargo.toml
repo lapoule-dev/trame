@@ -27,6 +27,7 @@ trame-core = { path = "../trame-core" }
 trame-ksy = { path = "../trame-ksy" }
 
 [dev-dependencies]
+apache-avro = { version = "0.23", default-features = false }
 base64 = "0.23.1"
 base64-simd = "0.8.0"
 hound = "3.5"
@@ -37,9 +38,15 @@ replicant-regex = "0.2.0"
 saphyr = "0.4.1"
 serde_json = "1.0.157"
 simd-json = "0.19.0"
+symphonia-bundle-mp3 = { version = "0.6", default-features = false, features = ["mp3"] }
+symphonia-core = { version = "0.6", default-features = false }
 trame-codec = { path = "../trame-codec" }
 trame-testing = { path = "../trame-testing", features = ["engines"] }
 
 [[bench]]
 name = "values"
+harness = false
+
+[[bench]]
+name = "batch"
 harness = false

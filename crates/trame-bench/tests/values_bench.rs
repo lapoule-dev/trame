@@ -13,6 +13,8 @@ use simd_json::prelude::*;
 use trame_cli::{Engine, Item, Kind};
 use trame_testing::{drawn::drawn, texts};
 
+#[path = "../benches/batches/mod.rs"]
+mod batches;
 #[allow(dead_code)]
 #[path = "../benches/formats/mod.rs"]
 mod formats;
@@ -31,7 +33,10 @@ fn format(title: &str) -> Format {
 /// Looks at the values of the input of a format, once both engines gave
 /// the same.
 fn values(format: &Format, look: impl FnOnce(Item)) {
-    let input = &format.input[..];
+    values_of(format, &format.input, look);
+}
+
+fn values_of(format: &Format, input: &[u8], look: impl FnOnce(Item)) {
     let [reference, compiled] = [Engine::Reference, Engine::Compiled].map(|engine| {
         let parser = format.parser(engine);
         let fields = parser.fields(input).unwrap().expect("a match");
@@ -302,4 +307,69 @@ fn yaml_drawn_at_random_is_what_saphyr_gives() {
         all[0] > 500 && all[1..].iter().all(|of| *of > 20),
         "{all:?}"
     );
+}
+
+/// Each file of a batch of the bench `batch`, and its values.
+fn batch(title: &str, look: impl Fn(&[u8], Item)) {
+    let all = batches::all(true);
+    let batch = all.iter().find(|batch| batch.format.title == title);
+    let batch = batch.expect("a batch");
+    assert_eq!(batch.files.len(), batches::FILES);
+    for file in &batch.files {
+        values_of(&batch.format, file, |values| look(file, values));
+    }
+}
+
+#[test]
+fn a_sound_in_frames_is_the_packets_that_symphonia_gives() {
+    use symphonia_core::formats::{FormatOptions, FormatReader};
+    use symphonia_core::io::MediaSourceStream;
+    batch("MP3", |file, values| {
+        let source = Box::new(Cursor::new(file.to_vec()));
+        let source = MediaSourceStream::new(source, Default::default());
+        let options = FormatOptions::default();
+        let mut reader = symphonia_bundle_mp3::MpaReader::try_new(source, options).unwrap();
+        let frames = at(values, "frames").as_list().unwrap();
+        assert!(frames.len() > 1);
+        for frame in frames {
+            let packet = reader.next_packet().unwrap().expect("as many");
+            let body = at(frame, "body").as_bytes().unwrap();
+            assert_eq!(packet.data[4..], *body);
+            assert_eq!(int(frame, "len"), packet.data.len() as i128);
+        }
+        assert!(reader.next_packet().unwrap().is_none());
+    });
+}
+
+#[test]
+fn records_are_those_that_apache_avro_gives() {
+    use apache_avro::types::Value;
+    batch("Avro", |file, values| {
+        let mut records = apache_avro::Reader::new(file).unwrap();
+        let schema = at(values, "metadata/0/entries/0/value/value").as_bytes();
+        assert_eq!(schema, Some(batches::SCHEMA.as_bytes()));
+        let mut count = 0;
+        for block in at(values, "blocks").as_list().unwrap() {
+            for ours in at(block, "records/records").as_list().unwrap() {
+                let Value::Record(theirs) = records.next().unwrap().unwrap() else {
+                    panic!("no record")
+                };
+                for (name, theirs) in theirs {
+                    let same = match theirs {
+                        Value::Long(value) => int(ours, &format!("{name}/value")) == value.into(),
+                        Value::Int(value) => int(ours, &format!("{name}/value")) == value.into(),
+                        Value::String(value) => {
+                            at(ours, "name/value").as_str() == Some(value.as_str())
+                        }
+                        Value::Double(value) => at(ours, &name).as_float() == Some(value),
+                        Value::Boolean(value) => int(ours, &name) == value.into(),
+                        other => panic!("{other:?}"),
+                    };
+                    assert!(same, "{name}");
+                }
+                count += 1;
+            }
+        }
+        assert!(count >= 100 && records.next().is_none(), "{count}");
+    });
 }

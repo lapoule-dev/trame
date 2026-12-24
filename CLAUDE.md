@@ -315,7 +315,8 @@ crates/
                 judges the values it expects, asking the engines from a
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
-                next to other parsers, the table of the README; and the
+                next to other parsers, the table of the README, and
+                `benches/batch`, twenty files of one format; and the
                 `family` command, which puts the known formats in one
                 graph (`family`): forms, proofs and the kernel that takes
                 them again, what forms have in common, the page
