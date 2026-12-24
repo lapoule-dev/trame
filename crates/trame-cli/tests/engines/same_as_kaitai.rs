@@ -5,6 +5,7 @@
 use trame_cli::{Engine, Found, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::tag;
 
 /// What a description finds in the bytes it is given, the same by both
 /// engines: the data, or why there is none, which is what is refused or `no
@@ -338,6 +339,7 @@ types:
     }
 }
 
+#[tag(slow)]
 #[test]
 fn where_bits_go_through_many_types_is_found_once_for_each() {
     // Two of the next type in each, thirty types down: a billion ways. The

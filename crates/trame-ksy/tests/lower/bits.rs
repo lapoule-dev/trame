@@ -15,6 +15,7 @@ use trame_core::plan::{self, Op};
 use trame_core::prim::Prim;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::{held, library, lowered, made, numbered, refused, refuses};
+use trame_testing::tag;
 
 /// Where a plan stops in these bytes, the fields it finds as `field
 /// start..end`, and the data they are.
@@ -252,6 +253,7 @@ const REFUSED: [&str; 3] = [
     "bits/in a repeated choice that starts inside a byte",
 ];
 
+#[tag(drawn)]
 #[test]
 fn bit_fields_are_read_as_one_bit_at_a_time() {
     let [all, matched] = [(); 2].map(|()| Cell::new(0));
@@ -412,6 +414,7 @@ seq:
 /// masks over a number of two bytes: read highest byte first when bits are
 /// taken from the top, lowest byte first when they are taken from the
 /// bottom.
+#[tag(drawn)]
 #[test]
 fn bit_fields_are_the_masks_the_guide_of_kaitai_gives() {
     let of = |order: &str, [a, b, c]: [u8; 3]| {

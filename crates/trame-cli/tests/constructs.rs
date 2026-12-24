@@ -28,6 +28,7 @@ use trame_cli::{Arg, Engine, Functions, Parser};
 use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::tag;
 
 /// What the descriptions read: `AbcA`, four bytes, the float 1.5, `1234`,
 /// 2, -257, then `zyxw` eight times.
@@ -214,6 +215,7 @@ impl Case {
 }
 
 /// The expression as a computed instance: what the data says.
+#[tag(slow)]
 #[test]
 fn an_expression_is_worked_out_in_the_data() {
     let case = |expr: &str, value: &str| {
@@ -228,6 +230,7 @@ fn an_expression_is_worked_out_in_the_data() {
 
 /// The expression as the condition of a field that follows the others: a
 /// plan decides with it.
+#[tag(slow)]
 #[test]
 fn an_expression_decides_what_is_read() {
     let case = |expr: &str, holds: &str| {
@@ -241,6 +244,7 @@ fn an_expression_decides_what_is_read() {
     hold(values.chain(holds).collect());
 }
 
+#[tag(slow)]
 #[test]
 fn a_construct_is_read() {
     let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/constructs");

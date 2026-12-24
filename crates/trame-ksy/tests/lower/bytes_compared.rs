@@ -14,6 +14,7 @@ use trame_testing::files::kaitai;
 use trame_testing::lowering::{
     data_of, held, holds, lowered, numbered, reads, refused, refuses, rule, slots,
 };
+use trame_testing::tag;
 
 /// Two values that end with a zero, and a condition.
 const BYTES: &str = "{meta: {id: t}, seq: [{id: a, terminator: 0}, {id: b, terminator: 0}, {id: same, size: 0, if: '$'}]}";
@@ -57,6 +58,7 @@ fn side(c: &mut Choices, text: bool, fields: &[Option<Vec<u8>>]) -> (String, Opt
     (pieces.join(" + "), value)
 }
 
+#[tag(drawn)]
 #[test]
 fn values_are_compared_as_their_bytes_are_and_one_not_read_is_like_no_other() {
     let [equal, absent] = [(); 2].map(|()| Cell::new(0));

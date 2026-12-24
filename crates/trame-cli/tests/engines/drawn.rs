@@ -8,6 +8,7 @@ use trame_core::contents::Kind;
 use trame_testing::descriptions::{Drawing, Sort, description, file};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 /// A parser for each engine, or nothing when a plan cannot say what is
 /// described: every engine says so alike.
@@ -58,6 +59,7 @@ fn more(count: &Cell<usize>) {
     count.set(count.get() + 1);
 }
 
+#[tag(drawn, slow)]
 #[test]
 fn every_engine_reads_the_same() {
     let seen = Seen::default();
@@ -130,6 +132,7 @@ fn holds_of(said: &str, value: Kind) -> Option<String> {
 
 /// A plan works out what decides of the bytes, and the data what an
 /// instance gives: of the same expressions, both say the same.
+#[tag(drawn, slow)]
 #[test]
 fn a_plan_takes_an_expression_for_what_the_data_says_it_is() {
     let seen = Seen::default();

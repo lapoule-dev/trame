@@ -22,6 +22,7 @@ use crate::written::{
     data, given, given_with as with, little, string_after_length, taking, times,
     type_param as param, unsigned as number, user_with as user, using,
 };
+use trame_testing::tag;
 
 // Structures.
 
@@ -547,6 +548,7 @@ fn found(
     }))
 }
 
+#[tag(drawn)]
 #[test]
 fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let library = json_with_a_composite();

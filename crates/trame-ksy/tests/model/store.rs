@@ -13,6 +13,7 @@ use trame_core::prim::{Kind, Prim};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{libraries, library};
 use trame_testing::tables::table;
+use trame_testing::tag;
 
 #[track_caller]
 fn round_trip(library: &Library) -> Vec<u8> {
@@ -115,6 +116,7 @@ fn every_construct_is_read_back() {
 
 /// Whatever one bit is changed, the bytes are refused or are the one writing
 /// of what is read from them, which is safe to use.
+#[tag(drawn)]
 #[test]
 fn no_two_byte_strings_read_as_one_library() {
     let bytes = to_bytes(&library(EVERY));

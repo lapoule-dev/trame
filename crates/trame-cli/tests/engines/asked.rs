@@ -9,6 +9,7 @@ use trame_cli::{Engine, Parser};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::parser;
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 /// Values of every sort. `OUTSIDE` and `INSIDE` stand for what is asked in
 /// the first structure and in the one that is handed some of them.
@@ -215,6 +216,7 @@ fn read(parser: &Parser, input: &[u8]) -> Option<String> {
     parser.data(input).unwrap().map(|data| data.json)
 }
 
+#[tag(drawn, slow)]
 #[test]
 fn a_plan_answers_what_is_asked_of_a_value_as_the_data_does() {
     let answers = [(); 3].map(|()| Cell::new(0));

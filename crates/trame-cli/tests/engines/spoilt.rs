@@ -11,6 +11,7 @@ use trame_core::model::Library;
 use trame_ksy::import::import;
 use trame_testing::descriptions::{description, file};
 use trame_testing::drawn::{Choices, drawn};
+use trame_testing::tag;
 
 /// What takes the place of a word: what is of no sort that is wanted there,
 /// leads back to itself, or is too much.
@@ -86,6 +87,7 @@ fn engines_say(source: &str, input: &[u8]) -> Option<bool> {
 /// As long as one may take, on a busy machine.
 const LIMIT: Duration = Duration::from_secs(120);
 
+#[tag(drawn, slow)]
 #[test]
 fn what_is_not_a_description_any_more_is_refused_or_ends() {
     let [refused, unmatched, matched] = [(); 3].map(|()| Cell::new(0));

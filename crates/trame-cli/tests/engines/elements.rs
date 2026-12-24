@@ -5,6 +5,7 @@
 
 use trame_testing::agreement::json;
 use trame_testing::engines::parsers;
+use trame_testing::tag;
 
 const INPUT: &[u8] = b"zyxwzyxwzyxwzyxw";
 
@@ -344,6 +345,7 @@ types:
     ]);
 }
 
+#[tag(slow)]
 #[test]
 fn an_array_that_takes_too_many_bytes_to_write_down_is_an_error_of_every_engine() {
     // Many bytes for each element of one byte, one number for each value

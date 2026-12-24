@@ -9,6 +9,7 @@ use trame_cli::{Engine, Parser, Value};
 use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::tag;
 
 /// The data of these bytes, which every engine gives. Nothing when they do
 /// not match, and why when the description cannot be read or written as a
@@ -1293,6 +1294,7 @@ types:
 
 /// Types that each read the next, and each with such an instance: what is
 /// looked at for all of them is counted, and has a bound.
+#[tag(slow)]
 #[test]
 fn many_types_with_an_instance_that_has_no_position_end_on_the_bound() {
     let types = |count: usize| {

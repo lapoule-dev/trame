@@ -13,6 +13,7 @@ use trame_ksy::import::import;
 use trame_testing::agreement::found;
 use trame_testing::command::{directory, run};
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 
 /// The parsers of a description, every instance of which is read.
 fn parsers(source: &str) -> [Parser; 3] {
@@ -240,6 +241,7 @@ impl Graph<'_> {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn nodes_drawn_at_random_are_what_they_are_by_hand() {
     let parsers = parsers(GRAPH);
@@ -406,6 +408,7 @@ types: {empty: {instances: {zero: {value: 0}}}}
     }
 }
 
+#[tag(slow)]
 #[test]
 fn what_decodes_too_much_is_left_out() {
     // The whole file, decoded as many times as it has rows of 512 bytes.
@@ -436,6 +439,7 @@ types:
     assert_eq!(many.json.matches(r#""last":1"#).count(), 120);
 }
 
+#[tag(slow)]
 #[test]
 fn nodes_that_lead_everywhere_are_read_for_so_many_steps() {
     // Every node leads to two others and none is read twice inside itself:
@@ -579,6 +583,7 @@ types:
   nothing: {seq: [{id: c, size: 0}]}
 ";
 
+#[tag(drawn)]
 #[test]
 fn both_plans_leave_out_the_same_whatever_lies_between() {
     let parsers = parsers(WAYS);

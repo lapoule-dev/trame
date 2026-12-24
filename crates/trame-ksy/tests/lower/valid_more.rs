@@ -5,6 +5,7 @@
 use trame_core::plan;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::{lowered, reads, refuses};
+use trame_testing::tag;
 
 /// A description with these keys, a number and a counted string as types.
 const STRUCTURES: &str = "{meta: {id: t}, $, types: {num: {seq: [{id: value, type: u1}]}, text: {seq: [{id: len, type: u1}, {id: body, size: len, type: str, encoding: ASCII}]}}}\n";
@@ -61,6 +62,7 @@ fn what_holds_of_a_structure_is_said_by_an_expression() {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn the_order_of_bytes_is_that_of_their_first_byte_that_differs() {
     // Values of a few bytes against bounds of a few, the least and the

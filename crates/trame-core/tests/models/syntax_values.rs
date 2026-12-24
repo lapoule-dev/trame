@@ -23,6 +23,7 @@ use trame_testing::model::{named, refused, ty, user};
 use trame_testing::texts;
 
 use crate::written::{attr as plain, many};
+use trame_testing::tag;
 
 fn means(what: What, meaning: Meaning) -> Attr {
     Attr {
@@ -928,6 +929,7 @@ fn json_is_read_as_the_examples_of_its_standard_say() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn json_of_every_test_is_read_as_serde_json_reads_it() {
     let json = json();
@@ -946,6 +948,7 @@ fn made_of(c: &mut Choices, most: usize, pieces: &[&[u8]]) -> Vec<u8> {
     pieces.collect::<Vec<_>>().concat()
 }
 
+#[tag(drawn)]
 #[test]
 fn numbers_of_json_are_those_of_serde_json_to_the_bit() {
     let json = json();
@@ -985,6 +988,7 @@ fn numbers_of_json_are_those_of_serde_json_to_the_bit() {
     assert_eq!(json.why(b"[1e999]"), "a number too large for a float");
 }
 
+#[tag(drawn)]
 #[test]
 fn strings_of_json_are_those_of_serde_json() {
     let json = json();

@@ -141,7 +141,18 @@ long a test may take. What each took is in `target/nextest/default/junit.xml`.
   as small as it can be, `TRAME_SEED=7 TRAME_CASES=20` looks further. An
   example is for a value that something else says, Kaitai or a
   specification, and for a bug that was found. Not two tests for the same
-  thing: look for the property first.
+  thing: look for the property first. A property that catches a break may
+  miss it once what is drawn changes: a rule that every engine would get
+  wrong alike has an example too.
+- A test that draws is tagged `#[tag(drawn)]`, one that takes about three
+  seconds or more `#[tag(slow)]` (`trame_testing::tag`): the tag is in the
+  path of the test, and chooses it.
+
+  ```sh
+  cargo nextest run --profile quick                          # not the slow ones
+  TRAME_CASES=20 cargo nextest run -E 'test(::drawn::)'      # look further
+  ```
+
 - A behaviour comes with its test. Break the behaviour once and watch the
   test fail; say in the PR which behaviours were checked this way.
 - For the two engines, `cargo-mutants` does the breaking: the files of

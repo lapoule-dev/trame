@@ -14,6 +14,7 @@ use trame_core::plan::{self, Broken};
 use trame_testing::command::{directory, run};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -96,6 +97,7 @@ fn a_parser_reads_with_the_functions_it_is_given() {
 }
 
 /// What two engines give for the same bytes, once each has read them.
+#[tag(drawn)]
 #[test]
 fn the_engines_read_the_same_with_functions() {
     let source = "\

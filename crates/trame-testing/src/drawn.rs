@@ -122,12 +122,14 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use super::*;
+    use crate::tag;
 
     fn failure(run: impl FnOnce()) -> String {
         let why = catch_unwind(AssertUnwindSafe(run)).expect_err("it holds");
         why.downcast_ref::<String>().unwrap().clone()
     }
 
+    #[tag(drawn)]
     #[test]
     fn what_breaks_a_property_is_made_as_small_as_it_can_be() {
         let why = failure(|| {
@@ -139,6 +141,7 @@ mod tests {
         assert_eq!(why, "has [9]\nTRAME_SEED=1");
     }
 
+    #[tag(drawn)]
     #[test]
     fn as_many_cases_are_drawn_as_asked_and_the_same_each_time() {
         let draw = || {
@@ -152,6 +155,7 @@ mod tests {
         assert!(all.iter().any(|bytes| bytes.len() > 4), "{all:?}");
     }
 
+    #[tag(drawn)]
     #[test]
     fn what_is_chosen_once_all_is_taken_is_the_simplest() {
         let ran = Cell::new(false);
@@ -165,6 +169,7 @@ mod tests {
         assert!(ran.get());
     }
 
+    #[tag(drawn)]
     #[test]
     fn a_number_chosen_is_below_its_bound_and_can_be_any() {
         let seen = RefCell::new([0; 5]);

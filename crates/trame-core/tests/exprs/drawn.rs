@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use trame_core::expr::{Expr, parse, parse_stored};
 use trame_testing::drawn::{Choices, drawn};
+use trame_testing::tag;
 
 /// What stands alone, the simplest first.
 const ALONE: [&str; 32] = [
@@ -100,6 +101,7 @@ fn size(expr: &Expr) -> usize {
     1 + expr.parts().into_iter().map(size).sum::<usize>()
 }
 
+#[tag(drawn)]
 #[test]
 fn what_is_read_is_stored_and_read_again_the_same() {
     let (read, long) = (Cell::new(0), Cell::new(0));
@@ -126,6 +128,7 @@ fn what_is_read_is_stored_and_read_again_the_same() {
 /// Words one after the other, which mean nothing most of the time: they are
 /// refused or read, and what the reader of the stored form makes of them has
 /// one writing.
+#[tag(drawn)]
 #[test]
 fn whatever_is_written_is_read_or_refused_at_a_place_in_it() {
     let words: Vec<&str> = [&ALONE[..], &BETWEEN, &BEFORE, &LOOSE, &LOOSE].concat();

@@ -18,6 +18,7 @@ use trame_testing::drawn::drawn;
 use trame_testing::plans::{NUM_OPS, word};
 
 use crate::{one, rule};
+use trame_testing::tag;
 
 const INF: u64 = 0x7ff0_0000_0000_0000;
 const MINUS: u64 = 1 << 63;
@@ -136,6 +137,7 @@ fn bin(op: NumOp, a: Num, b: Num) -> Num {
     Num::Bin(op, Box::new(a), Box::new(b))
 }
 
+#[tag(drawn)]
 #[test]
 fn a_plan_works_numbers_out_as_the_expression_language_does() {
     let seen = RefCell::new(HashSet::new());

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::{library, made, shown};
+use trame_testing::tag;
 
 /// The first number that 64 bits do not hold with a sign.
 const HALF: i128 = 1 << 63;
@@ -588,11 +589,13 @@ fn worth_the_same(cases: u32, places: &[usize]) {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn an_expression_is_worth_what_its_numbers_make_or_there_is_no_match() {
     worth_the_same(400, &[0]);
 }
 
+#[tag(drawn)]
 #[test]
 fn so_is_one_that_is_asked_of_another_structure() {
     worth_the_same(400, &[1, 2, 3, 4]);

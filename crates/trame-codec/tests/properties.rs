@@ -10,6 +10,7 @@ use base64::Engine;
 use common::{bytes, decoded, encoded};
 use trame_codec::{Codec, Settings, Wrong};
 use trame_testing::drawn::{Choices, drawn};
+use trame_testing::tag;
 
 fn settings(c: &mut Choices, codec: Codec) -> Settings<'static> {
     let mut settings = Settings::default();
@@ -35,6 +36,7 @@ fn settings(c: &mut Choices, codec: Codec) -> Settings<'static> {
 
 /// What a stream says is read back, with the room it takes and no less, and
 /// a stream that is cut anywhere is not whole.
+#[tag(drawn)]
 #[test]
 fn decoding_what_was_encoded_gives_the_input_back() {
     let packed = Cell::new(0);
@@ -62,6 +64,7 @@ fn decoding_what_was_encoded_gives_the_input_back() {
     assert!(packed.get() > 50, "{packed:?} are shorter once encoded");
 }
 
+#[tag(drawn)]
 #[test]
 fn lines_have_the_width_asked() {
     drawn(300, 40, |c| {
@@ -87,6 +90,7 @@ fn lines_have_the_width_asked() {
 /// it was measured against, say the same of the same input. With a digit
 /// replaced by any other byte they refuse the same texts, wherever the
 /// vectors start and stop.
+#[tag(drawn, slow)]
 #[test]
 fn what_was_measured_gives_the_same_bytes_and_refuses_the_same_texts() {
     use base64_simd::{STANDARD, URL_SAFE};
@@ -149,6 +153,7 @@ fn what_was_measured_gives_the_same_bytes_and_refuses_the_same_texts() {
 
 /// Any text at all, close to base64: what is refused has a reason and a
 /// place, and nothing crashes.
+#[tag(drawn)]
 #[test]
 fn any_text_is_read_or_refused() {
     let (read, refused) = (Cell::new(0), Cell::new(0));
@@ -170,6 +175,7 @@ fn any_text_is_read_or_refused() {
 }
 
 /// `miniz_oxide` shares no code with the crate kept.
+#[tag(drawn)]
 #[test]
 fn another_inflater_reads_the_same() {
     drawn(200, 40, |c| {

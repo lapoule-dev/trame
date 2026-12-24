@@ -6,7 +6,9 @@ use trame_core::expr::{Expr, MAX_DEPTH};
 use trame_core::model::{InstanceBody, What};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{library, lowered, made, numbered, places, refuses, shown, shows};
+use trame_testing::tag;
 
+#[tag(drawn)]
 #[test]
 fn a_number_keeps_its_value_or_does_not_fit() {
     // The order is that of the bytes, which are not read again. Eight bytes

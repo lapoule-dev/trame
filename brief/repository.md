@@ -75,7 +75,10 @@ In this order:
    are gathered in 5 programs, so that 78 are linked where there were 183. Then the tests themselves
    (decision of the maintainer, 2026-12-24): those that say the same thing
    twice go, and what holds of every input is a property, held for inputs
-   drawn at random;
+   drawn at random. They run with a crate made to run them faster, and are
+   tagged (decision of the maintainer, 2026-12-24): `cargo-nextest`, and
+   `test-tag` with two tags, `drawn` and `slow` (the two crates and the tags,
+   to confirm);
 2. the constructs as one small file each, the missing ones included, so that a
    branch adds a file and touches no list: `trame-cli/tests/constructs/`;
 3. the tools of integration in the repository, as commands with a name
@@ -100,6 +103,8 @@ three are tokens. They are measured in bytes, which anyone can count again:
 | the largest page of the brief (`wc -c`) | 290 kB | 17 kB |
 | the file opened to add a construct (`wc -c crates/trame-cli/tests/constructs.rs`) | 102 kB | 25 kB |
 | what is read to add one like another (`wc -c` of its file) | 102 kB | 0.5 kB |
+| the lines of the tests (as above) | 98,699 | 80,865 |
+| the lines of the code (as above) | 85,451 | 93,754 |
 
 To confirm:
 - the lots of Kaitai that are being written are finished and integrated first,

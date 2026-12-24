@@ -14,6 +14,7 @@ use trame_core::plan::{self, Broken, MAX_DEPTH};
 use trame_testing::command::{directory, run};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -399,6 +400,7 @@ fn functions() -> Functions {
 }
 
 /// What every engine gives for the same bytes, whoever reads the types.
+#[tag(drawn)]
 #[test]
 fn the_engines_read_the_same_types() {
     let part = open(
@@ -591,6 +593,7 @@ instances:
 
 /// What is not in the bytes that are read costs steps too: a parser for
 /// each list of arguments, and a stack for each type that is deep.
+#[tag(slow)]
 #[test]
 fn a_parser_and_a_stack_are_paid_for() {
     let stops = |source: &str, others: &[(&str, &str)], input: &[u8]| {
@@ -696,6 +699,7 @@ fn much(from: &str) -> String {
 
 /// A type nests as if it were read where it stands, and what it computes
 /// has the room that it needs, as deep as a run goes.
+#[tag(slow)]
 #[test]
 fn a_type_nests_with_what_holds_it_and_no_deeper() {
     let inner = format!(
@@ -792,6 +796,7 @@ seq:
 }
 
 /// Descriptions inside one another, each read by the parser of the next.
+#[tag(slow)]
 #[test]
 fn types_inside_types_are_bounded_too() {
     on_a_thread(|| {

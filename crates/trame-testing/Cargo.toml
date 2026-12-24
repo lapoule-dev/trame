@@ -18,3 +18,4 @@ proptest = { version = "1.12.0", default-features = false, features = ["std", "h
 trame-core = { path = "../trame-core" }
 trame-cli = { path = "../trame-cli", optional = true }
 trame-ksy = { path = "../trame-ksy", optional = true }
+test-tag = "0.1.6"

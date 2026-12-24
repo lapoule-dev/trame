@@ -15,6 +15,7 @@ use trame_core::model::{Library, known};
 use trame_core::plan::{Error, Parsed, most_steps, run_bounded};
 use trame_jit::Program;
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 use trame_testing::texts;
 
 /// A structure of the model as a plan, and the plan as compiled code.
@@ -84,6 +85,7 @@ impl Both {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn both_engines_read_text_from_the_model_alike() {
     for (library, syntax) in [
