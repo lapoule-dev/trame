@@ -14,7 +14,7 @@ use crate::plan::{Num, Op};
 
 use super::Lowerer;
 use super::bytes::text;
-use super::constants::all_fixed;
+use super::constants::{Fixed, all_fixed};
 use super::divisions::under;
 use super::fields::nothing;
 use super::numbers::word;
@@ -129,31 +129,40 @@ impl Lowerer<'_> {
             let read = Expr::Name("_".into());
             Expr::Binary(op, Box::new(read), Box::new(with.clone()))
         };
+        // A list of bytes is bytes: that is what it is compared with here.
+        let mut seen = |with: &Expr| match sort {
+            "bytes" if Fixed::of(with).is_none() && self.list_of_bytes(scope, with).is_some() => {
+                Expr::Cast(Box::new(with.clone()), sort.into())
+            }
+            _ => with.clone(),
+        };
+        let [eq, min, max] =
+            [&valid.eq, &valid.min, &valid.max].map(|with| with.as_ref().map(&mut seen));
+        let any_of: Vec<Expr> = valid.any_of.iter().map(&mut seen).collect();
         // Another value of the same sort, to compare them.
-        let alike = |with: &&Expr| self.is_value(scope, with).as_ref().map(said) == Some(sort);
-        let said = [&valid.eq, &valid.min, &valid.max].into_iter().flatten();
-        let all: Vec<&Expr> = said.chain(&valid.any_of).collect();
-        if !all.iter().all(alike) {
+        let alike = |with: &Expr| self.is_value(scope, with).as_ref().map(said) == Some(sort);
+        let mut said = [&eq, &min, &max].into_iter().flatten().chain(&any_of);
+        if !said.all(alike) {
             self.refuse(scope, format!("valid/on {sort} with other than a constant"));
             return Vec::new();
         }
         let mut said = Vec::new();
-        if let Some(eq) = &valid.eq
+        if let Some(eq) = &eq
             && all_fixed(sort, std::slice::from_ref(eq)).is_none()
         {
             said.push(beside(BinOp::Eq, eq));
         }
-        for (op, bound) in [(BinOp::Ge, &valid.min), (BinOp::Le, &valid.max)] {
+        for (op, bound) in [(BinOp::Ge, &min), (BinOp::Le, &max)] {
             if let Some(bound) = bound
                 && bound_of(bound, (sort, encoding.as_deref())) == Ok(None)
             {
                 said.push(beside(op, bound));
             }
         }
-        if all_fixed(sort, &valid.any_of).is_none() {
+        if all_fixed(sort, &any_of).is_none() {
             // Kaitai stops at the first that is the value. Two by two, for
             // an expression that is no deeper than it has to be.
-            let same = valid.any_of.iter().map(|one| beside(BinOp::Eq, one));
+            let same = any_of.iter().map(|one| beside(BinOp::Eq, one));
             let mut any: Vec<Expr> = same.collect();
             while any.len() > 1 {
                 let or = |a, b| Expr::Binary(BinOp::Or, Box::new(a), Box::new(b));

@@ -277,3 +277,95 @@ fn what_is_in_a_list_has_to_be_there() {
         assert_eq!(read(&parsers, &input(2)), "no match", "{item}");
     }
 }
+
+/// A list that is seen as bytes is bytes, wherever bytes are taken: put
+/// beside others, in a list, on a side of a condition, read as text.
+#[test]
+fn a_list_seen_as_bytes_is_bytes() {
+    hold(
+        "  l: {value: \"[n, 3].as<bytes>\"}\n",
+        &[
+            ("[sb.q, 3, 1, 9].as<bytes> == b", "true", "true"),
+            ("[sb.q, 3].as<bytes> != b", "true", "true"),
+            ("[sb.q, 3].as<bytes> == [5, 3]", "true", "true"),
+            ("[sb.q, 3].as<bytes> == [n, 3].as<bytes>", "false", "false"),
+            ("[sb.q, 3].as<bytes> < b", "true", "true"),
+            ("b <= [n, 3].as<bytes>", "false", "false"),
+            ("[b, [n].as<bytes>][1] == [2]", "true", "true"),
+            ("[b, [n].as<bytes>][n-1]", "\"02\"", "[2]"),
+            ("[b, [n, 7].as<bytes>][n-1][1]", "7", "7"),
+            ("[b, [n].as<bytes>][n-1].size", "1", "1"),
+            ("[b, [n].as<bytes>].min", "\"02\"", "[2]"),
+            ("[b, [n].as<bytes>].max", "\"05030109\"", "[5, 3, 1, 9]"),
+            (
+                "[[n].as<bytes>, [n, 1].as<bytes>].max",
+                "\"0201\"",
+                "[2, 1]",
+            ),
+            ("(n == 1 ? b : [n].as<bytes>)", "\"02\"", "[2]"),
+            ("[n+63, 66].as<bytes>.to_s('ASCII')", "\"AB\"", "\"AB\""),
+            (
+                "[n+63, 66].as<bytes>.to_s('ASCII').reverse + s",
+                "\"BAAbcA\"",
+                "\"BAAbcA\"",
+            ),
+            ("[].as<bytes> == b", "false", "false"),
+            ("[].as<bytes> < b", "true", "true"),
+            ("[].as<bytes>.to_s('ASCII')", "\"\"", "\"\""),
+            ("[5, 3, 1, 9].as<bytes> == b", "true", "true"),
+            ("[5, 3, 1].as<bytes> == b", "false", "false"),
+            ("[n == 2 ? 1 : 3, 4].as<bytes>", "\"0104\"", "[1, 4]"),
+            ("l", "\"0203\"", "[2, 3]"),
+            ("[l, b].min == l", "true", "true"),
+            ("l[n-1] + l.size", "5", "5"),
+        ],
+    );
+    // Each of its numbers has to be one that a byte holds.
+    without_value(
+        "",
+        &[
+            "[neg, 3].as<bytes> == b",
+            "[n, 300].as<bytes> < b",
+            "[b[0], b[7]].as<bytes> == b",
+            "[b, [n * 200, 3].as<bytes>].min",
+        ],
+    );
+}
+
+/// `valid` holds bytes to a list that is bytes, as to bytes.
+#[test]
+fn bytes_have_to_be_what_a_list_says() {
+    let source = |valid: &str| {
+        format!(
+            "{SEQ}  - {{id: z, size: 2, valid: {valid}}}\n{TYPES}{INSTANCES}  \
+             w: {{pos: 4, size: 2, valid: {valid}}}\n"
+        )
+    };
+    let file = |z: [u8; 2]| {
+        let mut bytes = input(2);
+        bytes[4..6].copy_from_slice(&z);
+        bytes[20..22].copy_from_slice(&z);
+        bytes
+    };
+    for (valid, right, wrong) in [
+        ("'[n, 3].as<bytes>'", [2, 3], [2, 4]),
+        ("'[sb.q, 3]'", [2, 3], [2, 4]),
+        ("{min: '[n, 3].as<bytes>'}", [2, 3], [2, 2]),
+        ("{max: '[n, 3].as<bytes>'}", [2, 3], [2, 4]),
+        (
+            "{min: '[n].as<bytes>', max: '[n, 200].as<bytes>'}",
+            [2, 0],
+            [3, 0],
+        ),
+        ("{any-of: ['[n, 3].as<bytes>', '[7, 7]']}", [2, 3], [3, 7]),
+        ("{any-of: ['[sb.q, 3]', '[7, 7]']}", [7, 7], [7, 4]),
+        ("{expr: '_ == [n, 3].as<bytes>'}", [2, 3], [4, 3]),
+    ] {
+        let parsers = parsers(&source(valid)).unwrap_or_else(|why| panic!("{valid}: {why}"));
+        let found = read(&parsers, &file(right));
+        let is = format!("\"{:02x}{:02x}\"", right[0], right[1]);
+        assert_eq!(member(&found, "z"), Some(&*is), "{valid}: {found}");
+        assert_eq!(member(&found, "w"), Some(&*is), "{valid}: {found}");
+        assert_eq!(read(&parsers, &file(wrong)), "no match", "{valid}");
+    }
+}

@@ -36,6 +36,18 @@ fn under(cond: &str, instances: &str) -> Result<Lowered, String> {
     })
 }
 
+/// How many times the rules of a plan write what makes bytes.
+fn makes(lowered: &Lowered) -> usize {
+    let written = lowered
+        .plan
+        .rules
+        .iter()
+        .map(|rule| format!("{:?}", rule.body));
+    written
+        .map(|body| body.matches("Make { make:").count())
+        .sum()
+}
+
 /// An item at a place that is written costs what its value alone does: the
 /// other items here have nothing to be worked out.
 #[test]
@@ -78,5 +90,36 @@ fn lists_inside_one_another_are_asked_within_a_bound() {
         asked(3, at).unwrap_or_else(|why| panic!("{at}: {why}"));
         let refused = asked(24, at).unwrap_err();
         assert!(refused.contains("work/more than"), "{refused}");
+    }
+}
+
+/// A list that is seen as bytes is made where bytes are taken, and nowhere
+/// else: what is asked of its numbers is asked of them.
+#[test]
+fn a_list_seen_as_bytes_is_made_where_bytes_are_taken() {
+    let list = |items: usize| format!("[{}].as<bytes>", vec!["n"; items].join(", "));
+    for (asked, made) in [
+        ("L.size == 3", 0),
+        ("L[0] == 3", 0),
+        ("L[n] == 3", 0),
+        ("L.first + L.last == 3", 0),
+        ("L.max == 3", 0),
+        ("L == [3, 3]", 0),
+        ("L == b", 1),
+        ("L < b", 1),
+        ("[b, L].min == b", 1),
+        ("L.to_s('ASCII') == 'a'", 1),
+    ] {
+        let short = under(&asked.replace('L', &list(2)), "");
+        assert_eq!(makes(&short.unwrap()), made, "{asked}");
+        // A plan makes nothing of more than 64 pieces.
+        let long = under(&asked.replace('L', &list(65)), "").map(|_| ());
+        match made {
+            0 => assert_eq!(long, Ok(()), "{asked}"),
+            _ => {
+                let refused = "t/z: expr/bytes made of a list of more than 64 pieces";
+                assert_eq!(long, Err(refused.into()), "{asked}");
+            }
+        }
     }
 }

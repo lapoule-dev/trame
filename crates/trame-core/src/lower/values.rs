@@ -22,6 +22,8 @@
 //! - bytes read as text, and a string written as bytes, in an encoding
 //!   (`to_s`, `to_b`): bytes that are not text there, and a character that
 //!   the encoding lacks or writes in several ways, are no match;
+//! - a list seen as bytes (`as<bytes>`), from its numbers: one that no byte
+//!   holds is no match;
 //! - a string reversed, and a part of one (`substring`), counted in
 //!   characters: a part that the string does not have whole is no match.
 //!
@@ -198,6 +200,7 @@ impl Lowerer<'_> {
                 _ => match (self.sort_in(ty, it, base, left), written.as_str()) {
                     (Sort::Text, "str") => Sort::Text,
                     (Sort::Bytes, "bytes") => Sort::Bytes,
+                    _ if self.seen_as_bytes(ty, expr) => Sort::Bytes,
                     _ => Sort::Other,
                 },
             },
@@ -313,8 +316,16 @@ impl Lowerer<'_> {
             | Expr::Binary(..)
             | Expr::Ternary(..)
             | Expr::Call(..) => true,
+            Expr::Cast(..) => self.seen_as_bytes(scope.ty, expr),
             _ => false,
         }
+    }
+
+    /// Whether an expression is a list that it makes, seen as bytes: they
+    /// are made of its items.
+    fn seen_as_bytes(&self, ty: usize, expr: &Expr) -> bool {
+        matches!(expr, Expr::Cast(_, written) if written == "bytes")
+            && self.listed_in(ty, expr).is_some()
     }
 
     /// Whether an expression is the name of a computed instance that is not
@@ -378,6 +389,10 @@ impl Lowerer<'_> {
         if !place_asked && matches!(base, Expr::Name(name) if named(name)) {
             return None;
         }
+        // A list is asked its numbers without being made.
+        if !place_asked && self.seen_as_bytes(scope.ty, base) {
+            return None;
+        }
         let asked = self.what_asks(scope, sort == Sort::Bytes, name, args)?;
         let place = self.place_of(scope, base);
         Some(self.measured_of(scope, place, asked))
@@ -425,6 +440,10 @@ impl Lowerer<'_> {
         };
         if self.is_value(scope, base)? != Sort::Bytes || (matches!(at, Expr::Int(_)) && !here(self))
         {
+            return None;
+        }
+        // Nor for a list, whose item is found without making bytes of it.
+        if self.seen_as_bytes(scope.ty, base) {
             return None;
         }
         let (start, size) = self.place_of(scope, base);
@@ -848,6 +867,7 @@ impl Lowerer<'_> {
                 ),
                 _ => self.none(scope, format!("expr/method: {name}")),
             },
+            Expr::Cast(..) if self.seen_as_bytes(scope.ty, expr) => self.bytes_made(scope, expr),
             _ => match self.read_place(scope, expr) {
                 Some((place, from)) => {
                     let read = Recipe::at(place);
@@ -875,14 +895,14 @@ impl Lowerer<'_> {
     /// What makes bytes that are then read as text: bytes, or a list of
     /// numbers that are each worked out, and no match where one is no byte.
     fn bytes_made(&mut self, scope: &mut Scope, expr: &Expr) -> Recipe {
-        match self.sort_here(scope, expr) {
-            Sort::Bytes => self.recipe(scope, expr),
-            sort => match self.listed(scope, expr) {
-                Some(items) => self.numbered(scope, &items).unwrap_or_else(|| {
-                    let list = "expr/bytes made of a list of more than";
-                    self.none(scope, format!("{list} {MAX_PIECES} pieces"))
-                }),
-                None => self.none(scope, format!("expr/{} where bytes are taken", said(&sort))),
+        match self.listed(scope, expr) {
+            Some(items) => self.numbered(scope, &items).unwrap_or_else(|| {
+                let list = "expr/bytes made of a list of more than";
+                self.none(scope, format!("{list} {MAX_PIECES} pieces"))
+            }),
+            None => match self.sort_here(scope, expr) {
+                Sort::Bytes => self.recipe(scope, expr),
+                sort => self.none(scope, format!("expr/{} where bytes are taken", said(&sort))),
             },
         }
     }

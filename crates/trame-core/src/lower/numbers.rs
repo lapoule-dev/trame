@@ -385,6 +385,9 @@ impl Lowerer<'_> {
                     }
                 }
                 Expr::Cast(_, written) => {
+                    if let Some(which) = self.which_made(scope, base) {
+                        return which;
+                    }
                     return match self.not_cast(scope.ty, written) {
                         Some(construct) => self.bad(scope, construct),
                         None => self.unlike(scope, "a number"),

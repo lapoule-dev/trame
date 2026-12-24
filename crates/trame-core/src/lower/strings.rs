@@ -403,6 +403,7 @@ impl Lowerer<'_> {
                 }
             },
             Expr::Interp(parts) => Some(self.which_filled(scope, parts)),
+            Expr::Cast(..) if self.made_here(scope, made) => self.which_there(scope, made),
             _ => None,
         }
     }

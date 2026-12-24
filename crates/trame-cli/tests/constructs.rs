@@ -2056,6 +2056,41 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "122"),
     },
+    Whole {
+        name: "expr/bytes compared with no constant",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9].as<bytes> == b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a computed value compared with bytes (a list of bytes, in a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n].as<bytes>][1] == [2]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/array: min of bytes (one of them being a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n].as<bytes>].min == [2]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/order of bytes",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3].as<bytes> < b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on bytes with other than a constant",
+        seq: "",
+        types: "",
+        instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
+        given: ("w", r#""0503""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2491,41 +2526,6 @@ const LEFT: &[Whole] = &[
         given: ("z", "122"),
     },
     Whole {
-        name: "to_b in an encoding that is worked out",
-        seq: r#"  - {id: z, type: u1, if: 's.to_b(n == 2 ? "UTF-8" : "ASCII").length == 4'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/bytes compared with no constant",
-        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9] == b"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a computed value compared with bytes (a list of bytes, in a list)",
-        seq: r#"  - {id: z, type: u1, if: "[b, [n]][1] == [2]"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/array: min of bytes (one of them being a list)",
-        seq: r#"  - {id: z, type: u1, if: "[b, [n]].min == [2]"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/order of bytes",
-        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3] < b"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
         name: "expr/a float that has no name as a value",
         seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
   - {id: z, type: u1}",
@@ -2571,13 +2571,6 @@ const LEFT: &[Whole] = &[
         types: "",
         instances: "",
         given: ("z", "122"),
-    },
-    Whole {
-        name: "valid/on bytes with other than a constant",
-        seq: "",
-        types: "",
-        instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
-        given: ("w", r#""0503""#),
     },
     // Where a stream is, when that is asked.
     Whole {
@@ -2888,18 +2881,12 @@ const GAPS: &[&str] = &[
     "read: expr/a structure as a value (given as anything)",
     // Values compared.
     "read: encoding/cannot write a constant",
-    "read: to_b in an encoding that is worked out",
-    "read: expr/bytes compared with no constant",
-    "read: expr/a computed value compared with bytes (a list of bytes, in a list)",
-    "read: expr/array: min of bytes (one of them being a list)",
-    "read: expr/order of bytes",
     "read: expr/a float that has no name as a value",
     "read: expr/_sizeof of what has no fixed size",
     "read: expr/array: max of numbers some with a sign and some without",
     "read: expr/number with a sign or without, where which it is is not kept",
     "read: valid/on a float with other than a number written out",
     "read: valid/on a float with an integer of more than 53 bits",
-    "read: valid/on bytes with other than a constant",
     // Where a stream is, when that is asked.
     "read: expr/array or structure in an instance that depends on where the stream is",
     "read: expr/cast in an instance that depends on where the stream is",

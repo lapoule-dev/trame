@@ -40,6 +40,12 @@ impl Fixed {
             Expr::Array(items) if !items.is_empty() => {
                 Some(Fixed::Bytes(items.iter().map(byte).collect::<Option<_>>()?))
             }
+            // Seen as bytes, one is bytes, and so is an empty one.
+            Expr::Cast(list, written) if written == "bytes" => match &**list {
+                Expr::Array(items) if items.is_empty() => Some(Fixed::Bytes(Vec::new())),
+                Expr::Array(_) => Fixed::of(list),
+                _ => None,
+            },
             _ => None,
         }
     }
