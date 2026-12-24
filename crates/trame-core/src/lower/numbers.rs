@@ -80,12 +80,26 @@ impl Lowerer<'_> {
     }
 
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        // A size is known without reading: nothing is asked of any rule.
+        if let Expr::Member(of, name) = expr
+            && name == "_sizeof"
+        {
+            let read = !matches!(scope.it, It::Nothing);
+            let it = read.then(|| self.attr_at(scope.ty, scope.place()));
+            let bits = self.bits_of(scope.ty, it, of);
+            return self.sized(scope, bits, name);
+        }
         if let Some(float) = self.float(scope, expr) {
             return float;
         }
         // A member is told apart below: a name may be of the value itself.
         if let (Expr::Index(..) | Expr::Call(..), Some(either)) = (expr, spread(expr)) {
             return self.num(scope, &either);
+        }
+        if let Expr::Index(..) | Expr::Call(..) = expr
+            && let Some(value) = self.of_item(scope, expr, Self::num)
+        {
+            return value;
         }
         match expr {
             Expr::Int(value) => match word(*value) {
@@ -332,6 +346,9 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Num {
+        if let Some(value) = self.of_item(scope, whole, Self::num) {
+            return value;
+        }
         if name == HIGH
             && let Some(high) = self.high(scope, base)
         {
@@ -347,11 +364,6 @@ impl Lowerer<'_> {
         }
         if name == AS_FIRST_ASKED {
             return self.bad(scope, WHOLE_MOVES);
-        }
-        // A size is known without reading: nothing is asked of any rule.
-        if name == "_sizeof" {
-            let bits = self.bits_of(scope.ty, base);
-            return self.sized(scope, bits, "_sizeof");
         }
         if name == WHICH {
             match base {
@@ -377,6 +389,9 @@ impl Lowerer<'_> {
                     }
                 }
                 Expr::Cast(_, written) => {
+                    if let Some(which) = self.which_made(scope, base) {
+                        return which;
+                    }
                     return match self.not_cast(scope.ty, written) {
                         Some(construct) => self.bad(scope, construct),
                         None => self.unlike(scope, "a number"),

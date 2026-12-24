@@ -44,7 +44,7 @@ use super::functions::LEVELS;
 use super::names::Found;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
-use super::sides::computed;
+use super::sides::{computed, under};
 use super::strings::Measure;
 use super::values::{Place, Sort, nowhere, read_in};
 
@@ -470,6 +470,9 @@ impl Lowerer<'_> {
                 nowhere()
             });
         }
+        if let Some(place) = self.place_of_item(scope, expr, stands) {
+            return place;
+        }
         if let Some(place) = self.item_stands(scope, expr, of) {
             return place;
         }
@@ -553,7 +556,8 @@ impl Lowerer<'_> {
     /// ([`holds_others`](Self::holds_others)), as Kaitai does where it is
     /// named: the items of a list, only on the side that a condition
     /// chooses, and nothing of one whose `if` does not hold. What is read
-    /// has nothing to be worked out.
+    /// has nothing to be worked out, but an element of an array has to be
+    /// there.
     pub(super) fn built_inside(&mut self, scope: &mut Scope, list: &Expr) {
         let built = |own: &mut Self, scope: &mut Scope, list: &Expr| {
             own.built_inside(scope, list);
@@ -582,16 +586,51 @@ impl Lowerer<'_> {
             }
             _ if let Some(items) = self.listed(scope, list) => self.build(scope, &items, None),
             // Of another structure, or an element of a list of lists.
-            _ if self.is_made(scope.ty, list) => {
-                if let Ok(of) = self.held_as(scope.ty, list) {
+            _ if self.is_made(scope.ty, list) => match self.held_as(scope.ty, list) {
+                Ok(of) => {
                     self.placed_as(scope, list, of);
                 }
-            }
-            _ => {}
+                Err(_) => self.elements_there(scope, list),
+            },
+            _ => self.elements_there(scope, list),
         }
         // The slots of one item are free for the next: a rule has few.
         scope.give_back(since, &[]);
         scope.depth -= 1;
+    }
+
+    /// Demands each element that an expression goes by, from the first: an
+    /// array that has no such element is no match.
+    fn elements_there(&mut self, scope: &mut Scope, expr: &Expr) {
+        let Some(of) = under(expr) else {
+            return;
+        };
+        let items = self.listed(scope, of);
+        match &items {
+            Some(items) => self.build(scope, items, None),
+            None => self.elements_there(scope, of),
+        }
+        let at = match expr {
+            Expr::Index(_, at) => Some(at),
+            Expr::Member(_, name) if matches!(name.as_str(), "first" | "last") => None,
+            _ => return,
+        };
+        let count = match (items, self.find(scope, of)) {
+            (Some(items), _) => num(items.len() as i64),
+            (None, Some(Found::Array(_))) => {
+                self.num(scope, &Expr::Member(Box::new(of.clone()), "size".into()))
+            }
+            _ => return,
+        };
+        let there = match at {
+            None => count.above(0),
+            Some(at) => {
+                let at = self.num(scope, at);
+                let at = once(scope, at);
+                at.clone().at_least(0) & count.above(at)
+            }
+        };
+        scope.demand(there, Vec::new());
     }
 
     /// Where what a member [`HANDED`] is asked of is, when it is the rule

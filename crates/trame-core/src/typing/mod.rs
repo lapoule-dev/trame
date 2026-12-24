@@ -51,12 +51,13 @@ mod sizes;
 mod values;
 mod wrong;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use crate::expr;
+use crate::lower::Sizes;
 use crate::model::tree::Tree;
-use crate::model::{Enum, Library};
+use crate::model::{Attr, Enum, Library};
 
 pub use names::is_name;
 use names::{Slot, State, Use, Worked};
@@ -100,6 +101,8 @@ pub struct Scope<'a> {
     pub ty: usize,
     /// What `_` is.
     pub element: Option<Kind<'a>>,
+    /// The field that reads what `_` is.
+    pub read: Option<&'a Attr>,
     /// What `_on` is.
     pub on: Option<Kind<'a>>,
 }
@@ -110,6 +113,7 @@ impl Scope<'_> {
         Scope {
             ty,
             element: None,
+            read: None,
             on: None,
         }
     }
@@ -117,6 +121,7 @@ impl Scope<'_> {
 
 /// The kinds of the values of a library.
 pub struct Typing<'a> {
+    library: &'a Library,
     tree: Tree<'a>,
     /// Whether a description imports one that the library lacks.
     lacking: Vec<bool>,
@@ -132,6 +137,8 @@ pub struct Typing<'a> {
     parents: RefCell<Vec<State<Kind<'a>>>>,
     /// Which types are always as long.
     fixed: Vec<bool>,
+    /// What else has a size, once something asks.
+    sizes: OnceCell<Sizes<'a>>,
     /// The names of the values of the enums that were looked into.
     labels: RefCell<HashMap<*const Enum, HashSet<&'a str>>>,
 }

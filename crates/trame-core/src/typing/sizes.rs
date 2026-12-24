@@ -12,6 +12,7 @@ use super::Typing;
 use super::names::Slot;
 use super::{Kind, Scope, Wrong};
 use crate::expr::Expr;
+use crate::lower::Sizes;
 use crate::model::{Attr, Extent, Repeat, Size, ValueType, What};
 
 /// Whether an expression names nothing of the file: it is the same number in
@@ -185,6 +186,9 @@ impl<'a> Typing<'a> {
             (_, Kind::Struct(ty)) => self.type_has_size(*ty),
             _ => false,
         };
+        // One of several things that have a size has one as well.
+        let sizes = || self.sizes.get_or_init(|| Sizes::new(self.library));
+        let fixed = fixed || sizes().of(at.ty, at.read, value).is_some();
         match fixed {
             true => Ok(Kind::Int),
             false => Err(Wrong::NoSize(self.said(&kind))),

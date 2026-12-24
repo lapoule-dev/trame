@@ -657,8 +657,6 @@ fn every_number_of_a_list_is_worked_out_whatever_is_asked() {
 
 #[test]
 fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
-    const PLACE: &str = "expr/element of a list at a place that is not a constant, \
-                         asked for more than its number";
     for (value, construct) in [
         // A list is no number, whatever it is seen as.
         ("list", "expr/array"),
@@ -689,10 +687,6 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("seen.length", "expr/cast to an array"),
         ("[1, 1000].foo", "expr/method: foo"),
         ("list.size.foo", "expr/method: foo"),
-        // An element at a place that is read, asked for more than the
-        // number it is.
-        ("both[n].v", PLACE),
-        ("list[n].to_i", PLACE),
     ] {
         let found = refused_of_lists(value);
         assert_eq!(found, [format!("t/x: {construct}")], "{value}");
@@ -858,6 +852,9 @@ fn the_structure_that_a_field_holds_gives_an_element_at_a_written_place() {
         ("two.twice[0]", Some(6)),
         ("one.twice[2] - 290", Some(10)),
         ("one.raw[0] + one.raw[1]", Some(8)),
+        ("one.as<piece>.raw[n - 1]", Some(3)),
+        ("outer.many.last.raw[0]", Some(1)),
+        ("outer.many[n - 2].raw[0]", Some(3)),
         ("one.as<piece>.twice[1]", Some(10)),
         // An element that is a structure, a string.
         ("of_both.all[0].v", Some(5)),
@@ -909,11 +906,11 @@ fn what_the_structure_of_a_field_cannot_give_is_refused_by_name() {
         ("of_read.nums[n]", "t/x", PLACE),
         ("outer.inner.twice[n]", "t/x", PLACE),
         ("of_both.all[n].v", "t/x", PLACE),
-        ("one.as<piece>.raw[n - 1]", "t/x", PLACE),
+        ("one.as<piece>.twice[n - 1]", "t/x", PLACE),
         ("one.twice[n][0]", "t/x", PLACE),
         // An element of an array gives no element of what it makes.
         ("outer.many[1].twice[1]", "t::outer", ELEMENT),
-        ("outer.many.last.raw[0]", "t::outer", ELEMENT),
+        ("outer.many.last.twice[0]", "t::outer", ELEMENT),
         ("outer.many[n].twice[1]", "t/x", ELEMENT),
         ("outer.many[1].twice[n]", "t/x", ELEMENT),
         // What is no array has no element, here or there.

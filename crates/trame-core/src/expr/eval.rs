@@ -132,6 +132,12 @@ pub trait Env {
         Ok(value)
     }
 
+    /// The same for an item of a list that is written, which may be nothing
+    /// where the environment has something of that kind.
+    fn item(&self, value: Value) -> Result<Value, EvalError> {
+        self.whole(value)
+    }
+
     /// The element of an object at an index. `None`: it has no elements,
     /// or [`Env::whole`] gives them.
     fn element(&self, obj: u64, index: i128) -> Option<Result<Value, EvalError>> {
@@ -199,7 +205,8 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
         Expr::Array(items) => match env.lists_are_bytes().then(|| listed(items)).flatten() {
             Some(bytes) => Value::Bytes(bytes),
             None => {
-                let items = items.iter().map(seen).collect::<Result<_, _>>()?;
+                let item = |item| env.item(sub(item)?);
+                let items = items.iter().map(item).collect::<Result<_, _>>()?;
                 Value::Array(match env.lists_are_bytes() {
                     true => alike(items),
                     false => items,

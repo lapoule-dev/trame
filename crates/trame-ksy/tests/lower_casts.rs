@@ -1076,10 +1076,6 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("pair.as<two>.n", NEVER),
         ("raw.as<one>.a", NEVER),
         ("kind.as<one>.a", NEVER),
-        (
-            "kind.as<one>.a._sizeof",
-            "expr/_sizeof of what has no fixed size",
-        ),
         ("items.as<one>.a", NEVER),
         ("items[0].as<two>.n", NEVER),
         ("items.last.as<two>.n", NEVER),

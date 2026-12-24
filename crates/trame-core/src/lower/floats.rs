@@ -104,6 +104,9 @@ pub(super) enum Nature {
     Integer(Span),
     /// An array of such integers.
     Integers(Span),
+    /// Arrays or lists inside one another, this many more than one around
+    /// what the innermost are of.
+    Inside(u8, Of),
     /// None of these, and nothing any of them is named through: bytes, a
     /// string, a stream. An integer that nothing says more of is taken
     /// for one that has a sign.
@@ -111,6 +114,80 @@ pub(super) enum Nature {
     /// It cannot be told: a member of a structure whose type is not
     /// known, or what is nested too deep. It is taken for an integer.
     Unknown,
+}
+
+/// What the innermost of lists that are inside one another are of.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Of {
+    Floats,
+    Structures(usize),
+    Integers(Span),
+}
+
+impl Of {
+    fn many(self) -> Nature {
+        match self {
+            Of::Floats => Nature::Floats,
+            Of::Structures(of) => Nature::Structures(of),
+            Of::Integers(span) => Nature::Integers(span),
+        }
+    }
+}
+
+impl Nature {
+    /// What a list is of items that are each this.
+    fn listed(self) -> Nature {
+        match self {
+            Nature::Float => Nature::Floats,
+            Nature::Structure(of) => Nature::Structures(of),
+            Nature::Integer(span) => Nature::Integers(span),
+            Nature::Floats => Nature::Inside(1, Of::Floats),
+            Nature::Structures(of) => Nature::Inside(1, Of::Structures(of)),
+            Nature::Integers(span) => Nature::Inside(1, Of::Integers(span)),
+            Nature::Inside(levels, of) => match levels.checked_add(1) {
+                Some(levels) => Nature::Inside(levels, of),
+                None => Nature::Unknown,
+            },
+            Nature::Plain => Nature::Plain,
+            Nature::Unknown => Nature::Unknown,
+        }
+    }
+
+    /// What an element is of an array or a list that is this.
+    fn element(self) -> Nature {
+        match self {
+            Nature::Floats => Nature::Float,
+            Nature::Structures(of) => Nature::Structure(of),
+            Nature::Integers(span) => Nature::Integer(span),
+            Nature::Inside(1, of) => of.many(),
+            Nature::Inside(levels, of) => Nature::Inside(levels - 1, of),
+            Nature::Unknown => Nature::Unknown,
+            _ => Nature::Plain,
+        }
+    }
+
+    /// What is one of these two, by a condition or by a place in a list. A
+    /// float is enough: the integer beside it is then made one.
+    fn or(self, other: Nature) -> Nature {
+        match (self, other) {
+            (Nature::Float, _) | (_, Nature::Float) => Nature::Float,
+            (Nature::Plain, Nature::Plain) => Nature::Plain,
+            (Nature::Integer(_) | Nature::Plain, Nature::Integer(_) | Nature::Plain) => {
+                Nature::Integer(self.span().or(other.span()))
+            }
+            // Two arrays, whose elements are then what one is.
+            (Nature::Floats, Nature::Floats | Nature::Integers(_))
+            | (Nature::Integers(_), Nature::Floats) => Nature::Floats,
+            (Nature::Integers(one), Nature::Integers(other)) => Nature::Integers(one.or(other)),
+            (Nature::Inside(..), Nature::Inside(..)) => match self.element().or(other.element()) {
+                Nature::Unknown => Nature::Unknown,
+                each => each.listed(),
+            },
+            // Two structures, or two arrays of them, of one type.
+            (one, other) if one == other => one,
+            _ => Nature::Unknown,
+        }
+    }
 }
 
 /// What the lowering keeps of floats.
@@ -363,10 +440,17 @@ impl Lowerer<'_> {
                     _ => None,
                 });
                 let spans: Option<Vec<Span>> = spans.collect();
+                let known = !items.contains(&Nature::Unknown);
                 match spans.and_then(|spans| spans.into_iter().reduce(Span::or)) {
                     _ if items.contains(&Nature::Float) => Nature::Floats,
                     Some(span) => Nature::Integers(span),
-                    None => Nature::Plain,
+                    // Structures, or other lists.
+                    None => match items.into_iter().reduce(Nature::or) {
+                        // Of several sorts, each of which is known.
+                        Some(Nature::Unknown) if known => Nature::Plain,
+                        Some(each) => each.listed(),
+                        None => Nature::Plain,
+                    },
                 }
             }
             Expr::Unary(op, inner) => {
@@ -394,26 +478,8 @@ impl Lowerer<'_> {
             }
             // One side is enough: the other is then made a float.
             Expr::Ternary(_, then, other) => {
-                let (then, other) = (
-                    self.nature(ty, it, then, left),
-                    self.nature(ty, it, other, left),
-                );
-                match (then, other) {
-                    (Nature::Float, _) | (_, Nature::Float) => Nature::Float,
-                    (Nature::Plain, Nature::Plain) => Nature::Plain,
-                    (Nature::Integer(_) | Nature::Plain, Nature::Integer(_) | Nature::Plain) => {
-                        Nature::Integer(then.span().or(other.span()))
-                    }
-                    // Two arrays, whose elements are then what one is.
-                    (Nature::Floats, Nature::Floats | Nature::Integers(_))
-                    | (Nature::Integers(_), Nature::Floats) => Nature::Floats,
-                    (Nature::Integers(then), Nature::Integers(other)) => {
-                        Nature::Integers(then.or(other))
-                    }
-                    // Two structures, or two arrays of them, of one type.
-                    (then, other) if then == other => then,
-                    _ => Nature::Unknown,
-                }
+                let then = self.nature(ty, it, then, left);
+                then.or(self.nature(ty, it, other, left))
             }
             Expr::Cast(base, written) => match self.cast(ty, written) {
                 Cast::Type(seen) => Nature::Structure(seen),
@@ -438,7 +504,9 @@ impl Lowerer<'_> {
                     (base, IN_THE_END) => base,
                     (Nature::Structure(of), _) => self.named(of, None, name, left),
                     (Nature::Floats, "first" | "last" | "min" | "max") => Nature::Float,
-                    (Nature::Structures(of), "first" | "last") => Nature::Structure(of),
+                    (Nature::Structures(_) | Nature::Inside(..), "first" | "last") => {
+                        base.element()
+                    }
                     (Nature::Integers(span), "first" | "last" | "min" | "max") => {
                         Nature::Integer(span)
                     }
@@ -448,13 +516,7 @@ impl Lowerer<'_> {
                     _ => Nature::Plain,
                 }
             }
-            Expr::Index(base, _) => match self.nature(ty, it, base, left) {
-                Nature::Floats => Nature::Float,
-                Nature::Structures(of) => Nature::Structure(of),
-                Nature::Integers(span) => Nature::Integer(span),
-                Nature::Unknown => Nature::Unknown,
-                _ => Nature::Plain,
-            },
+            Expr::Index(base, _) => self.nature(ty, it, base, left).element(),
             Expr::SizeOf { .. } => Nature::Integer(Span::COUNT),
             Expr::Call(base, name, args) => match (&**base, name.as_str(), &args[..]) {
                 (Expr::Str(text), "to_i", [Expr::Int(radix @ 2..=36)]) => {
@@ -791,7 +853,7 @@ impl Lowerer<'_> {
             _ if !float => return None,
             _ if !open => self.bad(scope, WANTED),
             Expr::Name(name) => self.named_float(scope, name),
-            Expr::Index(..) | Expr::Member(..) => match self.float_listed(scope, expr) {
+            Expr::Index(..) | Expr::Member(..) => match self.float_asked(scope, expr) {
                 Some(value) => value,
                 // Written another way, or kept by the rule as an integer
                 // is, it is the same float.
@@ -804,6 +866,13 @@ impl Lowerer<'_> {
             _ => return None,
         };
         Some(value)
+    }
+
+    /// A float that is asked of an item of a list that an expression makes,
+    /// or of the list.
+    fn float_asked(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Num> {
+        let asked = self.of_item(scope, expr, Self::real);
+        asked.or_else(|| self.float_listed(scope, expr))
     }
 
     /// Whether an element is asked for at a place that is a float, in

@@ -778,14 +778,12 @@ instances: {v: {value: COND}}
         };
         assert_eq!(agreed(&source, &[2, 3]).as_deref(), Some(data), "{cond}");
     }
-    // One of lists whose items are not of one sort is no constant. Such a
-    // list has a fault, and no parser is made: a plan does not count on it.
+    // A list whose items are not of one sort has a fault, and no parser is
+    // made of it.
     for cond in ["[[2], ['a']][0][0] == n", "[[2], 3][0][0] == n"] {
         let source = source.replace("COND", &format!("{cond:?}"));
         let why = read(&source, &[2, 3]).unwrap_err();
         assert!(why.contains("a value is of one kind"), "{cond}: {why}");
-        let library = Library::alone(import(&source).unwrap());
-        assert!(lower(&library).is_err(), "{cond}");
     }
 }
 

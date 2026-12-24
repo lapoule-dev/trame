@@ -30,7 +30,6 @@ use crate::prim::Prim;
 
 use super::cases::may_stand;
 use super::casts::seen;
-use super::paths::chain;
 use super::scope::Scope;
 use super::unplaced::Moved;
 use super::{Lowerer, Source};
@@ -96,8 +95,9 @@ impl<'a> Sizes<'a> {
     }
 
     /// That of what an expression names, from the type it stands in.
-    pub(crate) fn of(&self, from: usize, named: &Expr) -> Option<u64> {
-        self.lowerer.bits_of(from, named)
+    /// `it` is the field that `_` stands for there.
+    pub(crate) fn of(&self, from: usize, it: Option<&'a Attr>, named: &Expr) -> Option<u64> {
+        self.lowerer.bits_of(from, it, named)
     }
 
     /// Whether an instance with no position may leave the stream that a type
@@ -288,17 +288,9 @@ impl<'a> Lowerer<'a> {
         Some((ty, names))
     }
 
-    /// How many bits what an expression names takes, as `_sizeof` says it:
-    /// a field or an instance read like one, or a structure around the one
-    /// the expression stands in.
-    pub(super) fn bits_of(&self, from: usize, named: &Expr) -> Option<u64> {
-        let plain = self.uncast(from, named);
-        let names = chain(plain.as_ref().unwrap_or(named))?;
-        let (ty, names) = self.named_from(from, &names)?;
-        if names.is_empty() {
-            return self.bits_of_type(ty);
-        }
-        let (ty, attr) = self.attr_named(ty, names)?;
+    /// How many bits a field takes as `_sizeof` says it, all its elements
+    /// together.
+    pub(super) fn bits_said(&self, ty: usize, attr: &Attr) -> Option<u64> {
         let through = &mut Through::default();
         Some(self.bits_of_field(ty, attr, Counted::Said, through)?.0)
     }

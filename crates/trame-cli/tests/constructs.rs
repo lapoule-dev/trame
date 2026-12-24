@@ -2019,6 +2019,100 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#""zy""#),
     },
+    Whole {
+        name: "expr/element of a list written out",
+        seq: r#"  - {id: z, type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of an array",
+        seq: r#"  - {id: z, type: u1, if: "w[0][1] == 300"}"#,
+        types: "",
+        instances: r#"  w: {value: "[[n, 300], [n, 400]]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of a list at a place that is not a constant, asked for more than its number",
+        seq: r#"  - {id: x, type: sub}
+  - {id: z, type: u1, if: "[sb, x][n - 1].q == 122"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/method: to_i",
+        seq: r#"  - {id: z, type: u1, if: "[d, s][0].to_i(16) == 4660"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a float where an integer is wanted",
+        seq: r#"  - {id: x, type: p}
+  - {id: z, type: u1, if: "[x, x][0].a > 1.5"}"#,
+        types: "  p: {seq: [{id: a, type: f4}]}",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/bytes compared with no constant",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9].as<bytes> == b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a computed value compared with bytes (a list of bytes, in a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n].as<bytes>][1] == [2]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/array: min of bytes (one of them being a list)",
+        seq: r#"  - {id: z, type: u1, if: "[b, [n].as<bytes>].min == [2]"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/order of bytes",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3].as<bytes> < b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on bytes with other than a constant",
+        seq: "",
+        types: "",
+        instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
+        given: ("w", r#""0503""#),
+    },
+    Whole {
+        name: "expr/_sizeof of what has no fixed size",
+        seq: r#"  - {id: z, type: u1, if: "pts[1]._sizeof == 2"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "size of a number of an element, in the data",
+        seq: "",
+        types: "",
+        instances: r#"  w: {value: "pts[1].x._sizeof"}"#,
+        given: ("w", "1"),
+    },
+    Whole {
+        name: "size of a choice of one type",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: pt, _: pt}}}
+  - {id: z, type: u1, if: x._sizeof == 2}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2163,28 +2257,6 @@ const LEFT: &[Whole] = &[
     },
     // An element of a list that a value of the description holds.
     Whole {
-        name: "expr/element of a list written out",
-        seq: r#"  - {id: z, type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/element of an array",
-        seq: r#"  - {id: z, type: u1, if: "w[0][1] == 300"}"#,
-        types: "",
-        instances: r#"  w: {value: "[[n, 300], [n, 400]]"}"#,
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/element of a list at a place that is not a constant, asked for more than its number",
-        seq: r#"  - {id: x, type: sub}
-  - {id: z, type: u1, if: "[sb, x][n - 1].q == 122"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "121"),
-    },
-    Whole {
         name: "expr/element of a parameter",
         seq: "  - {id: z, type: pa(arr)}",
         types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: "p[_root.n] == 1"}]}"#,
@@ -2206,21 +2278,6 @@ const LEFT: &[Whole] = &[
         types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
         instances: "",
         given: ("z", "121"),
-    },
-    Whole {
-        name: "expr/method: to_i",
-        seq: r#"  - {id: z, type: u1, if: "[d, s][0].to_i(16) == 4660"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a float where an integer is wanted",
-        seq: r#"  - {id: x, type: p}
-  - {id: z, type: u1, if: "[x, x][0].a > 1.5"}"#,
-        types: "  p: {seq: [{id: a, type: f4}]}",
-        instances: "",
-        given: ("z", "122"),
     },
     // An array asked while its elements are read, or elements read again.
     Whole {
@@ -2313,14 +2370,6 @@ const LEFT: &[Whole] = &[
         types: "",
         instances: "",
         given: ("z", "121"),
-    },
-    Whole {
-        name: "size of a choice of one type",
-        seq: r"  - {id: x, type: {switch-on: n, cases: {2: pt, _: pt}}}
-  - {id: z, type: u1, if: x._sizeof == 2}",
-        types: "",
-        instances: "",
-        given: ("z", "120"),
     },
     Whole {
         name: "expr/a structure as a value (a choice of floats)",
@@ -2491,51 +2540,9 @@ const LEFT: &[Whole] = &[
         given: ("z", "122"),
     },
     Whole {
-        name: "to_b in an encoding that is worked out",
-        seq: r#"  - {id: z, type: u1, if: 's.to_b(n == 2 ? "UTF-8" : "ASCII").length == 4'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/bytes compared with no constant",
-        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9] == b"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a computed value compared with bytes (a list of bytes, in a list)",
-        seq: r#"  - {id: z, type: u1, if: "[b, [n]][1] == [2]"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/array: min of bytes (one of them being a list)",
-        seq: r#"  - {id: z, type: u1, if: "[b, [n]].min == [2]"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/order of bytes",
-        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3] < b"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
         name: "expr/a float that has no name as a value",
         seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
   - {id: z, type: u1}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/_sizeof of what has no fixed size",
-        seq: r#"  - {id: z, type: u1, if: "pts[1]._sizeof == 2"}"#,
         types: "",
         instances: "",
         given: ("z", "122"),
@@ -2571,13 +2578,6 @@ const LEFT: &[Whole] = &[
         types: "",
         instances: "",
         given: ("z", "122"),
-    },
-    Whole {
-        name: "valid/on bytes with other than a constant",
-        seq: "",
-        types: "",
-        instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
-        given: ("w", r#""0503""#),
     },
     // Where a stream is, when that is asked.
     Whole {
@@ -2734,8 +2734,7 @@ const LEFT: &[Whole] = &[
         name: "instance/with no position, after one that is not read",
         seq: "  - {id: z, type: u1}",
         types: "",
-        instances: r#"  v: {type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}
-  w: {type: u1}"#,
+        instances: "  v: {size: 1, process: same(sb)}\n  w: {type: u1}",
         given: ("w", "120"),
     },
     Whole {
@@ -2809,13 +2808,6 @@ const LEFT: &[Whole] = &[
     },
     // Values that a plan decides with, and that are not worked out in the data.
     Whole {
-        name: "size of a number of an element, in the data",
-        seq: "",
-        types: "",
-        instances: r#"  w: {value: "pts[1].x._sizeof"}"#,
-        given: ("w", "1"),
-    },
-    Whole {
         name: "cast to bits, in the data",
         seq: "",
         types: "",
@@ -2849,14 +2841,9 @@ const GAPS: &[&str] = &[
     "read: bits/that end inside a byte of a repeated structure that may take less than a byte",
     "read: bits/element read again from a place that a value decides",
     // An element of a list that a value of the description holds.
-    "read: expr/element of a list written out",
-    "read: expr/element of an array",
-    "read: expr/element of a list at a place that is not a constant, asked for more than its number",
     "read: expr/element of a parameter",
     "read: expr/element of an array that an element of an array does not read",
     "read: expr/element of an array that another structure does not read, at a place that is not a constant",
-    "read: expr/method: to_i",
-    "read: expr/a float where an integer is wanted",
     // An array asked while its elements are read, or elements read again.
     "read: expr/element of the array it is in, other than the one before it",
     "read: expr/element read again inside itself",
@@ -2870,7 +2857,6 @@ const GAPS: &[&str] = &[
     "read: expr/_parent of a root (the first type inside itself)",
     // What a choice of types reads is of one sort where its types are.
     "read: expr/field of a choice of types",
-    "read: size of a choice of one type",
     "read: expr/a structure compared with a string",
     "read: expr/a string compared with no constant",
     "read: expr/order of a string",
@@ -2894,18 +2880,11 @@ const GAPS: &[&str] = &[
     "read: expr/a structure as a value (given as anything)",
     // Values compared.
     "read: encoding/cannot write a constant",
-    "read: to_b in an encoding that is worked out",
-    "read: expr/bytes compared with no constant",
-    "read: expr/a computed value compared with bytes (a list of bytes, in a list)",
-    "read: expr/array: min of bytes (one of them being a list)",
-    "read: expr/order of bytes",
     "read: expr/a float that has no name as a value",
-    "read: expr/_sizeof of what has no fixed size",
     "read: expr/array: max of numbers some with a sign and some without",
     "read: expr/number with a sign or without, where which it is is not kept",
     "read: valid/on a float with other than a number written out",
     "read: valid/on a float with an integer of more than 53 bits",
-    "read: valid/on bytes with other than a constant",
     // Where a stream is, when that is asked.
     "read: expr/array or structure in an instance that depends on where the stream is",
     "read: expr/cast in an instance that depends on where the stream is",
@@ -2941,7 +2920,6 @@ const GAPS: &[&str] = &[
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",
     // Values that a plan decides with, and that are not worked out in the data.
-    "read: size of a number of an element, in the data",
     "read: cast to bits, in the data",
     "read: cast of a float, in the data",
     "read: place of a stream after an instance with no position, in the data",
