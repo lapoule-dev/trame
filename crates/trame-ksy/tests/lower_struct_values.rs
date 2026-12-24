@@ -497,13 +497,10 @@ fn a_structure_that_is_handed_is_no_number() {
         refused(&taker("u1", "sized", "p")),
         ["t/one: expr/a structure as a value"]
     );
-    // A parameter of any type is not known to be a structure.
+    // Nor where a value of any type is.
     assert_eq!(
-        refused(&taker("any", "sized", "p.foo")),
-        [
-            "t/one: expr/a structure as a value",
-            "t::taker/q: expr/member of a parameter"
-        ]
+        refused(&taker("any", "sized", "p")),
+        ["t::taker/q: expr/parameter that is not an integer"]
     );
 }
 

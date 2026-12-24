@@ -2445,6 +2445,28 @@ const WHOLES: &[Whole] = &[
         instances: "  w: {value: (f * 2).as<u1>}",
         given: ("w", "3"),
     },
+    // Parameters of any type, which are cast.
+    Whole {
+        name: "number handed as a value of any type",
+        seq: "  - {id: z, type: pa(n)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<u1> == 2}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "structure handed as a value of any type",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<sub>.q == 5}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "structure handed as a value of any type, and not looked at",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2663,27 +2685,6 @@ const LEFT: &[Whole] = &[
         types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[0].m == 23"}], instances: {m: {value: _io.pos}}}"#,
         instances: "",
         given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/parameter that is not an integer",
-        seq: "  - {id: z, type: pa(n)}",
-        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<u1> == 2}]}",
-        instances: "",
-        given: ("z", r#"{"v":122}"#),
-    },
-    Whole {
-        name: "expr/member of a parameter",
-        seq: "  - {id: z, type: pa(sb)}",
-        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<sub>.q == 5}]}",
-        instances: "",
-        given: ("z", r#"{"v":122}"#),
-    },
-    Whole {
-        name: "expr/a structure as a value (given as anything)",
-        seq: "  - {id: z, type: pa(sb)}",
-        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}",
-        instances: "",
-        given: ("z", r#"{"v":122}"#),
     },
     // Values compared.
     // Where a stream is, when that is asked.
@@ -2922,9 +2923,6 @@ const GAPS: &[&str] = &[
     "read: expr/field that is not read yet (asked for through one of two structures of a type)",
     "read: expr/array that is still being read, for a value worked out when it is asked for",
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
-    "read: expr/parameter that is not an integer",
-    "read: expr/member of a parameter",
-    "read: expr/a structure as a value (given as anything)",
     // Values compared.
     // Where a stream is, when that is asked.
     "read: expr/array or structure in an instance that depends on where the stream is",

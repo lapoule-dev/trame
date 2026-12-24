@@ -10,6 +10,7 @@ use crate::plan::Num;
 use crate::prim::{Kind, Prim, bits_named};
 
 use super::Lowerer;
+use super::any::no_copy;
 use super::names::Found;
 use super::paths::{chain, named_in};
 use super::scope::Scope;
@@ -133,7 +134,9 @@ impl Lowerer<'_> {
     pub(super) fn not_cast(&self, from: usize, written: &str) -> Option<String> {
         match self.cast(from, written) {
             Cast::Integer { .. } | Cast::Float { .. } | Cast::Condition | Cast::Type(_) => None,
-            Cast::NotFound => Some("expr/cast to a type that is not found".into()),
+            Cast::NotFound => {
+                no_copy(written).or_else(|| Some("expr/cast to a type that is not found".into()))
+            }
             Cast::Other(name) => Some(format!("expr/cast to {name}")),
         }
     }

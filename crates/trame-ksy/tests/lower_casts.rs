@@ -1062,8 +1062,11 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("body.as<any>.a", "expr/cast to any"),
         ("body.as<struct>[0]", "expr/cast to struct"),
         ("_io.as<io>.a", "expr/cast to io"),
-        ("items.as<two[]>[0].n", "expr/cast to an array"),
-        ("items.as<u1[]>.size", "expr/cast to an array"),
+        (
+            "items.as<two[]>[0].n",
+            "expr/cast to a type that is never read there",
+        ),
+        ("items.as<u1[]>.max", "expr/cast to an array"),
         ("body.as<nope>.a", "expr/cast to a type that is not found"),
         (
             "body.as<one::nope>.a",

@@ -140,7 +140,7 @@ fn a_cast_to_a_number_follows_a_cast_to_a_type() {
     for (value, expected) in [
         ("body.as<one>.b.as<str>", "expr/cast to a string"),
         ("body.as<one>.as<struct>.a", "expr/cast to struct"),
-        ("body.as<two>.list.as<s1[]>[0]", "expr/cast to an array"),
+        ("body.as<two>.list.as<s1[]>.max", "expr/cast to an array"),
         (
             "body.as<one>.as<nope>.a",
             "expr/cast to a type that is not found",

@@ -8,6 +8,7 @@ use crate::model::{Attr, Extent, Size, What};
 use crate::plan::build::{also, call_into, num, set, skip, slot};
 use crate::plan::{Num, Op};
 
+use super::any::no_copy;
 use super::bytes::up_to;
 use super::casts::seen;
 use super::fields::sort;
@@ -38,7 +39,9 @@ impl Lowerer<'_> {
         args: &[Expr],
     ) -> Vec<Op> {
         let Some(callee) = self.find_type(scope.ty, path) else {
-            return vec![self.no(scope, "type/not found")];
+            let construct = path.last().and_then(|name| no_copy(name));
+            let construct = construct.unwrap_or_else(|| "type/not found".into());
+            return vec![self.no(scope, construct)];
         };
         self.called(scope, attr, id, callee, args)
     }

@@ -1,6 +1,7 @@
-//! What a choice of types is as a value, and what a cast gives, by every
-//! engine: the compiled one gives the data that the reference engine gives,
-//! and that data was worked out by hand from the bytes.
+//! What a choice of types is as a value, what a cast gives, and what a
+//! parameter of any type is, by every engine: the compiled one gives the data
+//! that the reference engine gives, and that data was worked out by hand from
+//! the bytes.
 //!
 //! The files of Kaitai's test suite are read from its submodule when it is
 //! there, with descriptions written for this file.
@@ -477,4 +478,129 @@ instances:
             r#"{"a":{"q":1},"l":[{"q":4},{"q":6}],"w":2,"v":"0607","s":9}"#,
         )],
     );
+}
+
+// Parameters of any type.
+
+#[test]
+fn a_type_is_handed_values_of_every_sort() {
+    let source = "
+meta: {id: t, endian: le, encoding: UTF-8}
+seq:
+  - {id: n, type: u1}
+  - {id: s, type: p, size: 3}
+  - {id: a, type: 'shown(n, 1)'}
+  - {id: b, type: 'shown(s, 2)'}
+  - {id: c, type: 'shown(\"k\" + n.to_s, 3)'}
+  - {id: d, type: 'shown(n / 2.0, 4)'}
+  - {id: e, type: 'shown(n == 3, 5)', repeat: expr, repeat-expr: 2}
+types:
+  p: {seq: [{id: q, type: u1}]}
+  shown:
+    params: [{id: of, type: any}, {id: k, type: u1}]
+    seq: [{id: v, type: u1}, {id: next, type: 'last(of)'}]
+    instances:
+      kept: {value: of}
+      sum: {value: v + k}
+      far: {pos: 0, type: u1}
+  last: {params: [{id: of, type: any}], seq: [{id: v, type: u1}]}
+";
+    let rest = |sum: u8, kept: &str| format!(r#""kept":{kept},"sum":{sum},"far":3}}"#);
+    let one = |v: u8, sum: u8, kept: &str| {
+        format!(r#"{{"v":{v},"next":{{"v":{}}},{}"#, v + 1, rest(sum, kept))
+    };
+    let data = [
+        r#"{"n":3,"s":{"q":7},"a":"#,
+        &one(10, 11, "3"),
+        r#","b":"#,
+        &one(12, 14, r#"{"path":"s"}"#),
+        r#","c":"#,
+        &one(14, 17, r#""k3""#),
+        r#","d":"#,
+        &one(16, 20, "1.5"),
+        r#","e":["#,
+        &one(18, 23, "true"),
+        ",",
+        &one(20, 25, "true"),
+        "]}",
+    ];
+    gives(
+        source,
+        &[(
+            b"\x03\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15",
+            &data.concat(),
+        )],
+    );
+}
+
+#[test]
+fn what_is_done_with_a_value_of_any_type_is_what_is_done_with_it() {
+    let source = "
+meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
+  - {id: s, type: p, size: 2}
+  - {id: a, type: sized(n)}
+  - {id: b, type: seen(s)}
+types:
+  p: {seq: [{id: q, type: u1}]}
+  sized:
+    params: [{id: of, type: any}]
+    seq: [{id: v, size: of.as<u1>}]
+    instances: {twice: {value: of.as<u1> * 2}, half: {value: of.as<f4> / 2}}
+  seen:
+    params: [{id: of, type: any}]
+    seq: [{id: v, size: of.as<p>.q}]
+    instances:
+      inner: {io: of.as<struct>._io, pos: 1, type: u1}
+      q: {value: of.as<p>.q}
+";
+    gives(
+        source,
+        &[
+            (
+                b"\x01\x02\x09abc",
+                concat!(
+                    r#"{"n":1,"s":{"q":2},"a":{"v":"61","twice":2,"half":0.5},"#,
+                    r#""b":{"v":"6263","inner":9,"q":2}}"#,
+                ),
+            ),
+            (b"\x04\x02\x09abc", "no match"),
+        ],
+    );
+}
+
+#[test]
+fn the_chunks_of_a_file_are_handed_as_values_of_any_type() {
+    let Some(input) = of_the_suite("switch_tlv.bin") else {
+        return;
+    };
+    // A code, a size and that many bytes: two names, then entries, then
+    // times, then a chunk of no bytes that ends the file.
+    let source = "
+meta: {id: t, endian: le, encoding: UTF-8}
+seq:
+  - {id: chunks, type: chunk, repeat: until, repeat-until: _.size == 0}
+  - {id: names, type: 'told(chunks[0].body)'}
+  - {id: size, type: 'told(chunks[1].size)'}
+types:
+  chunk:
+    seq:
+      - {id: code, type: u1}
+      - {id: size, type: u4}
+      - {id: body, size: size, type: {switch-on: code, cases: {0x11: meta, _: raw}}}
+  meta: {seq: [{id: title, type: strz}, {id: author, type: strz}]}
+  raw: {seq: [{id: rest, size-eos: true}]}
+  told:
+    params: [{id: of, type: any}]
+    instances: {given: {value: of}}
+";
+    let data = agreed(&parsers(source), &input);
+    let start = concat!(
+        r#"{"chunks":[{"code":17,"size":9,"body":{"title":"Stuff","author":"Me"}},"#,
+        r#"{"code":34,"size":12,"body":{"rest":"414141414242424243434343"}},"#,
+    );
+    assert!(data.starts_with(start), "{data}");
+    let end = r#","names":{"given":{"path":"chunks/0/body"}},"size":{"given":12}}"#;
+    assert!(data.ends_with(end), "{data}");
 }

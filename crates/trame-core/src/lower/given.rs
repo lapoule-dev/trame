@@ -579,7 +579,12 @@ fn takes(param: &Param) -> String {
 
 /// The type of a parameter as a description declares it.
 fn declared(param: &Param) -> String {
-    let (mut ty, mut arrays) = (param.ty.as_ref(), 0);
+    name_of(param.ty.as_ref())
+}
+
+/// The name of a type of values, as a description writes it.
+pub(super) fn name_of(mut ty: Option<&ValueType>) -> String {
+    let mut arrays = 0;
     while let Some(ValueType::Array(of)) = ty {
         (ty, arrays) = (Some(&**of), arrays + 1);
     }
