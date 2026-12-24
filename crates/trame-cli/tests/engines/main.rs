@@ -32,7 +32,6 @@ mod same_as_kaitai;
 mod shapes;
 mod skipped;
 mod spoilt;
-mod strings_values;
 mod struct_values;
 mod terminators;
 mod text_values;

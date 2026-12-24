@@ -3,6 +3,7 @@
 //! in Python says, and that a plan did not find so.
 
 use trame_testing::engines::read;
+use trame_testing::inputs::long;
 
 /// Fields, the bytes they are read from, and a condition that holds then.
 const HOLD: &[(&str, &[u8], &str)] = &[
@@ -58,6 +59,27 @@ seq:
             assert!(!read_by(&radix, past), "{radix}");
             assert!(!read_by(&radix, &format!("-{past}0")), "{radix}");
             assert!(!read_by(&radix, &"1".repeat(65)), "{radix}");
+        }
+    }
+}
+
+#[test]
+fn a_number_is_held_to_each_thing_that_valid_says() {
+    for (valid, kept) in [
+        ("5", &[5][..]),
+        ("{min: 5}", &[5, 6, 7]),
+        ("{max: 5}", &[3, 4, 5]),
+        ("{min: 4, max: 5}", &[4, 5]),
+        ("{any-of: [4, 6, 3]}", &[3, 4, 6]),
+        ("{expr: _ != 5}", &[3, 4, 6, 7]),
+    ] {
+        for ty in ["u1", "s8", "u8"] {
+            let source = format!(
+                "{{meta: {{id: t, endian: le}}, seq: [{{id: v, type: {ty}, valid: {valid}}}]}}"
+            );
+            let held = |value: &u8| read(&source, &long(&[*value])) != "no match";
+            let found: Vec<u8> = (3..8).filter(held).collect();
+            assert_eq!(found, kept, "{source}");
         }
     }
 }

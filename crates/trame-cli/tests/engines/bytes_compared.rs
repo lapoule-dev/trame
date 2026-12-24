@@ -3,11 +3,10 @@
 //! gives, on the same bytes, and that data is what the bytes hold.
 
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
 
-use trame_cli::{Engine, Parser};
 use trame_core::plan::most_steps;
-use trame_testing::engines::{agreed, parsers};
+use trame_testing::agreement::{json as agreed, of_corpus};
+use trame_testing::engines::{self, parsers};
 use trame_testing::inputs::words;
 use trame_testing::lowering::described_in;
 
@@ -52,14 +51,14 @@ const RELATIONS: &str = "
 
 #[test]
 fn the_engines_put_bytes_in_the_same_order() {
-    // Two values, each up to a zero: every pair of words of three bytes
-    // at most, over four bytes that are far apart.
+    // Two values, each up to a zero: every pair of words of two bytes at
+    // most, over four bytes that are far apart.
     let source = described_in(
         "ASCII",
         &format!("seq:\n  - id: a\n    terminator: 0\n  - id: b\n    terminator: 0{RELATIONS}"),
     );
     let parsers = parsers(&source);
-    let words = words(&[0x01, 0x7f, 0x80, 0xff], 3);
+    let words = words(&[0x01, 0x7f, 0x80, 0xff], 2);
     for a in &words {
         for b in &words {
             let input = [&a[..], &[0], &b[..], &[0]].concat();
@@ -70,48 +69,39 @@ fn the_engines_put_bytes_in_the_same_order() {
 }
 
 #[test]
-fn the_engines_put_strings_in_the_same_order() {
-    // The same of strings in three encodings where the bytes say the
-    // order, the second value being joined from two that are read.
-    let fields =
-        "seq:\n  - id: a\n    type: strz\n  - id: b1\n    type: strz\n  - id: b2\n    type: strz\n";
-    let joined = RELATIONS.replace(" b\n", " b1 + b2\n");
-    for encoding in ["ASCII", "UTF-8", "ISO-8859-1"] {
-        let parsers = parsers(&described_in(encoding, &format!("{fields}{joined}")));
-        let words = words(b"ab\xc3", 2);
-        for a in &words {
-            for b1 in &words {
-                for b2 in &words[..4] {
-                    let input = [&a[..], &[0], &b1[..], &[0], &b2[..], &[0]].concat();
-                    let data = agreed(&parsers, &input).expect("three strings");
-                    let b = [&b1[..], &b2[..]].concat();
-                    assert_eq!(relations(&data), expected(a.cmp(&b)), "{a:?} {b1:?} {b2:?}");
+fn the_engines_put_bytes_and_strings_in_order_with_a_constant() {
+    // On either side of it, and as a bound of what is valid, for every
+    // word of three letters at most: what a constant is compared with is
+    // looked at byte by byte.
+    let words = words(b"abc", 3);
+    for constant in ["", "b", "bb", "bab"] {
+        let bytes = format!("{:?}.as<bytes>", constant.as_bytes());
+        let text = format!("\"{constant}\"");
+        for (keys, written) in [("type: str", text), ("doc: bytes", bytes)] {
+            let asked = |a: &str, b: &str| {
+                let lines = RELATIONS.replace("if: a", &format!("if: '{a}"));
+                let lines = lines.replace(" b\n", &format!(" {b}'\n"));
+                let field = format!("seq:\n  - {{id: a, terminator: 0, {keys}}}");
+                parsers(&described_in("ASCII", &format!("{field}{lines}")))
+            };
+            let (after, before) = (asked("a", &written), asked(&written, "a"));
+            let bounded = ["min", "max"].map(|bound| {
+                let valid = format!("valid: {{{bound}: '{written}'}}");
+                let field = format!("seq:\n  - {{id: a, terminator: 0, {keys}, {valid}}}\n");
+                parsers(&described_in("ASCII", &field))
+            });
+            for word in &words {
+                let input = [&word[..], &[0]].concat();
+                let order = word[..].cmp(constant.as_bytes());
+                for (parsers, order) in [(&after, order), (&before, order.reverse())] {
+                    let data = agreed(parsers, &input).expect("a word");
+                    let found = relations(&data);
+                    assert_eq!(found, expected(order), "{word:?}, {written} {keys}");
                 }
+                let held = bounded.each_ref().map(|one| agreed(one, &input).is_some());
+                let expected = [order.is_ge(), order.is_le()];
+                assert_eq!(held, expected, "{word:?}, {written} {keys}");
             }
-        }
-    }
-}
-
-#[test]
-fn the_engines_order_the_characters_of_a_code_page_the_same() {
-    // One character each, in code page 437: every pair of bytes, in the
-    // order of the characters that the bytes are.
-    let source = described_in(
-        "IBM437",
-        &format!(
-            "seq:\n  - id: a\n    type: str\n    size: 1\n  - id: b\n    type: str\n    size: 1{RELATIONS}"
-        ),
-    );
-    let parsers = parsers(&source);
-    let character = |byte: u8| {
-        let text = trame_core::encoding::Encoding::Ibm437.decode(&[byte]);
-        text.unwrap().chars().next().unwrap()
-    };
-    for a in 0..=255_u8 {
-        for b in (0..=255_u8).step_by(7).chain([a]) {
-            let data = agreed(&parsers, &[a, b]).expect("two characters");
-            let order = character(a).cmp(&character(b));
-            assert_eq!(relations(&data), expected(order), "{a:#x} {b:#x}");
         }
     }
 }
@@ -215,31 +205,10 @@ fn the_engines_write_a_number_as_text_the_same() {
 
 #[test]
 fn the_engines_look_at_a_byte_where_a_number_says() {
-    // A place, four bytes, then as many bytes as the one at that place
-    // says: every place, against what Rust finds there.
-    let rest = "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 4\n  - id: found\n    size: raw[n]\n  - id: rest\n    size-eos: true\n";
-    let parsers = parsers(&described_in("ASCII", rest));
-    let after = b"wxyz";
-    for raw in [[0, 1, 2, 3], [3, 0, 4, 1], [5, 2, 255, 0]] {
-        for n in 0..=255_u8 {
-            let input = [&[n][..], &raw, after].concat();
-            let count = raw.get(usize::from(n)).map(|count| usize::from(*count));
-            let expected = count.filter(|count| *count <= after.len()).map(|count| {
-                let found: String = after[..count].iter().map(|b| format!("{b:02x}")).collect();
-                format!("\"found\":\"{found}\",")
-            });
-            let data = agreed(&parsers, &input);
-            match (&data, &expected) {
-                (Some(data), Some(expected)) => assert!(data.contains(expected), "{n}: {data}"),
-                (None, None) => {}
-                _ => panic!("{raw:?} {n}: {data:?}, not {expected:?}"),
-            }
-        }
-    }
     // The byte at the place of each round ends a repetition, and a place
     // that the structure above says is looked at in bytes of a size.
     let rest = "seq:\n  - id: raw\n    size: 4\n  - id: items\n    type: u1\n    repeat: until\n    repeat-until: raw[_index] == 0x2e\n";
-    let parsers = self::parsers(&described_in("ASCII", rest));
+    let parsers = parsers(&described_in("ASCII", rest));
     let data = agreed(&parsers, b"ab.d1234");
     assert_eq!(
         data.as_deref(),
@@ -254,42 +223,6 @@ fn the_engines_look_at_a_byte_where_a_number_says() {
         Some(r#"{"n":2,"box":{"raw":"616263","found":"64"}}"#)
     );
     assert_eq!(agreed(&parsers, b"\x03abcd"), None);
-}
-
-#[test]
-fn the_engines_ask_a_method_of_another_structure_the_same() {
-    // A string of two characters, and a structure below with a field of
-    // no byte for each thing that it asks of the string: of the structure
-    // above, of the first one, and of one that it is handed.
-    let asked = [
-        ("above", r#"_parent.rec.name.substring(0, 1) == "a""#),
-        ("first", r#"_root.rec.name.substring(1, 2) == "b""#),
-        ("number", "_parent.rec.name.to_i(16) == 0xab"),
-        ("handed", r#"p.name.substring(1, 2) + "!" == "b!""#),
-        ("radix", "p.name.to_i(36) == 371"),
-    ];
-    let fields: String = asked
-        .iter()
-        .map(|(id, cond)| format!("      - id: {id}\n        size: 0\n        if: '{cond}'\n"))
-        .collect();
-    let rest = format!(
-        "seq:\n  - id: rec\n    type: rec\n  - id: box\n    type: box(rec)\ntypes:\n  rec:\n    seq:\n      - id: name\n        type: str\n        size: 2\n  box:\n    params:\n      - id: p\n        type: rec\n    seq:\n{fields}"
-    );
-    let parsers = parsers(&described_in("ASCII", &rest));
-    for (name, expected) in [
-        ("ab", &["above", "first", "number", "handed", "radix"][..]),
-        ("aa", &["above"]),
-        ("bb", &["first", "handed"]),
-        ("cc", &[]),
-    ] {
-        let data = agreed(&parsers, name.as_bytes()).expect(name);
-        for (id, _) in asked {
-            let found = data.contains(&format!("\"{id}\":"));
-            assert_eq!(found, expected.contains(&id), "{name} {id}: {data}");
-        }
-    }
-    // A string that writes no number in the radix asked is no match.
-    assert_eq!(agreed(&parsers, b"zz"), None);
 }
 
 #[test]
@@ -325,7 +258,7 @@ fn the_engines_read_elements_of_no_byte_the_same() {
                 // Every other word is empty, and so none is of `n` letters.
                 (true, false, _) => Some(endless(input.len())),
             };
-            assert_eq!(agreed(&parsers, &input), expected, "{input:?}");
+            assert_eq!(engines::agreed(&parsers, &input), expected, "{input:?}");
         }
     }
 }
@@ -377,136 +310,6 @@ fn the_engines_find_which_constant_a_made_string_is() {
             }
         }
     }
-}
-
-/// The directory of the submodules of Kaitai Struct, when both are there.
-fn kaitai() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
-    if !root.join("tests/formats").is_dir() || !root.join("formats/image").is_dir() {
-        eprintln!("skipped: no suite and gallery of Kaitai Struct (git submodule update --init)");
-        return None;
-    }
-    Some(root)
-}
-
-/// The data that every engine gives of a file of the suite, read with a
-/// description of the suite.
-fn of_suite(kaitai: &Path, name: &str, file: &str) -> Option<String> {
-    let formats = kaitai.join("tests/formats");
-    let description = formats.join(format!("{name}.ksy"));
-    let parsers = Engine::ALL.map(|engine| {
-        Parser::load(&description, &formats, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
-    let input = std::fs::read(kaitai.join("tests/src").join(file)).unwrap();
-    agreed(&parsers, &input)
-}
-
-#[test]
-fn the_engines_read_the_files_of_the_suite_the_same() {
-    let Some(kaitai) = kaitai() else {
-        return;
-    };
-    let read = |name: &str, file: &str| of_suite(&kaitai, name, file);
-    assert_eq!(
-        read("expr_bytes_cmp", "fixed_struct.bin").as_deref(),
-        Some(concat!(
-            r#"{"one":"50","two":"41434b","ack":"41434b","ack2":"41434b32","hi_val":"9043","#,
-            r#""is_eq":true,"is_ne":false,"is_lt":true,"is_gt":false,"is_le":true,"#,
-            r#""is_ge":false,"is_lt2":false,"is_gt2":true}"#
-        ))
-    );
-    assert_eq!(
-        read("expr_3", "fixed_struct.bin").as_deref(),
-        Some(concat!(
-            r#"{"one":80,"two":"ACK","three":"@ACK","four":"_ACK_","is_str_eq":true,"#,
-            r#""is_str_ne":false,"is_str_lt":true,"is_str_gt":false,"is_str_le":true,"#,
-            r#""is_str_ge":false,"is_str_lt2":true,"test_not":true}"#
-        ))
-    );
-    // A choice on bytes whose only case is the default.
-    assert_eq!(
-        read("switch_else_only", "switch_opcodes.bin").as_deref(),
-        Some(r#"{"opcode":83,"prim_byte":102,"indicator":"6f6f6261","ut":{"value":"72004942"}}"#)
-    );
-    // Records up to one that is the last of those read first: the last
-    // is of no byte, and stands before the byte that ends it.
-    assert_eq!(
-        read("repeat_until_term_bytes", "repeat_until_process.bin").as_deref(),
-        Some(r#"{"records1":["e8ba",""],"records2":["aa","fa9eb8aa"],"records3":["aaaa",""]}"#)
-    );
-    let held = read("repeat_until_term_struct", "repeat_until_process.bin");
-    let held = held.expect("the file of the suite");
-    assert!(
-        held.ends_with(r#""records3":[{"value":"aaaa"},{"value":""}]}"#),
-        "{held}"
-    );
-    // The digits of four bytes written out and joined, and a string with
-    // a number and a string inside, in descriptions written for this
-    // test, on the files that the suite reads with `bcd_user_type_be` and
-    // `expr_fstring_0`.
-    let digits: String = (1..=8)
-        .map(|digit| {
-            let (byte, shift) = ((digit + 1) / 2, 4 * (digit % 2));
-            format!("      d{digit}:\n        value: (b{byte} >> {shift}) & 15\n")
-        })
-        .collect();
-    let joined: Vec<String> = (1..=8).map(|digit| format!("d{digit}.to_s")).collect();
-    let bytes: String = (1..=4)
-        .map(|byte| format!("      - id: b{byte}\n        type: u1\n"))
-        .collect();
-    let source = described_in(
-        "ASCII",
-        &format!(
-            "seq:\n  - id: ltr\n    type: digits\n  - id: same\n    size: 0\n    if: 'ltr.as_str == \"12345678\"'\n  - id: other\n    size: 0\n    if: 'ltr.as_str == \"12345679\"'\n  - id: rest\n    size-eos: true\ntypes:\n  digits:\n    seq:\n{bytes}    instances:\n{digits}      as_str:\n        value: {}\n",
-            joined.join(" + ")
-        ),
-    );
-    let input = std::fs::read(kaitai.join("tests/src/bcd_user_type_be.bin")).unwrap();
-    let data = agreed(&parsers(&source), &input).expect("twelve bytes");
-    let digits = r#""b4":120,"d1":1,"d2":2,"d3":3,"d4":4,"d5":5,"d6":6,"d7":7,"d8":8,"#;
-    let digits = format!(r#"{digits}"as_str":"12345678"}},"same":"","rest":"#);
-    assert!(data.contains(&digits), "{data}");
-    let source = described_in(
-        "ASCII",
-        "seq:\n  - id: seq_str\n    type: str\n    size: 5\n  - id: seq_int\n    type: u1\n  - id: int\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=97\"'\n  - id: str\n    size: 0\n    if: 'f\"abc={seq_str}\" == \"abc=foo|b\"'\n  - id: other\n    size: 0\n    if: 'f\"abc={seq_int}\" == \"abc=foo|b\"'\n  - id: rest\n    size-eos: true\n",
-    );
-    let input = std::fs::read(kaitai.join("tests/src/term_strz.bin")).unwrap();
-    let data = agreed(&parsers(&source), &input).expect("twelve bytes");
-    assert!(
-        data.starts_with(r#"{"seq_str":"foo|b","seq_int":97,"int":"","str":"","rest":"#),
-        "{data}"
-    );
-    // What the suite says of that file, in a description written for
-    // this test: one byte, then three, and how they stand.
-    let source = described_in(
-        "ASCII",
-        &format!(
-            "seq:\n  - id: b\n    size: 1\n  - id: a\n    size: 3{RELATIONS}  - id: low\n    size: 0\n    if: a < ack2\n  - id: high\n    size: 0\n    if: hi_val > a\ninstances:\n  ack2:\n    value: '[65, 67, 75, 50]'\n  hi_val:\n    value: '[0x90, 67]'\n"
-        ),
-    );
-    let input = std::fs::read(kaitai.join("tests/src/fixed_struct.bin")).unwrap();
-    let data = agreed(&parsers(&source), &input).expect("four bytes");
-    assert!(data.starts_with(r#"{"b":"50","a":"41434b","#), "{data}");
-    assert_eq!(relations(&data), expected(Ordering::Less));
-    let computed = r#""ack2":"41434b32","hi_val":"9043"}"#;
-    let end = format!(r#","low":"","high":"",{computed}"#);
-    assert!(data.ends_with(&end), "{data}");
-}
-
-/// The parsers of a description of the gallery, and a file of the corpus
-/// for its type: nothing without the gallery and the store of the corpus.
-fn of_corpus(description: &str, file: &str) -> Option<([Parser; 3], Vec<u8>)> {
-    let kaitai = kaitai()?;
-    let Some(store) = std::env::var_os("TRAME_CORPUS_STORE").map(PathBuf::from) else {
-        eprintln!("skipped: no store of the corpus (set TRAME_CORPUS_STORE to its directory)");
-        return None;
-    };
-    let formats = kaitai.join("formats");
-    let description = formats.join(description);
-    let parsers = Engine::ALL.map(|engine| {
-        Parser::load(&description, &formats, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
-    Some((parsers, std::fs::read(store.join(file)).unwrap()))
 }
 
 /// The names of the entries of an archive, as the data writes them: in

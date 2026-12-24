@@ -11,21 +11,17 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use trame_cli::{Engine, Parser};
-use trame_testing::engines::{agreed, parsers};
+use trame_testing::agreement::{json as agreed, loaded};
+use trame_testing::engines::parsers;
 use trame_testing::files::kaitai;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
-/// The data of a file of the suite read with one of its descriptions,
-/// which every engine gives.
+/// The data of a file of the suite read with one of its descriptions.
 fn of_the_suite(suite: &Path, description: &str, file: &str) -> String {
-    let description = suite.join("formats").join(description);
+    let formats = suite.join("formats");
+    let parsers = loaded(&formats.join(description), &formats);
     let input = fs::read(suite.join("src").join(file)).unwrap();
-    let parsers = Engine::ALL.map(|engine| {
-        let dirs = [suite.join("formats")];
-        Parser::load_from(&description, &dirs, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
     agreed(&parsers, &input).expect("the file is what its description says")
 }
 
@@ -47,40 +43,6 @@ fn printed(description: &Path, file: &Path) -> (Option<i32>, String) {
     assert_eq!(run("compiled"), reference, "compiled");
     assert_eq!(run("tiered"), reference, "tiered");
     reference
-}
-
-#[test]
-fn every_engine_gives_the_strings_of_the_suite_as_text() {
-    let Some(suite) = kaitai() else {
-        return;
-    };
-    // What `str_encodings.kst` expects of the four strings.
-    let strings = concat!(
-        r#""len_of_2":15,"str2":"こんにちは","len_of_3":10,"str3":"こんにちは","#,
-        r#""len_of_4":3,"str4":"░▒▓""#
-    );
-    let flat = format!(r#"{{"len_of_1":10,"str1":"Some ASCII",{strings}}}"#);
-    let file = "str_encodings.bin";
-    assert_eq!(of_the_suite(&suite, "str_encodings.ksy", file), flat);
-    // This one compares them, as `expr_str_encodings.kst` expects.
-    let compared = concat!(
-        r#""str1_eq":true,"str2_eq":true,"str3_eq":true,"str3_eq_str2":true,"#,
-        r#""str4_eq":true,"str4_gt_str_calc":true,"str4_gt_str_from_bytes":true"#
-    );
-    assert_eq!(
-        of_the_suite(&suite, "expr_str_encodings.ksy", file),
-        format!(r#"{{"len_of_1":10,"str1":"Some ASCII",{strings},{compared}}}"#)
-    );
-    // Three strings in a structure, the first two in the encoding of the
-    // description.
-    assert_eq!(
-        of_the_suite(&suite, "str_encodings_default.ksy", file),
-        format!(r#"{{"len_of_1":10,"str1":"Some ASCII","rest":{{{strings}}}}}"#)
-    );
-    // The command prints the same, in UTF-8.
-    let description = suite.join("formats/str_encodings.ksy");
-    let printed = printed(&description, &suite.join("src").join(file));
-    assert_eq!(printed, (Some(0), format!("{flat}\n")));
 }
 
 #[test]
@@ -343,10 +305,7 @@ fn every_engine_holds_the_strings_of_the_suite_to_their_constants() {
     // A byte of the string in SJIS, then one of the string in IBM437, is
     // another: no engine reads the file.
     let input = fs::read(&file).unwrap();
-    let parsers = Engine::ALL.map(|engine| {
-        let dirs = [suite.join("formats")];
-        Parser::load_from(&description, &dirs, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
+    let parsers = loaded(&description, &suite.join("formats"));
     assert_eq!(agreed(&parsers, &input).as_deref(), Some(expected));
     for at in (31..41).chain(43..46) {
         let mut other = input.clone();

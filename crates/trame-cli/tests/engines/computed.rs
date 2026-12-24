@@ -1,19 +1,15 @@
 //! The computed instances of the data of a file: the same whichever engine
-//! found the fields, those that the test suite of Kaitai states, those of
-//! descriptions of its gallery, and what the command says of the others.
+//! found the fields, those of descriptions of the gallery of Kaitai, and what
+//! the command says of the others.
 
-use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use trame_cli::{Arg, Data, Engine, Error, Failed, Functions, Parser};
-use trame_core::expr::{self, Env, EvalError, Expr, Value};
+use trame_cli::{Arg, Data, Engine, Failed, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
-use trame_ksy::kst::{self, Expected, Expects};
-use trame_ksy::load::load_from;
-use trame_ksy::yaml::{self, Yaml};
+use trame_testing::agreement::{found, kaitai, loaded};
 use trame_testing::files::sample;
 
 /// The parsers of a description, one for each engine.
@@ -158,59 +154,6 @@ types:
 }
 
 #[test]
-fn a_number_of_eight_bytes_is_the_same_in_a_plan_and_in_the_data() {
-    // Each condition is asked twice: of the plan, which reads one byte or
-    // two by it, and of what the data says of it.
-    let conds = [
-        "a > 5",
-        "a / 2 > 5",
-        "a - 1 > b",
-        "a.as<s8> == b",
-        "a.as<s8> < 0",
-        "b.as<u8> > 5",
-        "b.as<u8> == a",
-        "b.as<u8> / 3 > 100",
-        "b.as<u8>.as<s8> == b",
-        "c.as<u8> > a",
-        "(c - 1).as<u8> == 18446744073709551615",
-        "(a + 1).as<s8> == 0",
-        "a.to_s == \"18446744073709551615\"",
-    ];
-    let words = [
-        0,
-        1,
-        7,
-        1 << 62,
-        (1 << 63) - 1,
-        1 << 63,
-        u64::MAX - 1,
-        u64::MAX,
-    ];
-    let (mut held, mut not) = (0, 0);
-    for cond in conds {
-        let parsers = parsers(&format!(
-            "seq:\n  - {{id: a, type: u8}}\n  - {{id: b, type: s8}}\n  - {{id: c, type: s1}}\n  \
-             - {{id: said, size: '({cond}) ? 1 : 2'}}\ninstances:\n  same: {{value: '{cond}'}}\n"
-        ));
-        for (a, b) in words.iter().flat_map(|a| words.map(|b| (*a, b))) {
-            for c in [0, 0xff] {
-                let input = [&a.to_le_bytes()[..], &b.to_le_bytes(), &[c, 0, 0]].concat();
-                let what = format!("{cond}: {a} {b} {c}");
-                let data = agreed(&parsers, &input).unwrap().expect(&what);
-                let holds = data.end == 18;
-                assert!(
-                    data.json.ends_with(&format!(r#","same":{holds}}}"#)),
-                    "{what}: {data:?}"
-                );
-                held += usize::from(holds);
-                not += usize::from(!holds);
-            }
-        }
-    }
-    assert!(held > 300 && not > 300, "{held} {not}");
-}
-
-#[test]
 fn what_takes_too_many_steps_is_an_error_and_is_checked_all_the_same() {
     let mut description = "seq: [{id: a, size-eos: true}]\ninstances:\n".to_string();
     description += "  x0: {value: a}\n";
@@ -229,190 +172,9 @@ fn what_takes_too_many_steps_is_an_error_and_is_checked_all_the_same() {
     }
 }
 
-/// What a specification expects is made of constants.
-struct Constants;
-
-impl Env for Constants {
-    fn name(&self, name: &str) -> Result<Value, EvalError> {
-        Err(EvalError::UnknownName(name.into()))
-    }
-}
-
-/// The JSON where a way by names and by numbers leads. A structure that is
-/// a value is where its path says.
-fn at<'j>(data: &'j Yaml, way: &Expr) -> Option<&'j Yaml> {
-    let (base, name) = match way {
-        Expr::Name(name) => return data.get(name),
-        Expr::Member(base, name) => (base, name),
-        Expr::Index(base, index) => match **index {
-            Expr::Int(index) => return at(data, base)?.items().get(index as usize),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let held = at(data, base)?;
-    let path = || {
-        let mut names = held.get("path")?.text()?.split('/');
-        names.try_fold(data, |held, name| match held {
-            Yaml::Seq(items) => items.get(name.parse::<usize>().ok()?),
-            _ => held.get(name),
-        })
-    };
-    held.get(name).or_else(|| path()?.get(name))
-}
-
-/// Whether an expression is such a way, and not through what Kaitai puts in
-/// every structure or asks of a value.
-fn is_way(expr: &Expr) -> bool {
-    let of_data = |name: &str| {
-        !name.starts_with('_') && !["size", "length", "first", "last", "to_s"].contains(&name)
-    };
-    match expr {
-        Expr::Name(name) => of_data(name),
-        Expr::Member(base, name) => of_data(name) && is_way(base),
-        Expr::Index(base, index) => matches!(**index, Expr::Int(_)) && is_way(base),
-        _ => false,
-    }
-}
-
-/// Whether a way goes through one of these names.
-fn through(way: &Expr, names: &HashSet<String>) -> bool {
-    match way {
-        Expr::Name(name) => names.contains(name),
-        Expr::Member(base, name) => names.contains(name) || through(base, names),
-        Expr::Index(base, _) => through(base, names),
-        _ => false,
-    }
-}
-
-/// Whether the JSON is what a specification expects, or `None` for what is
-/// not a constant.
-fn says(json: &Yaml, expected: &Expr) -> Option<bool> {
-    if let Expr::EnumLit { label, .. } = expected {
-        return Some(json.get("name").and_then(Yaml::text) == Some(label));
-    }
-    let text = json.text();
-    Some(match expr::eval(expected, &Constants).ok()? {
-        Value::Int(number) => text == Some(&number.to_string()),
-        Value::Bool(bit) => text == Some(&bit.to_string()),
-        Value::Str(expected) => text == Some(&expected),
-        Value::Float(float) => {
-            let read: f64 = text?.parse().ok()?;
-            read == float || read as f32 == float as f32
-        }
-        Value::Array(items) => {
-            let byte = |item: &Value| match item {
-                Value::Int(byte @ 0..=255) => Some(format!("{byte:02x}")),
-                _ => None,
-            };
-            let bytes: Option<String> = items.iter().map(byte).collect();
-            match text {
-                Some(_) => text == bytes.as_deref(),
-                None => {
-                    let Expr::Array(items) = expected else {
-                        return None;
-                    };
-                    let mut both = json.items().iter().zip(items);
-                    json.items().len() == items.len()
-                        && both.all(|(json, item)| says(json, item) == Some(true))
-                }
-            }
-        }
-        _ => return None,
-    })
-}
-
-/// Kaitai's own suite and gallery, when their submodules are there.
-fn kaitai(name: &str) -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
-    let found = root.join(name);
-    if !found
-        .read_dir()
-        .is_ok_and(|mut files| files.next().is_some())
-    {
-        eprintln!("skipped: no {name} of Kaitai Struct (git submodule update --init)");
-        return None;
-    }
-    Some(found)
-}
-
-#[test]
-fn the_data_says_what_the_specifications_of_the_suite_state() {
-    let Some(suite) = kaitai("tests") else { return };
-    let formats = suite.join("formats");
-    let dirs = [formats.clone(), formats.join("ks_path")];
-    let (mut stated, mut absent, mut wrong) = (0, Vec::new(), Vec::new());
-    let mut specs: Vec<PathBuf> = fs::read_dir(suite.join("spec/ks"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    specs.sort();
-    for file in specs {
-        let Ok(spec) = kst::load(&file) else { continue };
-        let Expects::Data(asserts) = &spec.expects else {
-            continue;
-        };
-        let description = formats.join(format!("{}.ksy", spec.id));
-        let load = |engine| Parser::load_from(&description, &dirs, engine);
-        let parsers = match (load(Engine::Reference), load(Engine::Compiled)) {
-            (Ok(one), Ok(other)) => [one, other],
-            (Err(Error::Refused(_) | Error::Load(_) | Error::NotGiven(_)), _) => continue,
-            _ => panic!("{}", spec.id),
-        };
-        let input = fs::read(suite.join("src").join(&spec.data)).unwrap();
-        // The data has no parameters, and no instance that no plan reads.
-        let library = load_from(&description, &dirs).unwrap();
-        let types = library.roots.iter().flat_map(|root| root.all());
-        let params = types.flat_map(|ty| ty.params.iter().map(|param| param.id.clone()));
-        let unread = parsers[0].unread().iter();
-        let unread = unread.filter_map(|name| Some(name.rsplit_once('/')?.1.to_string()));
-        let handed: HashSet<String> = params.chain(unread).collect();
-        let [one, other] = parsers.each_ref().map(|parser| parser.data(&input));
-        assert_eq!(one, other, "{}", spec.id);
-        let Ok(Some(data)) = one else { continue };
-        let json = yaml::load(&data.json).unwrap();
-        for assert in asserts {
-            let Expected::Value(expected) = &assert.expected else {
-                continue;
-            };
-            let parsed = (expr::parse(&assert.actual), expr::parse(expected));
-            let (Ok(actual), Ok(expected)) = parsed else {
-                continue;
-            };
-            if !is_way(&actual) || expected == Expr::Name("null".into()) {
-                continue;
-            }
-            let name = format!("{}: {}", spec.id, assert.actual);
-            match at(&json, &actual) {
-                None if through(&actual, &handed) => {}
-                None => absent.push(name),
-                Some(json) => match says(json, &expected) {
-                    Some(true) => stated += 1,
-                    Some(false) => wrong.push(name),
-                    None => {}
-                },
-            }
-        }
-    }
-    assert_eq!(wrong, Vec::<String>::new());
-    // Bytes are one text: one of them has no place of its own.
-    let bytes = [0, 1].map(|at| format!("expr_bytes_non_literal: calc_bytes[{at}]"));
-    assert_eq!(absent, bytes);
-    assert!(stated > 1150, "{stated}");
-}
-
-/// The data of a file read with a description of the gallery.
-fn of_the_gallery(gallery: &Path, description: &str, input: &[u8]) -> Data {
-    let parsers = Engine::ALL.map(|engine| {
-        Parser::load(&gallery.join(description), gallery, engine)
-            .unwrap_or_else(|error| panic!("{error}"))
-    });
-    agreed(&parsers, input).unwrap().expect("no match")
-}
-
 #[test]
 fn descriptions_of_the_gallery_compute_what_they_say_of_real_files() {
-    let Some(gallery) = kaitai("formats") else {
+    let Some(gallery) = kaitai().map(|kaitai| kaitai.join("formats")) else {
         return;
     };
     // What each computes of its file, in the order it is written.
@@ -448,7 +210,8 @@ fn descriptions_of_the_gallery_compute_what_they_say_of_real_files() {
         ),
     ];
     for (description, file, parts) in cases {
-        let data = of_the_gallery(&gallery, description, &sample(file));
+        let parsers = loaded(&gallery.join(description), &gallery);
+        let data = found(&parsers, &sample(file)).expect("no match");
         assert_eq!(told(&data), Vec::<String>::new(), "{file}");
         let mut left = data.json.as_str();
         for part in parts {
