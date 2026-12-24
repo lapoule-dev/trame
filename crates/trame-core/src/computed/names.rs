@@ -676,7 +676,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
 
     fn size_of_named(&self, named: &Expr) -> Option<Evaluated> {
         // Whoever looks at the data asks the size of what was read.
-        let size = || self.size(self.values.sizes().of(self.from(), named));
+        let size = || self.size(self.values.sizes().of(self.from(), None, named));
         (!self.said).then(size)
     }
 

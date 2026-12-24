@@ -369,3 +369,75 @@ fn bytes_have_to_be_what_a_list_says() {
         assert_eq!(read(&parsers, &file(wrong)), "no match", "{valid}");
     }
 }
+
+/// The size of what an expression names is that of its type: nothing is read
+/// for it, and what is named need not be there.
+#[test]
+fn a_size_is_that_of_the_type_of_what_is_named() {
+    hold(
+        "  sc: {pos: 4, type: sub, size: 4}
+  one: {pos: 4, type: u1}
+  signed: {pos: 4, type: s1}
+  swapped: {pos: 4, type: u2be}
+  wide: {pos: 4, type: u4}
+  long: {pos: 4, type: f8}
+  four: {pos: 0, type: b4}
+  m: {pos: 0, contents: \"Ab\"}
+  many: {pos: 0, type: pt, size: 3, repeat: expr, repeat-expr: 2}
+  words: {pos: 0, size: 2, repeat: expr, repeat-expr: 2}
+  left: {pos: 0, type: pt, if: 'n == 9'}
+  same: {pos: 0, type: {switch-on: n, cases: {2: pt, 3: pt}}}
+  mixed: {pos: 0, type: {switch-on: n, cases: {2: u1, 3: u2}}}
+  chosen: {value: \"pts[1]\"}
+  asked: {value: n, if: \"n == 9\"}
+",
+        &[
+            ("pts[1]._sizeof", "2", "2"),
+            ("pts[1].x._sizeof", "1", "1"),
+            ("pts[9]._sizeof", "2", "2"),
+            ("pts.last._sizeof", "2", "2"),
+            ("arr.first._sizeof", "1", "1"),
+            ("arr.max._sizeof", "1", "1"),
+            ("strs[0]._sizeof", "2", "2"),
+            ("strs.min._sizeof", "2", "2"),
+            ("flts[0]._sizeof", "4", "4"),
+            ("flts.max._sizeof", "4", "4"),
+            ("b[0]._sizeof", "1", "1"),
+            ("b.last._sizeof", "1", "1"),
+            ("m._sizeof", "2", "2"),
+            ("m[0]._sizeof", "1", "1"),
+            ("words[0]._sizeof", "2", "2"),
+            // A structure takes the bytes that are cut for it, and as a type
+            // what the type takes.
+            ("many[0]._sizeof", "3", "3"),
+            ("many[0].as<pt>._sizeof", "2", "2"),
+            ("sb.as<sub>._sizeof", "1", "1"),
+            ("many[0].x._sizeof", "1", "1"),
+            // The first of several of one type says what they take.
+            ("[sb, sc][n - 1]._sizeof", "3", "3"),
+            ("[sc, sb][n - 1]._sizeof", "4", "4"),
+            ("(n == 2 ? sb : sc)._sizeof", "3", "3"),
+            ("[pts, pts][0][1]._sizeof", "2", "2"),
+            // The widest of several numbers.
+            ("[one, n][0]._sizeof", "2", "2"),
+            ("[n, wide][0]._sizeof", "4", "4"),
+            ("[neg, one][0]._sizeof", "2", "2"),
+            ("[one, 200][0]._sizeof", "1", "1"),
+            ("(n == 2 ? n : n)._sizeof", "2", "2"),
+            ("1._sizeof", "1", "1"),
+            ("[f, f][0]._sizeof", "4", "4"),
+            ("[four, four][0]._sizeof", "1", "1"),
+            ("[b, b][0]._sizeof", "4", "4"),
+            ("n.as<u1>._sizeof", "1", "1"),
+            ("n.as<f4>._sizeof", "4", "4"),
+            ("n.as<b4>._sizeof", "1", "1"),
+            ("same._sizeof", "2", "2"),
+            ("mixed._sizeof", "2", "2"),
+            ("left._sizeof", "2", "2"),
+            ("chosen._sizeof", "2", "2"),
+            ("chosen.y._sizeof", "1", "1"),
+            ("asked._sizeof", "2", "2"),
+            ("asked._sizeof.to_s.length", "1", "1"),
+        ],
+    );
+}

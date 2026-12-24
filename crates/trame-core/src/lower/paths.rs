@@ -49,7 +49,9 @@ impl Lowerer<'_> {
             Expr::EnumLit { .. } => Expr::Int(self.known(owner, expr)?),
             Expr::SizeOf { ty, bits: false } => bytes(self.bits_of_name(owner, ty))?,
             Expr::SizeOf { ty, bits: true } => Expr::Int(i128::from(self.bits_of_name(owner, ty)?)),
-            Expr::Member(base, name) if name == "_sizeof" => bytes(self.bits_of(owner, base))?,
+            Expr::Member(base, name) if name == "_sizeof" => {
+                bytes(self.bits_of(owner, None, base))?
+            }
             Expr::Name(name) => match name.as_str() {
                 "_index" => expr.clone(),
                 "_root" if self.one_root(scope, of) => expr.clone(),

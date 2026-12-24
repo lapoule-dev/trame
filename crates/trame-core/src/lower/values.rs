@@ -74,7 +74,7 @@ pub(super) const UTF8: &str = "UTF-8";
 
 /// At how many expressions it is looked to say what one of them is, those
 /// that computed instances stand for included.
-const LOOKS: usize = 2 * MAX_PIECES;
+pub(super) const LOOKS: usize = 2 * MAX_PIECES;
 
 /// Where bytes or a string are: one more than the address of the first
 /// byte, or 0 when they are not there, and how many bytes they are.

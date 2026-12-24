@@ -357,6 +357,7 @@ mod rules;
 mod scope;
 mod sides;
 mod simpler;
+mod sized;
 mod sizes;
 mod streams;
 mod strings;

@@ -2091,6 +2091,28 @@ const WHOLES: &[Whole] = &[
         instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
         given: ("w", r#""0503""#),
     },
+    Whole {
+        name: "expr/_sizeof of what has no fixed size",
+        seq: r#"  - {id: z, type: u1, if: "pts[1]._sizeof == 2"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "size of a number of an element, in the data",
+        seq: "",
+        types: "",
+        instances: r#"  w: {value: "pts[1].x._sizeof"}"#,
+        given: ("w", "1"),
+    },
+    Whole {
+        name: "size of a choice of one type",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: pt, _: pt}}}
+  - {id: z, type: u1, if: x._sizeof == 2}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2350,14 +2372,6 @@ const LEFT: &[Whole] = &[
         given: ("z", "121"),
     },
     Whole {
-        name: "size of a choice of one type",
-        seq: r"  - {id: x, type: {switch-on: n, cases: {2: pt, _: pt}}}
-  - {id: z, type: u1, if: x._sizeof == 2}",
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
         name: "expr/a structure as a value (a choice of floats)",
         seq: r"  - {id: x, type: {switch-on: n, cases: {2: f4, _: f8}}}
   - {id: z, type: u1, if: x > 1.5}",
@@ -2529,13 +2543,6 @@ const LEFT: &[Whole] = &[
         name: "expr/a float that has no name as a value",
         seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
   - {id: z, type: u1}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/_sizeof of what has no fixed size",
-        seq: r#"  - {id: z, type: u1, if: "pts[1]._sizeof == 2"}"#,
         types: "",
         instances: "",
         given: ("z", "122"),
@@ -2801,13 +2808,6 @@ const LEFT: &[Whole] = &[
     },
     // Values that a plan decides with, and that are not worked out in the data.
     Whole {
-        name: "size of a number of an element, in the data",
-        seq: "",
-        types: "",
-        instances: r#"  w: {value: "pts[1].x._sizeof"}"#,
-        given: ("w", "1"),
-    },
-    Whole {
         name: "cast to bits, in the data",
         seq: "",
         types: "",
@@ -2857,7 +2857,6 @@ const GAPS: &[&str] = &[
     "read: expr/_parent of a root (the first type inside itself)",
     // What a choice of types reads is of one sort where its types are.
     "read: expr/field of a choice of types",
-    "read: size of a choice of one type",
     "read: expr/a structure compared with a string",
     "read: expr/a string compared with no constant",
     "read: expr/order of a string",
@@ -2882,7 +2881,6 @@ const GAPS: &[&str] = &[
     // Values compared.
     "read: encoding/cannot write a constant",
     "read: expr/a float that has no name as a value",
-    "read: expr/_sizeof of what has no fixed size",
     "read: expr/array: max of numbers some with a sign and some without",
     "read: expr/number with a sign or without, where which it is is not kept",
     "read: valid/on a float with other than a number written out",
@@ -2922,7 +2920,6 @@ const GAPS: &[&str] = &[
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",
     // Values that a plan decides with, and that are not worked out in the data.
-    "read: size of a number of an element, in the data",
     "read: cast to bits, in the data",
     "read: cast of a float, in the data",
     "read: place of a stream after an instance with no position, in the data",

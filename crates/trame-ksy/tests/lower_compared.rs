@@ -123,3 +123,89 @@ fn a_list_seen_as_bytes_is_made_where_bytes_are_taken() {
         }
     }
 }
+
+/// A size is a number of the description, whatever is named: nothing is
+/// read for it, not even the place of an element.
+#[test]
+fn a_size_costs_a_plan_nothing() {
+    for (size, value) in [
+        ("many[n]._sizeof == n", "5 == n"),
+        ("many[n].f._sizeof == n", "4 == n"),
+        ("many.last._sizeof == n", "5 == n"),
+        ("[one, two][n]._sizeof == n", "5 == n"),
+        ("[one.x, two.x][n]._sizeof == n", "1 == n"),
+        ("(n == 2 ? one : two)._sizeof == n", "5 == n"),
+        ("s.as<pair>._sizeof == n", "5 == n"),
+    ] {
+        let size = under(size, "").unwrap_or_else(|refused| panic!("{size}: {refused}"));
+        let value = under(value, "").unwrap();
+        assert_eq!(
+            format!("{:?}", size.plan.rules),
+            format!("{:?}", value.plan.rules)
+        );
+    }
+}
+
+/// What the description does not say the size of: what is worked out, what
+/// has a size of its own each time, and things that differ.
+#[test]
+fn a_size_that_no_type_says_is_wrong_in_the_description() {
+    let more = "  wide: {pos: 0, size: n}
+  text: {pos: 0, type: strz}
+  double: {pos: 0, type: u2}
+  signed: {pos: 0, type: s2}
+  four: {pos: 0, type: b4}
+  five: {pos: 0, type: b5}
+  long: {pos: 0, type: f8}
+  either: {pos: 0, type: {switch-on: n, cases: {2: pair, 3: u1}}}
+  drawn: {pos: 0, type: {switch-on: n, cases: {2: str, 3: pair}}}
+";
+    for what in [
+        "wide",
+        "text",
+        "either",
+        "drawn",
+        "(n + 1)",
+        "300",
+        "(-1)",
+        "1.5",
+        "'a'",
+        "(n == 2)",
+        "s.length",
+        "[n, 1]",
+        "[double, signed][0]",
+        "[four, five][0]",
+        "[many[0].f, long][0]",
+        "[s, 'ab'][0]",
+        "b.as<bytes>",
+        "s.reverse",
+        "s._sizeof",
+    ] {
+        let source = format!(
+            "{HEAD}{TYPES}instances:\n{more}  w: {{value: '{}._sizeof'}}\n",
+            what.replace('\'', "''")
+        );
+        let checked = check_alone(&source).map(|_| ());
+        let wrong = checked.expect_err(what).to_string();
+        assert!(wrong.contains("no size is known for"), "{what}: {wrong}");
+    }
+}
+
+/// Values that name each other double at each step the things that have to
+/// be of one size: it is no longer looked for past a bound.
+#[test]
+fn a_size_is_looked_for_within_a_bound() {
+    let sizes = |steps: usize| {
+        let mut instances = format!("  a{steps}: {{value: 'n'}}\n");
+        for step in 0..steps {
+            let next = step + 1;
+            instances += &format!("  a{step}: {{value: '[a{next}, a{next}][0]'}}\n");
+        }
+        let source = format!("{HEAD}{TYPES}instances:\n{instances}  w: {{value: a0._sizeof}}\n");
+        check_alone(&source)
+            .map(|_| ())
+            .map_err(|wrong| wrong.to_string())
+    };
+    assert_eq!(sizes(3), Ok(()));
+    assert!(sizes(60).unwrap_err().contains("no size is known for"));
+}

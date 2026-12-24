@@ -376,6 +376,7 @@ impl<'a> Check<'_, 'a> {
         }
         let element = Scope {
             element: Some(self.typing.element(self.ty, attr)),
+            read: Some(attr),
             ..scope.clone()
         };
         match &attr.repeat {

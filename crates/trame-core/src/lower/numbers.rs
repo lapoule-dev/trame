@@ -80,6 +80,15 @@ impl Lowerer<'_> {
     }
 
     fn value(&mut self, scope: &mut Scope, expr: &Expr) -> Num {
+        // A size is known without reading: nothing is asked of any rule.
+        if let Expr::Member(of, name) = expr
+            && name == "_sizeof"
+        {
+            let read = !matches!(scope.it, It::Nothing);
+            let it = read.then(|| self.attr_at(scope.ty, scope.place()));
+            let bits = self.bits_of(scope.ty, it, of);
+            return self.sized(scope, bits, name);
+        }
         if let Some(float) = self.float(scope, expr) {
             return float;
         }
@@ -355,11 +364,6 @@ impl Lowerer<'_> {
         }
         if name == AS_FIRST_ASKED {
             return self.bad(scope, WHOLE_MOVES);
-        }
-        // A size is known without reading: nothing is asked of any rule.
-        if name == "_sizeof" {
-            let bits = self.bits_of(scope.ty, base);
-            return self.sized(scope, bits, "_sizeof");
         }
         if name == WHICH {
             match base {

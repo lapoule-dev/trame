@@ -18,7 +18,8 @@
 //! handed.
 //!
 //! A computed instance that is a number is one whatever its `if` says,
-//! where it is named and nothing is asked of it.
+//! where it is named and nothing is asked of it. Its size asks nothing of it
+//! either: the description alone says it.
 
 use crate::expr::Expr;
 use crate::plan::Num;
@@ -42,7 +43,7 @@ impl Lowerer<'_> {
         scope: &mut Scope,
         expr: &Expr,
     ) -> Result<(), &'static str> {
-        if under(expr).is_none() || is_compared(expr) {
+        if under(expr).is_none() || is_compared(expr) || is_of_a_size(expr) {
             return Ok(());
         }
         let ty = self.nodes[scope.ty].ty;
@@ -76,6 +77,19 @@ impl Lowerer<'_> {
         let holds = self.num(scope, cond);
         scope.expanding.pop();
         Ok(holds)
+    }
+}
+
+/// Whether an expression is a size, or is asked of one.
+fn is_of_a_size(mut expr: &Expr) -> bool {
+    loop {
+        if matches!(expr, Expr::Member(_, name) if name == "_sizeof") {
+            return true;
+        }
+        match under(expr) {
+            Some(base) => expr = base,
+            None => return false,
+        }
     }
 }
 

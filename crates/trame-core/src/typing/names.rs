@@ -1,6 +1,6 @@
 //! What the names of a library stand for.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 
 use super::{Kind, MAX_LEVELS, Scope, Step, Typing, Wrong};
@@ -148,6 +148,7 @@ impl<'a> Typing<'a> {
         }
 
         let mut typing = Typing {
+            library,
             lacking,
             slots,
             kinds: State::many(worked.len()).into(),
@@ -156,6 +157,7 @@ impl<'a> Typing<'a> {
             uses,
             parents: State::many(types).into(),
             fixed: Vec::new(),
+            sizes: OnceCell::new(),
             labels: Default::default(),
             tree,
         };
