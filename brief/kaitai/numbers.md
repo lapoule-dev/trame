@@ -4,8 +4,8 @@ Where a plan and Kaitai differ, divisions, floats, eight bytes without a sign.
 
 ## Point 22. Where a plan and Kaitai differ
 
-Numbers are 64 bits wide and wrap
-(one of eight bytes without a sign is read as such since point 87);
+A number is kept as 64 bits
+(what they do not hold with a sign is worked out in full: point 87);
 every round of a repetition takes at least one byte (no longer of
 one with a count: point 48); a division is by
 a constant power of two; a computed instance is a number whatever its
@@ -96,10 +96,13 @@ was: of 533 descriptions of the two repositories, 9 changed.
 Readings, to confirm:
 - numbers of any two types compare as the numbers that are written: a
   `u8` of 2^64 - 1 is not equal to an `s8` of -1;
-- an expression in which no such number has a part wraps at 64 bits,
-  as before: the product of two `u4` past 2^63 is negative in a
-  condition, and `a.as<u8> * b` is exact. The data has the exact
-  number in both (point 86);
+- so is every number that 64 bits do not hold, whatever it is worked
+  out from: the product of two `u4` past 2^63 is that number in a
+  condition, as in the data. What a stream has is taken to be no more
+  than 2^56 bytes, so that a sum of places asks for nothing more;
+- a shift is by as much as the description says: by 64 and more to the
+  right it leaves the sign alone, to the left none of 64 bits, which is
+  no match where it is looked at; by less than zero it is no match;
 - past 64 bits a number is compared as what it is; it is no match
   where it is divided or made a float, or past 128 bits;
 - `.as<u8>` and `.as<s8>` keep the 64 low bits and read them without
@@ -120,11 +123,18 @@ and has to check 128 bits (`a * a / 3 - _io.pos`), and an expression
 that needs more than the 32 values a rule keeps. No description of
 the two repositories is among them.
 
-Left: `to_i` of a string of the file that writes 2^63 or more wraps
-(point 75), so that it is not equal to a `u8` of the same number; a
-float between 2^63 and 2^64 is no integer (`to_i`); a shift by 64 and
-more uses six bits of its count; a size past 2^64 is what is left of
-it.
+Left:
+- `to_i` of a string of the file that writes 2^63 or more is no match
+  where it is asked for (point 75), and the data has the number;
+- a float between 2^63 and 2^64 is no integer (`to_i`);
+- a size, a count, a place, an index and the bounds of a substring that
+  are past 2^64 are what is left of them: `size: n + 4` reads 3 bytes
+  where `n` is 2^64 - 1, and Kaitai fails. To check them takes more than
+  the 32 values that a type keeps in `archive/rpm.ksy`, which would then
+  be refused: these come first;
+- an integer beside a float is compared as the nearest float, in a plan
+  and in the data: 2^53 + 1 is equal to 2^53 as a float. It is not in the
+  reader that Kaitai writes in Python.
 
 ## Point 90. The remainder of a float (5.2, points 22 and 79)
 

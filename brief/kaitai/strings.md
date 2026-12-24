@@ -82,9 +82,10 @@ silent, to confirm:
   CP125* pages, CP437, CP866 and KOI8-R;
 - a string writes a number when it is a `-` or a `+` or neither,
   then digits of the radix and nothing else, at least one,
-  letters in either case; a number too large wraps at 64 bits.
+  letters in either case; one that 64 bits do not hold with a sign
+  is no number of a plan either, and the data has it.
   The suite says only that text after the digits is an error:
-  the `+`, the wrapping and the empty string are the worker's;
+  the `+`, the large number and the empty string are the worker's;
 - what no number is, in the slot, is the lowest number of 64
   bits: a string that writes exactly that number is taken as
   writing none;
