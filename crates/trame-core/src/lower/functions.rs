@@ -1,5 +1,5 @@
 //! What a function of `process` that the description does not define is
-//! handed.
+//! handed, and what reads a type that it does not define (`opaque`).
 //!
 //! The plan names the function and says what it is handed ([`Given`]);
 //! whoever runs the plan gives the function, by that name. Kaitai writes
@@ -47,14 +47,20 @@ enum Each {
 }
 
 impl Lowerer<'_> {
-    /// An argument of a function, or nothing when it is refused.
-    pub(super) fn function_arg(&mut self, scope: &mut Scope, arg: &Expr) -> Option<Given> {
+    /// An argument of a function, or nothing when it is refused: `group` is
+    /// that of the construct that has it.
+    pub(super) fn function_arg(
+        &mut self,
+        scope: &mut Scope,
+        arg: &Expr,
+        group: &str,
+    ) -> Option<Given> {
         let mut written = Vec::new();
         if let Some(on) = self.one_written(scope, arg, &mut written) {
-            return self.written_arg(scope, &on, written);
+            return self.written_arg(scope, &on, written, group);
         }
         if let Some(other) = self.not_handed(scope, arg) {
-            self.refuse(scope, format!("process/argument that is {other}"));
+            self.refuse(scope, format!("{group}/argument that is {other}"));
             return None;
         }
         Some(if self.is_float(scope, arg) {
@@ -109,7 +115,13 @@ impl Lowerer<'_> {
     }
 
     /// One of the constants found by [`Lowerer::one_written`].
-    fn written_arg(&mut self, scope: &mut Scope, on: &Expr, written: Vec<Fixed>) -> Option<Given> {
+    fn written_arg(
+        &mut self,
+        scope: &mut Scope,
+        on: &Expr,
+        written: Vec<Fixed>,
+        group: &str,
+    ) -> Option<Given> {
         let (mut texts, mut runs) = (Vec::new(), Vec::new());
         for fixed in written {
             match fixed {
@@ -118,7 +130,8 @@ impl Lowerer<'_> {
             }
         }
         if !texts.is_empty() && !runs.is_empty() {
-            self.refuse(scope, "process/argument that is bytes or a string");
+            let construct = format!("{group}/argument that is bytes or a string");
+            self.refuse(scope, construct);
             return None;
         }
         let on = self.num(scope, on);

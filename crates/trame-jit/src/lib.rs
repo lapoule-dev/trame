@@ -59,8 +59,8 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Broken, Codec, Error, Functions, How, MAX_FIELDS, NumOp, Op, Over, Parsed, Plan, PlanError,
-    Rule, Span, Stream, Streams, Unit, most_decoded, most_steps,
+    Broken, Codec, Error, Functions, How, Left, MAX_DEPTH, MAX_FIELDS, NumOp, Op, Over, Parsed,
+    Plan, PlanError, Rule, Span, Stream, Streams, Typed, Unit, most_decoded, most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -549,11 +549,13 @@ impl Context {
 ///
 /// `context` is the context of a run started by [`Program::run_within`],
 /// which no one else reads or writes during the call, and `host` in it is
-/// the [`Host`] of that run. For [`decoding::KEY`] and for
-/// [`decoding::FUNCTION`], `a` is the address of `b` bytes that may be read
-/// during the call, and that nothing writes meanwhile. For the second, they
-/// are what [`function::written`] wrote, and `given` in the context holds a
-/// number for each argument they say.
+/// the [`Host`] of that run. For [`decoding::KEY`], for
+/// [`decoding::FUNCTION`] and for [`decoding::TYPE`], `a` is the address of
+/// `b` bytes that may be read during the call, and that nothing writes
+/// meanwhile. For the second, they are what [`function::written`] wrote, and
+/// `given` in the context holds a number for each argument they say. For the
+/// third, they are what [`function::written_type`] wrote, and `given` holds
+/// one number more after those.
 unsafe extern "C" fn decode(
     context: *mut Context,
     pos: i64,
@@ -574,7 +576,12 @@ unsafe extern "C" fn decode(
             None => emit::FAIL,
         };
     }
-    let (named, args);
+    let (named, args, asked);
+    let given = context.given.as_mut_ptr().cast::<i64>();
+    // SAFETY: generated code writes a number at each place that is asked for
+    // here, just before this call: see each kind that asks. There are fewer
+    // of them than there are places.
+    let number = |index: usize| unsafe { given.add(index).read() };
     let how = match kind {
         decoding::XOR => How::Xor(a),
         decoding::ROTATE => How::Rotate(a),
@@ -592,13 +599,10 @@ unsafe extern "C" fn decode(
             // tables of its unit: `Emit::function`. The program keeps them,
             // and nothing writes them, as long as it runs.
             let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
-            let given = context.given.as_ptr().cast::<i64>();
-            // SAFETY: just before this call the code wrote there a number for
-            // each argument it says in `written`, at the place of the
-            // argument. No other place is asked for, and a checked plan has
-            // fewer of them than there are places.
-            let number = |index: usize| unsafe { given.add(index).read() };
-            // As for the number of a codec below: there is no other.
+            // The code wrote a number for each argument it says in
+            // `written`, at the place of the argument, and no other is asked
+            // for. As for the number of a codec below: there is no other
+            // writing.
             match function::read(written, number) {
                 Some(read) => (named, args) = read,
                 None => return emit::FAIL,
@@ -608,6 +612,22 @@ unsafe extern "C" fn decode(
                 name: named,
                 args: &args,
             }
+        }
+        decoding::TYPE => {
+            // SAFETY: as for a function, in `Emit::op`.
+            let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
+            // As for a function, and after those how deep the run is.
+            match function::read_type(written, number) {
+                Some(read) => (named, args, asked) = read,
+                None => return emit::FAIL,
+            }
+            How::Type(Typed {
+                functions: host.functions,
+                name: named,
+                args: &args,
+                asked: &asked,
+                levels: MAX_DEPTH.saturating_sub(number(args.len()) as usize),
+            })
         }
         // The number of a codec is its place among all of them.
         _ => match usize::try_from(a)
@@ -623,6 +643,11 @@ unsafe extern "C" fn decode(
     match decoded {
         Ok(Ok(index)) => {
             let stream = host.streams.get(index);
+            if kind == decoding::TYPE {
+                // SAFETY: the first of the places of `given`, whose numbers
+                // were all read.
+                unsafe { given.write(stream.read.end as i64) };
+            }
             context.read(stream.start, &stream.bytes)
         }
         Ok(Err(_)) => emit::FAIL,
@@ -802,9 +827,41 @@ impl Program {
         self.run_within(input, spans, streams, bounds)
     }
 
+    /// Runs the plan inside another run, as
+    /// [`Ready::run_inside`](trame_core::plan::Ready::run_inside) does.
+    pub fn run_inside(&self, input: &[u8], left: &mut Left) -> Result<Option<Parsed>, Error> {
+        let bounds = Bounds {
+            fields: MAX_FIELDS,
+            steps: left.steps,
+            decoded: most_decoded(input.len()),
+        };
+        let depth = MAX_DEPTH.saturating_sub(left.levels);
+        let (mut spans, mut streams) = (Vec::new(), Vec::new());
+        let (end, steps) = self.run_from(depth, input, &mut spans, &mut streams, bounds);
+        left.steps -= steps;
+        let parsed = |end| Parsed {
+            end,
+            spans,
+            streams,
+        };
+        Ok(end?.map(parsed))
+    }
+
     /// As [`Program::run_bounded`], within bounds that are all given.
     fn run_within(
         &self,
+        input: &[u8],
+        spans: &mut Vec<Span>,
+        streams: &mut Vec<Stream>,
+        bounds: Bounds,
+    ) -> (Result<Option<usize>, Error>, u64) {
+        self.run_from(0, input, spans, streams, bounds)
+    }
+
+    /// The same, `depth` levels deep already: [`MAX_DEPTH`] at most.
+    fn run_from(
+        &self,
+        depth: usize,
         input: &[u8],
         spans: &mut Vec<Span>,
         streams: &mut Vec<Stream>,
@@ -868,7 +925,15 @@ impl Program {
             // tables of the unit. For a function that is not in the plan,
             // these are the address and the length of what `emit` wrote for
             // that call in the same tables, and the code has just written
-            // in `given` a number for each argument that says. When that
+            // in `given` a number for each argument that says. A type that
+            // is not in the plan is said the same way, with one number more
+            // in `given`, how deep the run is: a checked plan hands
+            // `MAX_ARGS` arguments at most, fewer than `given` has places.
+            // For a type the first place of `given` says, when that call
+            // gives a stream, where the bytes that were read end: an address
+            // from the position to the limit that the call was given. The
+            // code reads it there before any other call, and what follows
+            // the body goes on from it. When that
             // call gives a stream, the context says where its bytes are,
             // the address of the first and how many: a buffer that `host`
             // keeps, and never changes, until this function has the answer,
@@ -903,7 +968,9 @@ impl Program {
             // same as before. Its start and its length are numbers to the
             // code, which reads no byte with them but as said of `Op::At`.
             // The steps left are a number of the context, read and written
-            // there alone. Of its record it reads the words `link` filled
+            // there alone. How deep the run is where it starts, `MAX_DEPTH`
+            // at most, is compared with that bound before each rule runs,
+            // the first included, and is part of no address. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
             // it reads only at a place `emit` put the 256 bytes of a set,
             // plus a byte, all inside them, and hands to `decode` and `make`
@@ -921,7 +988,7 @@ impl Program {
                     self.records.as_ptr(),
                     0,
                     input.len() as i64,
-                    0,
+                    depth as i64,
                 )
             };
             let answer = match end {

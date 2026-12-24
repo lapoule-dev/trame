@@ -120,6 +120,11 @@ pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
     let mut in_array = false;
     for step in steps {
         let field = &lowered.fields[step.field as usize];
+        // What was found of a type is no other field than the one that it
+        // is in.
+        if field.reading == Reading::Found {
+            break;
+        }
         path.push(match in_array {
             true => step.nth.to_string(),
             false => field.name.clone(),
@@ -262,6 +267,9 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         // What went wrong is said by who wrote the function.
         Reason::Undecoded(Undecoded::Function { name, why }) => {
             format!("the function `{name}` does not decode what follows: {why}")
+        }
+        Reason::Undecoded(Undecoded::Type { name, why }) => {
+            format!("what follows is not read as the type `{name}`: {why}")
         }
         // A piece may stand in any bytes of the run: its place is told as
         // the run knows it.
@@ -445,6 +453,14 @@ mod tests {
                 0,
                 "the function `nested.custom_fx` does not decode what follows: \
                  an odd count of bytes",
+            ),
+            (
+                Reason::Undecoded(Undecoded::Type {
+                    name: "other::point".into(),
+                    why: "1 bytes hold no point".into(),
+                }),
+                0,
+                "what follows is not read as the type `other::point`: 1 bytes hold no point",
             ),
             (
                 Reason::Unmade(Unmade::Piece { pos: -1, len: 3 }),

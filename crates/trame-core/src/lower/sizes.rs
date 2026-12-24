@@ -144,7 +144,7 @@ impl<'a> Lowerer<'a> {
         if let Some(&(bits, types)) = through.known.get(&ty) {
             return (above + types <= SIZED).then_some((bits, types));
         }
-        if above >= SIZED {
+        if above >= SIZED || self.is_opaque(ty) {
             return None;
         }
         // An instance with no position may be read between two fields.

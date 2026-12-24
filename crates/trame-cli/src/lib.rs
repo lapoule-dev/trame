@@ -68,15 +68,23 @@
 //! let (_, data) = parser.parse(b"\x01v`qo").unwrap().unwrap();
 //! assert_eq!(data, r#"{"key":1,"word":"77617270"}"#);
 //! ```
+//!
+//! A description that says `ks-opaque-types: true` may name types that it
+//! does not define. What reads one is given the same way, by the name of the
+//! type ([`Functions::with_type`]): it is written in Rust ([`Reader`]), or is
+//! the parser of another description ([`Parser::into_type`],
+//! [`Parser::type_of`]).
 
 #![forbid(unsafe_code)]
 
 mod marks;
+mod types;
 mod why;
 
 pub use trame_core::computed::{TooMuch, Uncomputed};
+pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
-pub use trame_core::plan::{Arg, Function, Functions};
+pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
 
@@ -89,8 +97,8 @@ use trame_core::expr;
 use trame_core::json::{Malformed, Unwritten, Written, json, with_computed};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
-use trame_core::plan::{self, Parsed, Plan, Span};
-use trame_core::typing::{self, Wrong};
+use trame_core::plan::{self, Parsed, Plan, Ready, Span};
+use trame_core::typing;
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
 use trame_ksy::check::{Refused, check_from};
@@ -148,18 +156,29 @@ pub enum Error {
     Refused(Vec<Unsupported>),
     /// Its plan could not be compiled.
     Compile(CompileError),
-    /// It decodes with functions that the parser was not given: each, at
-    /// every place that calls it, those that only an instance calls
-    /// included.
+    /// It decodes with functions, or names types that it does not define,
+    /// which the parser was not given: each, at every place that needs it,
+    /// those that only an instance needs included. The functions come first.
     NotGiven(Vec<NotGiven>),
+}
+
+/// What a function that a description names is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// It decodes the bytes of a field (`process`).
+    Decodes,
+    /// It reads a type that the description does not define.
+    Reads,
 }
 
 /// A function that a description names and that a parser was not given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotGiven {
-    /// The name that `process` gives it.
+    pub does: Does,
+    /// The name that `process` gives it, or that of the type, as they are
+    /// written.
     pub function: String,
-    /// The field that it decodes, as `type/field`.
+    /// The field that it decodes or reads, as `type/field`.
     pub at: String,
 }
 
@@ -170,11 +189,8 @@ impl fmt::Display for NotGiven {
 }
 
 /// What is wrong in a library that comes from no file: a description is
-/// named by its first type. A type that is not there is left to the lowering
-/// to tell: a library may use some that are defined elsewhere.
+/// named by its first type.
 fn faults(library: &Library) -> Vec<Fault> {
-    let found = typing::faults(library).into_iter();
-    let told = found.filter(|one| !matches!(one.wrong, Wrong::NoType(_)));
     let fault = |one: typing::Fault| Fault {
         file: PathBuf::from(&library.roots[one.file].id),
         line: 0,
@@ -183,14 +199,19 @@ fn faults(library: &Library) -> Vec<Fault> {
         warning: one.is_warning(),
         said: one.wrong.to_string(),
     };
-    told.map(fault).collect()
+    typing::faults(library).into_iter().map(fault).collect()
 }
 
 /// The functions that a plan calls and that are not among those given.
 fn not_given(plan: &Plan, functions: &Functions) -> Vec<NotGiven> {
-    let called = plan.functions().into_iter();
-    let missing = called.filter(|called| !functions.has(called.function));
-    let told = missing.map(|called| NotGiven {
+    let decode = plan.functions().into_iter();
+    let decode = decode.filter(|called| !functions.has(called.function));
+    let read = plan.types().into_iter();
+    let read = read.filter(|called| !functions.has_type(called.function));
+    let decode = decode.map(|called| (Does::Decodes, called));
+    let missing = decode.chain(read.map(|called| (Does::Reads, called)));
+    let told = missing.map(|(does, called)| NotGiven {
+        does,
         function: called.function.into(),
         at: match called.field {
             Some(field) => plan.fields[field as usize].clone(),
@@ -220,8 +241,20 @@ impl fmt::Display for Error {
                     .try_for_each(|construct| write!(f, "\n  {construct}"))
             }
             Error::NotGiven(missing) => {
-                write!(f, "functions of `process` that were not given:")?;
-                missing.iter().try_for_each(|one| write!(f, "\n  {one}"))
+                let titles = [
+                    (Does::Decodes, "functions of `process` that were not given:"),
+                    (
+                        Does::Reads,
+                        "types that are not defined, and that nothing was given to read:",
+                    ),
+                ];
+                let mut lines = Vec::new();
+                for (does, title) in titles {
+                    let mut of = missing.iter().filter(|one| one.does == does).peekable();
+                    lines.extend(of.peek().map(|_| title.to_string()));
+                    lines.extend(of.map(|one| format!("  {one}")));
+                }
+                f.write_str(&lines.join("\n"))
             }
         }
     }
@@ -254,9 +287,9 @@ impl std::error::Error for Failed {}
 
 /// What runs one plan.
 enum Runner {
-    Tiered(Tiered),
+    Tiered(Box<Tiered>),
     Compiled(Program),
-    Reference(Plan, Functions),
+    Reference(Box<Ready>, Functions),
 }
 
 impl Runner {
@@ -269,11 +302,14 @@ impl Runner {
     ) -> Result<Runner, CompileError> {
         let functions = functions.clone();
         Ok(match engine {
-            Engine::Reference => Runner::Reference(plan, functions),
+            Engine::Reference => {
+                let ready = Ready::new(plan).map_err(CompileError::Plan)?;
+                Runner::Reference(Box::new(ready), functions)
+            }
             Engine::Compiled => Runner::Compiled(units.compile(&plan)?.with_functions(functions)),
             Engine::Tiered => {
                 let tiered = Tiered::new(plan, Arc::clone(units))?;
-                Runner::Tiered(tiered.with_functions(functions))
+                Runner::Tiered(Box::new(tiered.with_functions(functions)))
             }
         })
     }
@@ -283,8 +319,18 @@ impl Runner {
             Runner::Tiered(tiered) => tiered.run(input),
             Runner::Compiled(program) => program.run(input),
             Runner::Reference(plan, functions) => {
-                plan::run_with(plan, input, plan::most_steps(input.len()), functions).0
+                let most = plan::most_steps(input.len());
+                plan.run_with(input, most, functions).0
             }
+        }
+    }
+
+    /// Runs the plan inside another run, within what is left of it.
+    fn run_inside(&self, input: &[u8], left: &mut Left) -> Result<Option<Parsed>, plan::Error> {
+        match self {
+            Runner::Tiered(tiered) => tiered.run_inside(input, left),
+            Runner::Compiled(program) => program.run_inside(input, left),
+            Runner::Reference(plan, functions) => plan.run_inside(input, functions, left).0,
         }
     }
 }
@@ -406,8 +452,9 @@ impl Parser {
         Parser::new_with(library, params, engine, &Functions::new())
     }
 
-    /// As [`Parser::with_params`], with the functions that `process` names.
-    /// One that is given and that no description names is passed over.
+    /// As [`Parser::with_params`], with the functions that `process` names,
+    /// and those that read the types which are not defined. One that is given
+    /// and that no description names is passed over.
     pub fn new_with(
         library: &Library,
         params: &[(String, Value)],
@@ -633,13 +680,19 @@ impl Parser {
         (unmarked, places)
     }
 
-    /// The data of a file from its fields, with what is computed from them.
-    fn written(&self, parsed: &Parsed, input: &[u8]) -> Result<Written, Failed> {
+    /// What is known of what the description computes, when it computes
+    /// something.
+    fn known(&self) -> Option<&Arc<Known>> {
         let known = || {
             let known = Known::of(&self.library, &self.lowered)?;
             Some(Arc::new(known.given(self.given.clone())))
         };
-        let Some(known) = self.known.get_or_init(known) else {
+        self.known.get_or_init(known).as_ref()
+    }
+
+    /// The data of a file from its fields, with what is computed from them.
+    fn written(&self, parsed: &Parsed, input: &[u8]) -> Result<Written, Failed> {
+        let Some(known) = self.known() else {
             let json = json(&self.lowered, parsed, input).map_err(Failed::Fields)?;
             let uncomputed = Vec::new();
             return Ok(Written { json, uncomputed });

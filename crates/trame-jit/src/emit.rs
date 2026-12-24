@@ -157,6 +157,11 @@ pub(crate) mod decoding {
     /// among the tables of the unit. The numbers it is handed are the first
     /// of `given`, one for each argument.
     pub const FUNCTION: i64 = 5;
+    /// As `FUNCTION`, what reads a type that is not in the plan: what
+    /// `crate::function::written_type` wrote. One number more follows those
+    /// of the arguments: how deep the run is. The address where what the
+    /// type read ends is then left in the first place of `given`.
+    pub const TYPE: i64 = 6;
     /// Nothing is decoded: the stream of the run that the position and the
     /// limit are both of, its end included, in this order, is wanted.
     /// [`FAIL`](super::FAIL) when there is none.
@@ -815,6 +820,16 @@ impl<'a, 'b> Emit<'a, 'b> {
                         let (address, len) = self.function(name, args, limit);
                         (decoding::FUNCTION, address, len)
                     }
+                    Decoder::Type { name, args, asked } => {
+                        self.leave_numbers(args.iter().map(Given::num), limit);
+                        let depth = self.b.ins().iadd_imm_s(self.depth, self.levels + inside);
+                        // A checked plan hands `MAX_ARGS` arguments at most.
+                        let place = GIVEN + 8 * args.len() as i32;
+                        self.b.ins().store(field(), depth, self.context, place);
+                        let written = crate::function::written_type(name, args, asked);
+                        let (address, len) = self.constant(&written);
+                        (decoding::TYPE, address, len)
+                    }
                 };
                 // The stream being read, to come back to.
                 let base = self.b.ins().load(I64, field(), self.context, BASE);
@@ -822,6 +837,12 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let outer = (self.input, base, len);
                 let start = self.host(limit, kind, [a, b]);
                 self.settle(start, fail);
+                // What follows is read past the view, or past what a type
+                // read, which the host says.
+                let after = match decoder {
+                    Decoder::Type { .. } => self.b.ins().load(I64, field(), self.context, GIVEN),
+                    _ => limit,
+                };
                 // The host has put the new stream in the context: the body
                 // reads it, from its start to its end.
                 self.input = self.b.ins().load(I64, field(), self.context, INPUT);
@@ -842,7 +863,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.ins().jump(fail, &[]);
                 self.b.switch_to_block(done);
                 self.input = outer.0;
-                self.b.def_var(self.pos, limit);
+                self.b.def_var(self.pos, after);
             }
             Op::Field { field: index, body } => {
                 let count = self.span_len();

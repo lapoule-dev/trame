@@ -299,9 +299,6 @@ impl<'a> Lowerer<'a> {
         what: &What,
         id: Option<u32>,
     ) -> Vec<Op> {
-        let structure = |lowerer: &mut Self, scope: &Scope| {
-            id.unwrap_or_else(|| lowerer.field(scope, attr, Reading::Structure))
-        };
         let found = match what {
             What::Composite { hash, args, types } => {
                 let made = self.use_at(scope.ty, *hash, types, 0);
@@ -322,7 +319,8 @@ impl<'a> Lowerer<'a> {
         };
         match found {
             Ok((callee, args)) => {
-                let id = structure(self, scope);
+                let reading = self.holds(Some(callee));
+                let id = id.unwrap_or_else(|| self.field(scope, attr, reading));
                 self.called(scope, attr, id, callee, &args)
             }
             Err(construct) => vec![self.no(scope, construct)],

@@ -10,6 +10,7 @@
 pub mod computed;
 pub mod encoding;
 pub mod expr;
+pub mod found;
 pub mod hash;
 pub mod json;
 pub mod lower;

@@ -280,6 +280,14 @@ let functions = Functions::new().with("my.shift", |args| match *args {
 let parser = Parser::load_with(description, &dirs, &[], Engine::Tiered, &functions)?;
 ```
 
+So is a type that it names and does not define (`ks-opaque-types: true`):
+by a reader in Rust, or by the parser of another description, which reads
+inside the same run.
+
+```rust
+let functions = functions.with_type("point", Parser::type_of(&point, Engine::Tiered, &none)?);
+```
+
 Not there yet: the constructs the lowering still refuses, which the command
 names when it meets one.
 

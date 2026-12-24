@@ -24,6 +24,7 @@ mod floats;
 mod functions;
 mod limits;
 mod made;
+mod opaque;
 mod outside;
 mod remainder;
 mod store;

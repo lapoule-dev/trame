@@ -525,7 +525,9 @@ fn moved(op: &Op, to: &dyn Fn(usize) -> usize, hand: bool) -> Op {
                     len: value(len),
                 },
                 Decoder::XorBytes(_) | Decoder::Codec(_) => decoder.clone(),
-                Decoder::Function { .. } => unreachable!("no plan moved here names one"),
+                Decoder::Function { .. } | Decoder::Type { .. } => {
+                    unreachable!("no plan moved here names one")
+                }
             };
             Op::Decode {
                 decoder,

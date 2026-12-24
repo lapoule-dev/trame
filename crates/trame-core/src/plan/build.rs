@@ -1,6 +1,6 @@
 //! Short names to write plans by hand.
 
-use super::{ByteSet, Case, Change, Decoder, Make, Num, NumOp, Op, Piece};
+use super::{ByteSet, Case, Change, Decoder, Given, Make, Num, NumOp, Op, Piece};
 use crate::prim::Prim;
 use std::ops;
 
@@ -138,6 +138,27 @@ pub fn decode(decoder: Decoder, body: Op) -> Op {
         decoder,
         body: Box::new(body),
     }
+}
+
+/// A type that is not in the plan, handed these. Each member that is asked
+/// for, by the names that lead to it, is kept in two slots: whether it was
+/// found, then the number it is. The body is over the bytes that say what
+/// was found.
+pub fn typed(
+    name: &str,
+    args: impl Into<Vec<Given>>,
+    asked: impl IntoIterator<Item = (Vec<String>, [usize; 2])>,
+    body: Op,
+) -> Op {
+    let (asked, slots): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
+    let decoder = Decoder::Type {
+        name: name.into(),
+        args: args.into(),
+        asked,
+    };
+    let kept = slots.into_iter();
+    let kept = kept.flat_map(|[found, value]| [keep(Prim::U8, found), keep(Prim::S64Le, value)]);
+    decode(decoder, seq(kept.chain([body]).collect::<Vec<_>>()))
 }
 
 pub fn call(rule: usize, args: impl Into<Vec<Num>>) -> Op {

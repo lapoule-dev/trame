@@ -40,6 +40,7 @@
 //! reads and those it gives. It runs on the stack of the run, which may be
 //! deep: one that needs much of it takes a thread of its own.
 
+use super::reader::TypeMaker;
 use super::{Decoder, Num, Op, Plan};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -137,16 +138,20 @@ pub fn one_of(value: i64, count: usize) -> usize {
 /// What makes a function from its arguments, or says why it cannot.
 type Maker = dyn Fn(&[Arg<'_>]) -> Result<Box<dyn Function>, String> + Send + Sync;
 
-/// Functions by their names, given to an engine that runs a plan. A copy
-/// shares the functions.
+/// Functions by their names, given to an engine that runs a plan: those
+/// that decode, and those that read a type ([`Reader`](super::Reader)). A
+/// copy shares the functions.
 #[derive(Clone, Default)]
 pub struct Functions {
     makers: BTreeMap<String, Arc<Maker>>,
+    pub(super) types: BTreeMap<String, Arc<TypeMaker>>,
 }
 
 impl fmt::Debug for Functions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.makers.keys()).finish()
+        let types = self.types.keys().map(|name| format!("type {name}"));
+        let names = self.makers.keys().cloned();
+        f.debug_set().entries(names.chain(types)).finish()
     }
 }
 
@@ -155,6 +160,7 @@ impl Functions {
     pub const fn new() -> Functions {
         Functions {
             makers: BTreeMap::new(),
+            types: BTreeMap::new(),
         }
     }
 
@@ -188,14 +194,17 @@ impl Functions {
         let Some(make) = self.makers.get(name) else {
             return Err(Broken::NotGiven(name.into()));
         };
-        // What the function made is dropped in there too. What a panic left
-        // half done is its own: it is not asked again.
-        let called = || make(args).and_then(|function| function.decode(bytes));
-        catch_unwind(AssertUnwindSafe(called)).map_err(|said| Broken::Panicked {
-            name: name.into(),
-            said: words(said),
-        })
+        guarded(name, || make(args)?.decode(bytes))
     }
+}
+
+/// What a function gives, or that it panicked. What it made is dropped in
+/// there too. What a panic left half done is its own: it is not asked again.
+pub(super) fn guarded<T>(name: &str, called: impl FnOnce() -> T) -> Result<T, Broken> {
+    catch_unwind(AssertUnwindSafe(called)).map_err(|said| Broken::Panicked {
+        name: name.into(),
+        said: words(said),
+    })
 }
 
 /// What a panic said.
@@ -219,14 +228,25 @@ fn words(said: Box<dyn Any + Send>) -> String {
 pub enum Broken {
     /// The engine was given no function of that name.
     NotGiven(String),
+    /// The engine was given nothing that reads the type of that name.
+    TypeNotGiven(String),
     /// It panicked, saying this.
     Panicked { name: String, said: String },
+    /// What reads the type of that name gave up, for this reason: it says
+    /// nothing of the bytes.
+    GaveUp { name: String, why: String },
 }
 
 impl fmt::Display for Broken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Broken::NotGiven(name) => write!(f, "no function `{name}` was given"),
+            Broken::TypeNotGiven(name) => {
+                write!(f, "nothing that reads the type `{name}` was given")
+            }
+            Broken::GaveUp { name, why } => {
+                write!(f, "reading the type `{name}` was given up: {why}")
+            }
             Broken::Panicked { name, said } => write!(f, "the function `{name}` panicked: {said}"),
         }
     }
@@ -235,7 +255,7 @@ impl fmt::Display for Broken {
 /// A place of a plan where a function is called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Called<'a> {
-    /// The name of the function.
+    /// The name of the function, or of the type that it reads.
     pub function: &'a str,
     /// The rule that calls it: index into [`Plan::rules`].
     pub rule: usize,
@@ -252,13 +272,32 @@ impl Plan {
     ///
     /// Call it on checked plans only: it recurses as deep as they nest.
     pub fn functions(&self) -> Vec<Called<'_>> {
+        self.called(|decoder| match decoder {
+            Decoder::Function { name, .. } => Some(name),
+            _ => None,
+        })
+    }
+
+    /// Likewise, where the plan reads types that are not in it: what is
+    /// called there is what reads the type of that name.
+    pub fn types(&self) -> Vec<Called<'_>> {
+        self.called(|decoder| match decoder {
+            Decoder::Type { name, .. } => Some(name),
+            _ => None,
+        })
+    }
+
+    fn called<'a>(&'a self, names: Names<'a>) -> Vec<Called<'a>> {
         let mut found = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
-            rule.body.add_functions(index, None, &mut found);
+            rule.body.add_called(names, index, None, &mut found);
         }
         found
     }
 }
+
+/// The name that a decoder calls, when it is of those that are looked for.
+type Names<'a> = fn(&'a Decoder) -> Option<&'a str>;
 
 impl Op {
     /// The first field that this operation is written with, in the rule
@@ -284,12 +323,18 @@ impl Op {
         }
     }
 
-    fn add_functions<'a>(&'a self, rule: usize, field: Option<u32>, found: &mut Vec<Called<'a>>) {
+    fn add_called<'a>(
+        &'a self,
+        names: Names<'a>,
+        rule: usize,
+        field: Option<u32>,
+        found: &mut Vec<Called<'a>>,
+    ) {
         match self {
             Op::Decode { decoder, body } => {
-                if let Decoder::Function { name, .. } = decoder {
+                if let Some(function) = names(decoder) {
                     let called = Called {
-                        function: name,
+                        function,
                         rule,
                         field: body.first_field().or(field),
                     };
@@ -297,15 +342,15 @@ impl Op {
                         found.push(called);
                     }
                 }
-                body.add_functions(rule, field, found);
+                body.add_called(names, rule, field, found);
             }
-            Op::Field { field, body } => body.add_functions(rule, Some(*field), found),
+            Op::Field { field, body } => body.add_called(names, rule, Some(*field), found),
             Op::Seq(items) | Op::Choice(items) => {
-                (items.iter()).for_each(|item| item.add_functions(rule, field, found));
+                (items.iter()).for_each(|item| item.add_called(names, rule, field, found));
             }
             Op::Switch { cases, default, .. } => {
-                (cases.iter()).for_each(|case| case.body.add_functions(rule, field, found));
-                (default.iter()).for_each(|body| body.add_functions(rule, field, found));
+                (cases.iter()).for_each(|case| case.body.add_called(names, rule, field, found));
+                (default.iter()).for_each(|body| body.add_called(names, rule, field, found));
             }
             Op::Many { body, .. }
             | Op::Times { body, .. }
@@ -313,7 +358,7 @@ impl Op {
             | Op::At { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
-            | Op::Also(body) => body.add_functions(rule, field, found),
+            | Op::Also(body) => body.add_called(names, rule, field, found),
             // Named one by one: an operation added later that holds others
             // must say so here.
             Op::Lit(_)

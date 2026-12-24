@@ -3602,7 +3602,8 @@ Raised by the decision on what parsing gives (5.9):
     - `params` on the first type: nothing gives them a value (done since,
       point 85);
     - a `process` that calls code outside the description (done since,
-      point 84), and an opaque type (`ks-opaque-types`);
+      point 84), and an opaque type (`ks-opaque-types`; done since, point
+      95);
     - a string or bytes handed to a type as a parameter;
     - `valid` on a string or on bytes, with other than a constant;
     - a question asked of a value that is made: `(a + b).length`,
@@ -3689,7 +3690,8 @@ Raised by the decision on what parsing gives (5.9):
 
     An opaque type (`ks-opaque-types`), a type that a description names
     and does not define, is given in the same way: a function in Rust that
-    reads the stream (decision of the maintainer, 2026-12-23).
+    reads the stream (decision of the maintainer, 2026-12-23; done since,
+    point 95).
 
     Open: how the command `trame parse` is given such a function, since
     it takes no code: it says which are missing and that the library takes
@@ -3855,9 +3857,9 @@ Raised by the decision on what parsing gives (5.9):
 
     What these cases do not show, known from the test suite and the
     gallery: an instance read when it is asked for (point 36), opaque
-    types (point 84), a rule that keeps more than 32 values, and the
-    descriptions that Kaitai refuses and trame accepts (point 44, done
-    since, point 94).
+    types (point 84, done since, point 95), a rule that keeps more than 32
+    values, and the descriptions that Kaitai refuses and trame accepts
+    (point 44, done since, point 94).
 89. **Every encoding that Kaitai knows (5.2, points 71 and 88).** As
     built in `trame_core::encoding`, to confirm. The 35 encodings of the
     list of its compiler are read, by all the names it gives them, with
@@ -4093,6 +4095,52 @@ Raised by the decision on what parsing gives (5.9):
     `imports_params_def_enum_imported`, of which the refused expressions
     are named otherwise. The check of the whole gallery takes 38 ms, beside
     64 ms to read it.
+95. **A type read by a function that is given (5.2, 5.9, points 84 and
+    88).** As built, to confirm. A description that sets `ks-opaque-types`
+    may name types that nothing defines. What reads one is given to the
+    library by the name of the type, as a function of `process` is (point
+    84): `Functions::with_type`, with something written in Rust that is
+    shown the bytes from where the type stands to the end of what it stands
+    in, and says how many it read and what it found
+    (`trame_core::plan::Reader`, `trame_core::found::Found`). The parser of
+    another description is one (`Parser::into_type`, `Parser::type_of`).
+    Both engines run them, and those that are missing are told, by name and
+    place, before anything is read.
+
+    The four descriptions of the suite that name such types are lowered,
+    and the suite is refused none: 332 of 332. Two more specifications pass.
+
+    Chosen by the worker, to confirm:
+    - the name is the whole path as it is written, `a::b`; a type that the
+      description defines or imports comes first; what the first type of a
+      description says holds for all of that description;
+    - such a type is handed neither `_root` nor `_parent`, as in Kaitai; a
+      parser given as a type keeps its own `_root`;
+    - a plan may ask what was found for numbers only (whole numbers of 64
+      bits with a sign, booleans, `size`, `length`, `first`, `last`, `min`,
+      `max`, `to_i`). A member that was not found is no match where it is
+      needed. The rest is refused by name: an element by its number, a
+      stream, text to compare. What is computed for the data sees all of
+      it but the stream;
+    - it takes steps as what is decoded does, for the bytes it read and
+      those it found; what nests more than 1024 deep ends the run;
+    - a parser as a type takes its steps from those of the file, and nests
+      as if it were read there. For each list of arguments one is made, for
+      1024 steps, and 64 are kept from one run to the next. Past 256 levels
+      it reads on a thread of its own;
+    - arguments that do not fit the parameters are no match, since the file
+      may say them;
+    - the stored form of a library stays at version 3, with one tag more.
+
+    **Not done**: strings and bytes that a plan asks of such a type; what a
+    parser given as a type leaves out or cannot compute is not told; a type
+    with arguments inside another that is repeated takes 1024 steps each
+    time, so many small records may use up the steps of the file; `trame
+    parse` cannot be given a function (point 84).
+
+    **Measured by the worker**: the reports on the gallery and on the
+    corpus are the same. 1395 asserts of the suite hold, of 1407 judged,
+    where 1393 of 1405 did.
 
 ## 15. References
 

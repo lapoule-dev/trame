@@ -444,6 +444,10 @@ impl<'a> Lowerer<'a> {
                 let Some(callee) = self.find_type(ty, path) else {
                     return Start::Whole;
                 };
+                // What reads it is shown whole bytes, even to read none.
+                if self.is_opaque(callee) {
+                    return Start::Whole;
+                }
                 if inside.len() >= STARTS || inside.contains(&callee) {
                     return Start::Bits;
                 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use super::names::Member;
 use super::{At, Evaluated, Handle, Held, Holding, Source, Spans, Values, unsupported};
 use crate::expr::{EvalError, Value};
+use crate::found::Found;
 use crate::model::InstanceBody;
 
 /// A field, by its name in the structure that has it, and for an instance
@@ -221,14 +222,23 @@ impl<'a> Values<'a, Spans<'a>> {
     /// The way in the data to a structure that a value is, as
     /// [`crate::lower::LeftOut::path`] says it: the first structure is at
     /// no name.
-    pub(crate) fn path(&self, mut at: At) -> Result<String, EvalError> {
+    pub(crate) fn path(&self, at: At) -> Result<String, EvalError> {
+        match self.structure(at).held {
+            Some(held) => self.path_held(held),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// The same for what a field holds.
+    fn path_held(&self, held: Holding<'a>) -> Result<String, EvalError> {
         let mut names = Vec::new();
-        while let Some(held) = self.structure(at).held {
+        let mut left = Some(held);
+        while let Some(held) = left {
             self.spend(1)?;
             names.extend(held.index.map(|index| index.to_string()));
-            let ty = self.ty(self.structure(held.by).ty);
-            names.push(super::names::name_of(ty, held.place).into_owned());
-            at = held.by;
+            let by = self.structure(held.by);
+            names.push(super::names::name_of(self.ty(by.ty), held.place).into_owned());
+            left = by.held;
         }
         names.reverse();
         Ok(names.join("/"))
@@ -255,6 +265,7 @@ impl<'a> Values<'a, Spans<'a>> {
             Handle::Array(at) => Seen::Array(self.source.count(at)),
             Handle::Leaf(at) => Seen::Field(at),
             Handle::Kept(at) => Seen::Kept(self.kept(at)),
+            Handle::Loose(at) => self.loose_seen(at, |held| self.path_held(held))?,
             Handle::Stream(_) => return unsupported("a stream as a value"),
         })
     }
@@ -279,4 +290,6 @@ pub(crate) enum Seen {
     Field(At),
     /// An array that was worked out.
     Kept(Rc<Value>),
+    /// The value at this place of what a function found.
+    Found(Rc<Found>, usize),
 }

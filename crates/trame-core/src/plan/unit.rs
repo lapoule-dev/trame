@@ -339,6 +339,18 @@ impl Writing {
                         self.count(args.len());
                         args.iter().for_each(|arg| self.given(arg));
                     }
+                    // So is a type that is not in the plan.
+                    Decoder::Type { name, args, asked } => {
+                        self.tag(6);
+                        self.bytes(name.as_bytes());
+                        self.count(args.len());
+                        args.iter().for_each(|arg| self.given(arg));
+                        self.count(asked.len());
+                        for path in asked {
+                            self.count(path.len());
+                            path.iter().for_each(|name| self.bytes(name.as_bytes()));
+                        }
+                    }
                 }
                 self.op(body);
             }

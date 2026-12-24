@@ -5,7 +5,8 @@
 
 use super::explain::{Reason, Step as Named};
 use super::function::{Broken, Functions};
-use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
+use super::reader::Left;
+use super::stream::{How, Over, Stream, Streams, Typed, bytes_at, most_decoded, stream_at};
 use super::{
     Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Make, Num, Op, Plan, PlanError,
     Rule,
@@ -221,6 +222,77 @@ pub fn run_with(
     (ran.answer, ran.work, ran.steps)
 }
 
+/// A plan that was checked, for whoever runs it more than once: each other
+/// way to run a plan checks it first, whatever the input.
+#[derive(Clone, Debug)]
+pub struct Ready {
+    plan: Plan,
+    depths: Vec<usize>,
+}
+
+impl Ready {
+    pub fn new(plan: Plan) -> Result<Ready, PlanError> {
+        let depths = plan.depths()?;
+        Ok(Ready { plan, depths })
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// As [`run_with`].
+    pub fn run_with(
+        &self,
+        input: &[u8],
+        most: u64,
+        functions: &Functions,
+    ) -> (Result<Option<Parsed>, Error>, Work, u64) {
+        let bounds = Bounds {
+            steps: most,
+            functions,
+            ..Bounds::usual(input)
+        };
+        let ran = run_ready(self.ready(), input, bounds, Plain);
+        (ran.answer, ran.work, ran.steps)
+    }
+
+    fn ready(&self) -> (&Plan, &[usize]) {
+        (&self.plan, &self.depths)
+    }
+
+    /// Runs the plan inside another run, for what reads a type with a plan
+    /// of its own ([`Reader::read_within`](super::Reader::read_within)): it
+    /// takes the steps it needs from those that are `left`, and nests no
+    /// deeper than the levels that are.
+    pub fn run_inside(
+        &self,
+        input: &[u8],
+        functions: &Functions,
+        left: &mut Left,
+    ) -> (Result<Option<Parsed>, Error>, Work) {
+        let ran = self.watched_inside(input, functions, left, Plain);
+        (ran.answer, ran.work)
+    }
+
+    pub(super) fn watched_inside<W: Watch>(
+        &self,
+        input: &[u8],
+        functions: &Functions,
+        left: &mut Left,
+        watch: W,
+    ) -> Ran<W> {
+        let bounds = Bounds {
+            steps: left.steps,
+            functions,
+            depth: MAX_DEPTH.saturating_sub(left.levels),
+            ..Bounds::usual(input)
+        };
+        let ran = run_ready(self.ready(), input, bounds, watch);
+        left.steps -= ran.steps;
+        ran
+    }
+}
+
 /// What a run may not pass, and the functions it may call.
 #[derive(Clone, Copy)]
 pub(super) struct Bounds<'a> {
@@ -229,6 +301,9 @@ pub(super) struct Bounds<'a> {
     pub steps: u64,
     /// Bytes that the streams hold, all together.
     pub decoded: u64,
+    /// How deep it is where it starts: inside another run, as deep as that
+    /// one is.
+    pub depth: usize,
     pub functions: &'a Functions,
 }
 
@@ -240,6 +315,7 @@ impl Bounds<'_> {
             fields: MAX_FIELDS,
             steps: most_steps(input.len()),
             decoded: most_decoded(input.len()),
+            depth: 0,
             functions: &NONE,
         }
     }
@@ -255,26 +331,34 @@ pub(super) struct Ran<W> {
     pub streams: Vec<Stream>,
 }
 
-/// The one run of a plan, watched or not: a run that is watched does what
-/// the plain one does and no other thing, so both give the same answer.
+/// Checks a plan, then runs it.
 pub(super) fn run_watched<W: Watch>(
     plan: &Plan,
     input: &[u8],
     bounds: Bounds<'_>,
     watch: W,
 ) -> Ran<W> {
-    let depths = match plan.depths() {
-        Ok(depths) => depths,
-        Err(error) => {
-            return Ran {
-                answer: Err(Error::Plan(error)),
-                work: Work::default(),
-                steps: 0,
-                watch,
-                streams: Vec::new(),
-            };
-        }
-    };
+    match plan.depths() {
+        Ok(depths) => run_ready((plan, &depths), input, bounds, watch),
+        Err(error) => Ran {
+            answer: Err(Error::Plan(error)),
+            work: Work::default(),
+            steps: 0,
+            watch,
+            streams: Vec::new(),
+        },
+    }
+}
+
+/// The one run of a plan that was checked, with the depth of each of its
+/// rules, watched or not: a run that is watched does what the plain one does
+/// and no other thing, so both give the same answer.
+fn run_ready<W: Watch>(
+    (plan, depths): (&Plan, &[usize]),
+    input: &[u8],
+    bounds: Bounds<'_>,
+    watch: W,
+) -> Ran<W> {
     // Room for what the rule that gives the most gives back.
     let most_given = plan.rules.iter().map(|rule| rule.gives.len()).max();
     let mut machine = Machine {
@@ -297,13 +381,14 @@ pub(super) fn run_watched<W: Watch>(
             end: input.len(),
         },
     };
-    // The first rule is entered without asking how deep it goes: no rule
-    // alone goes deeper than a run may.
+    // No rule alone goes deeper than a run may: the first one is refused
+    // only inside another run.
     const { assert!(MAX_SLOTS / LEVEL_SLOTS + MAX_NESTING <= MAX_DEPTH) };
-    let (first, end) = (&plan.rules[0], input.len());
+    let (first, end, depth) = (&plan.rules[0], input.len(), bounds.depth);
     let step = match first.slots {
-        ..=LEVEL_SLOTS => machine.rule::<false, Few>(first, &mut [0; LEVEL_SLOTS], 0, end, 0),
-        slots => machine.rule::<false, [i64]>(first, &mut vec![0; slots], 0, end, 0),
+        _ if depth + depths[0] > MAX_DEPTH => Err(Stop::TooDeep),
+        ..=LEVEL_SLOTS => machine.rule::<false, Few>(first, &mut [0; LEVEL_SLOTS], 0, end, depth),
+        slots => machine.rule::<false, [i64]>(first, &mut vec![0; slots], 0, end, depth),
     };
     let mut streams = machine.streams.into_list();
     let broken = machine.broken.map(Error::Function);
@@ -482,7 +567,7 @@ struct Machine<'a, W> {
     /// How many steps the run may still take.
     left: u64,
     /// How deep each rule goes: [`Rule::depth`](super::Rule::depth).
-    depths: Vec<usize>,
+    depths: &'a [usize],
     /// Which rules cannot match without moving, once it was asked.
     moves: Option<Vec<bool>>,
     /// What the rule that last matched gives back: room for as many
@@ -867,7 +952,12 @@ impl<W: Watch> Machine<'_, W> {
         let (pos, limit) = (at.pos as u64, at.limit as u64);
         let stream = self.streams.get(index);
         let (start, len) = (stream.start as usize, stream.bytes.len());
-        self.work.bytes += (limit - pos) + len as u64;
+        // What follows a type is read after what the type read.
+        let after = match decoder {
+            Decoder::Type { .. } => stream.read.end,
+            _ => limit,
+        };
+        self.work.bytes += (after - pos) + len as u64;
         let inner = Here {
             stream: Some(index),
             start,
@@ -891,7 +981,7 @@ impl<W: Watch> Machine<'_, W> {
         self.watch.land(aside, step.is_ok());
         self.here = outer;
         step?;
-        Ok(at.limit)
+        Ok(after as usize)
     }
 
     /// Decodes a view into a new stream and gives its place in the list.
@@ -922,6 +1012,20 @@ impl<W: Watch> Machine<'_, W> {
                     name,
                     args: &args,
                 }
+            }
+            Decoder::Type {
+                name,
+                args: given,
+                asked,
+            } => {
+                args = given.iter().map(|arg| arg.arg(num(arg.num()))).collect();
+                How::Type(Typed {
+                    functions: self.functions,
+                    name,
+                    args: &args,
+                    asked,
+                    levels: MAX_DEPTH.saturating_sub(at.depth),
+                })
             }
         };
         let (pos, limit) = (at.pos as u64, at.limit as u64);

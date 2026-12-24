@@ -25,7 +25,9 @@
 //!   alone, and counted as such.
 //!
 //! A few descriptions decode bytes with functions that they name and do not
-//! define: the parsers are given them ([`functions`]).
+//! define: the parsers are given them ([`functions`]). A few name types that
+//! they do not define (`ks-opaque-types`): each is read by the parser of the
+//! description of the suite that has its name, by the same engine.
 //!
 //! A value that the data holds where the assert looks for it is also to be
 //! written there as the evaluator gives it ([`data::Data::written`]).
@@ -42,7 +44,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use trame_cli::{Engine, Error, Failed, Parser};
+use trame_cli::{Engine, Error, Failed, Functions, Parser};
 use trame_core::expr::{self, EvalError, Expr};
 use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::Library;
@@ -230,11 +232,16 @@ fn outcome(suite: &Path, dirs: &[PathBuf], spec: &Spec, row: &mut Row) -> Outcom
         Ok(input) => input,
         Err(error) => return Outcome::Unreadable(format!("{}: {error}", spec.data)),
     };
-    let library = match description(&suite.join("formats"), dirs, &spec.id) {
+    let formats = suite.join("formats");
+    let library = match description(&formats, dirs, &spec.id) {
         Ok(library) => library,
         Err(refused) => return refused,
     };
-    let engines = match Both::new(&library) {
+    let given = [Engine::Reference, Engine::Compiled].map(|engine| {
+        let find = |name: &str| description(&formats, dirs, name).ok();
+        functions::with_types(&library, engine, &find)
+    });
+    let engines = match Both::new(&library, &given) {
         Ok(engines) => engines,
         Err(refused) => return refused,
     };
@@ -261,7 +268,7 @@ fn outcome(suite: &Path, dirs: &[PathBuf], spec: &Spec, row: &mut Row) -> Outcom
     };
     let data = Data::new(&library, &read, &row.unread);
     for assert in asserts {
-        match judge(&library, &data, assert, &input) {
+        match judge(&library, &given, &data, assert, &input) {
             Ok(judged) => row.asserts.push(judged),
             Err(outcome) => return outcome,
         }
@@ -310,10 +317,10 @@ struct Both {
 }
 
 impl Both {
-    fn new(library: &Library) -> Result<Both, Outcome> {
-        let given = functions::functions();
-        let parser = |engine| {
-            Parser::new_with(library, &[], engine, &given).map_err(|error| match error {
+    /// `given` is what the parser of each is given.
+    fn new(library: &Library, [reference, compiled]: &[Functions; 2]) -> Result<Both, Outcome> {
+        let parser = |engine, given| {
+            Parser::new_with(library, &[], engine, given).map_err(|error| match error {
                 Error::Refused(constructs) => {
                     let names = constructs.into_iter().map(|one| one.construct);
                     let once: BTreeSet<String> = names.collect();
@@ -330,8 +337,8 @@ impl Both {
             })
         };
         Ok(Both {
-            reference: parser(Engine::Reference)?,
-            compiled: parser(Engine::Compiled)?,
+            reference: parser(Engine::Reference, reference)?,
+            compiled: parser(Engine::Compiled, compiled)?,
         })
     }
 
@@ -365,7 +372,13 @@ fn same(reference: Read, compiled: Read) -> Result<Option<String>, Outcome> {
 }
 
 /// Judges one assert. An outcome instead: the engines do not agree on it.
-fn judge(library: &Library, data: &Data, assert: &Assert, input: &[u8]) -> Result<Judged, Outcome> {
+fn judge(
+    library: &Library,
+    given: &[Functions; 2],
+    data: &Data,
+    assert: &Assert,
+    input: &[u8],
+) -> Result<Judged, Outcome> {
     let (expected, error) = match &assert.expected {
         Expected::Value(expected) => (expected.clone(), None),
         Expected::Error(error) => (format!("the error {error}"), Some(error)),
@@ -418,7 +431,7 @@ fn judge(library: &Library, data: &Data, assert: &Assert, input: &[u8]) -> Resul
     let left = matches!(judged.verdict, Verdict::NotJudged(_));
     // No engine says that something was not read.
     if (computed || left) && expected != Expr::Name("null".into()) {
-        judged.engines = by_engines(library, actual, expected, input)?;
+        judged.engines = by_engines(library, given, actual, expected, input)?;
         match (&judged.engines, &judged.verdict) {
             (Engines::Hold, Verdict::NotJudged(_)) => judged.verdict = Verdict::Holds,
             (Engines::Deny, Verdict::NotJudged(_)) => {
@@ -460,11 +473,12 @@ fn form(error: &EvalError) -> String {
 /// said.
 fn by_engines(
     library: &Library,
+    given: &[Functions; 2],
     actual: Expr,
     expected: Expr,
     input: &[u8],
 ) -> Result<Engines, Outcome> {
-    let engines = match Both::new(&asked::asked(library, actual, expected)) {
+    let engines = match Both::new(&asked::asked(library, actual, expected), given) {
         Ok(engines) => engines,
         Err(Outcome::Refused(constructs)) => return Ok(Engines::Refuse(constructs)),
         Err(outcome) => return Err(outcome),
@@ -794,7 +808,8 @@ mod tests {
         let judged = |json: &str| {
             let read = yaml::load(json).unwrap();
             let data = Data::new(&library, &read, &[]);
-            judge(&library, &data, &assert, &[2]).unwrap().verdict
+            let judged = judge(&library, &Default::default(), &data, &assert, &[2]);
+            judged.unwrap().verdict
         };
         assert_eq!(judged(r#"{"a":2,"b":3}"#), Verdict::Holds);
         assert_eq!(judged(r#"{"a":2}"#), Verdict::Holds);

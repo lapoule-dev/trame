@@ -34,6 +34,13 @@
 //! member of the structure around them: a name may come several times in
 //! one object, in the order of the file. Nothing read ahead is there.
 //!
+//! A type that the description names and does not define is what the
+//! function that read it found ([`crate::found`]), written with the same
+//! rules: a structure with its members, a list, text, bytes, a number with
+//! its name or without, `null` where the function says that nothing is
+//! there. The way to a structure that the function gives is one from what
+//! it found: it is written as one from the first structure of the file.
+//!
 //! An instance read at a position is a member of the structure that has it,
 //! after the fields of its sequence, in the order instances are declared,
 //! wherever it was read. The list of fields is the tree of the structure:
@@ -72,10 +79,16 @@ use crate::computed::{
 };
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
+use crate::found::build::Builder;
+use crate::found::{Found, Item, Kind as Holds, Out};
 use crate::lower::{Cut, Field, Lowered, Reading};
 use crate::model::Library;
-use crate::plan::{MAX_DEPTH, Parsed};
-use crate::prim::{Kind, Order, Prim};
+use crate::plan::{MAX_DEPTH, Parsed, Span};
+use crate::prim::{Kind, Order};
+
+/// What a field that is written is counted for besides its value, in bytes:
+/// no less than what a structure that holds nothing takes, with its name.
+const ENTRY: usize = 16;
 
 /// Fields that are not those of a run of this plan over this input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +107,7 @@ impl fmt::Display for Malformed {
 impl std::error::Error for Malformed {}
 
 /// A structure or an array being written.
-struct Open {
+struct Open<O> {
     /// Where it is among the fields, for what is computed.
     at: At,
     /// The place after its last field.
@@ -106,11 +119,11 @@ struct Open {
     /// Whether what it is was said to what computes its instances.
     entered: Entered,
     /// The members that are written after the others, each with its place
-    /// among them.
-    later: Vec<(usize, String)>,
-    /// When it is itself such a member: its place, and what was written
-    /// before it.
-    aside: Option<(usize, String)>,
+    /// among them and its name.
+    later: Vec<(usize, String, O)>,
+    /// When it is itself such a member: its place, its name, and what was
+    /// written before it.
+    aside: Option<(usize, String, O)>,
 }
 
 /// Whether what a structure is was said to what computes its instances.
@@ -131,7 +144,7 @@ enum Entered {
 /// plan of `lowered`. What the description computes is not there: see
 /// [`with_computed`].
 pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, Malformed> {
-    match write(lowered, parsed, input, None) {
+    match write(lowered, parsed, input, None, &mut u64::MAX.clone()) {
         Ok(json) => Ok(json),
         Err(Unwritten::Malformed(malformed)) => Err(malformed),
         Err(Unwritten::TooMuch(_)) => unreachable!("nothing is computed"),
@@ -165,13 +178,9 @@ pub fn with_computed(
     input: &[u8],
 ) -> Result<Written, Unwritten> {
     let steps = most_work(input.len(), parsed.spans.len());
-    let spans = Spans::new(lowered, parsed, input, Arc::clone(known));
-    let mut computing = Computing {
-        values: Values::new(library, Arc::clone(known), spans, &lowered.unread, steps),
-        uncomputed: Vec::new(),
-        told: HashMap::new(),
-    };
-    let json = write(lowered, parsed, input, Some(&mut computing))?;
+    let mut computing = Computing::of((library, known), lowered, parsed, input, steps);
+    let room = &mut u64::MAX.clone();
+    let json = write(lowered, parsed, input, Some(&mut computing), room)?;
     match computing.values.gave_up() {
         true => Err(Unwritten::TooMuch(TooMuch { steps })),
         false => Ok(Written {
@@ -179,6 +188,40 @@ pub fn with_computed(
             uncomputed: computing.uncomputed,
         }),
     }
+}
+
+/// The same data as a value, for what reads a type of another description
+/// with this one: written as JSON it is what [`json`] gives, or
+/// [`with_computed`] when it is told what is `computed`.
+///
+/// What is computed, and the bytes of the value, take `steps` at most, of
+/// those that [`most_work`] counts, and what they took is no more there: a
+/// file may say much more than it holds, and this value is held.
+pub fn found(
+    computed: Option<(&Library, &Arc<Known>)>,
+    lowered: &Lowered,
+    parsed: &Parsed,
+    input: &[u8],
+    steps: &mut u64,
+) -> Result<Found, Unwritten> {
+    let most = most_work(input.len(), parsed.spans.len()).min(*steps);
+    let mut computing = computed.map(|of| Computing::of(of, lowered, parsed, input, most));
+    let mut room = *steps;
+    let written = write::<Builder>(lowered, parsed, input, computing.as_mut(), &mut room);
+    let left = match &computing {
+        Some(computing) if computing.values.gave_up() => None,
+        Some(computing) => room.checked_sub(most - computing.values.left()),
+        None => Some(room),
+    };
+    let written = match (written, left) {
+        (Ok(_), None) => Err(Unwritten::TooMuch(TooMuch { steps: *steps })),
+        (written, _) => written.map(Builder::finish),
+    };
+    *steps = match written {
+        Err(Unwritten::TooMuch(_)) => 0,
+        _ => left.unwrap_or(0),
+    };
+    written
 }
 
 /// What works out the computed instances while the data is written.
@@ -189,14 +232,19 @@ struct Computing<'a> {
     told: HashMap<String, usize>,
 }
 
-fn write(
+/// Writes the data. What the fields take is taken from the `room` there is,
+/// in bytes; what is computed is counted where it is.
+fn write<O: Out>(
     lowered: &Lowered,
     parsed: &Parsed,
     input: &[u8],
     mut computing: Option<&mut Computing>,
-) -> Result<String, Unwritten> {
+    room: &mut u64,
+) -> Result<O, Unwritten> {
     let spans = &parsed.spans;
-    let mut out = String::from("{");
+    let whole = *room;
+    let mut out = O::default();
+    out.open(false);
     // The first structure holds every field and is closed last.
     let mut open = vec![Open {
         at: FIRST,
@@ -212,10 +260,25 @@ fn write(
         let malformed = |what| Unwritten::Malformed(Malformed { span: index, what });
         close(&mut out, &mut open, index, &mut computing);
         let depth = open.len();
-        let holder = open.last_mut().expect("the first structure is open");
         let Some(field) = lowered.fields.get(span.field as usize) else {
             return Err(malformed("not a field of the plan"));
         };
+        // It was written with the field that holds it.
+        if field.reading == Reading::Found && opaque(lowered, spans, index) {
+            continue;
+        }
+        let item = match field.reading {
+            Reading::Opaque => {
+                let item = item_in(lowered, parsed, input, index);
+                Some(item.ok_or_else(|| malformed("not what was found of a type"))?)
+            }
+            _ => None,
+        };
+        let from = match item {
+            Some(item) if item.names_a_place() => way(lowered, spans, &open, field),
+            _ => String::new(),
+        };
+        let holder = open.last_mut().expect("the first structure is open");
         holder.found += 1;
         // An instance that was left out left a mark, and no data.
         if let Reading::LeftOut(_) = field.reading {
@@ -234,31 +297,46 @@ fn write(
         };
         let mut aside = None;
         if let (Some(place), false) = (field.instance, holder.array) {
-            aside = Some((place, std::mem::take(&mut out)));
+            aside = Some((place, field.name.clone(), std::mem::take(&mut out)));
         } else {
             if !holder.empty {
-                out.push(',');
+                out.another();
             }
             holder.empty = false;
+            if !holder.array {
+                out.key(&field.name);
+            }
         }
-        if !holder.array {
-            string(&mut out, &field.name);
-            out.push(':');
-        }
+        let before = out.len();
         let array = match field.reading {
             Reading::Structure => false,
             Reading::Array => true,
+            Reading::Opaque => {
+                if let Some(item) = item {
+                    out.found(item, &from);
+                }
+                false
+            }
             _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
             _ => {
                 value_of(&mut out, lowered, field, bytes).map_err(malformed)?;
-                put_aside(&mut out, holder, aside);
-                continue;
+                false
             }
         };
+        // A field may be read many times, and each is written.
+        let taken = (out.len() - before + ENTRY) as u64;
+        let Some(left) = room.checked_sub(taken) else {
+            return Err(Unwritten::TooMuch(TooMuch { steps: whole }));
+        };
+        *room = left;
+        if !matches!(field.reading, Reading::Structure | Reading::Array) {
+            put_aside(&mut out, holder, aside);
+            continue;
+        }
         if depth > MAX_DEPTH {
             return Err(malformed("deeper than a run goes"));
         }
-        out.push(if array { '[' } else { '{' });
+        out.open(array);
         open.push(Open {
             at: index as At + 1,
             end,
@@ -279,10 +357,52 @@ fn write(
     Ok(out)
 }
 
+/// Whether the field at this place is what was found of a type, inside the
+/// field of that type.
+fn opaque(lowered: &Lowered, spans: &[Span], index: usize) -> bool {
+    let holder = index.checked_sub(1).map(|before| &spans[before]);
+    holder.is_some_and(|holder| {
+        let field = lowered.fields.get(holder.field as usize);
+        let opaque = field.is_some_and(|field| field.reading == Reading::Opaque);
+        opaque && holder.inside == 1 && spans[index].inside == 0
+    })
+}
+
+/// What was found of the type that the field at this place holds.
+fn item_in<'p>(
+    lowered: &Lowered,
+    parsed: &'p Parsed,
+    input: &'p [u8],
+    index: usize,
+) -> Option<Item<'p>> {
+    let inside = parsed.spans.get(index + 1)?;
+    let field = lowered.fields.get(inside.field as usize)?;
+    let found = field.reading == Reading::Found && opaque(lowered, &parsed.spans, index + 1);
+    Item::of(parsed.bytes(input, inside).filter(|_| found)?)
+}
+
+/// The names that lead to a field that starts now, from the first structure,
+/// joined by `/`.
+fn way<O>(lowered: &Lowered, spans: &[Span], open: &[Open<O>], field: &Field) -> String {
+    let mut names = Vec::new();
+    for (holder, one) in open.iter().zip(open.iter().skip(1).map(Some).chain([None])) {
+        let field = match one {
+            Some(one) => &lowered.fields[spans[one.at as usize - 1].field as usize],
+            None => field,
+        };
+        names.push(match holder.array {
+            // The one that starts now is not among those found yet.
+            true => (holder.found - usize::from(one.is_some())).to_string(),
+            false => field.name.clone(),
+        });
+    }
+    names.join("/")
+}
+
 /// Closes what ends before the field at this place.
-fn close(
-    out: &mut String,
-    open: &mut Vec<Open>,
+fn close<O: Out>(
+    out: &mut O,
+    open: &mut Vec<Open<O>>,
     index: usize,
     computing: &mut Option<&mut Computing>,
 ) {
@@ -292,15 +412,16 @@ fn close(
         {
             computing.members(&mut last);
         }
-        last.later.sort_by_key(|(place, _)| *place);
-        for (_, member) in &last.later {
+        last.later.sort_by_key(|(place, ..)| *place);
+        for (_, name, value) in last.later {
             if !last.empty {
-                out.push(',');
+                out.another();
             }
             last.empty = false;
-            out.push_str(member);
+            out.key(&name);
+            out.apart(value);
         }
-        out.push(if last.array { ']' } else { '}' });
+        out.close(last.array);
         if let Some(holder) = open.last_mut() {
             put_aside(out, holder, last.aside);
         }
@@ -309,23 +430,40 @@ fn close(
 
 /// Keeps a member that was just written for the end of what holds it, and
 /// goes back to what was written before it.
-fn put_aside(out: &mut String, holder: &mut Open, aside: Option<(usize, String)>) {
-    if let Some((place, before)) = aside {
-        let member = std::mem::replace(out, before);
-        holder.later.push((place, member));
+fn put_aside<O>(out: &mut O, holder: &mut Open<O>, aside: Option<(usize, String, O)>) {
+    if let Some((place, name, before)) = aside {
+        let value = std::mem::replace(out, before);
+        holder.later.push((place, name, value));
+    }
+}
+
+impl<'a> Computing<'a> {
+    fn of(
+        (library, known): (&'a Library, &Arc<Known>),
+        lowered: &'a Lowered,
+        parsed: &'a Parsed,
+        input: &'a [u8],
+        steps: u64,
+    ) -> Computing<'a> {
+        let spans = Spans::new(lowered, parsed, input, Arc::clone(known));
+        Computing {
+            values: Values::new(library, Arc::clone(known), spans, &lowered.unread, steps),
+            uncomputed: Vec::new(),
+            told: HashMap::new(),
+        }
     }
 }
 
 impl Computing<'_> {
     /// Says what the structure that was just opened is, when it may compute
     /// something, and first what holds it.
-    fn enter(&mut self, lowered: &Lowered, parsed: &Parsed, open: &mut [Open]) {
+    fn enter<O>(&mut self, lowered: &Lowered, parsed: &Parsed, open: &mut [Open<O>]) {
         let last = open.len() - 1;
         if self.values.computes_nothing(open[last].at) {
             return;
         }
         // What holds the last that was entered was too.
-        let entered = |one: &Open| !one.array && one.entered != Entered::No;
+        let entered = |one: &Open<O>| !one.array && one.entered != Entered::No;
         let from = open.iter().rposition(entered).map_or(0, |at| at + 1);
         for this in from..open.len() {
             if open[this].array {
@@ -336,7 +474,7 @@ impl Computing<'_> {
                 true => (this - 2, Some(open[this - 1].found - 1)),
                 false => (this - 1, None),
             };
-            let field = |one: &Open| {
+            let field = |one: &Open<O>| {
                 let span = &parsed.spans[one.at as usize - 1];
                 let field = &lowered.fields[span.field as usize];
                 (field.name.as_str(), field.instance)
@@ -371,15 +509,16 @@ impl Computing<'_> {
 
     /// The computed instances of a structure that is being closed, as its
     /// members that are written after the others.
-    fn members(&mut self, last: &mut Open) {
+    fn members<O: Out>(&mut self, last: &mut Open<O>) {
         for &index in self.values.computed_of(last.at).iter() {
-            let mut member = String::new();
-            string(&mut member, self.values.name_of(last.at, index));
-            member.push(':');
+            let mut out = O::default();
             let value = self.values.computed_at(last.at, index);
-            let written = value.and_then(|value| self.write(&mut member, &value, 0));
+            let written = value.and_then(|value| self.write(&mut out, &value, 0));
             match written {
-                Ok(true) => last.later.push((index, member)),
+                Ok(true) => {
+                    let name = self.values.name_of(last.at, index).into();
+                    last.later.push((index, name, out));
+                }
                 Ok(false) => {}
                 Err(why) => {
                     if let Ok(path) = self.values.path_of(last.at, index) {
@@ -419,33 +558,28 @@ impl Computing<'_> {
 
     /// Writes a value that was worked out, in so many lists: `false` for what
     /// is nothing.
-    fn write(&self, out: &mut String, value: &Value, lists: usize) -> Result<bool, EvalError> {
+    fn write<O: Out>(&self, out: &mut O, value: &Value, lists: usize) -> Result<bool, EvalError> {
         let before = out.len();
         match value {
-            Value::Int(number) => _ = write!(out, "{number}"),
-            Value::Float(float) => finite_or_not(out, *float, &float.to_string()),
-            Value::Bool(bit) => _ = write!(out, "{bit}"),
-            Value::Str(text) => string(out, text),
-            Value::Bytes(bytes) => hex(out, bytes),
-            Value::Enum { value: number, .. } => {
-                named(out, number, self.values.label(value));
-            }
+            Value::Int(number) => out.number(*number, None),
+            Value::Float(float) => out.leaf(Holds::Float(*float)),
+            Value::Bool(bit) => out.leaf(Holds::Bool(*bit)),
+            Value::Str(text) => out.leaf(Holds::Text(text)),
+            Value::Bytes(bytes) => out.leaf(Holds::Bytes(bytes)),
+            Value::Enum { value: number, .. } => out.number(*number, self.values.label(value)),
             Value::Array(items) => {
                 deeper(lists)?;
-                out.push('[');
+                out.open(true);
                 for (index, item) in items.iter().enumerate() {
                     self.element(out, index, item, lists + 1)?;
                 }
-                out.push(']');
+                out.close(true);
             }
             Value::Obj(object) => match self.values.seen(*object)? {
                 Seen::Nothing => return Ok(false),
                 Seen::Kept(value) => return self.write(out, &value, lists),
-                Seen::Structure(path) => {
-                    out.push_str("{\"path\":");
-                    string(out, &path);
-                    out.push('}');
-                }
+                Seen::Found(found, place) => out.found(found.part(place), ""),
+                Seen::Structure(path) => out.leaf(Holds::Path(&path)),
                 Seen::Field(at) => {
                     let spans = self.values.source();
                     let read = spans.field(at).zip(spans.field_bytes(at));
@@ -457,11 +591,11 @@ impl Computing<'_> {
                     }
                 }
                 Seen::Array(count) => {
-                    out.push('[');
+                    out.open(true);
                     for index in 0..count {
                         self.element(out, index, &self.values.nth(*object, index)?, lists + 1)?;
                     }
-                    out.push(']');
+                    out.close(true);
                 }
             },
         }
@@ -469,15 +603,15 @@ impl Computing<'_> {
         Ok(true)
     }
 
-    fn element(
+    fn element<O: Out>(
         &self,
-        out: &mut String,
+        out: &mut O,
         index: usize,
         item: &Value,
         lists: usize,
     ) -> Result<(), EvalError> {
         if index > 0 {
-            out.push(',');
+            out.another();
         }
         match self.write(out, item, lists)? {
             true => Ok(()),
@@ -488,7 +622,7 @@ impl Computing<'_> {
 
 /// A field that holds no other, from its bytes.
 fn value_of(
-    out: &mut String,
+    out: &mut impl Out,
     lowered: &Lowered,
     field: &Field,
     bytes: &[u8],
@@ -497,7 +631,10 @@ fn value_of(
         Reading::Number(prim) => {
             let word = prim.read(bytes).ok_or("shorter than its number")?;
             match prim.kind() {
-                Kind::Float => float(out, *prim, word),
+                Kind::Float if prim.size() == 4 => {
+                    out.leaf(Holds::Single(f32::from_bits(word as u32)));
+                }
+                Kind::Float => out.leaf(Holds::Float(f64::from_bits(word))),
                 Kind::Signed => integer(out, lowered, field, word as i64, false),
                 Kind::Unsigned => integer(out, lowered, field, word as i64, true),
             }
@@ -509,29 +646,24 @@ fn value_of(
         } => {
             let bits = bits(bytes, *taken, *width, *order)?;
             match (width, field.names) {
-                (1, None) => out.push_str(if bits == 1 { "true" } else { "false" }),
+                (1, None) => out.leaf(Holds::Bool(bits == 1)),
                 _ => integer(out, lowered, field, bits as i64, true),
             }
         }
-        Reading::Bytes(cut) => hex(out, kept(bytes, cut)),
+        Reading::Bytes(cut) => out.leaf(Holds::Bytes(kept(bytes, cut))),
         Reading::Text { encoding, cut } => {
             let bytes = kept(bytes, cut);
             let known = encoding.as_deref().and_then(Encoding::named);
             match known.and_then(|known| known.decode(bytes)) {
-                Some(text) => string(out, &text),
+                Some(text) => out.leaf(Holds::Text(&text)),
                 None => {
-                    out.push_str("{\"encoding\":");
-                    match encoding {
-                        Some(name) => string(out, name),
-                        None => out.push_str("null"),
-                    }
-                    out.push_str(",\"bytes\":");
-                    hex(out, bytes);
-                    out.push('}');
+                    let encoding = encoding.as_deref();
+                    out.leaf(Holds::Undecoded { encoding, bytes });
                 }
             }
         }
-        Reading::Structure | Reading::Array => return Err("holds fields"),
+        Reading::Structure | Reading::Array | Reading::Opaque => return Err("holds fields"),
+        Reading::Found => return Err("what was found of no type"),
         Reading::LeftOut(_) => return Err("was left out"),
     }
     Ok(())
@@ -560,18 +692,18 @@ pub(crate) fn bits(bytes: &[u8], taken: u8, width: u8, order: Order) -> Result<u
 /// An integer, with its name when the field gives names to its values and
 /// this one has a name. The 64 bits are a number above `2^63` when the
 /// field has no sign.
-fn integer(out: &mut String, lowered: &Lowered, field: &Field, value: i64, unsigned: bool) {
+fn integer(out: &mut impl Out, lowered: &Lowered, field: &Field, value: i64, unsigned: bool) {
     let names = field.names.and_then(|names| lowered.enums.get(names));
     let name = names.and_then(|names| names.iter().find(|(named, _)| *named == value));
     let name = name.map(|(_, name)| name.as_str());
     match unsigned {
-        true => named(out, &(value as u64), name),
-        false => named(out, &value, name),
+        true => out.number(value as u64, name),
+        false => out.number(value, name),
     }
 }
 
 /// A number, with its name when it has one.
-fn named(out: &mut String, number: &dyn fmt::Display, name: Option<&str>) {
+pub(crate) fn named(out: &mut String, number: &dyn fmt::Display, name: Option<&str>) {
     match name {
         Some(name) => {
             out.push_str("{\"name\":");
@@ -582,25 +714,9 @@ fn named(out: &mut String, number: &dyn fmt::Display, name: Option<&str>) {
     }
 }
 
-/// A float, written with the digits that give it back and no more.
-fn float(out: &mut String, prim: Prim, word: u64) {
-    // Four bytes are written as four bytes read, and looked at as eight:
-    // that changes neither what is finite nor a sign.
-    let (value, text) = match prim.size() {
-        4 => {
-            let value = f32::from_bits(word as u32);
-            (f64::from(value), value.to_string())
-        }
-        _ => {
-            let value = f64::from_bits(word);
-            (value, value.to_string())
-        }
-    };
-    finite_or_not(out, value, &text);
-}
-
-/// A float whose digits these are, when it is finite.
-fn finite_or_not(out: &mut String, value: f64, digits: &str) {
+/// A float whose digits these are, those that give it back and no more,
+/// when it is finite.
+pub(crate) fn finite_or_not(out: &mut String, value: f64, digits: &str) {
     if value.is_finite() {
         out.push_str(digits);
     } else if value.is_nan() {
@@ -628,7 +744,7 @@ pub(crate) fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
     &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
 }
 
-fn hex(out: &mut String, bytes: &[u8]) {
+pub(crate) fn hex(out: &mut String, bytes: &[u8]) {
     out.push('"');
     for byte in bytes {
         let _ = write!(out, "{byte:02x}");
@@ -637,7 +753,7 @@ fn hex(out: &mut String, bytes: &[u8]) {
 }
 
 /// A string of JSON: quotes, backslashes and control characters escaped.
-fn string(out: &mut String, text: &str) {
+pub(crate) fn string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
@@ -660,6 +776,7 @@ mod tests {
     use super::*;
     use crate::lower::Ender;
     use crate::plan::{Plan, Span};
+    use crate::prim::Prim;
 
     type Described<'a> = (&'a str, Reading, Option<usize>);
 

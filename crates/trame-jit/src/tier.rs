@@ -34,7 +34,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use trame_core::hash::Hash;
-use trame_core::plan::{Error, Functions, Parsed, Plan, Span, Stream, Work, most_steps, run_with};
+use trame_core::plan::{
+    Error, Functions, Left, Parsed, Plan, Ready, Span, Stream, Work, most_steps,
+};
 
 // The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
 // tables show what they expect next to what was measured: report of
@@ -90,7 +92,7 @@ pub(crate) fn due(spent: u64, bytes: u64, coming: u64, cost: u64) -> bool {
 
 /// A plan that runs in the reference engine until compiling it pays.
 pub struct Tiered {
-    plan: Plan,
+    plan: Ready,
     units: Arc<Units>,
     /// The key and the size of each unit of the plan.
     parts: Vec<(Hash, usize)>,
@@ -123,7 +125,7 @@ impl Tiered {
             .map(|unit| (unit.key, unit.size))
             .collect();
         let tiered = Tiered {
-            plan,
+            plan: Ready::new(plan).map_err(CompileError::Plan)?,
             units,
             parts,
             functions: Functions::new(),
@@ -158,7 +160,7 @@ impl Tiered {
     }
 
     pub fn plan(&self) -> &Plan {
-        &self.plan
+        self.plan.plan()
     }
 
     /// Where the code of the plan is kept.
@@ -206,7 +208,7 @@ impl Tiered {
         }
         // A plan that cannot be compiled here goes on in the reference
         // engine: the flag stays up and nothing tries again.
-        if let Ok(program) = self.units.compile(&self.plan) {
+        if let Ok(program) = self.units.compile(self.plan()) {
             let program = program.with_functions(self.functions.clone());
             let _ = self.program.set(program);
         }
@@ -269,12 +271,28 @@ impl Tiered {
         }))
     }
 
+    /// Runs the plan inside another run, as
+    /// [`Ready::run_inside`](trame_core::plan::Ready::run_inside) does.
+    pub fn run_inside(&self, input: &[u8], left: &mut Left) -> Result<Option<Parsed>, Error> {
+        if let Some(program) = self.program(input.len()) {
+            return program.run_inside(input, left);
+        }
+        let (answer, work) = self.plan.run_inside(input, &self.functions, left);
+        self.count(input, work);
+        answer
+    }
+
     fn reference(&self, input: &[u8], most: u64) -> Result<Option<Parsed>, Error> {
-        let (answer, work, _) = run_with(&self.plan, input, most, &self.functions);
+        let (answer, work, _) = self.plan.run_with(input, most, &self.functions);
+        self.count(input, work);
+        answer
+    }
+
+    /// Adds a run of the reference engine to those that were made.
+    fn count(&self, input: &[u8], work: Work) {
         self.runs.fetch_add(1, Ordering::Relaxed);
         self.ops.fetch_add(work.ops, Ordering::Relaxed);
         self.run_bytes.fetch_add(work.bytes, Ordering::Relaxed);
         self.bytes.fetch_add(input.len() as u64, Ordering::Relaxed);
-        answer
     }
 }

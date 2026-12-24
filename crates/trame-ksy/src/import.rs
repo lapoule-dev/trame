@@ -299,7 +299,7 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
             }
             // Types that are used and defined nowhere are then allowed:
             // names are not resolved here.
-            "ks-opaque-types" => drop(boolean(value, "meta/ks-opaque-types")?),
+            "ks-opaque-types" => ty.opaque_types = boolean(value, "meta/ks-opaque-types")?,
             // Whether a structure that has a size reads a part of the bytes
             // around it or a copy of that part: it reads the same.
             "ks-zero-copy-substream" => drop(boolean(value, "meta/ks-zero-copy-substream")?),

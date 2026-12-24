@@ -7,7 +7,9 @@
 
 use super::function::{Arg, Broken, Functions, Given};
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
+use super::reader::{Left, Made, NotRead};
 use super::{Num, RUN_STEP};
+use crate::found::MAX_NESTED;
 use std::ops::Range;
 pub use trame_codec::Codec;
 
@@ -50,6 +52,23 @@ pub enum Decoder {
     /// the view: the engine is given it by this name, in [`Functions`]. It
     /// is handed [`MAX_ARGS`](super::MAX_ARGS) arguments at most.
     Function { name: String, args: Vec<Given> },
+    /// What a type holds that is not in the plan: the engine is given what
+    /// reads it by this name, in [`Functions`] ([`Reader`](super::Reader)).
+    /// It is shown the bytes of the view and says how many it read, and what
+    /// follows is read after those: not from the end of the view, as after
+    /// any other decoder.
+    ///
+    /// The stream is what is asked for, [`MAX_SLOTS`](super::MAX_SLOTS) at
+    /// most, then all that was found, as [`Found::write`](crate::found::Found::write)
+    /// writes it. What is asked for is a number, by the names that lead to
+    /// it ([`Item::number`](crate::found::Item::number)): a byte that is 1
+    /// when it was found and 0 when it was not, then its 64 bits in eight
+    /// bytes, the lowest first.
+    Type {
+        name: String,
+        args: Vec<Given>,
+        asked: Vec<Vec<String>>,
+    },
 }
 
 impl Decoder {
@@ -59,7 +78,7 @@ impl Decoder {
             Decoder::Xor(value) | Decoder::Rotate(value) => (Some(value), None, &[][..]),
             Decoder::XorAt { pos, len } => (Some(pos), Some(len), &[][..]),
             Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None, &[][..]),
-            Decoder::Function { args, .. } => (None, None, &args[..]),
+            Decoder::Function { args, .. } | Decoder::Type { args, .. } => (None, None, &args[..]),
         };
         (first.into_iter().chain(second)).chain(args.iter().map(Given::num))
     }
@@ -82,7 +101,23 @@ pub enum How<'a> {
         name: &'a str,
         args: &'a [Arg<'a>],
     },
+    Type(Typed<'a>),
 }
+
+/// [`Decoder::Type`] with its numbers worked out.
+#[derive(Clone, Copy, Debug)]
+pub struct Typed<'a> {
+    /// Those the engine was given.
+    pub functions: &'a Functions,
+    pub name: &'a str,
+    pub args: &'a [Arg<'a>],
+    pub asked: &'a [Vec<String>],
+    /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
+    pub levels: usize,
+}
+
+/// How many bytes say what a member that was asked for is.
+const ASKED: usize = 1 + size_of::<i64>();
 
 /// Bytes that a run decoded, or made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +151,9 @@ pub enum Undecoded {
     /// The function of that name says that they are not what it reads, or
     /// that its arguments are not what it takes, in these words.
     Function { name: String, why: String },
+    /// What reads the type of that name says that they are not what it
+    /// reads, or that its arguments are not what it takes, in these words.
+    Type { name: String, why: String },
 }
 
 /// What ends a run where it decodes, or where it makes bytes.
@@ -178,6 +216,8 @@ pub struct Streams {
     most: u64,
     /// The address of the stream that comes next.
     next: u64,
+    /// What reads types and takes steps to make.
+    made: Made,
 }
 
 impl Streams {
@@ -189,6 +229,7 @@ impl Streams {
             held: 0,
             most,
             next: len as u64 + 1,
+            made: Made::default(),
         }
     }
 
@@ -238,6 +279,9 @@ impl Streams {
     ) -> Result<Result<usize, Undecoded>, Over> {
         // An engine asks for the view it is in, which is bytes of the run.
         let raw = bytes_at(input, &self.list, pos, limit).unwrap_or_default();
+        if let How::Type(typed) = how {
+            return self.typed(typed, raw.len(), input, pos, left);
+        }
         take(left, 1 + raw.len() as u64 / RUN_STEP)?;
         let (room, paid) = (self.most - self.held, paid(*left));
         let bytes = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
@@ -284,7 +328,7 @@ impl Streams {
                 self.fits(given.len(), left)?;
                 return Ok(Ok(self.keep(given, pos..limit, left)));
             }
-            How::Rotate(_) => &[][..],
+            How::Rotate(_) | How::Type(_) => &[][..],
             How::Xor(key) => &[key as u8][..],
             How::Key(key) => key,
             How::KeyAt { pos, len } => {
@@ -312,6 +356,63 @@ impl Streams {
             ),
         }
         Ok(Ok(self.keep(out, pos..limit, left)))
+    }
+
+    /// Reads a type that is not in the plan in the `len` bytes from the
+    /// address `pos`. The stream was decoded from those that it read.
+    fn typed(
+        &mut self,
+        typed: Typed<'_>,
+        len: usize,
+        input: &[u8],
+        pos: u64,
+        left: &mut u64,
+    ) -> Result<Result<usize, Undecoded>, Over> {
+        let Typed { name, asked, .. } = typed;
+        let raw = bytes_at(input, &self.list, pos, pos + len as u64).unwrap_or_default();
+        take(left, 1)?;
+        let mut room = Left {
+            steps: *left,
+            levels: typed.levels,
+        };
+        let read = typed
+            .functions
+            .read(name, typed.args, raw, &mut room, &mut self.made);
+        // It takes steps and gives none.
+        *left = room.steps.min(*left);
+        let given_up = |why| {
+            let name = name.into();
+            Err(Over::Function(Broken::GaveUp { name, why }))
+        };
+        let not = |why| {
+            let name = name.into();
+            Ok(Err(Undecoded::Type { name, why }))
+        };
+        let (count, found) = match read.map_err(Over::Function)? {
+            Ok((count, _)) if count > len => {
+                return not(format!("it says that it read {count} bytes of {len}"));
+            }
+            Ok(read) => read,
+            Err(NotRead::No(why)) => return not(why),
+            Err(NotRead::GaveUp(_)) if *left == 0 => return Err(Over::Steps),
+            Err(NotRead::GaveUp(why)) => return given_up(why),
+        };
+        if found.nested() > MAX_NESTED {
+            return given_up(format!("what was found nests more than {MAX_NESTED} deep"));
+        }
+        // Each name that is asked for is looked for among all that is there.
+        let names: usize = asked.iter().map(Vec::len).sum();
+        let looks = (names as u64).saturating_mul(found.size() as u64) / RUN_STEP;
+        take(left, count as u64 / RUN_STEP + looks)?;
+        self.fits(asked.len() * ASKED + found.size(), left)?;
+        let mut bytes = Vec::new();
+        for path in asked {
+            let word = found.root().number(path);
+            bytes.push(word.is_some().into());
+            bytes.extend_from_slice(&word.unwrap_or(0).to_le_bytes());
+        }
+        found.write(&mut bytes);
+        Ok(Ok(self.keep(bytes, pos..pos + count as u64, left)))
     }
 
     /// Makes a new stream of these parts, joined, and of what these turns

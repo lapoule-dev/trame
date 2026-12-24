@@ -189,13 +189,26 @@ fn decodes(decoder: &Decoder) -> Result<(), String> {
             Err(format!("a key of {len} bytes, from 1 to {MAX_KEY}"))
         }
         Decoder::Function { name, .. } if name.is_empty() => Err("a function with no name".into()),
-        Decoder::Function { name, args } if args.len() > MAX_ARGS => {
-            let given = args.len();
+        Decoder::Type { name, .. } if name.is_empty() => Err("a type with no name".into()),
+        Decoder::Type { name, asked, .. } if asked.len() > MAX_SLOTS => {
+            let count = asked.len();
             Err(format!(
-                "the function `{name}` handed {given} arguments, at most {MAX_ARGS}"
+                "the type `{name}` asked for {count} members, at most {MAX_SLOTS}"
             ))
         }
-        Decoder::Function { name, args } => {
+        Decoder::Function { name, args } => handed("function", name, args),
+        Decoder::Type { name, args, .. } => handed("type", name, args),
+        _ => Ok(()),
+    }
+}
+
+/// Checks what a function, or what reads a type, is handed beside numbers.
+fn handed(what: &str, name: &str, args: &[Given]) -> Result<(), String> {
+    match args.len() {
+        given if given > MAX_ARGS => Err(format!(
+            "the {what} `{name}` handed {given} arguments, at most {MAX_ARGS}"
+        )),
+        _ => {
             let none = |arg: &Given| match arg {
                 Given::Str { of, .. } => of.is_empty(),
                 Given::Bytes { of, .. } => of.is_empty(),
@@ -203,12 +216,11 @@ fn decodes(decoder: &Decoder) -> Result<(), String> {
             };
             match args.iter().position(none) {
                 Some(place) => Err(format!(
-                    "argument {place} of the function `{name}` is one of no constant"
+                    "argument {place} of the {what} `{name}` is one of no constant"
                 )),
                 None => Ok(()),
             }
         }
-        _ => Ok(()),
     }
 }
 

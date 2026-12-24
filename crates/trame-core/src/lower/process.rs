@@ -63,6 +63,7 @@ use crate::plan::{Codec, Decoder, Given, MAX_ARGS, MAX_KEY, Num, Op};
 use super::bytes::{cut, measured, up_to};
 use super::constants::Fixed;
 use super::numbers::reads_here;
+use super::opaque::reads_outside;
 use super::paths::{anchor, chain};
 use super::scope::Scope;
 use super::{Cut, Lowerer};
@@ -140,6 +141,7 @@ impl Lowerer<'_> {
                 Op::Seq(vec![Op::Call { rule, args, into }, skip(Num::Left)])
             }
             Op::Prim { .. } => return vec![self.no(scope, "process/on a number")],
+            read if reads_outside(&read) => Op::Seq(vec![read, skip(Num::Left)]),
             read => read,
         };
         let since = scope.busy.len();
@@ -264,7 +266,7 @@ impl Lowerer<'_> {
     ) -> Option<Decoder> {
         let args: Vec<_> = args
             .iter()
-            .map(|arg| self.function_arg(scope, arg))
+            .map(|arg| self.function_arg(scope, arg, "process"))
             .collect();
         let mut args: Vec<Given> = args.into_iter().collect::<Option<_>>()?;
         scope.flush(before);

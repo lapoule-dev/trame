@@ -56,11 +56,21 @@ impl<'a> Lowerer<'a> {
                 .collect();
             named(&roots)
         };
-        let start = found.or_else(imported)?;
-        rest.iter().try_fold(start, |ty, part| {
+        let inside = |ty: usize, part: &String| {
             let is = |&&nested: &&usize| self.nodes[nested].ty.id == *part;
             self.nodes[ty].children.iter().find(is).copied()
-        })
+        };
+        let start = found.or_else(imported);
+        let found = start.and_then(|start| rest.iter().try_fold(start, inside));
+        found.or_else(|| self.not_defined(from, path))
+    }
+
+    /// The type that stands for one that this names and that nothing
+    /// defines, where the description says that it may name such types.
+    fn not_defined(&self, from: usize, path: &[String]) -> Option<usize> {
+        let opaque = *self.opaque.get(path)?;
+        let file = self.library.roots.get(self.nodes[from].file)?;
+        file.opaque_types.then_some(opaque)
     }
 
     /// The enum a path names: in the type the path leads to, or, with a

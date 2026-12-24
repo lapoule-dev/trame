@@ -31,7 +31,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_cli::{Engine, Error, Failed, LeftOut, NotGiven, Parser};
+use trame_cli::{Does, Engine, Error, Failed, LeftOut, NotGiven, Parser};
 use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::{Library, known};
 use trame_core::plan;
@@ -395,7 +395,10 @@ impl Parsers {
 /// The functions that a parser was not given, each once, named as what
 /// stands in the way of a description is.
 pub(crate) fn not_given(missing: Vec<NotGiven>) -> Vec<String> {
-    let name = |one: NotGiven| format!("process/function that is not given: {}", one.function);
+    let name = |one: NotGiven| match one.does {
+        Does::Decodes => format!("process/function that is not given: {}", one.function),
+        Does::Reads => format!("type/not defined, nor given: {}", one.function),
+    };
     let once: BTreeSet<String> = missing.into_iter().map(name).collect();
     once.into_iter().collect()
 }
