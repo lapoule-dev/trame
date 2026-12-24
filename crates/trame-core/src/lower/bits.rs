@@ -235,6 +235,10 @@ pub(super) struct Known {
     /// Bits that a type takes at least, up to those of a byte.
     least: RefCell<HashMap<usize, usize>>,
     ends: RefCell<HashMap<(usize, Taken), Taken>>,
+    /// How many times a type was gone through to know where it ends: the
+    /// work of it, for the test of that work.
+    #[cfg(test)]
+    gone_through: std::cell::Cell<usize>,
     /// The types that something enters inside a byte: learnt from one pass
     /// to the next.
     entered: BTreeSet<usize>,
@@ -599,6 +603,8 @@ impl<'a> Lowerer<'a> {
                     found.unwrap_or(Taken::NEVER)
                 })
             };
+            #[cfg(test)]
+            self.bits.gone_through.update(|count| count + 1);
             let last = self.stands_with(one.0, Some(one.1), &ends).pop();
             let last = last.map_or(one.1, |bits| bits.after);
             for read in asked.into_inner() {
@@ -1643,5 +1649,58 @@ fn ahead_as_one(first: usize, count: usize, place: &dyn Fn(usize) -> usize) -> N
     match place(first) {
         0 => peek(first as u32),
         up => peek(first as u32) << up as i64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lower::Source;
+    use crate::model::{Library, Type};
+
+    /// A chain of types, each of which reads the next and then a bit. Each
+    /// is gone through once, for those that read it and for those that ask
+    /// again, though the first to be asked for is the last.
+    #[test]
+    fn where_a_type_ends_is_worked_out_once() {
+        const TYPES: usize = 20;
+        let next = |at: usize| What::User {
+            path: vec![format!("t{at}")],
+            args: Vec::new(),
+        };
+        let bit = || {
+            Attr::new(What::Bits {
+                width: 1,
+                order: None,
+            })
+        };
+        let types = (0..TYPES).map(|at| Type {
+            id: format!("t{at}"),
+            seq: match at + 1 {
+                TYPES => vec![bit()],
+                after => vec![Attr::new(next(after)), bit()],
+            },
+            ..Type::default()
+        });
+        let library = Library::alone(Type {
+            id: "top".into(),
+            types: types.collect(),
+            ..Type::default()
+        });
+        let source = Source {
+            library: &library,
+            again: None,
+        };
+        let lowerer = Lowerer::new(source);
+        let ends = |at: usize| {
+            let ty = lowerer.find_type(0, &[format!("t{at}")]);
+            lowerer.ends_at(ty.expect("defined"), Taken::NONE).known()
+        };
+        for _ in 0..2 {
+            for at in (0..TYPES).rev() {
+                assert_eq!(ends(at), Some((TYPES - at) % 8));
+            }
+        }
+        assert_eq!(lowerer.bits.gone_through.get(), TYPES);
     }
 }
