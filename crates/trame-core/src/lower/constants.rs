@@ -73,10 +73,11 @@ impl Lowerer<'_> {
     /// Which of these constants a value is, or 0. It may also be the number
     /// of another constant that the value is compared with elsewhere.
     pub(super) fn which(&mut self, scope: &mut Scope, value: &Expr, among: BTreeSet<i64>) -> Num {
-        scope.among = among;
+        // It may be asked in the condition of another value that is asked so.
+        let around = std::mem::replace(&mut scope.among, among);
         let which = Expr::Member(Box::new(value.clone()), WHICH.into());
         let which = self.num(scope, &which);
-        scope.among.clear();
+        scope.among = around;
         which
     }
 
