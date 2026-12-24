@@ -225,11 +225,6 @@ impl Lowerer<'_> {
         self.noted.arrays = arrays;
     }
 
-    /// Whether the elements of any array are written down.
-    pub(super) fn notes_any(&self) -> bool {
-        !self.noted.arrays.is_empty()
-    }
-
     /// Whether the elements of an array are written down.
     pub(super) fn is_noted(&self, array: &Array) -> bool {
         self.noted.arrays.contains(&(array.owner, array.field))
