@@ -50,7 +50,8 @@
 //! two seen as `u8` gives the product. The number that a string of the
 //! file writes wraps in the same way. A size, a count or a place is taken
 //! by its 64 low bits: `2^63` and more is a negative number there, which
-//! fails as it should, and a sum past `2^64` is what is left of it.
+//! fails as it should, and a sum past `2^64` is what is left of it. A count
+//! that is less than zero by what it is worked out from is zero.
 
 use std::collections::HashMap;
 
@@ -812,6 +813,24 @@ impl Lowerer<'_> {
         }
         let high = self.high_out(scope, name);
         Some((scope.hold(Some(&kept_as)), high))
+    }
+
+    /// How many elements a repetition is given. Fewer than none are none, as
+    /// in all the languages of Kaitai. A number without a sign that is
+    /// `2^63` and more is still more than any stream has.
+    pub(super) fn times_asked(&mut self, scope: &mut Scope, said: &Expr) -> Num {
+        let count = self.num(scope, said);
+        let span = self.span(scope, said);
+        if span.lo >= 0 {
+            return count;
+        }
+        let count = light(scope, count);
+        let sign = match span.signed() {
+            true => None,
+            false => self.high(scope, said),
+        };
+        let sign = sign.unwrap_or_else(|| count.clone());
+        worked(NumOp::Mul, worked(NumOp::Le, num(0), sign), count)
     }
 
     /// What is asked of the high bits of an expression, where this type
