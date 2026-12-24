@@ -3,30 +3,16 @@
 //! found, how one that fails ends, what the check says of them and the key
 //! of a unit that names one.
 
+use trame_core::contents::Builder;
 use trame_core::found::{Found, Item, MAX_NESTED};
 use trame_core::plan::build::*;
 use trame_core::plan::{
     Arg, Broken, Decoder, Error, Functions, Given, Left, MAX_ARGS, MAX_DEPTH, MAX_SLOTS, NotRead,
-    Num, Op, Parsed, Plan, RUN_STEP, Reader, Reason, Rule, Undecoded, most_decoded, most_steps,
+    Num, Op, Parsed, Plan, RUN_STEP, Reader, Reason, Undecoded, most_decoded, most_steps,
     run_explained_with, run_with,
 };
 
-fn rule(slots: usize, body: Op) -> Rule {
-    Rule {
-        name: "rule".into(),
-        params: 0,
-        slots,
-        body,
-        gives: Vec::new(),
-    }
-}
-
-fn one(slots: usize, body: Op) -> Plan {
-    Plan {
-        rules: vec![rule(slots, body)],
-        fields: vec!["a".into(), "b".into()],
-    }
-}
+use crate::one;
 
 fn path(names: &str) -> Vec<String> {
     names.split('.').map(str::to_string).collect()
@@ -39,7 +25,11 @@ fn plain(name: &str, args: impl Into<Vec<Given>>) -> Op {
 
 /// A list of lists, so many times.
 fn lists(deep: usize) -> Found {
-    (0..deep).fold(Found::null(), |inside, _| Found::list([inside]))
+    let mut to = Builder::default();
+    let open: Vec<_> = (0..deep).map(|_| to.list()).collect();
+    to.null();
+    open.into_iter().rev().for_each(|one| to.close(one, 1));
+    Found::from(to.finish().root())
 }
 
 /// Says what it is told is left, takes the steps it is handed, and gives up

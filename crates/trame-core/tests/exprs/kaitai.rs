@@ -41,6 +41,9 @@ fn refused(cases: &[(&str, usize)]) {
     }
 }
 
+/// The largest integer.
+const MOST: &str = "170141183460469231731687303715884105727";
+
 #[test]
 fn integers() {
     all(&[
@@ -51,6 +54,9 @@ fn integers() {
         ("0x_1_F_", "31"),
         ("0B1_01", "5"),
         ("0O1_7", "15"),
+        // An `e` that is a digit is no exponent.
+        ("0xe", "14"),
+        (MOST, MOST),
     ]);
     refused(&[
         // No zero stands before a number in base 10.
@@ -67,6 +73,9 @@ fn integers() {
         ("0o_", 0),
         ("0xfg", 0),
         ("_1 2", 3),
+        ("12ab", 0),
+        // One more than the most.
+        ("170141183460469231731687303715884105728", 0),
     ]);
 }
 
@@ -103,6 +112,7 @@ fn floats() {
         ("1_0e3", 0),
         ("1e", 0),
         ("1.5e+", 0),
+        ("1e999", 0),
         (".", 0),
         (". 5", 0),
         // `or` is a member here, and nothing is left between it and `x`.
@@ -347,7 +357,7 @@ fn arrays_and_calls() {
     all(&[
         ("[]", "[]"),
         ("[ ]", "[]"),
-        ("[1, 2, ]", "[1, 2]"),
+        ("[1, [2, 3, ], true, ]", "[1, [2, 3], true]"),
         ("x.f()", "x.f()"),
         ("x.f( )", "x.f()"),
         // Parentheses around a member change nothing.
@@ -356,6 +366,10 @@ fn arrays_and_calls() {
         ("(x).f(1)", "x.f(1)"),
         ("[1].f(1).g(2)", "[1].f(1).g(2)"),
         ("(a + b).c[1]", "(a + b).c[1]"),
+        ("_root.hdr.len", "_root.hdr.len"),
+        ("s.substring(1, n - 1)", "s.substring(1, (n - 1))"),
+        ("x.as<u1[]>.len", "x.as<u1[]>.len"),
+        ("_.kind != a::kind::end", "(_.kind != a::kind::end)"),
     ]);
     refused(&[
         ("[,]", 1),
@@ -371,6 +385,25 @@ fn arrays_and_calls() {
         ("(a + b)(1)", 7),
         ("x[]", 2),
         ("x[1, 2]", 3),
+    ]);
+}
+
+#[test]
+fn what_is_not_whole_is_refused_where_it_ends() {
+    refused(&[
+        ("", 0),
+        ("1 +", 3),
+        ("1 2", 2),
+        ("(1", 2),
+        ("a.", 2),
+        ("'abc", 0),
+        ("\"a\\q\"", 2),
+        ("1 $ 2", 2),
+        ("a ? b", 5),
+        ("a and", 5),
+        ("x.as<", 5),
+        ("[1,", 3),
+        ("1 + )", 4),
     ]);
 }
 
@@ -539,6 +572,21 @@ fn a_list_beside_bytes_is_compared_byte_by_byte() {
     for source in [r#"["a", n] < b"#, "b > [n, 1.5]", "b < [[n]]"] {
         let refused = matches!(of(source), Err(EvalError::Type { .. }));
         assert!(refused, "{source}: {:?}", of(source));
+    }
+}
+
+#[test]
+fn a_list_beside_a_list_is_compared_item_by_item_then_by_its_size() {
+    for (source, expected) in [
+        ("[n, 300] < [n, 301]", true),
+        ("[n, 300] < [n, 300]", false),
+        ("[n + 1] > [n, 300]", true),
+        // All that both have is the same: the shorter comes first.
+        ("[n] < [n, 300]", true),
+        ("[n, 300] > [n]", true),
+        ("[n, 300] <= [n]", false),
+    ] {
+        assert_eq!(holds(source), expected, "{source}");
     }
 }
 

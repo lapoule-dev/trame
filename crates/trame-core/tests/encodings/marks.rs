@@ -7,12 +7,7 @@
 
 use trame_core::encoding::Encoding;
 
-/// The bytes that these digits write.
-fn hex(digits: &str) -> Vec<u8> {
-    let (pairs, _) = digits.as_bytes().as_chunks::<2>();
-    let byte = |pair: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16);
-    pairs.iter().map(|pair| byte(pair).unwrap()).collect()
-}
+use crate::hex;
 
 /// The text of bytes in the encoding of this name.
 fn text(name: &str, digits: &str) -> Option<String> {

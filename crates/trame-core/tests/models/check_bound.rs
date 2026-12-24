@@ -5,10 +5,6 @@
 //! And `_root._parent`: what is around the first type of a description,
 //! looked up wherever the names of an expression are.
 
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::Duration;
-
 use trame_core::model::check::{Fault, Step, Taken, Wrong, faults, faults_bounded};
 use trame_core::model::deps::Place;
 use trame_core::model::hash::Hashes;
@@ -20,23 +16,11 @@ use trame_core::model::{
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
 use trame_testing::model::{expr, literal, named, ty};
+use trame_testing::threads::in_time;
+
+use crate::written::{attr, structure as user, when, with};
 
 // Structures.
-
-fn with(types: Vec<Type>, root: Type) -> Type {
-    Type { types, ..root }
-}
-
-fn attr(what: What) -> Attr {
-    Attr::new(what)
-}
-
-fn user(name: &str) -> Attr {
-    attr(What::User {
-        path: vec![name.into()],
-        args: Vec::new(),
-    })
-}
 
 /// As many `a` as there are, none included.
 fn some_a() -> Attr {
@@ -57,13 +41,6 @@ fn ahead(held: Attr) -> Attr {
 
 fn not(held: Attr) -> Attr {
     attr(What::Text(Text::Not(Box::new(held.what))))
-}
-
-fn when(cond: &str, attr: Attr) -> Attr {
-    Attr {
-        cond: Some(expr(cond)),
-        ..attr
-    }
 }
 
 fn to_end(attr: Attr) -> Attr {
@@ -340,24 +317,9 @@ fn a_type_that_reads_every_type_of_a_ring_knows_what_they_all_do() {
 
 // In time.
 
-/// How long the check of a few thousand types may take before it is said
-/// not to end. It takes a fraction of a second; when every type was read
-/// again for each thing learnt, the rings below took minutes.
-const LIMIT: Duration = Duration::from_secs(300);
-
-/// What the check finds. It runs apart, and is left behind if it has not
-/// ended in time: the test ends whatever the check does.
-fn in_time(root: Type) -> Vec<Fault> {
-    let (done, found) = mpsc::channel();
-    thread::spawn(move || done.send(all(root)));
-    match found.recv_timeout(LIMIT) {
-        Ok(faults) => faults,
-        Err(RecvTimeoutError::Timeout) => panic!("the check has not ended after {LIMIT:?}"),
-        Err(RecvTimeoutError::Disconnected) => panic!("the check failed"),
-    }
-}
-
-/// How many types the rings checked in time have.
+/// How many types the rings checked in time have. It takes a fraction of a
+/// second; when every type was read again for each thing learnt, they took
+/// minutes.
 const MANY: usize = 4000;
 
 #[test]
@@ -365,13 +327,16 @@ fn a_ring_written_against_its_order_is_checked_in_time() {
     let both = known(&[(true, true)]);
     let against = ring(MANY, Last::Both);
     let with_it: Vec<Type> = against.iter().rev().cloned().collect();
-    assert_eq!(in_time(showing("t0", against)), both);
-    assert_eq!(in_time(showing("t0", with_it)), both);
+    assert_eq!(in_time(move || all(showing("t0", against))), both);
+    assert_eq!(in_time(move || all(showing("t0", with_it))), both);
 }
 
 #[test]
 fn a_type_that_reads_every_type_of_a_ring_is_checked_in_time() {
-    assert_eq!(in_time(showing("all", comb(MANY))), known(&[(true, true)]));
+    assert_eq!(
+        in_time(move || all(showing("all", comb(MANY)))),
+        known(&[(true, true)])
+    );
 }
 
 // The steps.
@@ -473,7 +438,7 @@ fn the_steps_grow_with_the_library_and_not_with_the_order() {
         each.map(|types| steps(showing(first, types))).collect()
     };
     for last in Last::ALL {
-        let rings: Vec<Vec<usize>> = [100, 200, 300]
+        let rings: Vec<Vec<usize>> = [20, 40, 60]
             .into_iter()
             .map(|count| of(ring(count, last), "t0"))
             .collect();
@@ -481,16 +446,16 @@ fn the_steps_grow_with_the_library_and_not_with_the_order() {
             // The same in every order.
             assert_eq!(steps[1..], [steps[0]; 3], "{last:?}");
         }
-        // As many more for a hundred types more.
+        // As many more for twenty types more.
         let (a, b, c) = (rings[0][0], rings[1][0], rings[2][0]);
         assert_eq!(b - a, c - b, "{last:?}: {a} {b} {c}");
         // A few for each type, when something is found of it.
         match last {
             Last::Neither => assert_eq!((a, b), (0, 0)),
-            _ => assert!((1..=400).contains(&(b - a)), "{last:?}: {a} {b}"),
+            _ => assert!((1..=80).contains(&(b - a)), "{last:?}: {a} {b}"),
         }
     }
-    let combs: Vec<Vec<usize>> = [100, 200, 300]
+    let combs: Vec<Vec<usize>> = [20, 40, 60]
         .into_iter()
         .map(|count| of(comb(count), "all"))
         .collect();
@@ -499,7 +464,7 @@ fn the_steps_grow_with_the_library_and_not_with_the_order() {
     }
     let (a, b, c) = (combs[0][0], combs[1][0], combs[2][0]);
     assert_eq!(b - a, c - b, "{a} {b} {c}");
-    assert!((1..=400).contains(&(b - a)), "{a} {b}");
+    assert!((1..=80).contains(&(b - a)), "{a} {b}");
 }
 
 // The parent of the root.

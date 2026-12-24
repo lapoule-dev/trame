@@ -9,27 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use trame_core::plan::build::*;
 use trame_core::plan::{
     Arg, Broken, Called, Decoder, Error, Function, Functions, Given, MAX_ARGS, MAX_NESTING, Num,
-    Op, Parsed, Plan, RUN_STEP, Reason, Rule, Stream, Undecoded, most_decoded, most_steps, one_of,
+    Op, Parsed, Plan, RUN_STEP, Reason, Stream, Undecoded, most_decoded, most_steps, one_of,
     run_explained, run_explained_with, run_with,
 };
 use trame_core::prim::Prim;
 
-fn rule(slots: usize, body: Op) -> Rule {
-    Rule {
-        name: "rule".into(),
-        params: 0,
-        slots,
-        body,
-        gives: Vec::new(),
-    }
-}
-
-fn one(slots: usize, body: Op) -> Plan {
-    Plan {
-        rules: vec![rule(slots, body)],
-        fields: vec!["a".into(), "b".into()],
-    }
-}
+use crate::{one, rule};
 
 fn function(name: &str, args: impl Into<Vec<Given>>) -> Decoder {
     Decoder::Function {

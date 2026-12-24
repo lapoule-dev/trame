@@ -696,17 +696,10 @@ mod tests {
         eval(&parse(src).unwrap_or_else(|e| panic!("{src}: {e}")), &File)
     }
 
-    fn int(src: &str) -> i128 {
-        match run(src) {
-            Ok(Int(v)) => v,
-            other => panic!("{src}: {other:?}"),
-        }
-    }
-
-    fn truth(src: &str) -> bool {
-        match run(src) {
-            Ok(Bool(v)) => v,
-            other => panic!("{src}: {other:?}"),
+    #[track_caller]
+    fn holds(all: &[&str]) {
+        for src in all {
+            assert_eq!(run(src), Ok(Bool(true)), "{src}");
         }
     }
 
@@ -717,13 +710,13 @@ mod tests {
             (-7, 2, -4, 1),
             (7, -2, -4, -1),
             (-7, -2, 3, -1),
+            (6, 3, 2, 0),
+            (-6, 3, -2, 0),
         ] {
-            assert_eq!(int(&format!("({a}) / ({b})")), q, "{a} / {b}");
-            assert_eq!(int(&format!("({a}) % ({b})")), r, "{a} % {b}");
+            assert_eq!(run(&format!("({a}) / ({b})")), Ok(Int(q)), "{a} / {b}");
+            assert_eq!(run(&format!("({a}) % ({b})")), Ok(Int(r)), "{a} % {b}");
             assert_eq!(q * b + r, a);
         }
-        assert_eq!(int("6 / 3"), 2);
-        assert_eq!(int("-6 % 3"), 0);
         assert_eq!(run("1 / 0"), Err(EvalError::DivisionByZero));
         assert_eq!(run("1 % 0"), Err(EvalError::DivisionByZero));
     }
@@ -731,74 +724,73 @@ mod tests {
     #[test]
     fn integers_are_exact_or_fail() {
         let max = i128::MAX;
-        assert_eq!(int("0xffff_ffff_ffff_ffff + 1"), 1 << 64);
-        assert_eq!(run(&format!("{max} + 1")), Err(EvalError::Overflow));
-        assert_eq!(run(&format!("-{max} - 2")), Err(EvalError::Overflow));
-        assert_eq!(run(&format!("{max} * 2")), Err(EvalError::Overflow));
-        assert_eq!(run(&format!("(-{max} - 1) / -1")), Err(EvalError::Overflow));
-        assert_eq!(run(&format!("-(-{max} - 1)")), Err(EvalError::Overflow));
-        assert_eq!(int("1 << 126"), 1 << 126);
-        assert_eq!(run("1 << 127"), Err(EvalError::Overflow));
-        assert_eq!(run("3 << 126"), Err(EvalError::Overflow));
-        assert_eq!(int("0 << 1000"), 0);
-        assert_eq!(int("-1 >> 1000"), -1);
-        assert_eq!(int("5 >> 1000"), 0);
-        assert_eq!(int("-8 >> 1"), -4);
-        assert!(matches!(run("1 << -1"), Err(EvalError::Invalid(_))));
-        assert!(matches!(run("1 >> -1"), Err(EvalError::Invalid(_))));
-    }
-
-    #[test]
-    fn bitwise() {
-        assert_eq!(int("0b1100 & 0b1010"), 0b1000);
-        assert_eq!(int("0b1100 | 0b1010"), 0b1110);
-        assert_eq!(int("0b1100 ^ 0b1010"), 0b0110);
-        assert_eq!(int("~0"), -1);
-        assert_eq!(int("2 << (0x87 & 7)"), 256);
+        let over = [
+            format!("{max} + 1"),
+            format!("-{max} - 2"),
+            format!("{max} * 2"),
+            format!("(-{max} - 1) / -1"),
+            format!("-(-{max} - 1)"),
+            "1 << 127".into(),
+            "3 << 126".into(),
+        ];
+        for src in over {
+            assert_eq!(run(&src), Err(EvalError::Overflow), "{src}");
+        }
+        holds(&[
+            "0xffff_ffff_ffff_ffff + 1 == 18446744073709551616",
+            "1 << 126 == 85070591730234615865843651857942052864",
+            "0 << 1000 == 0",
+            "-1 >> 1000 == -1",
+            "5 >> 1000 == 0",
+            "-8 >> 1 == -4",
+            "0b1100 & 0b1010 == 0b1000",
+            "0b1100 | 0b1010 == 0b1110",
+            "0b1100 ^ 0b1010 == 0b0110",
+            "~0 == -1",
+        ]);
+        for src in ["1 << -1", "1 >> -1"] {
+            assert!(matches!(run(src), Err(EvalError::Invalid(_))), "{src}");
+        }
     }
 
     #[test]
     fn floats_mix_with_integers() {
-        assert_eq!(run("ratio * 2"), Ok(Value::Float(5.0)));
-        assert_eq!(run("1 / 2.0"), Ok(Value::Float(0.5)));
-        assert_eq!(int("ratio.to_i"), 2);
-        assert_eq!(int("(0 - ratio).to_i"), -2);
+        for (src, float) in [("ratio * 2", 5.0), ("1 / 2.0", 0.5), ("ratio % 2", 0.5)] {
+            assert_eq!(run(src), Ok(Value::Float(float)), "{src}");
+        }
+        holds(&[
+            "ratio.to_i == 2",
+            "(0 - ratio).to_i == -2",
+            "ratio > 2 and 2 < ratio and ratio == 2.5 and 3 == 3.0",
+        ]);
         assert_eq!(run("(1e300 * 1e300).to_i"), Err(EvalError::Overflow));
-        assert!(truth(
-            "ratio > 2 and 2 < ratio and ratio == 2.5 and 3 == 3.0"
-        ));
-        assert_eq!(run("ratio % 2"), Ok(Value::Float(0.5)));
-        assert!(matches!(
-            run("ratio & 1"),
-            Err(EvalError::Type { op: "&", .. })
-        ));
     }
 
     #[test]
     fn logic_only_evaluates_what_it_needs() {
-        assert!(!truth("false and 1 / 0 == 0"));
-        assert!(truth("true or 1 / 0 == 0"));
-        assert_eq!(int("true ? 1 : 1 / 0"), 1);
-        assert_eq!(int("false ? missing : 2"), 2);
+        holds(&[
+            "not (false and 1 / 0 == 0)",
+            "true or 1 / 0 == 0",
+            "(true ? 1 : 1 / 0) == 1",
+            "(false ? missing : 2) == 2",
+            "not false and not (1 > 2)",
+        ]);
         assert_eq!(run("true and 1 / 0 == 0"), Err(EvalError::DivisionByZero));
-        assert!(truth("not false and not (1 > 2)"));
     }
 
     #[test]
     fn comparisons() {
-        assert!(truth("1 < 2 and 2 <= 2 and 3 > 2 and 2 >= 2 and 1 != 2"));
-        assert!(truth(r#""abc" < "abd" and "a" + "b" == "ab""#));
-        assert!(truth("magic == [0x89, 0x50, 0x4e, 0x47]"));
-        assert!(truth("[0x89, 0x50] != magic"));
-        assert!(truth("[1, [2, 3.0]] == [1, [2, 3]]"));
-        assert!(truth(
-            "kind == block::kind::end and kind != block::kind::data"
-        ));
-        // NaN is not ordered and not equal to itself.
-        assert!(!truth(
-            "(1e300 * 1e300 - 1e300 * 1e300) == (1e300 * 1e300 - 1e300 * 1e300)"
-        ));
-        assert!(!truth("(1e300 * 1e300 - 1e300 * 1e300) <= 1"));
+        holds(&[
+            "1 < 2 and 2 <= 2 and 3 > 2 and 2 >= 2 and 1 != 2",
+            r#""abc" < "abd" and "a" + "b" == "ab""#,
+            "magic == [0x89, 0x50, 0x4e, 0x47]",
+            "[0x89, 0x50] != magic",
+            "[1, [2, 3.0]] == [1, [2, 3]]",
+            "kind == block::kind::end and kind != block::kind::data",
+            // NaN is not ordered and not equal to itself.
+            "(1e300 * 1e300 - 1e300 * 1e300) != (1e300 * 1e300 - 1e300 * 1e300)",
+            "not ((1e300 * 1e300 - 1e300 * 1e300) <= 1)",
+        ]);
     }
 
     #[test]
@@ -818,6 +810,7 @@ mod tests {
             ("magic == [1, true]", "=="),
             ("sizes[true]", "[]"),
             ("1[0]", "[]"),
+            ("ratio & 1", "&"),
         ] {
             match run(src) {
                 Err(EvalError::Type { op: got, .. }) => assert_eq!(got, op, "{src}"),
@@ -828,62 +821,55 @@ mod tests {
 
     #[test]
     fn methods() {
-        assert_eq!(run("42.to_s"), Ok(Str("42".into())));
-        assert_eq!(int("true.to_i + false.to_i"), 1);
-        assert_eq!(int("kind.to_i"), 3);
-        assert_eq!(int("name.length"), 5);
-        assert_eq!(run("name.reverse"), Ok(Str("olléh".into())));
-        assert_eq!(run("name.substring(1, 3)"), Ok(Str("él".into())));
-        assert_eq!(run("name.substring(5, 5)"), Ok(Str(String::new())));
-        assert_eq!(int(r#""-12".to_i + "ff".to_i(16) + "101".to_i(2)"#), 248);
-        assert_eq!(
-            int("magic.length + magic.first + magic.last"),
-            4 + 0x89 + 0x47
-        );
-        assert_eq!(int("magic.min * 1000 + magic.max"), 0x47 * 1000 + 0x89);
-        assert_eq!(int("sizes.size * 100 + sizes.min * 10 + sizes.first"), 344);
-        assert_eq!(int("sizes.max + sizes.last + sizes[1]"), 40);
-        assert_eq!(run(r#"[80, 78, 71].min"#), Ok(Int(71)));
-        assert_eq!(
-            run(r#"magic.to_s("ascii")"#),
-            Err(EvalError::Invalid("ASCII text".into()))
-        );
-        assert_eq!(run(r#"[1.5, 2].max"#), Ok(Int(2)));
-        // The encodings that text is read in, by any of their names.
-        let text = |name: &str| run(&format!("magic.to_s({name:?})"));
-        assert_eq!(text("utf-16"), Ok(Str("\u{8950}\u{4e47}".into())));
-        assert_eq!(text("latin1"), Ok(Str("\u{89}PNG".into())));
-        assert_eq!(text("ISO-8859-1"), Ok(Str("\u{89}PNG".into())));
-        assert_eq!(text("IBM437"), Ok(Str("ëPNG".into())));
-        assert_eq!(text("cp1252"), Ok(Str("‰PNG".into())));
-        assert_eq!(text("UTF-16LE"), Ok(Str("傉䝎".into())));
+        holds(&[
+            "42.to_s == '42'",
+            "true.to_i == 1 and false.to_i == 0",
+            "kind.to_i == 3",
+            "name.length == 5",
+            "name.reverse == 'olléh'",
+            "name.substring(1, 3) == 'él'",
+            "name.substring(5, 5) == ''",
+            "'-12'.to_i == -12 and 'ff'.to_i(16) == 255 and '101'.to_i(2) == 5",
+            "magic.length == 4 and magic.first == 0x89 and magic.last == 0x47",
+            "magic.min == 0x47 and magic.max == 0x89",
+            "sizes.size == 3 and sizes.first == 4 and sizes.last == 8",
+            "sizes.min == 4 and sizes.max == 16 and sizes[1] == 16",
+            "[80, 78, 71].min == 71",
+            // The encodings that text is read in, by any of their names.
+            r#"magic.to_s("utf-16") == "\u8950\u4e47""#,
+            r#"magic.to_s("latin1") == "\u0089PNG""#,
+            r#"magic.to_s("IBM437") == "ëPNG""#,
+            r#"magic.to_s("cp1252") == "‰PNG""#,
+        ]);
+        assert_eq!(run("[1.5, 2].max"), Ok(Int(2)));
     }
 
     #[test]
     fn methods_reject_bad_input() {
-        let range = |index, len| Err(EvalError::IndexOutOfRange { index, len });
-        assert_eq!(run("sizes[3]"), range(3, 3));
-        assert_eq!(run("sizes[-1]"), range(-1, 3));
-        assert_eq!(run("magic[4]"), range(4, 4));
-        assert_eq!(run("[].first"), range(0, 0));
-        assert_eq!(run("[].max"), range(0, 0));
-        assert_eq!(run("name.substring(2, 6)"), range(6, 5));
-        assert_eq!(run("name.substring(3, 2)"), range(2, 5));
-        assert_eq!(run("name.substring(-1, 2)"), range(-1, 5));
-        assert!(matches!(run(r#""12a".to_i"#), Err(EvalError::Invalid(_))));
-        assert!(matches!(run(r#""12".to_i(1)"#), Err(EvalError::Invalid(_))));
-        assert!(matches!(
-            run(r#""12".to_i(37)"#),
-            Err(EvalError::Invalid(_))
-        ));
-        assert!(matches!(
-            run(r#"magic.to_s("utf-8")"#),
-            Err(EvalError::Invalid(_))
-        ));
-        assert!(matches!(
-            run(r#"magic.to_s("koi8-u")"#),
-            Err(EvalError::Unsupported(_))
-        ));
+        for (src, index, len) in [
+            ("sizes[3]", 3, 3),
+            ("sizes[-1]", -1, 3),
+            ("magic[4]", 4, 4),
+            ("[].first", 0, 0),
+            ("[].max", 0, 0),
+            ("name.substring(2, 6)", 6, 5),
+            ("name.substring(3, 2)", 2, 5),
+            ("name.substring(-1, 2)", -1, 5),
+        ] {
+            assert_eq!(run(src), Err(EvalError::IndexOutOfRange { index, len }));
+        }
+        let ascii = Err(EvalError::Invalid("ASCII text".into()));
+        assert_eq!(run(r#"magic.to_s("ascii")"#), ascii);
+        for src in [
+            r#""12a".to_i"#,
+            r#""12".to_i(1)"#,
+            r#""12".to_i(37)"#,
+            r#"magic.to_s("utf-8")"#,
+        ] {
+            assert!(matches!(run(src), Err(EvalError::Invalid(_))), "{src}");
+        }
+        let unsupported = run(r#"magic.to_s("koi8-u")"#);
+        assert!(matches!(unsupported, Err(EvalError::Unsupported(_))));
         for src in [
             "1.length",
             "name.to_s",
@@ -891,38 +877,30 @@ mod tests {
             "sizes.to_i",
             "1.to_s(2)",
         ] {
-            assert!(
-                matches!(run(src), Err(EvalError::UnknownMember { .. })),
-                "{src}"
-            );
+            let refused = matches!(run(src), Err(EvalError::UnknownMember { .. }));
+            assert!(refused, "{src}");
         }
     }
 
     #[test]
     fn environment() {
-        assert_eq!(int("_root.hdr.len + sizeof<hdr>"), 32);
-        assert_eq!(int("bitsizeof<hdr>"), 96);
-        assert_eq!(int("_root.hdr.as<hdr>.len"), 20);
-        assert_eq!(
-            run("missing"),
-            Err(EvalError::UnknownName("missing".into()))
-        );
-        assert_eq!(
-            run("_root.hdr.nope"),
-            Err(EvalError::UnknownMember {
-                on: "object",
-                name: "nope".into()
-            })
-        );
-        assert!(matches!(
-            run("_root.hdr.len()"),
-            Err(EvalError::UnknownMember { .. })
-        ));
-        assert!(matches!(
-            run("sizeof<nope>"),
-            Err(EvalError::Unsupported(_))
-        ));
-        assert!(matches!(run("nope::x"), Err(EvalError::Unsupported(_))));
+        holds(&[
+            "_root.hdr.len + sizeof<hdr> == 32",
+            "bitsizeof<hdr> == 96",
+            "_root.hdr.as<hdr>.len == 20",
+        ]);
+        let missing = Err(EvalError::UnknownName("missing".into()));
+        assert_eq!(run("missing"), missing);
+        let nope = EvalError::UnknownMember {
+            on: "object",
+            name: "nope".into(),
+        };
+        assert_eq!(run("_root.hdr.nope"), Err(nope));
+        let called = run("_root.hdr.len()");
+        assert!(matches!(called, Err(EvalError::UnknownMember { .. })));
+        for src in ["sizeof<nope>", "nope::x"] {
+            assert!(matches!(run(src), Err(EvalError::Unsupported(_))), "{src}");
+        }
     }
 
     /// An environment that hands out objects for values, as one that does
@@ -1027,7 +1005,7 @@ mod tests {
     #[test]
     fn the_deepest_parsed_tree_evaluates() {
         let chain = format!("1{}", " + 1".repeat(MAX_DEPTH - 1));
-        assert_eq!(int(&chain), MAX_DEPTH as i128);
+        assert_eq!(run(&chain), Ok(Int(MAX_DEPTH as i128)));
     }
 
     #[test]

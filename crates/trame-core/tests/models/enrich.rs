@@ -2,33 +2,23 @@
 //! but for text, refused by name by the lowering, which does not read it
 //! yet.
 
-use trame_core::expr::{Expr, parse as e};
+use trame_core::expr::Expr;
 use trame_core::hash::Hash;
 use trame_core::lower::lower;
 use trame_core::model::enrich::{align, measured};
 use trame_core::model::hash::Hashes;
-use trame_core::model::store::{Error, ErrorKind, MAX_TEXT_DEPTH, Nesting, parse, to_bytes};
+use trame_core::model::store::{ErrorKind, parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text,
-    Type, What,
+    Library, Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Text, Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
-use trame_testing::model::refused;
+use trame_testing::model::{expr, refused};
 
-fn expr(text: &str) -> Expr {
-    e(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-fn holding(seq: Vec<Attr>) -> Library {
-    Library::alone(Type {
-        id: "t".into(),
-        seq,
-        ..Type::default()
-    })
-}
+use crate::written::{holding, many};
+use crate::{kept, told_apart, unknown_tag};
 
 fn number() -> Attr {
     let prim = Prim::from_name("u4le").unwrap();
@@ -62,63 +52,6 @@ fn following(of: Vec<Quantity>, value: Expr) -> Relation {
         of,
         value,
         evidence: None,
-    }
-}
-
-/// The stored form, which is read back as it was, with the same hash.
-#[track_caller]
-fn kept(library: &Library) -> Vec<u8> {
-    let bytes = to_bytes(library);
-    let back = parse(&bytes).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(&back, library);
-    assert_eq!(back.hash(), library.hash());
-    assert_eq!(to_bytes(&back), bytes);
-    bytes
-}
-
-/// Libraries that differ by one thing each: all are kept, and no two have
-/// one hash or one writing.
-#[track_caller]
-fn told_apart(libraries: &[Library]) {
-    let all: Vec<(Hash, Vec<u8>)> = libraries
-        .iter()
-        .map(|one| (one.hash(), kept(one)))
-        .collect();
-    for (i, (hash, bytes)) in all.iter().enumerate() {
-        for (j, (other_hash, other_bytes)) in all.iter().enumerate().skip(i + 1) {
-            assert_ne!(hash, other_hash, "hashes of {i} and {j}");
-            assert_ne!(bytes, other_bytes, "writings of {i} and {j}");
-        }
-    }
-}
-
-/// Two libraries written alike up to a tag: another tag there is refused.
-#[track_caller]
-fn unknown_tag(what: &'static str, one: &Library, other: &Library) {
-    let (mut bytes, others) = (kept(one), kept(other));
-    let at = bytes.iter().zip(&others).position(|(a, b)| a != b);
-    let at = at.expect("two writings");
-    bytes[at] = 99;
-    let kind = ErrorKind::Tag { what, tag: 99 };
-    assert_eq!(parse(&bytes), Err(Error { at, kind }));
-}
-
-/// The checks that hold of every library, on these.
-fn cut_and_changed(library: &Library) {
-    let bytes = kept(library);
-    assert!(bytes.len() < 10_000, "the loops are bounded by the input");
-    for length in 0..bytes.len() {
-        assert!(parse(&bytes[..length]).is_err(), "cut at {length}");
-    }
-    for at in 0..bytes.len() {
-        for bit in 0..8 {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1 << bit;
-            if let Ok(read) = parse(&changed) {
-                assert_eq!(to_bytes(&read), changed, "byte {at}, bit {bit}");
-                read.hash();
-            }
-        }
     }
 }
 
@@ -256,13 +189,6 @@ fn run(set: ByteSet, min: u64, max: Option<u64>) -> Text {
     Text::Run { set, min, max }
 }
 
-fn many(min: u64, attr: Attr) -> Attr {
-    Attr {
-        repeat: Some(Repeat::Many { min }),
-        ..attr
-    }
-}
-
 #[test]
 fn text_is_kept_and_counts_in_the_hash() {
     let one = |of| holding(vec![text(of)]);
@@ -317,68 +243,6 @@ fn an_unknown_text_or_repetition_is_refused() {
     };
     let many = repeat(Repeat::Many { min: 0 });
     unknown_tag("a repetition", &many, &repeat(Repeat::ToEnd));
-}
-
-/// `depth` texts inside one another, in every way they can be, around this.
-fn deep(depth: usize, last: &[u8]) -> Library {
-    let mut what = What::Magic(last.to_vec());
-    for level in 0..depth {
-        what = What::Text(match level % 4 {
-            0 => Text::Ahead(Box::new(what)),
-            1 => Text::Not(Box::new(what)),
-            2 => Text::Choice(vec![number(), Attr::new(what), number()]),
-            _ => Text::Choice(vec![Attr::new(What::Switch(Switch {
-                on: expr("n"),
-                cases: vec![(None, what)],
-            }))]),
-        });
-    }
-    holding(vec![Attr::new(what)])
-}
-
-#[test]
-fn text_is_nested_no_deeper_than_its_bound() {
-    let deepest = deep(MAX_TEXT_DEPTH, b"x");
-    kept(&deepest);
-    // The bound is on one field: the next one starts again.
-    let mut twice = deepest;
-    twice.roots[0]
-        .seq
-        .extend(deep(MAX_TEXT_DEPTH, b"y").roots[0].seq.clone());
-    kept(&twice);
-    for depth in [MAX_TEXT_DEPTH + 1, 2_000] {
-        let error = parse(&to_bytes(&deep(depth, b"x"))).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Nesting(Nesting::Texts), "{depth}");
-    }
-    // What is beyond the bound is not written: these two are alike above it.
-    assert_eq!(to_bytes(&deep(100, b"x")), to_bytes(&deep(2_000, b"y")));
-    let said = parse(&to_bytes(&deep(100, b"x"))).unwrap_err().to_string();
-    let expected = "text nested more than 32 deep in one field, at byte ";
-    assert!(said.starts_with(expected), "{said}");
-}
-
-/// Text too deep to be stored still has a hash that covers all of it.
-#[test]
-fn text_beyond_the_bound_is_hashed_whole_without_recursion() {
-    for depth in [MAX_TEXT_DEPTH + 1, 100, 2_000] {
-        assert_eq!(deep(depth, b"x").hash(), deep(depth, b"x").hash());
-        assert_ne!(
-            deep(depth, b"x").hash(),
-            deep(depth, b"y").hash(),
-            "{depth}"
-        );
-        assert_ne!(deep(depth, b"x").hash(), deep(depth + 1, b"x").hash());
-    }
-}
-
-#[test]
-fn the_lowering_reads_text_and_refuses_it_too_deep_by_name() {
-    let run = run(ByteSet::of(b"a"), 0, None);
-    assert!(lower(&holding(vec![text(run)])).is_ok());
-    assert!(lower(&holding(vec![many(0, number())])).is_ok());
-    let deep = refused(&deep(2_000, b"x"));
-    let bound = "t/_unnamed0: text/nested more than 32 deep".to_string();
-    assert!(deep.contains(&bound), "{deep:?}");
 }
 
 fn under(layers: Vec<Layer>) -> Library {
@@ -644,25 +508,6 @@ fn the_lowering_leaves_evidence_aside() {
     library.roots[0].evidence = Some(EVIDENCE);
     library.roots[0].seq[0].evidence = Some(EVIDENCE);
     assert_eq!(lower(&library).unwrap(), bare);
-}
-
-#[test]
-fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
-    let sum = checksum(Algorithm::Adler32, Region::span("a", "b"));
-    let fields = vec![Attr {
-        relation: Some(sum),
-        ..number()
-    }];
-    cut_and_changed(&holding(fields));
-    let choice = Text::Choice(vec![
-        text(run(ByteSet::of(b"ab"), 1, Some(2))),
-        many(3, number()),
-        text(Text::Not(Box::new(What::Opaque))),
-    ]);
-    cut_and_changed(&holding(vec![text(choice)]));
-    cut_and_changed(&exact(Knob::Window, Some("15")));
-    cut_and_changed(&holding(vec![composite(Hash::of(b"a"), &["1"])]));
-    cut_and_changed(&supported([true; 5], EVIDENCE));
 }
 
 #[test]

@@ -425,52 +425,23 @@ impl Parser<'_> {
 mod tests {
     use super::*;
 
-    /// Parses, then prints in the fully parenthesised storage form.
-    fn show(src: &str) -> String {
-        parse(src)
-            .unwrap_or_else(|e| panic!("{src}: {e}"))
-            .to_string()
-    }
-
     #[test]
     fn precedence() {
-        assert_eq!(show("1 + 2 * 3"), "(1 + (2 * 3))");
-        assert_eq!(show("1 - 2 - 3"), "((1 - 2) - 3)");
-        assert_eq!(
-            show("a | b ^ c & d << 1 + 2"),
-            "(a | (b ^ (c & (d << (1 + 2)))))"
-        );
-        assert_eq!(show("a & 7 == 0"), "((a & 7) == 0)");
-        assert_eq!(
-            show("not a == b and c or d"),
-            "(((not (a == b)) and c) or d)"
-        );
-        assert_eq!(show("-a.b + ~c[0]"), "((-a.b) + (~c[0]))");
-        assert_eq!(show("a ? b : c ? d : e"), "(a ? b : (c ? d : e))");
-        assert_eq!(show("(1 + 2) * 3"), "((1 + 2) * 3)");
-        assert_eq!(show("2 - -3"), "(2 - -3)");
-    }
-
-    #[test]
-    fn literals() {
-        assert_eq!(
-            show("0x1F + 0b1000_0000 + 0o17 + 1_000"),
-            "(((31 + 128) + 15) + 1000)"
-        );
-        assert_eq!(show("1.5"), "1.5");
-        assert_eq!(show("1e3"), "1000.0");
-        assert_eq!(show("0xe"), "14");
-        assert_eq!(show(r#""a\"b\n" + 'c\d'"#), r#"("a\"b\n" + "c\\d")"#);
-        assert_eq!(show("[1, [2, 3], true]"), "[1, [2, 3], true]");
-        assert_eq!(show("[]"), "[]");
-        assert_eq!(show("[1, [2, 3,], ]"), "[1, [2, 3]]");
-        assert_eq!(show("1500. + x / 2.5e3"), "(1500.0 + (x / 2500.0))");
-        // A dot followed by a name is always a member access.
-        assert_eq!(show("2.e3"), "2.e3");
-        let max = i128::MAX.to_string();
-        assert_eq!(parse(&max), Ok(Expr::Int(i128::MAX)));
-        assert!(parse("170141183460469231731687303715884105728").is_err());
-        assert!(parse("1e999").is_err());
+        for (src, tree) in [
+            ("1 + 2 * 3", "(1 + (2 * 3))"),
+            ("1 - 2 - 3", "((1 - 2) - 3)"),
+            ("a | b ^ c & d << 1 + 2", "(a | (b ^ (c & (d << (1 + 2)))))"),
+            ("a & 7 == 0", "((a & 7) == 0)"),
+            ("not a == b and c or d", "(((not (a == b)) and c) or d)"),
+            ("-a.b + ~c[0]", "((-a.b) + (~c[0]))"),
+            ("a ? b : c ? d : e", "(a ? b : (c ? d : e))"),
+            ("(1 + 2) * 3", "((1 + 2) * 3)"),
+            ("2 - -3", "(2 - -3)"),
+            // Postfix binds tighter than the sign.
+            ("-1.to_s", "(-1.to_s)"),
+        ] {
+            assert_eq!(parse(src).unwrap().to_string(), tree, "{src}");
+        }
     }
 
     #[test]
@@ -482,73 +453,6 @@ mod tests {
             parse("-x"),
             Ok(Expr::Unary(UnOp::Neg, Box::new(Expr::Name("x".into()))))
         );
-        // Postfix binds tighter than the sign.
-        assert_eq!(show("-1.to_s"), "(-1.to_s)");
-    }
-
-    #[test]
-    fn postfix_forms() {
-        assert_eq!(show("_root.hdr.len"), "_root.hdr.len");
-        assert_eq!(show("1.to_s"), "1.to_s");
-        assert_eq!(show("s.substring(1, n - 1)"), "s.substring(1, (n - 1))");
-        assert_eq!(show("_io.size - _io.pos"), "(_io.size - _io.pos)");
-        assert_eq!(show("x.as<foo::bar>.len"), "x.as<foo::bar>.len");
-        assert_eq!(show("x.as<u1[]>"), "x.as<u1[]>");
-        assert_eq!(
-            show("sizeof<hdr> + bitsizeof<b3>"),
-            "(sizeof<hdr> + bitsizeof<b3>)"
-        );
-        assert_eq!(
-            show("_.kind != block::kind::end"),
-            "(_.kind != block::kind::end)"
-        );
-        assert_eq!(show("as.as"), "as.as");
-    }
-
-    #[test]
-    fn storage_form_reads_back_to_the_same_tree() {
-        for src in [
-            "a ? b : c ? d : e",
-            "not a == b and c or d",
-            "-a.b + ~c[0] * 2.5e-3",
-            r#"s.to_i(16) + "é\"\\\t\u0001".length"#,
-            "x.as<foo::bar>.items[i + 1].first",
-            "[1, 2] == _io.read and sizeof<t> % 4 != 0",
-            "-9223372036854775808 - -0.5",
-        ] {
-            let tree = parse(src).unwrap();
-            assert_eq!(parse(&tree.to_string()).unwrap(), tree, "{src}");
-        }
-    }
-
-    #[test]
-    fn errors_carry_a_position() {
-        for (src, pos) in [
-            ("", 0),
-            ("1 +", 3),
-            ("1 2", 2),
-            ("(1", 2),
-            ("a < b < c", 6),
-            ("a.", 2),
-            ("'abc", 0),
-            ("\"a\\q\"", 2),
-            ("1 $ 2", 2),
-            ("12ab", 0),
-            ("0x", 0),
-            ("a ? b", 5),
-            ("a and", 5),
-            ("x.as<", 5),
-            ("[1,", 3),
-            ("[,]", 1),
-            ("[1,,]", 3),
-            // A list may end with a comma, the arguments of a call may not.
-            ("s.substring(1, 2,)", 17),
-            ("1..2", 3),
-            ("1 + )", 4),
-        ] {
-            let e = parse(src).expect_err(src);
-            assert_eq!(e.pos, pos, "{src}: {e}");
-        }
     }
 
     #[test]

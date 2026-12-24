@@ -251,6 +251,11 @@ fn a_name_that_says_no_encoding_is_not_known() {
         "MACINTOSH",
         "ÀSCII",
         "ASCII\0",
+        // Those that the suite of Kaitai makes up.
+        "ASCII\\\\x",
+        "UTF-8\\'x",
+        "SJIS\\\"x",
+        "IBM437\\nx",
     ];
     for name in unknown {
         assert_eq!(Encoding::named(name), None, "{name:?}");

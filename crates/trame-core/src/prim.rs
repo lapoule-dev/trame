@@ -231,6 +231,7 @@ impl Prim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trame_testing::drawn::{Choices, drawn};
 
     /// The start of a PNG written by `zlib` and `struct` in Python 3:
     /// signature, then the length, type and first fields of `IHDR`.
@@ -297,22 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn reading_takes_the_first_bytes_only_and_needs_all_of_them() {
-        assert_eq!(Prim::U16Be.read(&[0x12, 0x34, 0x56]), Some(0x1234));
-        assert_eq!(Prim::U16Be.read(&[0x12]), None);
-        for &prim in Prim::ALL {
-            let bytes = [0x5a; 8];
-            assert!(prim.read(&bytes[..prim.size()]).is_some());
-            assert_eq!(
-                prim.read(&bytes[..prim.size() - 1]),
-                None,
-                "{}",
-                prim.name()
-            );
-        }
-    }
-
-    #[test]
     fn fields_of_a_real_png_header() {
         assert_eq!(int(Prim::U32Be, &PNG[8..]), 13);
         assert_eq!(int(Prim::U32Be, &PNG[16..]), 3);
@@ -332,49 +317,88 @@ mod tests {
         assert_eq!(int(Prim::S16Le, &WAV[54..]), -32768);
     }
 
-    #[test]
-    fn every_primitive_writes_back_what_it_read() {
-        let patterns: [[u8; 8]; 6] = [
-            [0x00; 8],
-            [0xff; 8],
-            [0x80, 0, 0, 0, 0, 0, 0, 0],
-            [0, 0, 0, 0, 0, 0, 0, 0x80],
-            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
-            [0x7f, 0xa0, 0x00, 0x01, 0x7f, 0xf4, 0x00, 0x01],
-        ];
-        for &prim in Prim::ALL {
-            for pattern in patterns {
-                let bytes = &pattern[..prim.size()];
-                let word = prim.read(bytes).unwrap();
-                assert!(prim.fits(word));
-                assert_eq!(written(prim, word), bytes, "{}", prim.name());
-            }
+    /// What the bytes of a primitive are worth, by the definition: the first
+    /// weighs the most in one order, the least in the other.
+    fn worth(prim: Prim, bytes: &[u8]) -> u64 {
+        let more = |word: u64, byte: &u8| word << 8 | u64::from(*byte);
+        let word = match prim.order() {
+            Some(Order::Big) => bytes.iter().fold(0, more),
+            _ => bytes.iter().rev().fold(0, more),
+        };
+        let unused = 64 - 8 * bytes.len();
+        match prim.kind() {
+            Kind::Signed => ((word << unused) as i64 >> unused) as u64,
+            _ => word,
         }
     }
 
     #[test]
-    fn a_word_out_of_range_is_refused() {
-        let mut out = vec![0xaa];
-        for (prim, word) in [
-            (Prim::U8, 256),
-            (Prim::U16Le, 0x1_0000),
-            (Prim::U32Be, 0x1_0000_0000),
-            (Prim::S8, 128),
-            (Prim::S8, (-129i64) as u64),
-            (Prim::S32Le, 0x8000_0000),
-            (Prim::F32Be, 0x1_0000_0000),
-        ] {
-            assert!(!prim.fits(word));
-            assert_eq!(prim.write(word, &mut out), Err(OutOfRange { prim, word }));
-        }
-        assert_eq!(out, [0xaa], "a refused word writes nothing");
-        assert_eq!(written(Prim::S8, (-128i64) as u64), [0x80]);
-        assert_eq!(written(Prim::S8, 127), [0x7f]);
-        assert_eq!(written(Prim::U8, 255), [0xff]);
-        assert!(
-            Prim::U64Le.fits(u64::MAX) && Prim::S64Be.fits(u64::MAX) && Prim::F64Le.fits(u64::MAX)
-        );
-        let error = Prim::U8.write(256, &mut out).unwrap_err();
+    fn a_word_is_read_and_written_as_it_is_defined() {
+        drawn(500, 40, |c| {
+            let prim = c.pick(Prim::ALL);
+            // Bytes of the edges of each width come often.
+            let byte = |c: &mut Choices| match c.below(3) {
+                0 => c.pick(&[0, 1, 0x7f, 0x80, 0xff]),
+                _ => c.byte(),
+            };
+            let bytes: Vec<u8> = (0..prim.size()).map(|_| byte(c)).collect();
+            let what = || format!("{} {bytes:x?}", prim.name());
+            // The first bytes only, and all of them.
+            let more = [&bytes[..], &c.bytes(3)].concat();
+            let word = prim.read(&more);
+            assert_eq!(word, Some(worth(prim, &bytes)), "{}", what());
+            assert_eq!(prim.read(&bytes[1..]), None, "{}", what());
+            assert_eq!(written(prim, word.unwrap()), bytes, "{}", what());
+            // Any other word fits when it is what its bytes are worth.
+            let any: Vec<u8> = (0..8).map(|_| byte(c)).collect();
+            let cut = 8 * c.below(8) as u32;
+            let any = u64::from_le_bytes(any.try_into().unwrap());
+            let any = c.pick(&[any >> cut, (any as i64 >> cut) as u64]);
+            let mut own = any.to_le_bytes()[..prim.size()].to_vec();
+            if prim.order() == Some(Order::Big) {
+                own.reverse();
+            }
+            let fits = worth(prim, &own) == any;
+            let mut out = vec![0xaa];
+            let refused = OutOfRange { prim, word: any };
+            let expected = if fits { Ok(()) } else { Err(refused) };
+            assert_eq!(prim.fits(any), fits, "{any:#x} as {}", what());
+            assert_eq!(
+                prim.write(any, &mut out),
+                expected,
+                "{any:#x} as {}",
+                what()
+            );
+            // A word that is refused writes nothing.
+            let kept = if fits { &own[..] } else { &[] };
+            assert_eq!(out[1..], *kept, "{any:#x} as {}", what());
+        });
+    }
+
+    #[test]
+    fn a_column_is_what_each_record_reads() {
+        drawn(300, 80, |c| {
+            let prim = c.pick(Prim::ALL);
+            let (stride, offset) = (c.below(13), c.below(6));
+            let input = c.bytes(60);
+            let mut column = vec![7];
+            let count = prim.read_column(&input, stride, offset, &mut column);
+            let single: Option<Vec<u64>> = (offset + prim.size() <= stride).then(|| {
+                let records = input.chunks_exact(stride);
+                records
+                    .map(|one| prim.read(&one[offset..]).unwrap())
+                    .collect()
+            });
+            let what = format!("{} at {offset} of {stride} in {input:x?}", prim.name());
+            assert_eq!(count, single.as_ref().map(Vec::len), "{what}");
+            assert_eq!(column[0], 7, "words are appended");
+            assert_eq!(column[1..], single.unwrap_or_default(), "{what}");
+        });
+    }
+
+    #[test]
+    fn a_word_that_does_not_fit_says_so() {
+        let error = Prim::U8.write(256, &mut Vec::new()).unwrap_err();
         assert_eq!(error.to_string(), "0x100 does not fit in u1");
     }
 
@@ -408,37 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn a_column_agrees_with_single_reads_for_every_primitive() {
-        let input: Vec<u8> = (0..=255u8)
-            .cycle()
-            .take(11 * 13 + 5)
-            .map(|b| b.wrapping_mul(167))
-            .collect();
-        for &prim in Prim::ALL {
-            for offset in 0..=(13 - prim.size()) {
-                let mut column = vec![7];
-                assert_eq!(prim.read_column(&input, 13, offset, &mut column), Some(11));
-                let single: Vec<u64> = (0..11)
-                    .map(|i| prim.read(&input[i * 13 + offset..]).unwrap())
-                    .collect();
-                assert_eq!(column[0], 7, "words are appended");
-                assert_eq!(column[1..], single, "{} at {offset}", prim.name());
-            }
-        }
-    }
-
-    #[test]
-    fn a_column_that_does_not_fit_in_its_record_is_refused() {
+    fn a_column_past_every_address_is_refused() {
         let mut out = Vec::new();
-        assert_eq!(Prim::U32Le.read_column(&[0; 16], 4, 1, &mut out), None);
-        assert_eq!(Prim::U32Le.read_column(&[0; 16], 3, 0, &mut out), None);
-        assert_eq!(Prim::U8.read_column(&[0; 16], 0, 0, &mut out), None);
-        assert_eq!(
-            Prim::U8.read_column(&[0; 16], 4, usize::MAX, &mut out),
-            None
-        );
-        assert!(out.is_empty());
-        assert_eq!(Prim::U32Le.read_column(&[0; 16], 4, 0, &mut out), Some(4));
-        assert_eq!(Prim::U32Le.read_column(&[0; 3], 4, 0, &mut out), Some(0));
+        let column = Prim::U8.read_column(&[0; 16], 4, usize::MAX, &mut out);
+        assert_eq!((column, out), (None, Vec::new()));
     }
 }

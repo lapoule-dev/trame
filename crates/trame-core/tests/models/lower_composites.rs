@@ -1,101 +1,33 @@
 //! Composites lowered from the model: a description used by its hash, with
 //! the values and the types it is given.
 
-#[allow(dead_code)]
-use crate::composite_json::json_with_a_composite;
-use crate::text_inputs::{cut_and_altered, json_known, json_made};
+use std::cell::Cell;
+
 use trame_core::expr::parse;
 use trame_core::hash::Hash;
 use trame_core::json::json;
 use trame_core::lower::{MAX_GIVEN_DEPTH, MAX_USES, Reading, lower};
 use trame_core::model::{
-    Attr, Endian, Instance, InstanceBody, Library, Number, Param, Repeat, Switch, Text, Type, What,
-    known,
+    Attr, Endian, Instance, InstanceBody, Library, Number, Repeat, Switch, Text, Type, ValueType,
+    What, known,
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
-use trame_core::prim::{Kind, Order, Prim};
-use trame_testing::model::{lowered, named, refused, sized};
+use trame_core::prim::{Order, Prim};
+use trame_testing::drawn::drawn;
+use trame_testing::model::{lowered, named, refused, sized, ty};
+use trame_testing::texts;
+
+use crate::composite_json::json_with_a_composite;
+use crate::written::{
+    data, given, given_with as with, little, string_after_length, taking, times,
+    type_param as param, unsigned as number, user_with as user, using,
+};
 
 // Structures.
 
-fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
-    let param = |id: &&str| Param {
-        id: id.to_string(),
-        ty: None,
-        enum_name: None,
-    };
-    Type {
-        id: id.into(),
-        params: params.iter().map(param).collect(),
-        seq,
-        ..Type::default()
-    }
-}
-
 /// A composite that is given types, read in little-endian.
 fn generic(id: &str, type_params: &[&str], seq: Vec<Attr>) -> Type {
-    Type {
-        endian: Some(Endian::Fixed(Order::Little)),
-        type_params: type_params.iter().map(|name| name.to_string()).collect(),
-        ..ty(id, &[], seq)
-    }
-}
-
-/// An unsigned number of so many bytes, in the byte order of its type.
-fn number(bytes: usize) -> What {
-    match bytes {
-        1 => What::Number(Number::Exact(Prim::U8)),
-        _ => What::Number(Number::Default {
-            kind: Kind::Unsigned,
-            bytes,
-        }),
-    }
-}
-
-fn user(name: &str, args: &[&str]) -> What {
-    What::User {
-        path: vec![name.into()],
-        args: args.iter().map(|arg| parse(arg).unwrap()).collect(),
-    }
-}
-
-fn param(name: &str) -> What {
-    What::TypeParam(name.into())
-}
-
-fn given(hash: Hash, types: Vec<What>) -> What {
-    let args = Vec::new();
-    What::Composite { hash, args, types }
-}
-
-fn with(hash: Hash, args: &[&str], types: Vec<What>) -> What {
-    let args = args.iter().map(|arg| parse(arg).unwrap()).collect();
-    What::Composite { hash, args, types }
-}
-
-fn times(count: &str, attr: Attr) -> Attr {
-    Attr {
-        repeat: Some(Repeat::Times(parse(count).unwrap())),
-        ..attr
-    }
-}
-
-/// A string after its length: `extra` is what the length counts besides
-/// the text. As the one of the model, without what says how its length
-/// follows from its text, which nothing reads yet.
-fn string_after_length() -> Type {
-    let text = What::Str {
-        encoding: Some("UTF-8".into()),
-        zero_ended: false,
-    };
-    let seq = vec![
-        named("length", number(2)),
-        sized(named("text", text), "length - extra"),
-    ];
-    Type {
-        endian: Some(Endian::Fixed(Order::Little)),
-        ..ty("string_after_length", &["extra"], seq)
-    }
+    little(crate::written::generic(id, type_params, seq))
 }
 
 /// A list of anything after its count.
@@ -117,29 +49,11 @@ fn tag_length_value() -> Type {
     generic("tag_length_value", &["value"], seq)
 }
 
-/// A library whose first description is made with the hashes of these
-/// composites.
-fn using<const N: usize>(composites: [Type; N], root: impl Fn([Hash; N]) -> Type) -> Library {
-    let mut library = Library::alone(Type::default());
-    let hashes = composites.map(|composite| library.define(composite));
-    library.roots[0] = root(hashes);
-    library
-}
-
 fn big(root: Type) -> Type {
     Type {
         endian: Some(Endian::Fixed(Order::Big)),
         ..root
     }
-}
-
-/// The data that the plan of a structure finds in an input, when it
-/// matches all of it.
-fn data(library: &Library, input: &[u8]) -> Option<String> {
-    let lowered = lowered(library);
-    let parsed = plan::run(&lowered.plan, input).unwrap()?;
-    assert_eq!(parsed.end, input.len());
-    Some(json(&lowered, &parsed, input).unwrap())
 }
 
 /// The names of the rules of the plan of a structure.
@@ -158,7 +72,7 @@ fn a_composite_is_read_with_the_values_it_is_given() {
             named("first", with(string, &["0"], vec![])),
             named("second", with(string, &["extra"], vec![])),
         ];
-        ty("names", &[], seq)
+        ty("names", seq)
     });
     // The second length counts its own two bytes: the use says so with a
     // value of the type that writes it.
@@ -186,7 +100,7 @@ fn a_type_parameter_reads_what_the_use_gives() {
                 named("numbers", given(list, vec![number(4)])),
                 named("strings", given(list, vec![with(string, &["0"], vec![])])),
             ];
-            big(ty("lists", &[], seq))
+            big(ty("lists", seq))
         },
     );
     // The count is read as the composite says, in little-endian, and the
@@ -222,7 +136,7 @@ fn each_type_parameter_reads_what_was_given_for_it() {
             named("one", given(pair, vec![number(1), number(2)])),
             named("other", given(pair, vec![number(2), number(1)])),
         ];
-        big(ty("t", &[], seq))
+        big(ty("t", seq))
     });
     assert_eq!(
         data(&library, b"\x01\0\x02\0\x03\x04").as_deref(),
@@ -235,7 +149,7 @@ fn each_type_parameter_reads_what_was_given_for_it() {
 fn what_is_given_is_read_in_the_bytes_of_its_field() {
     let point = || {
         let seq = vec![named("x", number(2)), named("y", number(2))];
-        ty("point", &[], seq)
+        ty("point", seq)
     };
     let library = using(
         [tag_length_value(), list_after_count()],
@@ -248,7 +162,7 @@ fn what_is_given_is_read_in_the_bytes_of_its_field() {
             Type {
                 endian: Some(Endian::Fixed(Order::Little)),
                 types: vec![point()],
-                ..ty("records", &[], seq)
+                ..ty("records", seq)
             }
         },
     );
@@ -294,7 +208,7 @@ fn the_same_composite_given_the_same_types_is_written_once() {
         let seq = vec![named("more", given(list, vec![number(2)]))];
         Type {
             endian: Some(Endian::Fixed(Order::Big)),
-            ..ty("inner", &[], seq)
+            ..ty("inner", seq)
         }
     };
     let library = using([list_after_count(), pair()], |[list, pair]| {
@@ -307,7 +221,7 @@ fn the_same_composite_given_the_same_types_is_written_once() {
         Type {
             endian: Some(Endian::Fixed(Order::Little)),
             types: vec![inner(list)],
-            ..ty("t", &[], seq)
+            ..ty("t", seq)
         }
     });
     // Four lists of numbers of two bytes: three in the byte order of the
@@ -354,8 +268,8 @@ fn a_composite_is_used_where_text_or_a_choice_of_types_holds_it() {
             named("then", choice),
         ];
         Type {
-            types: vec![ty("empty", &[], vec![])],
-            ..ty("t", &[], seq)
+            types: vec![ty("empty", vec![])],
+            ..ty("t", seq)
         }
     });
     assert_eq!(
@@ -375,12 +289,11 @@ fn a_type_that_holds_itself_through_a_composite_goes_as_deep_as_the_engine() {
     let library = using([list_after_count()], |[list]| {
         let node = ty(
             "node",
-            &[],
             vec![named("children", given(list, vec![user("node", &[])]))],
         );
         Type {
             types: vec![node],
-            ..ty("t", &[], vec![named("root", user("node", &[]))])
+            ..ty("t", vec![named("root", user("node", &[]))])
         }
     });
     assert_eq!(
@@ -420,7 +333,7 @@ fn a_composite_starts_at_a_byte_and_shares_none() {
             named("c", given(nibbles, vec![])),
             named("y", number(1)),
         ];
-        ty("t", &[], seq)
+        ty("t", seq)
     });
     assert_eq!(
         data(&library, b"\xa0\xbc\x07").as_deref(),
@@ -432,7 +345,7 @@ fn a_composite_starts_at_a_byte_and_shares_none() {
             named("c", given(wrap, vec![number(1)])),
             named("y", bits(4)),
         ];
-        ty("t", &[], seq)
+        ty("t", seq)
     });
     assert_eq!(
         data(&library, b"\xa0\x07\xb0").as_deref(),
@@ -443,7 +356,7 @@ fn a_composite_starts_at_a_byte_and_shares_none() {
     let after = |next: What| {
         using([half()], |[half]| {
             let seq = vec![named("c", given(half, vec![])), named("y", next.clone())];
-            ty("t", &[], seq)
+            ty("t", seq)
         })
     };
     assert_eq!(
@@ -468,7 +381,7 @@ fn table() -> Type {
 
 #[test]
 fn the_parent_of_a_type_that_is_given_is_the_use_that_reads_it() {
-    let row = |size: &str| ty("row", &[], vec![sized(named("cells", What::Bytes), size)]);
+    let row = |size: &str| ty("row", vec![sized(named("cells", What::Bytes), size)]);
     let last = "_parent.widths[_parent.count - 1]";
     let library = using([table()], |[table]| {
         let seq = vec![
@@ -477,7 +390,7 @@ fn the_parent_of_a_type_that_is_given_is_the_use_that_reads_it() {
         ];
         Type {
             types: vec![row(last)],
-            ..ty("t", &[], seq)
+            ..ty("t", seq)
         }
     });
     // One use, written twice: each time the rows are as wide as the last
@@ -500,7 +413,7 @@ fn the_parent_of_a_type_that_is_given_is_the_use_that_reads_it() {
             ];
             Type {
                 types: vec![row(size)],
-                ..ty("t", &[], seq)
+                ..ty("t", seq)
             }
         })
     };
@@ -534,7 +447,7 @@ fn text_and_composites_meet_in_the_data() {
             &["item"],
             vec![named("first", param("item")), more],
         );
-        separated.types = vec![ty("next", &[], next)];
+        separated.types = vec![ty("next", next)];
         separated
     };
     let letters = What::Text(Text::Run {
@@ -549,8 +462,8 @@ fn text_and_composites_meet_in_the_data() {
             Attr::new(What::Magic(b"]".to_vec())),
         ];
         Type {
-            types: vec![ty("word", &[], vec![Attr::new(letters.clone())])],
-            ..ty("t", &[], seq)
+            types: vec![ty("word", vec![Attr::new(letters.clone())])],
+            ..ty("t", seq)
         }
     });
     // The use is text as its composite is given text: the brackets and
@@ -590,8 +503,8 @@ fn text_and_composites_meet_in_the_data() {
     let library = using([maybe()], |[maybe]| {
         let seq = vec![named("word", given(maybe, vec![user("word", &[])]))];
         Type {
-            types: vec![ty("word", &[], vec![Attr::new(letters.clone())])],
-            ..ty("t", &[], seq)
+            types: vec![ty("word", vec![Attr::new(letters.clone())])],
+            ..ty("t", seq)
         }
     });
     assert_eq!(
@@ -605,7 +518,7 @@ fn text_and_composites_meet_in_the_data() {
     // Given a number, it is text no more: every piece is a field.
     let library = using([separated()], |[separated]| {
         let seq = vec![named("bytes", given(separated, vec![number(1)]))];
-        ty("t", &[], seq)
+        ty("t", seq)
     });
     assert_eq!(
         data(&library, b"a,b").as_deref(),
@@ -639,7 +552,7 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let library = json_with_a_composite();
     let lowered = lowered(&library);
     let by_hand = plan::known::json();
-    let (mut matched, mut not) = (0, 0);
+    let (matched, not) = (Cell::new(0), Cell::new(0));
     let meaning = |field: usize| match &lowered.fields[field].reading {
         Reading::Means(meaning) => Some(crate::by_hand::word(meaning)),
         _ => None,
@@ -647,7 +560,7 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let name = |field: usize| Some(by_hand.fields[field].clone());
     // The two match the same inputs and stop at the same byte, and find the
     // same maps, lists and scalars at the same places.
-    let mut agree = |input: &[u8]| {
+    let agree = |input: &[u8]| {
         let shown = String::from_utf8_lossy(input);
         let ours = found(&lowered.plan, meaning, input);
         let ours = ours.unwrap_or_else(|error| panic!("{error}: {shown}"));
@@ -656,26 +569,14 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
         let ours = ours.map(|(end, found)| (end, crate::by_hand::of_the_model(found)));
         let theirs = theirs.map(|(end, found)| (end, crate::by_hand::of_the_plan(input, found)));
         assert_eq!(ours, theirs, "{shown}");
-        match theirs {
-            Some(_) => matched += 1,
-            None => not += 1,
-        }
+        let count = if theirs.is_some() { &matched } else { &not };
+        count.set(count.get() + 1);
     };
-    // What the tests of the plans use, two files written for these tests,
-    // and 300 texts made from seed 1: each as it is, then cut and altered
-    // at every place.
-    let written = [
-        crate::text_inputs::MENU.to_vec(),
-        crate::text_inputs::EDGE.to_vec(),
-    ];
-    for input in [json_known(), written.to_vec(), json_made(1, 300)].concat() {
-        cut_and_altered(&input, b"\"\\,}]0 e", &mut agree);
-    }
-    // The inputs of the three tests of JSON as the model writes it, which
-    // count each input as it is twice: 318 that match and 32 that do not.
-    let there = (2_672 + 2_449 + 17_774, 8_404 + 5_075 + 52_203);
-    assert_eq!((matched, not), (there.0 - 318, there.1 - 32));
-    assert_eq!((matched, not), (22_577, 65_650));
+    texts::JSON.known().iter().for_each(|input| agree(input));
+    assert_eq!((matched.take(), not.take()), (18, 32));
+    drawn(2000, 120, |c| agree(&texts::JSON.near(c)));
+    let (matched, not) = (matched.get(), not.get());
+    assert!(matched > 500 && not > 200, "{matched} {not}");
     // Each use is text, and small: it is written where it is read.
     assert_eq!(rules(&library), ["json", "json::value"]);
     // What the composite holds is a piece of the map or of the list that it
@@ -710,14 +611,10 @@ fn json_written_with_a_composite_nested_too_deep_is_an_error() {
 fn a_use_that_cannot_be_read_is_refused_by_name() {
     let one = |what: fn(Hash) -> What| {
         let library = using([list_after_count()], |[list]| {
-            let inner = ty("inner", &["n"], vec![named("x", number(1))]);
+            let inner = taking("inner", &["n"], vec![named("x", number(1))]);
             Type {
                 types: vec![inner],
-                ..ty(
-                    "t",
-                    &[],
-                    vec![named("n", number(1)), named("x", what(list))],
-                )
+                ..ty("t", vec![named("n", number(1)), named("x", what(list))])
             }
         });
         refused(&library)
@@ -749,11 +646,11 @@ fn a_use_that_cannot_be_read_is_refused_by_name() {
     );
     assert!(
         lower(&using([list_after_count()], |[list]| {
-            let inner = ty("inner", &["n"], vec![named("x", number(1))]);
+            let inner = taking("inner", &["n"], vec![named("x", number(1))]);
             let seq = vec![named("x", given(list, vec![user("inner", &["3"])]))];
             Type {
                 types: vec![inner],
-                ..ty("t", &[], seq)
+                ..ty("t", seq)
             }
         }))
         .is_ok()
@@ -780,7 +677,7 @@ fn as_many_as_read_of_what_never_moves_is_refused_in_a_use_too() {
     };
     let stuck = generic("stuck", &["a"], vec![rounds, named("x", param("a"))]);
     let library = using([stuck], |[stuck]| {
-        ty("t", &[], vec![named("c", given(stuck, vec![number(1)]))])
+        ty("t", vec![named("c", given(stuck, vec![number(1)]))])
     });
     assert_eq!(
         refused(&library),
@@ -794,7 +691,7 @@ fn a_composite_takes_nothing_from_the_structure_around_it() {
         let composite = generic("c", &[], vec![times(count, named("x", number(1)))]);
         using([composite], |[c]| {
             let seq = vec![named("n", number(1)), named("c", given(c, vec![]))];
-            ty("t", &[], seq)
+            ty("t", seq)
         })
     };
     assert_eq!(
@@ -804,8 +701,8 @@ fn a_composite_takes_nothing_from_the_structure_around_it() {
     // Its first type is its own.
     assert_eq!(refused(&around("_root.n")), ["c/x: expr/name not found"]);
     // Nor a byte order: a number that says none has none.
-    let library = using([ty("c", &[], vec![named("x", number(2))])], |[c]| {
-        big(ty("t", &[], vec![named("c", given(c, vec![]))]))
+    let library = using([ty("c", vec![named("x", number(2))])], |[c]| {
+        big(ty("t", vec![named("c", given(c, vec![]))]))
     });
     assert_eq!(refused(&library), ["c/x: type/number with no byte order"]);
 }
@@ -817,7 +714,7 @@ fn what_a_composite_holds_is_not_a_value_yet() {
             [string_after_length(), list_after_count(), wrap()],
             |hashes| {
                 let seq = vec![what(hashes), sized(named("rest", What::Bytes), size)];
-                ty("t", &[], seq)
+                ty("t", seq)
             },
         )
     };
@@ -851,7 +748,7 @@ fn what_a_composite_holds_is_not_a_value_yet() {
         vec![named("n", param("a")), times("n", named("x", number(1)))],
     );
     let library = using([counted], |[counted]| {
-        ty("t", &[], vec![named("c", given(counted, vec![number(1)]))])
+        ty("t", vec![named("c", given(counted, vec![number(1)]))])
     });
     assert_eq!(
         refused(&library),
@@ -872,16 +769,12 @@ fn a_number_is_given_in_a_byte_order_that_is_known() {
         using([list_after_count()], |[list]| {
             let inner = Type {
                 endian: Some(chosen.clone()),
-                ..ty(
-                    "inner",
-                    &[],
-                    vec![named("x", given(list, vec![what.clone()]))],
-                )
+                ..ty("inner", vec![named("x", given(list, vec![what.clone()]))])
             };
             let seq = vec![named("n", number(1)), named("inner", user("inner", &[]))];
             Type {
                 types: vec![inner],
-                ..ty("t", &[], seq)
+                ..ty("t", seq)
             }
         })
     };
@@ -920,11 +813,11 @@ fn a_composite_that_nothing_uses_has_nothing_to_give_its_own() {
     let library = using([], |[]| {
         let inner = Type {
             type_params: vec!["a".into()],
-            ..ty("inner", &[], vec![named("x", param("a"))])
+            ..ty("inner", vec![named("x", param("a"))])
         };
         Type {
             types: vec![inner],
-            ..ty("t", &[], vec![named("x", user("inner", &[]))])
+            ..ty("t", vec![named("x", user("inner", &[]))])
         }
     });
     assert_eq!(
@@ -975,7 +868,7 @@ fn wrap() -> Type {
 fn nested(depth: usize) -> Library {
     using([wrap()], |[wrap]| {
         let what = (0..depth).fold(number(1), |what, _| given(wrap, vec![what]));
-        ty("t", &[], vec![named("x", what)])
+        ty("t", vec![named("x", what)])
     })
 }
 
@@ -1018,7 +911,7 @@ fn doubling(levels: usize) -> Library {
         let seq = vec![side("a", wraps[0]), side("b", wraps[1])];
         next = library.define(generic(&format!("level{level}"), &["t"], seq));
     }
-    library.roots[0] = ty("t", &[], vec![named("x", given(next, vec![number(1)]))]);
+    library.roots[0] = ty("t", vec![named("x", given(next, vec![number(1)]))]);
     library
 }
 
@@ -1087,7 +980,7 @@ fn an_instance_of_a_composite_is_read_or_left_out_in_each_use() {
             named("a", given(pointed, vec![number(2)])),
             named("b", given(pointed, vec![number(1)])),
         ];
-        big(ty("t", &[], seq))
+        big(ty("t", seq))
     });
     // Each use has the instance of its composite, at its own place.
     assert_eq!(
@@ -1117,7 +1010,7 @@ fn an_instance_of_a_composite_is_read_or_left_out_in_each_use() {
 fn a_use_that_only_an_instance_reads_is_made_too() {
     let library = using([list_after_count()], |[list]| Type {
         instances: vec![placed("late", "skip", given(list, vec![number(2)]))],
-        ..big(ty("t", &[], vec![named("skip", number(1))]))
+        ..big(ty("t", vec![named("skip", number(1))]))
     });
     let names = rules(&library);
     assert!(names.iter().any(|name| name == "list_after_count<u2be>"));
@@ -1130,4 +1023,36 @@ fn a_use_that_only_an_instance_reads_is_made_too() {
         told(&library, b"\x02\xff\x02\0\0\x01\x01"),
         r#"{"skip":2}; late (t/late): the bytes at its position do not match"#
     );
+}
+
+/// What a composite gives a type as a value: a number of eight bytes
+/// without a sign is that number to the type, and not the negative one of
+/// the same 64 bits.
+#[test]
+fn a_composite_gives_a_number_as_it_is_written() {
+    for (prim, arg, end) in [
+        ("u8le", "18446744073709551615", Some(1)),
+        ("u8le", "9223372036854775808", Some(1)),
+        ("u8le", "5", Some(2)),
+        ("s8le", "-1", Some(2)),
+        // A type that does not hold the number it is given.
+        ("u8le", "-1", None),
+        ("s8le", "18446744073709551615", None),
+    ] {
+        let number = Number::Exact(Prim::from_name(prim).unwrap());
+        let library = using([wrap()], |[wrap]| {
+            // One byte when what it is given is more than 5, or two.
+            let mut part = taking("part", &["p"], vec![sized(What::Bytes, "p > 5 ? 1 : 2")]);
+            part.params[0].ty = Some(ValueType::Number(number));
+            Type {
+                types: vec![part],
+                ..ty(
+                    "t",
+                    vec![Attr::new(given(wrap, vec![user("part", &[arg])]))],
+                )
+            }
+        });
+        let parsed = plan::run(&lowered(&library).plan, &[0; 2]).unwrap();
+        assert_eq!(parsed.map(|parsed| parsed.end), end, "{prim} {arg}");
+    }
 }

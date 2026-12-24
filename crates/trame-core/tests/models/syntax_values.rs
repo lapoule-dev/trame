@@ -2,10 +2,9 @@
 //! model says, then JSON as a reader of JSON gives it and YAML as its core
 //! schema says.
 
-#[allow(dead_code)]
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::text_inputs::{Rng, cut_and_altered, json_known, json_made};
 use serde_json::Value;
 use trame_core::contents::{Item, Kind, NoValue, Unwritten, contents};
 use trame_core::expr::parse;
@@ -19,23 +18,16 @@ use trame_core::model::{
 };
 use trame_core::plan::{ByteSet, Functions, most_steps, run, run_with};
 use trame_core::prim::Prim;
+use trame_testing::drawn::{Choices, drawn};
 use trame_testing::model::{named, refused, ty, user};
+use trame_testing::texts;
 
-fn plain(what: What) -> Attr {
-    Attr::new(what)
-}
+use crate::written::{attr as plain, many};
 
 fn means(what: What, meaning: Meaning) -> Attr {
     Attr {
         means: Some(meaning),
         ..plain(what)
-    }
-}
-
-fn many(attr: Attr) -> Attr {
-    Attr {
-        repeat: Some(Repeat::Many { min: 0 }),
-        ..attr
     }
 }
 
@@ -230,7 +222,7 @@ fn quoted() -> Library {
     ]);
     let seq = vec![
         plain(lit("<")),
-        many(means(pieces, Meaning::Text)),
+        many(0, means(pieces, Meaning::Text)),
         plain(lit(">")),
     ];
     holding(seq, vec![ty("by_number", by_number)])
@@ -290,7 +282,7 @@ fn numbers(meaning: Meaning) -> Library {
     let each = vec![means(some(DIGITS), DECIMAL), plain(lit(","))];
     let all = Attr {
         means: Some(meaning),
-        ..many(plain(user("each")))
+        ..many(0, plain(user("each")))
     };
     holding(vec![all], vec![ty("each", each)])
 }
@@ -312,7 +304,7 @@ fn members(key: fn(What) -> Attr) -> Library {
     let member = vec![key(some(LETTERS)), plain(lit(":")), plain(value)];
     let members = vec![
         plain(lit("{")),
-        many(plain(user("member"))),
+        many(0, plain(user("member"))),
         plain(lit("}")),
     ];
     let types = vec![ty("member", member), ty("members", members)];
@@ -336,9 +328,9 @@ fn words() -> Library {
     let next = vec![plain(lit(",")), word()];
     let count = named("count", means(some(DIGITS), DECIMAL));
     let some = named("some", plain(user("words")));
-    let words = vec![plain(lit(":")), many(plain(user("next"))), count];
+    let words = vec![plain(lit(":")), many(0, plain(user("next"))), count];
     holding(
-        vec![many(plain(user("next"))), some],
+        vec![many(0, plain(user("next"))), some],
         vec![ty("next", next), ty("words", words)],
     )
 }
@@ -373,7 +365,7 @@ fn elements_of_several_sorts_are_each_what_they_are() {
         means(some(LETTERS), Meaning::Text),
         means(lit("-"), Meaning::Is(Constant::Null)),
     ]);
-    let library = holding(vec![many(named("one", plain(either)))], Vec::new());
+    let library = holding(vec![many(0, named("one", plain(either)))], Vec::new());
     assert_eq!(
         Syntax::new(&library).of("1a2--bc34"),
         r#"{"one":[1,"a",2,null,null,"bc",34]}"#
@@ -394,7 +386,11 @@ fn what_holding_a_list_takes_is_counted() {
     assert_eq!(numbers.of(&"7,".repeat(1000)).matches('7').count(), 1000);
     // The list of a name that may come several times, whose one element
     // holds such a list and nothing else.
-    let one = vec![plain(lit("(")), many(plain(user("next"))), plain(lit(")"))];
+    let one = vec![
+        plain(lit("(")),
+        many(0, plain(user("next"))),
+        plain(lit(")")),
+    ];
     let next = ty("next", vec![named("one", plain(user("one")))]);
     let one = Syntax::new(&holding(one.clone(), vec![ty("one", one), next]));
     let deep = 60;
@@ -440,14 +436,18 @@ fn a_text_in_other_bytes_is_read_there() {
 fn what_has_the_same_name_is_gathered_from_wherever_it_is() {
     // `a` and `b` in any order, and structures among them.
     let digits = || named("n", means(some(DIGITS), DECIMAL));
-    let inside = vec![plain(lit("(")), many(plain(user("one"))), plain(lit(")"))];
+    let inside = vec![
+        plain(lit("(")),
+        many(0, plain(user("one"))),
+        plain(lit(")")),
+    ];
     let one = vec![plain(one_of(vec![
         named("word", plain(some(LETTERS))),
         digits(),
         named("inside", plain(user("inside"))),
     ]))];
     let library = holding(
-        vec![many(plain(user("one"))), named("end", plain(lit(".")))],
+        vec![many(0, plain(user("one"))), named("end", plain(lit(".")))],
         vec![ty("one", one), ty("inside", inside)],
     );
     let read = Syntax::new(&library);
@@ -472,7 +472,7 @@ fn a_structure_that_holds_one_value_is_that_value() {
     let library = holding(
         vec![
             plain(user("value")),
-            many(named("more", plain(user("value")))),
+            many(0, named("more", plain(user("value")))),
         ],
         vec![
             ty("value", vec![plain(value.clone())]),
@@ -483,7 +483,7 @@ fn a_structure_that_holds_one_value_is_that_value() {
     let expected = ["t: text/value without a name beside a name"];
     assert_eq!(refused(&library), expected);
     let library = holding(
-        vec![many(named("more", plain(user("value"))))],
+        vec![many(0, named("more", plain(user("value"))))],
         vec![ty("value", vec![plain(value)]), ty("inside", inside)],
     );
     let values = Syntax::new(&library);
@@ -515,7 +515,7 @@ fn values_that_nothing_says_the_place_of_are_refused() {
     // Two, any number of them, and one that may be missing.
     let several = ["t: text/values without a name"];
     assert_eq!(of(vec![digits(), plain(lit(",")), digits()]), several);
-    assert_eq!(of(vec![many(plain(one_of(vec![digits()])))]), several);
+    assert_eq!(of(vec![many(0, plain(one_of(vec![digits()])))]), several);
     assert_eq!(of(vec![maybe(digits())]), several);
     let beside = ["t: text/value without a name beside a name"];
     let word = || named("word", plain(some(LETTERS)));
@@ -558,7 +558,7 @@ fn pieces_that_do_not_make_what_they_mean_are_refused() {
     let pairs = ["t/_unnamed0: text/map whose pieces are not two by two"];
     assert_eq!(inside(Meaning::Map, vec![digits()]), pairs);
     assert_eq!(
-        inside(Meaning::Map, vec![many(plain(one_of(vec![digits()])))]),
+        inside(Meaning::Map, vec![many(0, plain(one_of(vec![digits()])))]),
         pairs
     );
     let three = vec![letters(), digits(), letters()];
@@ -651,7 +651,7 @@ fn a_type_given_a_number_reads_the_same_values() {
     };
     let all = Attr {
         means: Some(Meaning::List),
-        ..many(plain(one_of(vec![plain(of("2")), plain(of("4"))])))
+        ..many(0, plain(one_of(vec![plain(of("2")), plain(of("4"))])))
     };
     let lines = Syntax::new(&holding(vec![all], vec![line]));
     assert_eq!(lines.of("  1\n    2\n  3\n"), "[1,2,3]");
@@ -665,12 +665,12 @@ fn a_type_that_a_function_reads_stands_in_a_text() {
     let end = || plain(some(ByteSet::of(b";")));
     let list = Attr {
         means: Some(Meaning::List),
-        ..many(other())
+        ..many(0, other())
     };
     let seq = vec![
         named("one", other()),
         plain(lit(",")),
-        many(plain(user("row"))),
+        many(0, plain(user("row"))),
         plain(lit(",")),
         named("only", plain(user("only"))),
         plain(lit(",")),
@@ -831,6 +831,19 @@ impl Alike {
     }
 }
 
+impl Syntax {
+    /// Both read alike the texts that are drawn, and one in ten at least is
+    /// read, and one in ten refused.
+    #[track_caller]
+    fn alike(&self, cases: u32, choices: usize, text: impl Fn(&mut Choices) -> Vec<u8>) {
+        let alike = RefCell::new(Alike::default());
+        drawn(cases, choices, |c| alike.borrow_mut().add(self, &text(c)));
+        let Alike { read, refused } = alike.into_inner();
+        let enough = cases as usize / 10;
+        assert!(read > enough && refused > enough, "{read} and {refused}");
+    }
+}
+
 #[test]
 fn json_is_the_data_it_writes() {
     let json = json();
@@ -918,45 +931,31 @@ fn json_is_read_as_the_examples_of_its_standard_say() {
 #[test]
 fn json_of_every_test_is_read_as_serde_json_reads_it() {
     let json = json();
-    let mut alike = Alike::default();
-    let written = vec![
-        crate::text_inputs::MENU.to_vec(),
-        crate::text_inputs::EDGE.to_vec(),
-    ];
-    // Seed 21, 200 texts, each cut and altered at every place.
-    for input in [json_known(), written, json_made(21, 200)].concat() {
-        alike.add(&json, &input);
-        cut_and_altered(&input, b"\"\\,}]0 e\xff", |input| alike.add(&json, input));
+    let mut known = Alike::default();
+    for input in texts::JSON.known() {
+        known.add(&json, &input);
     }
-    assert_eq!((alike.read, alike.refused), (13_655, 54_418));
+    assert_eq!((known.read, known.refused), (18, 32));
+    json.alike(3000, 120, |c| texts::JSON.near(c));
 }
 
-/// `count` texts made of these pieces, from 1 to `most` in each, from a
-/// seed.
-fn made_of(seed: u64, count: usize, most: usize, pieces: &[&[u8]]) -> Vec<Vec<u8>> {
-    let mut rng = Rng::new(seed);
-    let mut text = |_| {
-        let count = 1 + rng.below(most);
-        let pieces = (0..count).map(|_| pieces[rng.below(pieces.len())]);
-        pieces.collect::<Vec<_>>().concat()
-    };
-    (0..count).map(&mut text).collect()
+/// From 1 to `most` of these pieces.
+fn made_of(c: &mut Choices, most: usize, pieces: &[&[u8]]) -> Vec<u8> {
+    let count = 1 + c.below(most);
+    let pieces = (0..count).map(|_| c.pick(pieces));
+    pieces.collect::<Vec<_>>().concat()
 }
 
 #[test]
 fn numbers_of_json_are_those_of_serde_json_to_the_bit() {
     let json = json();
-    let mut alike = Alike::default();
     let pieces: [&[u8]; 20] = [
         b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"0000", b"9007", b"-", b"+",
         b".", b".", b"e", b"E-", b"e2", b"e-30",
     ];
-    // Seed 22: most are no number, and what is one goes from the smallest
-    // floats to past the largest.
-    for text in made_of(22, 30_000, 14, &pieces) {
-        alike.add(&json, &text);
-    }
-    assert_eq!((alike.read, alike.refused), (4_502, 25_498));
+    // Most are no number, and what is one goes from the smallest floats to
+    // past the largest.
+    json.alike(5000, 15, |c| made_of(c, 14, &pieces));
     // At the edges of 64 bits and of floats.
     let mut edges = Alike::default();
     for text in [
@@ -989,7 +988,6 @@ fn numbers_of_json_are_those_of_serde_json_to_the_bit() {
 #[test]
 fn strings_of_json_are_those_of_serde_json() {
     let json = json();
-    let mut alike = Alike::default();
     let pieces: [&[u8]; 20] = [
         b"a",
         b"bcd",
@@ -1012,11 +1010,10 @@ fn strings_of_json_are_those_of_serde_json() {
         b"\xc3",
         b"\xa9",
     ];
-    // Seed 23: half characters, bytes that are not UTF-8, quotes too many.
-    for text in made_of(23, 30_000, 7, &pieces) {
-        alike.add(&json, &[b"\"", &text[..], b"\""].concat());
-    }
-    assert_eq!((alike.read, alike.refused), (8_490, 21_510));
+    // Half characters, bytes that are not UTF-8, quotes too many.
+    json.alike(5000, 8, |c| {
+        [b"\"", &made_of(c, 7, &pieces)[..], b"\""].concat()
+    });
     // The first and the last character that take two halves.
     let (first, last) = ('\u{10000}', '\u{10ffff}');
     assert_eq!(

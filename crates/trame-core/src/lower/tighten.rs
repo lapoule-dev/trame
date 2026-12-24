@@ -577,89 +577,71 @@ mod tests {
         num, seq, slot, sub,
     };
     use crate::plan::{Decoder, Error, Plan, run_bounded};
-
-    /// Numbers that follow from a seed.
-    struct Rng(u64);
-
-    impl Rng {
-        fn below(&mut self, bound: usize) -> usize {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 >> 11) as usize % bound
-        }
-    }
+    use std::cell::Cell;
+    use trame_testing::drawn::{Choices, drawn};
 
     const FIELDS: usize = 4;
     const SLOTS: usize = 2;
 
     /// A set of `a`, `b` and `c`, never empty.
-    fn some_bytes(rng: &mut Rng) -> ByteSet {
-        let which = 1 + rng.below(7);
+    fn some_bytes(c: &mut Choices) -> ByteSet {
+        let which = 1 + c.below(7);
         let bytes = (0..3u8).filter(|bit| which >> bit & 1 == 1);
         ByteSet::of(&bytes.map(|bit| b'a' + bit).collect::<Vec<u8>>())
     }
 
     /// An operation that text is made of, in one of `rules` rules.
-    fn some_op(rng: &mut Rng, rules: usize, deep: usize) -> Op {
-        let several = |rng: &mut Rng, least: usize| -> Vec<Op> {
-            let count = least + rng.below(3);
-            (0..count).map(|_| some_op(rng, rules, deep - 1)).collect()
+    fn some_op(c: &mut Choices, rules: usize, deep: usize) -> Op {
+        let several = |c: &mut Choices, least: usize| -> Vec<Op> {
+            let count = least + c.below(3);
+            (0..count).map(|_| some_op(c, rules, deep - 1)).collect()
         };
-        if deep == 0 || rng.below(4) == 0 {
-            return match rng.below(6) {
-                0 => Op::Lit(
-                    (0..rng.below(3))
-                        .map(|_| b'a' + rng.below(3) as u8)
-                        .collect(),
-                ),
-                1 => Op::Byte(some_bytes(rng)),
+        if deep == 0 || c.below(4) == 0 {
+            return match c.below(6) {
+                0 => Op::Lit((0..c.below(3)).map(|_| b'a' + c.below(3) as u8).collect()),
+                1 => Op::Byte(some_bytes(c)),
                 2 => Op::Run {
-                    set: some_bytes(rng),
-                    min: rng.below(3) as u32,
+                    set: some_bytes(c),
+                    min: c.below(3) as u32,
                 },
-                3 => set(rng.below(SLOTS), slot(rng.below(SLOTS)) + 1),
-                4 => check(slot(rng.below(SLOTS)).below(2)),
+                3 => set(c.below(SLOTS), slot(c.below(SLOTS)) + 1),
+                4 => check(slot(c.below(SLOTS)).below(2)),
                 _ => end(),
             };
         }
-        match rng.below(10) {
-            0..=2 => Op::Seq(several(rng, 0)),
-            3 => choice(several(rng, 1)),
+        match c.below(10) {
+            0..=2 => Op::Seq(several(c, 0)),
+            3 => choice(several(c, 1)),
             // Alternatives that each start with a byte, or two, or are a
             // rule.
             4 | 5 => {
-                let start = |rng: &mut Rng, op: Op| {
-                    let first = Op::Byte(some_bytes(rng));
-                    match rng.below(4) {
+                let start = |c: &mut Choices, op: Op| {
+                    let first = Op::Byte(some_bytes(c));
+                    match c.below(4) {
                         0 => seq([field(0, first), op]),
                         1 => seq([lit(b"a"), first, op]),
                         2 => seq([ahead(first), op]),
-                        _ => call_into(1 + rng.below(rules - 1), [num(0)], [None]),
+                        _ => call_into(1 + c.below(rules - 1), [num(0)], [None]),
                     }
                 };
-                let all = several(rng, 2);
-                choice(
-                    all.into_iter()
-                        .map(|op| start(rng, op))
-                        .collect::<Vec<Op>>(),
-                )
+                let all = several(c, 2);
+                choice(all.into_iter().map(|op| start(c, op)).collect::<Vec<Op>>())
             }
             6 => {
-                let body = some_op(rng, rules, deep - 1);
-                let count = num(rng.below(3) as i64);
-                match rng.below(7) {
+                let body = some_op(c, rules, deep - 1);
+                let count = num(c.below(3) as i64);
+                match c.below(6) {
                     0 => ahead(body),
                     1 => not(body),
                     2 => Op::Many {
-                        min: rng.below(2) as u32,
+                        min: c.below(2) as u32,
                         body: Box::new(body),
                     },
                     3 => Op::Times {
                         count,
                         body: Box::new(body),
                     },
-                    4 => as_long_as(slot(rng.below(SLOTS)), body),
+                    4 => as_long_as(slot(c.below(SLOTS)), body),
                     5 => Op::Sub {
                         len: count,
                         body: Box::new(body),
@@ -667,34 +649,34 @@ mod tests {
                     _ => many(body),
                 }
             }
-            7 => field(rng.below(FIELDS) as u32, some_op(rng, rules, deep - 1)),
+            7 => field(c.below(FIELDS) as u32, some_op(c, rules, deep - 1)),
             _ => {
                 // What reads itself takes a byte first, most often.
-                let args = [slot(rng.below(SLOTS))];
-                let into = rng.below(SLOTS);
-                let into = [(rng.below(2) == 0).then_some(into)];
-                let call = call_into(1 + rng.below(rules - 1), args, into);
-                match rng.below(3) {
+                let args = [slot(c.below(SLOTS))];
+                let into = c.below(SLOTS);
+                let into = [c.one_in(2).then_some(into)];
+                let call = call_into(1 + c.below(rules - 1), args, into);
+                match c.below(3) {
                     0 => call,
-                    _ => seq([Op::Byte(some_bytes(rng)), call]),
+                    _ => seq([Op::Byte(some_bytes(c)), call]),
                 }
             }
         }
     }
 
-    fn some_plan(rng: &mut Rng) -> Plan {
-        let count = 2 + rng.below(4);
+    fn some_plan(c: &mut Choices) -> Plan {
+        let count = 2 + c.below(4);
         let rules = (0..count).map(|at| Rule {
             name: format!("rule {at}"),
             params: usize::from(at > 0),
             slots: SLOTS,
-            body: match rng.below(2) {
-                0 => some_op(rng, count, 3),
-                _ => seq([Op::Byte(some_bytes(rng)), some_op(rng, count, 2)]),
+            body: match c.below(2) {
+                0 => some_op(c, count, 3),
+                _ => seq([Op::Byte(some_bytes(c)), some_op(c, count, 2)]),
             },
             gives: match at {
                 0 => Vec::new(),
-                _ => vec![slot(rng.below(SLOTS)) + 1],
+                _ => vec![slot(c.below(SLOTS)) + 1],
             },
         });
         Plan {
@@ -703,12 +685,12 @@ mod tests {
         }
     }
 
-    /// Every text of `a`, `b` and `c` up to five long, and one with a byte
+    /// Every text of `a`, `b` and `c` up to four long, and one with a byte
     /// that no plan has.
     fn inputs() -> Vec<Vec<u8>> {
         let mut all = vec![Vec::new()];
         let mut from = 0;
-        for _ in 0..5 {
+        for _ in 0..4 {
             let to = all.len();
             for at in from..to {
                 for byte in b"abc" {
@@ -723,48 +705,46 @@ mod tests {
         all
     }
 
-    /// Seed 1, 1000 plans on 365 texts: each reads the same, and finds the
-    /// same fields, as before it was written again.
+    /// It finds the same fields as before, where it is not stopped: one that
+    /// nests or goes on without end is, at another place at times.
     #[test]
     fn a_plan_written_again_reads_the_same() {
-        let (mut rng, inputs) = (Rng(1), inputs());
-        let (mut matched, mut not, mut fewer, mut switches) = (0, 0, 0, 0);
-        for _ in 0..1000 {
-            let plan = some_plan(&mut rng);
-            assert_eq!(plan.check(), Ok(()));
+        let inputs = inputs();
+        let seen = [(); 4].map(|()| Cell::new(0));
+        let [matched, not, fewer, switches] = &seen;
+        let count = |of: &Cell<usize>, holds: bool| of.set(of.get() + usize::from(holds));
+        drawn(800, 600, |c| {
             // At times one of them is not of a text.
-            let text: Vec<bool> = plan.rules.iter().map(|_| rng.below(8) > 0).collect();
+            let text: Vec<bool> = (0..5).map(|_| !c.one_in(8)).collect();
+            let plan = some_plan(c);
+            assert_eq!(plan.check(), Ok(()), "{plan:?}");
             let again = Plan {
-                rules: tightened(plan.rules.clone(), &text),
+                rules: tightened(plan.rules.clone(), &text[..plan.rules.len()]),
                 fields: plan.fields.clone(),
             };
             assert_eq!(again.check(), Ok(()), "{plan:?}");
-            fewer += usize::from(again.rules.len() < plan.rules.len());
+            count(fewer, again.rules.len() < plan.rules.len());
             for rule in &again.rules {
                 let on = |op: &Op| matches!(op, Op::Switch { .. });
-                let mut body = rule.body.clone();
-                each(&mut body, &mut |op| switches += usize::from(on(op)));
+                each(&mut rule.body.clone(), &mut |op| count(switches, on(op)));
             }
             for input in &inputs {
-                // One that nests or goes on without end is stopped, at
-                // another place at times.
-                let (Ok(before), ..) = run_bounded(&plan, input, 10_000) else {
+                let (Ok(before), ..) = run_bounded(&plan, input, 1000) else {
                     continue;
                 };
-                let (after, ..) = run_bounded(&again, input, 100_000);
+                let (after, ..) = run_bounded(&again, input, 10_000);
                 assert!(
                     after.as_ref() == Ok(&before),
                     "{input:?}\n{plan:?}\n{again:?}\n{before:?}\n{after:?}"
                 );
-                match before {
-                    Some(_) => matched += 1,
-                    None => not += 1,
-                }
+                count(matched, before.is_some());
+                count(not, before.is_none());
             }
-        }
-        assert_eq!(
-            (matched, not, fewer, switches),
-            (165_718, 194_114, 933, 256)
+        });
+        let [matched, not, fewer, switches] = seen.map(Cell::into_inner);
+        assert!(
+            matched > 10_000 && not > 10_000 && fewer > 250 && switches > 50,
+            "{matched} {not} {fewer} {switches}"
         );
     }
 

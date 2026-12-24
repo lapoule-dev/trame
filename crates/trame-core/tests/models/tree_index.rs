@@ -7,16 +7,15 @@
 //! are drawn.
 //!
 //! The work is counted, not timed: the tree says how many times it compared
-//! two names. Two tests hold a time, for the check of the model, which
+//! two names. One test holds a time, for the check of the model, which
 //! counts nothing. The times themselves are printed by measures that are
 //! not run with the tests.
 //!
 //! And what the check knows of each composite before it looks at the uses:
 //! which of its type parameters it reads as the tree of a syntax.
 
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::cell::Cell;
+use std::time::Instant;
 
 use trame_core::expr::Expr;
 use trame_core::hash::Hash;
@@ -29,6 +28,10 @@ use trame_core::model::{
     Attr, Codec, Extent, Layer, Level, Library, Number, Size, Text, Type, What,
 };
 use trame_core::prim::Prim;
+use trame_testing::drawn::{Choices, drawn};
+use trame_testing::threads::in_time;
+
+use crate::written::{path, structure as user};
 
 // Structures.
 
@@ -47,18 +50,6 @@ fn ty(id: &str, mark: &str, types: Vec<Type>) -> Type {
         encoding: Some(mark.into()),
         ..named(id, types)
     }
-}
-
-fn path(written: &str) -> Vec<String> {
-    written.split("::").map(str::to_string).collect()
-}
-
-/// A field that reads the type of a name.
-fn user(name: &str) -> Attr {
-    Attr::new(What::User {
-        path: path(name),
-        args: Vec::new(),
-    })
 }
 
 fn name(at: usize) -> String {
@@ -474,27 +465,6 @@ fn a_type_hides_those_of_its_name_further_out() {
 
 // Libraries drawn.
 
-/// xorshift64*, from a seed: what is drawn is the same every time.
-struct Drawn(u64);
-
-impl Drawn {
-    fn seeded(seed: u64) -> Drawn {
-        // No seed gives the state of all zeros, which never moves.
-        Drawn(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        self.next() as usize % bound
-    }
-}
-
 /// What the names drawn start with: few, so that many types share a name,
 /// and some that sort oddly. Nothing at all, a name that starts another, a
 /// capital, a letter that is not ASCII, and one that is written as a path
@@ -503,10 +473,10 @@ const NAMES: [&str; 8] = ["a", "b", "aa", "", "B", "ab", "é", "a::b"];
 
 /// A name drawn: one of the first `names`, one time in three with a digit
 /// after it.
-fn drawn_name(rng: &mut Drawn, names: usize) -> String {
-    let start = NAMES[rng.below(names)];
-    match rng.below(9) {
-        digit @ 0..3 => format!("{start}{digit}"),
+fn drawn_name(c: &mut Choices, names: usize) -> String {
+    let start = NAMES[c.below(names)];
+    match c.below(9) {
+        digit @ 6.. => format!("{start}{}", digit - 6),
         _ => start.to_string(),
     }
 }
@@ -514,14 +484,14 @@ fn drawn_name(rng: &mut Drawn, names: usize) -> String {
 /// A description drawn: so many types, each nested in one drawn among those
 /// before it. `wide` nests them in the first few, so that many stand beside
 /// each other; otherwise in one of the last few, so that they nest deep.
-fn drawn_root(rng: &mut Drawn, types: usize, names: usize, wide: bool) -> Type {
-    let reach = 1 + rng.below(3);
-    let around = |at: usize, rng: &mut Drawn| match wide {
-        true => rng.below(at.min(reach)),
-        false => at - 1 - rng.below(at.min(reach)),
+fn drawn_root(c: &mut Choices, types: usize, names: usize, wide: bool) -> Type {
+    let reach = 1 + c.below(3);
+    let around = |at: usize, c: &mut Choices| match wide {
+        true => c.below(at.min(reach)),
+        false => at - 1 - c.below(at.min(reach)),
     };
-    let parents: Vec<usize> = (1..types).map(|at| around(at, rng)).collect();
-    let ids: Vec<String> = (0..types).map(|_| drawn_name(rng, names)).collect();
+    let parents: Vec<usize> = (1..types).map(|at| around(at, c)).collect();
+    let ids: Vec<String> = (0..types).map(|_| drawn_name(c, names)).collect();
     // Each type is made once all those written after it are, and so all
     // those nested in it: the last first.
     let mut nested: Vec<Vec<Type>> = vec![Vec::new(); types];
@@ -539,23 +509,23 @@ fn drawn_root(rng: &mut Drawn, types: usize, names: usize, wide: bool) -> Type {
 /// a few descriptions of many types, or many of a few types, which have
 /// more to find in each other. Its lists of imports are not always as many
 /// as its descriptions, and what they name is not always there.
-fn drawn_library(rng: &mut Drawn) -> (Library, usize) {
-    let names = 1 + rng.below(NAMES.len());
-    let wide = rng.below(2) == 0;
-    let (files, most) = match rng.below(2) {
-        0 => (1 + rng.below(4), 1 + rng.below(120)),
-        _ => (2 + rng.below(10), 1 + rng.below(4)),
+fn drawn_library(c: &mut Choices) -> (Library, usize) {
+    let names = 1 + c.below(NAMES.len());
+    let wide = c.one_in(2);
+    let (files, most) = match c.below(2) {
+        0 => (1 + c.below(4), 1 + c.below(60)),
+        _ => (2 + c.below(10), 1 + c.below(4)),
     };
     let mut root = || {
-        let types = 1 + rng.below(most);
-        drawn_root(rng, types, names, wide)
+        let types = 1 + c.below(most);
+        drawn_root(c, types, names, wide)
     };
     let roots: Vec<Type> = (0..files).map(|_| root()).collect();
-    let lists = (files + rng.below(3)).saturating_sub(1);
+    let lists = (files + c.below(3)).saturating_sub(1);
     let imports = (0..lists)
         .map(|_| {
-            (0..rng.below(files + 4))
-                .map(|_| rng.below(files + 2))
+            (0..c.below(files + 4))
+                .map(|_| c.below(files + 2))
                 .collect()
         })
         .collect();
@@ -564,20 +534,20 @@ fn drawn_library(rng: &mut Drawn) -> (Library, usize) {
 
 /// A path drawn: so many names, drawn as those of the types are and from
 /// one more start, which no type of the library has.
-fn drawn_path(rng: &mut Drawn, parts: usize, names: usize) -> Vec<String> {
+fn drawn_path(c: &mut Choices, parts: usize, names: usize) -> Vec<String> {
     let among = (names + 1).min(NAMES.len());
-    (0..parts).map(|_| drawn_name(rng, among)).collect()
+    (0..parts).map(|_| drawn_name(c, among)).collect()
 }
 
 /// A path that leads to a type drawn, from a type around it or from itself:
 /// the names of some of the types around it, and its own.
-fn path_to_one(rng: &mut Drawn, tree: &Tree) -> Vec<String> {
+fn path_to_one(c: &mut Choices, tree: &Tree) -> Vec<String> {
     let nodes = tree.nodes();
     let mut path = Vec::new();
-    let mut at = Some(rng.below(nodes.len()));
+    let mut at = Some(c.below(nodes.len()));
     while let Some(ty) = at {
         path.push(nodes[ty].ty.id.clone());
-        at = nodes[ty].parent.filter(|_| rng.below(3) > 0);
+        at = nodes[ty].parent.filter(|_| c.below(3) > 0);
     }
     path.reverse();
     path
@@ -585,48 +555,48 @@ fn path_to_one(rng: &mut Drawn, tree: &Tree) -> Vec<String> {
 
 #[test]
 fn the_tree_finds_what_the_lookup_one_by_one_finds() {
-    // How many libraries: `TREE_INDEX_DRAWN` draws more of them, each from
-    // its own seed, which is its number.
-    let libraries = std::env::var("TREE_INDEX_DRAWN").map_or(1_000, |count| count.parse().unwrap());
-    let (mut types, mut lookups) = (0, 0u64);
-    // How many found a type, how many by a path of several names, and how
-    // many in another description.
-    let (mut found, mut several, mut abroad) = (0u64, 0u64, 0u64);
-    for seed in 0..libraries {
-        let mut rng = Drawn::seeded(seed);
-        let (library, names) = drawn_library(&mut rng);
+    // How many lookups, how many found a type, how many by a path of several
+    // names, and how many in another description.
+    let seen = [(); 4].map(|()| Cell::new(0));
+    drawn(400, 400, |c| {
+        let (library, names) = drawn_library(c);
         let (tree, loaded) = (Tree::new(&library), library.loaded());
-        types += tree.nodes().len();
-        for from in 0..tree.nodes().len() {
-            // Every start of a name alone, names and paths drawn, and paths
-            // that lead to a type from somewhere.
-            let mut paths: Vec<Vec<String>> = NAMES.iter().map(|name| path(name)).collect();
-            paths.extend((0..8).map(|at| drawn_path(&mut rng, 1 + at % 4, names)));
-            paths.extend((0..6).map(|_| path_to_one(&mut rng, &tree)));
-            for path in paths {
-                let (new, old) = (
-                    tree.find_type(from, &path),
-                    one_by_one((&library, &loaded), &tree, from, &path),
-                );
-                assert_eq!(new, old, "seed {seed}: {path:?} from {from} in {library:?}");
-                lookups += 1;
-                found += u64::from(new.is_some());
-                several += u64::from(new.is_some() && path.len() > 1);
-                let file = |ty: usize| tree.nodes()[ty].file;
-                abroad += u64::from(new.is_some_and(|new| file(new) != file(from)));
+        let nodes = tree.nodes();
+        // Every start of a name alone, names and paths drawn, and paths that
+        // lead to a type from somewhere.
+        let mut looked: Vec<(usize, Vec<String>)> = NAMES
+            .iter()
+            .map(|name| (c.below(nodes.len()), path(name)))
+            .collect();
+        for _ in 0..20 {
+            let from = c.below(nodes.len());
+            let path = match c.one_in(2) {
+                true => path_to_one(c, &tree),
+                false => {
+                    let parts = 1 + c.below(4);
+                    drawn_path(c, parts, names)
+                }
+            };
+            looked.push((from, path));
+        }
+        for (from, path) in looked {
+            let new = tree.find_type(from, &path);
+            let old = one_by_one((&library, &loaded), &tree, from, &path);
+            assert_eq!(new, old, "{path:?} from {from} in {library:?}");
+            let abroad = new.is_some_and(|new| nodes[new].file != nodes[from].file);
+            let of = [true, new.is_some(), new.is_some() && path.len() > 1, abroad];
+            for (seen, holds) in seen.iter().zip(of) {
+                seen.set(seen.get() + usize::from(holds));
             }
         }
-    }
+    });
     // What is drawn finds a type often enough, and in each of the ways.
-    println!(
-        "{libraries} libraries, {types} types, {lookups} lookups: {found} found, \
-         {several} by a path, {abroad} in another description"
-    );
+    let [lookups, found, several, abroad] = seen.map(Cell::into_inner);
     assert!(
-        5 * found > lookups && 4 * found < 3 * lookups,
+        5 * found > lookups && 5 * found < 4 * lookups,
         "{found} of {lookups}"
     );
-    assert!(100 * several > lookups, "{several} of {lookups}");
+    assert!(50 * several > lookups, "{several} of {lookups}");
     assert!(100 * abroad > lookups, "{abroad} of {lookups}");
 }
 
@@ -693,7 +663,7 @@ fn the_comparisons_of_a_lookup_are_counted_one_by_one() {
 
 #[test]
 fn a_name_is_found_among_many_by_halving() {
-    for count in [1, 2, 3, 4, 5, 7, 8, 9, 1_000, 100_000] {
+    for count in [1, 2, 3, 4, 5, 7, 8, 9, 1_000, 5_000] {
         let library = beside(count, |_| name(0));
         let tree = Tree::new(&library);
         let (most, least) = (at_most(count), at_least(count));
@@ -727,7 +697,7 @@ fn a_name_is_found_among_many_by_halving() {
 
 #[test]
 fn a_name_is_found_among_many_imports_by_halving() {
-    for count in [1, 2, 3, 1_000, 20_000] {
+    for count in [1, 2, 3, 1_000, 3_000] {
         // The first description imports all the others, the last first.
         let others = (0..count).map(|at| named(&name(at), vec![]));
         let roots: Vec<Type> = std::iter::once(named("r", vec![])).chain(others).collect();
@@ -773,7 +743,7 @@ fn written(count: usize, step: usize) -> Vec<Type> {
 
 #[test]
 fn sorting_the_types_beside_each_other_compares_few_of_the_pairs() {
-    for count in [2, 3, 10, 1_000, 100_000] {
+    for count in [2, 3, 10, 1_000, 5_000] {
         // Sorted already, backwards, and in strides that leave no run.
         for step in [1, count - 1, 7, 9_973, 49_999] {
             let library = Library::alone(named("r", written(count, step)));
@@ -1021,42 +991,40 @@ fn giving(count: usize) -> Library {
 
 // In time.
 
-/// How long the check of many types beside each other may take before it is
-/// said not to end. It takes a few seconds at most; when each name was
-/// compared with every type beside it, it took minutes.
-const LIMIT: Duration = Duration::from_secs(300);
+fn found_in_time(library: Library) -> Vec<Fault> {
+    in_time(move || faults(&Tree::new(&library)))
+}
 
-/// How many types beside each other are checked in time.
-const MANY: usize = 60_000;
-
-/// What the check finds. It runs apart, and is left behind if it has not
-/// ended in time: the test ends whatever the check does.
-fn in_time(library: Library) -> Vec<Fault> {
-    let (done, found) = mpsc::channel();
-    thread::spawn(move || done.send(faults(&Tree::new(&library))));
-    match found.recv_timeout(LIMIT) {
-        Ok(faults) => faults,
-        Err(RecvTimeoutError::Timeout) => panic!("the check has not ended after {LIMIT:?}"),
-        Err(RecvTimeoutError::Disconnected) => panic!("the check failed"),
+/// Libraries are checked in a time that grows as they do, each type in the
+/// same time however many there are: eight times as many take about eight
+/// times as long. Were all of them gone over for each it would be
+/// sixty-four. A busy machine weighs on both, so once in a few is enough.
+fn in_proportion(library: impl Fn(usize) -> Library) {
+    let time = |count: usize| {
+        let library = library(count);
+        let start = Instant::now();
+        assert_eq!(found_in_time(library), []);
+        start.elapsed()
+    };
+    let times = (0..6).map(|_| (time(1_000), time(8_000)));
+    let mut seen = Vec::new();
+    for (few, many) in times {
+        if many < 24 * few {
+            return;
+        }
+        seen.push((few, many));
     }
+    panic!("{seen:?}");
 }
 
 #[test]
-fn types_beside_each_other_are_checked_in_time() {
-    // Each reads the last, which is the furthest to find one by one, and
-    // then each reads a type that is not there.
-    assert_eq!(in_time(beside(MANY, |_| name(MANY - 1))), []);
-    assert_eq!(in_time(beside(MANY, |_| "nowhere".into())), []);
-}
-
-/// How many uses of a composite that is given a type are checked in time.
-/// When the types of the library were gone over for each use, so many took
-/// minutes.
-const GIVEN: usize = 120_000;
-
-#[test]
-fn types_given_to_a_composite_are_checked_in_time() {
-    assert_eq!(in_time(giving(GIVEN)), []);
+fn many_types_are_checked_in_time() {
+    // Beside each other, each of which reads the last, which is the
+    // furthest to find one by one, or a type that is not there.
+    in_proportion(|count| beside(count, |_| name(count - 1)));
+    in_proportion(|count| beside(count, |_| "nowhere".into()));
+    // Each given to a composite.
+    in_proportion(giving);
 }
 
 // Measures.

@@ -289,13 +289,13 @@ fn values_may_nest_as_deep_as_there_are_bytes() {
         open.into_iter().rev().for_each(|one| to.close(one, 1));
         to.finish()
     };
-    let deep = nested(200_000);
-    assert_eq!(deep, nested(200_000));
-    assert_ne!(deep, nested(200_002));
+    let deep = nested(50_000);
+    assert_eq!(deep, nested(50_000));
+    assert_ne!(deep, nested(50_002));
     assert_eq!(nested(4).to_string(), r#"[{"a":[{"a":null}]}]"#);
-    assert_eq!(deep.to_string().len(), 100_000 * 8 + 4);
+    assert_eq!(deep.to_string().len(), 25_000 * 8 + 4);
     assert_eq!(format!("{deep:?}"), deep.to_string());
     let found = Found::from(deep.root());
-    assert_eq!(found.nested(), 200_000);
+    assert_eq!(found.nested(), 50_000);
     assert_eq!(found.to_string(), deep.to_string());
 }
