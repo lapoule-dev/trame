@@ -23,9 +23,9 @@
 //! - read in its own description, it is the type that is read again
 //!   (`roots`), which keeps its parameters. `_root` is still the outermost
 //!   structure there;
-//! - read in a description that it imports, which imports it in its turn,
-//!   it is a root of its own: the library has the description twice, as it
-//!   was given and as it was written.
+//! - read in another description, which knows it by name as it does all
+//!   that are read together, it is a root of its own: the library has the
+//!   description twice, as it was given and as it was written.
 //!
 //! What a parameter takes is what its declaration says. An integer is one
 //! that the bytes of its type hold, and one of bits (`b3`) that they hold.
@@ -350,9 +350,9 @@ fn one<'a>(
 fn written<'a>(library: &Library, found: Vec<Constant>) -> Given<'a> {
     let mut library = library.clone();
     let mut again = library.roots[0].clone();
-    // A description that imports the first one reads it as it was written.
-    let imported = library.imports.iter().skip(1).any(|of| of.contains(&0));
-    if imported {
+    // Any other description reads the first one as it was written.
+    let others = library.loaded().split_off(1);
+    if !others.is_empty() {
         let twin = library.roots.len();
         library.roots.push(again.clone());
         library.imports.resize(twin, Vec::new());
@@ -360,6 +360,11 @@ fn written<'a>(library: &Library, found: Vec<Constant>) -> Given<'a> {
         for imports in library.imports.iter_mut().skip(1) {
             let first = imports.iter_mut().filter(|file| **file == 0);
             first.for_each(|file| *file = twin);
+        }
+        // One that does not import it finds the first of its name, which
+        // it is.
+        for file in others {
+            library.imports[file].push(twin);
         }
     }
     let literals = found.iter().filter_map(|one| {

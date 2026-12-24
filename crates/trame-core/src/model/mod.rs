@@ -41,7 +41,8 @@ pub use enrich::{
 /// A description and those it imports, directly or not.
 ///
 /// A name that a description does not define is looked up among the
-/// descriptions it imports, by the name of their root type.
+/// descriptions it imports, by the name of their root type, then among all
+/// that were read with it: see [`Library::loaded`].
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Library {
     /// The first is the description that is read with. The others are read
@@ -59,6 +60,23 @@ impl Library {
             roots: vec![root],
             imports: vec![Vec::new()],
         }
+    }
+
+    /// The descriptions that the first one brings in, itself included, in
+    /// the order of the library: those it imports, those that these import,
+    /// and so on. Each knows all of them by name, whichever imports them, as
+    /// in Kaitai. A composite stands alone, and is not one of them.
+    pub fn loaded(&self) -> Vec<usize> {
+        let mut found = vec![false; self.roots.len()];
+        let mut todo = vec![0];
+        while let Some(file) = todo.pop() {
+            // An import that is no description of the library is passed over.
+            if found.get(file) == Some(&false) {
+                found[file] = true;
+                todo.extend(self.imports.get(file).into_iter().flatten());
+            }
+        }
+        (0..found.len()).filter(|&file| found[file]).collect()
     }
 
     /// Keeps a composite: a structure with a name and parameters, for any
@@ -445,6 +463,23 @@ mod tests {
         let library = Library::alone(root.clone());
         assert_eq!(library.roots, [root]);
         assert_eq!(library.imports, [Vec::<usize>::new()]);
+    }
+
+    #[test]
+    fn what_the_first_description_brings_in_is_loaded() {
+        let imports = [vec![3, 9], vec![0], vec![2], vec![4, 0], vec![3], vec![]];
+        let library = Library {
+            roots: vec![Type::default(); 6],
+            imports: imports.to_vec(),
+        };
+        // Not 1, which imports the first, nor 2 and 5, that nothing does.
+        assert_eq!(library.loaded(), [0, 3, 4]);
+        assert_eq!(Library::alone(Type::default()).loaded(), [0]);
+        assert_eq!(Library::default().loaded(), [0; 0]);
+        // Lists that are not said are lists of nothing.
+        let roots = vec![Type::default(); 2];
+        let imports = Vec::new();
+        assert_eq!(Library { roots, imports }.loaded(), [0]);
     }
 
     #[test]

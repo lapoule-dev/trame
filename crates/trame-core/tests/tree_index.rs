@@ -80,7 +80,8 @@ fn beside(count: usize, read: impl Fn(usize) -> String) -> Library {
 /// The type a path names, every name compared one by one in the order the
 /// types are written, with nothing kept of what was looked at. After an
 /// empty name they are looked up from the first type of the description.
-fn one_by_one(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
+/// The library comes with what [`Library::loaded`] says of it.
+fn one_by_one(library: Loaded, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
     let nodes = tree.nodes();
     match path {
         [top, names @ ..] if top.is_empty() && !names.is_empty() => {
@@ -90,7 +91,9 @@ fn one_by_one(library: &Library, tree: &Tree, from: usize, path: &[String]) -> O
     }
 }
 
-fn outwards(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
+type Loaded<'a> = (&'a Library, &'a [usize]);
+
+fn outwards(library: Loaded, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
     let nodes = tree.nodes();
     let (first, rest) = path.split_first()?;
     let named = |among: &[usize]| {
@@ -112,9 +115,16 @@ fn outwards(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Opt
     if node.ty.id == *first {
         return through(from);
     }
-    let files = library.imports.get(node.file)?;
-    let roots = files.iter().filter_map(|&file| tree.roots().get(file));
-    named(&roots.copied().collect::<Vec<_>>()).and_then(through)
+    let files = library.0.imports.get(node.file).into_iter().flatten();
+    let roots = files.filter_map(|&file| tree.roots().get(file));
+    let imported = named(&roots.copied().collect::<Vec<_>>());
+    // Then those that are read with it, whichever imports them.
+    let loaded = || {
+        let roots = library.1.iter().map(|&file| tree.roots()[file]);
+        let with_it = library.1.contains(&node.file);
+        with_it.then(|| named(&roots.collect::<Vec<_>>()))?
+    };
+    imported.or_else(loaded).and_then(through)
 }
 
 // The rules.
@@ -138,7 +148,7 @@ fn means(library: &Library, table: &[(&str, &str, Option<&str>)]) {
         let (from_ty, path) = (marked(&tree, from), path(written));
         let found = tree.find_type(from_ty, &path);
         assert_eq!(mark(found), expected, "{written} from {from}");
-        let before = one_by_one(library, &tree, from_ty, &path);
+        let before = one_by_one((library, &library.loaded()), &tree, from_ty, &path);
         assert_eq!(mark(before), expected, "one by one, {written} from {from}");
     }
 }
@@ -273,19 +283,19 @@ fn a_name_nothing_around_has_is_looked_up_among_the_imports() {
             // A description is imported by the name of its first type: the
             // types nested in it are named through it.
             ("M", "part", None),
-            // The imports are those of the description the name is written
-            // in, not those of the descriptions it imports.
+            // What a description does not import is any that is read with
+            // it, the first of the library of that name.
             ("O1", "two", Some("T")),
             ("O1", "one", Some("O1")),
-            ("O1", "main", None),
-            ("O1", "lone", None),
+            ("O1", "main", Some("M")),
+            ("O1", "lone", Some("L")),
             ("O2", "lone", Some("L")),
-            ("O2", "two", None),
+            ("O2", "two", Some("T")),
             ("O2", "one", Some("O2")),
-            ("T", "one", None),
-            ("TP", "main", None),
-            // A description with no list of imports imports nothing.
-            ("L", "one", None),
+            ("T", "one", Some("O1")),
+            ("TP", "main", Some("M")),
+            // So for one with no list of imports.
+            ("L", "one", Some("O1")),
             ("L", "lone", Some("L")),
         ],
     );
@@ -336,7 +346,7 @@ fn each_name_of_a_path_is_looked_up_outwards_from_the_one_before() {
     let tree = Tree::new(&library);
     for from in 0..tree.nodes().len() {
         assert_eq!(tree.find_type(from, &[]), None, "{from}");
-        assert_eq!(one_by_one(&library, &tree, from, &[]), None, "{from}");
+        assert_eq!(one_by_one((&library, &[0]), &tree, from, &[]), None);
     }
 }
 
@@ -585,7 +595,7 @@ fn the_tree_finds_what_the_lookup_one_by_one_finds() {
     for seed in 0..libraries {
         let mut rng = Drawn::seeded(seed);
         let (library, names) = drawn_library(&mut rng);
-        let tree = Tree::new(&library);
+        let (tree, loaded) = (Tree::new(&library), library.loaded());
         types += tree.nodes().len();
         for from in 0..tree.nodes().len() {
             // Every start of a name alone, names and paths drawn, and paths
@@ -596,7 +606,7 @@ fn the_tree_finds_what_the_lookup_one_by_one_finds() {
             for path in paths {
                 let (new, old) = (
                     tree.find_type(from, &path),
-                    one_by_one(&library, &tree, from, &path),
+                    one_by_one((&library, &loaded), &tree, from, &path),
                 );
                 assert_eq!(new, old, "seed {seed}: {path:?} from {from} in {library:?}");
                 lookups += 1;
@@ -676,8 +686,9 @@ fn the_comparisons_of_a_lookup_are_counted_one_by_one() {
         imports: vec![vec![1], vec![]],
     };
     assert_eq!(counted(&two, 0, "s"), (Some(1), 3));
-    assert_eq!(counted(&two, 0, "t"), (None, 2));
-    assert_eq!(counted(&two, 1, "r"), (None, 1));
+    // Then with all that is read together: `r` and `s`, in two halvings.
+    assert_eq!(counted(&two, 0, "t"), (None, 4));
+    assert_eq!(counted(&two, 1, "r"), (Some(0), 4));
 }
 
 #[test]
@@ -732,11 +743,18 @@ fn a_name_is_found_among_many_imports_by_halving() {
             assert_eq!(found, Some(at + 1), "{count} {at}");
             assert!((least..=most).contains(&steps), "{count} {at}: {steps}");
         }
+        // What is not there is looked for among all that are read, too.
         let (found, steps) = tree.find_type_counted(0, &["nowhere".to_string()]);
         assert_eq!(found, None, "{count}");
-        assert!((least..=most).contains(&steps), "{count}: {steps}");
-        // The others import nothing, and compare one name.
-        assert_eq!(tree.find_type_counted(1, &[name(1)]), (None, 1), "{count}");
+        let all = at_most(count + 1);
+        assert!(
+            (2 * least - 1..=most + all).contains(&steps),
+            "{count}: {steps}"
+        );
+        // The others import nothing, and find each other there.
+        let (found, steps) = tree.find_type_counted(1, &[name(1)]);
+        assert_eq!(found, (count > 1).then_some(2), "{count}");
+        assert!((least..=all + 1).contains(&steps), "{count}: {steps}");
     }
 }
 
@@ -783,20 +801,24 @@ fn sorting_the_types_beside_each_other_compares_few_of_the_pairs() {
         assert_eq!(tree.find_type(0, &path("same")), Some(1), "{count}");
     }
     // Nothing is compared where nothing stands beside anything: one type
-    // nested in each, and one description imported by each.
+    // nested in each. Two descriptions that are read together are compared
+    // once, however they import each other.
     let chain = named("a", vec![named("b", vec![named("c", vec![])])]);
+    let alone = Library::alone(chain.clone());
+    assert_eq!(Tree::new_counted(&alone).1, 0);
     let library = Library {
         roots: vec![chain, named("d", vec![])],
         imports: vec![vec![1], vec![0]],
     };
-    assert_eq!(Tree::new_counted(&library).1, 0);
-    // Two types beside each other, and two descriptions imported.
+    assert_eq!(Tree::new_counted(&library).1, 1);
+    // Two types beside each other, two descriptions imported, and three
+    // read together.
     let pair = named("r", vec![named("b", vec![]), named("a", vec![])]);
     let library = Library {
         roots: vec![pair, named("d", vec![]), named("c", vec![])],
         imports: vec![vec![1, 2], vec![], vec![]],
     };
-    assert_eq!(Tree::new_counted(&library).1, 2);
+    assert_eq!(Tree::new_counted(&library).1, 5);
 }
 
 #[test]

@@ -121,6 +121,10 @@ pub struct Tree<'a> {
     /// For each description, the root types of those it imports, sorted by
     /// name. Those of one name stay in the order they are imported in.
     imported: Vec<Vec<usize>>,
+    /// The root types of the descriptions that the first one brings in,
+    /// sorted likewise, and whether each description is one of them.
+    loaded: Vec<usize>,
+    is_loaded: Vec<bool>,
     /// The types that stand for those that descriptions name and do not
     /// define, by the whole name as it is written: see
     /// [`Tree::with_opaque`].
@@ -191,11 +195,21 @@ impl<'a> Tree<'a> {
         let imported = (0..roots.len())
             .map(|file| sorted(imports(file).filter_map(root).collect()))
             .collect();
+        // One that is alone knows itself, and nothing more.
+        let mut loaded = library.loaded();
+        if loaded.len() == 1 {
+            loaded.clear();
+        }
+        let is_loaded = (0..roots.len()).map(|file| loaded.binary_search(&file).is_ok());
+        let is_loaded = is_loaded.collect();
+        let loaded = sorted(loaded.iter().filter_map(root).collect());
         let tree = Tree {
             nodes,
             roots,
             nested,
             imported,
+            loaded,
+            is_loaded,
             opaque: BTreeMap::new(),
         };
         (tree, steps)
@@ -305,7 +319,8 @@ impl<'a> Tree<'a> {
     /// type of a description is known by its own name in all of the
     /// description, after the types nested in it. A name that nothing
     /// around has is that of the first type of a description that the
-    /// description of the type imports. Each further name is looked up in
+    /// description of the type imports, or else of any that is read with
+    /// it: see [`Library::loaded`]. Each further name is looked up in
     /// the same way from the type found so far, outwards too; when that
     /// leads nowhere, the name before it is looked up further out: see
     /// [`look_up`]. Of two types of one name beside each other, it is the
@@ -355,13 +370,17 @@ impl<'a> Tree<'a> {
 
     /// What a name is that no type of a description has, from its first
     /// type: its own name, which is known inside itself, or else that of a
-    /// description it imports.
+    /// description it imports, or that is read with it.
     fn beyond(&self, top: usize, name: &str, steps: &Cell<usize>) -> Option<usize> {
         let node = &self.nodes[top];
         steps.set(steps.get() + 1);
         match node.ty.id == name {
             true => Some(top),
-            false => self.named(&self.imported[node.file], name, steps),
+            false => {
+                let own = self.named(&self.imported[node.file], name, steps);
+                let others = || self.named(&self.loaded, name, steps);
+                own.or_else(|| self.is_loaded[node.file].then(others)?)
+            }
         }
     }
 
@@ -548,6 +567,9 @@ mod tests {
         is("main::b", "a::twin", "main::a::twin");
         is("main::a", "other", "other");
         is("main::a", "other::part", "other::part");
+        // `other` imports nothing, and is read with `main`.
+        is("other::part", "main", "main");
+        is("other::part", "main::b::deep", "main::b::deep");
         // What is around comes before what is imported.
         is("main", "b", "main::b");
         // From the first type of the description, wherever the name is.
@@ -561,7 +583,8 @@ mod tests {
             ("main", "part"),
             ("main", "a::deep"),
             ("main", "third"),
-            ("other", "main"),
+            ("third", "main"),
+            ("third", "other"),
             // A root is known by its name inside itself only, and only a root.
             ("main::a::x", "nothing"),
             ("main::a", "deep"),

@@ -83,14 +83,19 @@ impl<'a> Lowerer<'a> {
     /// What a name is that no type of a description has, from its first
     /// type. A root is known inside itself by its own name: read there, it
     /// is the type that is read again. Any other name is that of a
-    /// description that is imported.
+    /// description that is imported, or that is read with it.
     fn beyond(&self, top: usize, name: &str) -> Option<usize> {
         let node = &self.nodes[top];
         if node.ty.id == name {
             return Some(self.inner(top));
         }
-        let imports = self.library.imports.get(node.file)?;
-        let mut roots = imports.iter().filter_map(|&file| self.roots.get(file));
+        let imports = self.library.imports.get(node.file).into_iter().flatten();
+        let others = match self.loaded.binary_search(&node.file) {
+            Ok(_) => &self.loaded[..],
+            Err(_) => &[],
+        };
+        let known = imports.chain(others);
+        let mut roots = known.filter_map(|&file| self.roots.get(file));
         roots.find(|&&root| self.nodes[root].ty.id == name).copied()
     }
 
