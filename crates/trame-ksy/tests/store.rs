@@ -190,7 +190,7 @@ fn the_stored_form_is_frozen() {
     let word = |n: u64| n.to_le_bytes().to_vec();
     let text = |s: &str| [word(s.len() as u64), s.as_bytes().to_vec()].concat();
     let expected = [
-        b"trame model 3\n".to_vec(),
+        b"trame model 4\n".to_vec(),
         // One description: its id, its byte order, no bit order, no
         // encoding, no imports, no parameters.
         word(1),

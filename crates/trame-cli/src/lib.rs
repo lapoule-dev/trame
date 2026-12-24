@@ -94,7 +94,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
-use trame_core::contents::{Filled, Malformed, Unwritten, contents, with_computed};
+use trame_core::contents::{self, Filled, Malformed, Unwritten, contents, with_computed};
 use trame_core::expr;
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
@@ -270,6 +270,8 @@ pub enum Failed {
     Run(plan::Error),
     /// The fields the engine found are not those of a run of the plan.
     Fields(Malformed),
+    /// A text that the description reads is worth nothing.
+    NoValue(NoValue),
     /// What its description computes takes too many steps to work out.
     Computed(TooMuch),
 }
@@ -279,12 +281,33 @@ impl fmt::Display for Failed {
         match self {
             Failed::Run(error) => write!(f, "{error}"),
             Failed::Fields(error) => write!(f, "{error}"),
+            Failed::NoValue(error) => write!(f, "{error}"),
             Failed::Computed(error) => write!(f, "{error}"),
         }
     }
 }
 
 impl std::error::Error for Failed {}
+
+/// A text that a description reads and that is worth nothing it can be
+/// given as: `1e999` where a number is meant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoValue {
+    /// The names that lead to it, joined by `/`.
+    pub path: String,
+    /// The first of its bytes: in the file, or in the stream that `path`
+    /// was found in.
+    pub at: u64,
+    pub what: &'static str,
+}
+
+impl fmt::Display for NoValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}, at byte {}: {}", self.path, self.at, self.what)
+    }
+}
+
+impl std::error::Error for NoValue {}
 
 /// What runs one plan.
 enum Runner {
@@ -701,6 +724,15 @@ impl Parser {
         self.known.get_or_init(known).as_ref()
     }
 
+    /// Where a text is that is worth nothing.
+    fn no_value(&self, fields: &Parsed, error: contents::NoValue) -> NoValue {
+        NoValue {
+            path: why::path(&self.lowered, &fields.path(error.span)),
+            at: fields.spans[error.span].start,
+            what: error.what,
+        }
+    }
+
     /// What a file holds, in memory, from the fields that were found in it
     /// ([`Parser::fields`]): the values themselves, and the instances that
     /// are not among them. [`Parser::data`] writes the same as JSON.
@@ -711,15 +743,14 @@ impl Parser {
     pub fn values<'a>(&'a self, input: &'a [u8], fields: &'a Parsed) -> Result<Values<'a>, Failed> {
         let filled = match self.known() {
             Some(known) => with_computed((&self.library, known), &self.lowered, fields, input),
-            None => contents(&self.lowered, fields, input)
-                .map(|contents| Filled {
-                    contents,
-                    uncomputed: Vec::new(),
-                })
-                .map_err(Unwritten::Malformed),
+            None => contents(&self.lowered, fields, input).map(|contents| Filled {
+                contents,
+                uncomputed: Vec::new(),
+            }),
         };
         let filled = filled.map_err(|why| match why {
             Unwritten::Malformed(error) => Failed::Fields(error),
+            Unwritten::NoValue(error) => Failed::NoValue(self.no_value(fields, error)),
             Unwritten::TooMuch(error) => Failed::Computed(error),
         })?;
         Ok(Values {

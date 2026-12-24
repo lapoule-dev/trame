@@ -385,7 +385,7 @@ fn types_are_written_only_where_there_are_some() {
     let after = [vec![0; 8], word(0), vec![0], word(0), word(0), word(0)].concat();
     let library = |what: Vec<u8>, end: Vec<u8>| {
         [
-            b"trame model 3\n".to_vec(),
+            b"trame model 4\n".to_vec(),
             word(1),
             text("t"),
             vec![0; 3],
@@ -510,7 +510,7 @@ fn types_given_nest_no_deeper_than_their_bound() {
 fn the_reader_does_not_follow_types_past_their_bound() {
     let bytes = to_bytes(&holding(vec![attr(deep(1, What::Bytes))]));
     // The version line ends with the byte that is the tag.
-    let line = b"trame model 3\n".len();
+    let line = b"trame model 4\n".len();
     let start = bytes[line..].iter().position(|&byte| byte == 10);
     let start = line + start.expect("a use");
     let level = 1 + 32 + 8 + 8;

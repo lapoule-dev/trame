@@ -882,6 +882,7 @@ fn written(encoding: Option<&str>, cut: Cut, input: &[u8]) -> String {
         enums: Vec::new(),
         unread: Vec::new(),
         why_unread: Vec::new(),
+        gathered: Default::default(),
     };
     let parsed = Parsed {
         end: input.len(),

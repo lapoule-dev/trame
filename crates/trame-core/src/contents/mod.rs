@@ -22,13 +22,14 @@
 
 mod build;
 mod hold;
+mod mean;
 mod print;
 mod walk;
 
 use std::fmt;
 
 pub use build::{Builder, Opened};
-pub use walk::{Filled, Malformed, Unwritten, contents, with_computed};
+pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};
 pub(crate) use walk::{bits, kept, within};
 
 /// The values of a file.

@@ -243,7 +243,7 @@ fn the_structures_are_those_of_the_model_and_each_engine_reads_with_its_own() {
             "text/yaml",
             "yaml",
             b"a:\n    b: 'c'\n",
-            r#"{"map":{"key":"a","map":{"key":"b","value":"'c'"}}}"#,
+            r#"{"map":{"key":["a"],"map":[{"key":["b"],"value":["'c'"]}]}}"#,
         ),
         (
             "text/plain",

@@ -9,10 +9,11 @@
 //! A text is its length and its UTF-8. An expression is the text of its
 //! storage form ([`crate::expr`]), which keeps a float to the bit.
 //!
-//! What concerns the type parameters of composites is written only where
-//! there are any, under tags of its own: a structure without them takes no
-//! byte for them. So is it of a description that may name types which it
-//! does not define: a tag of its own says so, and nothing says the other.
+//! What concerns the type parameters of composites, and what a piece of a
+//! text means, are written only where there are any, under tags of their
+//! own: a structure without them takes no byte for them. So is it of a
+//! description that may name types which it does not define: a tag of its
+//! own says so, and nothing says the other.
 //!
 //! One library has one writing: [`parse`] accepts only what [`to_bytes`]
 //! writes, so no two byte strings read as the same library.
@@ -37,15 +38,16 @@ use std::fmt;
 
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Evidence, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat,
-    Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Evidence, Extent, Instance,
+    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Param, Path, Process, Quantity,
+    Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType,
+    What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
-const VERSION: &[u8] = b"trame model 3\n";
+const VERSION: &[u8] = b"trame model 4\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
@@ -457,8 +459,14 @@ impl Writer {
             parent,
             relation,
             layers,
+            means,
             evidence,
         } = attr;
+        // Before the tag of the name, a tag that says none of it.
+        if let Some(means) = means {
+            self.tag(2);
+            self.meaning(means);
+        }
         self.option(id.as_deref(), Self::text);
         self.what(what);
         self.option(extent.as_ref(), Self::extent);
@@ -659,6 +667,42 @@ impl Writer {
                 self.tag(3);
                 self.word(*min);
             }
+        }
+    }
+
+    fn meaning(&mut self, meaning: &Meaning) {
+        match meaning {
+            Meaning::Is(constant) => {
+                self.tag(0);
+                self.constant(constant);
+            }
+            Meaning::Number { base } => {
+                self.tag(1);
+                self.word(u64::from(*base));
+            }
+            Meaning::Text => self.tag(2),
+            Meaning::Char => self.tag(3),
+            Meaning::List => self.tag(4),
+            Meaning::Map => self.tag(5),
+        }
+    }
+
+    fn constant(&mut self, constant: &Constant) {
+        match constant {
+            Constant::Null => self.tag(0),
+            Constant::Bool(value) => {
+                self.tag(1);
+                self.flag(*value);
+            }
+            Constant::Str(text) => {
+                self.tag(2);
+                self.text(text);
+            }
+            Constant::Infinite { negative } => {
+                self.tag(3);
+                self.flag(*negative);
+            }
+            Constant::NotANumber => self.tag(4),
         }
     }
 
@@ -1135,6 +1179,7 @@ impl<'a> Reader<'a> {
 
     fn attr(&mut self) -> Result<Attr, Error> {
         Ok(Attr {
+            means: self.means()?,
             id: self.option(Self::text)?,
             what: self.what(false)?,
             extent: self.option(Self::extent)?,
@@ -1147,6 +1192,45 @@ impl<'a> Reader<'a> {
             relation: self.option(Self::relation)?,
             layers: self.list(Self::layer)?,
             evidence: self.option(Self::evidence)?,
+        })
+    }
+
+    /// What a piece of a text is worth, when its tag is there. If it is
+    /// not, what is there is left for what comes next.
+    fn means(&mut self) -> Result<Option<Meaning>, Error> {
+        if self.bytes.get(self.at) != Some(&2) {
+            return Ok(None);
+        }
+        self.at += 1;
+        Ok(Some(match self.byte()? {
+            0 => Meaning::Is(self.constant()?),
+            1 => {
+                let at = self.at;
+                let base = self.word()?;
+                let base = u32::try_from(base).map_err(|_| Error {
+                    at,
+                    kind: ErrorKind::Length(base),
+                })?;
+                Meaning::Number { base }
+            }
+            2 => Meaning::Text,
+            3 => Meaning::Char,
+            4 => Meaning::List,
+            5 => Meaning::Map,
+            tag => return self.unknown("a meaning", tag),
+        }))
+    }
+
+    fn constant(&mut self) -> Result<Constant, Error> {
+        Ok(match self.byte()? {
+            0 => Constant::Null,
+            1 => Constant::Bool(self.flag()?),
+            2 => Constant::Str(self.text()?),
+            3 => Constant::Infinite {
+                negative: self.flag()?,
+            },
+            4 => Constant::NotANumber,
+            tag => return self.unknown("a constant", tag),
         })
     }
 

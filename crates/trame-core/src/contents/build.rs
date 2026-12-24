@@ -118,6 +118,20 @@ impl<'a> Builder<'a> {
         self.push(Node::MadeStr(start, self.made.text.len()));
     }
 
+    /// Text that is kept here and given piece by piece: where it starts.
+    pub(crate) fn start_str(&self) -> usize {
+        self.made.text.len()
+    }
+
+    pub(crate) fn more_str(&mut self, text: &str) {
+        self.made.text.push_str(text);
+    }
+
+    /// The text that was given piece by piece from there on.
+    pub(crate) fn end_str(&mut self, start: usize) {
+        self.push(Node::MadeStr(start, self.made.text.len()));
+    }
+
     pub fn bytes(&mut self, bytes: &'a [u8]) {
         self.push(Node::Bytes(bytes));
     }

@@ -25,6 +25,18 @@ impl<'a> Lowerer<'a> {
     /// The field of the plan that the attribute being written is when it
     /// is read this way.
     pub(super) fn field(&mut self, scope: &Scope, attr: &Attr, reading: Reading) -> u32 {
+        let name = scope.at.rsplit('/').next().unwrap_or_default();
+        self.field_called(scope, attr, name.to_string(), reading)
+    }
+
+    /// The same, under a name.
+    pub(super) fn field_called(
+        &mut self,
+        scope: &Scope,
+        attr: &Attr,
+        name: String,
+        reading: Reading,
+    ) -> u32 {
         let integer = matches!(reading, Reading::Number(_) | Reading::Bits { .. });
         let names = match &attr.enum_name {
             Some(path) if integer => self.find_enum(scope.ty, path),
@@ -47,7 +59,6 @@ impl<'a> Lowerer<'a> {
             }
             index
         });
-        let name = scope.at.rsplit('/').next().unwrap_or_default().to_string();
         let after = self.nodes[scope.ty].ty.seq.len();
         let shape = Field {
             name,
@@ -355,8 +366,10 @@ impl<'a> Lowerer<'a> {
             }
             What::Bits { .. } => self.bits(scope, attr, what, value),
             What::User { path, args } => {
-                let reading = self.holds(self.find_type(scope.ty, path));
-                let id = self.field(scope, attr, reading);
+                let id = match self.holds(self.find_type(scope.ty, path)) {
+                    Reading::Opaque => self.opaque_field(scope, attr),
+                    reading => self.field(scope, attr, reading),
+                };
                 self.user(scope, attr, id, path, args)
             }
             What::Switch(choice) => {

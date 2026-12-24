@@ -29,10 +29,30 @@
 //! read, under its id; an alternative without an id is what its choice
 //! read. As many of a field as read are an array. A field in which
 //! nothing has a name is the text it read, with what stands between its
-//! parts: a key of JSON with its quotes, a number with its sign. Pieces
-//! without a name are not there, and what they hold that has a name is a
-//! member of the structure around them: a name may come several times in
-//! one object, in the order of the file. Nothing read ahead is there.
+//! parts. Pieces without a name are not there, and what they hold that has
+//! a name is a member of the structure around them. A name that may come
+//! several times there is one member, the array of all that have it, where
+//! the first of them is: it is an array when there is one, and is not
+//! there when there is none. Nothing read ahead is there.
+//!
+//! A piece that the description says the worth of
+//! ([`Meaning`](crate::model::Meaning)) is that value, whatever it is
+//! written with:
+//!
+//! - A constant, `null`, `true` or `false`, a text or a float.
+//! - A number: a whole one is written in full when 64 bits hold it, with or
+//!   without a sign, and is the nearest float when they do not. One that
+//!   has a point or a power of ten is a float, and so is zero with a minus.
+//! - Text, in which each piece that stands for something else is that.
+//! - A list is an array of its values. A map is an object, whose members
+//!   are in the order of the file: a key that comes twice is there twice,
+//!   and one that is no text is written as the text of its value.
+//! - A structure that holds one value, without a name, is that value, the
+//!   whole file included.
+//!
+//! What is written may be worth nothing that JSON has a place for: a number
+//! past every float, half a character, bytes that are not UTF-8. The whole
+//! has no data then, and [`NoValue`] says which piece and why.
 //!
 //! A type that the description names and does not define is what the
 //! function that read it found ([`crate::found`]), written with the same
@@ -78,14 +98,14 @@ use crate::lower::Lowered;
 use crate::model::Library;
 use crate::plan::Parsed;
 
-pub use crate::contents::{Malformed, Unwritten};
+pub use crate::contents::{Malformed, NoValue, Unwritten};
 pub(crate) use crate::contents::{bits, kept};
 
 /// The data of `input` as JSON, on one line: an object with the fields of
 /// the first type. `parsed` is what an engine found in `input` with the
 /// plan of `lowered`. What the description computes is not there: see
 /// [`with_computed`].
-pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, Malformed> {
+pub fn json(lowered: &Lowered, parsed: &Parsed, input: &[u8]) -> Result<String, Unwritten> {
     Ok(contents(lowered, parsed, input)?.to_json())
 }
 
@@ -164,6 +184,7 @@ mod tests {
             enums: enums.iter().map(named).collect(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         }
     }
 
@@ -184,7 +205,10 @@ mod tests {
             spans: spans.iter().map(span).collect(),
             streams: Vec::new(),
         };
-        json(lowered, &parsed, input)
+        json(lowered, &parsed, input).map_err(|why| match why {
+            Unwritten::Malformed(malformed) => malformed,
+            other => panic!("{other:?}"),
+        })
     }
 
     /// The JSON of one field over all of these bytes.

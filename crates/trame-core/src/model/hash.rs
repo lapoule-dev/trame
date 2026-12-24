@@ -48,9 +48,9 @@ use super::enrich::to_bitmap;
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
-    Level, Library, Number, Param, Path, Process, Quantity, Region, Relation, Repeat, Setting,
-    Size, Switch, Terminator, Text, Valid, ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Library, Meaning, Number, Param, Path, Process, Quantity, Region, Relation,
+    Repeat, Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -536,10 +536,15 @@ impl<'a> Writer<'_, 'a> {
             parent,
             relation,
             layers,
+            means,
             evidence: _,
         } = attr;
-        // What Kaitai cannot say comes first, under a tag that starts no
+        // What Kaitai cannot say comes first, under tags that start no
         // field without it: such a field is written as it always was.
+        if let Some(means) = means {
+            self.tag(3);
+            self.meaning(means);
+        }
         if relation.is_some() || !layers.is_empty() {
             self.tag(2);
             self.option(relation.as_ref(), Self::relation);
@@ -818,6 +823,42 @@ impl<'a> Writer<'_, 'a> {
                 self.tag(3);
                 self.word(*min);
             }
+        }
+    }
+
+    fn meaning(&mut self, meaning: &Meaning) {
+        match meaning {
+            Meaning::Is(constant) => {
+                self.tag(0);
+                self.constant(constant);
+            }
+            Meaning::Number { base } => {
+                self.tag(1);
+                self.word(u64::from(*base));
+            }
+            Meaning::Text => self.tag(2),
+            Meaning::Char => self.tag(3),
+            Meaning::List => self.tag(4),
+            Meaning::Map => self.tag(5),
+        }
+    }
+
+    fn constant(&mut self, constant: &Constant) {
+        match constant {
+            Constant::Null => self.tag(0),
+            Constant::Bool(value) => {
+                self.tag(1);
+                self.flag(*value);
+            }
+            Constant::Str(text) => {
+                self.tag(2);
+                self.text(text);
+            }
+            Constant::Infinite { negative } => {
+                self.tag(3);
+                self.flag(*negative);
+            }
+            Constant::NotANumber => self.tag(4),
         }
     }
 

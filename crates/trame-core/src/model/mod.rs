@@ -34,8 +34,8 @@ pub mod store;
 pub mod tree;
 
 pub use enrich::{
-    Algorithm, Alphabet, Codec, Evidence, Knob, Layer, Level, Quantity, Region, Relation, Setting,
-    Text,
+    Algorithm, Alphabet, Codec, Constant, Evidence, Knob, Layer, Level, Meaning, Quantity, Region,
+    Relation, Setting, Text,
 };
 
 /// A description and those it imports, directly or not.
@@ -216,6 +216,8 @@ pub struct Attr {
     /// `what` reads what comes out of the last. A `process`, which is what
     /// a Kaitai description says, is undone before them.
     pub layers: Vec<Layer>,
+    /// What this piece of a text is worth, when it is not the text itself.
+    pub means: Option<Meaning>,
     pub evidence: Option<Evidence>,
 }
 
@@ -234,6 +236,7 @@ impl Attr {
             parent: None,
             relation: None,
             layers: Vec::new(),
+            means: None,
             evidence: None,
         }
     }

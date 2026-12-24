@@ -171,7 +171,7 @@ fn the_hash_counts_the_uses_inside_one_another_and_not_those_before() {
 /// Where the first use that is given types starts in a stored structure.
 fn first_use(bytes: &[u8]) -> usize {
     // The version line ends with the byte that is the tag.
-    let line = b"trame model 3\n".len();
+    let line = b"trame model 4\n".len();
     let start = bytes[line..].iter().position(|&byte| byte == 10);
     line + start.expect("a use")
 }

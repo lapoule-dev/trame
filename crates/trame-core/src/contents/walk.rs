@@ -4,12 +4,18 @@
 //! A plan gives the fields and where they are, and the lowering says what
 //! each field is ([`Lowered::fields`]): together they give the data. What
 //! each kind of field is worth is said in [`crate::json`], which writes it.
+//!
+//! What a structure holds is given in the order of its fields, but where a
+//! name comes several times in a text ([`Gathered::lists`]): all that have
+//! the name are then given where the first one is. A structure of a text
+//! that is one value ([`Gathered::value`]) is given as that value.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::mean::{constant, number};
 use super::{Builder, Contents, Item, Opened};
 use crate::computed::{
     At, FIRST, Known, Seen, Spans, TooMuch, Uncomputed, Values, brief, deeper, most_work,
@@ -18,8 +24,8 @@ use crate::computed::{
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
 use crate::found;
-use crate::lower::{Cut, Field, Lowered, Reading};
-use crate::model::Library;
+use crate::lower::{Cut, Field, Gathered, Lowered, Reading};
+use crate::model::{Constant, Library, Meaning};
 use crate::plan::{MAX_DEPTH, Parsed, Span};
 use crate::prim::{Kind, Order};
 
@@ -43,15 +49,62 @@ impl fmt::Display for Malformed {
 
 impl std::error::Error for Malformed {}
 
-/// A structure or an array being read.
-struct Open {
+/// Text that a description reads, and that is worth nothing it can be given
+/// as: `1e999` where a number is meant, or half a character.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoValue {
+    /// The place of the field in the list.
+    pub span: usize,
+    pub what: &'static str,
+}
+
+impl fmt::Display for NoValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "field {}: {}", self.span, self.what)
+    }
+}
+
+impl std::error::Error for NoValue {}
+
+/// Why one field has no value.
+enum Wrong {
+    Malformed(&'static str),
+    NoValue(&'static str),
+}
+
+impl Wrong {
+    fn of(self, span: usize) -> Unwritten {
+        match self {
+            Wrong::Malformed(what) => Unwritten::Malformed(Malformed { span, what }),
+            Wrong::NoValue(what) => Unwritten::NoValue(NoValue { span, what }),
+        }
+    }
+}
+
+/// What holds others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// A structure: each of its fields has a name.
+    Named,
+    /// A structure that is the one value it holds.
+    One,
+    /// A repeated field.
+    Array,
+    /// A list, or the keys and the values of a map, that a text means.
+    List,
+    Map,
+}
+
+/// What holds others, being read.
+struct Open<'a> {
     /// Where it is among the fields, for what is computed.
     at: At,
     /// The place after its last field.
     end: usize,
-    array: bool,
-    /// The list or the map that it is.
-    opened: Opened,
+    holds: Holds,
+    /// The list or the map that it is. A structure that is what it holds is
+    /// neither.
+    opened: Option<Opened>,
     /// How many members or elements it has so far.
     count: usize,
     /// How many fields were found in it so far.
@@ -63,6 +116,76 @@ struct Open {
     later: Vec<(usize, Range<usize>)>,
     /// When it is itself such a member: its place, and where it starts.
     aside: Option<(usize, usize)>,
+    /// The order its fields are given in, when that is not their own.
+    turns: Option<Turns<'a>>,
+}
+
+impl Open<'_> {
+    /// Whether what it holds are elements, which have no name.
+    fn array(&self) -> bool {
+        !matches!(self.holds, Holds::Named | Holds::One)
+    }
+}
+
+/// What comes next in a structure in which a name may come several times.
+enum Turn<'a> {
+    /// The field at this place.
+    Field(usize),
+    /// The list of what has this name.
+    List(&'a str),
+    /// The end of that list.
+    Listed,
+}
+
+struct Turns<'a> {
+    /// The last one is the next.
+    left: Vec<Turn<'a>>,
+    /// The list being filled, and how many elements it has so far.
+    list: Option<(Opened, usize)>,
+}
+
+impl<'a> Turns<'a> {
+    /// The turns of what a structure holds, its fields from the first one
+    /// on up to `end`: those that have a name of `lists` are given together
+    /// where the first of them is.
+    fn new(
+        lowered: &'a Lowered,
+        spans: &[Span],
+        lists: &[String],
+        fields: Range<usize>,
+    ) -> Result<Turns<'a>, Unwritten> {
+        let mut found: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
+        // Where the list of each name is among them, once there is one.
+        let mut places: Vec<Option<usize>> = vec![None; lists.len()];
+        let mut at = fields.start;
+        while at < fields.end {
+            let field = spans.get(at).and_then(|span| {
+                let field = lowered.fields.get(span.field as usize)?;
+                Some((&*field.name, at + 1 + span.inside as usize))
+            });
+            let Some((name, after)) = field else {
+                return Err(Wrong::Malformed("not a field of the plan").of(at));
+            };
+            match lists.iter().position(|one| one == name) {
+                None => found.push((None, vec![at])),
+                Some(list) => match places[list] {
+                    Some(known) => found[known].1.push(at),
+                    None => {
+                        places[list] = Some(found.len());
+                        found.push((Some(name), vec![at]));
+                    }
+                },
+            }
+            at = after;
+        }
+        let mut left = Vec::new();
+        for (name, places) in found.into_iter().rev() {
+            left.extend(name.map(|_| Turn::Listed));
+            left.extend(places.into_iter().rev().map(Turn::Field));
+            left.extend(name.map(Turn::List));
+        }
+        Ok(Turns { left, list: None })
+    }
 }
 
 /// Whether what a structure is was said to what computes its instances.
@@ -78,19 +201,16 @@ enum Entered {
     Failed,
 }
 
-/// The values of `input`: a map with the fields of the first type. `parsed`
-/// is what an engine found in `input` with the plan of `lowered`. What the
-/// description computes is not there: see [`with_computed`].
+/// The values of `input`: a map with the fields of the first type, or the
+/// value that it is when a text says so. `parsed` is what an engine found
+/// in `input` with the plan of `lowered`. What the description computes is
+/// not there: see [`with_computed`].
 pub fn contents<'a>(
     lowered: &'a Lowered,
     parsed: &'a Parsed,
     input: &'a [u8],
-) -> Result<Contents<'a>, Malformed> {
-    match walk(lowered, parsed, input, None, None) {
-        Ok(contents) => Ok(contents),
-        Err(Unwritten::Malformed(malformed)) => Err(malformed),
-        Err(Unwritten::TooMuch(_)) => unreachable!("nothing is computed"),
-    }
+) -> Result<Contents<'a>, Unwritten> {
+    walk(lowered, parsed, input, None, None)
 }
 
 /// The values of a file with what its description computes.
@@ -107,8 +227,21 @@ pub struct Filled<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unwritten {
     Malformed(Malformed),
+    NoValue(NoValue),
     TooMuch(TooMuch),
 }
+
+impl fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unwritten::Malformed(why) => write!(f, "{why}"),
+            Unwritten::NoValue(why) => write!(f, "{why}"),
+            Unwritten::TooMuch(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Unwritten {}
 
 /// The values of `input` as [`contents`] gives them, with the computed
 /// instances of the first description of `library`, whose lowering `lowered`
@@ -183,54 +316,71 @@ fn walk<'a>(
     parsed: &'a Parsed,
     input: &'a [u8],
     mut computing: Option<&mut Computing<'a>>,
-    mut room: Option<&mut u64>,
+    room: Option<&mut u64>,
 ) -> Result<Contents<'a>, Unwritten> {
     let spans = &parsed.spans;
     let whole = room.as_deref().copied().unwrap_or(u64::MAX);
+    let mut room = Room { left: room, whole };
+    let texts = Texts::new(lowered, parsed, input);
     // A name and a value for each field.
     let mut to = Builder::with_room(1 + 2 * spans.len());
     // The first structure holds every field and is closed last.
+    let first = (FIRST, spans.len(), Holds::Named, None);
     let mut open = vec![Open {
-        at: FIRST,
-        end: usize::MAX,
-        array: false,
-        opened: to.map(),
-        count: 0,
-        found: 0,
         entered: Entered::Computes,
-        later: Vec::new(),
-        aside: None,
+        ..opened(&mut to, lowered, parsed, None, first)?
     }];
-    // The fields before this one were given with one that holds them.
-    let mut next = 0;
-    for (index, span) in spans.iter().enumerate() {
-        if index < next {
+    let mut index = 0;
+    while let Some(holder) = open.last_mut() {
+        // What comes next in it, if something does.
+        if let Some(turns) = &mut holder.turns {
+            match turns.left.pop() {
+                Some(Turn::Field(at)) => index = at,
+                Some(Turn::List(name)) => {
+                    holder.count += 1;
+                    to.str(name);
+                    room.take(&to, to.here())?;
+                    turns.list = Some((to.list(), 0));
+                    continue;
+                }
+                Some(Turn::Listed) => {
+                    if let Some((list, count)) = turns.list.take() {
+                        to.close(list, count);
+                    }
+                    continue;
+                }
+                None => {
+                    index = holder.end;
+                    close(&mut to, &mut open, &mut computing).map_err(|wrong| wrong.of(index))?;
+                    continue;
+                }
+            }
+        } else if holder.end <= index {
+            close(&mut to, &mut open, &mut computing).map_err(|wrong| wrong.of(index))?;
             continue;
         }
-        let malformed = |what| Unwritten::Malformed(Malformed { span: index, what });
-        close(&mut to, &mut open, index, &mut computing);
-        let depth = open.len();
+        let malformed = |what| Wrong::Malformed(what).of(index);
+        let Some(span) = spans.get(index) else {
+            return Err(malformed("not a field of the run"));
+        };
         let Some(field) = lowered.fields.get(span.field as usize) else {
             return Err(malformed("not a field of the plan"));
         };
         let found = match field.reading {
             Reading::Opaque => {
                 let item = found_in(lowered, parsed, input, index);
-                let item = item.ok_or_else(|| malformed("not what was found of a type"))?;
-                let from = match item.names_a_place() {
-                    true => way(lowered, spans, &open, field),
-                    false => String::new(),
-                };
-                Some((item, from))
+                Some(item.ok_or_else(|| malformed("not what was found of a type"))?)
             }
             _ => None,
         };
-        let holder = open.last_mut().expect("the first structure is open");
         holder.found += 1;
         // An instance that was left out left a mark, and no data.
         if let Reading::LeftOut(_) = field.reading {
             match span.inside {
-                0 => continue,
+                0 => {
+                    index += 1;
+                    continue;
+                }
                 _ => return Err(malformed("holds fields and is not a structure")),
             }
         }
@@ -242,60 +392,101 @@ fn walk<'a>(
         let Some(bytes) = parsed.bytes(input, span) else {
             return Err(malformed("not bytes of the input"));
         };
-        let place = field.instance.filter(|_| !holder.array);
+        let place = field.instance.filter(|_| !holder.array());
         let aside = place.map(|place| (place, to.here()));
-        holder.count += 1;
-        if !holder.array {
-            to.str(&field.name);
+        match holder.turns.as_mut().and_then(|turns| turns.list.as_mut()) {
+            Some((_, count)) => *count += 1,
+            None => {
+                holder.count += 1;
+                if holder.holds == Holds::Named {
+                    to.str(&field.name);
+                }
+            }
         }
         let start = to.here();
-        let holds = matches!(field.reading, Reading::Structure | Reading::Array);
-        match found {
-            Some((item, from)) => {
-                to.found(item, &from);
-                next = end;
+        let holds = match &field.reading {
+            Reading::Structure => Some(Holds::Named),
+            Reading::Array => Some(Holds::Array),
+            Reading::Means(Meaning::List) => Some(Holds::List),
+            Reading::Means(Meaning::Map) => Some(Holds::Map),
+            Reading::Means(Meaning::Text | Meaning::Char) if span.inside != 0 => {
+                texts.of_pieces(&mut to, index)?;
+                None
             }
-            None if holds => {}
-            None if span.inside != 0 => {
-                return Err(malformed("holds fields and is not a structure"));
+            Reading::Opaque => {
+                if let Some(item) = found {
+                    let from = match item.names_a_place() {
+                        true => way(lowered, spans, &open, index),
+                        false => String::new(),
+                    };
+                    to.found(item, &from);
+                }
+                None
             }
-            None => value_of(&mut to, lowered, field, bytes).map_err(malformed)?,
-        }
-        // A field may be read many times, and each is held.
-        if let Some(room) = &mut room {
-            let value = if holds { 0 } else { to.item(start).held() };
-            let Some(left) = room.checked_sub((value + ENTRY) as u64) else {
-                return Err(Unwritten::TooMuch(TooMuch { steps: whole }));
-            };
-            **room = left;
-        }
-        if !holds {
-            put_aside(&to, holder, aside);
+            _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
+            Reading::Means(Meaning::Text) => {
+                to.str(texts.text(span, bytes).map_err(|wrong| wrong.of(index))?);
+                None
+            }
+            _ => {
+                value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
+                None
+            }
+        };
+        room.take(&to, start)?;
+        let Some(holds) = holds else {
+            if let Some(holder) = open.last_mut() {
+                put_aside(&to, holder, aside);
+            }
+            index = end;
             continue;
-        }
-        let array = field.reading == Reading::Array;
-        if depth > MAX_DEPTH {
+        };
+        if open.len() > MAX_DEPTH {
             return Err(malformed("deeper than a run goes"));
         }
-        open.push(Open {
-            at: index as At + 1,
-            end,
-            array,
-            opened: if array { to.list() } else { to.map() },
-            count: 0,
-            found: 0,
-            entered: Entered::No,
-            later: Vec::new(),
-            aside,
-        });
+        let gathered = match holds {
+            Holds::Named if !lowered.gathered.is_empty() => Some(span.field),
+            _ => None,
+        };
+        let this = (index as At + 1, end, holds, gathered);
+        let this = opened(&mut to, lowered, parsed, aside, this)?;
+        open.push(this);
+        index += 1;
         if let Some(computing) = &mut computing
-            && !array
+            && holds == Holds::Named
         {
             computing.enter(lowered, parsed, &mut open);
         }
     }
-    close(&mut to, &mut open, usize::MAX, &mut computing);
     Ok(to.finish())
+}
+
+/// What there is left to hold what is found, in bytes, when it is counted.
+struct Room<'r> {
+    left: Option<&'r mut u64>,
+    /// What there was.
+    whole: u64,
+}
+
+impl Room<'_> {
+    /// Takes what a member or an element is counted for: the value at this
+    /// place, once it is there, and nothing but itself for one that holds
+    /// others. A field may be read many times, and each is held.
+    fn take(&mut self, to: &Builder, at: usize) -> Result<(), Unwritten> {
+        let Some(left) = &mut self.left else {
+            return Ok(());
+        };
+        let value = if at < to.here() {
+            to.item(at).held()
+        } else {
+            0
+        };
+        let steps = self.whole;
+        **left = left
+            .checked_sub((value + ENTRY) as u64)
+            .ok_or(Unwritten::TooMuch(TooMuch { steps }))?;
+        Ok(())
+    }
 }
 
 /// What was found of the type that the field at this place holds: the one
@@ -312,43 +503,97 @@ fn found_in<'a>(
     found::Item::of(parsed.bytes(input, inside).filter(|_| found)?)
 }
 
-/// The names that lead to a field that starts now, from the first structure,
-/// joined by `/`.
-fn way(lowered: &Lowered, spans: &[Span], open: &[Open], field: &Field) -> String {
+/// The names that lead to the field at this place, which was just counted,
+/// from the first structure, joined by `/`: an element is its number, and
+/// what is the structure that holds it has no name of its own.
+fn way(lowered: &Lowered, spans: &[Span], open: &[Open], index: usize) -> String {
     let mut names = Vec::new();
-    for (holder, one) in open.iter().zip(open.iter().skip(1).map(Some).chain([None])) {
-        let field = match one {
-            Some(one) => &lowered.fields[spans[one.at as usize - 1].field as usize],
-            None => field,
-        };
-        names.push(match holder.array {
-            // The one that starts now is not among those found yet.
-            true => (holder.found - usize::from(one.is_some())).to_string(),
-            false => field.name.clone(),
-        });
+    let inside = open.iter().skip(1).map(|one| one.at as usize - 1);
+    for (holder, at) in open.iter().zip(inside.chain([index])) {
+        let list = holder.turns.as_ref().and_then(|turns| turns.list);
+        if holder.holds == Holds::Named {
+            names.push(lowered.fields[spans[at].field as usize].name.clone());
+        }
+        if holder.array() {
+            names.push((holder.found - 1).to_string());
+        } else if let Some((_, count)) = list {
+            names.push((count - 1).to_string());
+        }
     }
     names.join("/")
 }
 
-/// Closes what ends before the field at this place.
+/// What holds others, once it is said to be there: what it is among the
+/// fields, the place after its last one, what it holds, and the field that
+/// it is when a text may say more of it.
+fn opened<'a>(
+    to: &mut Builder<'a>,
+    lowered: &'a Lowered,
+    parsed: &Parsed,
+    aside: Option<(usize, usize)>,
+    (at, end, mut holds, gathered): (At, usize, Holds, Option<u32>),
+) -> Result<Open<'a>, Unwritten> {
+    let mut turns = None;
+    if (at == FIRST || gathered.is_some())
+        && let Some(Gathered { value, lists }) = lowered.gathered.get(&gathered)
+    {
+        if *value {
+            holds = Holds::One;
+        }
+        if !lists.is_empty() {
+            let fields = at as usize..end;
+            turns = Some(Turns::new(lowered, &parsed.spans, lists, fields)?);
+        }
+    }
+    Ok(Open {
+        at,
+        end,
+        holds,
+        opened: match holds {
+            Holds::One => None,
+            Holds::Named | Holds::Map => Some(to.map()),
+            Holds::Array | Holds::List => Some(to.list()),
+        },
+        count: 0,
+        found: 0,
+        entered: Entered::No,
+        later: Vec::new(),
+        aside,
+        turns,
+    })
+}
+
+/// Closes what was opened last.
 fn close<'a>(
     to: &mut Builder<'a>,
     open: &mut Vec<Open>,
-    index: usize,
     computing: &mut Option<&mut Computing<'a>>,
-) {
-    while let Some(mut last) = open.pop_if(|last| last.end <= index) {
-        if let Some(computing) = computing
-            && last.entered == Entered::Computes
-        {
-            computing.members(to, &mut last);
-        }
-        to.put_last(last.later);
-        to.close(last.opened, last.count);
-        if let Some(holder) = open.last_mut() {
-            put_aside(to, holder, last.aside);
-        }
+) -> Result<(), Wrong> {
+    let Some(mut last) = open.pop() else {
+        return Ok(());
+    };
+    if let Some(computing) = computing
+        && last.entered == Entered::Computes
+        && last.holds == Holds::Named
+    {
+        computing.members(to, &mut last);
     }
+    to.put_last(last.later);
+    let count = match last.holds {
+        Holds::One if last.count != 1 => return Err(Wrong::Malformed("not one value")),
+        Holds::Map if last.count % 2 != 0 => {
+            return Err(Wrong::Malformed("a key without its value"));
+        }
+        Holds::Map => last.count / 2,
+        _ => last.count,
+    };
+    if let Some(opened) = last.opened {
+        to.close(opened, count);
+    }
+    if let Some(holder) = open.last_mut() {
+        put_aside(to, holder, last.aside);
+    }
+    Ok(())
 }
 
 /// Says that a member that was just read comes after the others of what
@@ -357,6 +602,170 @@ fn put_aside(to: &Builder, holder: &mut Open, aside: Option<(usize, usize)>) {
     if let Some((place, start)) = aside {
         holder.later.push((place, start..to.here()));
     }
+}
+
+/// What reads the text of a file that is one.
+struct Texts<'a> {
+    lowered: &'a Lowered,
+    parsed: &'a Parsed,
+    input: &'a [u8],
+    /// The whole of the input, when it is looked at once to be UTF-8 and
+    /// not at each piece: a file that is all text.
+    whole: Option<&'a str>,
+}
+
+const NOT_UTF8: Wrong = Wrong::NoValue("text that is not UTF-8");
+
+impl<'a> Texts<'a> {
+    fn new(lowered: &'a Lowered, parsed: &'a Parsed, input: &'a [u8]) -> Texts<'a> {
+        let text = |field: &Field| {
+            matches!(
+                field.reading,
+                Reading::Means(_) | Reading::Structure | Reading::Array
+            )
+        };
+        let all = !lowered.fields.is_empty() && lowered.fields.iter().all(text);
+        let whole = (all && parsed.streams.is_empty())
+            .then(|| std::str::from_utf8(input).ok())
+            .flatten();
+        Texts {
+            lowered,
+            parsed,
+            input,
+            whole,
+        }
+    }
+
+    /// The text of a piece in which nothing stands for something else.
+    fn text(&self, span: &Span, bytes: &'a [u8]) -> Result<&'a str, Wrong> {
+        let place = span.start as usize..span.end as usize;
+        match self.whole.and_then(|whole| whole.get(place)) {
+            Some(text) => Ok(text),
+            None => std::str::from_utf8(bytes).map_err(|_| NOT_UTF8),
+        }
+    }
+
+    /// A text some pieces of which stand for something else, or a character
+    /// alone.
+    fn of_pieces(&self, to: &mut Builder<'a>, index: usize) -> Result<(), Unwritten> {
+        let spans = &self.parsed.spans;
+        let whole = &spans[index];
+        let malformed = |span| Wrong::Malformed("not a piece of its text").of(span);
+        let meaning = |span: &Span| match &self.lowered.fields.get(span.field as usize)?.reading {
+            Reading::Means(meaning) => Some(meaning),
+            _ => None,
+        };
+        let start = to.start_str();
+        let end = index + 1 + whole.inside as usize;
+        // A character alone is the only piece of its text.
+        let mut at = match meaning(whole) {
+            Some(Meaning::Char) => index,
+            _ => index + 1,
+        };
+        // Where the last piece ends, and the first half of a character
+        // that ends there.
+        let (mut done, mut half) = (whole.start, None);
+        const HALF: Wrong = Wrong::NoValue("half a character of UTF-16 alone");
+        while at < end {
+            let piece = &spans[at];
+            let gap = Span {
+                start: done,
+                end: piece.start,
+                ..*whole
+            };
+            self.gap(to, &gap, &mut half)
+                .map_err(|wrong| wrong.of(at))?;
+            let stands = meaning(piece).ok_or_else(|| malformed(at))?;
+            let after = at + 1 + piece.inside as usize;
+            match stands {
+                Meaning::Is(Constant::Str(text)) => {
+                    if half.is_some() {
+                        return Err(HALF.of(at));
+                    }
+                    to.more_str(text);
+                }
+                Meaning::Char => {
+                    let digits = spans.get(at + 1).filter(|_| piece.inside == 1);
+                    let digits = digits.ok_or_else(|| malformed(at))?;
+                    let Some(Meaning::Number { base }) = meaning(digits) else {
+                        return Err(malformed(at + 1));
+                    };
+                    let bytes = self.parsed.bytes(self.input, digits);
+                    let bytes = bytes.ok_or_else(|| malformed(at + 1))?;
+                    let code = code(bytes, *base).map_err(|wrong| wrong.of(at + 1))?;
+                    half = match (half, code) {
+                        (None, 0xd800..=0xdbff) => Some(code),
+                        (Some(first), 0xdc00..=0xdfff) => {
+                            let both = 0x10000 + ((first - 0xd800) << 10) + (code - 0xdc00);
+                            to.more_str(
+                                character(both)
+                                    .map_err(|wrong| wrong.of(at))?
+                                    .encode_utf8(&mut [0; 4]),
+                            );
+                            None
+                        }
+                        (Some(_), _) => return Err(HALF.of(at)),
+                        (None, _) => {
+                            to.more_str(
+                                character(code)
+                                    .map_err(|wrong| wrong.of(at))?
+                                    .encode_utf8(&mut [0; 4]),
+                            );
+                            None
+                        }
+                    };
+                }
+                _ => return Err(malformed(at)),
+            }
+            (done, at) = (piece.end, after);
+        }
+        let gap = Span {
+            start: done,
+            ..*whole
+        };
+        self.gap(to, &gap, &mut half)
+            .map_err(|wrong| wrong.of(index))?;
+        if half.is_some() {
+            return Err(HALF.of(index));
+        }
+        to.end_str(start);
+        Ok(())
+    }
+
+    /// What is written between two pieces.
+    fn gap(&self, to: &mut Builder<'a>, gap: &Span, half: &mut Option<u32>) -> Result<(), Wrong> {
+        if gap.start == gap.end {
+            return Ok(());
+        }
+        let bytes = self.parsed.bytes(self.input, gap);
+        let bytes = bytes.ok_or(Wrong::Malformed("not a piece of its text"))?;
+        let text = self.text(gap, bytes)?;
+        match half {
+            Some(_) => Err(Wrong::NoValue("half a character of UTF-16 alone")),
+            None => {
+                to.more_str(text);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The number of a character.
+fn code(bytes: &[u8], base: u32) -> Result<u32, Wrong> {
+    let mut code = 0u32;
+    for byte in bytes {
+        let digit = char::from(*byte).to_digit(base);
+        let digit = digit.ok_or(Wrong::NoValue("a character whose number is not written"))?;
+        code = code.saturating_mul(base).saturating_add(digit);
+    }
+    Ok(code)
+}
+
+fn character(code: u32) -> Result<char, Wrong> {
+    char::from_u32(code).ok_or(match code {
+        0xd800..=0xdfff => Wrong::NoValue("half a character of UTF-16 alone"),
+        _ => Wrong::NoValue("a number that no character has"),
+    })
 }
 
 impl<'a> Computing<'a> {
@@ -386,14 +795,14 @@ impl<'a> Computing<'a> {
             return;
         }
         // What holds the last that was entered was too.
-        let entered = |one: &Open| !one.array && one.entered != Entered::No;
+        let entered = |one: &Open| !one.array() && one.entered != Entered::No;
         let from = open.iter().rposition(entered).map_or(0, |at| at + 1);
         for this in from..open.len() {
-            if open[this].array {
+            if open[this].array() {
                 continue;
             }
             // The structure around it, past the array it is an element of.
-            let (by, index) = match open[this - 1].array {
+            let (by, index) = match open[this - 1].array() {
                 true => (this - 2, Some(open[this - 1].found - 1)),
                 false => (this - 1, None),
             };
@@ -544,10 +953,13 @@ fn value_of<'a>(
     lowered: &'a Lowered,
     field: &'a Field,
     bytes: &'a [u8],
-) -> Result<(), &'static str> {
+) -> Result<(), Wrong> {
+    let malformed = Wrong::Malformed;
     match &field.reading {
         Reading::Number(prim) => {
-            let word = prim.read(bytes).ok_or("shorter than its number")?;
+            let word = prim
+                .read(bytes)
+                .ok_or(malformed("shorter than its number"))?;
             match prim.kind() {
                 Kind::Float if prim.size() == 4 => to.single(f32::from_bits(word as u32)),
                 Kind::Float => to.float(f64::from_bits(word)),
@@ -560,7 +972,7 @@ fn value_of<'a>(
             width,
             order,
         } => {
-            let bits = bits(bytes, *taken, *width, *order)?;
+            let bits = bits(bytes, *taken, *width, *order).map_err(malformed)?;
             match (width, field.names) {
                 (1, None) => to.bool(bits == 1),
                 _ => integer(to, lowered, field, bits as i64, true),
@@ -579,9 +991,15 @@ fn value_of<'a>(
                 },
             }
         }
-        Reading::Structure | Reading::Array | Reading::Opaque => return Err("holds fields"),
-        Reading::Found => return Err("what was found of no type"),
-        Reading::LeftOut(_) => return Err("was left out"),
+        Reading::Means(Meaning::Is(value)) => constant(to, value),
+        Reading::Means(Meaning::Number { base }) => {
+            number(to, bytes, *base).map_err(Wrong::NoValue)?;
+        }
+        Reading::Structure | Reading::Array | Reading::Opaque | Reading::Means(_) => {
+            return Err(malformed("holds fields"));
+        }
+        Reading::Found => return Err(malformed("what was found of no type")),
+        Reading::LeftOut(_) => return Err(malformed("was left out")),
     }
     Ok(())
 }

@@ -909,19 +909,19 @@ fn the_data_of_json_is_what_the_model_names() {
 #[test]
 fn the_data_of_yaml_is_what_the_model_names() {
     // The pieces between a mapping and its entries have no name: the keys
-    // and the values are those of the mapping, one after the other.
+    // and the values are those of the mapping, in the list of each name.
     assert_eq!(
         data(&known::yaml(), b"# c\na: 1\nb:\n  - x\n  - y: 2 # z\n"),
         concat!(
-            r##"{"comment":"# c","map":{"key":"a","value":"1","key":"b","seq":{"##,
-            r##""spaces":" ","item":"x","##,
-            r##""spaces":" ","map":{"key":"y","value":"2","comment":"# z"}}}}"##,
+            r##"{"comment":["# c"],"map":{"key":["a","b"],"value":["1"],"seq":[{"##,
+            r##""spaces":[" "," "],"item":["x"],"##,
+            r##""map":[{"key":["y"],"value":["2"],"comment":["# z"]}]}]}}"##,
         )
     );
     // What is read ahead to count the spaces of the next line is no data.
     assert_eq!(
         data(&known::yaml(), b"a:\n    b: 'c'\n"),
-        r#"{"map":{"key":"a","map":{"key":"b","value":"'c'"}}}"#
+        r#"{"map":{"key":["a"],"map":[{"key":["b"],"value":["'c'"]}]}}"#
     );
 }
 
@@ -938,7 +938,7 @@ fn a_piece_of_text_without_a_name_is_no_field() {
     assert_eq!(data(&library, b"<ab12"), r#"{"word":"ab"}"#);
     assert_eq!(fields(&library), ["t/word"]);
     // Nor is one that is repeated, or one that holds a name: the name is
-    // of the type.
+    // of the type, and a list when it may come several times.
     let item = ty("item", &[], vec![plain(lit(b",")), word()]);
     let seq = vec![
         plain(choice([named("first", user("item", &[])), plain(lit(b""))])),
@@ -948,7 +948,7 @@ fn a_piece_of_text_without_a_name_is_no_field() {
     let library = holding(seq, vec![item]);
     assert_eq!(
         data(&library, b",a,b,c"),
-        r#"{"first":{"word":"a"},"word":"b","word":"c"}"#
+        r#"{"first":{"word":"a"},"word":["b","c"]}"#
     );
     assert_eq!(fields(&library), ["t/first", "t::item/word"]);
     // A type that reads anything else is not text: its fields stay, with
@@ -1046,7 +1046,7 @@ fn a_structure_that_holds_no_name_is_one_string() {
         vec![named("first", user("quoted", &[]))],
         vec![ty("quoted", &[], quoted()), named_inside],
     );
-    assert_eq!(data(&library, br"'a\nb'"), r#"{"first":{"letter":"n"}}"#);
+    assert_eq!(data(&library, br"'a\nb'"), r#"{"first":{"letter":["n"]}}"#);
     // A name that is only read ahead is none.
     let mut ahead_inside = escape();
     ahead_inside.seq.insert(0, named("next", ahead(lit(b"\\"))));

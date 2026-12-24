@@ -149,6 +149,54 @@ pub enum Text {
     Not(Box<What>),
 }
 
+/// What a piece of text is worth, where that is not the text itself: `12`
+/// is a number, `\n` the end of a line.
+///
+/// It is said of a field of a sequence, or of an alternative of a
+/// [`Text::Choice`], in a type that is text. Said of a field that is
+/// repeated, it is the meaning of all its elements together. The piece is
+/// then one value in the data, whatever it is made of, and it needs no name:
+/// a structure that holds one value without a name, and nothing else, is
+/// that value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Meaning {
+    /// This value, whatever is written.
+    Is(Constant),
+    /// A number, written in this base, from 2 to 36: a sign or none, then
+    /// digits. In base ten a point, digits after it and a power of ten may
+    /// follow, and the number is then a float. What says the base
+    /// (`0x`) is no part of the piece.
+    Number { base: u32 },
+    /// Text: what is written, but for the pieces in it that are worth some
+    /// text ([`Constant::Str`]) or a character ([`Meaning::Char`]), each of
+    /// which stands for that. Quotes are no part of the piece, and what
+    /// says that a piece stands for another (a backslash) is part of that
+    /// piece.
+    Text,
+    /// The character that the number in it is the one of, in Unicode. Two
+    /// that follow each other in a text may be the two halves of one, as
+    /// UTF-16 writes it.
+    Char,
+    /// The values in it, in order.
+    List,
+    /// The values in it, two by two: a key, and what it is the key of.
+    Map,
+}
+
+/// A value that a [`Meaning`] states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Constant {
+    Null,
+    Bool(bool),
+    Str(String),
+    /// The float past every other, or before.
+    Infinite {
+        negative: bool,
+    },
+    /// The float that is no number.
+    NotANumber,
+}
+
 /// A layer over the bytes of a field: they are decoded, and what comes out
 /// is what the field reads. It generalises Kaitai's `process`, with a
 /// format of its own and what is needed to encode again.

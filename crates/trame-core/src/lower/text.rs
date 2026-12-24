@@ -38,18 +38,22 @@
 //! that only says which piece comes. What it holds that has a name belongs
 //! to the field around it. A field that holds no name at all is one
 //! string, the bytes it read: a key of JSON, a number. Fixed bytes of a
-//! type that is text are a string too. Nothing read ahead is a field. An
+//! type that is text are a string too. Nothing read ahead is a field. A
+//! piece that has a meaning ([`Meaning`]) shows with a name or without: it
+//! is one field, which holds those of its pieces that have a meaning too,
+//! and nothing else that it reads is a field. An
 //! instance is a name: a type that has one is a structure, in a file that
 //! is without the instance too.
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::encoding::Encoding;
 use crate::expr::Expr;
 use crate::model::check::{Fault, Wrong, faults};
 use crate::model::deps::Place;
 use crate::model::store::MAX_TEXT_DEPTH;
 use crate::model::tree::Tree;
-use crate::model::{Attr, InstanceBody, Process, Repeat, Text, Type, What};
+use crate::model::{Attr, InstanceBody, Meaning, Process, Repeat, Text, Type, What};
 use crate::plan::build::{ahead, byte, check, choice, field, lit, not, num, set, slot, sub};
 use crate::plan::{ByteSet, Num, Op, Rule};
 
@@ -77,6 +81,10 @@ pub(super) struct Texts {
     /// The fields taken out of what records them, since everything was
     /// last written.
     hidden: BTreeSet<u32>,
+    /// The name that an alternative without one has: that of the field
+    /// that chooses. Empty when that has none, and inside a piece that has
+    /// a meaning.
+    named: String,
 }
 
 /// What a type is for the data.
@@ -320,13 +328,83 @@ impl<'a> Lowerer<'a> {
     /// A field of a sequence. In a type that is text, one without a name
     /// is no field: what it holds that has a name stays.
     pub(super) fn piece(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {
+        let name = attr.id.clone().unwrap_or_default();
+        let inside = match attr.means {
+            Some(_) => String::new(),
+            None => name.clone(),
+        };
+        let outer = std::mem::replace(&mut self.texts.named, inside);
         let mut ops = self.attr(scope, attr);
-        if attr.id.is_none() && self.sort(scope.ty).text {
-            let fields = &self.fields;
-            let taken = without(&mut ops, |field| fields[field as usize] == scope.at);
-            self.texts.hidden.extend(taken);
+        self.texts.named = outer;
+        if attr.means.is_some() {
+            if attr.cond.is_some() {
+                self.refuse(scope, "text/meaning of a field that has an if");
+            }
+            ops = vec![self.meant(scope, attr, name, ops)];
+        } else if attr.id.is_none() && self.sort(scope.ty).text {
+            self.bare(scope, &mut ops);
         }
         ops
+    }
+
+    /// The field of a type that nothing defines. In a text it is a value as
+    /// one that has a meaning is: it is there without a name too.
+    pub(super) fn opaque_field(&mut self, scope: &Scope, attr: &Attr) -> u32 {
+        match self.sort(scope.ty).text {
+            true => {
+                let name = self.texts.named.clone();
+                self.field_called(scope, attr, name, Reading::Opaque)
+            }
+            false => self.field(scope, attr, Reading::Opaque),
+        }
+    }
+
+    /// Takes out what records the piece that is being written, but not what
+    /// is a value in it.
+    fn bare(&mut self, scope: &Scope, ops: &mut [Op]) {
+        let (fields, shapes) = (&self.fields, &self.shapes);
+        let own = |field: u32| {
+            let field = field as usize;
+            let value = matches!(
+                shapes[field].reading,
+                Reading::Means(_) | Reading::Opaque | Reading::Found
+            );
+            fields[field] == scope.at && !value
+        };
+        let taken = without(ops, own);
+        self.texts.hidden.extend(taken);
+    }
+
+    /// A piece that is worth what its description says, as one field of this
+    /// name.
+    fn meant(&mut self, scope: &Scope, attr: &Attr, name: String, mut ops: Vec<Op>) -> Op {
+        let Some(means) = &attr.means else {
+            return one(ops);
+        };
+        if !self.sort(scope.ty).text {
+            self.refuse(scope, "text/meaning outside a text");
+        }
+        if let Meaning::Number { base } = means
+            && !(2..=36).contains(base)
+        {
+            self.refuse(scope, format!("text/number in base {base}"));
+        }
+        let encoding = self.encoding(scope.ty);
+        let known = encoding
+            .as_deref()
+            .map_or(Some(Encoding::Utf8), Encoding::named);
+        if !matches!(known, Some(Encoding::Utf8 | Encoding::Ascii)) {
+            self.refuse(scope, "text/meaning in an encoding other than UTF-8");
+        }
+        self.bare(scope, &mut ops);
+        let id = self.field_called(scope, attr, name, Reading::Means(means.clone()));
+        field(id, one(ops))
+    }
+
+    /// Whether a type of the description is text.
+    pub(super) fn has_text(&self) -> bool {
+        let sorts = self.texts.sorts.as_ref();
+        sorts.is_some_and(|all| all.iter().any(|sort| sort.text))
     }
 
     /// What a type is for the data.
@@ -350,9 +428,10 @@ impl<'a> Lowerer<'a> {
                 ..Held::default()
             };
             for attr in &node.ty.seq {
-                let top = matches!(&attr.what, What::Text(_));
+                let top = matches!(&attr.what, What::Text(_)) || attr.means.is_some();
                 held.direct |= top || matches!(attr.repeat, Some(Repeat::Many { .. }));
-                held.named |= attr.id.is_some() && !unkept(&attr.what);
+                let shows = attr.id.is_some() || attr.means.is_some();
+                held.named |= shows && !unkept(&attr.what);
                 held.left.push((&attr.what, true));
             }
             while let Some((what, shown)) = held.left.pop() {
@@ -363,7 +442,8 @@ impl<'a> Lowerer<'a> {
                     }
                     What::Text(Text::Choice(alternatives)) => {
                         for alternative in alternatives {
-                            let named = alternative.id.is_some() && !unkept(&alternative.what);
+                            let shows = alternative.id.is_some() || alternative.means.is_some();
+                            let named = shows && !unkept(&alternative.what);
                             held.named |= shown && named;
                             held.left.push((&alternative.what, shown));
                         }
@@ -522,6 +602,14 @@ impl<'a> Lowerer<'a> {
             };
             self.refuse(scope, format!("process/{name}"));
         }
+        // One without a name has that of its choice, but inside a piece
+        // that has a meaning.
+        let around = self.texts.named.clone();
+        let name = alternative.id.clone().unwrap_or_else(|| around.clone());
+        self.texts.named = match alternative.means {
+            Some(_) => String::new(),
+            None => name.clone(),
+        };
         let mut ops = Vec::new();
         if let Some(cond) = &alternative.cond {
             let holds = self.num(scope, cond);
@@ -529,17 +617,30 @@ impl<'a> Lowerer<'a> {
             ops.push(check(holds));
         }
         match &alternative.id {
-            None => ops.extend(self.in_text(scope, alternative, &alternative.what)),
+            None => {
+                let read = self.in_text(scope, alternative, &alternative.what);
+                ops.extend(self.worth(scope, alternative, name, read));
+            }
             Some(id) => {
                 let holds = self.field(scope, holder, Reading::Structure);
                 let path = &self.nodes[scope.ty].path;
                 let outer = std::mem::replace(&mut scope.at, format!("{path}/{id}"));
                 let read = self.in_text(scope, alternative, &alternative.what);
+                let read = self.worth(scope, alternative, name, read);
                 scope.at = outer;
                 ops.push(field(holds, one(read)));
             }
         }
+        self.texts.named = around;
         one(ops)
+    }
+
+    /// What an alternative reads, as one field when it has a meaning.
+    fn worth(&mut self, scope: &Scope, attr: &Attr, name: String, ops: Vec<Op>) -> Vec<Op> {
+        match attr.means {
+            Some(_) => vec![self.meant(scope, attr, name, ops)],
+            None => ops,
+        }
     }
 
     /// As many rounds as read and move forward, `least` at least, as the
