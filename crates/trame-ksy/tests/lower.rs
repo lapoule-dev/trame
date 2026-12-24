@@ -2563,8 +2563,8 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
     assert_eq!(refused(&bits(&["b4", "b61"])), ["lowered"]);
     assert_eq!(refused(&bits(&["b7", "b64", "b1"])), ["lowered"]);
 
-    // A type that ends inside a byte has its stream to itself, or whoever
-    // reads next would start from the middle of that byte.
+    // A type that ends inside a byte leaves the rest to whoever reads next
+    // from its stream.
     let inside = |field: &str, half: &str| {
         let seq =
             format!("  - id: a\n{field}  - id: b\n    type: b4\ntypes:\n  half:\n    seq:\n{half}");
@@ -2576,9 +2576,8 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
     );
     let whole = "      - id: h\n        type: b4\n      - id: l\n        type: b4\n";
     let then_byte = "      - id: h\n        type: b4\n      - id: l\n        type: u1\n";
-    let shared = ["t/a: bits/that end inside a byte of a shared stream"];
-    assert_eq!(refused(&inside("    type: half\n", nibble)), shared);
-    assert_eq!(refused(&inside("    type: half\n", twelve)), shared);
+    assert_eq!(refused(&inside("    type: half\n", nibble)), ["lowered"]);
+    assert_eq!(refused(&inside("    type: half\n", twelve)), ["lowered"]);
     assert_eq!(refused(&inside("    type: half\n", whole)), ["lowered"]);
     assert_eq!(refused(&inside("    type: half\n", then_byte)), ["lowered"]);
     assert_eq!(
@@ -2586,7 +2585,7 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
         ["lowered"]
     );
     let chosen = "    type:\n      switch-on: 1\n      cases:\n        1: half\n";
-    assert_eq!(refused(&inside(chosen, nibble)), shared);
+    assert_eq!(refused(&inside(chosen, nibble)), ["lowered"]);
     // A size on a bit field: no description says it, but a model can.
     let mut sized = library(&[&bits(&["b4", "u1"])], &[&[]]);
     sized.roots[0].seq[0].extent = Some(Extent::Sized {
@@ -2984,11 +2983,6 @@ seq:
             "none for a string that is compared",
         ),
         ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
-        (
-            "str\n    size: 1\n    encoding: ASCII",
-            "\u{e9}",
-            "cannot write a constant",
-        ),
         (
             "str\n    size: 3\n    encoding: UTF-8",
             "\u{fffd}",

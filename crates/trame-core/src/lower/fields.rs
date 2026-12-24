@@ -8,7 +8,7 @@ use crate::plan::build::{
 use crate::plan::{Num, Op};
 use crate::prim::Kind;
 
-use super::bits::Bits;
+use super::bits::{Bits, Rounds};
 use super::bytes::{cut, measured, text, up_to};
 use super::cases::as_it_stands;
 use super::floats::widened;
@@ -112,9 +112,11 @@ impl<'a> Lowerer<'a> {
         // Where the field stands in a byte: its elements may be told
         // another place.
         let stands = scope.bits;
-        let in_rounds = self.in_rounds(scope, attr);
+        // Structures that share a byte with what is before or after them.
+        let crossing = self.crossing(scope, attr);
+        let in_rounds = crossing.is_none() && self.in_rounds(scope, attr);
         let mut after = Vec::new();
-        if !in_rounds {
+        if !in_rounds && crossing.is_none() {
             let (before, passed) = self.around_rounds(scope, attr, &mut count);
             ops.extend(before);
             after = passed;
@@ -214,6 +216,26 @@ impl<'a> Lowerer<'a> {
         ops.extend(counter.map(|counter| set(counter, 0)));
         match &attr.repeat {
             None => ops.extend(one),
+            Some(repeat) if let Some(bits) = crossing => {
+                let mut ended_by = None;
+                let rounds = match repeat {
+                    Repeat::Until(_) => {
+                        let state = scope.take();
+                        let [first, rounds, found] =
+                            rounds_until(state, (one, read), ended, counter);
+                        ops.push(first);
+                        ended_by = Some(found);
+                        Rounds::Until(rounds)
+                    }
+                    _ => {
+                        one.extend(next);
+                        Rounds::Each(one)
+                    }
+                };
+                let rounds = (id, count, rounds);
+                ops.extend(self.crossed_rounds(scope, attr, rounds, (bits, stands)));
+                ops.extend(ended_by);
+            }
             Some(Repeat::Times(_)) => {
                 one.extend(next);
                 ops.push(field(id, times(count, Op::Seq(one))));
@@ -228,7 +250,9 @@ impl<'a> Lowerer<'a> {
                 ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
             }
             Some(Repeat::Until(_)) => {
-                ops.extend(rounds_until(scope.take(), id, (one, read), ended, counter));
+                let [first, rounds, found] =
+                    rounds_until(scope.take(), (one, read), ended, counter);
+                ops.extend([first, field(id, rounds), found]);
             }
             Some(Repeat::Many { min }) => {
                 ops.extend(self.many(scope, (id, *min), one, (next, value)));
@@ -321,14 +345,7 @@ impl<'a> Lowerer<'a> {
                     false => self.fitted(scope, attr, id, Vec::new(), read),
                 }
             }
-            What::Bytes if decodes(attr) => {
-                let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
-                // What is asked of them is asked of the decoded bytes: all
-                // of the stream they are.
-                let read = self.counted_bytes(scope, Num::Left, &Cut::default());
-                self.fitted(scope, attr, id, Vec::new(), read)
-            }
-            What::Bytes => self.raw(scope, attr, None),
+            What::Bytes => self.bytes(scope, attr),
             What::Str {
                 zero_ended,
                 encoding,
@@ -374,15 +391,10 @@ impl<'a> Lowerer<'a> {
                         Some(key) => cases.push(case(key, body)),
                     }
                 }
-                // No case for the number and no default: bytes that were
-                // given an extent stay bytes, and nothing is read otherwise.
+                // No case for the number and no default: a size is that of
+                // bytes, and nothing is read otherwise.
                 let default = default.unwrap_or_else(|| {
-                    let mut body = match &attr.extent {
-                        Some(_) => self.perhaps(scope, |own, scope| {
-                            own.element(scope, attr, &What::Bytes, None)
-                        }),
-                        None => vec![scope.passed_over()],
-                    };
+                    let mut body = self.perhaps(scope, |own, scope| own.of_no_case(scope, attr));
                     body.extend(kind.map(|kind| set(kind, 0)));
                     Op::Seq(body)
                 });
@@ -393,6 +405,38 @@ impl<'a> Lowerer<'a> {
             What::Text(text) => self.text(scope, attr, text),
             What::Composite { .. } | What::TypeParam(_) => self.of_use(scope, attr, what, None),
         }
+    }
+
+    fn bytes(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        if !decodes(attr) {
+            return self.raw(scope, attr, None);
+        }
+        let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+        // What is asked of them is asked of the decoded bytes: all of the
+        // stream they are.
+        let read = self.counted_bytes(scope, Num::Left, &Cut::default());
+        self.fitted(scope, attr, id, Vec::new(), read)
+    }
+
+    /// What a choice reads when it has no case for the value: all the bytes
+    /// that its size counts, as in Kaitai, and nothing where it has none. A
+    /// terminator and padding are taken off what a case reads.
+    fn of_no_case(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+        let Some(Extent::Sized { size, .. }) = &attr.extent else {
+            return vec![scope.passed_over()];
+        };
+        let extent = Extent::Sized {
+            size: size.clone(),
+            terminator: None,
+            pad_right: None,
+        };
+        let whole = Attr {
+            extent: Some(extent),
+            ..attr.clone()
+        };
+        let mut ops = self.on_a_byte(scope, &whole, &What::Bytes);
+        ops.extend(self.bytes(scope, &whole));
+        ops
     }
 
     /// What is read, as a field, within the extent its attribute gives.
@@ -452,6 +496,12 @@ impl<'a> Lowerer<'a> {
             Size::ToEnd => Num::Left,
         }
     }
+}
+
+/// Whether an attribute has its bytes counted: a choice then reads them
+/// when it has no case for the value, and nothing otherwise.
+pub(super) fn is_counted(attr: &Attr) -> bool {
+    matches!(attr.extent, Some(Extent::Sized { .. }))
 }
 
 pub(super) fn nothing() -> Op {

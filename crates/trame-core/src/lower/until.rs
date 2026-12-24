@@ -26,7 +26,7 @@
 
 use std::ops::Range;
 
-use crate::plan::build::{case, check, field, many, num, set, slot, switch_or};
+use crate::plan::build::{case, check, many, num, set, slot, switch_or};
 use crate::plan::{Num, Op};
 
 use super::fields::nothing;
@@ -39,11 +39,10 @@ use super::fields::nothing;
 /// rounds stand.
 pub(super) fn rounds_until(
     state: usize,
-    id: u32,
     (one, read): (Vec<Op>, Range<usize>),
     ended: Num,
     counter: Option<usize>,
-) -> Vec<Op> {
+) -> [Op; 3] {
     // Where the last round began, once it is the last.
     let began = || slot(state) - 1;
     let moved = |by: i64| counter.map(|counter| set(counter, slot(counter) + by));
@@ -62,6 +61,6 @@ pub(super) fn rounds_until(
     round.extend(moved(1));
     // Without the element that ends them, the rounds are no match: said
     // after the field, of which the last element is one.
-    let rounds = field(id, Op::Seq(vec![many(Op::Seq(round)), last]));
-    vec![set(state, 0), rounds, check(slot(state).above(0))]
+    let rounds = Op::Seq(vec![many(Op::Seq(round)), last]);
+    [set(state, 0), rounds, check(slot(state).above(0))]
 }

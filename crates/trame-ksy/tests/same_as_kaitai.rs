@@ -181,6 +181,7 @@ fn a_process_with_no_argument_or_another_one_is_a_function_of_its_name() {
         assert_eq!(process(name), function(name, &[]));
     }
     assert_eq!(process("zlib(1)"), function("zlib", &[1]));
+    assert_eq!(process("zlib(1, 2)"), function("zlib", &[1, 2]));
     assert_eq!(process("a.b_2.c"), function("a.b_2.c", &[]));
     assert_eq!(process("rolx(1, 2)"), function("rolx", &[1, 2]));
     // Those that Kaitai has.

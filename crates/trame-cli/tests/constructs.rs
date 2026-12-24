@@ -1086,6 +1086,21 @@ const WHOLES: &[Whole] = &[
         given: ("w", "119"),
     },
     Whole {
+        name: "pos and eof of the io of an element in a condition",
+        seq: "  - {id: z, type: sub, size: 3, repeat: expr, repeat-expr: 1}
+  - {id: w, type: u1, if: 'z[0]._io.pos == 1 and not z.last._io.eof'}",
+        types: "",
+        instances: "",
+        given: ("w", "119"),
+    },
+    Whole {
+        name: "pos of the io of the parent, which is the same",
+        seq: "  - {id: z, type: ch}",
+        types: "  ch: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _parent._io.pos == _io.pos}]}",
+        instances: "",
+        given: ("z", r#"{"v":122,"w":121}"#),
+    },
+    Whole {
         name: "size of the io of processed element in a condition",
         seq:
             "  - {id: z, type: sub, size: n + _index, process: xor(1), repeat: expr, repeat-expr: 2}
@@ -1439,6 +1454,41 @@ const WHOLES: &[Whole] = &[
         types: "",
         instances: "",
         given: ("z2", "121"),
+    },
+    Whole {
+        name: "instances after the last structure",
+        seq: "  - {id: z, type: p}\n",
+        types: "  p: {seq: [{id: a, type: b4}], instances: {w: {type: u1}, x: {size: 2}}}\n",
+        instances: "",
+        given: ("z", r#"{"a":7,"w":121,"x":"7877"}"#),
+    },
+    Whole {
+        name: "two instances asked for by one field",
+        seq: "  - {id: z, size: x - w}\n",
+        types: "",
+        instances: "  w: {type: u1}\n  x: {type: u1}\n",
+        given: ("z", "\"78\""),
+    },
+    Whole {
+        name: "bits after a structure",
+        seq: "  - {id: x, type: p}\n  - {id: z, type: b4}\n",
+        types: "  p: {seq: [{id: a, type: b12}]}\n",
+        instances: "",
+        given: ("z", "9"),
+    },
+    Whole {
+        name: "bits into a structure",
+        seq: "  - {id: x, type: b4}\n  - {id: z, type: p}\n",
+        types: "  p: {seq: [{id: a, type: b4}, {id: b, type: u1}]}\n",
+        instances: "",
+        given: ("z", r#"{"a":10,"b":121}"#),
+    },
+    Whole {
+        name: "bits over elements",
+        seq: "  - {id: z, type: p, repeat: expr, repeat-expr: 2}\n",
+        types: "  p: {seq: [{id: a, type: b12}]}\n",
+        instances: "",
+        given: ("z", r#"[{"a":1959},{"a":2424}]"#),
     },
     Whole {
         name: "bits repeated",

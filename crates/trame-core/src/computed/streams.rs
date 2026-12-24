@@ -143,13 +143,96 @@ impl<'a, S: Source> Values<'a, S> {
     pub(super) fn when_chosen(&self, at: At, held: Holding<'a>) -> When {
         match self.source.spans() {
             Some(spans) if held.attr.process.is_none() && self.elsewhere(held).is_none() => {
-                When::Read(Stand {
-                    at: spans.range(at).start,
-                    bits_left: false,
-                })
+                let stand = self.begins(spans, at, held);
+                stand.map_or(When::Unknown, When::Read)
             }
             _ => When::Unknown,
         }
+    }
+
+    /// Where the stream stands when what is read at a place starts. What
+    /// goes on from the bits that are left of a byte starts in that byte,
+    /// and the stream stands after it.
+    fn begins(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
+        let start = spans.range(at).start;
+        let bits_left = self.goes_on(spans, at, held)?;
+        Ok(Stand {
+            at: start + u64::from(bits_left),
+            bits_left,
+        })
+    }
+
+    /// Whether what is read at a place starts where bits of a byte were
+    /// left. A structure does when the first thing read of it goes on from
+    /// them, or starts after them: the structure starts in their byte. So
+    /// does one of which nothing is read, and that has a byte.
+    fn goes_on(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<bool, EvalError> {
+        if !self.sizes().has_bits() {
+            return Ok(false);
+        }
+        let start = start_of(spans, at, held.attr);
+        let said = |at: At, attr: &Attr| {
+            let reading = spans.field(at).map(|field| &field.reading);
+            let inside = matches!(reading, Some(Reading::Bits { taken, .. }) if *taken > 0);
+            inside || start_of(spans, at, attr) != start
+        };
+        if !self.shares(at, held)? {
+            return Ok(said(at, held.attr));
+        }
+        let ty = self.structure(at).ty;
+        if self.sizes().starts_whole(ty) {
+            return Ok(false);
+        }
+        // An instance with no position may be read before all the rest.
+        if self.sizes().is_moved(ty) {
+            return Err(asked_when("pos"));
+        }
+        // From the start: what is left to look at of each structure and
+        // each array, the innermost last.
+        let mut left = vec![Part::Sequence(at, 0)];
+        while let Some(part) = left.last_mut() {
+            self.spend(1)?;
+            let (found, held) = match part {
+                Part::Sequence(by, next) => {
+                    let (by, place) = (*by, *next);
+                    let ty = self.ty(self.structure(by).ty);
+                    let Some(attr) = ty.seq.get(place) else {
+                        left.pop();
+                        continue;
+                    };
+                    *next += 1;
+                    let Some(found) = self.source.member(by, &name_of(ty, place), None)? else {
+                        continue;
+                    };
+                    let index = None;
+                    let held = Holding {
+                        by,
+                        attr,
+                        place,
+                        index,
+                    };
+                    if attr.repeat.is_some() {
+                        left.push(Part::Elements(found, 0, held));
+                        continue;
+                    }
+                    (found, held)
+                }
+                Part::Elements(array, next, held) => {
+                    let index = Some(*next);
+                    let Some(found) = self.source.element(*array, *next) else {
+                        left.pop();
+                        continue;
+                    };
+                    *next += 1;
+                    (found, Holding { index, ..*held })
+                }
+            };
+            match self.shares(found, held)? {
+                true => left.push(Part::Sequence(found, 0)),
+                false => return Ok(said(found, held.attr)),
+            }
+        }
+        Ok(!spans.range(at).is_empty())
     }
 
     /// What a stream says of itself, asked from a place.
@@ -284,10 +367,20 @@ impl<'a, S: Source> Values<'a, S> {
                 false => return self.past(spans, found, held),
             }
         }
-        Ok(Stand {
-            at: spans.range(at).start,
-            bits_left: false,
-        })
+        self.enters(spans, at)
+    }
+
+    /// Where the stream of a structure stands before its sequence is read.
+    fn enters(&self, spans: &Spans, at: At) -> Result<Stand, EvalError> {
+        match self.structure(at).held {
+            Some(held) if held.attr.extent.is_none() && held.attr.process.is_none() => {
+                self.begins(spans, at, held)
+            }
+            _ => Ok(Stand {
+                at: spans.range(at).start,
+                bits_left: false,
+            }),
+        }
     }
 
     /// Whether what was read at a place is a structure that has no stream of
@@ -353,10 +446,7 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let mut names = naming.keys();
         let through = names.any(|name| self.known.asked(name) == Some(true));
-        let mut stand = Stand {
-            at: spans.range(at).start,
-            bits_left: false,
-        };
+        let mut stand = self.enters(spans, at)?;
         for (nth, attr) in ty.seq.iter().enumerate() {
             let asked = asked_by(attr);
             let (once, each) = (may_ask(asked.once), may_ask(asked.each));
@@ -400,16 +490,15 @@ impl<'a, S: Source> Values<'a, S> {
                     index,
                 };
                 let follows = first == 0;
-                let past = element.and_then(|element| {
-                    // Every field starts where the one before it ended.
-                    let goes_on = stand.bits_left && goes_on(spans, element);
-                    let start = taken_from(spans, element, attr)?.start;
-                    let after = start == stand.at - u64::from(goes_on);
-                    (after || !follows).then_some(element)
-                });
-                let Some(element) = past else {
+                let Some(element) = element else {
                     return unknown("pos");
                 };
+                // Every field starts where the one before it ended.
+                let goes_on = stand.bits_left && self.goes_on(spans, element, held)?;
+                let after = stand.at - u64::from(goes_on);
+                if follows && start_of(spans, element, attr) != Some(after) {
+                    return unknown("pos");
+                }
                 stand = match self.shares(element, held)? {
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
@@ -541,11 +630,14 @@ fn unknown(name: &str) -> Evaluated {
     Err(asked_when(name))
 }
 
-/// What is left to look at, from the end, of what was read from a stream.
+/// What is left to look at of what was read from a stream: from the end, or
+/// from the start.
 enum Part<'a> {
-    /// So many fields of the sequence of a structure.
+    /// So many fields of the sequence of a structure, or those from this one
+    /// on.
     Sequence(At, usize),
-    /// So many elements of an array, and what holds them.
+    /// So many elements of an array, or those from this one on, and what
+    /// holds them.
     Elements(At, usize, Holding<'a>),
 }
 
@@ -564,8 +656,7 @@ fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>
     }
 }
 
-/// Whether a field starts with the bits that the one before it left.
-fn goes_on(spans: &Spans, at: At) -> bool {
-    let reading = spans.field(at).map(|field| &field.reading);
-    matches!(reading, Some(Reading::Bits { taken, .. }) if *taken > 0)
+/// Where the first of them is.
+fn start_of(spans: &Spans, at: At, attr: &Attr) -> Option<u64> {
+    taken_from(spans, at, attr).map(|range| range.start)
 }

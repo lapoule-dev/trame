@@ -17,6 +17,7 @@ use super::fields::sort;
 use super::floats::widened;
 use super::names::Found;
 use super::numbers::reads_here;
+use super::params::MOVING;
 use super::paths::{
     END, PLACE, START, WHICH, anchor, handed_whole, members, named_in, of_io, past_its_stream,
     strip, there,
@@ -41,6 +42,20 @@ pub(super) enum Pick<'e> {
     At(&'e Expr),
     First,
     Last,
+}
+
+impl Pick<'_> {
+    /// The place of the element in the array that is named so.
+    fn index(&self, array: &Expr) -> Expr {
+        match self {
+            Pick::At(index) => (*index).clone(),
+            Pick::First => Expr::Int(0),
+            Pick::Last => {
+                let size = Box::new(named_in(Some(array.clone()), "size"));
+                Expr::Binary(BinOp::Sub, size, Box::new(Expr::Int(1)))
+            }
+        }
+    }
 }
 
 /// Where the elements of an array are, seen from an expression.
@@ -279,7 +294,7 @@ impl<'a> Lowerer<'a> {
 
     /// A number of one element of an array.
     pub(super) fn element_of(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
-        let Some((base, pick, rest)) = self.pick(scope, whole) else {
+        let Some((base, pick, mut rest)) = self.pick(scope, whole) else {
             unreachable!("an element of an array");
         };
         // A list that an expression makes is no array that is read.
@@ -318,6 +333,7 @@ impl<'a> Lowerer<'a> {
         }
         let asked = &rest[usize::from(cast.is_some())..];
         let one = cast.is_some() || matches!(attr.what, What::User { .. });
+        let mut of_holder = None;
         match (self.not_kept(scope, &attr.what), one, asked) {
             (None, _, [] | ["to_i"]) => {}
             (None, _, [WHICH]) => return self.unlike(scope, "a number"),
@@ -327,7 +343,11 @@ impl<'a> Lowerer<'a> {
             }
             (_, true, [WHICH]) => return self.unlike(scope, "a structure"),
             (_, true, names) if past_its_stream(names) => {
-                return self.bad(scope, "expr/stream of a structure, other than its size");
+                match self.where_one_stands(&array, &rest) {
+                    Ok(Some(names)) => rest = names,
+                    Ok(None) => of_holder = rest.last().copied(),
+                    Err(construct) => return self.bad(scope, construct),
+                }
             }
             (_, true, _) => {}
             (Some("a structure"), ..) => {
@@ -351,6 +371,9 @@ impl<'a> Lowerer<'a> {
         {
             return self.later(scope).unwrap_or(num(0));
         }
+        if let Some(name) = of_holder {
+            return self.stream_of_one(scope, &array, &pick, name);
+        }
         let before = matches!(pick, Pick::At(index) if is_before(index));
         let last = matches!(pick, Pick::Last);
         match stage {
@@ -372,14 +395,7 @@ impl<'a> Lowerer<'a> {
             return value;
         }
         let named = self.array_as(&array);
-        let index = match pick {
-            Pick::At(index) => index.clone(),
-            Pick::First => Expr::Int(0),
-            Pick::Last => {
-                let size = Box::new(named_in(Some(named.clone()), "size"));
-                Expr::Binary(BinOp::Sub, size, Box::new(Expr::Int(1)))
-            }
-        };
+        let index = pick.index(&named);
         // The constants the value may be are those of the value alone.
         let among = std::mem::take(&mut scope.among);
         let place = self.num(scope, &named_in(Some(named.clone()), PLACE));
@@ -397,6 +413,22 @@ impl<'a> Lowerer<'a> {
         };
         scope.among = among;
         value
+    }
+
+    /// Where the stream of an element stands that is read from the stream of
+    /// the structure that holds the array: where that one is. The element
+    /// must be there.
+    fn stream_of_one(&mut self, scope: &mut Scope, array: &Array, pick: &Pick, name: &str) -> Num {
+        if scope.doubt.is_some() {
+            return self.bad(scope, MOVING);
+        }
+        let named = self.array_as(array);
+        let among = std::mem::take(&mut scope.among);
+        let index = self.num(scope, &pick.index(&named));
+        let count = self.num(scope, &named_in(Some(named), "size"));
+        scope.demand(index.clone().at_least(0) & count.above(index), Vec::new());
+        scope.among = among;
+        self.num(scope, &of_io(array.of.clone(), name))
     }
 
     /// An element that is always the same, of the array of another
@@ -701,8 +733,8 @@ impl<'a> Lowerer<'a> {
         };
         // A choice that has bits is read again as it was read, when each of
         // its types takes whole bytes.
+        self.whole_again(scope, (again.owner, again.field), attr);
         if in_bits(&attr.what) {
-            self.whole_again(scope, attr);
             frame.bits = self.alone(again.owner, attr);
         }
         scope.swap(&mut frame);

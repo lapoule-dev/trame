@@ -1106,10 +1106,6 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
             "body.as<one>._io.pos",
             "expr/stream of one type of a choice, with no bytes of its own",
         ),
-        (
-            "items[0].as<one>._io.pos",
-            "expr/stream of a structure, other than its size",
-        ),
         ("kind.as<u1>.foo", "expr/method: foo"),
         ("kind.as<u1>[0]", "expr/element of a number"),
         (

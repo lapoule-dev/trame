@@ -323,15 +323,20 @@ fn is_value(fixed: &[u8], cut: &Cut) -> Option<Op> {
 /// gives the constant for these bytes and for no others.
 pub(super) fn encoded(text: &str, encoding: Option<&str>) -> Result<Vec<u8>, String> {
     let written = writings(text, encoding)?;
-    let [only] = &written[..] else {
-        return Err("encoding/a constant written in more than one way".into());
-    };
-    Ok(only.clone())
+    match &written[..] {
+        [] => Err(NOT_WRITTEN.into()),
+        [only] => Ok(only.clone()),
+        _ => Err("encoding/a constant written in more than one way".into()),
+    }
 }
 
+/// What is refused of a constant string that an encoding cannot write,
+/// where more is asked than whether a string is the constant.
+pub(super) const NOT_WRITTEN: &str = "encoding/cannot write a constant";
+
 /// All the bytes that are a constant string in the encoding of a field, as
-/// [`Encoding::writings`] gives them, one at least, or why it is not
-/// compared.
+/// [`Encoding::writings`] gives them, or why it is not compared. None when
+/// the encoding cannot write it: no string that is read is the constant.
 pub(super) fn writings(text: &str, encoding: Option<&str>) -> Result<Vec<Vec<u8>>, String> {
     let Some(name) = encoding else {
         return Err("encoding/none for a string that is compared".into());
@@ -341,8 +346,8 @@ pub(super) fn writings(text: &str, encoding: Option<&str>) -> Result<Vec<Vec<u8>
         .writings(text, MAX_WRITINGS)
         .ok_or_else(|| format!("encoding/a constant written in more than {MAX_WRITINGS} ways"))?;
     // Bytes that are not text may be read as the replacement character.
-    match written.is_empty() || text.contains(char::REPLACEMENT_CHARACTER) {
-        true => Err("encoding/cannot write a constant".into()),
+    match text.contains(char::REPLACEMENT_CHARACTER) {
+        true => Err(NOT_WRITTEN.into()),
         false => Ok(written),
     }
 }

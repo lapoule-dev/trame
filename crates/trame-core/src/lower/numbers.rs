@@ -17,6 +17,7 @@ use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
 use super::sides::spread;
+use super::unplaced::MOVED;
 use super::unsigned::HIGH;
 
 impl Lowerer<'_> {
@@ -374,6 +375,9 @@ impl Lowerer<'_> {
         if matches!(base, Expr::Name(io) if io == "_io") {
             if let Some(value) = self.elsewhere(scope, whole, base, name) {
                 return value;
+            }
+            if matches!(name, "pos" | "eof") && self.was_moved(scope) {
+                return self.bad(scope, MOVED);
             }
             return match name {
                 START => self.start(scope),

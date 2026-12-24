@@ -570,7 +570,7 @@ impl Lowerer<'_> {
             );
         }
         let types = self.index.iter().filter(|(_, rule)| between.contains(rule));
-        let types: Vec<usize> = types.map(|((ty, _), _)| *ty).collect();
+        let types: Vec<usize> = types.map(|(key, _)| key.0).collect();
         for ty in types {
             self.changed |= self.later.told.insert(ty);
         }

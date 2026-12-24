@@ -692,12 +692,16 @@ fn an_instance_with_no_position_is_read_after_the_sequence() {
     let run = r#"{"len":1,"odd":true,"held":"61","text":"a","in":{"first":97,"list":[97]}}"#;
     let expected = format!(r#"{{"n":7,"a":null,"b":{run},"c":5}}"#);
     assert_eq!(data(&source, &[7, 1, 0x61, 5, 9]), expected);
-    // In a stream that is not its own, what else moves that stream is not
-    // looked for.
-    let source = described(
-        "seq:\n  - {id: n, type: in}\ntypes:\n  in:\n    instances:\n      a: {type: none}\n",
-    );
-    assert_ne!(refused(&source), ["lowered"]);
+    // So it is in a structure that is the last thing read of the stream it
+    // shares, and not where something follows.
+    let of = |rest: &str| {
+        let types = "types: {in: {instances: {a: {type: odd}}}}\n";
+        described(&format!("seq: [{{id: n, type: in}}{rest}]\n{types}"))
+    };
+    assert_eq!(data(&of(""), &[5, 9]), r#"{"n":{"a":5}}"#);
+    let shared =
+        "t::in/a: instance/with no position, in a stream that is not that of its structure";
+    assert_eq!(refused(&of(", {id: m, type: u1}")), [shared]);
 }
 
 /// Without `ks-opaque-types: true`, a type that is not defined is refused as

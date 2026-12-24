@@ -1266,10 +1266,6 @@ types:
         ("pieces[0]", "expr/a structure as a value"),
         ("pieces.last", "expr/a structure as a value"),
         ("pieces[0].nope", "expr/name not found"),
-        (
-            "pieces[0]._io.pos",
-            "expr/stream of a structure, other than its size",
-        ),
         ("either[0].v", "expr/field of a choice of types"),
         ("strings[0]", "expr/element that is a string"),
         (

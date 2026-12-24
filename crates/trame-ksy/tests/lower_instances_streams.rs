@@ -711,14 +711,16 @@ types:
 
 #[test]
 fn an_instance_with_no_position_that_depends_on_the_place_is_refused_by_name() {
-    // The structure is read in the stream of the first type, which may read
-    // on before anything asks for the instance.
+    // The structure is read in the stream of the first type, which reads on
+    // before anything asks for the instance.
     let source = |instance: &str| {
         described(&format!(
             "
 seq:
   - id: part
     type: part
+  - id: rest
+    size-eos: true
 types:
   part:
     seq:

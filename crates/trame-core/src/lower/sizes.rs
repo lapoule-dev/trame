@@ -77,6 +77,7 @@ pub(crate) fn bytes_for(bits: u64) -> u64 {
 pub(crate) struct Sizes<'a> {
     lowerer: Lowerer<'a>,
     moved: OnceCell<Moved>,
+    bits: OnceCell<bool>,
 }
 
 impl<'a> Sizes<'a> {
@@ -85,6 +86,7 @@ impl<'a> Sizes<'a> {
         Sizes {
             lowerer: Lowerer::new(Source { library, again }),
             moved: OnceCell::new(),
+            bits: OnceCell::new(),
         }
     }
 
@@ -102,6 +104,16 @@ impl<'a> Sizes<'a> {
     /// is read in somewhere else than where the sequence ended.
     pub(crate) fn is_moved(&self, ty: usize) -> bool {
         self.moved.get_or_init(|| self.lowerer.moved()).has(ty)
+    }
+
+    /// Whether a type of the library reads bit fields.
+    pub(crate) fn has_bits(&self) -> bool {
+        *self.bits.get_or_init(|| self.lowerer.has_bits())
+    }
+
+    /// Whether a type starts by reading whole bytes, whatever happens.
+    pub(crate) fn starts_whole(&self, ty: usize) -> bool {
+        self.lowerer.starts_whole(ty)
     }
 
     /// That of what `sizeof<name>` names.
@@ -155,6 +167,15 @@ impl<'a> Lowerer<'a> {
             // not in what is said of the type.
             let start = match (&attr.what, counted) {
                 (What::Bits { .. }, _) | (_, Counted::Said) => total,
+                // A structure may go on from the middle of one, and takes
+                // then another number of bits.
+                (What::User { path, .. }, _)
+                    if attr.extent.is_none()
+                        && !total.is_multiple_of(8)
+                        && !self.starts_whole(self.find_type(ty, path)?) =>
+                {
+                    return None;
+                }
                 (_, Counted::Taken) => total.next_multiple_of(8),
             };
             // A field that may not be there, and takes nothing where it
@@ -212,6 +233,11 @@ impl<'a> Lowerer<'a> {
             (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
             (None, What::TypeParam(_)) => return None,
         };
+        // Structures that end inside a byte do not all take as much.
+        let alike = matches!(attr.what, What::Bits { .. }) || count == 1;
+        if counted == Counted::Taken && !alike && !one.is_multiple_of(8) {
+            return None;
+        }
         let bits = count.checked_mul(one)?;
         let there = attr.cond.is_none() || counted == Counted::Said || bits == 0;
         there.then_some((bits, types))

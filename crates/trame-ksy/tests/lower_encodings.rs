@@ -278,8 +278,7 @@ seq:
 }
 
 #[test]
-fn a_constant_that_a_code_page_cannot_write_is_refused() {
-    let cannot = ["t/x: encoding/cannot write a constant"];
+fn no_string_is_a_constant_that_its_code_page_cannot_write() {
     let cases = [
         // No such character in the code page.
         ("IBM437", "€"),
@@ -295,18 +294,29 @@ fn a_constant_that_a_code_page_cannot_write_is_refused() {
         ("SJIS", "¥"),
         ("SJIS", "‾"),
         ("SJIS", "\u{301c}"),
-        // What bytes that are not text may be read as.
-        ("IBM437", "\u{fffd}"),
-        ("SJIS", "こ\u{fffd}"),
     ];
     for (name, constant) in cases {
-        assert_eq!(
-            refused(&equal(4, name, constant)),
-            cannot,
-            "{name} {constant}"
-        );
+        let never = equal(4, name, constant);
+        let among = format!("      any-of: ['\"aaaa\"', '\"{constant}\"']");
+        let among = held(4, name, &among);
+        for input in [
+            &b"aaaa"[..],
+            b"\\\\~~",
+            b"\0\0\0\0",
+            &[0x81, 0x60, 0x80, 0x5c],
+        ] {
+            let found = read(&never, input);
+            assert_eq!(found, "no match", "{name} {constant} {input:x?}");
+            let is = read(&among, input) != "no match";
+            assert_eq!(is, input == b"aaaa", "{name} {constant} {input:x?}");
+        }
+    }
+    // What bytes that are not text may be read as is not compared.
+    for (name, constant) in [("IBM437", "\u{fffd}"), ("SJIS", "こ\u{fffd}")] {
+        let cannot = ["t/x: encoding/cannot write a constant"];
+        assert_eq!(refused(&equal(4, name, constant)), cannot, "{name}");
         let among = format!("      any-of: ['\"a\"', '\"{constant}\"']");
-        assert_eq!(refused(&held(4, name, &among)), cannot, "{name} {constant}");
+        assert_eq!(refused(&held(4, name, &among)), cannot, "{name}");
     }
     // The same character where it stands at one place only is written.
     assert_eq!(

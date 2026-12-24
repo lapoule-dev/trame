@@ -911,6 +911,9 @@ fn a_string_that_a_description_makes_is_compared_without_reading() {
     assert_eq!(is(r#"("01234" + "5678") == "0123456789""#), Some(false));
     assert_eq!(is(r#"raw.to_s("ASCII") == "AB""#), Some(true));
     assert_eq!(is(r#"raw.to_s("ASCII") == "BA""#), Some(false));
+    // One that the encoding cannot write is none.
+    assert_eq!(is(r#"raw.to_s("ASCII") == "é""#), Some(false));
+    assert_eq!(is(r#"raw.to_s("ASCII") != "é""#), Some(true));
     assert_eq!(
         is(r#"[104, 0, 233, 0].to_s("UTF-16LE") == "hé""#),
         Some(true)
@@ -1046,7 +1049,7 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
         ),
         (r#"raw.to_s("KOI8-U") == "a""#, "encoding/KOI8-U"),
         (
-            r#"raw.to_s("ASCII") == "é""#,
+            "raw.to_s(\"ASCII\") == \"\u{fffd}\"",
             "encoding/cannot write a constant",
         ),
         (r#"raw.substring(0, 1) == "a""#, "expr/method: substring"),
