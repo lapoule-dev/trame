@@ -1358,6 +1358,42 @@ fn no_function_is_handed_what_a_plan_makes() {
     }
 }
 
+/// Kaitai reads an instance when it is asked for: a string that is made of
+/// one needs it only where the string is reached.
+#[test]
+fn what_is_made_of_an_instance_needs_it_only_where_it_is_reached() {
+    let found = |field: &str, s: &str, rest: &str| {
+        let source = format!(
+            "{HEAD}seq:\n  - {{id: s, type: str, size: 2}}\n  - {{id: x, {field}}}\n\
+             instances:\n  far: {{pos: 12, type: str, size: 2}}\n  \
+             made: {{value: 'far.reverse + \"\"', if: s == \"ba\"}}\n\
+             types:\n  one:\n    params: [{{id: p, type: str}}]\n    \
+             seq: [{{id: a, size: 'p.length'}}]\n"
+        );
+        data_of(&lowered(&source), format!("{s}{s}{rest}").as_bytes()) != "no match"
+    };
+    for field in [
+        // By a condition, a choice or an instance that has an `if`.
+        "size: 1, if: 's == \"ba\" and far + \"!\" == \"ab!\"'",
+        "size: 1, if: 's == \"cd\" or (far + \"!\").length == 3'",
+        "size: 's == \"ba\" ? far.reverse.length : 1'",
+        "size: '(s == \"ba\" ? far + \"!\" : s).length'",
+        "size: 1, if: 'made == \"ba\"'",
+        "size: 1, if: 'made == s'",
+        // In what a field asks only where it is read.
+        "size: 'far.reverse.length', if: 's == \"ba\"'",
+        "size: 2, process: 'xor(s == \"ba\" ? far.reverse.to_b(\"ASCII\") : [1])'",
+        "type: 'one(s == \"ba\" ? far.reverse : s)'",
+        // In what is compared after another.
+        "type: str, size: 2, valid: {any-of: ['\"cd\"', far.reverse]}",
+        "type: {switch-on: s, cases: {'\"cd\"': u1, 'far.reverse': u2, _: strz}}",
+    ] {
+        assert!(found(field, "cd", ".."), "{field}");
+        assert!(!found(field, "ba", ".."), "{field}");
+        assert!(found(field, "ba", "........ab"), "{field}");
+    }
+}
+
 /// A description of a number `n` and what these fields read, with these
 /// instances, then `same` where `k` is this.
 fn first_asked(fields: &str, k: &str, instances: &str, is: &str) -> String {
