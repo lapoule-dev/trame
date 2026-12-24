@@ -45,6 +45,7 @@ pub fn weight(items: &[Item]) -> u64 {
     let one = |item: &Item| match item {
         Item::Gap(Width::Any) => 0,
         Item::Gap(_) | Item::Num { .. } => 1,
+        Item::Seek(_) => 5,
         Item::Lit(bytes) => 8 * bytes.len() as u64,
         Item::Term(_) => 8,
         Item::Sized { body, .. } | Item::Rep { body, .. } => 10 + weight(body),
@@ -103,7 +104,8 @@ pub fn graph(formats: &[Form]) -> Option<Graph> {
             continue;
         }
         let more = |a: &Form, b: &Form| {
-            let key = |form: &Form| (weight(&form.items), 256 - form.bytes.len());
+            let said = |form: &Form| form.sequences().map(|one| weight(one)).sum::<u64>();
+            let key = |form: &Form| (said(form), 256 - form.bytes.len());
             covers(b, a) && !covers(a, b) || !covers(a, b) && key(a) > key(b)
         };
         match kept.get_mut(&held) {
@@ -121,10 +123,22 @@ pub fn graph(formats: &[Form]) -> Option<Graph> {
             nodes.push(node(form, held));
         }
     }
-    let inside: Vec<Vec<bool>> = nodes
+    let mut inside: Vec<Vec<bool>> = nodes
         .iter()
         .map(|p| nodes.iter().map(|c| covers(&p.form, &c.form)).collect())
         .collect();
+    // Two proofs that follow each other are one, which the search may not have
+    // found by itself.
+    for through in 0..nodes.len() {
+        let below = inside[through].clone();
+        for row in &mut inside {
+            if row[through] {
+                row.iter_mut()
+                    .zip(&below)
+                    .for_each(|(one, &more)| *one |= more);
+            }
+        }
+    }
     let is_above = |p: usize, c: usize| p != c && inside[p][c] && !inside[c][p];
     let above: Vec<BTreeSet<usize>> = (0..nodes.len())
         .map(|c| (0..nodes.len()).filter(|&p| is_above(p, c)).collect())

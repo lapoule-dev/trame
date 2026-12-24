@@ -19,7 +19,7 @@ use trame_core::model::known;
 use trame_ksy::load::load_from;
 use trame_ksy::{gallery, yaml};
 
-use super::form::{Big, Count, Form, Item, Len, More, Width, every_byte};
+use super::form::{Big, Count, Form, Item, Len, More, Place, Width, every_byte};
 use super::graph::graph;
 use super::proof::{Holes, Proof, prove};
 use super::{common, draw};
@@ -254,8 +254,9 @@ impl Tree {
                 None => format!("[{at}]"),
                 Some(proof) => format!("[{at},{},{}]", proof.steps.len(), filled(&proof.holes)),
             });
+            let also: Vec<String> = entry.form.also.iter().map(|one| items(one)).collect();
             format!(
-                "{{\"kind\":{},\"name\":{},\"title\":{},\"note\":{},\"link\":{},\"whole\":{},\"text\":{},\"up\":[{}],\"form\":{}}}",
+                "{{\"kind\":{},\"name\":{},\"title\":{},\"note\":{},\"link\":{},\"whole\":{},\"text\":{},\"up\":[{}],\"form\":{},\"also\":[{}]}}",
                 quoted(entry.kind.name()),
                 quoted(&entry.name),
                 quoted(&entry.title),
@@ -265,6 +266,7 @@ impl Tree {
                 entry.form.bytes != every_byte(),
                 parents.collect::<Vec<_>>().join(","),
                 items(&entry.form.items),
+                also.join(","),
             )
         };
         let all: Vec<String> = self.entries.iter().map(one).collect();
@@ -339,6 +341,9 @@ fn items(all: &[Item]) -> String {
             format!("[\"rep\",{count},{}]", items(body))
         }
         Item::Opt(body) => format!("[\"opt\",{}]", items(body)),
+        Item::Seek(Place::End(n)) => format!("[\"seek\",null,{n}]"),
+        Item::Seek(Place::Field(id, More::Is(n))) => format!("[\"seek\",{id},{n}]"),
+        Item::Seek(Place::Field(id, More::Hole(hole))) => format!("[\"seek\",{id},\"h{hole}\"]"),
         Item::Choice(all) => {
             let all: Vec<String> = all.iter().map(|one| items(one)).collect();
             format!("[\"choice\",[{}]]", all.join(","))
@@ -394,6 +399,10 @@ pub fn line(all: &[Item]) -> String {
             format!("({}) × {count}", line(body))
         }
         Item::Opt(body) => format!("({})?", line(body)),
+        Item::Seek(Place::End(n)) => format!("@end-{n}"),
+        Item::Seek(Place::Field(id, More::Is(0))) => format!("@#{id}"),
+        Item::Seek(Place::Field(id, More::Is(n))) => format!("@#{id}{n:+}"),
+        Item::Seek(Place::Field(id, More::Hole(more))) => format!("@#{id}+{}", hole(*more)),
         Item::Choice(all) => {
             let all: Vec<String> = all.iter().map(|one| line(one)).collect();
             format!("({})", all.join(" | "))
@@ -462,7 +471,7 @@ pub fn render(tree: &Tree, source: &[String]) -> String {
         writeln!(out, "| {name} | {n} |").expect("a string");
     }
     out.push_str("\n## Ancestors in common\n\n");
-    out.push_str("Most formats first. `·a` is a number of bytes that each format sets, `…` any number of them. `#0:u4 be` is a number of four bytes, the highest first, `#0:ub order c` one whose size and order each format sets, and `[#0]` as many bytes.\n\n");
+    out.push_str("Most formats first. `·a` is a number of bytes that each format sets, `…` any number of them. `#0:u4 be` is a number of four bytes, the highest first, `#0:ub order c` one whose size and order each format sets, and `[#0]` as many bytes. `@#0` goes to the byte of that number, `@end-8` to eight before the end, and `&` starts again from the first byte.\n\n");
     out.push_str("| | Formats | Under | Structure |\n|---|---:|---|---|\n");
     let under = tree.under();
     for (at, entry) in tree.entries.iter().enumerate() {
@@ -470,7 +479,10 @@ pub fn render(tree: &Tree, source: &[String]) -> String {
             let up: Vec<String> = entry.parents.iter().map(|(p, _)| p.to_string()).collect();
             let form = match entry.form.items.is_empty() {
                 true => format!("only {} of the 256 bytes", entry.form.bytes.len()),
-                false => format!("`{}`", line(&entry.form.items).replace('|', "\\|")),
+                false => {
+                    let all: Vec<String> = entry.form.sequences().map(|one| line(one)).collect();
+                    format!("`{}`", all.join(" & ").replace('|', "\\|"))
+                }
             };
             writeln!(out, "| {at} | {} | {} | {form} |", under[at], up.join(", "))
                 .expect("a string");

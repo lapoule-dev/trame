@@ -13,9 +13,11 @@
 //!   take four bytes says nothing of the two. There is a hole wherever some
 //!   may stand, but before fixed bytes, whose place counts.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::form::{Big, Count, Form, Item, Len, More, Width, union, width};
+use super::form::{Big, Count, Form, Item, Len, More, Place, Width, every_byte, union, width};
+use super::graph::weight;
 use super::proof::prove;
 
 /// How many bytes, not counting zeros, two formats must share for it not to
@@ -26,11 +28,41 @@ pub const LEAST: usize = 3;
 /// A form that holds both, with a proof for each found, or nothing.
 pub fn common(a: &Form, b: &Form) -> Option<Form> {
     let mut pairs = Pairs::default();
-    let items = pairs.align(&a.items, &b.items).1;
-    let items = linked(items, &mut BTreeSet::new());
-    let items = pairs.loose(items, true);
-    let form = Form::new(items, union(a.bytes, b.bytes));
+    let mut all = Vec::new();
+    for x in a.sequences() {
+        for y in b.sequences() {
+            // The numbers of a sequence are its own.
+            pairs.numbers.clear();
+            let items = pairs.align(x, y).1;
+            let items = linked(items, &mut BTreeSet::new());
+            all.push(pairs.loose(items, true));
+        }
+    }
+    let form = Form::of_all(said_once(all), union(a.bytes, b.bytes)).0;
     (prove(&form, a).is_some() && prove(&form, b).is_some()).then_some(form)
+}
+
+/// Those of the sequences that say more than the others, what says most
+/// first. One that another is inside is left out: with it goes only that two
+/// holes are one.
+fn said_once(all: Vec<Vec<Item>>) -> Vec<Vec<Item>> {
+    if all.len() < 2 {
+        return all;
+    }
+    let alone = |items: Vec<Item>| Form::new(items, every_byte());
+    let mut all: Vec<(Vec<Item>, Form)> = all
+        .into_iter()
+        .map(|items| (items.clone(), alone(items)))
+        .filter(|(_, form)| !form.is_anything())
+        .collect();
+    all.sort_by_cached_key(|(_, form)| (Reverse(weight(&form.items)), form.items.clone()));
+    let mut kept: Vec<(Vec<Item>, Form)> = Vec::new();
+    for (items, form) in all {
+        if kept.iter().all(|(_, held)| prove(&form, held).is_none()) {
+            kept.push((items, form));
+        }
+    }
+    kept.into_iter().map(|(items, _)| items).collect()
 }
 
 #[derive(Default)]
@@ -255,6 +287,15 @@ impl Pairs {
                 let (score, body) = self.align(body, b);
                 Some((5 + score, vec![Item::Rep { count, body }]))
             }
+            (Item::Seek(Place::Field(i, more)), Item::Seek(Place::Field(j, other))) => {
+                let more = match more == other {
+                    true => *more,
+                    false => More::Hole(self.hole()),
+                };
+                let place = Place::Field(self.id(*i, *j), more);
+                Some((6, vec![Item::Seek(place)]))
+            }
+            (Item::Seek(x), Item::Seek(y)) if x == y => Some((6, vec![a.clone()])),
             (Item::Term(x), Item::Term(y)) if x == y => Some((8, vec![Item::Term(*x)])),
             (Item::Opt(x), Item::Opt(y)) => {
                 let (score, body) = self.align(x, y);
@@ -306,6 +347,8 @@ fn linked(items: Vec<Item>, known: &mut BTreeSet<u32>) -> Vec<Item> {
                     out.push(Item::Rep { count, body });
                 }
             },
+            // From a place that is not known, nothing is.
+            Item::Seek(Place::Field(id, _)) if !known.contains(&id) => return out,
             Item::Opt(body) => out.push(Item::Opt(linked(body, &mut known.clone()))),
             item => out.push(item),
         }
