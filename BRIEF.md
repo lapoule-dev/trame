@@ -427,7 +427,10 @@ costs little beyond it, and does not change the order of work.
 - **Compared on the values.** The benchmark that the README shows gives
   the actual values, as the parsers beside it do, and not only where they
   are. Writing them as JSON is not in the time (decision of the
-  maintainer, 2026-12-23).
+  maintainer, 2026-12-23). `cargo bench -p trame-bench --bench values`
+  is that benchmark, and
+  [`reports/2026-12-24-values.md`](reports/2026-12-24-values.md) its
+  report.
 - **Measured.** The M0 report says which share of the public descriptions
   compile, ties each failure to a named construct, and gives run times on a
   few formats.

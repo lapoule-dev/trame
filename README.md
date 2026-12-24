@@ -15,7 +15,7 @@ is worth. Then the search. The first of the three works today.
 |---|---|
 | An engine that compiles a structure to machine code | **works, measured below** |
 | A language for structures, on the grammar of Kaitai Struct | in progress: the model holds all 194 descriptions of Kaitai's gallery, and all 339 of its test suite |
-| A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 328 of the 339; of the 320 specifications of Kaitai's test suite, 312 pass |
+| A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 332 of the 339: the others wait for values of their parameters; of the 320 specifications of Kaitai's test suite, 318 pass |
 | A judge that prices a structure in bits | planned |
 | Search: greedy assembly, tree search, evolution | planned |
 
@@ -69,37 +69,43 @@ any other.
 
 ## How fast
 
-Time to go through about a mebibyte, next to the Rust parser whose job is
-closest.
+Time to go from the bytes of a file, about a mebibyte, to its values in
+memory: numbers converted, escapes resolved, text checked, bytes borrowed
+from the file. Next to each, a Rust parser that gives values too.
 
-| Input | trame, compiled | Nearest parser | | |
+| Input | trame, compiled | Next to it | | |
 |---|---:|---|---:|---|
-| YAML, block style | 2.50 ms | saphyr-parser, events | 19.08 ms | **7.6 times faster** |
-| PNG, its chunks | 31 ns | png, `read_info` | 353 ns | **11 times faster** |
-| WAV, its chunks | 25 ns | img-parts | 134 ns | **5.4 times faster** |
-| JSON | 1.32 ms | serde_json building a `Value` | 7.00 ms | **5.3 times faster** |
-| JSON | 1.32 ms | simd-json, `to_tape` | 1.40 ms | level, within 15 % either way |
-| JSON | 1.32 ms | serde_json, validating only | 0.98 ms | 1.3 times slower |
-| JPEG, with its scan | 58.5 µs | a scan by hand on memchr | 18.9 µs | 3.1 times slower |
-| Lines of ASCII | 266.1 µs | `is_ascii` and memchr | 38.0 µs | 7.0 times slower |
-| Base64 | 325.0 µs | base64-simd, `check` | 20.5 µs | 16 times slower |
+| JSON, compact | 7.19 ms | serde_json, `Value` | 7.85 ms | **1.1 times faster** |
+| JSON, compact | 7.19 ms | simd-json, `BorrowedValue` | 3.54 ms | 2.0 times slower |
+| JSON, indented | 4.73 ms | serde_json, `Value` | 5.89 ms | **1.2 times faster** |
+| YAML, block style | 7.46 ms | saphyr, `Yaml`, all of YAML | 35.76 ms | **4.8 times faster** |
+| PNG, its chunks and its header | 678 ns | img-parts, checksums verified | 28.0 µs | **41 times faster** |
+| PNG, its chunks and its header | 678 ns | png, `read_info`, the header only | 347 ns | 2.0 times slower |
+| JPEG, its segments | 1.3 µs | img-parts | 342 ns | 3.8 times slower |
+| WAV, every sample a number | 9.55 ms | hound | 4.52 ms | 2.1 times slower |
+| Lines of ASCII, a list | 844.9 µs | `is_ascii` and `str::lines` | 545.0 µs | 1.6 times slower |
+| Base64, decoded | 193.5 µs | base64-simd | 93.4 µs | 2.1 times slower |
 
 Read it for what it is:
 
-- **It is not the same work.** A plan delimits: it says which bytes are
-  which field and refuses what does not follow the layout. It decodes
-  nothing: no number converted, no escape resolved, no checksum verified.
-  PNG and WAV win because the program reads a length and jumps, and the
-  YAML plan takes the block style only where saphyr-parser takes all of
-  YAML.
-- **Syntaxes are in the range of good hand-written parsers.** About
-  760 MiB/s on JSON, from a description of JSON and not from a JSON parser.
-- **Long runs of bytes are where it loses** to code vectorised by hand.
-  Cranelift generates 128-bit vector code only, and base64 is still read one
-  byte at a time. Both are named as next steps.
-- **Compiling pays early.** The compiled program is 5 to 18 times faster
-  than the same plan in the reference interpreter, and the JSON plan earns
-  its compilation back after 360 KiB of input.
+- **The same values, as far as both give them.** A test holds the values of
+  trame against those of each of these parsers, on the same inputs. What
+  is not the same work is named in the table: img-parts verifies the
+  checksums of a PNG, and trame does not; saphyr reads all of YAML, and
+  trame one document of the block style.
+- **The description is the only thing written.** The parsers beside it are
+  made for one format each. Those of trame are a description of the format,
+  compiled when it is loaded.
+- **Where it loses**: against code vectorised by hand (simd-json, base64),
+  on a list of half a million samples that each become a value, and on
+  small files, where the values cost more than finding the fields. Each is
+  named as a next step in the
+  [report](reports/2026-12-24-values.md).
+- **Compiling pays early.** To find the fields, with no value made, the
+  compiled program was 5 to 18 times faster than the reference interpreter
+  on the plans written by hand, and the JSON plan earned its compilation
+  back after 360 KiB of input
+  ([report](reports/2026-12-22-jit-compare.md)).
 - **What is compiled once is not compiled again.** Code is compiled rule
   by rule, and a rule that comes back, in the same structure or in
   another, reuses the code there is. A plan whose rules are all known is
@@ -117,11 +123,11 @@ Read it for what it is:
   instead of compiling it in milliseconds
   ([report](reports/2026-12-22-jit-store.md)).
 
-Machine, versions, seeds and the one command that gives every figure are in
-[`reports/2026-12-22-jit-compare.md`](reports/2026-12-22-jit-compare.md):
+Machine, versions, seeds and the command that gives every figure of the
+table are in [`reports/2026-12-24-values.md`](reports/2026-12-24-values.md):
 
 ```sh
-cargo bench -p trame-jit --bench compare
+cargo bench -p trame-bench --bench values
 ```
 
 ## Checked, not trusted
@@ -316,7 +322,7 @@ decision to go on or stop.
 ```sh
 cargo test                                  # both engines, on real files
 cargo run --release -p trame-jit --example png -- crates/trame-core/tests/data/tiny.png
-cargo bench -p trame-jit --bench compare    # the table above, 70 s
+cargo bench -p trame-bench --bench values   # the table above
 ```
 
 Rust stable, edition 2024.

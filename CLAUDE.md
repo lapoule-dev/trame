@@ -322,7 +322,9 @@ crates/
                 to a field, how many instances each was read without; and
                 the `suite` command, which reads Kaitai's test suite and
                 judges the values it expects, asking the engines from a
-                description put around the one it judges
+                description put around the one it judges; and
+                `benches/values`, from the bytes of a file to its values
+                next to other parsers, the table of the README
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
