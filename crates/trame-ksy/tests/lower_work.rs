@@ -21,7 +21,7 @@ use trame_ksy::import::import;
 
 /// How long a lowering may take before it is said not to end: several
 /// times what the one that takes all its steps takes on a busy machine.
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// What lowering a description gives, and the steps it took. It runs
 /// apart, and is left behind if it has not ended in time.

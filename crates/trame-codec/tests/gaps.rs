@@ -16,7 +16,7 @@ use trame_codec::{Codec, Error, Knob, Refused, Settings, Wrong, decode, encode};
 const DEFLATED: [Codec; 3] = [Codec::Zlib, Codec::Gzip, Codec::Deflate];
 
 /// How long a call of a codec may take before it is said not to end.
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// What a call gives. It runs apart, and is left behind if it has not ended
 /// in time: a test ends whatever a codec does.

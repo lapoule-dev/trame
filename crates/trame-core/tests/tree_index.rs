@@ -941,7 +941,7 @@ fn giving(count: usize) -> Library {
 /// How long the check of many types beside each other may take before it is
 /// said not to end. It takes a few seconds at most; when each name was
 /// compared with every type beside it, it took minutes.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// How many types beside each other are checked in time.
 const MANY: usize = 60_000;

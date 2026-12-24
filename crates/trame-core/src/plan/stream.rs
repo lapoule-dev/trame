@@ -172,11 +172,6 @@ impl Streams {
         &self.list[index]
     }
 
-    /// The most bytes they may hold.
-    pub fn most(&self) -> u64 {
-        self.most
-    }
-
     /// The streams, in the order they were decoded, which is that of their
     /// addresses.
     pub fn into_list(self) -> Vec<Stream> {

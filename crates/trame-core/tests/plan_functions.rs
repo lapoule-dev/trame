@@ -354,6 +354,13 @@ fn what_a_function_gives_is_held_within_the_bound_on_decoded_bytes() {
     let few = (most / RUN_STEP) - 10;
     let told = within(&zeros(most + 1), b"abc", few);
     assert_eq!(told, (Err(Error::TooManySteps { most: few }), few));
+    // When both pay for as much, it is the one on bytes. Three steps are
+    // taken before the second call, and the first gave one byte.
+    let level = (most - 16) / RUN_STEP + 3;
+    let second = both(1, most);
+    assert_eq!(within(&second, b"abc", level).0, over);
+    let few = Err(Error::TooManySteps { most: level - 1 });
+    assert_eq!(within(&second, b"abc", level - 1), (few, level - 1));
 }
 
 #[test]

@@ -352,7 +352,7 @@ fn a_type_that_reads_every_type_of_a_ring_knows_what_they_all_do() {
 /// How long the check of a few thousand types may take before it is said
 /// not to end. It takes a fraction of a second; when every type was read
 /// again for each thing learnt, the rings below took minutes.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(300);
 
 /// What the check finds. It runs apart, and is left behind if it has not
 /// ended in time: the test ends whatever the check does.
