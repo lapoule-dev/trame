@@ -94,7 +94,11 @@ impl Env for Fields<'_> {
     }
 
     fn is_float(&self, expr: &Expr) -> bool {
-        matches!(self.0.kind(&Scope::of(0), expr), Ok(Kind::Float))
+        let mut kind = self.0.kind(&Scope::of(0), expr);
+        while let Ok(Kind::List(of)) = kind {
+            kind = Ok(*of);
+        }
+        matches!(kind, Ok(Kind::Float))
     }
 }
 
@@ -138,7 +142,14 @@ fn of(c: &mut Choices, to: To, depth: usize) -> String {
     let a = |c: &mut Choices, to| of(c, to, depth - 1);
     let list = |c: &mut Choices| c.pick(&[Ints, Bytes, Floats, Strs]);
     if what == 7 {
-        return format!("({} ? {} : {})", a(c, Bool), a(c, to), a(c, to));
+        // Whole numbers beside floats are floats.
+        let whole = match to {
+            Float => Int,
+            Floats => Ints,
+            _ => to,
+        };
+        let sides = c.pick(&[(to, to), (whole, to), (to, whole)]);
+        return format!("({} ? {} : {})", a(c, Bool), a(c, sides.0), a(c, sides.1));
     }
     match (to, what) {
         (Int, 0) => {
@@ -213,9 +224,16 @@ fn of(c: &mut Choices, to: To, depth: usize) -> String {
         }
         (Bytes, _) => format!("[{}, 9]", a(c, Int)),
         (Ints, _) => format!("[{}, {}]", a(c, Int), a(c, Int)),
+        (Floats, 0..=2) => {
+            let (one, two) = c.pick(&[(Ints, Floats), (Floats, Ints), (Floats, Floats)]);
+            format!("[{}, {}][{}]", a(c, one), a(c, two), c.pick(&["0", "1"]))
+        }
         (Floats, _) => format!("[{}, {}]", a(c, Float), a(c, Float)),
         (Strs, _) => format!("[{}, {}]", a(c, Str), a(c, Str)),
-        (Enum, _) => c.pick(alone).into(),
+        (Enum, _) => {
+            let name = c.pick(&["first", "last", "min", "max"]);
+            format!("[{}, {}].{name}", a(c, Enum), a(c, Enum))
+        }
     }
 }
 
@@ -239,26 +257,6 @@ fn fits(kind: &Kind, value: &Value) -> bool {
     }
 }
 
-/// Whether a list of floats stands beside one of whole numbers. A kind says
-/// that either is then a list of floats, as a float beside a whole number
-/// makes a float of it, and that bytes are compared with it: the evaluator
-/// leaves whole numbers as they are, and refuses the bytes.
-fn apart(typing: &Typing, expr: &Expr) -> bool {
-    let parts = expr.parts();
-    let kinds = || {
-        parts
-            .iter()
-            .filter_map(|part| typing.kind(&Scope::of(0), part).ok())
-    };
-    let floats = |kind: Kind| matches!(kind, Kind::List(of) if matches!(*of, Kind::Float));
-    let whole = |kind: Kind| match kind {
-        Kind::Bytes | Kind::Numbers => true,
-        Kind::List(of) => matches!(*of, Kind::Int),
-        _ => false,
-    };
-    (kinds().any(floats) && kinds().any(whole)) || parts.into_iter().any(|part| apart(typing, part))
-}
-
 #[test]
 fn an_expression_gives_what_its_kind_says() {
     let library = library();
@@ -271,9 +269,6 @@ fn an_expression_gives_what_its_kind_says() {
         let to = c.pick(&ALL);
         let text = of(c, to, 3);
         let tree = parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
-        if apart(&typing, &tree) {
-            return;
-        }
         let (kind, value) = (typing.kind(&at, &tree), eval(&tree, &env));
         let count = match (&kind, &value) {
             (Ok(kind), Ok(value)) => {
@@ -295,11 +290,6 @@ fn an_expression_gives_what_its_kind_says() {
                         EvalError::UnknownMember { on: "array", name } => {
                             name == "to_s" || name == "index_of"
                         }
-                        // The values of an enum have no order, which their
-                        // kind does not say of the least of a list.
-                        EvalError::Type { op, got } => {
-                            ["min", "max"].contains(op) && got == "enum and enum"
-                        }
                         _ => false,
                     };
                 assert!(on_values, "{text}: {kind:?} but {error}");
@@ -308,10 +298,13 @@ fn an_expression_gives_what_its_kind_says() {
             (Err(wrong), value) => {
                 // What is worked out only when it is wanted may be left.
                 let left = ["?", " and ", " or "].iter().any(|op| text.contains(op));
-                // Two lists that are not as long differ whatever they hold.
+                // Two lists that are not as long differ whatever they hold,
+                // and bytes are compared with floats as numbers.
                 let loose = match wrong {
                     Wrong::NotAlike { .. } => true,
-                    Wrong::NotCompared { one, .. } => one.contains("list"),
+                    Wrong::NotCompared { one, other } => {
+                        [one, other].iter().any(|kind| kind.contains("list"))
+                    }
                     _ => false,
                 };
                 assert!(

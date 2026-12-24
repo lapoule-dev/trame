@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -154,16 +155,16 @@ pub trait Env {
         false
     }
 
-    /// Whether an expression that is not worked out would give a float: the
-    /// side of a `?:` that is not taken, when the other gave an integer. By
-    /// itself, the way it is written says it.
+    /// Whether an expression would give a float, or a list of floats: the
+    /// side of a `?:` that is not taken, when the other gave integers, or
+    /// one list among others. By itself, the way it is written says it.
     fn is_float(&self, expr: &Expr) -> bool {
         writes_float(expr) == Some(true)
     }
 }
 
-/// Whether an expression gives a float, when the way it is written says it:
-/// nothing where that depends on what it names.
+/// Whether an expression gives a float, or a list of floats, when the way it
+/// is written says it: nothing where that depends on what it names.
 pub fn writes_float(expr: &Expr) -> Option<bool> {
     let (mut left, mut says) = (vec![expr], Some(false));
     while let Some(part) = left.pop() {
@@ -172,6 +173,7 @@ pub fn writes_float(expr: &Expr) -> Option<bool> {
             Expr::Unary(UnOp::Neg, of) => left.push(of),
             Expr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b)
             | Expr::Ternary(_, a, b) => left.extend([&**a, &**b]),
+            Expr::Array(items) => left.extend(items),
             Expr::Name(_)
             | Expr::Member(..)
             | Expr::Call(..)
@@ -206,10 +208,10 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
             Some(bytes) => Value::Bytes(bytes),
             None => {
                 let item = |item| env.item(sub(item)?);
-                let items = items.iter().map(item).collect::<Result<_, _>>()?;
+                let given = items.iter().map(item).collect::<Result<_, _>>()?;
                 Value::Array(match env.lists_are_bytes() {
-                    true => alike(items),
-                    false => items,
+                    true => alike(given, |of| env.is_float(&items[of])),
+                    false => given,
                 })
             }
         },
@@ -227,10 +229,13 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
                 true => (a, b),
                 false => (b, a),
             };
-            // An integer or a float is a float, whichever it is.
-            match sub(taken)? {
-                Value::Int(whole) if env.is_float(other) => Value::Float(whole as f64),
-                value => value,
+            // An integer or a float is a float, whichever it is, and so are
+            // those of a list or of another.
+            let value = sub(taken)?;
+            match value {
+                Value::Str(_) | Value::Bool(_) | Value::Float(_) => value,
+                _ if env.is_float(other) => floats(env.whole(value)?),
+                _ => value,
             }
         }
         Expr::Member(base, name) => {
@@ -281,16 +286,32 @@ fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
 }
 
 /// The items of a list that is written out, as Kaitai takes them: with a
-/// float among them, a whole number is the nearest float.
-fn alike(mut items: Vec<Value>) -> Vec<Value> {
-    if items.iter().any(|item| matches!(item, Value::Float(_))) {
-        for item in &mut items {
-            if let Value::Int(whole) = item {
-                *item = Value::Float(*whole as f64);
-            }
-        }
+/// float among them, a whole number is the nearest float. A list of floats
+/// among lists does the same, whatever it holds: only `is_float`, given the
+/// place of an item, says it of one that is empty.
+fn alike(items: Vec<Value>, is_float: impl Fn(usize) -> bool) -> Vec<Value> {
+    let float = |(at, item): (usize, &Value)| match item {
+        Value::Float(_) => true,
+        Value::Array(_) => is_float(at),
+        _ => false,
+    };
+    match items.iter().enumerate().any(float) {
+        true => items.into_iter().map(floats).collect(),
+        false => items,
     }
-    items
+}
+
+/// A value whose whole numbers, in lists or not, are the nearest floats.
+fn floats(value: Value) -> Value {
+    match value {
+        Value::Int(whole) => Value::Float(whole as f64),
+        Value::Bytes(bytes) => {
+            let float = |byte| Value::Float(f64::from(byte));
+            Value::Array(bytes.into_iter().map(float).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(floats).collect()),
+        value => value,
+    }
 }
 
 /// The bytes that a list of numbers is, when it is written out and each of
@@ -424,26 +445,17 @@ pub fn equal(op: &'static str, a: &Value, b: &Value) -> Result<bool, EvalError> 
         (Str(x), Str(y)) => x == y,
         (Bytes(x), Bytes(y)) => x == y,
         (Enum { ty: tx, value: x }, Enum { ty: ty_, value: y }) if tx == ty_ => x == y,
-        (Array(x), Array(y)) => {
-            if x.len() != y.len() {
+        // One by one, as numbers when one of the two is bytes.
+        (Bytes(_) | Array(_), Bytes(_) | Array(_)) => {
+            if len(a) != len(b) {
                 return Ok(false);
             }
-            for (x, y) in x.iter().zip(y) {
-                if !equal(op, x, y)? {
+            for (x, y) in items(a).zip(items(b)) {
+                if !equal(op, &x, &y)? {
                     return Ok(false);
                 }
             }
             true
-        }
-        (Bytes(bytes), Array(items)) | (Array(items), Bytes(bytes)) => {
-            if let Some(odd) = items.iter().find(|v| !matches!(v, Int(_))) {
-                return Err(mismatch(op, &[a, odd]));
-            }
-            bytes.len() == items.len()
-                && bytes
-                    .iter()
-                    .zip(items)
-                    .all(|(x, y)| *y == Int(i128::from(*x)))
         }
         _ => return Err(mismatch(op, &[a, b])),
     })
@@ -458,40 +470,48 @@ fn order(op: &'static str, a: &Value, b: &Value) -> Result<Option<Ordering>, Eva
         (Bool(x), Bool(y)) => Some(x.cmp(y)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
         (Bytes(x), Bytes(y)) => Some(x.cmp(y)),
-        // Beside bytes, a list is one of bytes: they are compared one by
-        // one, as numbers.
-        (Bytes(_), Array(items)) | (Array(items), Bytes(_)) => {
-            if let Some(odd) = items.iter().find(|item| !matches!(item, Int(_))) {
-                return Err(mismatch(op, &[a, odd]));
-            }
-            Some(numbers(a).cmp(numbers(b)))
-        }
+        // No order is asked of them otherwise.
+        (
+            Enum { ty: one, value: x },
+            Enum {
+                ty: other,
+                value: y,
+            },
+        ) if one == other && matches!(op, "min" | "max") => Some(x.cmp(y)),
         // The first items that differ say, then the sizes.
-        (Array(x), Array(y)) => {
-            for (x, y) in x.iter().zip(y) {
-                match order(op, x, y)? {
+        (Bytes(_) | Array(_), Bytes(_) | Array(_)) => {
+            for (x, y) in items(a).zip(items(b)) {
+                match order(op, &x, &y)? {
                     Some(Ordering::Equal) => {}
                     stands => return Ok(stands),
                 }
             }
-            Some(x.len().cmp(&y.len()))
+            Some(len(a).cmp(&len(b)))
         }
         _ => return Err(mismatch(op, &[a, b])),
     })
 }
 
-/// The whole numbers of a list, or those that bytes are.
-fn numbers(list: &Value) -> impl Iterator<Item = i128> {
+/// The items of a list, or the numbers that bytes are.
+fn items(list: &Value) -> impl Iterator<Item = Cow<'_, Value>> {
     let (bytes, items): (&[u8], &[Value]) = match list {
         Value::Bytes(bytes) => (bytes, &[]),
         Value::Array(items) => (&[], items),
         _ => (&[], &[]),
     };
-    let items = items.iter().filter_map(|item| match item {
-        Value::Int(number) => Some(*number),
-        _ => None,
-    });
-    bytes.iter().map(|byte| i128::from(*byte)).chain(items)
+    let bytes = bytes
+        .iter()
+        .map(|byte| Cow::Owned(Value::Int(i128::from(*byte))));
+    bytes.chain(items.iter().map(Cow::Borrowed))
+}
+
+/// How many of them there are.
+fn len(list: &Value) -> usize {
+    match list {
+        Value::Bytes(bytes) => bytes.len(),
+        Value::Array(items) => items.len(),
+        _ => 0,
+    }
 }
 
 /// The bytes that a list is when each of its items is a number that a byte
@@ -807,7 +827,7 @@ mod tests {
             (r#""a" < 1"#, "<"),
             ("kind == color::red", "=="),
             ("kind == 3", "=="),
-            ("magic == [1, true]", "=="),
+            ("magic == [magic[0], true, 1, 1]", "=="),
             ("sizes[true]", "[]"),
             ("1[0]", "[]"),
             ("ratio & 1", "&"),

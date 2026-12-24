@@ -154,17 +154,19 @@ impl Known {
     }
 }
 
-/// The sides of the conditionals of a library that are floats where the
-/// other is an integer: whichever is taken, it is then a float.
+/// The sides of the conditionals of a library, and the lists among lists,
+/// that hold floats where another holds integers: whichever is taken, it is
+/// then a float.
 fn float_sides(library: &Library, tree: &Tree) -> HashSet<(usize, String)> {
     let typing = OnceCell::new();
     let is_float = |ty: usize, side: &Expr| {
         expr::writes_float(side).unwrap_or_else(|| {
             let typing = typing.get_or_init(|| Typing::of(library));
-            matches!(
-                typing.kind(&typing::Scope::of(ty), side),
-                Ok(typing::Kind::Float)
-            )
+            let mut kind = typing.kind(&typing::Scope::of(ty), side);
+            while let Ok(typing::Kind::List(of)) = kind {
+                kind = Ok(*of);
+            }
+            matches!(kind, Ok(typing::Kind::Float))
         })
     };
     let mut found = HashSet::new();
@@ -173,12 +175,15 @@ fn float_sides(library: &Library, tree: &Tree) -> HashSet<(usize, String)> {
         let mut left: Vec<&Expr> = fields.collect();
         left.extend(node.ty.instances.iter().flat_map(asked_by_instance));
         while let Some(part) = left.pop() {
-            if let Expr::Ternary(_, one, other) = part {
-                match (is_float(ty, one), is_float(ty, other)) {
-                    (true, false) => _ = found.insert((ty, one.to_string())),
-                    (false, true) => _ = found.insert((ty, other.to_string())),
-                    _ => {}
-                }
+            let sides: Vec<&Expr> = match part {
+                Expr::Ternary(_, one, other) => vec![one, other],
+                Expr::Array(items) => items.iter().collect(),
+                _ => Vec::new(),
+            };
+            let (floats, others): (Vec<_>, Vec<_>) =
+                sides.into_iter().partition(|side| is_float(ty, side));
+            if !others.is_empty() {
+                found.extend(floats.iter().map(|side| (ty, side.to_string())));
             }
             left.extend(part.parts());
         }

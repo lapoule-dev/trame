@@ -172,7 +172,9 @@ Chosen by the worker, to confirm:
 - with something that is not a number among several floats there is no
   `min` and no `max`: no match where one is asked for. One float alone
   is its own, whatever it is;
-- a whole number beside a float in a list is a float, in the data too;
+- a whole number beside a float in a list is a float, in the data too, and
+  so are those of a list beside a list of floats, in a list or as the other
+  side of a condition;
 - cases are tried in the order of the description, where Kaitai sorts
   them by their text: it matters only when two are the same;
 - two lists of numbers larger than bytes are compared as bytes are,
