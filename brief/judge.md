@@ -42,6 +42,10 @@ but dishonest: they belong to the judge alone.
 
 ## 6.2 Cost in bits
 
+Decision of the maintainer (2026-12-24): the cost is the size of a real
+message, not only a formula. What follows from it for the rules below is to
+confirm, in question 2 of [`design/judge.md`](../design/judge.md).
+
 `cost = L(structure) + L(data | structure) + L(trials)`
 
 - **Structure.** Each node pays for its kind and parameters (integers in
@@ -102,6 +106,6 @@ individual, so it is not a function of the individual alone.
 
 For the maintainer. The questions, a proposal for each and what a study of the
 literature and of the tools of section 2 says of them are in
-[`design/judge.md`](../design/judge.md). Nothing there is decided, and section 6
-stands as it is until it is. What is agreed is written in section 6, and
-answers points 10 and 11.
+[`design/judge.md`](../design/judge.md). Nothing there is decided except
+where a question says so, and section 6 stands as it is for the rest. What is
+agreed is written in section 6, and answers points 10 and 11.
