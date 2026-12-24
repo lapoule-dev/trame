@@ -430,7 +430,25 @@ fn walk<'a>(
             }
             _ => {
                 value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
-                None
+                room.take(&to, start)?;
+                put_aside(&to, holder, aside);
+                index = end;
+                // The elements of a list are of one field, most often: those
+                // that follow it are given without a look at anything else.
+                while holder.holds == Holds::Array
+                    && index < holder.end
+                    && let Some(next) = spans.get(index)
+                    && (next.field, next.inside) == (span.field, 0)
+                    && let Some(bytes) = parsed.bytes(input, next)
+                {
+                    let start = to.here();
+                    value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
+                    room.take(&to, start)?;
+                    holder.count += 1;
+                    holder.found += 1;
+                    index += 1;
+                }
+                continue;
             }
         };
         room.take(&to, start)?;
@@ -621,10 +639,11 @@ impl<'a> Texts<'a> {
         let text = |field: &Field| {
             matches!(
                 field.reading,
-                Reading::Means(_) | Reading::Structure | Reading::Array
+                Reading::Means(_) | Reading::Text { .. } | Reading::Structure | Reading::Array
             )
         };
-        let all = !lowered.fields.is_empty() && lowered.fields.iter().all(text);
+        let means = |field: &Field| matches!(field.reading, Reading::Means(Meaning::Text));
+        let all = lowered.fields.iter().all(text) && lowered.fields.iter().any(means);
         let whole = (all && parsed.streams.is_empty())
             .then(|| std::str::from_utf8(input).ok())
             .flatten();
