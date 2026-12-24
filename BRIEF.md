@@ -35,6 +35,7 @@ for each subject. Read the pages that your task is about, and no others.
 - [kaitai/encodings.md](brief/kaitai/encodings.md): how a string is cut and decoded (points 50, 71, 89).
 - [kaitai/arrays.md](brief/kaitai/arrays.md): arrays as values, and what they are asked for as a whole (points 38, 54, 76, 107).
 - [kaitai/structures.md](brief/kaitai/structures.md): navigation, parents, `valid`, and what one structure hands to another (points 24, 58, 66, 73).
+- [kaitai/choices.md](brief/kaitai/choices.md): choices of types as values, parameters of any type.
 - [kaitai/instances.md](brief/kaitai/instances.md): when they are read, when they are left out, what asks for them (points 23, 36, 52, 56, 77, 104, 111, 112).
 - [kaitai/streams.md](brief/kaitai/streams.md): instances with no position, reading from one stream to another (points 65, 92, 100, 108).
 - [kaitai/bits.md](brief/kaitai/bits.md): bit fields wherever they stand (points 25, 51).

@@ -110,3 +110,38 @@ holds as many elements, and the file does not match.
 Found by reading files broken at random with both programs, eight of
 9 500 made from the corpus: a model of Quake and a shapefile, whose
 counts are read with a sign.
+
+## An array asked while it is read
+
+As built in `lower/noted.rs`, `lower/later.rs` and `lower/awaited.rs`, to
+confirm. Kaitai works out a computed instance when something asks for it, and
+keeps it: what an element says of its array is then what the array is at that
+time.
+- The elements that cannot be read again are written down as they are read, one
+  record for each, and only where reading again is refused.
+- What an element asks of the size or of the last of its own array, for a value
+  worked out later, is refused by name: a plan would hand it the array as it
+  was so far.
+- A value that a structure computes from a field read after it is written where
+  it is asked for, when it is made of constants, parameters and fields of one
+  value. Made of an array, a stream or what is under an `if`, it is refused.
+- `_parent` of a first type that is inside itself is given where its own
+  description reads it there; asked of the outermost one, it is no match. A
+  root that nothing reads inside itself stays refused.
+
+## Lists that another type has
+
+As built in `lower/far_lists.rs` and `lower/float_lists.rs`, to confirm.
+- An element of a list that another structure computes, or that a type is
+  handed, is asked of whoever has the list. At a place that is worked out, each
+  element is asked for, 32 at most, and the one at that place is taken where it
+  is wanted; when whoever hands the list knows the place as well (a number of
+  `_root`, of `_parent` or another parameter), it is taken there.
+- An element of a list that was not read, its `if` having said no, makes the
+  list no match where the list is built, and is nothing in the data.
+- An array of integers is handed as one of floats where floats are taken; Python
+  leaves them integers. An integer past 53 bits compared with a float is taken
+  as the nearest float; Python compares them exactly.
+- Bytes that are no text are equal to no string; Python stops there.
+- An array read as many times as a field says, at a place that only the type
+  which is handed it reads, is refused by name.

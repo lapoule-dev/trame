@@ -211,52 +211,22 @@ Chosen by the worker, to confirm:
   making the record of an element costs 2 steps and 24 bytes;
 - a type given by another parser (`Parser::into_type`) takes no list.
 
-**What is left.** The list of point 88 was empty, and the lowering
-still refused by name much that Kaitai reads. Each name that it can
-refuse with was tried with a description that gives it. Those to which
-Kaitai gives a value are in `trame-cli/tests/constructs.rs` again, 92
-of them, each with an example that is run and the name by which trame
-refuses it: the test fails when one starts to be read, or is refused
-by another name.
-
-| What it is about | Constructions |
-|---|---:|
-| bits | 5 |
-| an element of a list that is computed | 8 |
-| an array asked while it is read, or read again | 10 |
-| a choice of types as a value | 13 |
-| casts, and parameters of any type | 10 |
-| values compared | 13 |
-| where a stream stands | 11 |
-| instances with no position | 12 |
-| `process`, and what a function is handed | 6 |
-
-The other four are worked out by a plan and not in the data.
-
-**Checked with Kaitai itself**, by the integrator, outside this
-repository: each description of `constructs.rs` was compiled by the
-compiler of Kaitai (the package `kaitai-struct-compiler` of npm,
-0.12.0-SNAPSHOT20261126.191537.469a5bc) to Python and run on the same
-bytes.
-- Of the 92, 85 give the value that is written there. One more is
-  compiled for Nim and Perl alone. Six are refused by the compiler for
-  every language (`to_b`, which its check of expressions lacks though
-  Python and Java have it, and lists that are not constant compared
-  with bytes): they are not left to do, and leave the list with the
-  work on their theme.
-- Of the 809 cases that trame reads already (what functions are
-  handed is not among them), 750 give the same. For the 59 others:
-  trame writes otherwise an enum, a structure that is named twice and
-  a text that is none; it takes what the compiler refuses for Python
-  (`index_of` and `to_b`, two lists compared, two conditions put in
-  order, `to_s` of a list, `_on` beside a choice, a list as a key of
-  `xor`); a choice made on a condition is misread by the Python that
-  is generated; a remainder by zero is an error in Python; and Python
-  reads `UTF-16` and `SJIS` as point 89 says, and does not know two
-  names of encodings that the compiler lets through.
-
 **Decision of the maintainer (2026-12-24)**: a function in Rust is
 handed a structure as its data, the tree that the JSON writes; an
 array of structures as the list of these trees; a stream as its bytes
-and the current position. Kaitai hands the objects they are. Three of
-the 92 waited for it.
+and the current position. Kaitai hands the objects they are.
+
+As built (`trame_core::contents`, `lower/lists_handed.rs`), to confirm: the
+tree is made where the function is called, from the fields recorded so far, by
+the code that gives the data of a file, so both engines hand the same.
+- A structure read to its end has all that can be read of it. One that is
+  still being read (`_parent`, `_root`) has what was read before, without its
+  own computed instances. Kaitai reads an instance only when it is asked for.
+- No match: a structure that was not read, a choice with no case (Kaitai hands
+  its bytes), a structure that holds a text its encoding does not read.
+- A tree costs steps, more of them the more it holds: handing `_root` for each
+  element of a long array ends the run.
+- A plan that hands trees is checked with all its fields. A type that another
+  parser reads takes neither a structure nor a stream.
+- Refused by name: a structure that is read ahead or read again, since that
+  records nothing.
