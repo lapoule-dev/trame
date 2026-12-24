@@ -1835,7 +1835,7 @@ Raised by the decision on what parsing gives (5.9):
       where a string of no stated size ends with its stream inside a
       code unit and that is no error, the bytes left are part of the
       value; a terminator that is kept and not consumed stays refused,
-      for a structure as for bytes; the field of a structure in counted
+      for a structure as for bytes (read since, point 99); the field of a structure in counted
       bytes spans all of them, and up to a terminator spans the value.
     - Raised: each type of a choice read in cut bytes keeps the end of
       its value on its own, so a choice of sixteen types or more with a
@@ -2156,7 +2156,8 @@ Raised by the decision on what parsing gives (5.9):
     key that is bytes not read, their condition not holding, is no
     match; a key that depends on the position is worked out past a
     terminator that is consumed; what a type is handed is worked out
-    where the bytes start, as without `process`; with a choice of types
+    where the bytes start, as without `process` (past them since, point
+    99); with a choice of types
     where no case is taken, the field is the decoded bytes; `process`
     on a string, a number or `contents` is refused, as are bytes with
     `process` that are compared with a constant or have `valid`.
@@ -3147,7 +3148,7 @@ Raised by the decision on what parsing gives (5.9):
     - an argument such as `child(_io.pos)`, on a field that has a
       size, is worked out before the bytes of that size are taken;
       the sample of the guide suggests after, and the suite does not
-      settle it;
+      settle it (after since, point 99);
     - a computed instance `value: _io.pos` of a structure with no
       bytes of its own, asked from another structure, is worked out
       where the rule of that structure ends: a probe gave 4 where
@@ -3912,7 +3913,8 @@ Raised by the decision on what parsing gives (5.9):
     is what Kaitai does (5.2): `type: str` with `terminator: 0` in UTF-16 is
     ended by one zero byte there and by two here, as `strz` is;
     `pad-right: 0` is not taken off a wide `strz` there; a constant that the
-    encoding cannot write is refused here.
+    encoding cannot write is refused here. All three are taken away since
+    (points 99 and 100).
 90. **The remainder of a float (5.2, points 22 and 79).** As built, to
     confirm. `NumOp::FRem` has one definition, `plan::float_remainder`,
     for both engines and for the data; compiled code calls it, since
@@ -4046,7 +4048,8 @@ Raised by the decision on what parsing gives (5.9):
     - `_sizeof` of a repeated field is that of all its elements (Kaitai's
       compiler fails on it);
     - what is not bits starts on a byte in a size as it does when it is
-      read: `b4`, `u1`, `b4` are 3 bytes, and 2 for Kaitai's compiler;
+      read: `b4`, `u1`, `b4` are 3 bytes, and 2 for Kaitai's compiler (2
+      here too since, point 99);
     - two instances with no position that one field asks for are refused.
 
     **Measured by the worker**: the reports on Kaitai's tests, the gallery,
@@ -4058,8 +4061,8 @@ Raised by the decision on what parsing gives (5.9):
     after in Kaitai; a list of fields of one byte (`[n, m]`) is a list in the
     data and bytes in Kaitai; `['65']` in `contents` is text here and a byte
     there; `any-of` with one value and `xor` with no parentheses are
-    refused. Since then the two about `contents` and `xor` are taken away
-    (point 98).
+    refused. Since then those about arguments, `contents` and `xor` are
+    taken away (points 98 and 99).
 94. **Descriptions that Kaitai refuses (5.2, points 44 and 88).** As built
     in `trame_core::typing` and `trame_ksy::check`, to confirm. Of the 156
     descriptions of the suite, 43 were refused. Now 144 are, each at the
@@ -4216,6 +4219,28 @@ Raised by the decision on what parsing gives (5.9):
     Kaitai reads them; `id: on` names a field `on`, and `true` in Kaitai;
     what is imported is looked for among the descriptions that a file
     imports itself, and Kaitai looks among all that are loaded.
+99. **Paths, terminators, sizes and arguments as in Kaitai (5.2, points 89
+    and 93).** As built, to confirm; no engine changed. Each of these gave
+    another value than Kaitai, or was refused:
+    - each name of a path of types is looked for outwards, from the type
+      that the name before it found;
+    - `include: true` with `consume: false`: the value has its terminator,
+      and what follows is read from the terminator on;
+    - a `terminator` that is written is one byte in any encoding; only a
+      `strz` that says nothing ends at a zero as wide as its characters;
+    - `_sizeof` and `sizeof<>` add up bits with nothing between: `b4`, `u1`
+      and `b4` are 2 bytes, though reading them takes 3;
+    - what a type is handed is worked out once its bytes are read, when they
+      have a size or a terminator: `_io.pos` is past them. So it is for a
+      type that a function reads (point 95).
+
+    Chosen by the worker, to confirm:
+    - padding with the byte that ends a string is not taken off, as there;
+    - a field that keeps its terminator and leaves it, repeated to the end
+      of the stream, never ends in Kaitai, and is no match here;
+    - an instance that depends on where the stream is, and that these
+      arguments may be the first to ask for, is refused by name where it is
+      not known which of two moments comes first.
 
 ## 15. References
 
