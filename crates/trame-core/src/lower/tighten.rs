@@ -84,6 +84,7 @@ fn size(op: &Op) -> usize {
             let cases: usize = cases.iter().map(|case| size(&case.body)).sum();
             cases + default.as_deref().map_or(0, size)
         }
+        Op::Tried { ways, past } => ways.iter().chain(&past[..]).map(size).sum(),
         _ => 0,
     }
 }
@@ -100,6 +101,9 @@ fn calls(op: &Op, on: &mut impl FnMut(usize)) {
             if let Some(default) = default {
                 calls(default, on);
             }
+        }
+        Op::Tried { ways, past } => {
+            (ways.iter().chain(&past[..])).for_each(|item| calls(item, on));
         }
         Op::Call { rule, .. } => on(*rule),
         _ => {}
@@ -120,6 +124,7 @@ fn decodes(op: &Op) -> bool {
             let default = default.as_deref().is_some_and(decodes);
             default || cases.iter().any(|case| decodes(&case.body))
         }
+        Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(decodes),
         _ => false,
     }
 }
@@ -261,6 +266,7 @@ fn moved(op: &mut Op, first: usize) {
         | Op::Make { .. }
         | Op::Seq(_)
         | Op::Choice(_)
+        | Op::Tried { .. }
         | Op::Many { .. }
         | Op::Lit(_)
         | Op::Byte(_)
@@ -499,6 +505,7 @@ impl Look {
             | Op::Also(_)
             | Op::At { .. }
             | Op::Decode { .. }
+            | Op::Tried { .. }
             | Op::End => start.at = None,
         }
         vec![start]

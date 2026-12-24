@@ -311,6 +311,7 @@ impl Op {
                 let case = cases.find_map(|case| case.body.first_field());
                 case.or_else(|| default.as_ref()?.first_field())
             }
+            Op::Tried { ways, past } => (ways.iter().chain(&past[..])).find_map(Op::first_field),
             Op::Decode { body, .. }
             | Op::Many { body, .. }
             | Op::Times { body, .. }
@@ -347,6 +348,10 @@ impl Op {
             Op::Field { field, body } => body.add_called(names, rule, Some(*field), found),
             Op::Seq(items) | Op::Choice(items) => {
                 (items.iter()).for_each(|item| item.add_called(names, rule, field, found));
+            }
+            Op::Tried { ways, past } => {
+                let items = ways.iter().chain(&past[..]);
+                items.for_each(|item| item.add_called(names, rule, field, found));
             }
             Op::Switch { cases, default, .. } => {
                 (cases.iter()).for_each(|case| case.body.add_called(names, rule, field, found));

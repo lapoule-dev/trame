@@ -84,6 +84,7 @@ pub(super) fn guard(op: &mut Op) {
     let mut found = Vec::new();
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(guard),
+        Op::Tried { ways, past } => ways.iter_mut().chain(&mut past[..]).for_each(guard),
         Op::Many { body, .. }
         | Op::Ahead(body)
         | Op::Not(body)

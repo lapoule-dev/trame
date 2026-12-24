@@ -415,6 +415,7 @@ fn moved(op: &Op, to: &dyn Fn(usize) -> usize) -> Op {
             value: value(set),
         },
         Op::Make { .. } => unreachable!("no plan drawn makes bytes"),
+        Op::Tried { .. } => unreachable!("only the plans of `tried` go past a bound"),
         Op::Skip(len) => Op::Skip(value(len)),
         Op::Check(holds) => Op::Check(value(holds)),
         Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => op.clone(),

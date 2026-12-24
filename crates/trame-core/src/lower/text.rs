@@ -143,6 +143,9 @@ pub(super) fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
                 each(default, on);
             }
         }
+        Op::Tried { ways, past } => {
+            (ways.iter_mut().chain(&mut past[..])).for_each(|item| each(item, on));
+        }
         // Named one by one: an operation added later that holds others
         // must say here what it holds.
         Op::Lit(_)

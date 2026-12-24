@@ -68,6 +68,7 @@ impl Op {
             | Op::Also(body)
             | Op::At { body, .. }
             | Op::Field { body, .. } => body.has_streams(),
+            Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(Op::has_streams),
             Op::Switch { cases, default, .. } => {
                 let default = default.as_deref().is_some_and(Op::has_streams);
                 default || cases.iter().any(|case| case.body.has_streams())
@@ -360,6 +361,11 @@ impl Writing {
                 self.count(*pos);
                 self.count(*len);
             }
+            Op::Tried { ways, past } => {
+                self.tag(25);
+                self.ops(ways);
+                self.ops(&past[..]);
+            }
         }
     }
 
@@ -650,10 +656,30 @@ mod tests {
         bodies
     }
 
+    /// Bodies that go on past a bound: the same ways, then the same things
+    /// past the same bounds, then one more here or there.
+    fn bodies_that_try() -> Vec<Op> {
+        let past = |at: usize, op: Op| {
+            let mut past = [end(), end(), end(), end()];
+            past[at] = op;
+            past
+        };
+        vec![
+            tried([], past(0, end())),
+            tried([end()], past(0, end())),
+            tried([end(), end()], past(0, end())),
+            tried([seq([])], past(0, end())),
+            tried([end()], past(0, seq([]))),
+            tried([end()], past(1, seq([]))),
+            tried([end()], past(2, seq([]))),
+            tried([end()], past(3, seq([]))),
+        ]
+    }
+
     #[test]
     fn rules_that_differ_have_different_keys() {
-        let mut rules: Vec<Rule> = different_bodies()
-            .into_iter()
+        let mut rules: Vec<Rule> = (different_bodies().into_iter())
+            .chain(bodies_that_try())
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
@@ -744,6 +770,11 @@ mod tests {
         assert_eq!(
             rule(0, 0, divided).unit().key.to_string(),
             "8ccb4f8708c166b9c54f3b5c8e6c0e7ccb6b6fa8c7ec13bbcae602ed6cca538d"
+        );
+        // With `Op::Tried`.
+        assert_eq!(
+            rule(0, 0, seq(bodies_that_try())).unit().key.to_string(),
+            "c41074598969f25d451feed87f5db36ccf738b6b0206663edbaf61362852ebbb"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

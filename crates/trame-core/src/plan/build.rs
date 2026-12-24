@@ -12,6 +12,16 @@ pub fn choice(alternatives: impl Into<Vec<Op>>) -> Op {
     Op::Choice(alternatives.into())
 }
 
+/// The first of these ways that matches, or what there is for the bound that
+/// one of them passes: how deep, the steps, what is decoded, what a reader
+/// gave up for.
+pub fn tried(ways: impl Into<Vec<Op>>, past: [Op; 4]) -> Op {
+    Op::Tried {
+        ways: ways.into(),
+        past: Box::new(past),
+    }
+}
+
 /// The body any number of times.
 pub fn many(body: Op) -> Op {
     Op::Many {

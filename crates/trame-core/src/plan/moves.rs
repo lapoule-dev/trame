@@ -51,6 +51,9 @@ impl Op {
             // None goes back, so one that moves is enough.
             Op::Seq(items) => items.iter().any(|item| item.moves(rules)),
             Op::Choice(items) => items.iter().all(|item| item.moves(rules)),
+            Op::Tried { ways, past } => {
+                (ways.iter().chain(&past[..])).all(|item| item.moves(rules))
+            }
             // A round that does not move is not one.
             Op::Many { min, .. } => *min > 0,
             Op::Times { count, body } => positive(count) && body.moves(rules),
@@ -99,6 +102,9 @@ impl Op {
             }
             Op::Seq(items) | Op::Choice(items) => {
                 items.iter().for_each(|item| item.add_counted(found));
+            }
+            Op::Tried { ways, past } => {
+                (ways.iter().chain(&past[..])).for_each(|item| item.add_counted(found));
             }
             Op::Switch { cases, default, .. } => {
                 cases.iter().for_each(|case| case.body.add_counted(found));

@@ -606,6 +606,7 @@ fn calls(
     let mut inside = |op: &Op| calls(op, slot, own, told, found);
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter().for_each(inside),
+        Op::Tried { ways, past } => ways.iter().chain(&past[..]).for_each(inside),
         Op::Many { body, .. }
         | Op::Times { body, .. }
         | Op::Sub { body, .. }
