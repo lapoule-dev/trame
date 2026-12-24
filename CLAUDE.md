@@ -333,6 +333,8 @@ crates/
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
+design/         working documents on what is not decided yet; what is agreed goes
+                into the brief
 reports/        dated Markdown reports, with the command behind every number
 ```
 
