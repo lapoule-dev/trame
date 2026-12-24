@@ -36,7 +36,7 @@ use crate::prim::Order;
 use super::arrays::Array;
 use super::cases::{as_it_stands, may_stand};
 use super::divisions::divides;
-use super::fields::{nothing, sort};
+use super::fields::{is_counted, nothing, sort};
 use super::numbers::reads_here;
 use super::paths::of_io;
 use super::scope::{It, Scope};
@@ -398,10 +398,10 @@ impl<'a> Lowerer<'a> {
             What::Switch(choice) => {
                 // No case for the value: bytes when the field has a size,
                 // and nothing is read otherwise.
-                let none = match (choice.default(), &attr.extent) {
+                let none = match (choice.default(), is_counted(attr)) {
                     (Some(_), _) => None,
-                    (None, Some(_)) => Some(Taken::NONE),
-                    (None, None) => Some(before),
+                    (None, true) => Some(Taken::NONE),
+                    (None, false) => Some(before),
                 };
                 let cases = choice.cases.iter();
                 let ends = cases.map(|(_, what)| self.after_one(ty, attr, what, before, ends));
@@ -668,7 +668,7 @@ impl<'a> Lowerer<'a> {
                 None => Start::Whole,
             },
             What::Switch(choice) => {
-                let mut all = match choice.default().is_some() || attr.extent.is_some() {
+                let mut all = match choice.default().is_some() || is_counted(attr) {
                     true => Start::Whole,
                     false => Start::Maybe,
                 };

@@ -860,10 +860,10 @@ fn structures_up_to_a_terminator_are_repeated() {
         data(&either, b"\x02abc.d"),
         r#"{"kind":2,"s":{"all":"616263"},"rest":"64"}"#
     );
-    // No type for the number: the bytes up to the terminator stay bytes.
+    // No type for the number: nothing is read, where a size would be.
     assert_eq!(
         data(&either, b"\x03abc.d"),
-        r#"{"kind":3,"s":"616263","rest":"64"}"#
+        r#"{"kind":3,"rest":"6162632e64"}"#
     );
 }
 

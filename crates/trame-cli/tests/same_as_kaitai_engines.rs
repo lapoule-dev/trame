@@ -522,6 +522,72 @@ fn an_element_that_shares_a_byte_is_not_read_again() {
     assert!(data.contains("bits/element read again"), "{data}");
 }
 
+/// A choice that has a size, and no case for the value, reads the bytes of
+/// that size: a terminator and padding are those of what a case reads.
+#[test]
+fn a_choice_with_no_case_for_the_value_is_all_the_bytes_counted() {
+    let types = "types: {p: {seq: [{id: v, size-eos: true}]}}\n";
+    let of = |keys: &str, input: &[u8]| {
+        let field = format!(
+            "  - {{id: n, type: u1}}\n  - {{id: s, {keys}, type: {{switch-on: n, cases: \
+             {{1: str, 2: p}}}}}}\n  - {{id: rest, size-eos: true}}\n"
+        );
+        read(&seq(&field, types), input)
+    };
+    for (keys, text, inner, all) in [
+        ("size: 4, terminator: 0", "AB", "4142", "41420043"),
+        (
+            "size: 4, terminator: 0, include: true",
+            "AB\\u0000",
+            "414200",
+            "41420043",
+        ),
+        (
+            "size: 4, pad-right: 0x43",
+            "AB\\u0000",
+            "414200",
+            "41420043",
+        ),
+        ("size: 4", "AB\\u0000C", "41420043", "41420043"),
+    ] {
+        let data = |n: u8, value: String| format!(r#"{{"n":{n},"s":{value},"rest":"09"}}"#);
+        let bytes = |n: u8| [n, 0x41, 0x42, 0, 0x43, 9];
+        assert_eq!(
+            of(keys, &bytes(1)),
+            data(1, format!("\"{text}\"")),
+            "{keys}"
+        );
+        assert_eq!(
+            of(keys, &bytes(2)),
+            data(2, format!(r#"{{"v":"{inner}"}}"#)),
+            "{keys}"
+        );
+        assert_eq!(of(keys, &bytes(3)), data(3, format!("\"{all}\"")), "{keys}");
+    }
+    // They are decoded as those of a case are.
+    let fields = "  - {id: n, type: u1}\n  - {id: s, size: 2, pad-right: 0, process: xor(0x40), \
+                  type: {switch-on: n, cases: {1: p}}}\n";
+    assert_eq!(
+        read(&seq(fields, types), &[1, 0x41, 0]),
+        r#"{"n":1,"s":{"v":"01"}}"#
+    );
+    assert_eq!(
+        read(&seq(fields, types), &[2, 0x41, 0]),
+        r#"{"n":2,"s":"0140"}"#
+    );
+    // With no size nothing says how many to read: there is no field.
+    let data = r#"{"n":3,"rest":"4100"}"#;
+    assert_eq!(of("terminator: 0", &[3, 0x41, 0]), data);
+    // Nothing is read of the byte that bits have begun either.
+    let fields = "  - {id: a, type: b4}\n  - {id: s, terminator: 0, type: {switch-on: a, \
+                  cases: {1: str}}}\n  - {id: b, type: b4}\n";
+    assert_eq!(read(&seq(fields, ""), &[0x23]), r#"{"a":2,"b":3}"#);
+    assert_eq!(
+        read(&seq(fields, ""), &[0x13, 0x41, 0, 0x50]),
+        r#"{"a":1,"s":"A","b":5}"#
+    );
+}
+
 /// A list of constants of one byte is bytes, and a cast says of any other
 /// list of bytes that it is one of them. Without it Kaitai takes a list of
 /// fields of one byte for bytes too, and refuses to write it.
