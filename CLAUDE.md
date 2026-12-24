@@ -118,6 +118,9 @@ cargo xtask check        # formatting, lints, every test
 cargo xtask each main    # formatting and lints of each commit after main
 ```
 
+GitHub runs the first on `main`, and on `main` alone: a pull request is
+checked by whoever opens it, before it is opened.
+
 A step that passes prints one line, one that fails only what failed. While
 working, run the tests that the change concerns and print no more than that:
 `cargo test -q -p trame-ksy --test lower_bits 2>&1 | tail -20`.

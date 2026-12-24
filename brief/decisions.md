@@ -48,3 +48,4 @@ gives no other date.
 | Kaitai's gallery and test suite are git submodules, pinned: nothing of them is copied | 5.2 |
 | Every definition of those two repositories is read and lowered: the gate of step 2 | 5.2, 11.1 |
 | The target for the brief is a tree, by subject (2026-12-24) | `BRIEF.md` |
+| GitHub runs the checks on `main` alone (2026-12-24) | point 113 |
