@@ -82,6 +82,15 @@ pub enum Arg<'a> {
     /// takes a step for each, so there are as many as it has steps left at
     /// most; [`MAX_LISTS`] lists hold one another at most.
     List(Vec<Arg<'a>>),
+    /// A stream: all its bytes, those that were read included, and where it
+    /// stands among them, counted from the first (`_io.pos`). It is where it
+    /// stands when the function is called: for one of `process`, after the
+    /// bytes that are to be decoded. The function moves nothing: what it
+    /// reads there is read again by whoever comes next.
+    Stream {
+        bytes: &'a [u8],
+        pos: u64,
+    },
 }
 
 /// An argument of a function as a plan says it: numbers are worked out where
@@ -163,6 +172,11 @@ impl Given {
 /// record before it, which is not looked at in the first one, then two that
 /// say what the element is. A number, a condition and a float are the first
 /// of the two; a string, bytes and a list are both, as in [`Given::Held`].
+///
+/// A stream is such a record too, in a list or by itself: the address of its
+/// first byte, how many bytes it has, and where it stands among them. The
+/// first number that says it is the address of that record, and the second
+/// is not looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     /// How many lists hold one another there: none for a string or bytes,
@@ -182,12 +196,20 @@ pub enum Each {
     Float,
     Str,
     Bytes,
+    Stream,
 }
 
 impl Each {
     /// All of them. What is written of a plan says the place of one here: a
     /// new one goes last.
-    pub const ALL: [Each; 5] = [Each::Int, Each::Bool, Each::Float, Each::Str, Each::Bytes];
+    pub const ALL: [Each; 6] = [
+        Each::Int,
+        Each::Bool,
+        Each::Float,
+        Each::Str,
+        Each::Bytes,
+        Each::Stream,
+    ];
 }
 
 /// An argument with its numbers worked out, as an engine hands it on.
@@ -211,8 +233,9 @@ pub enum Unhanded {
     NotText,
 }
 
-/// How many bytes a record of a list is.
-const RECORD: usize = 3 * size_of::<i64>();
+/// How many numbers a record is, and how many bytes they are.
+const WORDS: usize = 3;
+const RECORD: usize = WORDS * size_of::<i64>();
 
 /// What a function is handed, in a run over `input` that has these streams,
 /// or the place of the argument that is not there. A step is taken for each
@@ -251,6 +274,14 @@ fn held<'a>(
     // before they start: both are nowhere.
     let there =
         |at: i64, len: i64| bytes_at(input, streams, at as u64, at.wrapping_add(len) as u64);
+    let record = |at: i64| {
+        let bytes = there(at, RECORD as i64)?;
+        let mut words = [0; WORDS];
+        for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
+            *word = i64::from_le_bytes(*bytes);
+        }
+        Some(words)
+    };
     let Some(inside) = of.lists.checked_sub(1) else {
         let one = match (of.each, there(at, len)) {
             (Each::Int, _) => Ok(Arg::Int(at)),
@@ -258,6 +289,14 @@ fn held<'a>(
             (Each::Float, _) => Ok(Arg::Float(f64::from_bits(at as u64))),
             (Each::Str | Each::Bytes, None) => Err(Unhanded::Nowhere),
             (Each::Bytes, Some(bytes)) => Ok(Arg::Bytes(bytes)),
+            (Each::Stream, _) => {
+                let stream = record(at).and_then(|[start, size, pos]| {
+                    let bytes = there(start, size)?;
+                    let pos = pos as u64;
+                    Some(Arg::Stream { bytes, pos })
+                });
+                stream.ok_or(Unhanded::Nowhere)
+            }
             (Each::Str, Some(bytes)) => {
                 *left = left.checked_sub(bytes.len() as u64 / RUN_STEP)?;
                 let text = str::from_utf8(bytes);
@@ -274,24 +313,17 @@ fn held<'a>(
         ..of
     };
     // From the last record to the first.
-    let (mut items, mut record) = (Vec::new(), at);
+    let (mut items, mut last) = (Vec::new(), at);
     for _ in 0..len {
         *left = left.checked_sub(1)?;
-        let Some(bytes) = there(record, RECORD as i64) else {
+        let Some([before, one, more]) = record(last) else {
             return Some(Err(Unhanded::Nowhere));
         };
-        let word = |nth: usize| {
-            let from = nth * size_of::<i64>();
-            let word = bytes[from..]
-                .first_chunk()
-                .expect("a record is three words");
-            i64::from_le_bytes(*word)
-        };
-        match held(input, streams, of, [word(1), word(2)], left)? {
+        match held(input, streams, of, [one, more], left)? {
             Ok(item) => items.push(item),
             Err(why) => return Some(Err(why)),
         }
-        record = word(0);
+        last = before;
     }
     items.reverse();
     Some(Ok(Arg::List(items)))

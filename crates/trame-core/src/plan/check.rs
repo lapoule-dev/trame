@@ -262,7 +262,7 @@ fn handed(what: &str, name: &str, args: &[Given]) -> Result<(), String> {
             // deep as they hold one another.
             let not_held = |arg: &Given| match arg {
                 Given::Held { of, .. } => match of.lists {
-                    0 => !matches!(of.each, Each::Str | Each::Bytes),
+                    0 => !matches!(of.each, Each::Str | Each::Bytes | Each::Stream),
                     lists => lists > MAX_LISTS,
                 },
                 _ => false,

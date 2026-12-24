@@ -17,7 +17,7 @@ use super::lists_handed::{AS_FLOATS, HANDED};
 use super::names::Found;
 use super::noted::NOTED;
 use super::once::either;
-use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
+use super::paths::{END, PAST_START, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
@@ -452,6 +452,7 @@ impl Lowerer<'_> {
             }
             return match name {
                 START => self.start(scope),
+                PAST_START => self.start(scope) + 1,
                 TAKEN => scope.taken.clone(),
                 "eof" => scope.at_end(),
                 "pos" => match scope.ahead_by() {

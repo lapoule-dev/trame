@@ -51,6 +51,7 @@ fn told(arg: &Arg) -> String {
             let items: Vec<String> = items.iter().map(told).collect();
             format!("[{}]", items.join(" "))
         }
+        Arg::Stream { bytes, pos } => format!("{bytes:02x?} at {pos}"),
     }
 }
 

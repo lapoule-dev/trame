@@ -262,7 +262,7 @@ fn value(param: &Param, arg: &Arg<'_>) -> Option<Value> {
         (Arg::Bytes(bytes), _) => Value::Bytes((*bytes).into()),
         (Arg::Str(text), Some(ValueType::Str)) => Value::Text((*text).into()),
         (Arg::Str(_), _) => return None,
-        (Arg::List(_), _) => return None,
+        (Arg::List(_) | Arg::Stream { .. }, _) => return None,
     })
 }
 

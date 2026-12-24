@@ -1,5 +1,5 @@
 //! What a function is handed that is more than a number: bytes, a string,
-//! or a list, of numbers, of those, or of other lists.
+//! a stream, or a list, of numbers, of those, or of other lists.
 //!
 //! What an expression is, Kaitai tells from the description alone, and so
 //! does this module ([`Held`]): from where the function is named, through
@@ -13,6 +13,11 @@
 //!   condition: Kaitai refuses any other. Integers beside floats are
 //!   floats.
 //!
+//! - A stream is one where a plan may read in it (`streams`): `_io`, that of
+//!   another structure, a parameter that is one, and a computed instance
+//!   that is one. What says where it stands says so here (`_io.pos`), and is
+//!   refused where that is.
+//!
 //! A plan has no list. What it hands is a chain of records that it makes
 //! ([`Op::Make`]), one for each element, each saying where the one before is:
 //!
@@ -23,6 +28,8 @@
 //!   not holding. Only one that is handed does, which is known the next
 //!   time everything is written. The array of another structure is asked of
 //!   that structure, as its size is.
+//! - A stream is a record made where the function is named: where it starts,
+//!   how many bytes it has, and where it stands.
 //!
 //! While an array is read, a function is handed the elements that were read
 //! before: Kaitai adds each to the array as it is read.
@@ -43,6 +50,7 @@ use super::floats::{Nature, worked};
 use super::functions::LEVELS;
 use super::names::Found;
 use super::once::either;
+use super::paths::PAST_START;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::{computed, under};
@@ -99,6 +107,12 @@ fn kept_as(place: usize, floats: bool) -> String {
 const NUMBER: Held = Held {
     lists: 0,
     each: Each::Int,
+};
+
+/// A stream.
+const STREAM: Held = Held {
+    lists: 0,
+    each: Each::Stream,
 };
 
 /// What one value or the other is, or the reason why they are nothing that
@@ -178,6 +192,9 @@ impl Lowerer<'_> {
     }
 
     fn look_as(&mut self, ty: usize, expr: &Expr, looks: &mut Looks) -> Result<Held, &'static str> {
+        if self.is_one_stream(ty, expr) {
+            return Ok(STREAM);
+        }
         match expr {
             Expr::Ternary(_, then, other) => {
                 let then = self.looked_as(ty, then, looks)?;
@@ -420,11 +437,27 @@ impl Lowerer<'_> {
         match (of.lists, of.each) {
             (0, Each::Int | Each::Bool) => (self.num(scope, expr), num(0)),
             (0, Each::Float) => (self.real(scope, expr), num(0)),
+            (0, Each::Stream) => (self.stream_told(scope, expr), num(0)),
             _ => {
                 let place = self.placed_as(scope, expr, of);
                 numbers(of, place)
             }
         }
+    }
+
+    /// Where the record is that says a stream: it is made here. The stream
+    /// of a structure that was not read starts at an address that no byte
+    /// has, and so does the record of what may not be worked out.
+    fn stream_told(&mut self, scope: &mut Scope, io: &Expr) -> Num {
+        let mut of = |member: &str| {
+            let member = Expr::Member(Box::new(io.clone()), member.into());
+            self.num(scope, &member)
+        };
+        let (past, size, pos) = (of(PAST_START), of("size"), of("pos"));
+        let (at, count) = (scope.borrow(), scope.borrow());
+        scope.before.push(set(at, past - 1));
+        scope.attempt(record(at, (size, pos), count), [set(at, -1)]);
+        slot(at)
     }
 
     /// Where bytes, a string or a list are that a function is handed, 0 when

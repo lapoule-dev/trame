@@ -15,9 +15,10 @@
 //!   ([`values`](super::values)). What was not read, its `if` not holding,
 //!   is no match, only where it is handed, and so is a string whose bytes
 //!   are not text;
+//! - a stream: its bytes and where it stands in them;
 //! - a list, written, computed or read, of numbers, conditions, floats,
-//!   bytes, strings or lists: an array that is read is one, as far as it was
-//!   read ([`lists_handed`](super::lists_handed));
+//!   bytes, strings, streams or lists: an array that is read is one, as far
+//!   as it was read ([`lists_handed`](super::lists_handed));
 //! - a condition: `true`, `false`, what a comparison or `and`, `or`, `not`
 //!   gives, a field of one bit that has no enum, a parameter that is a
 //!   `bool`, `_io.eof`, and what a computed instance or a member of a

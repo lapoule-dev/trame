@@ -2490,6 +2490,14 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "121"),
     },
+    // What a function is handed: `same` does not look at it.
+    Whole {
+        name: "expr/a stream as a value",
+        seq: "  - {id: z, size: 1, process: same(_io)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2886,13 +2894,6 @@ const LEFT: &[Whole] = &[
         given: ("z", r#""7a""#),
     },
     Whole {
-        name: "expr/a stream as a value",
-        seq: "  - {id: z, size: 1, process: same(_io)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
-    },
-    Whole {
         name: "place of a stream after an instance with no position, in the data",
         seq: r"  - {id: x, type: u1, if: w == 122}
   - {id: z, type: u1, if: v == 22}",
@@ -2968,7 +2969,6 @@ const GAPS: &[&str] = &[
     // be handed is still to be decided, and `same` does not look.
     "read: process/argument that is a structure",
     "read: process/argument that is an array of structures",
-    "read: expr/a stream as a value",
     "read: place of a stream after an instance with no position, in the data",
     // An element of a list of a length that no description says.
     "read: expr/element of a parameter (an array read as many times as a field says, at a place that its type reads)",

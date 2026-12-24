@@ -37,7 +37,7 @@ fn functions() -> Functions {
         .with_type("levels", |_| Ok(Box::new(Levels)))
 }
 
-fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
+pub(super) fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
     Given::Held {
         of: Held {
             lists: of.0,
@@ -48,11 +48,11 @@ fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
     }
 }
 
-const TEXT: (u8, Each) = (0, Each::Str);
-const BYTES: (u8, Each) = (0, Each::Bytes);
+pub(super) const TEXT: (u8, Each) = (0, Each::Str);
+pub(super) const BYTES: (u8, Each) = (0, Each::Bytes);
 
 /// The function handed these, over nothing.
-fn handing(args: impl Into<Vec<Given>>) -> Op {
+pub(super) fn handing(args: impl Into<Vec<Given>>) -> Op {
     let decoder = Decoder::Function {
         name: "told".into(),
         args: args.into(),
@@ -83,7 +83,7 @@ fn agree_with(
 
 /// Both engines give the same answer with the steps of a run, with as many
 /// as it takes and with one fewer. Gives the answer.
-fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
+pub(super) fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
     let program = Program::compile(plan).unwrap();
     let program = program.with_functions(functions());
     let (answer, steps) = agree_with(plan, &program, input, most_steps(input.len()));
@@ -98,7 +98,7 @@ fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
 }
 
 /// What the last function of a run gave.
-fn given(plan: &Plan, input: &[u8]) -> String {
+pub(super) fn given(plan: &Plan, input: &[u8]) -> String {
     let parsed = same(plan, input).expect("no match");
     String::from_utf8(parsed.streams.last().unwrap().bytes.clone()).unwrap()
 }
