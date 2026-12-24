@@ -57,10 +57,23 @@ added to the plan and no engine changes.
   (point 100 replaces this: the bits are carried);
 - **Still refused, by name**: two orders of bits in one byte (the
   documentation calls it undefined), a size on a bit field, bits in
-  a choice inside another or in a repeated choice that starts inside
-  a byte, bits before an instance that an expression needs, an
-  element of repeated bits read again from a place a value decides.
-  Nothing in either repository needs them;
+  a choice inside another, an element of repeated bits read again from
+  a place a value decides. Nothing in either repository needs them. Two
+  more were refused, and are read now: they have a section each below;
 - Noticed and left: a number that is one case of a choice with a
   size is read inside the size, and the rest passed; Kaitai's code
   ignores the size for a case that is a number or bits.
+
+## A choice of bit fields that is repeated
+
+As built in `lower/bits.rs`, to confirm. Each element makes its choice, from
+wherever the one before it ended: one element to a round, and a slot says from
+one round to the next how many bits of the byte are taken, as for a structure
+that ends inside a byte (point 100). A bit field that is repeated alone is
+still read several to a round.
+
+- The array of a choice that starts inside a byte covers that byte, even when
+  its first element passes it.
+- **Corrected on the way**: in a choice that starts inside a byte, the types
+  written after one that starts with a whole byte were read from the wrong
+  place.
