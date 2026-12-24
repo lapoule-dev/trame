@@ -313,7 +313,9 @@ fn places_in_a_stream_are_addresses_of_that_stream() {
         (6, 11, false),
         (7, 12, false),
         (12, 12, false),
-        (10, 9, false),
+        (10, 9, true),
+        (12, 11, true),
+        (6, 12, false),
     ] {
         let plan = whole(pos, end);
         assert_eq!(stop(&plan, b"abCDEF").is_some(), matches, "{pos} {end}");

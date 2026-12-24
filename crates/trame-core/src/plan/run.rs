@@ -1030,18 +1030,20 @@ impl<W: Watch> Machine<'_, W> {
             true => (self.here.start, self.here.end),
             false => (0, self.input.len()),
         };
+        // Past the end there is nothing left, as there is at the end.
+        let from = pos.min(end);
         // In the stream being read, as nearly every place is.
         let place = |value: i64| usize::try_from(value).ok();
-        let near = place(pos).zip(place(end));
+        let near = place(from).zip(place(end));
         let near = near.filter(|(pos, limit)| start <= *pos && pos <= limit && *limit <= last);
         let aside = self.watch.leap();
         let step = match near {
             Some((pos, limit)) => self.op::<S, F>(body, slots, Place { pos, limit, ..at }),
-            None => match self.elsewhere(pos, end) {
+            None => match self.elsewhere(from, end) {
                 Ok(there) => {
                     let outer = std::mem::replace(&mut self.here, there);
                     let view = Place {
-                        pos: pos as usize,
+                        pos: from as usize,
                         limit: end as usize,
                         ..at
                     };
@@ -1052,28 +1054,48 @@ impl<W: Watch> Machine<'_, W> {
                     self.here = outer;
                     step
                 }
-                Err(other) => {
-                    let kept = other.and_then(|other| other.stream);
-                    let made = kept.is_some_and(|index| self.streams.get(index).is_made());
-                    self.fail(at.pos, || {
-                        let field = first_field(body);
-                        match other {
-                            None => Reason::Outside { pos, end, field },
-                            Some(other) => Reason::OutsideAnother {
-                                pos,
-                                end,
-                                stream: other.start as u64..other.end as u64,
-                                made,
-                                field,
-                            },
-                        }
-                    })
-                }
+                Err(other) => self.outside(at.pos, (pos, end), other, body),
             },
+        };
+        let step = match step {
+            // What was asked for past the end is told as it was asked for.
+            Err(Stop::Fail) if from < pos => {
+                self.watch.leap();
+                let other = self.elsewhere(pos, end).err().flatten();
+                self.outside(at.pos, (pos, end), other, body)
+            }
+            step => step,
         };
         self.watch.land(aside, step.is_ok());
         step?;
         Ok(at.pos)
+    }
+
+    /// Fails at `at`: two addresses, in this order, are of no stream of the
+    /// run. `other` is what [`Machine::elsewhere`] gives for them.
+    #[inline(never)]
+    fn outside<T>(
+        &mut self,
+        at: usize,
+        (pos, end): (i64, i64),
+        other: Option<Here>,
+        body: &Op,
+    ) -> Result<T, Stop> {
+        let kept = other.and_then(|other| other.stream);
+        let made = kept.is_some_and(|index| self.streams.get(index).is_made());
+        self.fail(at, || {
+            let field = first_field(body);
+            match other {
+                None => Reason::Outside { pos, end, field },
+                Some(other) => Reason::OutsideAnother {
+                    pos,
+                    end,
+                    stream: other.start as u64..other.end as u64,
+                    made,
+                    field,
+                },
+            }
+        })
     }
 
     /// The stream that two addresses are both of, in this order: any

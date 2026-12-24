@@ -196,8 +196,10 @@ fn compiled_code_reads_the_stream_it_is_in_and_comes_back() {
     };
     for pos in -1..14 {
         for end in -1..14 {
-            let in_stream = 7 <= pos && pos <= end && end <= 11;
-            let in_input = 0 <= pos && pos <= end && end <= 6;
+            // Past the end nothing is left, as there.
+            let from = pos.min(end);
+            let in_stream = 7 <= from && end <= 11;
+            let in_input = 0 <= from && end <= 6;
             let matches = |plan: &Plan| same(plan, b"abCDEF").unwrap().is_some();
             let there = in_stream || in_input;
             for plan in [inside(pos, end), outside(pos, end), whole(pos, end)] {

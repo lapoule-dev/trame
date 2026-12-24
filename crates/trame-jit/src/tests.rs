@@ -1334,13 +1334,16 @@ fn reading_somewhere_else_keeps_its_spans_and_does_not_move() {
     assert_eq!(read(5, prim(Prim::U32Le)), Some(5));
     assert_eq!(read(9, lit(b"123456789")), None);
     assert_eq!(read(10, lit(b"123456789")), Some(10));
-    // 0 <= pos <= end <= the length of the input, or it fails.
+    // Both are 0 or more, and `end` is at most the length of the input, or
+    // it fails. Past `end` nothing is left, as there.
     let placed = |pos: i64, end: i64| found(&one(0, at(pos, end, seq([]))), b"abcde");
-    for (pos, end) in [(0, 0), (0, 5), (5, 5), (2, 2)] {
+    for (pos, end) in [(0, 0), (0, 5), (5, 5), (2, 2), (3, 2), (i64::MAX, 5)] {
         assert_eq!(placed(pos, end), nothing, "{pos} {end}");
     }
+    let past = |body: Op| found(&one(0, at(9, 2, body)), b"abcde");
+    assert_eq!(past(check((Num::Pos * 10 + Num::Left).is(20))), nothing);
+    assert_eq!(past(skip(1)), None);
     let outside = [
-        (3, 2),
         (0, 6),
         (6, 6),
         (-1, 5),

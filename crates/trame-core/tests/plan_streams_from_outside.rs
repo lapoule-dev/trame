@@ -101,10 +101,12 @@ fn two_addresses_of_one_stream_are_read_from_any_other() {
                 let mut here = [seq([]), seq([]), seq([]), seq([])];
                 here[place] = at(pos, end, field(A, skip(Num::Left)));
                 let plan = placed(here);
-                // The one stream that both are of, its end included.
+                // Past the end nothing is left, as there. The one stream
+                // that both are then of, its end included.
+                let pos = pos.min(end);
                 let read = STREAMS.iter().find(|(start, bytes, since)| {
                     let last = start + bytes.len() as i64;
-                    place >= *since && *start <= pos && pos <= end && end <= last
+                    place >= *since && *start <= pos && end <= last
                 });
                 let expected = read.map(|(start, bytes, _)| {
                     let within = (pos - start) as usize..(end - start) as usize;
@@ -141,7 +143,8 @@ fn addresses_of_no_stream_are_told_where_the_run_is() {
             (i64::MIN, i64::MAX),
         ] {
             let mut here = [seq([]), seq([]), seq([]), seq([])];
-            here[place] = at(pos, end, field(B, skip(Num::Left)));
+            // There is one more byte than there are.
+            here[place] = at(pos, end, field(B, skip(Num::Left + 1)));
             let (answer, stopped) = run_explained(&placed(here), INPUT);
             assert_eq!(answer, Ok(None), "{place}: {pos} {end}");
             let mut stopped = stopped.expect("a reason");
@@ -185,7 +188,9 @@ fn bytes_that_were_made_are_read_where_they_stand() {
     assert_eq!(fields(&one(2, body), b"`12."), expected);
 
     // A place past their end is told in those bytes.
-    let past = seq([make(), at(slot(0) + 4, slot(0) + 3, field(B, end()))]);
+    let past = |body| seq([make(), at(slot(0) + 4, slot(0) + 3, field(B, body))]);
+    assert_eq!(fields(&one(2, past(end())), b"`12."), [told(B, 8, "")]);
+    let past = past(skip(1));
     let (answer, stopped) = run_explained(&one(2, past), b"`12.");
     assert_eq!(answer, Ok(None));
     let why = Reason::OutsideAnother {
