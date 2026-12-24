@@ -305,11 +305,9 @@ fn a_condition_is_one_through_what_holds_or_hands_it() {
         "{found}"
     );
     let whole = with_arguments(all, "1", "").replace("said(all[0], all[1])", "said(all)");
-    let found = refused(&whole);
-    assert_eq!(
-        found,
-        ["t::all_flags/x: expr/parameter that is not an integer"]
-    );
+    let found = data(&whole, &[0b1000_0000, b'a', b'b']);
+    let wanted = r#""said":"[true false false false false false false false]|a""#;
+    assert!(found.contains(wanted), "{found}");
     // A structure above, and the first one.
     let source = described(
         "
@@ -448,23 +446,14 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
     for (arg, construct) in [
         ("f", "process/argument that is a structure"),
         ("fs[0]", "process/argument that is a structure"),
-        ("fs", "process/argument that is an array"),
-        ("many", "process/argument that is an array"),
+        ("fs", "process/argument that is an array of structures"),
+        ("[f, f]", "process/argument that is an array of structures"),
+        ("[1, true]", "process/argument that is of several sorts"),
+        ("[many, 1]", "process/argument that is of several sorts"),
+        ("[f.on, \"a\"]", "process/argument that is of several sorts"),
         (
-            "[1, 256]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[f.n]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[true]",
-            "process/argument that is a list of other than bytes",
-        ),
-        (
-            "[\"a\"]",
-            "process/argument that is a list of other than bytes",
+            "f.on ? many : 1",
+            "process/argument that is of several sorts",
         ),
         ("[]", "process/argument that is an empty list"),
         (
@@ -487,10 +476,10 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
         assert_eq!(found, [format!("t/x: {construct}")], "{arg}");
     }
     // Each of those in the way is told.
-    let found = refused(&with_arguments(before, "many, 1, f", ""));
+    let found = refused(&with_arguments(before, "fs, 1, f", ""));
     let expected = [
         "t/x: process/argument that is a structure",
-        "t/x: process/argument that is an array",
+        "t/x: process/argument that is an array of structures",
     ];
     assert_eq!(found, expected);
     // More of them than a function takes.

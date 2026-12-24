@@ -11,6 +11,7 @@ use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
 use super::instances::circular;
+use super::lists_handed::HANDED;
 use super::names::Found;
 use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
@@ -332,6 +333,11 @@ impl Lowerer<'_> {
             && let Some(high) = self.high(scope, base)
         {
             return high;
+        }
+        if name == HANDED
+            && let Some(start) = self.stands_here(scope, base)
+        {
+            return start;
         }
         if let Some(either) = spread(whole) {
             return self.num(scope, &either);

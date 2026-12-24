@@ -586,18 +586,9 @@ impl Lowerer<'_> {
             return self.asked_place(scope, &of);
         }
         match expr {
-            Expr::Name(name) => self.place_named(scope, name),
-            // One or the other: only that one is worked out.
+            Expr::Name(name) => self.place_named(scope, name, Self::place_of),
             Expr::Ternary(cond, then, other) => {
-                let cond = self.num(scope, cond);
-                let cond = once(scope, cond);
-                let then = self.only_when(scope, &cond, |own, scope| own.place_of(scope, then));
-                let refused = cond.clone().is(0);
-                let other =
-                    self.only_when(scope, &refused, |own, scope| own.place_of(scope, other));
-                let start = either(cond.clone(), then.0, other.0);
-                let size = either(cond, then.1, other.1);
-                (once(scope, start), once(scope, size))
+                self.place_either(scope, cond, [then, other], Self::place_of)
             }
             _ => {
                 let recipe = self.recipe(scope, expr);
@@ -606,9 +597,33 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Where the value of a computed instance is: nowhere when its `if`
-    /// does not hold.
-    fn place_named(&mut self, scope: &mut Scope, name: &str) -> Place {
+    /// Where one value or the other is, as `place` says it of each: only
+    /// the one that the condition chooses is worked out.
+    pub(super) fn place_either(
+        &mut self,
+        scope: &mut Scope,
+        cond: &Expr,
+        [then, other]: [&Expr; 2],
+        place: impl Fn(&mut Self, &mut Scope, &Expr) -> Place,
+    ) -> Place {
+        let cond = self.num(scope, cond);
+        let cond = once(scope, cond);
+        let then = self.only_when(scope, &cond, |own, scope| place(own, scope, then));
+        let refused = cond.clone().is(0);
+        let other = self.only_when(scope, &refused, |own, scope| place(own, scope, other));
+        let start = either(cond.clone(), then.0, other.0);
+        let size = either(cond, then.1, other.1);
+        (once(scope, start), once(scope, size))
+    }
+
+    /// Where the value of a computed instance is, as `place` says it of
+    /// what it is computed from: nowhere when its `if` does not hold.
+    pub(super) fn place_named(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+        place: impl Fn(&mut Self, &mut Scope, &Expr) -> Place,
+    ) -> Place {
         let Some((value, cond)) = self.computed_as(scope, name) else {
             return nowhere();
         };
@@ -623,10 +638,10 @@ impl Lowerer<'_> {
             once(scope, holds)
         });
         let place = match holds {
-            None => self.place_of(scope, value),
+            None => place(self, scope, value),
             Some(holds) => {
                 let (start, size) =
-                    self.only_when(scope, &holds, |own, scope| own.place_of(scope, value));
+                    self.only_when(scope, &holds, |own, scope| place(own, scope, value));
                 (once(scope, start * holds), size)
             }
         };
