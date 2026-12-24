@@ -116,8 +116,6 @@ impl Lowerer<'_> {
         self.asked_again(scope, index);
         if scope.tried {
             self.asked_perhaps(scope, index);
-        } else if scope.ahead && !scope.perhaps {
-            scope.done.insert(index);
         }
         slot(kept)
     }
