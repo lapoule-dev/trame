@@ -1871,7 +1871,8 @@ Raised by the decision on what parsing gives (5.9):
       refused by name when it always would. Once a byte begun is
       passed, a structure or an element that asks `_io.eof` before it
       reads is told yes where Kaitai says no, when that byte was the
-      last. No description of the gallery or of the suite meets either;
+      last. No description of the gallery or of the suite meets either
+      (point 100 replaces this: the bits are carried);
     - **Still refused, by name**: two orders of bits in one byte (the
       documentation calls it undefined), a size on a bit field, bits in
       a choice inside another or in a repeated choice that starts inside
@@ -3144,7 +3145,7 @@ Raised by the decision on what parsing gives (5.9):
 
     Raised by the worker in what was there, not changed:
     - `_parent._io.pos` is told as the stream of the parent stood
-      when the child was called;
+      when the child was called (where it stands since, point 100);
     - an argument such as `child(_io.pos)`, on a field that has a
       size, is worked out before the bytes of that size are taken;
       the sample of the guide suggests after, and the suite does not
@@ -4050,7 +4051,8 @@ Raised by the decision on what parsing gives (5.9):
     - what is not bits starts on a byte in a size as it does when it is
       read: `b4`, `u1`, `b4` are 3 bytes, and 2 for Kaitai's compiler (2
       here too since, point 99);
-    - two instances with no position that one field asks for are refused.
+    - two instances with no position that one field asks for are refused
+      (read in turn since, point 100).
 
     **Measured by the worker**: the reports on Kaitai's tests, the gallery,
     the suite and the 303 files of the corpus are the same, byte for byte,
@@ -4241,6 +4243,48 @@ Raised by the decision on what parsing gives (5.9):
     - an instance that depends on where the stream is, and that these
       arguments may be the first to ask for, is refused by name where it is
       not known which of two moments comes first.
+100. **Bits, streams and instances with no position, from one structure to
+    the other (5.2, points 51, 65 and 93).** As built, to confirm; no engine
+    changed.
+    - The bits left of a byte stay with the stream, as in Kaitai: a
+      structure that shares it starts with them, and leaves its own. The
+      rule of a type is written once for each count of bits taken where it
+      starts. This replaces what point 51 says of where trame differs.
+    - An instance with neither `pos` nor `io` is read where Kaitai reads it
+      in more cases: several that one field asks for, in the order in which
+      its expressions do; beside part of a byte that it passes; in a
+      structure that is the last thing read of the stream it shares.
+    - `_parent._io.pos` and `_root._io.eof`, asked by a structure that reads
+      from the same stream, say where it is then: they said where it was
+      when the structure began. `xs[i]._io.pos` is told.
+    - A choice with a size and no case for the value is all the bytes
+      counted, its terminator and its padding too; with a terminator and no
+      size it reads nothing.
+    - A string is never a constant that its encoding cannot write, where the
+      description was refused.
+
+    Chosen by the worker, to confirm: an element that is not there is no
+    match, whichever stream it reads from; `_parent._io.pos` in a type read
+    in the same stream under a `parent` key is refused.
+
+    **Still refused, by name**: `repeat-until` over structures that may take
+    less than a byte; an element read again that shares a byte with the one
+    before; `_io.pos` once an instance has moved the stream; an instance
+    with no position that starts with bits after part of a byte, that a
+    field which may not ask asks for, or of a structure that is repeated or
+    has others after it; the stream of one type of a choice with no bytes of
+    its own; where a stream above stands, in a type that is read both in
+    that stream and in bytes of its own; an order against a constant that
+    the encoding cannot write.
+
+    **Left, a wrong value**: a computed instance `_io.pos` of a structure
+    with no size, first asked for by a field of another structure once more
+    was read, is in a plan where its structure ended, and in Kaitai where
+    the stream is. The data says that it is not known.
+
+    **Measured by the worker**, for this point and the two before: all 1405
+    asserts of the suite hold, where 1402 did, and 316 specifications pass,
+    where 315 did; the report on the corpus is the same.
 
 ## 15. References
 
