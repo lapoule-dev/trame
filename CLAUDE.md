@@ -36,6 +36,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
 | What Kaitai implements and uses is implemented, documented or not (2026-12-23) | 5.2 |
 | An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | 14, point 84 |
+| A function in Rust is handed a structure as its data, as in the JSON, an array of them as their list, a stream as its bytes and the current position (2026-12-24) | 14, point 106 |
 | A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
 | The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
 | The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
