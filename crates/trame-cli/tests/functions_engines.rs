@@ -473,6 +473,25 @@ fn a_function_is_handed_lists_that_are_read_or_made() {
         ("[two, u][1]", "List([Int(300), Int(301)])"),
         ("[[300 / (n - 1)], u][1]", "List([Int(300), Int(301)])"),
         ("[1, 256]", "List([Int(1), Int(256)])"),
+        ("[].as<u2[]>", "List([])"),
+        ("[].as<bytes>", "Bytes([])"),
+        ("n == 2 ? [].as<u2[]> : u", "List([])"),
+        (
+            "n == 3 ? [].as<f4[]> : f",
+            "List([Float(1.5), Float(-2.0)])",
+        ),
+        (
+            "n == 3 ? [].as<bool[]> : b",
+            "List([Bool(true), Bool(false), Bool(true)])",
+        ),
+        (
+            "[[].as<str[]>, [\"a\"]]",
+            "List([List([]), List([Str('a')])])",
+        ),
+        (
+            "[[].as<bytes[]>, d]",
+            "List([List([]), List([Bytes([97, 98]), Bytes([97, 100])])])",
+        ),
         ("[n, 1.5]", "List([Float(2.0), Float(1.5)])"),
         ("[n == 2, b[1]]", "List([Bool(true), Bool(false)])"),
         (
@@ -618,6 +637,27 @@ fn refused(source: &str) -> String {
     };
     let parser = Parser::new_with(&library, &[], Engine::Reference, &functions());
     parser.map(|_| ()).expect_err(source).to_string()
+}
+
+/// Nothing says what a list of nothing holds, but a type that it is seen as.
+#[test]
+fn a_list_of_nothing_that_is_not_cast_is_refused() {
+    for arg in ["[]", "n == 1 ? [] : []", "[[], [n]]", "none", "[none]"] {
+        let source = format!(
+            "
+meta: {{id: t, ks-opaque-types: true}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: x, type: 'said({arg})'}}
+instances:
+  none: {{value: '[]'}}"
+        );
+        let said = refused(&source);
+        assert!(
+            said.contains("t/x: type/argument that is an empty list"),
+            "{arg}: {said}"
+        );
+    }
 }
 
 /// What is looked at to say what is handed is bounded, whatever the

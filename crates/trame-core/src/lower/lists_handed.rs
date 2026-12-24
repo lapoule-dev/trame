@@ -36,6 +36,7 @@ use crate::plan::{Each, Held, MAX_LISTS, Num, Op};
 use super::Lowerer;
 use super::arrays::{Array, Pick, Stage};
 use super::cases::once;
+use super::casts::Cast;
 use super::compared::MAX_PIECES;
 use super::fields::sort;
 use super::floats::Nature;
@@ -255,6 +256,7 @@ impl Lowerer<'_> {
         }
         let bytes = match self.seen_as(ty, list) {
             Some(written) => written == "bytes",
+            None if items.is_empty() => return Err(EMPTY),
             None => (items.iter()).all(|item| self.is_one_byte(ty, item, looks)),
         };
         let mut all = None;
@@ -265,18 +267,43 @@ impl Lowerer<'_> {
             };
             all = Some(all.map_or(Ok(one), |all| alike(all, one))?);
         }
-        let all = all.ok_or(EMPTY)?;
-        match all.lists {
-            _ if bytes => Ok(Held {
+        if bytes {
+            return Ok(Held {
                 lists: 0,
                 each: Each::Bytes,
-            }),
+            });
+        }
+        let all = match all {
+            Some(all) => all,
+            None => self.none_of(ty, list)?,
+        };
+        match all.lists {
             MAX_LISTS.. => Err(DEEP),
             lists => Ok(Held {
                 lists: lists + 1,
                 ..all
             }),
         }
+    }
+
+    /// What the items would be of a list that has none: only one that is
+    /// seen as an array says it.
+    fn none_of(&self, ty: usize, list: &Expr) -> Result<Held, &'static str> {
+        let seen_as = self.seen_as(ty, list);
+        let of = seen_as.and_then(|of| of.strip_suffix("[]")).ok_or(EMPTY)?;
+        let each = match self.cast(ty, of) {
+            Cast::Integer { .. } => Each::Int,
+            Cast::Other(of) => match of.as_str() {
+                "bits" => Each::Int,
+                "a float" => Each::Float,
+                "bool" => Each::Bool,
+                "a string" => Each::Str,
+                "bytes" => Each::Bytes,
+                _ => return Err(STRUCTURES),
+            },
+            _ => return Err(STRUCTURES),
+        };
+        Ok(Held { lists: 0, each })
     }
 
     /// What an element is of an array, of a list or of bytes.
