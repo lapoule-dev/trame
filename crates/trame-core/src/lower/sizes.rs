@@ -32,6 +32,7 @@ use crate::plan::Num;
 use crate::plan::build::num;
 use crate::prim::Prim;
 
+use super::cases::may_stand;
 use super::casts::seen;
 use super::paths::chain;
 use super::scope::Scope;
@@ -193,6 +194,8 @@ impl<'a> Lowerer<'a> {
         };
         let mut types = 0;
         let one = match (&attr.extent, &attr.what) {
+            // A number that it may be has a size of its own.
+            (Some(_), What::Switch(_)) if may_stand(attr) => return None,
             (Some(Extent::Sized { size, .. }), _) => match size {
                 Size::Bytes(len) => fixed(len)?.checked_mul(8)?,
                 Size::ToEnd => return None,

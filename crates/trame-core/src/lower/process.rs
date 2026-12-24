@@ -14,7 +14,8 @@
 //!
 //! - `xor(key)`: a number is one byte. A list of constant bytes, or bytes
 //!   read before in the same structure, are used in turn and again from
-//!   the first.
+//!   the first. So are a list of bytes one of which is worked out, and
+//!   the one of two keys that a condition takes: `keys` says how.
 //! - `rol(n)` and `ror(n)`: each byte rotated by `n` bits to the left or to
 //!   the right.
 //! - `zlib`: one stream, at the start of the bytes.
@@ -107,7 +108,12 @@ impl Lowerer<'_> {
                 What::Str { .. } => Some("a string"),
                 What::Number(_) | What::Bits { .. } => Some("a number"),
                 What::Text(_) => Some("text"),
-                What::Switch(choice) => choice.cases.iter().find_map(|(_, what)| other(what)),
+                // A number of a choice is not of the bytes decoded.
+                What::Switch(choice) => {
+                    let cases = choice.cases.iter().map(|(_, what)| what);
+                    let number = |what: &&What| matches!(what, What::Number(_) | What::Bits { .. });
+                    cases.filter(|what| !number(what)).find_map(other)
+                }
                 _ => None,
             }
         }
@@ -233,10 +239,15 @@ impl Lowerer<'_> {
             Process::Custom { name, args } => {
                 return self.function(scope, name, args, passes, before);
             }
-            Process::Xor(key) => match self.bytes_of(scope, key) {
-                Some(decoder) => return decoder,
-                None => key,
-            },
+            Process::Xor(key) => {
+                if let Some(decoder) = self.made_key(scope, key, &passes, before) {
+                    return decoder;
+                }
+                match self.bytes_of(scope, key) {
+                    Some(decoder) => return decoder,
+                    None => key,
+                }
+            }
             Process::Rol(by) | Process::Ror(by) => by,
         };
         let mut value = self.num(scope, key);

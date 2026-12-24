@@ -1060,7 +1060,6 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         ("kind.as<f8be>", "expr/cast to a float"),
         ("raw.as<str>", "expr/cast to a string"),
         ("pair.as<bytes>", "expr/cast to bytes"),
-        ("[kind, 66].as<bytes>.length", "expr/cast to bytes"),
         ("items.as<bytes> == [1, 2] ? 1 : 2", "expr/cast to bytes"),
         ("items.as<bytes>[0]", "expr/cast to bytes"),
         ("body.as<struct>.a", "expr/cast to struct"),

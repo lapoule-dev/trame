@@ -367,7 +367,7 @@ seq:
     type:
       switch-on: kind.to_i
       cases:
-        kind.to_i: u1
+        'kind == kind ? 1 : 2': u1
 ";
     let dir = directory("refused", &[("t.ksy", refused.as_bytes())]);
     let description = dir.join("t.ksy");
@@ -376,8 +376,8 @@ seq:
         assert_eq!((code, out.as_str()), (Some(2), ""), "{command}");
         let expected = "\
 trame: not said by a plan yet:
+  t/body: encoding/KOI8-U
   t/body: encoding/KOI8-U for a string that is measured
-  t/body: switch/case that is not a constant
 ";
         assert_eq!(err, expected, "{command}");
         let (code, out, err) = run(&[command, "/nowhere/at/all.ksy", &png]);

@@ -1041,7 +1041,7 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
             "process/key of no byte",
         ),
         (
-            "    size: 1\n    process: xor([raw, 1])",
+            "    size: 1\n    process: xor([ended, 1])",
             "process/key that is a list of other than bytes",
         ),
         (

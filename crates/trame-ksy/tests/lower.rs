@@ -521,7 +521,7 @@ enums:
     // No case and no default: nothing is read, or the bytes counted.
     assert_eq!(
         read(&plan, b"\x01\0\x7fxy"),
-        "5: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..5"
+        "4: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..4"
     );
     assert_eq!(
         read(&plan, b"\x02\x01ab1234xyz"),
@@ -3387,16 +3387,8 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "expr/a number compared with a string",
         ),
         (
-            "    type:\n      switch-on: n\n      cases:\n        n: u1",
-            "switch/case that is not a constant",
-        ),
-        (
-            "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        text: u1",
-            "switch/case that is not a constant",
-        ),
-        (
             "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        1: u1",
-            "switch/case that is not a constant",
+            "expr/a string compared with no constant",
         ),
         (
             "    type:\n      switch-on: n\n      cases:\n        1: str",

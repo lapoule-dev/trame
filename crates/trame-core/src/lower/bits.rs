@@ -24,6 +24,7 @@ use crate::plan::{Num, Op};
 use crate::prim::Order;
 
 use super::arrays::Array;
+use super::cases::as_it_stands;
 use super::divisions::divides;
 use super::fields::{nothing, sort};
 use super::numbers::reads_here;
@@ -683,7 +684,7 @@ impl<'a> Lowerer<'a> {
         if before.inside() && before.order != Some(order) {
             self.refuse(scope, "bits/two orders in one byte");
         }
-        if attr.extent.is_some() {
+        if attr.extent.is_some() && !as_it_stands(attr, what) {
             self.refuse(scope, "bits/with a size");
         }
         Some(Run {
@@ -786,12 +787,17 @@ impl<'a> Lowerer<'a> {
                     let body = Op::Seq(self.elements(scope, attr, repeat, of(what, run, 0)));
                     match key {
                         None => default = Some(body),
-                        Some(Some(key)) => cases.push(case(key, body)),
-                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
+                        Some(key) => cases.push(case(key, body)),
                     }
                 }
-                // An element that reads nothing is no round.
+                // An element that reads nothing is no round. One that has a
+                // size is bytes where no case is the one.
                 let none = match repeat {
+                    _ if default.is_some() => fail(),
+                    _ if attr.extent.is_some() => {
+                        let bytes = of(&What::Bytes, None, 0);
+                        Op::Seq(self.elements(scope, attr, repeat, bytes))
+                    }
                     Repeat::Times(_) => field(id, times(count.clone(), nothing())),
                     Repeat::ToEnd => field(id, end()),
                     Repeat::Until(_) | Repeat::Many { .. } => fail(),

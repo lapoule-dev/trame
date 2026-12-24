@@ -138,8 +138,7 @@ impl<'a> Lowerer<'a> {
                     let body = self.seq(&mut scope, ty);
                     match key {
                         None => default = Some(Box::new(body)),
-                        Some(Some(value)) => cases.push(case(value, body)),
-                        Some(None) => self.refuse(&scope, "switch/case that is not a constant"),
+                        Some(value) => cases.push(case(value, body)),
                     }
                 }
                 // Which order it was is not known after it.

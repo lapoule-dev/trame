@@ -24,11 +24,17 @@ impl Lowerer<'_> {
     pub(super) fn written_out(&mut self, scope: &mut Scope, items: &[Expr], at: &Expr) -> Num {
         let at = self.num(scope, at);
         let items: Vec<Num> = items.iter().map(|item| self.num(scope, item)).collect();
-        let within = at.clone().at_least(0) & at.clone().below(items.len() as i64);
-        scope.demand(within, Vec::new());
-        let asked = |(place, item): (usize, Num)| item * at.clone().is(place as i64);
-        sum(items.into_iter().enumerate().map(asked).collect())
+        at_place(scope, items, at)
     }
+}
+
+/// The one of these numbers that is at a place, whose 64 bits it keeps
+/// whatever they stand for. It is no match where there is none.
+pub(super) fn at_place(scope: &mut Scope, items: Vec<Num>, at: Num) -> Num {
+    let within = at.clone().at_least(0) & at.clone().below(items.len() as i64);
+    scope.demand(within, Vec::new());
+    let asked = |(place, item): (usize, Num)| item * at.clone().is(place as i64);
+    sum(items.into_iter().enumerate().map(asked).collect())
 }
 
 /// The sum of numbers, by halves: a plan nests a number only so deep, and

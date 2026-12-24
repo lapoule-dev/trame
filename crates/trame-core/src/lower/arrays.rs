@@ -295,6 +295,9 @@ impl<'a> Lowerer<'a> {
                 return self.of_parameter(scope, whole);
             }
             _ => {
+                if let Some(value) = self.of_named_choice(scope, whole) {
+                    return value;
+                }
                 // So may a structure that a field holds.
                 let held = (fixed && handed_whole(base)).then(|| self.held_by(scope, whole));
                 if let Some(value) = held.flatten() {

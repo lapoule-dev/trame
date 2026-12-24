@@ -395,7 +395,7 @@ impl<'a, S: Source> Values<'a, S> {
                 let past = element.and_then(|element| {
                     // Every field starts where the one before it ended.
                     let goes_on = stand.bits_left && goes_on(spans, element);
-                    let start = starts(spans, element, attr)?;
+                    let start = taken_from(spans, element, attr)?.start;
                     let after = start == stand.at - u64::from(goes_on);
                     (after || !follows).then_some(element)
                 });
@@ -444,10 +444,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where a stream stands once a field is read from it, that is no
     /// structure which shares it.
     fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
-        let end = match held.attr.process {
-            Some(_) => spans.decoded_from(at).map(|from| from.end),
-            None => Some(spans.range(at).end),
-        };
+        let end = taken_from(spans, at, held.attr).map(|from| from.end);
         let (Some(mut end), Some(field)) = (end, spans.field(at)) else {
             return Err(asked_when("pos"));
         };
@@ -459,7 +456,7 @@ impl<'a, S: Source> Values<'a, S> {
         // the stream ended first.
         let text = match (&field.reading, &held.attr.extent) {
             (Reading::Text { encoding, .. }, _) => encoding.as_deref(),
-            (_, Some(Extent::Terminated(_))) => None,
+            (_, Some(Extent::Terminated(_))) if !is_number(&field.reading) => None,
             _ => {
                 return Ok(Stand { at: end, bits_left });
             }
@@ -525,11 +522,18 @@ enum Part<'a> {
     Elements(At, usize, Holding<'a>),
 }
 
-/// The address where a field starts, in the stream it is read from.
-fn starts(spans: &Spans, at: At, attr: &Attr) -> Option<u64> {
+/// Whether a field is a number or bits. One that a choice takes stands by
+/// itself in its stream, whatever is said of the bytes of its field.
+fn is_number(reading: &Reading) -> bool {
+    matches!(reading, Reading::Number(_) | Reading::Bits { .. })
+}
+
+/// The addresses that a field takes, in the stream it is read from.
+fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>> {
+    let number = (spans.field(at)).is_some_and(|field| is_number(&field.reading));
     match attr.process {
-        Some(_) => Some(spans.decoded_from(at)?.start),
-        None => Some(spans.range(at).start),
+        Some(_) if !number => spans.decoded_from(at),
+        _ => Some(spans.range(at)),
     }
 }
 

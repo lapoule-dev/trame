@@ -16,7 +16,7 @@ use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
-use super::streams::spread;
+use super::sides::spread;
 use super::unsigned::HIGH;
 
 impl Lowerer<'_> {
@@ -77,6 +77,10 @@ impl Lowerer<'_> {
         if let Some(float) = self.float(scope, expr) {
             return float;
         }
+        // A member is told apart below: a name may be of the value itself.
+        if let (Expr::Index(..) | Expr::Call(..), Some(either)) = (expr, spread(expr)) {
+            return self.num(scope, &either);
+        }
         match expr {
             Expr::Int(value) => match word(*value) {
                 Some(value) => num(value),
@@ -100,10 +104,15 @@ impl Lowerer<'_> {
                     UnOp::Not => inner.is(0),
                 }
             }
-            Expr::Binary(op, a, b) => match self.on_texts(scope, *op, a, b) {
-                Some(value) => value,
-                None => self.binary(scope, *op, a, b),
-            },
+            Expr::Binary(op, a, b) => {
+                if let Some(value) = self.lists_compared(scope, *op, a, b) {
+                    return value;
+                }
+                match self.on_texts(scope, *op, a, b) {
+                    Some(value) => value,
+                    None => self.binary(scope, *op, a, b),
+                }
+            }
             // One or the other without a branch: the condition is 0 or 1.
             Expr::Ternary(cond, then, other) => {
                 let cond = self.num(scope, cond);
@@ -119,10 +128,13 @@ impl Lowerer<'_> {
                 either(cond, then, other)
             }
             Expr::Member(base, name) => self.member(scope, expr, base, name),
-            Expr::Call(base, name, args) => match self.call_on_text(scope, base, name, args) {
-                Some(value) => value,
-                None => self.bad(scope, format!("expr/method: {name}")),
-            },
+            Expr::Call(base, name, args) => {
+                let value = match (name.as_str(), &args[..]) {
+                    ("index_of", [wanted]) => self.index_of(scope, base, wanted),
+                    _ => self.call_on_text(scope, base, name, args),
+                };
+                value.unwrap_or_else(|| self.bad(scope, format!("expr/method: {name}")))
+            }
             Expr::Index(base, index) => match self.byte_of(scope, base, index) {
                 Some(value) => value,
                 None => self.element_of(scope, expr),

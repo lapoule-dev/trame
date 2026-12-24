@@ -10,6 +10,7 @@ use crate::prim::Kind;
 
 use super::bits::Bits;
 use super::bytes::{cut, measured, text, up_to};
+use super::cases::as_it_stands;
 use super::floats::widened;
 use super::instances::Away;
 use super::numbers::word;
@@ -312,7 +313,11 @@ impl<'a> Lowerer<'a> {
                     (_, None) => return vec![self.no(scope, "type/number with no byte order")],
                 };
                 let id = self.field(scope, attr, Reading::Number(prim));
-                self.fitted(scope, attr, id, Vec::new(), Op::Prim { prim, into: value })
+                let read = Op::Prim { prim, into: value };
+                match as_it_stands(attr, what) {
+                    true => vec![field(id, read)],
+                    false => self.fitted(scope, attr, id, Vec::new(), read),
+                }
             }
             What::Bytes if decodes(attr) => {
                 let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
@@ -363,8 +368,7 @@ impl<'a> Lowerer<'a> {
                     let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
-                        Some(Some(key)) => cases.push(case(key, body)),
-                        Some(None) => self.refuse(scope, "switch/case that is not a constant"),
+                        Some(key) => cases.push(case(key, body)),
                     }
                 }
                 // No case for the number and no default: bytes that were

@@ -1193,19 +1193,10 @@ fn an_element_of_an_array_of_floats_is_a_float() {
             );
         }
     }
-    // The array itself is still no value, and its least and its greatest
-    // element are refused by name.
+    // The array itself is still no value.
     assert_eq!(
         refused(&listed("f8", "reals")),
         ["t/body: expr/an array as a value"]
-    );
-    assert_eq!(
-        refused(&listed("f8", "reals.min.to_i")),
-        ["t/body: expr/array: min of floats"]
-    );
-    assert_eq!(
-        refused(&listed("f8", "reals.max.to_i")),
-        ["t/body: expr/array: max of floats"]
     );
 }
 
@@ -1671,7 +1662,6 @@ seq:
         "    type: u1\n    repeat: expr\n    repeat-expr: real",
         "    type: u1\n    repeat: expr\n    repeat-expr: real * 2",
         "    type: u1\n    repeat: until\n    repeat-until: real",
-        "    type:\n      switch-on: real\n      cases:\n        1: u1",
         "    type: u1\n    valid:\n      expr: real",
     ] {
         assert_eq!(
@@ -1761,14 +1751,6 @@ fn what_is_not_done_with_a_float_is_refused_by_name() {
         ("real.floor", "expr/method: floor"),
         ("real.to_s.length", "expr/method: to_s"),
         ("n.as<f8>.to_i", "expr/cast to a float"),
-        (
-            "[1.5, real][n].to_i",
-            "expr/element of a list of floats written out",
-        ),
-        (
-            "[1.5, 2.5].first.to_i",
-            "expr/element of a list of floats written out",
-        ),
         ("[1.5, 2.5][n]", "expr/a float where an integer is wanted"),
         (
             r#"real == "a" ? 1 : 0"#,

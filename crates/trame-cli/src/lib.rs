@@ -1137,7 +1137,7 @@ seq:
     type:
       switch-on: kind.to_i
       cases:
-        kind.to_i: u1
+        'kind == kind ? 1 : 2': u1
 instances:
   far:
     pos: 0
@@ -1154,15 +1154,15 @@ instances:
             };
             let expected = "\
 not said by a plan yet:
-  t/body: encoding/KOI8-U for a string that is measured
-  t/body: switch/case that is not a constant";
+  t/body: encoding/KOI8-U
+  t/body: encoding/KOI8-U for a string that is measured";
             assert_eq!(error.to_string(), expected);
             assert!(matches!(error, Error::Refused(constructs) if constructs.len() == 2));
         }
         // An instance that a plan cannot read is left unread, and said to
         // be.
         let source = source
-            .replace("kind.to_i: u1", "1: u1")
+            .replace("'kind == kind ? 1 : 2'", "1")
             .replace("kind.to_i", "kind")
             .replace("type: str", "type: u1");
         let source = source.replace("    size: 1\n    encoding: KOI8-U\n", "");

@@ -5,7 +5,7 @@
 
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::{Extent, Library, Size, What};
+use trame_core::model::{Library, What};
 use trame_core::plan::build::{
     also, case, field, peek, seq, set, skip, slot, switch, switch_or, times,
 };
@@ -910,13 +910,6 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
     };
     outer.cases[1].1 = inner;
     assert_eq!(refusals(&nested), ["t/x: bits/in a choice inside another"]);
-    let mut sized = library(&of(&format!("{choice}{repeated}")));
-    sized.roots[0].seq[1].extent = Some(Extent::Sized {
-        size: Size::ToEnd,
-        terminator: None,
-        pad_right: None,
-    });
-    assert_eq!(refusals(&sized), ["t/x: bits/with a size"]);
 }
 
 #[test]
