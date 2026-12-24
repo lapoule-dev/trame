@@ -2,41 +2,17 @@
 //! numbers that a rule keeps for it. The plans are run on bytes by the
 //! reference engine.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_AGAIN, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_AGAIN, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, Rule, most_steps, run_bounded};
+use trame_core::plan::{Rule, most_steps, run_bounded};
 use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap())
-}
+use trame_testing::lowering::{found, library, refused};
 
 /// The plan of a description, once nothing is left unread.
 fn lowered(source: &str) -> Lowered {
     let lowered = lower(&library(source)).unwrap_or_else(|refused| panic!("{refused:?}"));
     assert_eq!(lowered.unread, [""; 0], "{:?}", lowered.why_unread);
     lowered
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// The data of these bytes, then each instance left out; `no match` when
-/// they do not match.
-fn found(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
 }
 
 /// How many steps reading these bytes takes.

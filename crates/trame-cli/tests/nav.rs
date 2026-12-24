@@ -6,33 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_testing::engines::{agreed, parsers};
+use trame_testing::inputs::words;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL
-        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// The data of these bytes, which every engine gives: nothing when they do
-/// not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
-}
 
 /// What `trame parse` and `trame check` print for a file, with the code
 /// each ends with: the same under every engine.
@@ -248,22 +225,6 @@ seq:
     valid:
       max: '\"P1\"'
 ";
-
-/// Every string of bytes over these, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
-}
 
 #[test]
 fn every_engine_orders_bytes_and_strings_the_same() {

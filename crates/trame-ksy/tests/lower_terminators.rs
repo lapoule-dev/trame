@@ -4,18 +4,10 @@
 //! bytes.
 
 use trame_core::json::json;
-use trame_core::lower::{Cut, Ender, Lowered, Reading, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Cut, Ender, Lowered, Reading};
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn lowered(source: &str) -> Lowered {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    lower(&library).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
+use trame_testing::inputs::words;
+use trame_testing::lowering::{described, lowered};
 
 /// The data a plan finds in these bytes.
 fn data_of(lowered: &Lowered, input: &[u8]) -> String {
@@ -42,11 +34,6 @@ fn spans(lowered: &Lowered, input: &[u8]) -> String {
 /// The data a description finds in these bytes.
 fn data(source: &str, input: &[u8]) -> String {
     data_of(&lowered(source), input)
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
 }
 
 /// A field `x` with these keys, then a field `same` that is read only when
@@ -79,22 +66,6 @@ fn hex(bytes: &[u8]) -> String {
 /// A list of bytes as an expression writes it.
 fn list(bytes: &[u8]) -> String {
     format!("{bytes:?}")
-}
-
-/// Every word over these letters, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
 }
 
 #[test]

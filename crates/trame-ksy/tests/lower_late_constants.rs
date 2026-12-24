@@ -5,27 +5,8 @@
 //! structure that is read after: the rule above reads itself ahead to hand
 //! the answer, and is told which constants the value is compared with.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
-use trame_core::model::Library;
-use trame_core::plan;
-use trame_ksy::import::import;
-
-fn lowered(source: &str) -> Lowered {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    lower(&library).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-/// The data a plan finds in these bytes, or `no match`.
-fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
-    }
-}
+use trame_core::lower::Lowered;
+use trame_testing::lowering::{data_of, lowered};
 
 /// A structure that is read first, with these fields after its one byte:
 /// each may ask the structure above for what `holder` reads, which is read

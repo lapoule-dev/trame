@@ -5,40 +5,17 @@
 //! of a field that follows, or as a field that is read only when a
 //! condition holds.
 
-use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_KEPT, lower};
 use trame_core::model::{Library, Repeat};
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
+use trame_testing::inputs::words;
+use trame_testing::lowering::{data_of, library, lowered, refused};
 
 /// What is refused of a library, or `lowered`.
 fn refused_of(library: &Library) -> Vec<String> {
     match lower(library) {
         Ok(_) => vec!["lowered".into()],
         Err(refused) => refused.iter().map(ToString::to_string).collect(),
-    }
-}
-
-fn refused(source: &str) -> Vec<String> {
-    refused_of(&library(source))
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-/// The data a plan finds in these bytes, or `no match`.
-fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
     }
 }
 
@@ -71,22 +48,6 @@ fn holds(fields: &str, cond: &str, input: &[u8]) -> Option<bool> {
     let source = format!("meta:\n  id: t\n  endian: le\n{rest}");
     let data = data_of(&lowered(&source), input);
     (data != "no match").then(|| data.contains("\"same\""))
-}
-
-/// Every word over these letters, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
 }
 
 /// A count, and as many elements of a type.

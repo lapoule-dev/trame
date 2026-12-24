@@ -4,24 +4,13 @@
 //! reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::{Library, Process};
+use trame_core::lower::{Unsupported, lower};
+use trame_core::model::Process;
 use trame_core::plan::build::{decode, field, num, skip, sub};
 use trame_core::plan::{
     self, Arg, Decoder, Error, Functions, Given, MAX_ARGS, Num, Op, Reason, Undecoded,
 };
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
-}
+use trame_testing::lowering::{described, library, lowered};
 
 fn refused(source: &str) -> Vec<String> {
     match lower(&library(source)) {
@@ -32,11 +21,6 @@ fn refused(source: &str) -> Vec<String> {
             .collect(),
         Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
     }
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
 }
 
 /// An argument, as the text that a function was handed it.

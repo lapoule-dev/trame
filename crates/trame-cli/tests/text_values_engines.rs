@@ -5,64 +5,14 @@
 use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL
-        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// The data of these bytes, which every engine gives: nothing when they do
-/// not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
-}
-
-/// A description whose first type is `t`, little-endian, with strings in
-/// an encoding.
-fn described_in(encoding: &str, rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: {encoding}\n{rest}")
-}
-
-/// Every word over these letters, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
-}
+use trame_testing::engines::{agreed, parsers};
+use trame_testing::files::sample;
+use trame_testing::inputs::words;
+use trame_testing::lowering::described_in;
 
 /// So many bytes of filler as the data writes them.
 fn filler(count: u8) -> String {
     format!("\"{}\"", "ee".repeat(count.into()))
-}
-
-fn sample(name: &str) -> Vec<u8> {
-    let path = format!(
-        "{}/../trame-core/tests/data/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(path).unwrap()
 }
 
 #[test]

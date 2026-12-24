@@ -5,6 +5,7 @@
 use trame_cli::{Arg, Engine, Found, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::engines::agreed;
 
 /// What a function was handed, as text: `said` gives it in place of the
 /// bytes that it decodes, and the type `said`, which has no byte, is it.
@@ -35,17 +36,6 @@ fn parsers(source: &str) -> [Parser; 3] {
         let parser = Parser::new_with(&library, &[], engine, &functions);
         parser.unwrap_or_else(|error| panic!("{error}\n{source}"))
     })
-}
-
-/// Whether these bytes match, which every engine says, with the same data.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
 }
 
 /// What reads `x` as a number in the radix `r` and compares it with `n`:

@@ -10,40 +10,9 @@
 use std::path::Path;
 
 use trame_core::encoding::Encoding;
-use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_WRITINGS, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Lowered, MAX_WRITINGS};
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// What a description finds in these bytes: the data, or `no match` when
-/// they are not what it says.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(&lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
-    }
-}
+use trame_testing::lowering::{lowered, read, refused};
 
 /// A string of some bytes in an encoding, held to what `valid` says.
 fn held(size: usize, encoding: &str, valid: &str) -> String {

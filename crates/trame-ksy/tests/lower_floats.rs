@@ -2,30 +2,13 @@
 //! plan and read by the reference engine.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
 use trame_ksy::load::load;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap())
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}\n{source}")
-    })
-}
-
-fn refused(source: &str) -> Vec<String> {
-    let all = lower(&library(source)).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
-}
+use trame_testing::files::kaitai;
+use trame_testing::lowering::{lowered, refused};
 
 /// The data of an input that a description matches whole; or that it does
 /// not match.
@@ -1920,16 +1903,6 @@ seq:
     size: (real + real).to_i
 ";
     assert_eq!(ops(&lowered(named)).matches("FromSingle").count(), 1);
-}
-
-/// Kaitai's own suite, when its submodule is there.
-fn kaitai() -> Option<PathBuf> {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("formats").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return None;
-    }
-    Some(suite)
 }
 
 #[test]

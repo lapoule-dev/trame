@@ -2,7 +2,6 @@
 
 use std::thread;
 
-use trame_core::expr::{Expr, parse};
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
@@ -12,6 +11,7 @@ use trame_core::model::{
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
+use trame_testing::model::expr;
 
 fn ty(id: &str) -> Type {
     Type {
@@ -35,10 +35,6 @@ fn path(written: &str) -> Vec<String> {
     written.split("::").map(str::to_string).collect()
 }
 
-fn e(text: &str) -> Expr {
-    parse(text).unwrap()
-}
-
 fn attr(what: What) -> Attr {
     Attr::new(what)
 }
@@ -53,7 +49,7 @@ fn user(name: &str) -> Attr {
 /// A field whose only expression is this condition.
 fn when(cond: &str) -> Attr {
     Attr {
-        cond: Some(e(cond)),
+        cond: Some(expr(cond)),
         ..attr(What::Bytes)
     }
 }
@@ -62,7 +58,7 @@ fn value(id: &str, text: &str) -> Instance {
     Instance {
         id: id.into(),
         body: InstanceBody::Value {
-            value: e(text),
+            value: expr(text),
             enum_name: None,
             cond: None,
             evidence: None,
@@ -115,8 +111,8 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
             ..attr(What::Bytes)
         },
         attr(What::Switch(Switch {
-            on: e("far::one"),
-            cases: vec![(Some(e("a::shade::one")), user("b").what)],
+            on: expr("far::one"),
+            cases: vec![(Some(expr("a::shade::one")), user("b").what)],
         })),
     ];
     let mut read = user("b");
@@ -125,7 +121,7 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
         Instance {
             id: "i".into(),
             body: InstanceBody::Read {
-                pos: Some(e("sizeof<b>")),
+                pos: Some(expr("sizeof<b>")),
                 io: None,
                 attr: Box::new(read),
             },
@@ -133,9 +129,9 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
         Instance {
             id: "j".into(),
             body: InstanceBody::Value {
-                value: e("p.as<near>.as<part[]>"),
+                value: expr("p.as<near>.as<part[]>"),
                 enum_name: Some(path("far")),
-                cond: Some(e("bitsizeof<a::near> > 0")),
+                cond: Some(expr("bitsizeof<a::near> > 0")),
                 evidence: None,
             },
         },
@@ -181,7 +177,7 @@ fn each_kind_of_reference_is_found_and_resolved_in_order() {
 fn every_expression_of_a_type_is_read() {
     // Each place an expression stands in, each naming its own type.
     let names: Vec<String> = (0..19).map(|at| format!("t{at}")).collect();
-    let s = |at: usize| e(&format!("sizeof<t{at}>"));
+    let s = |at: usize| expr(&format!("sizeof<t{at}>"));
     let mut field = attr(What::User {
         path: path("t0"),
         args: vec![s(1)],
@@ -209,7 +205,7 @@ fn every_expression_of_a_type_is_read() {
         args: vec![s(12)],
     });
     custom.repeat = Some(Repeat::Until(s(13)));
-    let nested = e(
+    let nested = expr(
         "[-sizeof<t14>, x[sizeof<t15>], true ? sizeof<t16> : 0, f.g(sizeof<t17>), sizeof<t18>.to_s]",
     );
     let mut root = ty("root");
@@ -252,7 +248,7 @@ fn targets(mut root: Type, count: usize) -> Vec<usize> {
 
 #[test]
 fn every_expression_of_a_relation_is_read() {
-    let s = |at: usize| e(&format!("sizeof<t{at}>"));
+    let s = |at: usize| expr(&format!("sizeof<t{at}>"));
     let region = |at: usize| Region {
         first: s(at),
         last: s(at + 1),
@@ -280,7 +276,7 @@ fn every_expression_of_a_relation_is_read() {
 fn the_settings_of_every_layer_are_read() {
     let setting = |knob, at: usize| Setting {
         knob,
-        value: Some(e(&format!("sizeof<t{at}>"))),
+        value: Some(expr(&format!("sizeof<t{at}>"))),
     };
     let unsaid = Setting {
         knob: Knob::Window,
@@ -322,8 +318,8 @@ fn a_composite_is_found_by_its_hash_wherever_it_is_used() {
         Vec::new(),
     ))])))];
     library.roots[0].seq = vec![
-        attr(composite(hash, vec![e("sizeof<inner>")])),
-        attr(composite(unknown, vec![e("sizeof<inner>")])),
+        attr(composite(hash, vec![expr("sizeof<inner>")])),
+        attr(composite(unknown, vec![expr("sizeof<inner>")])),
     ];
     library.roots[0].types = vec![inner];
     let tree = Tree::new(&library);
@@ -363,7 +359,7 @@ fn named(at: usize) -> What {
 
 #[test]
 fn what_text_holds_is_read_in_the_order_it_is_written() {
-    let s = |at: usize| Some(e(&format!("sizeof<t{at}>")));
+    let s = |at: usize| Some(expr(&format!("sizeof<t{at}>")));
     let text = |text: Text| attr(What::Text(text));
     let mut first = attr(named(0));
     first.cond = s(1);
@@ -417,8 +413,8 @@ fn text_held_in_text_is_walked_without_recursion() {
 fn the_choice_of_a_byte_order_is_read_where_it_is_declared() {
     let mut root = holding(ty("root"), &["mark"]);
     root.endian = Some(Endian::Switch(Switch {
-        on: e("sizeof<a>"),
-        cases: vec![(Some(e("mark::one")), Order::Little)],
+        on: expr("sizeof<a>"),
+        cases: vec![(Some(expr("mark::one")), Order::Little)],
     }));
     root.types = vec![ty("a")];
     let library = Library::alone(root);
@@ -617,7 +613,7 @@ fn what_is_inherited_is_taken_from_outside_where_it_is_used() {
         // A case of a switch and an instance read as a field does.
         (
             attr(What::Switch(Switch {
-                on: e("1"),
+                on: expr("1"),
                 cases: vec![(None, number(2).what)],
             })),
             endian,

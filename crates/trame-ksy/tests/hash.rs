@@ -7,20 +7,10 @@ use trame_core::hash::Hash;
 use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
 use trame_core::model::{Enum, Library, Type};
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
+use trame_testing::lowering::libraries;
 
 fn alone(source: &str) -> Library {
-    library(&[source], &[&[]])
+    libraries(&[source], &[&[]])
 }
 
 /// A description named `t` with this after its `meta`.
@@ -460,11 +450,11 @@ fn a_type_hashes_alike_wherever_it_stands() {
     let indented = body.replace('\n', "\n    ");
     let nested = alone(&format!("{}types:\n  part:\n    {indented}\n", main("")));
     let part = format!("meta:\n  id: part\n{body}");
-    let imported = library(&[&main("  imports:\n    - part\n"), &part], &[&[1], &[]]);
+    let imported = libraries(&[&main("  imports:\n    - part\n"), &part], &[&[1], &[]]);
     assert_eq!(imported.hash(), nested.hash());
     assert_eq!(of(&imported, "part"), of(&nested, "main::part"));
     // Without the import the name is that of nothing.
-    let lost = library(&[&main(""), &part], &[&[], &[]]);
+    let lost = libraries(&[&main(""), &part], &[&[], &[]]);
     assert_ne!(lost.hash(), nested.hash());
 }
 

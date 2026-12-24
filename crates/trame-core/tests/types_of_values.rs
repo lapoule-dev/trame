@@ -9,6 +9,7 @@ use trame_core::model::{
 };
 use trame_core::prim::{self, Order, Prim};
 use trame_core::typing::{Kind, MAX_LEVELS, Scope, Typing, faults, is_name};
+use trame_testing::model::ty;
 
 fn path(name: &str) -> Vec<String> {
     name.split("::").map(str::to_string).collect()
@@ -117,14 +118,6 @@ fn names(id: &str, values: &[(i128, &str)]) -> Enum {
     Enum {
         id: id.into(),
         values: named.collect(),
-    }
-}
-
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
     }
 }
 

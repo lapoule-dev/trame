@@ -5,26 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use trame_cli::{Checked, Data, Engine, LeftOut, Missing, Parser};
-use trame_core::model::Library;
+use trame_cli::{Checked, Data, Engine, LeftOut, Missing};
 use trame_core::plan;
-use trame_ksy::import::import;
+use trame_testing::engines::parser;
+use trame_testing::files::sample;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-fn parser(source: &str, engine: Engine) -> Parser {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"))
-}
-
-/// A real file: the samples of `trame-core`.
-fn sample(name: &str) -> Vec<u8> {
-    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
-    fs::read(format!("{data}/{name}")).unwrap()
-}
 
 /// A directory of its own for a test, with these files.
 fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {

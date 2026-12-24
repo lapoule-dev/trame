@@ -6,16 +6,10 @@
 
 use trame_core::model::{Attr, Library, Repeat, Text, Type, What, known};
 use trame_core::plan::ByteSet;
+use trame_testing::model::user;
 
 fn plain(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn user(name: &str) -> What {
-    What::User {
-        path: vec![name.into()],
-        args: Vec::new(),
-    }
 }
 
 /// Something, then as many more as there are commas. Nothing of it has a

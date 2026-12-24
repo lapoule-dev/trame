@@ -1,49 +1,14 @@
 //! Arrays in the expressions of descriptions, lowered to plans, and the
 //! plans run on bytes by the reference engine.
 
-use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::MAX_KEPT;
 use trame_core::plan::build::{
     ahead, at, check, field, keep, num, prim as number, set, skip, slot, times,
 };
 use trame_core::plan::{self, Num, Op, Plan};
 use trame_core::prim::Prim;
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(&[source], &[&[]])) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// Where a plan stops in these bytes and the fields it finds, as
-/// `end: field start..end, ...`; `no match` when it does not match.
-fn read(plan: &Plan, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    let spans: Vec<String> = spans.collect();
-    format!("{}: {}", parsed.end, spans.join(", "))
-}
+use trame_testing::inputs::long;
+use trame_testing::lowering::{lowered, refused, spans};
 
 /// How many bytes the field `t/x` takes, which is how the descriptions
 /// here show a number. Nothing when the input does not match.
@@ -64,11 +29,6 @@ fn showing(fields: &str, value: &str, types: &str) -> String {
         "meta:\n  id: t\n  endian: le\nseq:\n{fields}  - id: x\n    size: '{value}'\n  \
          - id: rest\n    size-eos: true\n{types}"
     )
-}
-
-/// These bytes, then enough of them for a number to be shown.
-fn long(bytes: &[u8]) -> Vec<u8> {
-    [bytes, &[0; 64]].concat()
 }
 
 const NUMBERS: &str = "  - id: n
@@ -148,7 +108,7 @@ fn an_element_of_one_size_is_read_again_where_it_is() {
     ]);
     assert_eq!(plan.rules[0].body, expected);
     assert_eq!(
-        read(&plan, b"\x03\x05\0\x02\0\x07\0abc"),
+        spans(&plan, b"\x03\x05\0\x02\0\x07\0abc"),
         "10: t/n 0..1, t/a 1..7, t/a 1..3, t/a 3..5, t/a 5..7, t/x 7..9, t/rest 9..10"
     );
 }
@@ -174,7 +134,7 @@ fn an_element_of_any_size_is_read_again_after_those_before_it() {
     for value in ["a[3].v", "a[-1].v"] {
         assert_eq!(shown(&of(value), &input), None, "{value}");
     }
-    let found = read(&of("a[1].v - 4"), b"\x02\x00\x01\x01a\x06bcd");
+    let found = spans(&of("a[1].v - 4"), b"\x02\x00\x01\x01a\x06bcd");
     let expected = "9: t/n 0..1, t/a 1..6, t/a 1..3, t::piece/len 1..2, t::piece/data 2..2, \
         t::piece/v 2..3, t/a 3..6, t::piece/len 3..4, t::piece/data 4..5, t::piece/v 5..6, \
         t/x 6..8, t/rest 8..9";
@@ -311,7 +271,7 @@ fn an_element_is_used_wherever_a_number_is() {
             "" => format!("{end}: {head}"),
             _ => format!("{end}: {head}, {expected}"),
         };
-        assert_eq!(read(&of(fields), input), expected, "{fields}");
+        assert_eq!(spans(&of(fields), input), expected, "{fields}");
     };
     same(
         "  - id: y\n    type: u1\n    if: a[0] == 1\n",
@@ -351,13 +311,13 @@ fn an_element_is_used_wherever_a_number_is() {
         ("\n      expr: _ == 96 + a[1]", false),
     ] {
         let plan = of(&format!("  - id: y\n    type: u1\n    valid: {valid}\n"));
-        assert_eq!(read(&plan, input) != "no match", good, "{valid}");
+        assert_eq!(spans(&plan, input) != "no match", good, "{valid}");
     }
     for (valid, good) in [("a[0] == 1", true), ("a[0] == 2", false)] {
         let plan = of(&format!(
             "  - id: y\n    size: 1\n    valid:\n      expr: {valid}\n"
         ));
-        assert_eq!(read(&plan, input) != "no match", good, "{valid}");
+        assert_eq!(spans(&plan, input) != "no match", good, "{valid}");
     }
     // A size that is looked at before the field is read.
     let compared = "  - id: y\n    size: a[1]\n  - id: z\n    size: 'y == [97, 98] ? 1 : 2'\n";
@@ -1162,7 +1122,7 @@ fn an_element_handed_from_above_is_refused_where_it_cannot_be_said() {
         ["t::shared/z: expr/element of an array"]
     );
     // One that is always the same is handed by each.
-    let found = read(&lowered(&of("1")).plan, b"\x01\x02abcd\x03\0\x01\0abQ");
+    let found = spans(&lowered(&of("1")).plan, b"\x01\x02abcd\x03\0\x01\0abQ");
     assert!(found.starts_with("13: "), "{found}");
     for span in ["2..4, t::shared/z 4..6", "10..11, t::shared/z 11..12"] {
         assert!(found.contains(&format!("t::shared/z {span}")), "{found}");
@@ -1449,7 +1409,7 @@ types:
     }
     // The array is read once, where it is, and an element is recorded once.
     let plan = lowered(&showing(fields, "a[at - 39]", types)).plan;
-    let found = read(&plan, &input);
+    let found = spans(&plan, &input);
     for once in ["t/a 40..43,", "t/a 41..42,", "t/w 46..52,"] {
         assert_eq!(found.matches(once).count(), 1, "{once} {found}");
     }
@@ -1469,7 +1429,7 @@ types:
     );
     // They are read before the field that needs them.
     let plan = lowered(&showing(&above, "1", &types)).plan;
-    let found = read(&plan, &input);
+    let found = spans(&plan, &input);
     for span in ["t::z/one 1..12", "t::z/two 12..17", "t::z/three 17..18"] {
         assert!(found.contains(span), "{span} {found}");
     }
@@ -1646,7 +1606,7 @@ types:
         size: 'i > 1 ? _parent.a[i - 2].v : 0'
 ";
     let plan = lowered(endless).plan;
-    let found = read(&plan, b"\x01\x02\0a\x01bc");
+    let found = spans(&plan, b"\x01\x02\0a\x01bc");
     let given = |of: &str| found.matches(of).count();
     assert_eq!(given("t::part/v"), 4, "{found}");
     for span in ["w 1..1", "w 2..2", "w 3..4", "w 5..7"] {

@@ -2,17 +2,8 @@
 //! data that the reference engine finds, in files that match and in files
 //! that do not.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-fn parser(source: &str, engine: Engine) -> Parser {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
-}
+use trame_cli::Engine;
+use trame_testing::engines::parser;
 
 struct Drawn(u64);
 

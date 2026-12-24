@@ -2,33 +2,11 @@
 //! bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Lowered, MAX_KEPT, lower};
 use trame_core::plan::build::{ahead, at, call, check, field, prim as number, seq, slot};
 use trame_core::plan::{self, Num, Op};
 use trame_core::prim::Prim;
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(&[source], &[&[]])) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
+use trame_testing::lowering::{described, libraries, lowered, refused};
 
 /// The fields a plan finds in these bytes, in the order they are read, as
 /// `field start..end, ...`; `no match` when it does not match.
@@ -52,11 +30,6 @@ fn data(source: &str, input: &[u8]) -> String {
         Some(parsed) => json(&lowered, &parsed, input).unwrap(),
         None => "no match".into(),
     }
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
 }
 
 #[test]
@@ -1079,7 +1052,7 @@ instances:
     pos: _root.b
     type: u1
 ";
-    let found = lower(&library(&[first, other], &[&[1], &[]])).unwrap();
+    let found = lower(&libraries(&[first, other], &[&[1], &[]])).unwrap();
     assert_eq!(found.unread, Vec::<String>::new());
     assert_eq!(
         spans(&found, &[9, 1, 7]),

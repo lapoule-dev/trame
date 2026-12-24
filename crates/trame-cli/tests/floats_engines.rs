@@ -10,19 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL.map(|engine| {
-        Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
-    })
-}
+use trame_testing::engines::parsers;
 
 /// How far these bytes are read and their data, which every engine gives
 /// with the same fields: nothing when they do not match.

@@ -69,7 +69,9 @@ What was seen on 2026-12-24, before it began:
 In this order:
 1. a crate for the tests alone, with one way to say a description, the bytes
    and what is expected, by both engines; then fewer and larger test programs,
-   by theme;
+   by theme. The crate is `trame-testing`: 232 helpers that were written
+   again in 84 files are gone, those that did the same and no other: one that
+   holds more, or less, than the shared one stays where it is;
 2. the constructs as one small file each, the missing ones included, so that a
    branch adds a file and touches no list;
 3. the tools of integration in the repository, as commands with a name

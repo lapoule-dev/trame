@@ -4,12 +4,7 @@
 use trame_cli::{Engine, Parser};
 use trame_core::model::{Attr, Library, Text, Type, What};
 use trame_core::plan::ByteSet;
-
-/// A real file: the samples of `trame-core`.
-fn sample(name: &str) -> Vec<u8> {
-    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
-    std::fs::read(format!("{data}/{name}")).unwrap()
-}
+use trame_testing::files::sample;
 
 /// Why a file does not start with a byte of this class, as the command
 /// says it.

@@ -4,22 +4,7 @@
 use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
-
-/// The data of these bytes, the same by both engines, or why there is none.
-#[track_caller]
-fn read(description: &str, input: &[u8]) -> String {
-    let library = match import(description) {
-        Ok(first) => Library::alone(first),
-        Err(error) => panic!("{error}\n{description}"),
-    };
-    let [one, other] = [Engine::Reference, Engine::Compiled].map(|engine| {
-        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
-        let data = parser.data(input).map_err(|error| error.to_string())?;
-        data.map(|data| data.json).ok_or("no match".to_string())
-    });
-    assert_eq!(one, other, "the engines differ\n{description}");
-    one.unwrap_or_else(|why| why)
-}
+use trame_testing::engines::read;
 
 /// The keys of a description after its fields, the fields, one to a line,
 /// and what they give of the bytes 1, 2, 3 and so on.

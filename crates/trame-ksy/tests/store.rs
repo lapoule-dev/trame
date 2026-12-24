@@ -12,20 +12,10 @@ use trame_core::model::{
     Switch, Terminator, Type, Valid, ValueType, What,
 };
 use trame_core::prim::{Kind, Order, Prim};
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
+use trame_testing::lowering::libraries;
 
 fn alone(source: &str) -> Library {
-    library(&[source], &[&[]])
+    libraries(&[source], &[&[]])
 }
 
 #[track_caller]
@@ -165,7 +155,7 @@ fn a_library_of_several_descriptions_is_read_back() {
     let main = "meta:\n  id: main\n  imports: [part, leaf]\nseq:\n  - {id: a, type: part}\n";
     let part = "meta:\n  id: part\n  imports: [leaf]\nseq:\n  - {id: b, type: leaf}\n";
     let leaf = "meta:\n  id: leaf\nseq:\n  - {id: c, type: u1}\n";
-    let several = library(&[main, part, leaf], &[&[1, 2], &[2], &[]]);
+    let several = libraries(&[main, part, leaf], &[&[1, 2], &[2], &[]]);
     round_trip(&several);
     // The table is kept as it is, whatever it says.
     let mut odd = several;

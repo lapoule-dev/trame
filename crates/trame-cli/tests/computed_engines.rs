@@ -14,6 +14,7 @@ use trame_ksy::import::import;
 use trame_ksy::kst::{self, Expected, Expects};
 use trame_ksy::load::load_from;
 use trame_ksy::yaml::{self, Yaml};
+use trame_testing::files::sample;
 
 /// The parsers of a description, one for each engine.
 fn parsers(description: &str) -> [Parser; 3] {
@@ -407,11 +408,6 @@ fn of_the_gallery(gallery: &Path, description: &str, input: &[u8]) -> Data {
             .unwrap_or_else(|error| panic!("{error}"))
     });
     agreed(&parsers, input).unwrap().expect("no match")
-}
-
-fn sample(name: &str) -> Vec<u8> {
-    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
-    fs::read(format!("{data}/{name}")).unwrap()
 }
 
 #[test]

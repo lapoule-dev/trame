@@ -19,7 +19,8 @@ use trame_core::model::{
     Library, Number, Param, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, What,
 };
 use trame_core::plan::ByteSet;
-use trame_core::prim::{Kind, Order, Prim};
+use trame_core::prim::{Kind, Order};
+use trame_testing::model::{named, number, ty, user};
 
 // Structures.
 
@@ -27,37 +28,14 @@ fn expr(text: &str) -> Expr {
     e(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
-    }
-}
-
 fn attr(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn named(id: &str, what: What) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..attr(what)
-    }
-}
-
-fn number(name: &str) -> What {
-    What::Number(Number::Exact(Prim::from_name(name).unwrap()))
 }
 
 /// A number whose byte order is that of the type around.
 fn inherited(bytes: usize) -> What {
     let kind = Kind::Unsigned;
     What::Number(Number::Default { kind, bytes })
-}
-
-fn user(path: &str) -> What {
-    with_args(path, &[])
 }
 
 fn with_args(path: &str, args: &[&str]) -> What {

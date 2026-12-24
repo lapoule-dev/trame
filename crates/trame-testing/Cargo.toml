@@ -1,0 +1,19 @@
+[package]
+name = "trame-testing"
+version = "0.0.0"
+description = "What the tests of the workspace share"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The tests of a crate build what they need and no more: those of the core
+# would else wait for the code generator each time it changes.
+[features]
+ksy = ["dep:trame-ksy"]
+engines = ["ksy", "dep:trame-cli"]
+
+[dependencies]
+trame-core = { path = "../trame-core" }
+trame-cli = { path = "../trame-cli", optional = true }
+trame-ksy = { path = "../trame-ksy", optional = true }

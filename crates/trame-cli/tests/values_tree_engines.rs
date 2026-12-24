@@ -6,15 +6,8 @@ use trame_cli::{Engine, Failed, Found, Functions, Item, Kind, NoValue, Parser};
 use trame_core::contents::Malformed;
 use trame_core::model::{Attr, Constant, Library, Meaning, Repeat, Text, Type, What};
 use trame_core::plan::ByteSet;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap_or_else(|error| panic!("{error:?}")))
-}
-
-fn parser(source: &str, engine: Engine) -> Parser {
-    Parser::new(&library(source), engine).unwrap_or_else(|error| panic!("{error}"))
-}
+use trame_testing::engines::parser;
+use trame_testing::lowering::library;
 
 /// Fields of every sort, some read at a position, some decoded, some
 /// computed and one that is not in every file.

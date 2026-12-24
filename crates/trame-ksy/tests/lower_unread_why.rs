@@ -2,29 +2,9 @@
 //! each instance it cannot write as a plan, beside its name.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Lowered, MAX_KEPT, Unsupported};
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
-}
+use trame_testing::lowering::{described, lowered};
 
 /// The instances a plan leaves unread, each with what was refused of it,
 /// as `type/instance <- at: construct; at: construct`.

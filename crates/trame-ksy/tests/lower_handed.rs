@@ -5,57 +5,9 @@
 //! structure that asks for it is in. The plans are run on bytes by the
 //! reference engine.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
-use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// What a plan finds in these bytes: the data, then each instance left
-/// out; `no match` when it does not match.
-fn found(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
-}
-
-/// The same for a description, once nothing is left unread.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    found(&lowered, input)
-}
-
-fn sample(name: &str) -> Vec<u8> {
-    let path = format!(
-        "{}/../trame-core/tests/data/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(path).unwrap()
-}
+use trame_core::lower::{Lowered, Unsupported};
+use trame_testing::files::sample;
+use trame_testing::lowering::{found, lowered, read, refused};
 
 /// A structure that gives a quotient back: `x` is as long as `value`
 /// says, which names `part.share`, 8 divided by the byte of the part.

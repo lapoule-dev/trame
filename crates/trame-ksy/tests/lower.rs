@@ -12,47 +12,13 @@ use trame_core::plan::build::{
 };
 use trame_core::plan::{self, Num, Op, Plan, known};
 use trame_core::prim::{Order, Prim};
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-/// Where a plan stops in these bytes and the fields it finds, as
-/// `end: field start..end, ...`; `no match` when it does not match.
-fn read(plan: &Plan, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    let spans: Vec<String> = spans.collect();
-    format!("{}: {}", parsed.end, spans.join(", "))
-}
+use trame_testing::files::sample;
+use trame_testing::inputs::words;
+use trame_testing::lowering::{libraries, lowered, refused, spans};
 
 /// The same for the plan of a description.
 fn reads(source: &str, input: &[u8]) -> String {
-    read(&lowered(source).plan, input)
-}
-
-fn sample(name: &str) -> Vec<u8> {
-    let path = format!(
-        "{}/../trame-core/tests/data/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(path).unwrap()
+    spans(&lowered(source).plan, input)
 }
 
 /// The fields a plan finds, with the names of a plan written by hand:
@@ -239,13 +205,13 @@ types:
         riff::chunk/data 20..21, riff::chunk/pad 21..22, \
         riff::body/chunks 22..30, riff::chunk/id 22..26, riff::chunk/size 26..30, \
         riff::chunk/data 30..30, riff::chunk/pad 30..30";
-    assert_eq!(read(&plan, odd), expected);
+    assert_eq!(spans(&plan, odd), expected);
     // Without it, the next chunk is read one byte too far and does not fit.
     let unpadded = b"RIFF\x15\0\0\0WAVEodd \x01\0\0\0xeven\0\0\0\0";
-    assert_eq!(read(&plan, unpadded), "no match");
+    assert_eq!(spans(&plan, unpadded), "no match");
     // The chunks must end where the size of the file says.
     let short = b"RIFF\x12\0\0\0WAVEodd \x01\0\0\0x\0even\0\0\0\0";
-    assert_eq!(read(&plan, short), "no match");
+    assert_eq!(spans(&plan, short), "no match");
 }
 
 #[test]
@@ -293,14 +259,14 @@ types:
     let input = b"\x01\0\0\x01\x02\0\xfe\xff\xff\xff\0\x03\0\0\0\0";
     let expected = "16: t/a 0..2, t/b 2..4, t/c 4..10, t::inner/x 4..6, t::inner/deep 6..10, \
         t::inner::deeper/y 6..10, t/d 10..16, t::other/z 10..12, t::other/w 12..16";
-    assert_eq!(read(&plan, input), expected);
+    assert_eq!(spans(&plan, input), expected);
     // Each number the other way round is another number.
     for at in [0, 2, 4, 6, 10] {
         let mut other = input.to_vec();
         other.swap(at, at + 1);
-        assert_eq!(read(&plan, &other), "no match", "{at}");
+        assert_eq!(spans(&plan, &other), "no match", "{at}");
     }
-    assert_eq!(read(&plan, &input[..15]), "no match");
+    assert_eq!(spans(&plan, &input[..15]), "no match");
 }
 
 #[test]
@@ -411,21 +377,21 @@ seq:
         t/sized 5..8, t/sized 5..6, t/sized 6..8, \
         t/until 8..11, t/until 8..9, t/until 9..10, t/until 10..11, \
         t/rest 11..13, t/rest 11..12, t/rest 12..13";
-    assert_eq!(read(&plan, input), expected);
+    assert_eq!(spans(&plan, input), expected);
     // Nothing is left for the last field: it is there, and empty.
     let expected = expected.replace("13: ", "11: ");
     let expected = expected.replace(
         ", t/rest 11..13, t/rest 11..12, t/rest 12..13",
         ", t/rest 11..11",
     );
-    assert_eq!(read(&plan, &input[..11]), expected);
+    assert_eq!(spans(&plan, &input[..11]), expected);
     // The value that ends the third field never comes.
-    assert_eq!(read(&plan, &input[..10]), "no match");
+    assert_eq!(spans(&plan, &input[..10]), "no match");
     // More items are announced than there are bytes.
-    assert_eq!(read(&plan, b"\x09\x01\0\x02\0abc\xff"), "no match");
+    assert_eq!(spans(&plan, b"\x09\x01\0\x02\0abc\xff"), "no match");
     // No item at all.
     assert_eq!(
-        read(&plan, b"\0abc\xff"),
+        spans(&plan, b"\0abc\xff"),
         "5: t/count 0..1, t/items 1..1, t/sized 1..4, t/sized 1..2, t/sized 2..4, \
         t/until 4..5, t/until 4..5, t/rest 5..5"
     );
@@ -521,23 +487,23 @@ enums:
     let plan = lowered(source).plan;
     // No case and no default: nothing is read, or the bytes counted.
     assert_eq!(
-        read(&plan, b"\x01\0\x7fxy"),
+        spans(&plan, b"\x01\0\x7fxy"),
         "4: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..4"
     );
     assert_eq!(
-        read(&plan, b"\x02\x01ab1234xyz"),
+        spans(&plan, b"\x02\x01ab1234xyz"),
         "11: t/kind 0..1, t/flag 1..2, t/opt 2..4, t/body 4..8, t/boxed 8..10, t/free 10..11"
     );
     assert_eq!(
-        read(&plan, b"\x03\0abxy"),
+        spans(&plan, b"\x03\0abxy"),
         "6: t/kind 0..1, t/flag 1..2, t/body 2..4, t::pair/a 2..3, t::pair/b 3..4, t/boxed 4..6"
     );
     assert_eq!(
-        read(&plan, b"\x09\0hi\0xy"),
+        spans(&plan, b"\x09\0hi\0xy"),
         "7: t/kind 0..1, t/flag 1..2, t/body 2..4, t/boxed 5..7"
     );
-    assert_eq!(read(&plan, b"\x02\x01ab1234xy"), "no match");
-    assert_eq!(read(&plan, b"\x09\0hi"), "no match");
+    assert_eq!(spans(&plan, b"\x02\x01ab1234xy"), "no match");
+    assert_eq!(spans(&plan, b"\x09\0hi"), "no match");
 
     // A number chosen among numbers is a number: it can be used.
     let number = "
@@ -618,13 +584,13 @@ types:
     let expected = format!(
         "18: t/width 0..1, t/unit 1..2, t/rows 2..18, t/rows 2..10, {row}, t/rows 10..18, {next}"
     );
-    assert_eq!(read(&plan, b"\x02\x010123456701234567"), expected);
-    assert_eq!(read(&plan, b"\x02\x01012345670123456"), "no match");
+    assert_eq!(spans(&plan, b"\x02\x010123456701234567"), expected);
+    assert_eq!(spans(&plan, b"\x02\x01012345670123456"), "no match");
     // Another unit: no extra, and a longer tail.
     let expected = "24: t/width 0..1, t/unit 1..2, t/rows 2..24, \
         t/rows 2..13, t::row/cells 2..4, t::row/tail 4..13, t::row::tail/a 4..6, t::row::tail/b 6..13, \
         t/rows 13..24, t::row/cells 13..15, t::row/tail 15..24, t::row::tail/a 15..17, t::row::tail/b 17..24";
-    assert_eq!(read(&plan, b"\x02\x050123456789a0123456789a"), expected);
+    assert_eq!(spans(&plan, b"\x02\x050123456789a0123456789a"), expected);
 
     // A rule takes what it is given after its parameters, each value once.
     let params: Vec<(&str, usize)> = plan
@@ -672,8 +638,8 @@ types:
     assert_eq!((head.slots, &head.body), (1, &Op::Seq(body.to_vec())));
     assert_eq!(head.gives, [slot(0)]);
     let expected = "5: t/head 0..2, t::head/len 0..1, t::head/pad 1..2, t/body 2..5";
-    assert_eq!(read(&plan, b"\x03-abcdef"), expected);
-    assert_eq!(read(&plan, b"\x03-ab"), "no match");
+    assert_eq!(spans(&plan, b"\x03-abcdef"), expected);
+    assert_eq!(spans(&plan, b"\x03-ab"), "no match");
 
     // A rule gives back what any caller asks for, and each call keeps what
     // its own field is asked for.
@@ -711,7 +677,7 @@ types:
     assert_eq!((pair.slots, &pair.gives[..]), (2, &[slot(0), slot(1)][..]));
     let expected = "10: t/a 0..2, t::pair/p 0..1, t::pair/q 1..2, \
         t/b 2..4, t::pair/p 2..3, t::pair/q 3..4, t/x 4..8, t/y 8..10";
-    assert_eq!(read(&plan, b"\x02\x07\x09\x02abcdefgh"), expected);
+    assert_eq!(spans(&plan, b"\x02\x07\x09\x02abcdefgh"), expected);
 }
 
 #[test]
@@ -781,7 +747,7 @@ types:
         t::head::inner/n 2..3, t/a 3..5, t/b 5..7, t/c 7..10, t/d 10..16, \
         t/boxed 16..20, t::head/len 16..17, t::head/inner 17..18, t::head::inner/n 17..18, \
         t/e 20..23, t/f 23..24, t/tail 24..27, t::tail/z 24..25, t::tail/y 25..27";
-    assert_eq!(read(&plan, input), expected);
+    assert_eq!(spans(&plan, input), expected);
     // One byte less in the stream is one byte less in e.
     let shorter = expected
         .replace("27: ", "26: ")
@@ -789,8 +755,11 @@ types:
         .replace("t/tail 24..27", "t/tail 23..26")
         .replace("z 24..25", "z 23..24")
         .replace("y 25..27", "y 24..26");
-    assert_eq!(read(&plan, &input[1..]), "no match");
-    assert_eq!(read(&plan, &[&input[..20], &input[21..]].concat()), shorter);
+    assert_eq!(spans(&plan, &input[1..]), "no match");
+    assert_eq!(
+        spans(&plan, &[&input[..20], &input[21..]].concat()),
+        shorter
+    );
     let gives: Vec<(&str, usize)> = plan
         .rules
         .iter()
@@ -970,9 +939,9 @@ types:
              t::rest/body 3..{end}"
         )
     };
-    assert_eq!(read(&plan, b"\x01\x02\x00ab"), expected(5));
-    assert_eq!(read(&plan, b"\x02\x00\x03abc"), expected(6));
-    assert_eq!(read(&plan, b"\x02\x03\x00abc"), "no match");
+    assert_eq!(spans(&plan, b"\x01\x02\x00ab"), expected(5));
+    assert_eq!(spans(&plan, b"\x02\x00\x03abc"), expected(6));
+    assert_eq!(spans(&plan, b"\x02\x03\x00abc"), "no match");
 }
 
 #[test]
@@ -1504,12 +1473,12 @@ types:
     let expected = "12: t/head 0..2, t/box 2..8, t::inner/at 2..3, t::inner/half 3..6, \
         t::inner/whole 6..8, t::inner/plain 8..8, t::inner::plain/p 8..8, t::inner::plain/q 8..8, \
         t/rest 8..11, t/last 11..12";
-    assert_eq!(read(&plan, b"0123456789ab"), expected);
+    assert_eq!(spans(&plan, b"0123456789ab"), expected);
     // One byte more in the file: `whole` is longer, and nothing else fits.
     let expected = "13: t/head 0..2, t/box 2..8, t::inner/at 2..3, t::inner/half 3..6, \
         t::inner/whole 6..9, t::inner/plain 9..9, t::inner::plain/p 9..9";
-    assert!(read(&plan, b"0123456789abc") != expected);
-    assert_eq!(read(&plan, b"0123456789abc"), "no match");
+    assert!(spans(&plan, b"0123456789abc") != expected);
+    assert_eq!(spans(&plan, b"0123456789abc"), "no match");
 
     // The root is told where its stream starts by a rule before it.
     let names: Vec<(&str, usize)> = plan
@@ -1559,13 +1528,13 @@ instances:
     // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1. No
     // byte is left for `here`, which is read after the sequence.
     assert_eq!(
-        read(&plan, b"\x03\xffxxxxxxxyyzzzzzzzz"),
+        spans(&plan, b"\x03\xffxxxxxxxyyzzzzzzzz"),
         "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19, t/far 0..1, t/here 19..19"
     );
-    assert_eq!(read(&plan, b"\x03\xffxxxxxxxyyzzzzzzz"), "no match");
+    assert_eq!(spans(&plan, b"\x03\xffxxxxxxxyyzzzzzzz"), "no match");
     // a = 1, b = 1: x is 3 long, y is 1, z is 2 + 0 + 1 + 1 + 0 - 1.
     assert_eq!(
-        read(&plan, b"\x01\x01xxxyzzzh"),
+        spans(&plan, b"\x01\x01xxxyzzzh"),
         "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9, t/far 0..1, t/here 9..10"
     );
 
@@ -1713,7 +1682,7 @@ seq:
                 Some(len) => format!("{}: t/d 0..1, t/e 1..2, t/x 2..{}", 2 + len, 2 + len),
                 None => "no match".into(),
             };
-            assert_eq!(read(&plan, &bytes), expected, "{size} with {input:?}");
+            assert_eq!(spans(&plan, &bytes), expected, "{size} with {input:?}");
         }
     }
 }
@@ -1791,8 +1760,8 @@ types:
         );
         let plan = lowered(&source).plan;
         let input = |d| [&[d], *rest].concat();
-        assert_ne!(read(&plan, &input(4)), "no match", "{lines}");
-        assert_eq!(read(&plan, &input(0)), "no match", "{lines}");
+        assert_ne!(spans(&plan, &input(4)), "no match", "{lines}");
+        assert_eq!(spans(&plan, &input(0)), "no match", "{lines}");
     }
     // Not where the field is not read: under its condition, or in a
     // repetition of no rounds.
@@ -1838,12 +1807,12 @@ instances:
     // With d = 0, `x` is 1, so Kaitai never comes to the second of
     // `any-of`; `shared` is not there, so it does not divide for it.
     assert_eq!(
-        read(&plan, b"\x00\x01yz"),
+        spans(&plan, b"\x00\x01yz"),
         "4: t/d 0..1, t/x 1..2, t/y 2..3, t/z 3..4"
     );
-    assert_eq!(read(&plan, b"\x00\x02yz"), "no match");
+    assert_eq!(spans(&plan, b"\x00\x02yz"), "no match");
     assert_eq!(
-        read(&plan, b"\x04\x02yyz"),
+        spans(&plan, b"\x04\x02yyz"),
         "5: t/d 0..1, t/x 1..2, t/y 2..4, t/z 4..5"
     );
     // An instance with no `if` divides wherever it is used.
@@ -1929,7 +1898,7 @@ seq:
 ";
     let plan = lowered(source).plan;
     assert!(!format!("{plan:?}").contains("Check"), "{plan:?}");
-    assert_eq!(read(&plan, b"\x07xx"), "3: t/n 0..1, t/x 1..3");
+    assert_eq!(spans(&plan, b"\x07xx"), "3: t/n 0..1, t/x 1..3");
     // Two divisions by one number are one check.
     let twice = lowered(&source.replace("n / 3", "7 / n + 6 / n")).plan;
     assert_eq!(
@@ -1990,11 +1959,11 @@ enums:
     let good = b"\x07\x03\x05\x0b\x10\x07\0\x01\0\x05";
     let expected = "10: t/a 0..1, t/b 1..2, t/c 2..3, t/d 3..4, t/e 4..5, \
         t/f 5..9, t/f 5..7, t/f 7..9, t/g 9..10";
-    assert_eq!(read(&plan, good), expected);
+    assert_eq!(spans(&plan, good), expected);
     let with = |at: usize, byte: u8| {
         let mut input = good.to_vec();
         input[at] = byte;
-        read(&plan, &input)
+        spans(&plan, &input)
     };
     for (at, byte) in [
         (1, 2),
@@ -2025,7 +1994,7 @@ enums:
     // A check may name the field it is on: here it holds whatever the
     // field is when `b` is not 3.
     let free = b"\x07\x04\x05\x0b\x10\x07\0\x01\0\x06";
-    assert_eq!(read(&plan, free), expected);
+    assert_eq!(spans(&plan, free), expected);
 }
 
 #[test]
@@ -2065,12 +2034,12 @@ types:
     let Lowered { plan, .. } = lowered(source);
     let expected = "6: t/order 0..1, t/body 1..6, t::body/n 1..3, t::body/leaf 3..5, \
         t::body::leaf/m 3..5, t::body/len 5..6";
-    assert_eq!(read(&plan, b"\x01\x01\0\x02\0x"), expected);
-    assert_eq!(read(&plan, b"\0\0\x01\0\x02x"), expected);
-    assert_eq!(read(&plan, b"\x07\0\x01\0\x02x"), expected);
-    assert_eq!(read(&plan, b"\x01\0\x01\0\x02x"), "no match");
-    assert_eq!(read(&plan, b"\x01\x01\0\0\x02x"), "no match");
-    assert_eq!(read(&plan, b"\0\0\x01\x02\0x"), "no match");
+    assert_eq!(spans(&plan, b"\x01\x01\0\x02\0x"), expected);
+    assert_eq!(spans(&plan, b"\0\0\x01\0\x02x"), expected);
+    assert_eq!(spans(&plan, b"\x07\0\x01\0\x02x"), expected);
+    assert_eq!(spans(&plan, b"\x01\0\x01\0\x02x"), "no match");
+    assert_eq!(spans(&plan, b"\x01\x01\0\0\x02x"), "no match");
+    assert_eq!(spans(&plan, b"\0\0\x01\x02\0x"), "no match");
     let names: Vec<&str> = plan.rules.iter().map(|rule| rule.name.as_str()).collect();
     assert_eq!(
         names,
@@ -2085,7 +2054,7 @@ types:
         names,
         ["t", "t::body", "t::body::leaf@le", "t::body::leaf@be"]
     );
-    assert_eq!(read(&plan, b"\0\0\x01\0\x02x"), expected);
+    assert_eq!(spans(&plan, b"\0\0\x01\0\x02x"), expected);
 
     // No case for the number and no default: the order is not known.
     let strict = source.replace("          _: be\n", "          2: be\n");
@@ -2155,12 +2124,12 @@ enums:
   colors:
     3: red
 ";
-    let both = library(&[main, other], &[&[1], &[]]);
+    let both = libraries(&[main, other], &[&[1], &[]]);
     let plan = lower(&both).unwrap().plan;
     let once = "main/a 0..2, other/n 0..2, main/b 2..4, other::part/m 2..4, main/c 4..7, \
         main/d 7..11, main::inner/f 7..9, main::inner::part/mine 7..9, main::inner/g 9..11";
     assert_eq!(
-        read(&plan, b"\0\x01\0\x02ccc\x03\0gg"),
+        spans(&plan, b"\0\x01\0\x02ccc\x03\0gg"),
         format!("11: {once}")
     );
     // A root is known inside itself by its own name.
@@ -2169,12 +2138,12 @@ enums:
     let again = again.replace("7..9", "18..20").replace("9..11", "20..22");
     let twice = format!("22: {once}, main/e 11..22, {again}");
     assert_eq!(
-        read(&plan, b"\0\x01\0\x02ccc\x03\0gg\0\x01\0\x02ccc\x03\0gg"),
+        spans(&plan, b"\0\x01\0\x02ccc\x03\0gg\0\x01\0\x02ccc\x03\0gg"),
         twice
     );
 
     // What nothing imports is not found.
-    let alone = lower(&library(&[main], &[&[]])).unwrap_err();
+    let alone = lower(&libraries(&[main], &[&[]])).unwrap_err();
     let named = |at: &str, construct: &str| Unsupported {
         at: at.into(),
         construct: construct.into(),
@@ -2187,14 +2156,14 @@ enums:
     assert_eq!(alone, expected);
     let user = "meta:\n  id: user\n  imports:\n    - main\nseq:\n  - id: x\n    type: other\n  - id: y\n    type: main\n";
     // What only its imports import is.
-    let chain = lower(&library(&[user, main, other], &[&[1], &[2], &[]])).unwrap();
+    let chain = lower(&libraries(&[user, main, other], &[&[1], &[2], &[]])).unwrap();
     assert_eq!(chain.plan.fields[..2], ["user/x", "user/y"]);
     let input = b"\0\x01\0\x01\0\x02ccc\x03\0gg";
-    assert!(read(&chain.plan, input).starts_with("13: user/x 0..2, other/n 0..2, user/y 2..13"));
+    assert!(spans(&chain.plan, input).starts_with("13: user/x 0..2, other/n 0..2, user/y 2..13"));
     // A library that says less than it holds finds less, and does not fail.
-    let short = lower(&library(&[main, other], &[])).unwrap_err();
+    let short = lower(&libraries(&[main, other], &[])).unwrap_err();
     assert_eq!(short, expected);
-    let wrong = lower(&library(&[main, other], &[&[7], &[]])).unwrap_err();
+    let wrong = lower(&libraries(&[main, other], &[&[7], &[]])).unwrap_err();
     assert_eq!(wrong, expected);
 }
 
@@ -2235,11 +2204,11 @@ seq:
     assert_eq!(plan.rules[0].body, expected);
     assert_eq!(plan.rules[0].slots, 2);
     assert_eq!(
-        read(&plan, b"\x45\x40\x02bodyXtt"),
+        spans(&plan, b"\x45\x40\x02bodyXtt"),
         "10: t/version 0..1, t/words 0..1, t/flags 1..2, t/offset 1..3, t/body 3..8, t/tail 8..10"
     );
-    assert_eq!(read(&plan, b"\x45\x40\x02bodyXt"), "no match");
-    assert_eq!(read(&plan, b"\x45\x40"), "no match");
+    assert_eq!(spans(&plan, b"\x45\x40\x02bodyXt"), "no match");
+    assert_eq!(spans(&plan, b"\x45\x40"), "no match");
 
     // From the lowest bit up, the first byte is the lowest. A field that
     // passes whole bytes and ends inside another leaves that one to the next.
@@ -2267,7 +2236,7 @@ seq:
     assert_eq!(plan.rules[0].body, expected);
     // low is 0x003, high is 0x2.
     assert_eq!(
-        read(&plan, b"\x03\x20bytes"),
+        spans(&plan, b"\x03\x20bytes"),
         "7: t/low 0..2, t/high 1..2, t/body 2..7"
     );
 }
@@ -2514,24 +2483,24 @@ enums:
     let plan = lowered(source).plan;
     // one is 1 and rest is 3. head is 0x25: present, kind 2, count 2.
     assert_eq!(
-        read(&plan, b"\x83\x25EWW\x01\x02abc"),
+        spans(&plan, b"\x83\x25EWW\x01\x02abc"),
         "10: t/one 0..1, t/rest 0..1, t/head 1..7, t::head/present 1..2, t::head/kind 1..2, \
          t::head/count 1..2, t::head/extra 2..3, t::head/what 3..5, t::head/items 5..7, \
          t::head/items 5..6, t::head/items 6..7, t/body 7..10, t::body/all 7..10"
     );
     // rest is 5. head is 0x12: not present, kind 1, count 1.
     assert_eq!(
-        read(&plan, b"\x85\x12W\x02abcde"),
+        spans(&plan, b"\x85\x12W\x02abcde"),
         "9: t/one 0..1, t/rest 0..1, t/head 1..4, t::head/present 1..2, t::head/kind 1..2, \
          t::head/count 1..2, t::head/what 2..3, t::head/items 3..4, t::head/items 3..4, \
          t/body 4..9, t::body/all 4..9"
     );
     // An item above what the first bit allows, with the bit up and down,
     // and a value outside the enum.
-    assert_eq!(read(&plan, b"\x85\x12W\x03abcde"), "no match");
-    assert_eq!(read(&plan, b"\x05\x12W\x02abcde"), "no match");
-    assert!(read(&plan, b"\x05\x12W\x01abcde").starts_with("9: "));
-    assert_eq!(read(&plan, b"\x84\x12W\x02abcd"), "no match");
+    assert_eq!(spans(&plan, b"\x85\x12W\x03abcde"), "no match");
+    assert_eq!(spans(&plan, b"\x05\x12W\x02abcde"), "no match");
+    assert!(spans(&plan, b"\x05\x12W\x01abcde").starts_with("9: "));
+    assert_eq!(spans(&plan, b"\x84\x12W\x02abcd"), "no match");
     // The same head read from the top: not present, kind 2, count 5.
     let other = source.replace("  bit-endian: le\n", "");
     let found = reads(&other, b"\x83\x25WW\x01\x02\x01\x02\x01abc");
@@ -2589,7 +2558,7 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
     let chosen = "    type:\n      switch-on: 1\n      cases:\n        1: half\n";
     assert_eq!(refused(&inside(chosen, nibble)), ["lowered"]);
     // A size on a bit field: no description says it, but a model can.
-    let mut sized = library(&[&bits(&["b4", "u1"])], &[&[]]);
+    let mut sized = libraries(&[&bits(&["b4", "u1"])], &[&[]]);
     sized.roots[0].seq[0].extent = Some(Extent::Sized {
         size: Size::ToEnd,
         terminator: None,
@@ -2610,13 +2579,6 @@ fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
         reads(&bits(&["u1", "b9"]), b"abc"),
         "3: t/f0 0..1, t/f1 1..3"
     );
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(&[source], &[&[]])) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
 }
 
 const SIZE: &str = "expr/_sizeof of what has no fixed size";
@@ -2754,7 +2716,7 @@ types:
              riff::chunk/size 8..12, riff::chunk/data 12..16, riff::{field} 12..{}",
             12 + len
         );
-        assert_eq!(read(&plan, &input), expected, "{id}");
+        assert_eq!(spans(&plan, &input), expected, "{id}");
     };
     chunk("fmt ", "format/tag", 2);
     chunk("LIST", "list/kind", 4);
@@ -2769,9 +2731,9 @@ types:
     // With no default, bytes that have a size stay bytes.
     let plain = lowered(&source.replace("            _: other\n", "")).plan;
     let input = b"RIFFjunk\x01\0\0\0x";
-    assert!(read(&plain, input).ends_with("riff::chunk/data 12..13"));
+    assert!(spans(&plain, input).ends_with("riff::chunk/data 12..13"));
     // Four characters that are cut short are no string at all.
-    assert_eq!(read(&plan, b"RIFFfmt"), "no match");
+    assert_eq!(spans(&plan, b"RIFFfmt"), "no match");
 }
 
 /// The value of bytes as Kaitai takes it: what follows their terminator is
@@ -2788,22 +2750,6 @@ fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8>
         value.pop();
     }
     value
-}
-
-/// Every word over these letters, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
 }
 
 #[test]
@@ -2855,7 +2801,7 @@ fn compared_with_each(constants: &[Vec<u8>], inputs: &[Vec<u8>]) {
                 if let Some(at) = is {
                     expected.push_str(&format!(", t/out {end}..{end}, t::c{at}/z {end}..{end}"));
                 }
-                let found = read(&plan, &bytes);
+                let found = spans(&plan, &bytes);
                 assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
             }
         }
@@ -2884,7 +2830,7 @@ seq:
 /// Whether the byte `no` of [`holds`] is not read.
 fn held(plan: &Plan, input: &[u8]) -> bool {
     let input = [input, b"!!!!"].concat();
-    let found = read(plan, &input);
+    let found = spans(plan, &input);
     assert_ne!(found, "no match", "{input:?}");
     !found.contains("t/no")
 }
@@ -2919,16 +2865,16 @@ fn bytes_and_strings_are_compared_with_constants() {
     let line = "    type: str\n    terminator: 0x0a\n    eos-error: false";
     let line = holds(line, "x == \"ab\"");
     assert!(held(&line, b"ab\n"));
-    assert_eq!(read(&line, b"ab"), "2: t/x 0..2");
-    assert_eq!(read(&line, b"b"), "no match");
+    assert_eq!(spans(&line, b"ab"), "2: t/x 0..2");
+    assert_eq!(spans(&line, b"b"), "no match");
     let kept = "    type: str\n    terminator: 0x0a\n    include: true";
     assert!(held(&holds(kept, "x == \"ab\\n\""), b"ab\n"));
     assert!(!held(&holds(kept, "x == \"ab\""), b"ab\n"));
 
     // Up to the end, and bytes that a description fixes.
     let end = holds("    type: str\n    size-eos: true", "x == \"ab\"");
-    assert_eq!(read(&end, b"ab"), "2: t/x 0..2");
-    assert_eq!(read(&end, b"abc"), "no match");
+    assert_eq!(spans(&end, b"ab"), "2: t/x 0..2");
+    assert_eq!(spans(&end, b"abc"), "no match");
     assert!(held(&holds("    contents: ab", "x == [97, 98]"), b"ab"));
     assert!(!held(&holds("    contents: ab", "x == [97]"), b"ab"));
     // A list of numbers that are bytes is bytes up to 255.
@@ -3007,13 +2953,13 @@ fn bytes_and_strings_are_checked_where_they_are_read() {
     };
     let yes = |plan: &Plan, inputs: &[&[u8]]| {
         for input in inputs {
-            let found = read(plan, input);
+            let found = spans(plan, input);
             assert!(found.contains(": t/x 0.."), "{input:?}: {found}");
         }
     };
     let no = |plan: &Plan, inputs: &[&[u8]]| {
         for input in inputs {
-            assert_eq!(read(plan, input), "no match", "{input:?}");
+            assert_eq!(spans(plan, input), "no match", "{input:?}");
         }
     };
     let eq = of("    size: 2\n    valid: '[1, 2]'");
@@ -3033,7 +2979,7 @@ fn bytes_and_strings_are_checked_where_they_are_read() {
     // Both, when a structure says both, which no description does.
     let of_both = |any_of: &[u8]| {
         let source = "meta:\n  id: t\nseq:\n  - id: x\n    size: 1\n    valid: '[1]'\n";
-        let mut library = library(&[source], &[&[]]);
+        let mut library = libraries(&[source], &[&[]]);
         let valid = library.roots[0].seq[0].valid.as_mut().unwrap();
         let bytes = any_of.iter().map(|byte| format!("[{byte}]"));
         valid.any_of = bytes.map(|bytes| expr::parse(&bytes).unwrap()).collect();
@@ -3134,7 +3080,7 @@ types:
 "#;
     let plan = lowered(source).plan;
     let after = |magic: &str| {
-        let found = read(&plan, format!("{magic}0123456789").as_bytes());
+        let found = spans(&plan, format!("{magic}0123456789").as_bytes());
         let head = "t/header 0..";
         assert!(found.contains(head), "{found}");
         let names = [
@@ -3181,7 +3127,7 @@ types:
 ";
     let plan = lowered(until).plan;
     let ends = |input: &[u8]| {
-        let found = read(&plan, input);
+        let found = spans(&plan, input);
         found.split(':').next().unwrap().to_string()
     };
     assert_eq!(ends(b"x\0end\0a1a2b3a4"), "12");
@@ -3797,7 +3743,7 @@ types:
       - id: m
         size: _root.n
 ";
-    let found = lower(&library(&[main, other], &[&[1], &[]])).unwrap_err();
+    let found = lower(&libraries(&[main, other], &[&[1], &[]])).unwrap_err();
     let found: Vec<String> = found.iter().map(Unsupported::to_string).collect();
     assert_eq!(found, ["main/a: expr/_root of another description"]);
     // Inside its own description the same type is given the value.
@@ -3807,12 +3753,12 @@ types:
         "  - id: n\n    type: u1\n",
         "  - id: n\n    type: u1\n  - id: w\n    type: whole\n",
     );
-    let plan = lower(&library(&[&inside, &other], &[&[1], &[]]))
+    let plan = lower(&libraries(&[&inside, &other], &[&[1], &[]]))
         .unwrap()
         .plan;
     let expected = "5: main/n 0..1, main/a 1..5, other/n 1..2, other/w 2..5, \
         other::whole/p 2..5, other::part/m 2..5";
-    assert_eq!(read(&plan, b"\x09\x03abc"), expected);
+    assert_eq!(spans(&plan, b"\x09\x03abc"), expected);
 }
 
 #[test]
@@ -3840,7 +3786,7 @@ fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
     assert_eq!(most.rules[0].slots, MAX_KEPT);
     let input = [vec![1u8; MAX_KEPT], vec![0; MAX_KEPT]].concat();
     let whole = format!("{}: ", 2 * MAX_KEPT);
-    assert!(read(&most, &input).starts_with(&whole));
+    assert!(spans(&most, &input).starts_with(&whole));
     assert_eq!(
         refused(&kept(MAX_KEPT + 1)),
         ["t: type/more than 32 values kept"]
@@ -3874,7 +3820,7 @@ fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
     let input = [&b"\x0112345\x01"[..], &vec![b'x'; odd]].concat();
     let end = 7 + odd;
     assert_eq!(
-        read(&most, &input),
+        spans(&most, &input),
         format!(
             "{end}: t/one 0..6, t::one/big 0..1, t::big/n 0..1, t::one/all 1..6, \
              t/two 6..{end}, t::two/big 6..7, t::big/n 6..7, t::two/all 7..{end}"

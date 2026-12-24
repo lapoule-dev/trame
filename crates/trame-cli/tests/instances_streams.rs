@@ -7,33 +7,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_cli::Engine;
+use trame_testing::engines::{agreed, parsers};
+use trame_testing::files::sample;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL
-        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// The data of these bytes, which every engine gives: nothing when they do
-/// not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
-}
 
 /// What `trame parse` and `trame check` print for a file, with the code
 /// each ends with: the same under every engine.
@@ -61,12 +39,6 @@ fn said(test: &str, source: &str, input: &[u8]) -> [(Option<i32>, String); 2] {
     assert_eq!(by("tiered"), reference, "tiered");
     fs::remove_dir_all(dir).unwrap();
     reference
-}
-
-/// A real file: the samples of `trame-core`.
-fn sample(name: &str) -> Vec<u8> {
-    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../trame-core/tests/data");
-    fs::read(format!("{data}/{name}")).unwrap()
 }
 
 /// A ZIP archive from its end: the record at the end says where the
