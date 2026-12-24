@@ -11,6 +11,10 @@ use crate::found::{self, Event, Kind};
 #[derive(Default)]
 pub struct Builder<'a> {
     made: Contents<'a>,
+    /// The values that come after the others of what holds them, each with
+    /// its number among those and its place. What is opened last is closed
+    /// first, so those of all that is open stand here one after the other.
+    last: Vec<(usize, Range<usize>)>,
 }
 
 /// A list or a map that was opened: the place of its node.
@@ -257,11 +261,23 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Puts values that stand at these places after all the others from
-    /// the first of them on, in the order of the number that each is given;
-    /// those of one number stay in the order they are in. The places are
-    /// given in order, and each is of whole values.
-    pub(crate) fn put_last(&mut self, mut last: Vec<(usize, Range<usize>)>) {
+    /// Says that what was given since this place comes after the others of
+    /// what holds it, at this number among those that do.
+    pub(crate) fn comes_last(&mut self, number: usize, since: usize) {
+        self.last.push((number, since..self.here()));
+    }
+
+    /// How many values were said to come last and are not put there yet.
+    pub(crate) fn coming_last(&self) -> usize {
+        self.last.len()
+    }
+
+    /// Puts the values that were said to come last, but so many that were
+    /// said before, after all the others from the first of them on, in the
+    /// order of their numbers; those of one number stay in the order they
+    /// are in.
+    pub(crate) fn put_last(&mut self, but: usize) {
+        let last = &mut self.last[but..];
         let Some(first) = last.first().map(|(_, place)| place.start) else {
             return;
         };
@@ -271,20 +287,23 @@ impl<'a> Builder<'a> {
             next = place.end;
             follows
         });
-        if there && next == self.here() && last.is_sorted_by_key(|(number, _)| *number) {
+        let there = there && next == self.made.nodes.len();
+        if there && last.is_sorted_by_key(|(number, _)| *number) {
+            self.last.truncate(but);
             return;
         }
         let moved = self.made.nodes.split_off(first);
         let nodes = &mut self.made.nodes;
         let mut at = 0;
-        for (_, place) in &last {
+        for (_, place) in &*last {
             nodes.extend_from_slice(&moved[at..place.start - first]);
             at = place.end - first;
         }
         nodes.extend_from_slice(&moved[at..]);
         last.sort_by_key(|(number, _)| *number);
-        for (_, place) in &last {
+        for (_, place) in &*last {
             nodes.extend_from_slice(&moved[place.start - first..place.end - first]);
         }
+        self.last.truncate(but);
     }
 }

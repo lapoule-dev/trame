@@ -111,9 +111,9 @@ struct Open<'a> {
     found: usize,
     /// Whether what it is was said to what computes its instances.
     entered: Entered,
-    /// The members that come after the others, each with its place among
-    /// them and where it stands.
-    later: Vec<(usize, Range<usize>)>,
+    /// How many values were to come last when it was opened: those that were
+    /// said to be since are its own ([`Builder::put_last`]).
+    later: usize,
     /// When it is itself such a member: its place, and where it starts.
     aside: Option<(usize, usize)>,
     /// The order its fields are given in, when that is not their own.
@@ -550,7 +550,7 @@ fn walk<'a>(
             _ => {
                 value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
                 room.take(&to, start)?;
-                put_aside(&to, holder, aside);
+                put_aside(&mut to, aside);
                 index = end;
                 // The elements of a list are of one field, most often: those
                 // that follow it are given without a look at anything else.
@@ -572,9 +572,7 @@ fn walk<'a>(
         };
         room.take(&to, start)?;
         let Some(holds) = holds else {
-            if let Some(holder) = open.last_mut() {
-                put_aside(&to, holder, aside);
-            }
+            put_aside(&mut to, aside);
             index = end;
             continue;
         };
@@ -745,7 +743,7 @@ fn opened<'a>(
         count: 0,
         found: 0,
         entered: Entered::No,
-        later: Vec::new(),
+        later: to.coming_last(),
         aside,
         turns,
         still: false,
@@ -811,7 +809,7 @@ fn holding<'a>(
             FIRST => Entered::Computes,
             _ => Entered::No,
         },
-        later: Vec::new(),
+        later: 0,
         aside: None,
         turns: None,
         still: true,
@@ -870,17 +868,15 @@ fn close<'a>(
     if let Some(opened) = last.opened {
         to.close(opened, count);
     }
-    if let Some(holder) = open.last_mut() {
-        put_aside(to, holder, last.aside);
-    }
+    put_aside(to, last.aside);
     Ok(())
 }
 
 /// Says that a member that was just read comes after the others of what
-/// holds it.
-fn put_aside(to: &Builder, holder: &mut Open, aside: Option<(usize, usize)>) {
+/// holds it, when it does.
+fn put_aside(to: &mut Builder, aside: Option<(usize, usize)>) {
     if let Some((place, start)) = aside {
-        holder.later.push((place, start..to.here()));
+        to.comes_last(place, start);
     }
 }
 
@@ -1171,7 +1167,7 @@ impl<'a> Computing<'a> {
             match given {
                 Ok(true) => {
                     last.count += 1;
-                    last.later.push((index, start..to.here()));
+                    to.comes_last(index, start);
                 }
                 Ok(false) => to.back_to(mark),
                 Err(why) => {
