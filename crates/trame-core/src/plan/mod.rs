@@ -651,7 +651,7 @@ pub fn float_remainder(a: f64, b: f64) -> f64 {
     let left = a % b;
     if left == 0.0 {
         left.copysign(b)
-    } else if (left < 0.0) != (b < 0.0) {
+    } else if left.is_sign_negative() != b.is_sign_negative() {
         left + b
     } else {
         left
