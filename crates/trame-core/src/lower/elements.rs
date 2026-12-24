@@ -111,6 +111,27 @@ impl Lowerer<'_> {
         taken(expr).is_some_and(|(base, _)| self.listed(scope, base).is_some())
     }
 
+    /// Whether a value is one of an element that is a structure.
+    pub(super) fn in_an_element(&self, scope: &Scope, expr: &Expr) -> bool {
+        let Expr::Member(of, _) = expr else {
+            return false;
+        };
+        let mut of = of;
+        loop {
+            of = match &**of {
+                Expr::Index(..) => return true,
+                Expr::Member(array, name) if matches!(name.as_str(), "first" | "last") => {
+                    match self.sort_here(scope, array) {
+                        Sort::Many(_) => return true,
+                        _ => array,
+                    }
+                }
+                Expr::Member(of, _) => of,
+                _ => return false,
+            };
+        }
+    }
+
     /// Whether such an element is one that the array which reads it is asked
     /// for: at a place that is written, the first or the last.
     pub(super) fn at_written_place(&self, scope: &Scope, expr: &Expr) -> bool {

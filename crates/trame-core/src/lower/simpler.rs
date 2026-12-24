@@ -4,7 +4,8 @@
 //! - A cast that says what its base already is changes nothing, and is
 //!   taken out: `name.as<str>` of a string, `body.as<bytes>` of bytes,
 //!   `list.as<u1[]>` of an array of `u1`, `ratio.as<f8>` of a float. The
-//!   base is a field, an instance that is read, a parameter, or a constant.
+//!   base is a field, an instance that is read, a parameter, or a constant:
+//!   any value that is known to be bytes or a string.
 //! - An element of a list of constants, at a constant place, is that
 //!   constant: `[[1, 2], [3]][0][1]` is `2`.
 //!
@@ -20,6 +21,7 @@ use crate::prim::{Kind, Prim};
 use super::casts::Cast;
 use super::given::each;
 use super::paths::chain;
+use super::values;
 use super::{Lowerer, Source};
 
 /// A library whose expressions are written more simply.
@@ -163,6 +165,11 @@ impl Lowerer<'_> {
         // A number seen as an integer is lowered as it is written.
         if !many && matches!(self.cast(from, one), Cast::Integer { .. }) {
             return false;
+        }
+        match self.sort_in_type(from, base) {
+            values::Sort::Text => return written == "str",
+            values::Sort::Bytes => return written == "bytes",
+            _ => {}
         }
         match base {
             Expr::Str(_) => return written == "str",

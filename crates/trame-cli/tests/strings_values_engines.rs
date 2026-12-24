@@ -1053,3 +1053,298 @@ fn a_choice_is_the_first_of_its_cases_that_is_the_same_value() {
     }
     assert!(answers.iter().all(|count| *count > 10), "{answers:?}");
 }
+
+/// What each structure of [`TREE`] has, by its place in the list: the
+/// first is the root.
+struct Tree(Vec<Vec<(&'static str, Value)>>);
+
+/// The names of one structure of a tree.
+struct Of<'a>(&'a Tree, usize);
+
+impl Env for Of<'_> {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        self.member(self.1 as u64, name)
+    }
+
+    fn member(&self, of: u64, name: &str) -> Result<Value, EvalError> {
+        let known = &self.0.0[of as usize];
+        let value = known.iter().find(|(known, _)| *known == name);
+        let unknown = || EvalError::UnknownName(name.into());
+        value.map(|(_, value)| value.clone()).ok_or_else(unknown)
+    }
+
+    fn lists_are_bytes(&self) -> bool {
+        true
+    }
+}
+
+/// Values that are read, made, computed and handed, in a structure, in an
+/// element of an array, and in the one above.
+const TREE: &str = "
+meta:
+  id: t
+  encoding: UTF-8
+seq:
+  - id: n
+    type: u1
+  - id: s
+    type: strz
+  - id: b
+    size: 2
+  - id: strs
+    type: strz
+    repeat: expr
+    repeat-expr: 2
+  - id: raws
+    size: 2
+    repeat: expr
+    repeat-expr: 2
+  - id: rec
+    type: rec
+  - id: recs
+    type: rec
+    repeat: expr
+    repeat-expr: 2
+OUTSIDE
+  - id: inner
+    type: 'inner(s + \"1\", rec.vi, b, recs[1].bi)'
+instances:
+  vi:
+    value: 's + \"y\"'
+  bi:
+    value: 's.to_b(\"UTF-8\")'
+types:
+  rec:
+    seq:
+      - id: s
+        type: strz
+      - id: b
+        size: 2
+    instances:
+      vi:
+        value: 's + \"y\"'
+      bi:
+        value: 's.to_b(\"UTF-8\")'
+  inner:
+    params:
+      - id: p
+        type: str
+      - id: u
+        type: any
+      - id: q
+        type: bytes
+      - id: w
+    seq:
+      - id: none
+        size: 0
+INSIDE
+";
+
+/// The tree of these bytes, whose strings are `s`, then the two of the
+/// array, then one of each structure, and whose bytes are pairs in the same
+/// order.
+fn tree(n: u8, strings: [&str; 6], pairs: [[u8; 2]; 6]) -> (Tree, Vec<u8>) {
+    let text = |text: &str| Value::Str(text.into());
+    let rec = |at: usize| {
+        vec![
+            ("s", text(strings[at])),
+            ("b", Value::Bytes(pairs[at].to_vec())),
+            ("vi", text(&format!("{}y", strings[at]))),
+            ("bi", Value::Bytes(strings[at].as_bytes().to_vec())),
+        ]
+    };
+    let strs = strings[1..3].iter().map(|one| text(one)).collect();
+    let raws = pairs[1..3].iter().map(|one| Value::Bytes(one.to_vec()));
+    let mut root = rec(0);
+    root.extend([
+        ("n", Value::Int(n.into())),
+        ("strs", Value::Array(strs)),
+        ("raws", Value::Array(raws.collect())),
+        ("rec", Value::Obj(1)),
+        ("recs", Value::Array(vec![Value::Obj(2), Value::Obj(3)])),
+    ]);
+    let inner = vec![
+        ("p", text(&format!("{}1", strings[0]))),
+        ("u", text(&format!("{}y", strings[3]))),
+        ("q", Value::Bytes(pairs[0].to_vec())),
+        ("w", Value::Bytes(strings[5].as_bytes().to_vec())),
+        ("_parent", Value::Obj(0)),
+        ("_root", Value::Obj(0)),
+    ];
+    let mut input = vec![n];
+    input.extend(strings[0].bytes().chain([0]).chain(pairs[0]));
+    (strings[1..3].iter()).for_each(|one| input.extend(one.bytes().chain([0])));
+    pairs[1..3].iter().for_each(|one| input.extend(one));
+    for at in 3..6 {
+        input.extend(strings[at].bytes().chain([0]).chain(pairs[at]));
+    }
+    let tree = Tree(vec![root, rec(3), rec(4), rec(5), inner]);
+    (tree, input)
+}
+
+/// Every value that is a string, and every one that is bytes, in the first
+/// structure and in the one that is handed some.
+const VALUES: [[&[&str]; 2]; 2] = [
+    [
+        &[
+            "s",
+            "(s + n.to_s)",
+            "vi",
+            "strs[n]",
+            "strs[1]",
+            "strs.last",
+            "strs.min",
+            "(n == 1 ? s : strs[0])",
+            "[s, \"12\", rec.s][n]",
+            "[s, \"12\", rec.s].max",
+            "rec.s",
+            "rec.vi",
+            "recs[n].s",
+            "recs[1].vi",
+            "recs.last.s",
+            "s.as<str>",
+            "recs[n].vi.as<str>",
+            "\"12\"",
+        ],
+        &[
+            "b",
+            "s.to_b(\"UTF-16LE\")",
+            "bi",
+            "raws[n]",
+            "raws.first",
+            "raws.max",
+            "(n == 1 ? b : raws[1])",
+            "[b, [0x31, 0x32]][n]",
+            "rec.b",
+            "rec.bi",
+            "recs[n].b",
+            "recs[1].bi",
+            "recs.first.b",
+            "bi.as<bytes>",
+            "recs[n].bi.as<bytes>",
+            "[0x31, 0x32]",
+        ],
+    ],
+    [
+        &[
+            "p",
+            "u.as<str>",
+            "_parent.s",
+            "_parent.vi",
+            "_parent.strs[1]",
+            "_parent.strs[_parent.n]",
+            "_parent.strs.max",
+            "_root.rec.vi",
+            "_parent.recs[1].s",
+            "_parent.recs[_parent.n].vi",
+        ],
+        &[
+            "q",
+            "w",
+            "w.as<bytes>",
+            "_parent.b",
+            "_parent.bi",
+            "_parent.raws[0]",
+            "_parent.raws[_parent.n]",
+            "_parent.raws.min",
+            "_root.rec.bi",
+            "_parent.recs[1].b",
+            "_parent.recs[_parent.n].bi",
+        ],
+    ],
+];
+
+/// What is asked of a string, and what is asked of bytes, that `V` stands
+/// for. `N` is a number that is read.
+const ASKED: [&[&str]; 2] = [
+    &[
+        "V == \"12\"",
+        "V < \"ab\"",
+        "V.length == 2",
+        "V.to_i == 12",
+        "V.to_i(16) > 200",
+        "V.substring(0, 1) == \"1\"",
+        "V.substring(N, 2).length == 1",
+        "V.reverse == \"21\"",
+        "V + \"x\" == \"12x\"",
+        "(V + V).length == 4",
+        "f\"{V}{N}\" == \"121\"",
+        "V.to_b(\"UTF-8\") == [0x31, 0x32]",
+        "V.to_b(\"UTF-16BE\")[1] == 0x31",
+        "[V, \"m\"][N] == \"12\"",
+        "[\"m\", V].min == \"12\"",
+        "(N == 0 ? V : \"b\") >= \"ab\"",
+        "V != V.reverse",
+    ],
+    &[
+        "V == [0x31, 0x32]",
+        "V < [0x61, 0x62]",
+        "V.length == 2",
+        "V.first == 0x31",
+        "V.last > 0x40",
+        "V.min < 0x32",
+        "V.max == 0x62",
+        "V[1] == 0x32",
+        "V[N] == 0x31",
+        "V.to_s(\"ASCII\").length == 2",
+        "V.to_s(\"ISO-8859-1\") == \"12\"",
+        "V.to_s(\"ISO-8859-1\") + \"x\" == \"12x\"",
+        "V.to_s(\"ASCII\").to_i == 12",
+        "[V, [0x40]][N] == [0x31, 0x32]",
+        "[[0x40], V].max > [0x40]",
+        "(N == 0 ? V : [1]) != [1]",
+        "[V, V][N].first == 0x61",
+    ],
+];
+
+#[test]
+fn every_value_is_asked_all_that_a_value_is_asked() {
+    let trees = [
+        tree(
+            0,
+            ["12", "ab", "x", "3", "1", "12"],
+            [*b"12", *b"ab", *b"zz", *b"1b", *b"12", *b"ab"],
+        ),
+        tree(
+            1,
+            ["ab", "1", "12", "12", "", "1b"],
+            [*b"ab", *b"a\xff", *b"12", *b"12", *b"\x80\0", *b"2b"],
+        ),
+        tree(
+            2,
+            ["", "12", "12", "é", "ff", "12"],
+            [*b"2b", *b"12", *b"12", *b"ab", *b"zz", *b"12"],
+        ),
+    ];
+    let mut answers = [0; 3];
+    for (place, values) in VALUES.iter().enumerate() {
+        for (sort, values) in values.iter().enumerate() {
+            for (value, asked) in values
+                .iter()
+                .flat_map(|value| ASKED[sort].iter().map(move |asked| (value, asked)))
+            {
+                let number = ["n", "_parent.n"][place];
+                let cond = asked.replace('V', value).replace('N', number);
+                let field = |indent| fields(std::slice::from_ref(&cond), indent);
+                let source = match place {
+                    0 => (TREE.replace("OUTSIDE\n", &field("  "))).replace("INSIDE\n", ""),
+                    _ => (TREE.replace("OUTSIDE\n", "")).replace("INSIDE\n", &field("      ")),
+                };
+                let parsers = parsers(&source);
+                let written = parse(&cond).unwrap();
+                for (tree, input) in &trees {
+                    let expected = match eval(&written, &Of(tree, [0, 4][place])) {
+                        Ok(Value::Bool(holds)) => Some(holds),
+                        Ok(other) => panic!("{other:?}"),
+                        Err(_) => None,
+                    };
+                    let data = agreed(&parsers, input);
+                    let found = data.map(|data| data.contains("\"same0\""));
+                    assert_eq!(found, expected, "{cond} in {input:?}");
+                    answers[found.map_or(2, usize::from)] += 1;
+                }
+            }
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 100), "{answers:?}");
+}

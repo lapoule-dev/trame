@@ -182,9 +182,14 @@ impl Lowerer<'_> {
                 Sort::Other => self.sort_in(ty, it, other, left),
                 sort => sort,
             },
-            Expr::Cast(_, written) => match self.cast(ty, written) {
+            Expr::Cast(base, written) => match self.cast(ty, written) {
                 Cast::Type(of) => Sort::Structure(of),
-                _ => Sort::Other,
+                // What it is already: a cast makes nothing of another.
+                _ => match (self.sort_in(ty, it, base, left), written.as_str()) {
+                    (Sort::Text, "str") => Sort::Text,
+                    (Sort::Bytes, "bytes") => Sort::Bytes,
+                    _ => Sort::Other,
+                },
             },
             Expr::Name(name) => match (name.as_str(), it) {
                 ("_", Some(place)) => self.sort_read(ty, self.attr_at(ty, place), true),
@@ -336,12 +341,15 @@ impl Lowerer<'_> {
         args: &[Expr],
     ) -> Option<Num> {
         let sort = self.is_value(scope, base)?;
-        if !self.made_here(scope, base) || self.of_a_float(scope, base) {
+        // An element of an array is asked no method that is given arguments.
+        let here =
+            self.made_here(scope, base) || (!args.is_empty() && self.in_an_element(scope, base));
+        if !here || self.of_a_float(scope, base) {
             return None;
         }
-        // One that is named, or chosen, is asked as what it stands for.
+        // One that is named is asked as what it stands for.
         let place_asked = matches!(name, BEGIN | BYTES);
-        if !place_asked && matches!(base, Expr::Name(_) | Expr::Ternary(..)) {
+        if !place_asked && matches!(base, Expr::Name(_)) {
             return None;
         }
         let asked = match self.what_asks(scope, sort == Sort::Bytes, name, args)? {
@@ -385,7 +393,9 @@ impl Lowerer<'_> {
         let last = |base: &Expr| matches!(base, Expr::Member(_, name) if name == "last");
         let here = |this: &Self| {
             !(last(base) && this.at_written_place(scope, base))
-                && (this.made_here(scope, base) || this.of_a_list(scope, base))
+                && (this.made_here(scope, base)
+                    || this.of_a_list(scope, base)
+                    || this.in_an_element(scope, base))
         };
         if self.is_value(scope, base)? != Sort::Bytes || (matches!(at, Expr::Int(_)) && !here(self))
         {

@@ -673,6 +673,13 @@ const WHOLES: &[Whole] = &[
         given: ("z", "122"),
     },
     Whole {
+        name: "index_of in bytes made",
+        seq: r#"  - {id: z, size: '(s + "bc").to_b("ASCII").index_of(99)'}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
         name: "switch _on",
         seq: r#"  - {id: z, type: {switch-on: n, cases: {2: "pa(_on)", _: u2}}}"#,
         types: "  pa: {params: [{id: p, type: u2}], instances: {v: {value: p}}}",
