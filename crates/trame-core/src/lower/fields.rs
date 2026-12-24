@@ -11,7 +11,7 @@ use crate::prim::Kind;
 use super::bits::{Bits, Rounds};
 use super::bytes::{cut, measured, text, up_to};
 use super::cases::as_it_stands;
-use super::floats::{float_of_case, widened};
+use super::floats::{float_of_case, unnamed, widened};
 use super::instances::Away;
 use super::numbers::word;
 use super::parents::otherwise;
@@ -157,6 +157,8 @@ impl<'a> Lowerer<'a> {
             None => attr.id.as_ref(),
         };
         let named = |id: &String| self.kept.contains(&(scope.ty, id.clone()));
+        let nameless = name.is_none().then(|| unnamed(scope.place()));
+        let name = name.or(nameless.as_ref().filter(|id| named(id)));
         let kept = name.is_some_and(named);
         let until = matches!(attr.repeat, Some(Repeat::Until(_)));
         let wanted = kept || until || attr.valid.is_some();

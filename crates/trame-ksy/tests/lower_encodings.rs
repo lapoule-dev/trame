@@ -318,12 +318,21 @@ fn no_string_is_a_constant_that_its_code_page_cannot_write() {
             assert_eq!(is, input == b"aaaa", "{name} {constant} {input:x?}");
         }
     }
-    // What bytes that are not text may be read as is not compared.
-    for (name, constant) in [("IBM437", "\u{fffd}"), ("SJIS", "こ\u{fffd}")] {
-        let cannot = ["t/x: encoding/cannot write a constant"];
-        assert_eq!(refused(&equal(4, name, constant)), cannot, "{name}");
-        let among = format!("      any-of: ['\"a\"', '\"{constant}\"']");
-        assert_eq!(refused(&held(4, name, &among)), cannot, "{name}");
+    // Neither is what stands for bytes that are no text: they are no string.
+    for (name, constant, no_text) in [
+        ("SJIS", "\u{fffd}", &[0x81][..]),
+        ("SJIS", "こ\u{fffd}", &[0x82, 0xb1, 0x81]),
+        ("UTF-8", "\u{fffd}", &[0xff]),
+    ] {
+        let input = [no_text, &[0; 4][no_text.len()..]].concat();
+        assert_eq!(read(&equal(4, name, constant), &input), "no match");
+        let among = held(
+            4,
+            name,
+            &format!("      any-of: ['\"aaaa\"', '\"{constant}\"']"),
+        );
+        assert_eq!(read(&among, &input), "no match", "{name}");
+        assert_ne!(read(&among, b"aaaa"), "no match", "{name}");
     }
     // The same character where it stands at one place only is written.
     assert_eq!(

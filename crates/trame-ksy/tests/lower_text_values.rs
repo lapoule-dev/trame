@@ -1031,10 +1031,6 @@ fn what_cannot_be_said_of_a_made_string_is_refused_by_name() {
         ),
         (r#"x.reverse == [65]"#, "expr/a string compared with bytes"),
         (r#"raw.to_s("KOI8-U") == "a""#, "encoding/KOI8-U"),
-        (
-            "raw.to_s(\"ASCII\") == \"\u{fffd}\"",
-            "encoding/cannot write a constant",
-        ),
         (r#"raw.substring(0, 1) == "a""#, "expr/method: substring"),
         (r#"x.substring(0, 1, 2) == "a""#, "expr/method: substring"),
         (

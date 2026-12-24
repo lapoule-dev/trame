@@ -2113,6 +2113,51 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "120"),
     },
+    Whole {
+        name: "expr/a float that has no name as a value",
+        seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on a float with other than a number written out",
+        seq: r"  - {id: x, type: f4, valid: {min: f}}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on a float with an integer of more than 53 bits",
+        seq: r"  - {id: x, type: f4, valid: {min: 0x20000000000001}}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "process/on contents",
+        seq: "  - {id: z, contents: [123], process: xor(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b""#),
+    },
+    Whole {
+        name: "process/on a string",
+        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "encoding/cannot write a constant",
+        seq: r#"  - {id: z, type: u1, if: 'b.to_s("ASCII") != "\ufffd"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2533,21 +2578,6 @@ const LEFT: &[Whole] = &[
     },
     // Values compared.
     Whole {
-        name: "encoding/cannot write a constant",
-        seq: r#"  - {id: z, type: u1, if: 'b.to_s("ASCII") != "\ufffd"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a float that has no name as a value",
-        seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
-  - {id: z, type: u1}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
         name: "expr/array: max of numbers some with a sign and some without",
         seq: r"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
   - {id: z, type: u1, if: x.max > 5}",
@@ -2559,22 +2589,6 @@ const LEFT: &[Whole] = &[
         name: "expr/number with a sign or without, where which it is is not kept",
         seq: r#"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
   - {id: z, type: u1, if: "x[n - 1] > 5"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "valid/on a float with other than a number written out",
-        seq: r"  - {id: x, type: f4, valid: {min: f}}
-  - {id: z, type: u1}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "valid/on a float with an integer of more than 53 bits",
-        seq: r"  - {id: x, type: f4, valid: {min: 0x20000000000001}}
-  - {id: z, type: u1}",
         types: "",
         instances: "",
         given: ("z", "122"),
@@ -2763,21 +2777,7 @@ const LEFT: &[Whole] = &[
     // and a stream as the objects they are; what a function written in Rust would
     // be handed is still to be decided, and `same` does not look.
     // The bytes are decoded, then compared.
-    Whole {
-        name: "process/on contents",
-        seq: "  - {id: z, contents: [123], process: xor(1)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7b""#),
-    },
     // Among the types of a choice, a string is read as it stands.
-    Whole {
-        name: "process/on a string",
-        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}}",
-        types: "",
-        instances: "",
-        given: ("z", r#""z""#),
-    },
     Whole {
         name: "expr/an array of integers handed as one of floats",
         seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
@@ -2879,12 +2879,8 @@ const GAPS: &[&str] = &[
     "read: expr/member of a parameter",
     "read: expr/a structure as a value (given as anything)",
     // Values compared.
-    "read: encoding/cannot write a constant",
-    "read: expr/a float that has no name as a value",
     "read: expr/array: max of numbers some with a sign and some without",
     "read: expr/number with a sign or without, where which it is is not kept",
-    "read: valid/on a float with other than a number written out",
-    "read: valid/on a float with an integer of more than 53 bits",
     // Where a stream is, when that is asked.
     "read: expr/array or structure in an instance that depends on where the stream is",
     "read: expr/cast in an instance that depends on where the stream is",
