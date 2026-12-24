@@ -1537,3 +1537,34 @@ fn a_list_or_a_choice_that_moves_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_field_sees_what_it_reads_as_what_it_is() {
+    let source = |field: &str| format!("{HEAD}seq:\n  - {{id: x, size: 1, {field}}}\n");
+    let plan = |field: &str| lowered(&source(field)).plan;
+    for field in [
+        "type: str, repeat: until, repeat-until: '_.as<str> == \"c\"'",
+        "type: str, repeat: until, repeat-until: '(_.as<str> + \"!\").length == 2'",
+        "repeat: until, repeat-until: '_.as<bytes> == [99]'",
+        "type: str, valid: {expr: '_.as<str> != \"c\"'}",
+        "valid: {expr: 'not (_.as<bytes>[0] == 99)'}",
+    ] {
+        let plain = field.replace(".as<str>", "").replace(".as<bytes>", "");
+        assert_eq!(plan(field), plan(&plain), "{field}");
+    }
+    // One that is read at a position says it as well.
+    let away = |cast: &str| {
+        let until = format!("repeat: until, repeat-until: '_{cast} == \"c\"'");
+        lowered(&format!(
+            "{HEAD}instances:\n  x: {{pos: 1, size: 1, type: str, {until}}}\n"
+        ))
+    };
+    assert_eq!(away(".as<str>").plan, away("").plan);
+    assert_eq!(
+        data_of(&away(".as<str>"), b"cabc"),
+        r#"{"x":["a","b","c"]}"#
+    );
+    // Any other cast is refused.
+    let bytes = source("repeat: until, repeat-until: '_.as<str> == \"c\"'");
+    assert_eq!(refused(&bytes), "t/x: expr/cast to a string");
+}

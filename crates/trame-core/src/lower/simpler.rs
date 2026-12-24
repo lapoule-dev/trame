@@ -5,7 +5,8 @@
 //!   taken out: `name.as<str>` of a string, `body.as<bytes>` of bytes,
 //!   `list.as<u1[]>` of an array of `u1`, `ratio.as<f8>` of a float. The
 //!   base is a field, an instance that is read, a parameter, or a constant:
-//!   any value that is known to be bytes or a string.
+//!   any value that is known to be bytes or a string, `_` where a field
+//!   says what it reads included.
 //! - An element of a list of constants, at a constant place, is that
 //!   constant: `[[1, 2], [3]][0][1]` is `2`.
 //!
@@ -15,7 +16,7 @@
 
 use crate::expr::{Expr, MAX_DEPTH};
 use crate::model::store::MAX_TYPE_DEPTH;
-use crate::model::{Library, Number, Type, ValueType, What, check};
+use crate::model::{Attr, InstanceBody, Library, Number, Repeat, Type, ValueType, What, check};
 use crate::prim::{Kind, Prim};
 
 use super::casts::Cast;
@@ -55,6 +56,7 @@ impl Simpler {
         // `None` is the first type of all as its own description reads it
         // again.
         let mut write = |ty: Option<usize>, whole: &mut Type| {
+            any |= of_what_is_read(whole);
             each(whole, &mut |expr| {
                 if may_be_simpler(expr) {
                     let known = looked.get_or_insert_with(|| Lowerer::new(source));
@@ -99,6 +101,52 @@ fn may_be_simpler(expr: &Expr) -> bool {
         }
     }
     false
+}
+
+/// Takes a cast to what a field reads out of what the field says of an
+/// element that it read: `_.as<str>` of a string is `_`. Says whether it
+/// did.
+fn of_what_is_read(ty: &mut Type) -> bool {
+    let mut read: Vec<&mut Attr> = ty.seq.iter_mut().collect();
+    for instance in &mut ty.instances {
+        if let InstanceBody::Read { attr, .. } = &mut instance.body {
+            read.push(attr);
+        }
+    }
+    let mut any = false;
+    for attr in read {
+        let is = match &attr.what {
+            What::Bytes | What::Magic(_) => "bytes",
+            What::Str { .. } => "str",
+            _ => continue,
+        };
+        let until = match &mut attr.repeat {
+            Some(Repeat::Until(until)) => Some(until),
+            _ => None,
+        };
+        let valid = attr.valid.as_mut().and_then(|valid| valid.expr.as_mut());
+        for expr in until.into_iter().chain(valid) {
+            any |= uncast_it(expr, is, MAX_DEPTH);
+        }
+    }
+    any
+}
+
+/// The same for one expression, as far down as `left`.
+fn uncast_it(expr: &mut Expr, is: &str, left: usize) -> bool {
+    let Some(left) = left.checked_sub(1) else {
+        return false;
+    };
+    let mut any = false;
+    for part in expr.parts_mut() {
+        any |= uncast_it(part, is, left);
+    }
+    let it = |base: &Expr| matches!(base, Expr::Name(name) if name == "_");
+    if matches!(expr, Expr::Cast(base, written) if written == is && it(base)) {
+        *expr = Expr::Name("_".into());
+        return true;
+    }
+    any
 }
 
 /// What a constant is: two of one kind may stand in one list.
