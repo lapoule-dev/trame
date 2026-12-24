@@ -1338,7 +1338,13 @@ fn arrays_that_take_from_one_another_do_not_grow_without_end() {
         ));
     }
     let found = refused(&showing(&fields, "a39[0].total", LINK));
-    assert_eq!(found, ["t: type/more than 32 values kept"]);
+    // Each array that would read too many is told, and the numbers that
+    // they are found with are too many as well.
+    let again = "expr/more than 32 elements read again for one";
+    let kept = "type/more than 32 values kept";
+    assert!(found.iter().any(|one| one.ends_with(again)), "{found:?}");
+    let told = |one: &String| one.ends_with(again) || one.ends_with(kept);
+    assert!(found.iter().all(told), "{found:?}");
 }
 
 #[test]
