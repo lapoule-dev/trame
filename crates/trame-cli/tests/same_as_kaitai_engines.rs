@@ -425,6 +425,42 @@ fn bits_left_by_one_structure_are_read_by_the_next() {
     );
 }
 
+#[test]
+fn structures_that_share_bytes_are_repeated() {
+    // Until one of them says so: each takes a byte at least, or where it
+    // stops in its byte is not known and it is refused by name.
+    let fields =
+        "  - {id: a, type: b4}\n  - {id: l, type: h, repeat: until, repeat-until: _.x == 0}\n";
+    let types = "types: {h: {seq: [{id: x, type: b4}, {id: y, type: b8}]}}\n";
+    assert_eq!(
+        read(&seq(fields, types), &[0x12, 0x34, 0x01, 0x20]),
+        r#"{"a":1,"l":[{"x":2,"y":52},{"x":0,"y":18}]}"#
+    );
+    let short = types.replace(", {id: y, type: b8}", "");
+    let data = read(&seq(fields, &short), &[0x12, 0x30]);
+    let refused =
+        "bits/that end inside a byte of a repeated structure that may take less than a byte";
+    assert!(data.contains(refused), "{data}");
+    // Where the stream stands after them, and between two of them, is past
+    // the byte that is begun.
+    let of = |keys: &str, types: &str| {
+        let fields = format!("  - {{id: a, type: b4}}\n  - {{id: l, type: {keys}}}\n");
+        let v = "instances: {v: {value: _io.pos}}\n";
+        read(&seq(&fields, &format!("{v}{types}")), &[0x12, 0x34, 0x50])
+    };
+    let keys = "h, repeat: expr, repeat-expr: 3}\n  - {id: c, size: v - 1";
+    assert_eq!(
+        of(keys, &short),
+        r#"{"a":1,"l":[{"x":2},{"x":3},{"x":4}],"c":"50","v":2}"#
+    );
+    let handed = short.replace("{seq", "{params: [{id: p, type: u1}], seq");
+    let keys = "'h(_index == 1 ? v : 0)', repeat: expr, repeat-expr: 3";
+    assert_eq!(
+        of(keys, &handed),
+        r#"{"a":1,"l":[{"x":2},{"x":3},{"x":4}],"v":1}"#
+    );
+}
+
 /// What a type starts and ends with is found once for each count of bits,
 /// however many ways lead to it.
 #[test]
@@ -726,6 +762,22 @@ fn an_instance_with_no_position_passes_part_of_a_byte() {
     assert!(data.contains(refused), "{data}");
 }
 
+#[test]
+fn an_instance_that_a_field_may_not_ask_for_is_refused_by_name() {
+    // With no element, nothing asks for the size.
+    let field = |keys: &str| format!("  - {{id: n, type: u1}}\n  - {{id: a, {keys}}}\n");
+    let instances = "instances: {w: {type: u1}}\n";
+    let each = field("size: w, repeat: expr, repeat-expr: n");
+    let data = read(&seq(&each, instances), &[1; 5]);
+    let refused = "instance/with no position, asked for by a field that may not ask";
+    assert!(data.contains(refused), "{data}");
+    let count = field("size: 2, repeat: expr, repeat-expr: w");
+    assert_eq!(
+        read(&seq(&count, instances), &[9, 1, 2, 3]),
+        r#"{"n":9,"a":["0203"],"w":1}"#
+    );
+}
+
 /// A file that is read whole has the instances of what a field holds before
 /// those of the structure that has the field.
 #[test]
@@ -755,6 +807,13 @@ fn the_last_structure_of_a_stream_has_instances_after_it() {
         of("type: s", keys, &[1, 2, 0, 4, 5]),
         r#"{"n":1,"a":{"k":2,"w":0,"x":4},"far":1,"sum":5}"#
     );
+    // Beside another structure that has one, both are left out.
+    let beside = types.replace("{id: v, type: b3}", "{id: v, type: o}");
+    let beside =
+        format!("{beside}  o: {{seq: [{{id: j, type: u1}}], instances: {{y: {{type: u1}}}}}}\n");
+    let fields = "  - {id: n, type: u1}\n  - {id: a, type: q}\n";
+    let data = read(&seq(fields, &beside), &input);
+    assert_eq!(data, r#"{"n":1,"a":{"v":{"j":2},"b":{"k":3}}}"#);
     // Where the stream then stands is not said, and nothing else is.
     let keys = "instances: {far: {pos: _io.pos - 1, type: u1}, pos: {value: _io.pos}}\n";
     let data = r#"{"n":1,"a":{"k":2,"w":3,"x":4}}"#;
@@ -816,6 +875,17 @@ fn what_a_type_is_handed_is_worked_out_once_its_bytes_are_read() {
     assert_eq!(
         read(&source, b"abcdefgh"),
         r#"{"a":{"m":"61","got":3},"b":"656667","here":3}"#
+    );
+    // And so does a number that does not depend on it, beside one that does.
+    let fields = "  - {id: a0, type: u1}
+  - {id: a, type: 'at(three + _io.pos - 5)', size: 4}
+  - {id: b, size: three}
+";
+    let three = "instances: {three: {value: a0 * 10 / 30 / 11}}\n";
+    let source = seq(fields, &format!("{TOLD}{three}"));
+    assert_eq!(
+        read(&source, b"cdefghij"),
+        r#"{"a0":99,"a":{"m":"64","got":3},"b":"68696a","three":3}"#
     );
     // So it is where it may not be asked for: it is worked out past the
     // bytes of the first element that asks, or after the sequence.
