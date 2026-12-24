@@ -64,6 +64,7 @@ mod told;
 
 pub use names::Known;
 pub use spans::Spans;
+pub(crate) use spans::same;
 pub(crate) use told::{Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 

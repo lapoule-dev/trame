@@ -1791,6 +1791,33 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#"{"v":122}"#),
     },
+    // `w` in `w` is the structure that is being read.
+    Whole {
+        name: "instance that reads what it is in",
+        seq: "  - {id: z, type: se}",
+        types: "  se: {seq: [{id: v, type: u1}], instances: {w: {pos: 4, type: se}}}",
+        instances: "",
+        given: ("z", r#"{"v":122,"w":{"v":5,"w":{"path":"z/w"}}}"#),
+    },
+    Whole {
+        name: "values asked of an instance that reads what it is in",
+        seq: "  - {id: z, type: se}",
+        types: r"  se:
+    seq: [{id: v, type: u1}]
+    instances:
+      w: {pos: 4, type: se}
+      c: {value: w.as<se>}
+      x: {value: w.w.w.v + 1}
+      y: {pos: w.v, type: u1}",
+        instances: "",
+        given: (
+            "z",
+            concat!(
+                r#"{"v":122,"w":{"v":5,"w":{"path":"z/w"},"c":{"path":"z/w"},"x":6,"y":3},"#,
+                r#""c":{"path":"z/w"},"x":6,"y":3}"#
+            ),
+        ),
+    },
     Whole {
         name: "type array arg made",
         seq: "  - {id: z, type: pa(n + 1)}",

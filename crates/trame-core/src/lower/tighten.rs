@@ -91,7 +91,7 @@ fn size(op: &Op) -> usize {
 }
 
 /// Calls `on` for each call in an operation.
-fn calls(op: &Op, on: &mut impl FnMut(usize)) {
+pub(super) fn calls(op: &Op, on: &mut impl FnMut(usize)) {
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter().for_each(|item| calls(item, on)),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => calls(body, on),

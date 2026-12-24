@@ -796,7 +796,9 @@ fn one_of_each(test: &str) -> Suite {
         )
         .add(
             "h_gives_up",
-            &format!("{BYTE}instances:\n  me: {{pos: 0, type: h_gives_up}}\n"),
+            &format!(
+                "{BYTE}  - {{id: y, size: me.x}}\ninstances:\n  me: {{pos: 0, type: h_gives_up}}\n"
+            ),
             &[1],
             &asserts(&[("x", "1")]),
         )

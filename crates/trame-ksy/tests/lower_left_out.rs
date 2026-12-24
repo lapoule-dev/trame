@@ -727,9 +727,9 @@ types:
 }
 
 #[test]
-fn an_instance_that_reads_itself_is_an_error_and_not_a_hang() {
-    // The same type at the same place, with no end: the bound on depth
-    // stops the run, and that is not a failure to leave out.
+fn an_instance_that_reads_itself_is_read_once_and_a_list_to_its_end() {
+    // The same type at the same place, with no end: it is the structure
+    // that is being read, and is not one that is left out.
     let source = described(
         "
 seq:
@@ -743,7 +743,7 @@ instances:
     );
     let itself = lowered(&source);
     assert_eq!(itself.unread, Vec::<String>::new());
-    assert_eq!(plan::run(&itself.plan, &[1, 2]), Err(plan::Error::TooDeep));
+    assert_eq!(found(&itself, &[1, 2]), r#"{"a":1,"again":{"path":""}}"#);
     // A list that ends is read, each node in the one before.
     let list = described(
         "

@@ -228,7 +228,7 @@ fn hashed(writings: &[Writing], components: &[Vec<usize>]) -> Vec<Hash> {
 /// The strongly connected components of a graph given by the targets of
 /// each node, each component after those it leads to. Tarjan's algorithm,
 /// with its stack written out.
-pub(super) fn components(refs: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn components(refs: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut found = Vec::new();
     // When each node was reached, and the earliest node still open that it
     // leads back to.
