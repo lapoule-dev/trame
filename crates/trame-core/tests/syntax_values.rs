@@ -2,15 +2,22 @@
 //! model says, then JSON as a reader of JSON gives it and YAML as its core
 //! schema says.
 
-use trame_core::contents::{NoValue, Unwritten, contents};
+#[allow(dead_code)]
+mod text_inputs;
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+use text_inputs::{Rng, cut_and_altered, json_known, json_made};
+use trame_core::contents::{Item, Kind, NoValue, Unwritten, contents};
 use trame_core::expr::parse;
 use trame_core::found::Found;
-use trame_core::json::{found, json};
+use trame_core::json::found;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::store::{ErrorKind, parse as read_back, to_bytes};
 use trame_core::model::{
     Attr, Constant, Instance, InstanceBody, Library, Meaning, Number, Param, Repeat, Text, Type,
-    What,
+    What, known,
 };
 use trame_core::plan::{ByteSet, Functions, most_steps, run, run_with};
 use trame_core::prim::Prim;
@@ -643,7 +650,8 @@ fn a_type_that_a_function_reads_stands_in_a_text() {
         let steps = most_steps(input.len());
         let read = run_with(&lowered.plan, input.as_bytes(), steps, &functions).0;
         let fields = read.unwrap().expect("no match");
-        json(&lowered, &fields, input.as_bytes()).unwrap()
+        let contents = contents(&lowered, &fields, input.as_bytes());
+        contents.unwrap().to_json()
     };
     let one = |v: u8, way: &str| format!(r#"{{"v":{v},"me":{{"path":"{way}/v"}}}}"#);
     assert_eq!(
@@ -712,4 +720,495 @@ fn a_meaning_is_stored_under_a_tag_of_its_own() {
     assert_eq!(refused(&[2, 0, 5]), unknown("a constant", 5));
     let wide = [vec![2, 1], word(1 << 32)].concat();
     assert_eq!(refused(&wide), ErrorKind::Length(1 << 32));
+}
+
+// JSON, next to what `serde_json` makes of the same bytes.
+
+fn json() -> Syntax {
+    Syntax::new(&known::json())
+}
+
+/// Whether two readers gave the same value: whole numbers and floats are
+/// told apart, and floats are compared to the bit. Of a name that comes
+/// several times in an object, `serde_json` keeps the last.
+fn same(ours: Item, theirs: &Value) -> bool {
+    match (ours.kind(), theirs) {
+        (Kind::Null, Value::Null) => true,
+        (Kind::Bool(one), Value::Bool(other)) => one == *other,
+        (Kind::Int(one), Value::Number(other)) => other.as_i128() == Some(one),
+        (Kind::Float(one), Value::Number(other)) => {
+            let other = other.as_f64().filter(|_| other.is_f64());
+            other.map(f64::to_bits) == Some(one.to_bits())
+        }
+        (Kind::Str(one), Value::String(other)) => one == other,
+        (Kind::List(ours), Value::Array(theirs)) => {
+            ours.len() == theirs.len() && ours.zip(theirs).all(|(one, other)| same(one, other))
+        }
+        (Kind::Map(ours), Value::Object(theirs)) => {
+            let ours: BTreeMap<_, _> = ours.map(|(key, value)| (key.as_str(), value)).collect();
+            let alike = |(key, value): (&Option<&str>, &Item)| {
+                let other = key.and_then(|key| theirs.get(key));
+                other.is_some_and(|other| same(*value, other))
+            };
+            ours.len() == theirs.len() && ours.iter().all(alike)
+        }
+        _ => false,
+    }
+}
+
+/// How many texts were read and refused, by both readers alike.
+#[derive(Default)]
+struct Alike {
+    read: usize,
+    refused: usize,
+}
+
+impl Alike {
+    /// Both read a text as the same value, or both refuse it.
+    #[track_caller]
+    fn add(&mut self, json: &Syntax, input: &[u8]) {
+        let theirs = serde_json::from_slice::<Value>(input);
+        let fields = run(&json.0.plan, input).unwrap();
+        let ours = fields
+            .as_ref()
+            .map(|fields| contents(&json.0, fields, input));
+        let shown = String::from_utf8_lossy(input);
+        match (ours, theirs) {
+            (Some(Ok(ours)), Ok(theirs)) => {
+                assert!(same(ours.root(), &theirs), "{ours:?} and {theirs}: {shown}");
+                self.read += 1;
+            }
+            (None | Some(Err(Unwritten::NoValue(_))), Err(_)) => self.refused += 1,
+            (ours, theirs) => panic!("{ours:?} and {theirs:?}: {shown}"),
+        }
+    }
+}
+
+#[test]
+fn json_is_the_data_it_writes() {
+    let json = json();
+    for text in [
+        r#"{"a":1,"b":[2,3]}"#,
+        "{}",
+        "[]",
+        "null",
+        "true",
+        "false",
+        "0",
+        "-12",
+        r#""""#,
+        r#"[[],{},[{}],{"a":[]}]"#,
+        "[1.5,1e300,0.0001,-0.0]",
+    ] {
+        assert_eq!(json.of(text), text);
+    }
+    assert_eq!(json.of(" [ 1 ,\r\n\t2 ] "), "[1,2]");
+    assert_eq!(
+        json.of(r#"["\"\\\/\b\f\n\r\t"]"#),
+        r#"["\"\\/\u0008\u000c\n\r\t"]"#
+    );
+    assert_eq!(json.of(r#""a\u00E9\u0000b""#), r#""aé\u0000b""#);
+}
+
+#[test]
+fn json_is_read_as_the_examples_of_its_standard_say() {
+    // RFC 8259, section 13, and section 7 for the character.
+    let image = r#"
+      {
+        "Image": {
+            "Width":  800,
+            "Height": 600,
+            "Title":  "View from 15th Floor",
+            "Thumbnail": {
+                "Url":    "http://www.example.com/image/481989943",
+                "Height": 125,
+                "Width":  100
+            },
+            "Animated" : false,
+            "IDs": [116, 943, 234, 38793]
+          }
+      }"#;
+    let data = concat!(
+        r#"{"Image":{"Width":800,"Height":600,"Title":"View from 15th Floor","#,
+        r#""Thumbnail":{"Url":"http://www.example.com/image/481989943","#,
+        r#""Height":125,"Width":100},"Animated":false,"#,
+        r#""IDs":[116,943,234,38793]}}"#
+    );
+    let places = r#"
+      [
+        {
+           "precision": "zip",
+           "Latitude":  37.7668,
+           "Longitude": -122.3959,
+           "City":      "SAN FRANCISCO"
+        },
+        {
+           "precision": "zip",
+           "Latitude":  37.371991,
+           "Longitude": -122.026020,
+           "City":      "SUNNYVALE"
+        }
+      ]"#;
+    let cities = concat!(
+        r#"[{"precision":"zip","Latitude":37.7668,"Longitude":-122.3959,"#,
+        r#""City":"SAN FRANCISCO"},{"precision":"zip","Latitude":37.371991,"#,
+        r#""Longitude":-122.02602,"City":"SUNNYVALE"}]"#
+    );
+    let json = json();
+    for (text, expected) in [
+        (image, data),
+        (places, cities),
+        (r#""Hello world!""#, r#""Hello world!""#),
+        ("42", "42"),
+        ("true", "true"),
+        (r#""\uD834\uDD1E""#, r#""𝄞""#),
+    ] {
+        assert_eq!(json.of(text), expected);
+        Alike::default().add(&json, text.as_bytes());
+    }
+}
+
+#[test]
+fn json_of_every_test_is_read_as_serde_json_reads_it() {
+    let json = json();
+    let mut alike = Alike::default();
+    let written = vec![text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    // Seed 21, 200 texts, each cut and altered at every place.
+    for input in [json_known(), written, json_made(21, 200)].concat() {
+        alike.add(&json, &input);
+        cut_and_altered(&input, b"\"\\,}]0 e\xff", |input| alike.add(&json, input));
+    }
+    assert_eq!((alike.read, alike.refused), (13_655, 54_418));
+}
+
+/// `count` texts made of these pieces, from 1 to `most` in each, from a
+/// seed.
+fn made_of(seed: u64, count: usize, most: usize, pieces: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut rng = Rng::new(seed);
+    let mut text = |_| {
+        let count = 1 + rng.below(most);
+        let pieces = (0..count).map(|_| pieces[rng.below(pieces.len())]);
+        pieces.collect::<Vec<_>>().concat()
+    };
+    (0..count).map(&mut text).collect()
+}
+
+#[test]
+fn numbers_of_json_are_those_of_serde_json_to_the_bit() {
+    let json = json();
+    let mut alike = Alike::default();
+    let pieces: [&[u8]; 20] = [
+        b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"0000", b"9007", b"-", b"+",
+        b".", b".", b"e", b"E-", b"e2", b"e-30",
+    ];
+    // Seed 22: most are no number, and what is one goes from the smallest
+    // floats to past the largest.
+    for text in made_of(22, 30_000, 14, &pieces) {
+        alike.add(&json, &text);
+    }
+    assert_eq!((alike.read, alike.refused), (4_502, 25_498));
+    // At the edges of 64 bits and of floats.
+    let mut edges = Alike::default();
+    for text in [
+        "9223372036854775807",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "-0",
+        "-0.0",
+        "0e999",
+        "1.7976931348623157e308",
+        "1.7976931348623159e308",
+        "5e-324",
+        "2e-324",
+        "9007199254740993",
+        "9007199254740993.0",
+        "0.1000000000000000055511151231257827021181583404541015625",
+        "123456789012345678901234567890123456789012345678901234567890",
+        "1e-999999999999999999999",
+        "1e999999999999999999999",
+    ] {
+        edges.add(&json, text.as_bytes());
+    }
+    assert_eq!((edges.read, edges.refused), (17, 2));
+    assert_eq!(json.why(b"[1e999]"), "a number too large for a float");
+}
+
+#[test]
+fn strings_of_json_are_those_of_serde_json() {
+    let json = json();
+    let mut alike = Alike::default();
+    let pieces: [&[u8]; 20] = [
+        b"a",
+        b"bcd",
+        "é".as_bytes(),
+        "😀".as_bytes(),
+        b"\\n",
+        b"\\\\",
+        b"\\\"",
+        b"\\/",
+        b"\\u0041",
+        b"\\u00e9",
+        b"\\u0000",
+        b"\\uD83D",
+        b"\\ude00",
+        b"\\ud83d\\ude00",
+        b"\\u20AC",
+        b"\\",
+        b"\"",
+        b"\n",
+        b"\xc3",
+        b"\xa9",
+    ];
+    // Seed 23: half characters, bytes that are not UTF-8, quotes too many.
+    for text in made_of(23, 30_000, 7, &pieces) {
+        alike.add(&json, &[b"\"", &text[..], b"\""].concat());
+    }
+    assert_eq!((alike.read, alike.refused), (8_490, 21_510));
+    let half = "half a character of UTF-16 alone";
+    assert_eq!(json.why(br#"["\ud83d"]"#), half);
+    assert_eq!(json.why(br#"{"\ude00":1}"#), half);
+    assert_eq!(json.why(b"[\"\xc3\"]"), "text that is not UTF-8");
+}
+
+#[test]
+fn a_name_that_comes_twice_in_json_is_kept_twice() {
+    let json = json();
+    let text = r#"{"a":1,"b":2,"a":{"a":3}}"#;
+    assert_eq!(json.of(text), text);
+    let fields = run(&json.0.plan, text.as_bytes()).unwrap().unwrap();
+    let data = contents(&json.0, &fields, text.as_bytes()).unwrap();
+    let last = data.root().get("a").and_then(|last| last.get("a"));
+    assert_eq!(last.and_then(Item::as_int), Some(3));
+}
+
+// YAML, as its core schema says.
+
+fn yaml() -> Syntax {
+    Syntax::new(&known::yaml())
+}
+
+#[test]
+fn a_scalar_of_yaml_is_what_the_core_schema_says() {
+    let yaml = yaml();
+    for (written, expected) in [
+        // Null, and what is missing.
+        ("null", "null"),
+        ("Null", "null"),
+        ("NULL", "null"),
+        ("~", "null"),
+        ("nULL", r#""nULL""#),
+        ("nullable", r#""nullable""#),
+        ("null x", r#""null x""#),
+        ("~x", r#""~x""#),
+        ("true", "true"),
+        ("True", "true"),
+        ("TRUE", "true"),
+        ("false", "false"),
+        ("False", "false"),
+        ("FALSE", "false"),
+        ("tRue", r#""tRue""#),
+        // No truth since 1.2.
+        ("yes", r#""yes""#),
+        ("off", r#""off""#),
+        ("0", "0"),
+        ("12", "12"),
+        ("+12", "12"),
+        ("-12", "-12"),
+        ("012", "12"),
+        ("0o14", "12"),
+        ("0xC", "12"),
+        ("0xfF", "255"),
+        ("18446744073709551616", "1.8446744073709552e19"),
+        // What looks like one of these and is not.
+        ("0o18", r#""0o18""#),
+        ("0x", r#""0x""#),
+        ("0xfg", r#""0xfg""#),
+        ("-0x1", r#""-0x1""#),
+        ("0b1", r#""0b1""#),
+        ("1_000", r#""1_000""#),
+        ("1 000", r#""1 000""#),
+        ("2024-01-01", r#""2024-01-01""#),
+        ("12:30", r#""12:30""#),
+        ("+", r#""+""#),
+        ("--", r#""--""#),
+        ("1.5", "1.5"),
+        ("1.", "1.0"),
+        (".5", "0.5"),
+        ("-.5", "-0.5"),
+        ("12e03", "12000.0"),
+        ("-2E+05", "-200000.0"),
+        ("1.e1", "10.0"),
+        (".", r#"".""#),
+        (".e1", r#"".e1""#),
+        ("1e", r#""1e""#),
+        ("1.2.3", r#""1.2.3""#),
+        (".inf", "inf"),
+        ("-.Inf", "-inf"),
+        ("+.INF", "inf"),
+        (".iNF", r#"".iNF""#),
+        (".nan", "NaN"),
+        (".NaN", "NaN"),
+        (".NAN", "NaN"),
+        ("+.nan", r#""+.nan""#),
+        // Text, up to where it ends.
+        ("a b  c", r#""a b  c""#),
+        ("a#b", r#""a#b""#),
+        ("a # b", r#""a""#),
+        ("12 # b", "12"),
+        ("12  ", "12"),
+        ("12 a", r#""12 a""#),
+        ("http://a.b:80/c", r#""http://a.b:80/c""#),
+        ("::a", r#""::a""#),
+        ("-a", r#""-a""#),
+        ("?a", r#""?a""#),
+        ("a, b [c] {d} & e", r#""a, b [c] {d} & e""#),
+        ("it's \"so\"", r#""it's \"so\"""#),
+        ("été", r#""été""#),
+        // Between quotes it is text whatever it says.
+        ("'12'", r#""12""#),
+        ("\"null\"", r#""null""#),
+        ("''", r#""""#),
+        ("'it''s'", r#""it's""#),
+        ("''''", r#""'""#),
+        (r"'a\n'", r#""a\\n""#),
+        ("'a: b # c'", r#""a: b # c""#),
+        (r#""""#, r#""""#),
+        (r#""a\tb\\""#, r#""a\tb\\""#),
+        (r#""\"\/\ \n\r""#, r#""\"/ \n\r""#),
+        (r#""\x41\u00e9\U0001f600""#, r#""Aé😀""#),
+        (r#""\ud83d\ude00""#, r#""😀""#),
+        (r#""\_\N\L\P""#, "\"\u{a0}\u{85}\u{2028}\u{2029}\""),
+        (
+            r#""\0\a\b\v\f\e""#,
+            r#""\u0000\u0007\u0008\u000b\u000c\u001b""#,
+        ),
+        ("\"\\\t\"", r#""\t""#),
+    ] {
+        // As the value of a key, as an item, and before a comment.
+        for text in [
+            format!("a: {written}\n"),
+            format!("a: {written}"),
+            format!("a:\t{written}\t\r\n"),
+            format!("a: {written} # b\n"),
+        ] {
+            let read = format!(r#"{{"a":{expected}}}"#);
+            assert_eq!(yaml.of(&text), read, "{text:?}");
+        }
+        let items = format!("- {written}\n-   {written}\n");
+        assert_eq!(yaml.of(&items), format!("[{expected},{expected}]"));
+    }
+}
+
+#[test]
+fn a_block_of_yaml_is_the_lists_and_the_maps_it_writes() {
+    let yaml = yaml();
+    for (text, expected) in [
+        ("a: 1\nb: 2\n", r#"{"a":1,"b":2}"#),
+        ("- 1\n- a\n", r#"[1,"a"]"#),
+        (
+            "a:\n  b:\n    c: 1\n  d: 2\n",
+            r#"{"a":{"b":{"c":1},"d":2}}"#,
+        ),
+        // A list may stand as deep as the key it is the value of.
+        ("a:\n- 1\n- 2\nb: 3\n", r#"{"a":[1,2],"b":3}"#),
+        ("a:\n  - 1\n  - 2\n", r#"{"a":[1,2]}"#),
+        ("- a: 1\n  b: 2\n- c: 3\n", r#"[{"a":1,"b":2},{"c":3}]"#),
+        ("- - 1\n  - 2\n-   - 3\n", "[[1,2],[3]]"),
+        ("-\n  a: 1\n-\n  - 2\n", r#"[{"a":1},[2]]"#),
+        ("- a:\n    - 1\n  b:\n  - 2\n", r#"[{"a":[1],"b":[2]}]"#),
+        // What is missing is null.
+        ("a:\nb:\n", r#"{"a":null,"b":null}"#),
+        ("-\n- 1\n-", "[null,1,null]"),
+        ("a:\n  b:\nc: 1\n", r#"{"a":{"b":null},"c":1}"#),
+        // Comments, blank lines, the start of a document.
+        ("---\n# x\n\na: 1 # y\n\n  # z\nb: 2\n#", r#"{"a":1,"b":2}"#),
+        ("a: # x\n  - 1\n", r#"{"a":[1]}"#),
+        ("a: 1\r\nb:\r\n  - 2\r\n", r#"{"a":1,"b":[2]}"#),
+        // Keys are scalars too.
+        ("1: a\ntrue: b\n~: c\n", r#"{1:"a",true:"b",null:"c"}"#),
+        ("'1': a\n\"b\\n\": c\n", r#"{"1":"a","b\n":"c"}"#),
+        ("a b: 1\nc:d: 2\ne : 3\n", r#"{"a b":1,"c:d":2,"e":3}"#),
+        ("a: 1\na: 2\n", r#"{"a":1,"a":2}"#),
+        ("- a:b\n- c: d\n", r#"["a:b",{"c":"d"}]"#),
+        // Tabs separate, and only the start of a line starts a document.
+        ("-\ta \t\n- b\t: \tc\t# d\n", r#"["a",{"b":"c"}]"#),
+        (
+            "---a: 1\n....b: 2\nc:\n  --- d: 3\n",
+            r#"{"---a":1,"....b":2,"c":{"--- d":3}}"#,
+        ),
+    ] {
+        assert_eq!(yaml.of(text), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn what_is_not_the_block_style_of_yaml_is_no_match() {
+    let yaml = yaml();
+    for text in [
+        // Flow collections, and what only they or a node may start with.
+        "[1]",
+        "{a: 1}",
+        "a: [1]",
+        "a: {b: 1}",
+        "- [1]",
+        "a: ,b",
+        "a: ]",
+        "a: &x b",
+        "a: *x",
+        "a: !t b",
+        "a: |\n  b",
+        "a: >\n  b",
+        "a: %b",
+        "a: @b",
+        "a: `b",
+        // A key in the value of a key on its line.
+        "a: b: c",
+        "a: 'b': c",
+        "- a: b: c",
+        // Quotes that do not end, or that something follows.
+        "a: 'b",
+        "a: \"b",
+        "a: 'b' c",
+        "a: \"b\"c",
+        "a: \"\\q\"",
+        "a: \"\\x4\"",
+        // Indentation that is none, or made of tabs.
+        "a:\n\tb: 1\n",
+        "\ta: 1\n",
+        "-\t- a\n",
+        "- \t- a\n",
+        "-\tkey: a\n",
+        // Another document, or something on the line that starts one.
+        "--- a: 1\n",
+        "---\ta: 1\n",
+        "a: 1\n---\nb: 2\n",
+        "a: 1\n--- b: 2\n",
+        "a: 1\n... b: 2\n",
+        "- a\n...\n",
+        "a: 1\n b: 2\n",
+        "a:\n  b: 1\n c: 2\n",
+        "- 1\n - 2\n",
+        // A document that is a scalar, or nothing.
+        "a",
+        "12",
+        "",
+        "# a\n",
+        // One kind of entry after the other.
+        "a: 1\n- 2\n",
+        "- 1\na: 2\n",
+    ] {
+        assert_eq!(yaml.read(text.as_bytes()), None, "{text:?}");
+    }
+    // Of the syntax, and worth nothing.
+    let half = "half a character of UTF-16 alone";
+    assert_eq!(yaml.why(br#"a: "\ud83d""#), half);
+    assert_eq!(yaml.why(b"a: \xff"), "text that is not UTF-8");
+    assert_eq!(yaml.why(b"a: 1e999"), "a number too large for a float");
+    let long = format!("a: 0x{}", "f".repeat(33));
+    assert_eq!(yaml.why(long.as_bytes()), "a number of more than 128 bits");
+    let none = "a number that no character has";
+    assert_eq!(yaml.why(br#"a: "\UFFFFFFFF""#), none);
 }

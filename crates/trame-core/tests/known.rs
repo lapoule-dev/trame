@@ -1,20 +1,26 @@
 //! The structures written by hand in the model: all are stored and hashed
 //! whole, and those of text say what the plans of the same syntaxes say.
 //!
-//! The lowering does not write text as a plan yet. So that these structures
-//! are not only taken at their word, a small reader of what text is made of
-//! reads real bytes with them here, and is held against those plans.
+//! So that these structures are not only taken at the word of the lowering,
+//! a small reader of what text is made of reads real bytes with them here.
+//! It is held against the plans written by hand, and for YAML, of which
+//! that plan reads less and more, against the plan of the lowering.
+
+mod by_hand;
 
 use std::collections::HashMap;
 
+use by_hand::Found;
+
 use trame_core::expr::{Env, EvalError, Expr, Value, eval};
 use trame_core::hash::Hash;
-use trame_core::lower::lower;
+use trame_core::lower::{Field, Lowered, Reading, lower};
 use trame_core::model::hash::Hashes;
 use trame_core::model::store::{parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Attr, Codec, Evidence, InstanceBody, Level, Library, Quantity, Repeat, Text, Type, What, known,
+    Attr, Codec, Constant, Evidence, InstanceBody, Level, Library, Meaning, Quantity, Repeat, Text,
+    Type, What, known,
 };
 use trame_core::plan::{self, Plan};
 
@@ -41,8 +47,8 @@ fn the_hashes_of_the_structures_are_frozen() {
         .collect();
     let expected = [
         "png: 318071b6149c651395c460bf9629f7d5fde1670ad5b91e3c62f8e355eff01b7e",
-        "json: c922419c8d27d1789d137c3462ce7d7a2007084ae7ee2b2387254bea22196ca8",
-        "yaml: 9e0e81681a047f8554e08f38f05fae6eb40509de257e180af9bcb1346418f399",
+        "json: af28cf7b74be98173fbda0ebcec7e9a4a31baf8afc6114703f3ab1fa73ea15ef",
+        "yaml: 1078ecfe3d504a2eb2570bc1dd6905becae3d1e8a97b63f457ee53d646e819ae",
         "lines: c7ef6121807e0a4897f8419211366e49a7c32425f2975c3562219468f1918e18",
         "record in json: 144135b5baf2de1188ab619e1ad902502e792ee4b4b6031e4e5575643d8eb246",
         "names: 165ddedda1a22f4185144813c994f4a34a626f12e614accaf7d9072f1fad1387",
@@ -96,6 +102,24 @@ fn each_what(what: &mut What, on: &mut dyn FnMut(Node)) {
     }
 }
 
+/// A meaning that is not this one, and as near as can be.
+fn another(meaning: &Meaning) -> Meaning {
+    match meaning {
+        Meaning::Is(Constant::Null) => Meaning::Is(Constant::NotANumber),
+        Meaning::Is(Constant::Bool(value)) => Meaning::Is(Constant::Bool(!value)),
+        Meaning::Is(Constant::Str(text)) => Meaning::Is(Constant::Str(format!("{text} "))),
+        Meaning::Is(Constant::Infinite { negative }) => Meaning::Is(Constant::Infinite {
+            negative: !negative,
+        }),
+        Meaning::Is(Constant::NotANumber) => Meaning::Is(Constant::Null),
+        Meaning::Number { base } => Meaning::Number { base: base + 1 },
+        Meaning::Text => Meaning::Char,
+        Meaning::Char => Meaning::Text,
+        Meaning::List => Meaning::Map,
+        Meaning::Map => Meaning::List,
+    }
+}
+
 /// Ways to change the enrichments of a node, none of which leaves it as it
 /// was.
 fn changes(node: Node) -> Vec<Box<dyn FnOnce() + '_>> {
@@ -117,6 +141,9 @@ fn changes(node: Node) -> Vec<Box<dyn FnOnce() + '_>> {
             }
             if let Some(Repeat::Many { min }) = &mut attr.repeat {
                 all.push(Box::new(move || *min += 1));
+            }
+            if let Some(means) = &mut attr.means {
+                all.push(Box::new(move || *means = another(means)));
             }
         }
         Node::What(what) => match what {
@@ -277,9 +304,6 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
 
 // Read.
 
-/// A field found: its name, where it starts and where it ends.
-type Found = (String, usize, usize);
-
 /// Reads what text is made of, as the model says it. Anything else stops
 /// the test.
 struct Reader<'a> {
@@ -340,9 +364,10 @@ impl<'a> Reader<'a> {
     fn attr(&mut self, ty: usize, object: usize, attr: &'a Attr) -> Option<Value> {
         let start = self.at;
         let place = self.found.len();
-        if let Some(id) = &attr.id {
-            self.found.push((id.clone(), start, start));
-        }
+        // One that has no name shows by what it is worth.
+        let named = attr.id.clone().or(attr.means.as_ref().map(by_hand::word));
+        let shows = named.is_some();
+        self.found.extend(named.map(|name| (name, start, start)));
         let value = match &attr.repeat {
             None => self.what(ty, object, &attr.what)?,
             Some(Repeat::Times(count)) => {
@@ -372,7 +397,7 @@ impl<'a> Reader<'a> {
             }
             Some(other) => panic!("{other:?}"),
         };
-        if attr.id.is_some() {
+        if shows {
             self.found[place].2 = self.at;
         }
         Some(value)
@@ -424,8 +449,11 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Where a structure stops in an input, and the fields with these names.
-fn read(library: &Library, input: &[u8], names: &[String]) -> Option<(usize, Vec<Found>)> {
+/// Where something stops in an input, and what it finds there.
+type Read = Option<(usize, Vec<Found>)>;
+
+/// What a structure finds as the small reader goes through it.
+fn read(library: &Library, input: &[u8]) -> Read {
     let tree = Tree::new(library);
     let mut reader = Reader {
         tree: &tree,
@@ -435,11 +463,10 @@ fn read(library: &Library, input: &[u8], names: &[String]) -> Option<(usize, Vec
         objects: Vec::new(),
     };
     reader.structure(0, Vec::new())?;
-    reader.found.retain(|(name, ..)| names.contains(name));
     Some((reader.at, reader.found))
 }
 
-fn run(plan: &Plan, input: &[u8]) -> Option<(usize, Vec<Found>)> {
+fn run(plan: &Plan, input: &[u8]) -> Read {
     let parsed = plan::run(plan, input).unwrap()?;
     let name = |field: u32| plan.fields[field as usize].clone();
     let found = parsed.spans.iter();
@@ -447,16 +474,37 @@ fn run(plan: &Plan, input: &[u8]) -> Option<(usize, Vec<Found>)> {
     Some((parsed.end, found.collect()))
 }
 
-/// The model reads what the plan reads: the same fields at the same places,
-/// or nothing. On each sample, on what starts it, and on the sample with one
-/// byte changed. How many of these match is given back.
+/// What the lowering of a structure finds, each piece that has a meaning by
+/// what it is worth.
+fn run_lowered(lowered: &Lowered, input: &[u8]) -> Read {
+    let parsed = plan::run(&lowered.plan, input).unwrap()?;
+    let name = |field: u32| match &lowered.fields[field as usize] {
+        Field {
+            reading: Reading::Means(meaning),
+            ..
+        } => by_hand::word(meaning),
+        field => field.name.clone(),
+    };
+    let found = parsed.spans.iter();
+    let found = found.map(|span| (name(span.field), span.start as usize, span.end as usize));
+    Some((parsed.end, found.collect()))
+}
+
+/// Two ways to read find the same at the same places, or nothing. On each
+/// sample, on what starts it, and on the sample with one byte changed. How
+/// many of these match is given back.
 #[track_caller]
-fn same(library: &Library, plan: &Plan, samples: &[&[u8]], others: &[u8]) -> (usize, usize) {
+fn same(
+    one: impl Fn(&[u8]) -> Read,
+    other: impl Fn(&[u8]) -> Read,
+    samples: &[&[u8]],
+    others: &[u8],
+) -> (usize, usize) {
     let (mut matched, mut not) = (0, 0);
     let mut compare = |input: &[u8]| {
-        let read = read(library, input, &plan.fields);
+        let read = one(input);
         let shown = String::from_utf8_lossy(input);
-        assert_eq!(read, run(plan, input), "{shown}");
+        assert_eq!(read, other(input), "{shown}");
         *(if read.is_some() {
             &mut matched
         } else {
@@ -477,6 +525,11 @@ fn same(library: &Library, plan: &Plan, samples: &[&[u8]], others: &[u8]) -> (us
     (matched, not)
 }
 
+/// Whether a structure reads all of an input.
+fn whole(library: &Library, input: &[u8]) -> bool {
+    read(library, input).is_some_and(|(end, _)| end == input.len())
+}
+
 const JSON: &[u8] = include_bytes!("data/sample.json");
 const COMPACT_JSON: &[u8] = include_bytes!("data/compact.json");
 const YAML: &[u8] = include_bytes!("data/sample.yaml");
@@ -486,29 +539,55 @@ fn json_says_what_its_plan_says() {
     let escapes = br#"["\u00e9\n", -0.5E+3, 10, 01, {"a" : [ ] , "b":{ }}]"#;
     let good = br#"["\u00e9\n", -0.5E+3, 10, {"a" : [ ] , "b":{ }, "c":null}]"#;
     let samples = [JSON, COMPACT_JSON, escapes, good];
-    let library = known::json();
-    let (matched, not) = same(&library, &plan::known::json(), &samples, b"\"0,}\\ ");
+    let (library, plan) = (known::json(), plan::known::json());
+    let model = |input: &[u8]| {
+        let (end, found) = read(&library, input)?;
+        Some((end, by_hand::of_the_model(found)))
+    };
+    let plan = |input: &[u8]| {
+        let (end, found) = run(&plan, input)?;
+        Some((end, by_hand::of_the_plan(input, found)))
+    };
+    let (matched, not) = same(model, plan, &samples, b"\"0,}\\ ");
     assert!(matched > 1_000 && not > 1_000, "{matched} and {not}");
-    let whole = |input| read(&library, input, &[]).is_some_and(|(end, _)| end == input.len());
-    assert!(whole(JSON) && whole(COMPACT_JSON) && whole(good));
-    assert!(!whole(escapes));
+    assert!(whole(&library, JSON) && whole(&library, COMPACT_JSON) && whole(&library, good));
+    assert!(!whole(&library, escapes));
 }
 
 #[test]
-fn yaml_says_what_its_plan_says() {
+fn yaml_is_lowered_to_what_it_says() {
     let more: &[u8] =
         b"a:\n- b: 'it''s'\n  c: \"\\\"\" # said\n\n-\n  - x y\n-   - 1\n    - 2\nd: \r\n";
+    let scalars: &[u8] =
+        b"- null\n- -1.5e3\n- 0x1F\n- .inf\n- a b:c#d\n- \"\\u00e9\\\\\" : ~\n  True: +7\n- - -\n";
     let library = known::yaml();
-    let (matched, not) = same(&library, &plan::known::yaml(), &[YAML, more], b" -:\n#'");
+    let lowered = lower(&library).unwrap();
+    let model = |input: &[u8]| {
+        let (end, mut found) = read(&library, input)?;
+        // What is only read ahead leaves nothing, and what is a name of it
+        // is one the lowering keeps for itself.
+        found.retain(|(name, ..)| !["next", "spaces"].contains(&name.as_str()));
+        Some((end, found))
+    };
+    let plan = |input: &[u8]| run_lowered(&lowered, input);
+    let (matched, not) = same(model, plan, &[YAML, more, scalars], b" -:\n#'\t0");
     assert!(matched > 500 && not > 500, "{matched} and {not}");
-    let whole = |input| read(&library, input, &[]).is_some_and(|(end, _)| end == input.len());
-    assert!(whole(YAML) && whole(more));
+    assert!(
+        [YAML, more, scalars]
+            .iter()
+            .all(|input| whole(&library, input))
+    );
 }
 
 #[test]
 fn lines_say_what_their_plan_says() {
     let samples: [&[u8]; 3] = [b"one\r\n\ntwo\tthree\nlast", b"\n", COMPACT_JSON];
-    let library = known::lines();
-    let (matched, not) = same(&library, &plan::known::ascii_lines(), &samples, b"\n\r\x7f");
+    let (library, plan) = (known::lines(), plan::known::ascii_lines());
+    let model = |input: &[u8]| {
+        let (end, mut found) = read(&library, input)?;
+        found.retain(|(name, ..)| plan.fields.contains(name));
+        Some((end, found))
+    };
+    let (matched, not) = same(model, |input| run(&plan, input), &samples, b"\n\r\x7f");
     assert!(matched > 100 && not > 100, "{matched} and {not}");
 }

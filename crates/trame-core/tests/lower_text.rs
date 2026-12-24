@@ -2,18 +2,20 @@
 //! structures of JSON, of YAML and of lines held against the plans written
 //! by hand for the same syntaxes.
 
+mod by_hand;
 mod text_inputs;
 
+use by_hand::Found;
 use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
 use text_inputs::{yaml_known, yaml_made};
 use trame_core::expr::parse;
-use trame_core::lower::{Lowered, lower};
+use trame_core::lower::{Field, Lowered, Reading, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::{
     Attr, Extent, Instance, InstanceBody, Library, Number, Param, Repeat, Size, Text, Type, Valid,
     What, known,
 };
-use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan};
+use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::Prim;
 
 // Structures.
@@ -138,9 +140,6 @@ fn refused(library: &Library) -> Vec<String> {
     all.iter().map(|one| one.to_string()).collect()
 }
 
-/// A field found: its name, where it starts and where it ends.
-type Found = (String, u64, u64);
-
 /// Where a plan stops in an input, and the fields it finds there.
 fn found(plan: &Plan, input: &[u8]) -> Result<Option<(usize, Vec<Found>)>, Error> {
     let name = |field: u32| {
@@ -150,7 +149,8 @@ fn found(plan: &Plan, input: &[u8]) -> Result<Option<(usize, Vec<Found>)>, Error
     let parsed = plan::run(plan, input)?;
     Ok(parsed.map(|parsed| {
         let spans = parsed.spans.iter();
-        let found = spans.map(|span| (name(span.field), span.start, span.end));
+        let place = |at: u64| at as usize;
+        let found = spans.map(|span| (name(span.field), place(span.start), place(span.end)));
         (parsed.end, found.collect())
     }))
 }
@@ -167,9 +167,7 @@ fn texts(library: &Library, input: &[u8], name: &str) -> Vec<String> {
     let (_, found) = found(&lowered(library).plan, input)
         .unwrap()
         .expect("a match");
-    let of = |(_, start, end): &Found| {
-        String::from_utf8_lossy(&input[*start as usize..*end as usize]).into_owned()
-    };
+    let of = |(_, start, end): &Found| String::from_utf8_lossy(&input[*start..*end]).into_owned();
     let named = found.iter().filter(|(field, ..)| field == name);
     named.map(of).collect()
 }
@@ -686,40 +684,83 @@ fn text_nested_too_deep_is_refused_and_does_not_crash() {
 /// A plan lowered from the model and the plan written by hand for the same
 /// syntax, with how many inputs they were given.
 struct Pair {
-    lowered: Plan,
+    lowered: Lowered,
     by_hand: Plan,
+    /// Whether an input holds what only the model takes as the syntax does.
+    model_alone: fn(&[u8]) -> bool,
+    /// Whether the plan by hand takes what the syntax does not.
+    wider: bool,
+    /// How many inputs both match, how many neither does, and how many were
+    /// left apart: those of `model_alone`, and those that only a wider plan
+    /// matches.
     matched: usize,
     not: usize,
+    apart: usize,
 }
 
 impl Pair {
     fn new(library: &Library, by_hand: Plan) -> Pair {
         Pair {
-            lowered: lowered(library).plan,
+            lowered: lowered(library),
             by_hand,
+            model_alone: |_| false,
+            wider: false,
             matched: 0,
             not: 0,
+            apart: 0,
         }
     }
 
-    /// The two match the same inputs, and stop at the same byte. The
-    /// fields of the plan by hand are fields of the model, at the same
-    /// places.
+    /// What the plan of the model finds, in the names of the plan by hand,
+    /// or both in the words of `by_hand` where a piece has no name but is
+    /// worth something.
+    fn found(&self, input: &[u8]) -> [Option<(usize, Vec<Found>)>; 2] {
+        let shown = String::from_utf8_lossy(input);
+        let found = |plan| found(plan, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
+        let (ours, theirs) = (found(&self.lowered.plan), found(&self.by_hand));
+        let meaning = |field: &Field| match &field.reading {
+            Reading::Means(meaning) => Some(by_hand::word(meaning)),
+            _ => None,
+        };
+        let words: Vec<_> = self.lowered.fields.iter().map(meaning).collect();
+        if words.iter().all(Option::is_none) {
+            let shared = |(end, mut found): (usize, Vec<Found>)| {
+                found.retain(|(name, ..)| self.by_hand.fields.contains(name));
+                (end, found)
+            };
+            return [ours.map(shared), theirs];
+        }
+        let parsed = plan::run(&self.lowered.plan, input).unwrap();
+        let ours = parsed.map(|parsed| {
+            let word = |span: &Span| {
+                let word = words[span.field as usize].clone()?;
+                Some((word, span.start as usize, span.end as usize))
+            };
+            let found = parsed.spans.iter().filter_map(word).collect();
+            (parsed.end, by_hand::of_the_model(found))
+        });
+        let theirs = theirs.map(|(end, found)| (end, by_hand::of_the_plan(input, found)));
+        [ours, theirs]
+    }
+
+    /// The two match the same inputs, stop at the same byte and find the
+    /// same at the same places, but for the inputs left apart. Whether the
+    /// plan of the model matches.
     #[track_caller]
     fn agree(&mut self, input: &[u8]) -> bool {
-        let shown = String::from_utf8_lossy(input);
-        let ours = found(&self.lowered, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
-        let theirs = found(&self.by_hand, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
-        let shared = |(end, mut found): (usize, Vec<Found>)| {
-            found.retain(|(name, ..)| self.by_hand.fields.contains(name));
-            (end, found)
-        };
-        assert_eq!(ours.map(shared), theirs, "{shown}");
-        match theirs {
-            Some(_) => self.matched += 1,
-            None => self.not += 1,
+        let [ours, theirs] = self.found(input);
+        let matches = ours.is_some();
+        if (self.model_alone)(input) || (self.wider && !matches && theirs.is_some()) {
+            self.apart += 1;
+            return matches;
         }
-        theirs.is_some()
+        assert_eq!(ours, theirs, "{}", String::from_utf8_lossy(input));
+        *(if matches {
+            &mut self.matched
+        } else {
+            &mut self.not
+        }) += 1;
+        matches
     }
 
     /// The same on each of these inputs, as it is, then cut and altered at
@@ -742,7 +783,26 @@ fn json() -> Pair {
 }
 
 fn yaml() -> Pair {
-    Pair::new(&known::yaml(), plan::known::yaml())
+    // By hand, a tab is a character as any other, and a colon or a hash in
+    // a key ends it: YAML has them in a scalar where they are not beside a
+    // space, and a space before the colon of any key.
+    let model_alone = |input: &[u8]| {
+        let is = |set: &[u8], byte: Option<&u8>| byte.is_none_or(|byte| set.contains(byte));
+        (0..input.len()).any(|at| {
+            let before = at.checked_sub(1).map(|at| &input[at]);
+            match input[at] {
+                b'\t' => true,
+                b':' => before == Some(&b' ') || !is(b" \r\n", input.get(at + 1)),
+                b'#' => !is(b" \n", before),
+                _ => false,
+            }
+        })
+    };
+    Pair {
+        model_alone,
+        wider: true,
+        ..Pair::new(&known::yaml(), plan::known::yaml())
+    }
 }
 
 fn lines() -> Pair {
@@ -790,9 +850,12 @@ fn json_made_by_a_formula_is_read_alike() {
 #[test]
 fn yaml_from_the_model_reads_what_the_plan_by_hand_reads() {
     let mut pair = yaml();
-    // 40 inputs, of which 26 are in the subset.
+    // 40 inputs, of which 25 are in the subset.
     let whole = pair.agree_around(&yaml_known(), IN_YAML);
-    assert_eq!((whole, pair.matched, pair.not), (26, 3_459, 3_965));
+    assert_eq!(
+        (whole, pair.matched, pair.not, pair.apart),
+        (25, 2_292, 2_483, 2_649)
+    );
 }
 
 #[test]
@@ -800,15 +863,20 @@ fn yaml_written_for_these_tests_is_read_alike() {
     let mut pair = yaml();
     let written = [text_inputs::BUILD.to_vec(), text_inputs::NOTES.to_vec()];
     assert_eq!(pair.agree_around(&written, IN_YAML), 2);
-    assert_eq!((pair.matched, pair.not), (3_887, 2_532));
+    assert_eq!((pair.matched, pair.not, pair.apart), (2_699, 1_740, 1_980));
 }
 
 #[test]
 fn yaml_made_by_a_formula_is_read_alike() {
     let mut pair = yaml();
-    // Seed 2, 100 texts: all are in the subset.
-    assert_eq!(pair.agree_around(&yaml_made(2, 100), IN_YAML), 100);
-    assert_eq!((pair.matched, pair.not), (27_732, 24_682));
+    // Seed 2, 100 texts: the plan by hand takes them all. In 8 of them the
+    // value of a key is another key and its value on the same line, which
+    // YAML refuses.
+    assert_eq!(pair.agree_around(&yaml_made(2, 100), IN_YAML), 92);
+    assert_eq!(
+        (pair.matched, pair.not, pair.apart),
+        (12_696, 12_731, 26_987)
+    );
 }
 
 #[test]
@@ -847,7 +915,10 @@ fn json_nested_too_deep_is_an_error_not_a_crash() {
     let pair = json();
     // Each level of JSON is more levels of operations in the plan from the
     // model than in the plan by hand: it gives up sooner.
-    assert_eq!((first(&pair.lowered), first(&pair.by_hand)), (94, 146));
+    assert_eq!(
+        (first(&pair.lowered.plan), first(&pair.by_hand)),
+        (114, 146)
+    );
 }
 
 // The data.
@@ -878,50 +949,21 @@ fn the_data_of_lines_is_its_lines() {
 }
 
 #[test]
-fn the_data_of_json_is_what_the_model_names() {
-    // The alternative that a value is, by its id. A key, a number and a
-    // string hold no name: each is the text it read.
+fn json_and_yaml_are_the_data_they_write() {
+    // The pieces of these have no name: each is what it is worth.
     assert_eq!(
         data(&known::json(), br#" {"a": [1, true, "x\n"], "b": {}} "#),
-        concat!(
-            r#"{"value":{"object":{"members":{"#,
-            r#""first":{"key":"\"a\"","value":{"array":{"items":{"#,
-            r#""first":{"number":"1"},"#,
-            r#""others":[{"next":{"literal":"true"}},{"next":{"string":"\"x\\n\""}}]}}}},"#,
-            r#""others":[{"next":{"key":"\"b\"","value":{"object":{"members":"}"}}}}]}}}}"#,
-        )
+        r#"{"a":[1,true,"x\n"],"b":{}}"#
     );
-    assert_eq!(
-        data(&known::json(), b"-0.5e3"),
-        r#"{"value":{"number":"-0.5e3"}}"#
-    );
-    assert_eq!(
-        data(&known::json(), b"[]"),
-        r#"{"value":{"array":{"items":"]"}}}"#
-    );
-    assert!(
-        fields(&known::json())
-            .iter()
-            .all(|name| !name.contains("_unnamed"))
-    );
-}
-
-#[test]
-fn the_data_of_yaml_is_what_the_model_names() {
-    // The pieces between a mapping and its entries have no name: the keys
-    // and the values are those of the mapping, in the list of each name.
+    assert_eq!(data(&known::json(), b"-0.5e3"), "-500");
+    assert_eq!(data(&known::json(), b"[]"), "[]");
     assert_eq!(
         data(&known::yaml(), b"# c\na: 1\nb:\n  - x\n  - y: 2 # z\n"),
-        concat!(
-            r##"{"comment":["# c"],"map":{"key":["a","b"],"value":["1"],"seq":[{"##,
-            r##""spaces":[" "," "],"item":["x"],"##,
-            r##""map":[{"key":["y"],"value":["2"],"comment":["# z"]}]}]}}"##,
-        )
+        r#"{"a":1,"b":["x",{"y":2}]}"#
     );
-    // What is read ahead to count the spaces of the next line is no data.
     assert_eq!(
         data(&known::yaml(), b"a:\n    b: 'c'\n"),
-        r#"{"map":{"key":["a"],"map":[{"key":["b"],"value":["'c'"]}]}}"#
+        r#"{"a":{"b":"c"}}"#
     );
 }
 

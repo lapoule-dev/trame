@@ -2,13 +2,14 @@
 //! Kaitai description cannot say ([`super::enrich`]).
 //!
 //! They show what each enrichment is for, and are what the engines are to
-//! read and write. [`json`], [`yaml`] and [`lines`] say what the plans of
-//! the same syntaxes in [`crate::plan::known`] say.
+//! read and write. [`json`], [`yaml`] and [`lines`] read what the plans of
+//! the same syntaxes in [`crate::plan::known`] read; the first two say what
+//! each piece is worth too, so that a file is the data it writes.
 
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Param, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text, Type,
-    ValueType, What,
+    Algorithm, Alphabet, Attr, Codec, Constant, Endian, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Library, Meaning, Number, Param, Quantity, Region, Relation, Repeat, Setting,
+    Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::{Expr, parse};
 use crate::hash::Hash;
@@ -224,64 +225,88 @@ fn newline() -> What {
     either([lit(b"\r\n"), lit(b"\n")])
 }
 
+fn means(attr: Attr, meaning: Meaning) -> Attr {
+    Attr {
+        means: Some(meaning),
+        ..attr
+    }
+}
+
+/// These bytes, which are worth this.
+fn is(bytes: &[u8], value: Constant) -> Attr {
+    means(plain(lit(bytes)), Meaning::Is(value))
+}
+
+/// These bytes, which stand for this text.
+fn stands(bytes: &[u8], text: &str) -> Attr {
+    is(bytes, Constant::Str(text.into()))
+}
+
+/// A character written as its number, after these bytes and in so many
+/// digits of base 16.
+fn by_number(id: &str, before: &[u8], digits: u64) -> Type {
+    let hex = DIGIT.and_span(b'a', b'f').and_span(b'A', b'F');
+    let digits = means(plain(exactly(hex, digits)), Meaning::Number { base: 16 });
+    ty(id, &[], vec![plain(lit(before)), digits])
+}
+
+/// What an escape begins: a character by its number.
+fn character(id: &str) -> Attr {
+    means(plain(user(id, &[])), Meaning::Char)
+}
+
+/// Text between quotes: runs of these bytes, and what stands for something
+/// else.
+fn quoted(id: &str, quote: &[u8], bytes: ByteSet, other: Attr) -> Type {
+    let inside = many(0, plain(choice([plain(run(bytes, 1)), other])));
+    let inside = means(inside, Meaning::Text);
+    ty(id, &[], vec![plain(lit(quote)), inside, plain(lit(quote))])
+}
+
 /// JSON (RFC 8259): its values nest through types that refer to each
-/// other.
+/// other. A file is the value it writes.
 pub fn json() -> Library {
     let ws = || plain(run(ByteSet::of(b" \t\n\r"), 0));
-    let hex = DIGIT.and_span(b'a', b'f').and_span(b'A', b'F');
+    let of = |name: &str| plain(user(name, &[]));
     let unescaped = ByteSet::span(0x00, 0x1f).and_bytes(b"\"\\").inverted();
     let value = choice([
-        named("object", user("object", &[])),
-        named("array", user("array", &[])),
-        named("string", user("text", &[])),
-        named("number", user("number", &[])),
-        named(
-            "literal",
-            either([lit(b"true"), lit(b"false"), lit(b"null")]),
-        ),
+        means(of("object"), Meaning::Map),
+        means(of("array"), Meaning::List),
+        of("string"),
+        means(of("number"), Meaning::Number { base: 10 }),
+        is(b"true", Constant::Bool(true)),
+        is(b"false", Constant::Bool(false)),
+        is(b"null", Constant::Null),
     ]);
-    let member = vec![
-        named("key", user("text", &[])),
-        ws(),
-        plain(lit(b":")),
-        ws(),
-        named("value", user("value", &[])),
-    ];
+    let member = vec![of("string"), ws(), plain(lit(b":")), ws(), of("value")];
     // What an object and an array hold: nothing, or a first one, then others
     // after commas.
     let held = |close: &[u8], one: &str, more: &str, some: &str| {
-        let inside = choice([plain(lit(close)), plain(user(some, &[]))]);
-        let next = vec![ws(), plain(lit(b",")), ws(), named("next", user(one, &[]))];
-        let all = vec![
-            named("first", user(one, &[])),
-            many(0, named("others", user(more, &[]))),
-            ws(),
-            plain(lit(close)),
-        ];
+        let inside = plain(either([lit(close), user(some, &[])]));
+        let next = vec![ws(), plain(lit(b",")), ws(), of(one)];
+        let all = vec![of(one), many(0, of(more)), ws(), plain(lit(close))];
         (inside, ty(more, &[], next), ty(some, &[], all))
     };
     let (members, next_member, some_members) = held(b"}", "member", "next_member", "members");
     let (items, next_item, some_items) = held(b"]", "value", "next_item", "items");
-    let object = vec![plain(lit(b"{")), ws(), named("members", members)];
-    let array = vec![plain(lit(b"[")), ws(), named("items", items)];
-    let text = vec![
-        plain(lit(b"\"")),
-        many(0, plain(either([run(unescaped, 1), user("escape", &[])]))),
-        plain(lit(b"\"")),
-    ];
-    let escape = vec![
-        plain(lit(b"\\")),
-        plain(either([
-            exactly(ByteSet::of(b"\"\\/bfnrt"), 1),
-            user("unicode", &[]),
-        ])),
-    ];
-    let unicode = vec![plain(lit(b"u")), plain(exactly(hex, 4))];
+    let object = vec![plain(lit(b"{")), ws(), members];
+    let array = vec![plain(lit(b"[")), ws(), items];
+    let escape = choice([
+        stands(b"\\\"", "\""),
+        stands(b"\\\\", "\\"),
+        stands(b"\\/", "/"),
+        stands(b"\\b", "\u{8}"),
+        stands(b"\\f", "\u{c}"),
+        stands(b"\\n", "\n"),
+        stands(b"\\r", "\r"),
+        stands(b"\\t", "\t"),
+        character("unicode"),
+    ]);
     let number = vec![
         plain(opt(plain(lit(b"-")))),
         plain(either([lit(b"0"), user("whole", &[])])),
-        plain(opt(plain(user("fraction", &[])))),
-        plain(opt(plain(user("exponent", &[])))),
+        plain(opt(of("fraction"))),
+        plain(opt(of("exponent"))),
     ];
     let whole = vec![
         plain(exactly(ByteSet::span(b'1', b'9'), 1)),
@@ -293,7 +318,7 @@ pub fn json() -> Library {
         plain(opt(plain(exactly(ByteSet::of(b"+-"), 1)))),
         plain(run(DIGIT, 1)),
     ];
-    let file = vec![ws(), named("value", user("value", &[])), ws(), plain(end())];
+    let file = vec![ws(), of("value"), ws(), plain(end())];
     Library::alone(Type {
         types: vec![
             ty("value", &[], vec![plain(value)]),
@@ -304,9 +329,9 @@ pub fn json() -> Library {
             ty("array", &[], array),
             next_item,
             some_items,
-            ty("text", &[], text),
-            ty("escape", &[], escape),
-            ty("unicode", &[], unicode),
+            quoted("string", b"\"", unescaped, of("escape")),
+            ty("escape", &[], vec![plain(escape)]),
+            by_number("unicode", b"\\u", 4),
             ty("number", &[], number),
             ty("whole", &[], whole),
             ty("fraction", &[], fraction),
@@ -316,21 +341,30 @@ pub fn json() -> Library {
     })
 }
 
-/// The block style of YAML that emitters write, as the plan of
-/// [`crate::plan::known::yaml`] reads it. A type that reads lines is given
-/// the number of spaces they start with, `n`.
+/// One document of the block style of YAML that emitters write, with what
+/// the core schema of YAML 1.2 says each scalar is. A type that reads lines
+/// is given the number of spaces they start with, `n`.
+///
+/// It is the part of YAML that [`crate::plan::known::yaml`] reads, but for
+/// what that plan takes and YAML refuses (a collection of the flow style
+/// read as text, a key in the value of a key, quotes that do not end) and
+/// for the tabs, colons and hashes that YAML has inside a line.
+///
+/// A scalar is on one line, that of its key or of its dash. Without quotes
+/// it ends before spaces that end the line, before a comment, and before a
+/// colon that a space follows: what it is worth is only known there
+/// ([`yaml_scalars`]). A key given twice is there twice: YAML has it that
+/// keys are unique, and leaves it to who builds the map.
 pub fn yaml() -> Library {
     let line = ByteSet::of(b"\r\n").inverted();
-    let word = ByteSet::of(b"\r\n ").inverted();
-    let word_start = ByteSet::of(b"\r\n #").inverted();
-    let not_plain = ByteSet::of(b"#'\"[]{}&*!|>%@`,");
     let of = |name: &str| plain(user(name, &[]));
     let of_n = |name: &str| plain(user(name, &["n"]));
     let eol = || plain(either([lit(b"\r\n"), lit(b"\n"), end()]));
-    let comment = || plain(opt(named("comment", user("comment", &[]))));
-    let scalar = || either(["single", "double", "unquoted"].map(|name| user(name, &[])));
-    let key = || either(["single", "double", "bare_key"].map(|name| user(name, &[])));
+    let comment = || plain(opt(of("comment")));
+    let scalar = || of("scalar");
     let blanks = || many(0, of("blank"));
+    let list = |attr: Attr| means(attr, Meaning::List);
+    let map = |attr: Attr| means(attr, Meaning::Map);
     let measured = || named("next", ahead(user("measured", &[])));
     // Entries at one indentation, blank lines between them. The first may
     // follow something on its line.
@@ -338,10 +372,14 @@ pub fn yaml() -> Library {
         let more = plain(choice([of("blank"), of_n(line)]));
         ty(id, &["n"], vec![before, of_n(first), many(0, more)])
     };
-    let indented = |id: &str, entry: &str| ty(id, &["n"], vec![of_n("indent"), of_n(entry)]);
-    // What follows on the lines below, when it is there.
+    // No line of a document starts as its end or as the next one does.
+    let indented = |id: &str, entry: &str| {
+        let edge = plain(not(user("edge", &[])));
+        ty(id, &["n"], vec![edge, of_n("indent"), of_n(entry)])
+    };
+    // What follows on the lines below, and nothing when it is not there.
     let below = |id: &str, deeper: &str| {
-        let deeper = plain(opt(of_n(deeper)));
+        let deeper = plain(choice([of_n(deeper), is(b"", Constant::Null)]));
         ty(id, &["n"], vec![of("trailing"), eol(), deeper])
     };
     let deeper = || {
@@ -350,69 +388,36 @@ pub fn yaml() -> Library {
             plain(user("block", &["next.spaces.length"])),
         )
     };
-    let level = when(
-        "next.spaces.length == n",
-        named("seq", user("sequence", &["n"])),
-    );
-    let quoted = |id: &str, quote: &[u8], plain_bytes: ByteSet, other: What| {
-        let inside = either([run(plain_bytes, 1), other]);
-        let inside = many(0, plain(inside));
-        ty(id, &[], vec![plain(lit(quote)), inside, plain(lit(quote))])
-    };
+    let level = when("next.spaces.length == n", list(of_n("sequence")));
 
     let file = vec![
         blanks(),
         plain(opt(of("marker"))),
         plain(user("block", &["0"])),
         blanks(),
-        of("trailing"),
+        // The last line may lack its end.
+        plain(run(WHITE, 0)),
+        comment(),
         plain(end()),
     ];
-    let types = vec![
+    let mut types = vec![
         ty(
             "blank",
             &[],
-            vec![plain(run(SPACE, 0)), comment(), plain(newline())],
+            vec![plain(run(WHITE, 0)), comment(), plain(newline())],
         ),
-        ty("trailing", &[], vec![plain(run(SPACE, 0)), comment()]),
+        ty("trailing", &[], vec![plain(opt(of("gap")))]),
+        ty("gap", &[], vec![plain(run(WHITE, 1)), comment()]),
         ty("comment", &[], vec![plain(lit(b"#")), plain(run(line, 0))]),
         ty(
             "marker",
             &[],
-            vec![plain(lit(b"---")), plain(run(SPACE, 0)), plain(newline())],
-        ),
-        quoted("single", b"'", ByteSet::of(b"'\r\n").inverted(), lit(b"''")),
-        quoted(
-            "double",
-            b"\"",
-            ByteSet::of(b"\"\\\r\n").inverted(),
-            user("escape", &[]),
+            vec![plain(lit(b"---")), of("trailing"), plain(newline())],
         ),
         ty(
-            "escape",
+            "edge",
             &[],
-            vec![plain(lit(b"\\")), plain(exactly(line, 1))],
-        ),
-        ty(
-            "unquoted",
-            &[],
-            vec![
-                plain(not(exactly(not_plain, 1))),
-                many(1, plain(either([run(word, 1), user("inner_spaces", &[])]))),
-            ],
-        ),
-        ty(
-            "inner_spaces",
-            &[],
-            vec![plain(run(SPACE, 1)), plain(ahead(exactly(word_start, 1)))],
-        ),
-        ty(
-            "bare_key",
-            &[],
-            vec![
-                plain(not(lit(b"\t"))),
-                plain(run(ByteSet::of(b"\r\n:#").inverted(), 1)),
-            ],
+            vec![plain(either([lit(b"---"), lit(b"...")])), of("after")],
         ),
         // Exactly `n` spaces.
         ty(
@@ -436,8 +441,8 @@ pub fn yaml() -> Library {
             "block",
             &["n"],
             vec![plain(choice([
-                named("seq", user("sequence", &["n"])),
-                named("map", user("mapping", &["n"])),
+                list(of_n("sequence")),
+                map(of_n("mapping")),
             ]))],
         ),
         entries("mapping", blanks(), "map_line", "map_line"),
@@ -448,7 +453,8 @@ pub fn yaml() -> Library {
             "map_entry",
             &["n"],
             vec![
-                named("key", key()),
+                scalar(),
+                plain(run(WHITE, 0)),
                 plain(lit(b":")),
                 plain(choice([of("value_here"), of_n("value_below")])),
             ],
@@ -456,12 +462,7 @@ pub fn yaml() -> Library {
         ty(
             "value_here",
             &[],
-            vec![
-                plain(run(SPACE, 1)),
-                named("value", scalar()),
-                of("trailing"),
-                eol(),
-            ],
+            vec![plain(run(WHITE, 1)), scalar(), of("trailing"), eol()],
         ),
         below("value_below", "deeper_or_level"),
         ty(
@@ -483,19 +484,29 @@ pub fn yaml() -> Library {
             &["n"],
             vec![measured(), plain(choice([deeper()]))],
         ),
-        // An item that is itself a mapping or a sequence is indented by the
-        // column it starts at.
         ty(
             "item_here",
             &["n"],
+            vec![plain(choice([of_n("item_of_items"), of("item_of_one")]))],
+        ),
+        // An item that is itself a mapping or a sequence is indented by the
+        // column it starts at: only spaces are before it.
+        ty(
+            "item_of_items",
+            &["n"],
             vec![
-                named("spaces", run(SPACE, 1)),
+                named("spaces", ahead(run(SPACE, 0))),
+                plain(run(SPACE, 1)),
                 plain(choice([
-                    named("seq", user("compact_seq", &["n + 1 + spaces.length"])),
-                    named("map", user("compact_map", &["n + 1 + spaces.length"])),
-                    of("scalar_item"),
+                    list(plain(user("compact_seq", &["n + 1 + spaces.length"]))),
+                    map(plain(user("compact_map", &["n + 1 + spaces.length"]))),
                 ])),
             ],
+        ),
+        ty(
+            "item_of_one",
+            &[],
+            vec![plain(run(WHITE, 1)), scalar(), of("trailing"), eol()],
         ),
         entries(
             "compact_seq",
@@ -513,23 +524,209 @@ pub fn yaml() -> Library {
         ty(
             "key_colon",
             &[],
-            vec![plain(key()), plain(lit(b":")), of("after")],
-        ),
-        ty(
-            "after",
-            &[],
-            vec![plain(either([exactly(ByteSet::of(b" \r\n"), 1), end()]))],
-        ),
-        ty(
-            "scalar_item",
-            &[],
-            vec![named("item", scalar()), of("trailing"), eol()],
+            vec![scalar(), plain(run(WHITE, 0)), of("colon")],
         ),
     ];
+    types.extend(yaml_scalars());
     Library::alone(Type {
         types,
         ..ty("yaml", &[], file)
     })
+}
+
+/// What separates two things on a line of YAML.
+const WHITE: ByteSet = ByteSet::of(b" \t");
+
+/// The scalars of YAML that are on one line, `scalar`, each with what it
+/// is worth: text between quotes, and without quotes what the core schema
+/// says, looked for in its order, which is text when it is nothing else.
+fn yaml_scalars() -> Vec<Type> {
+    let of = |name: &str| plain(user(name, &[]));
+    let one = |set: &[u8]| exactly(ByteSet::of(set), 1);
+    let break_after = ByteSet::of(b" \t\r\n");
+    let word = ByteSet::of(b" \t\r\n:").inverted();
+    let hex = DIGIT.and_span(b'a', b'f').and_span(b'A', b'F');
+    let in_base = |id: &str, before: &[u8], set: ByteSet, base: u32| {
+        let digits = means(plain(run(set, 1)), Meaning::Number { base });
+        ty(id, &[], vec![plain(lit(before)), digits])
+    };
+    let mut words = Vec::new();
+    for (texts, value) in [
+        (["null", "Null", "NULL"], Constant::Null),
+        (["true", "True", "TRUE"], Constant::Bool(true)),
+        (["false", "False", "FALSE"], Constant::Bool(false)),
+    ] {
+        words.extend(texts.map(|text| is(text.as_bytes(), value.clone())));
+    }
+    words.push(is(b"~", Constant::Null));
+    let mut numbers = vec![of("base_16"), of("base_8")];
+    for (sign, negative) in [("", false), ("+", false), ("-", true)] {
+        let infinite = Constant::Infinite { negative };
+        let texts = ["inf", "Inf", "INF"].map(|text| format!("{sign}.{text}"));
+        numbers.extend(texts.map(|text| is(text.as_bytes(), infinite.clone())));
+    }
+    numbers.extend(["nan", "NaN", "NAN"].map(|text| {
+        let text = format!(".{text}");
+        is(text.as_bytes(), Constant::NotANumber)
+    }));
+    numbers.push(means(of("decimal"), Meaning::Number { base: 10 }));
+    // A word is looked at only where its first byte may start it.
+    let known = |id: &str, first: ByteSet, words: Vec<Attr>| {
+        let words = What::Text(Text::Choice(words));
+        let seq = vec![plain(ahead(exactly(first, 1))), plain(words), of("ended")];
+        ty(id, &[], seq)
+    };
+    let not_first = ByteSet::of(b" \t#'\"[]{}&*!|>%@`,");
+    let escape = choice([
+        stands(b"\\\"", "\""),
+        stands(b"\\\\", "\\"),
+        stands(b"\\n", "\n"),
+        stands(b"\\t", "\t"),
+        stands(b"\\\t", "\t"),
+        stands(b"\\/", "/"),
+        stands(b"\\r", "\r"),
+        stands(b"\\0", "\0"),
+        stands(b"\\a", "\u{7}"),
+        stands(b"\\b", "\u{8}"),
+        stands(b"\\v", "\u{b}"),
+        stands(b"\\f", "\u{c}"),
+        stands(b"\\e", "\u{1b}"),
+        stands(b"\\ ", " "),
+        stands(b"\\N", "\u{85}"),
+        stands(b"\\_", "\u{a0}"),
+        stands(b"\\L", "\u{2028}"),
+        stands(b"\\P", "\u{2029}"),
+        character("by_2"),
+        character("by_4"),
+        character("by_8"),
+    ]);
+    vec![
+        ty(
+            "scalar",
+            &[],
+            vec![plain(either(
+                ["single", "double", "constant", "number", "text"].map(|name| user(name, &[])),
+            ))],
+        ),
+        quoted(
+            "single",
+            b"'",
+            ByteSet::of(b"'\r\n").inverted(),
+            stands(b"''", "'"),
+        ),
+        quoted(
+            "double",
+            b"\"",
+            ByteSet::of(b"\"\\\r\n").inverted(),
+            of("escape"),
+        ),
+        ty("escape", &[], vec![plain(escape)]),
+        by_number("by_2", b"\\x", 2),
+        by_number("by_4", b"\\u", 4),
+        by_number("by_8", b"\\U", 8),
+        known("constant", ByteSet::of(b"nNtTfF~"), words),
+        known("number", DIGIT.and_bytes(b"+-."), numbers),
+        in_base("base_16", b"0x", hex, 16),
+        in_base("base_8", b"0o", ByteSet::span(b'0', b'7'), 8),
+        ty(
+            "decimal",
+            &[],
+            vec![
+                plain(opt(plain(one(b"+-")))),
+                plain(either([user("whole", &[]), user("fraction", &[])])),
+                plain(opt(of("exponent"))),
+            ],
+        ),
+        ty(
+            "whole",
+            &[],
+            vec![plain(run(DIGIT, 1)), plain(opt(of("point")))],
+        ),
+        ty("point", &[], vec![plain(lit(b".")), plain(run(DIGIT, 0))]),
+        ty(
+            "fraction",
+            &[],
+            vec![plain(lit(b".")), plain(run(DIGIT, 1))],
+        ),
+        ty(
+            "exponent",
+            &[],
+            vec![
+                plain(one(b"eE")),
+                plain(opt(plain(one(b"+-")))),
+                plain(run(DIGIT, 1)),
+            ],
+        ),
+        // Where a scalar without quotes ends.
+        ty(
+            "ended",
+            &[],
+            vec![plain(ahead(either([
+                lit(b"\n"),
+                lit(b"\r\n"),
+                user("colon", &[]),
+                user("spaced", &[]),
+                end(),
+            ])))],
+        ),
+        ty(
+            "spaced",
+            &[],
+            vec![
+                plain(run(WHITE, 1)),
+                plain(either([
+                    lit(b"\n"),
+                    lit(b"\r\n"),
+                    lit(b"#"),
+                    user("colon", &[]),
+                    end(),
+                ])),
+            ],
+        ),
+        ty("colon", &[], vec![plain(lit(b":")), of("after")]),
+        ty(
+            "after",
+            &[],
+            vec![plain(either([exactly(break_after, 1), end()]))],
+        ),
+        ty(
+            "text",
+            &[],
+            vec![
+                plain(not(exactly(not_first, 1))),
+                plain(not(user("indicator", &[]))),
+                means(
+                    many(
+                        1,
+                        plain(either([
+                            run(word, 1),
+                            user("inner_white", &[]),
+                            user("inner_colon", &[]),
+                        ])),
+                    ),
+                    Meaning::Text,
+                ),
+            ],
+        ),
+        ty("indicator", &[], vec![plain(one(b"-?:")), of("after")]),
+        ty(
+            "inner_white",
+            &[],
+            vec![
+                plain(run(WHITE, 1)),
+                plain(not(user("colon", &[]))),
+                plain(ahead(exactly(ByteSet::of(b" \t\r\n#").inverted(), 1))),
+            ],
+        ),
+        ty(
+            "inner_colon",
+            &[],
+            vec![
+                plain(lit(b":")),
+                plain(ahead(exactly(break_after.inverted(), 1))),
+            ],
+        ),
+    ]
 }
 
 /// Lines of printable ASCII. The last one may lack its end.

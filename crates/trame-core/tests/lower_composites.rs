@@ -1,6 +1,7 @@
 //! Composites lowered from the model: a description used by its hash, with
 //! the values and the types it is given.
 
+mod by_hand;
 mod composite_json;
 #[allow(dead_code)]
 mod text_inputs;
@@ -10,12 +11,12 @@ use text_inputs::{cut_and_altered, json_known, json_made};
 use trame_core::expr::parse;
 use trame_core::hash::Hash;
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_GIVEN_DEPTH, MAX_USES, lower};
+use trame_core::lower::{Lowered, MAX_GIVEN_DEPTH, MAX_USES, Reading, lower};
 use trame_core::model::{
     Attr, Endian, Extent, Instance, InstanceBody, Library, Number, Param, Repeat, Size, Switch,
     Text, Type, What, known,
 };
-use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan};
+use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::{Kind, Order, Prim};
 
 // Structures.
@@ -648,20 +649,22 @@ fn text_and_composites_meet_in_the_data() {
 
 // JSON written with a composite, against the plan written by hand.
 
-/// The fields that a plan finds in an input, by the last part of their
-/// names, and where it stops.
-type Found = (usize, Vec<(String, u64, u64)>);
+/// Where a plan stops in an input, and what it finds there, each field in
+/// the word that `named` has for it.
+type Found = (usize, Vec<by_hand::Found>);
 
-fn found(plan: &Plan, input: &[u8]) -> Result<Option<Found>, Error> {
-    let name = |field: u32| {
-        let path = &plan.fields[field as usize];
-        path.rsplit('/').next().unwrap_or_default().to_string()
-    };
+fn found(
+    plan: &Plan,
+    named: impl Fn(usize) -> Option<String>,
+    input: &[u8],
+) -> Result<Option<Found>, Error> {
     let parsed = plan::run(plan, input)?;
     Ok(parsed.map(|parsed| {
-        let spans = parsed.spans.iter();
-        let found = spans.map(|span| (name(span.field), span.start, span.end));
-        (parsed.end, found.collect())
+        let word = |span: &Span| {
+            let word = named(span.field as usize)?;
+            Some((word, span.start as usize, span.end as usize))
+        };
+        (parsed.end, parsed.spans.iter().filter_map(word).collect())
     }))
 }
 
@@ -671,17 +674,22 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let lowered = lowered(&library);
     let by_hand = plan::known::json();
     let (mut matched, mut not) = (0, 0);
-    // The two match the same inputs and stop at the same byte, and the
-    // fields of the plan by hand are found at the same places.
+    let meaning = |field: usize| match &lowered.fields[field].reading {
+        Reading::Means(meaning) => Some(by_hand::word(meaning)),
+        _ => None,
+    };
+    let name = |field: usize| Some(by_hand.fields[field].clone());
+    // The two match the same inputs and stop at the same byte, and find the
+    // same maps, lists and scalars at the same places.
     let mut agree = |input: &[u8]| {
         let shown = String::from_utf8_lossy(input);
-        let ours = found(&lowered.plan, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
-        let theirs = found(&by_hand, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
-        let shared = |(end, mut found): Found| {
-            found.retain(|(name, ..)| by_hand.fields.contains(name));
-            (end, found)
-        };
-        assert_eq!(ours.map(shared), theirs, "{shown}");
+        let ours = found(&lowered.plan, meaning, input);
+        let ours = ours.unwrap_or_else(|error| panic!("{error}: {shown}"));
+        let theirs = found(&by_hand, name, input);
+        let theirs = theirs.unwrap_or_else(|error| panic!("{error}: {shown}"));
+        let ours = ours.map(|(end, found)| (end, by_hand::of_the_model(found)));
+        let theirs = theirs.map(|(end, found)| (end, by_hand::of_the_plan(input, found)));
+        assert_eq!(ours, theirs, "{shown}");
         match theirs {
             Some(_) => matched += 1,
             None => not += 1,
@@ -712,12 +720,11 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
             "held<json::member>::next",
         ]
     );
+    // What the composite holds is a piece of the map or of the list that it
+    // is used in, given the data of JSON as the model writes it.
     assert_eq!(
-        data(&library, br#"{"a": [1, "b"]}"#).as_deref(),
-        Some(concat!(
-            r#"{"value":{"object":{"members":{"first":{"key":"\"a\"","value":{"array":{"items":"#,
-            r#"{"first":{"number":"1"},"others":[{"next":{"string":"\"b\""}}]}}}},"others":[]}}}}"#,
-        ))
+        data(&library, br#"{"a": [1, "b"], "c": {}}"#).as_deref(),
+        Some(r#"{"a":[1,"b"],"c":{}}"#)
     );
 }
 
@@ -725,22 +732,19 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
 fn json_written_with_a_composite_nested_too_deep_is_an_error() {
     let lowered = lowered(&json_with_a_composite());
     let nested = |depth: usize| [vec![b'['; depth], vec![b']'; depth]].concat();
-    let ends =
-        |depth: usize| found(&lowered.plan, &nested(depth)).map(|found| found.map(|found| found.0));
+    let end = |input: &[u8]| plan::run(&lowered.plan, input).map(|read| read.map(|read| read.end));
+    let ends = |depth: usize| end(&nested(depth));
     let first = (1..MAX_DEPTH)
         .find(|depth| ends(*depth).is_err())
         .expect("no depth of JSON is refused");
     // A level of JSON is one rule more than without the composite, which
-    // gives up at 94.
-    assert_eq!(first, 79);
+    // gives up at 114.
+    assert_eq!(first, 94);
     assert_eq!(ends(first - 1), Ok(Some(2 * (first - 1))));
     for depth in [first, first + 1, MAX_DEPTH, 100_000] {
         assert_eq!(ends(depth), Err(Error::TooDeep), "{depth}");
     }
-    assert_eq!(
-        found(&lowered.plan, &vec![b'['; 100_000]),
-        Err(Error::TooDeep)
-    );
+    assert_eq!(end(&vec![b'['; 100_000]), Err(Error::TooDeep));
 }
 
 // What is refused.

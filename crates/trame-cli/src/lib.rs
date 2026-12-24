@@ -97,7 +97,7 @@ use trame_core::computed::Known;
 use trame_core::contents::{self, Filled, Malformed, Unwritten, contents, with_computed};
 use trame_core::expr;
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
-use trame_core::model::Library;
+use trame_core::model::{Library, Meaning};
 use trame_core::plan::{self, Parsed, Plan, Ready, Span};
 use trame_core::typing;
 use trame_jit::tier::Tiered;
@@ -553,6 +553,13 @@ impl Parser {
     /// not read them, in any file.
     pub fn unread(&self) -> &[String] {
         &self.lowered.unread
+    }
+
+    /// Whether a field is a text that may hold fields: they are what stands
+    /// for something else in it, and the field is one value.
+    pub fn is_one_text(&self, field: u32) -> bool {
+        let field = self.lowered.fields.get(field as usize);
+        field.is_some_and(|field| field.reading == Reading::Means(Meaning::Text))
     }
 
     /// The instances left out of a file by a run that gave these fields
