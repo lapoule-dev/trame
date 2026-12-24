@@ -138,7 +138,7 @@ fn a_cast_to_a_number_follows_a_cast_to_a_type() {
     // After a cast to a type, a cast that is not lowered is still refused
     // by what it is to, and what a cast is of as without the cast.
     for (value, expected) in [
-        ("body.as<one>.b.as<bool>", "expr/cast to bool"),
+        ("body.as<one>.b.as<str>", "expr/cast to a string"),
         ("body.as<one>.as<struct>.a", "expr/cast to struct"),
         ("body.as<two>.list.as<s1[]>[0]", "expr/cast to an array"),
         (

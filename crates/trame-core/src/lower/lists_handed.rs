@@ -294,11 +294,10 @@ impl Lowerer<'_> {
         let seen_as = self.seen_as(ty, list);
         let of = seen_as.and_then(|of| of.strip_suffix("[]")).ok_or(EMPTY)?;
         let each = match self.cast(ty, of) {
+            Cast::Condition => Each::Bool,
             Cast::Integer { .. } => Each::Int,
+            Cast::Float { .. } => Each::Float,
             Cast::Other(of) => match of.as_str() {
-                "bits" => Each::Int,
-                "a float" => Each::Float,
-                "bool" => Each::Bool,
                 "a string" => Each::Str,
                 "bytes" => Each::Bytes,
                 _ => return Err(STRUCTURES),
@@ -311,6 +310,10 @@ impl Lowerer<'_> {
     /// What an element is of an array, of a list or of bytes.
     fn one_of_as(&mut self, ty: usize, of: &Expr, looks: &mut Looks) -> Result<Held, &'static str> {
         match self.looked_as(ty, of, looks) {
+            // Of a list that is one or another, a cast says what each item is.
+            Ok(Held { lists: 0, .. }) if self.seen_as(ty, of).is_some() => {
+                Ok(self.none_of(ty, of).unwrap_or(NUMBER))
+            }
             Ok(Held { lists: 0, .. }) => Ok(NUMBER),
             Ok(Held { lists, each }) => Ok(Held {
                 lists: lists - 1,

@@ -406,7 +406,9 @@ impl Lowerer<'_> {
                 // A number is another once it is seen as a type of number.
                 let seen = |item| Expr::Cast(Box::new(item), of.to_string());
                 Some(match self.cast(from, of) {
-                    Cast::Integer { .. } => items.into_iter().map(seen).collect(),
+                    Cast::Integer { .. } | Cast::Float { .. } | Cast::Condition => {
+                        items.into_iter().map(seen).collect()
+                    }
                     _ => items,
                 })
             }

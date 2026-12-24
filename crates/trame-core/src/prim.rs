@@ -28,6 +28,14 @@ pub enum Order {
     Big,
 }
 
+/// How many bits a type of the language is by its name, `b3`, with a bit
+/// order or without. Nothing for any other type.
+pub(crate) fn bits_named(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix('b')?;
+    let order = digits.strip_suffix("le").or(digits.strip_suffix("be"));
+    order.unwrap_or(digits).parse().ok()
+}
+
 /// A word that does not fit the primitive it was to be written as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfRange {

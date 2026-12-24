@@ -242,16 +242,15 @@ types:
 }
 
 #[test]
-fn a_float_is_not_seen_as_a_whole_number() {
-    let cases = [
-        ("1.5.as<u1>", "1", "an error: invalid 1.5 as u1"),
-        ("2.0.as<s4>", "2", "an error: invalid 2.0 as s4"),
-        ("0.5.as<u8>", "0.5", "an error: invalid 0.5 as u8"),
+fn a_float_seen_as_a_whole_number_is_cut_toward_zero() {
+    let said = [
+        ("1.5.as<u1>", "1"),
+        ("2.0.as<s4>", "2"),
+        ("0.5.as<u8>", "0"),
+        ("(-1.5).as<s1>", "-1"),
     ];
-    let said: Vec<(&str, &str)> = cases.iter().map(|case| (case.0, case.1)).collect();
-    let judged = judged("float-cast", BYTE, &[1], &said);
-    for (one, (.., told)) in judged.iter().zip(cases) {
-        assert_eq!(found(one), told, "{one:?}");
+    for one in judged("float-cast", BYTE, &[1], &said) {
+        assert!(matches!(one.verdict, Verdict::Holds), "{one:?}");
     }
 }
 

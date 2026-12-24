@@ -36,6 +36,7 @@ use crate::model::{Attr, InstanceBody, ValueType, What};
 use crate::plan::{Each as Every, Given};
 
 use super::Lowerer;
+use super::casts::Cast;
 use super::constants::Fixed;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
@@ -158,6 +159,7 @@ impl Lowerer<'_> {
             ),
             // Both sides are of one type.
             Expr::Ternary(_, then, _) => self.condition(ty, then, left),
+            Expr::Cast(_, written) => Cast::to_condition(written),
             Expr::Name(name) => self.condition_named(ty, name, Each::One, left),
             Expr::Index(array, _) => self.condition_in(ty, array, left),
             Expr::Member(base, name) => match name.as_str() {

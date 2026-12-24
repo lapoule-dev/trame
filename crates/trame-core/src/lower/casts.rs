@@ -1,9 +1,13 @@
 //! Casts: what one is to, a number seen as another number, and a structure
 //! seen as one of the types that may be read there.
+//!
+//! A cast to bits keeps a number as eight bytes without a sign do, whatever
+//! the count of bits: that is what Kaitai holds bits in. One bit is a
+//! condition, as `bool` is, and any number but zero is true.
 
 use crate::expr::Expr;
 use crate::plan::Num;
-use crate::prim::{Kind, Prim};
+use crate::prim::{Kind, Prim, bits_named};
 
 use super::Lowerer;
 use super::names::Found;
@@ -23,10 +27,54 @@ pub(super) enum Cast {
         bits: u32,
         signed: bool,
     },
+    /// A float, of four bytes or of eight.
+    Float {
+        single: bool,
+    },
+    Condition,
     Type(usize),
     NotFound,
     /// Something else, by its name.
     Other(String),
+}
+
+impl Cast {
+    /// The cast to a number by its name, with its byte order or without.
+    /// Nothing for any other.
+    fn to_number(written: &str) -> Option<Cast> {
+        let number = |order: &str| Prim::from_name(&format!("{written}{order}"));
+        if let Some(prim) = number("").or_else(|| number("le")) {
+            return Some(match prim.kind() {
+                Kind::Float => Cast::Float {
+                    single: prim.size() == 4,
+                },
+                kind => Cast::Integer {
+                    bits: 8 * prim.size() as u32,
+                    signed: kind == Kind::Signed,
+                },
+            });
+        }
+        Some(match bits_named(written) {
+            Some(1) => Cast::Condition,
+            None if written == "bool" => Cast::Condition,
+            None => return None,
+            Some(_) => Cast::Integer {
+                bits: 64,
+                signed: false,
+            },
+        })
+    }
+
+    /// Whether a cast to `written` gives a condition.
+    pub(super) fn to_condition(written: &str) -> bool {
+        Cast::to_number(written) == Some(Cast::Condition)
+    }
+
+    /// Whether a cast to `written` gives a float, or an array of them.
+    pub(super) fn to_floats(written: &str) -> bool {
+        let of = written.strip_suffix("[]").unwrap_or(written);
+        matches!(Cast::to_number(of), Some(Cast::Float { .. }))
+    }
 }
 
 impl Lowerer<'_> {
@@ -66,27 +114,12 @@ impl Lowerer<'_> {
         if written.ends_with("[]") {
             return Cast::Other("an array".into());
         }
-        let number = |order: &str| Prim::from_name(&format!("{written}{order}"));
-        if let Some(prim) = number("").or_else(|| number("le")) {
-            let bits = 8 * prim.size() as u32;
-            return match prim.kind() {
-                Kind::Float => Cast::Other("a float".into()),
-                kind => Cast::Integer {
-                    bits,
-                    signed: kind == Kind::Signed,
-                },
-            };
-        }
-        let digits = written.strip_prefix('b').map(|rest| {
-            let order = rest.strip_suffix("le").or(rest.strip_suffix("be"));
-            order.unwrap_or(rest)
-        });
-        if digits.is_some_and(|digits| digits.parse::<u64>().is_ok()) {
-            return Cast::Other("bits".into());
+        if let Some(number) = Cast::to_number(written) {
+            return number;
         }
         match written {
             "str" => return Cast::Other("a string".into()),
-            "bool" | "bytes" | "struct" | "io" | "any" => return Cast::Other(written.into()),
+            "bytes" | "struct" | "io" | "any" => return Cast::Other(written.into()),
             _ => {}
         }
         let path: Vec<String> = written.split("::").map(str::to_string).collect();
@@ -99,7 +132,7 @@ impl Lowerer<'_> {
     /// Why a cast is not lowered. Nothing for one that is.
     pub(super) fn not_cast(&self, from: usize, written: &str) -> Option<String> {
         match self.cast(from, written) {
-            Cast::Integer { .. } | Cast::Type(_) => None,
+            Cast::Integer { .. } | Cast::Float { .. } | Cast::Condition | Cast::Type(_) => None,
             Cast::NotFound => Some("expr/cast to a type that is not found".into()),
             Cast::Other(name) => Some(format!("expr/cast to {name}")),
         }

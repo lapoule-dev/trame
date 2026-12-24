@@ -2379,6 +2379,72 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#""xw""#),
     },
+    // Casts, to what a value is less, to bits, to conditions, and to and from
+    // floats.
+    Whole {
+        name: "cast of a float",
+        seq: r#"  - {id: z, type: u1, if: "(f * 2).as<u1> == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "cast to a float",
+        seq: r#"  - {id: z, type: u1, if: "n.as<f4> == 2.0"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "cast to bits",
+        seq: r#"  - {id: z, type: u1, if: "n.as<b3> == 2"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "cast to bool",
+        seq: r#"  - {id: x, type: b1}
+  - {id: z, type: u1, if: "not x.as<bool>"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "cast to struct",
+        seq: r#"  - {id: z, type: u1, if: "sb.as<struct>._io.size == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "cast to io",
+        seq: r#"  - {id: z, type: u1, if: "sb._io.as<io>.size == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "instance in a stream seen as one",
+        seq: "",
+        types: "",
+        instances: "  w: {io: sb._io.as<io>, pos: 0, type: u1}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "value of a cast to bits",
+        seq: "",
+        types: "",
+        instances: "  w: {value: n.as<b3>}",
+        given: ("w", "2"),
+    },
+    Whole {
+        name: "value of a cast of a float",
+        seq: "",
+        types: "",
+        instances: "  w: {value: (f * 2).as<u1>}",
+        given: ("w", "3"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2597,57 +2663,6 @@ const LEFT: &[Whole] = &[
         types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[0].m == 23"}], instances: {m: {value: _io.pos}}}"#,
         instances: "",
         given: ("z", "122"),
-    },
-    // Casts.
-    Whole {
-        name: "expr/cast of a float",
-        seq: r#"  - {id: z, type: u1, if: "(f * 2).as<u1> == 3"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/cast to a float",
-        seq: r#"  - {id: z, type: u1, if: "n.as<f4> == 2.0"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/cast to bits",
-        seq: r#"  - {id: z, type: u1, if: "n.as<b3> == 2"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/cast to bool",
-        seq: r#"  - {id: x, type: b1}
-  - {id: z, type: u1, if: "not x.as<bool>"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "121"),
-    },
-    Whole {
-        name: "expr/cast to struct",
-        seq: r#"  - {id: z, type: u1, if: "sb.as<struct>._io.size == 3"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/cast to io",
-        seq: r#"  - {id: z, type: u1, if: "sb._io.as<io>.size == 3"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "instance/io that is not the stream of a structure",
-        seq: "",
-        types: "",
-        instances: "  w: {io: sb._io.as<io>, pos: 0, type: u1}",
-        given: ("w", "5"),
     },
     Whole {
         name: "expr/parameter that is not an integer",
@@ -2877,21 +2892,6 @@ const LEFT: &[Whole] = &[
         instances: "",
         given: ("z", r#""7a""#),
     },
-    // Values that a plan decides with, and that are not worked out in the data.
-    Whole {
-        name: "cast to bits, in the data",
-        seq: "",
-        types: "",
-        instances: "  w: {value: n.as<b3>}",
-        given: ("w", "2"),
-    },
-    Whole {
-        name: "cast of a float, in the data",
-        seq: "",
-        types: "",
-        instances: "  w: {value: (f * 2).as<u1>}",
-        given: ("w", "3"),
-    },
     Whole {
         name: "place of a stream after an instance with no position, in the data",
         seq: r"  - {id: x, type: u1, if: w == 122}
@@ -2922,14 +2922,6 @@ const GAPS: &[&str] = &[
     "read: expr/field that is not read yet (asked for through one of two structures of a type)",
     "read: expr/array that is still being read, for a value worked out when it is asked for",
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
-    // Casts.
-    "read: expr/cast of a float",
-    "read: expr/cast to a float",
-    "read: expr/cast to bits",
-    "read: expr/cast to bool",
-    "read: expr/cast to struct",
-    "read: expr/cast to io",
-    "read: instance/io that is not the stream of a structure",
     "read: expr/parameter that is not an integer",
     "read: expr/member of a parameter",
     "read: expr/a structure as a value (given as anything)",
@@ -2967,8 +2959,5 @@ const GAPS: &[&str] = &[
     "read: process/argument that is a structure",
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",
-    // Values that a plan decides with, and that are not worked out in the data.
-    "read: cast to bits, in the data",
-    "read: cast of a float, in the data",
     "read: place of a stream after an instance with no position, in the data",
 ];
