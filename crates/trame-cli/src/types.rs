@@ -13,9 +13,14 @@
 //! It is bounded with the run that asks. Its steps are taken from those of
 //! that run, those of what it computes included, and it nests as if what it
 //! reads were read there: past either, or for any other error of its own,
-//! that run ends with an error. What the data does not hold, an instance
+//! that run ends with an error, or leaves out the instance that asks when
+//! nothing the file needs does. What the data does not hold, an instance
 //! left out or one that cannot be computed, is not told by the parser of the
 //! other description: it is not one of its instances.
+//!
+//! Two descriptions may each read the type of the other. That such a type is
+//! what is being read is not known, as it is in one description: it goes on
+//! as deep as a run does.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
