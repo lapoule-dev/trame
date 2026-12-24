@@ -100,7 +100,7 @@ impl<'a> Lowerer<'a> {
         let cond = attr.cond.as_ref().map(|cond| self.num(scope, cond));
         scope.flush(&mut first);
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
-        scope.ahead = away.is_none();
+        scope.ahead = away.as_ref().is_none_or(|away| away.in_line);
         let mut count = match &attr.repeat {
             Some(Repeat::Times(count)) => self.num(scope, count),
             _ => num(0),
@@ -246,7 +246,17 @@ impl<'a> Lowerer<'a> {
         (placed, mut first, mut ops): (Vec<Op>, Vec<Op>, Vec<Op>),
     ) -> Vec<Op> {
         (scope.stream, scope.ahead) = (None, true);
-        if let Some(Away { pos, end, good, .. }) = away {
+        if let Some(Away { in_line: true, .. }) = &away {
+            ops.splice(0..0, placed);
+        } else if let Some(Away {
+            pos,
+            end,
+            good,
+            next,
+            ..
+        }) = away
+        {
+            ops.extend(next.map(|next| set(next, Num::Pos)));
             let found = at(pos, end, Op::Seq(ops));
             ops = placed.into_iter().chain(good).chain([found]).collect();
         }

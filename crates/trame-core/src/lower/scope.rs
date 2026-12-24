@@ -80,6 +80,9 @@ pub(super) struct Scope {
     pub(super) flags: HashMap<usize, usize>,
     /// Where the instance about to be written is read.
     pub(super) away: Option<Away>,
+    /// The slot that says where the last of the instances with no position
+    /// ended, once several are read one after the other.
+    pub(super) resumes: Option<usize>,
     /// Whether what is being written runs where the type is, before the
     /// field being written: what is put before the field finds the same
     /// position.
@@ -186,6 +189,13 @@ impl Scope {
         let kept = self.take();
         self.members.push((field, value.clone(), kept));
         kept
+    }
+
+    /// The slot that says where an instance with no position ended.
+    pub(super) fn resumes(&mut self) -> usize {
+        let known = self.resumes.unwrap_or_else(|| self.take());
+        self.resumes = Some(known);
+        known
     }
 
     /// The slot that says which type a field was read as.

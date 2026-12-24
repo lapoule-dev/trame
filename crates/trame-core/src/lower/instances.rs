@@ -24,6 +24,25 @@ pub(super) struct Away {
     pub(super) good: Option<Op>,
     /// The start of its stream when it is not that of its type.
     pub(super) stream: Option<Num>,
+    /// Whether it is read like a field of the sequence, before the one that
+    /// asks for it, which starts where it ends.
+    pub(super) in_line: bool,
+    /// The slot that says where it ended, for one that is read from there.
+    pub(super) next: Option<usize>,
+}
+
+impl Away {
+    /// At a position of the stream of its type.
+    pub(super) fn at(pos: Num, end: Num) -> Away {
+        Away {
+            pos,
+            end,
+            good: None,
+            stream: None,
+            in_line: false,
+            next: None,
+        }
+    }
 }
 
 /// What reads an instance, taken apart: `first`, then at `pos` in a
@@ -102,6 +121,7 @@ impl Lowerer<'_> {
             }
             None => None,
         };
+        let turn = self.turn(scope, index);
         let path = &self.nodes[scope.ty].path;
         // The instance is written from the same rule, and as if nothing
         // else was being written.
@@ -124,6 +144,7 @@ impl Lowerer<'_> {
             left: std::mem::take(&mut scope.left),
             flags: std::mem::take(&mut scope.flags),
             away: None,
+            resumes: scope.resumes,
             ahead: true,
             stream: None,
             own: false,
@@ -152,7 +173,8 @@ impl Lowerer<'_> {
         };
         let outer = std::mem::replace(scope, inner);
         scope.expanding.push(instance.id.clone());
-        scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr);
+        scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr, turn);
+        let next = scope.away.as_ref().and_then(|away| away.next);
         let place = scope
             .away
             .as_ref()
@@ -165,7 +187,7 @@ impl Lowerer<'_> {
             let own = self.attr(scope, attr);
             match leaving {
                 true => {
-                    let tried = self.or_left(scope, index, own, place, flag);
+                    let tried = self.or_left(scope, index, own, place, (flag, next));
                     ops.push(self.tried(scope, flag, tried));
                 }
                 false => ops.extend(own),
@@ -249,7 +271,7 @@ impl Lowerer<'_> {
         index: usize,
         own: Vec<Op>,
         place: (Num, Num),
-        flag: Option<usize>,
+        (flag, next): (Option<usize>, Option<usize>),
     ) -> Op {
         let Some(written) = Written::of(own.clone(), place) else {
             self.refuse(scope, "instance/read in a way that cannot be left out");
@@ -260,6 +282,8 @@ impl Lowerer<'_> {
             let mut ops: Vec<Op> = tried.into_iter().collect();
             ops.push(field(self.mark(scope, index, why), nothing()));
             ops.extend(flag.map(|flag| set(flag, 0)));
+            // Where it would have ended is not known.
+            ops.extend(next.map(|next| set(next, -1)));
             together(ops)
         };
         let (pos, end) = (&written.pos, &written.end);
@@ -285,13 +309,14 @@ impl Lowerer<'_> {
 
     /// Where an instance is read: its position in the stream of its type,
     /// or in the one that `io` names, up to the end of that stream. With no
-    /// position it is read where it stands, when that takes no byte.
+    /// position it is read where that takes no byte, or where `turn` says.
     fn away(
         &mut self,
         scope: &mut Scope,
         pos: Option<&Expr>,
         io: Option<&Expr>,
         attr: &Attr,
+        turn: Option<Away>,
     ) -> Option<Away> {
         let plain = io.and_then(|io| self.uncast(scope.ty, io));
         let io = self.other_stream(scope.ty, plain.as_ref().or(io));
@@ -300,7 +325,7 @@ impl Lowerer<'_> {
                 Some(io) => Some(self.named_stream(scope, io)?),
                 None => None,
             };
-            return self.wherever(scope, stream, attr);
+            return self.wherever(scope, stream, attr, turn);
         };
         let pos = self.num(scope, pos);
         let checked = !matches!(pos, Num::Const(0..));
@@ -315,18 +340,15 @@ impl Lowerer<'_> {
         };
         let Some(io) = io else {
             return Some(Away {
-                pos: from(self.start(scope)),
-                end: Num::Pos + Num::Left,
                 good,
-                stream: None,
+                ..Away::at(from(self.start(scope)), Num::Pos + Num::Left)
             });
         };
         let (start, size) = self.named_stream(scope, io)?;
         Some(Away {
-            pos: from(start.clone()),
-            end: start.clone() + size,
             good,
-            stream: Some(start),
+            stream: Some(start.clone()),
+            ..Away::at(from(start.clone()), start + size)
         })
     }
 

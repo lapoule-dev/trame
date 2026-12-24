@@ -94,6 +94,7 @@ impl<'a> Lowerer<'a> {
             left: BTreeSet::new(),
             flags: HashMap::new(),
             away: None,
+            resumes: None,
             ahead: true,
             stream: None,
             own: false,

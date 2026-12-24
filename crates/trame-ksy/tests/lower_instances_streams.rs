@@ -694,25 +694,39 @@ types:
     );
     // No case for the value: nothing is read.
     assert_eq!(read(&empty, &input(3)), r#"{"kind":3,"flags":2}"#);
-    // One case that takes a byte, and the place matters again.
+    // One case that takes a byte, and the place matters again: it is read
+    // after the sequence, and not where the other case goes.
+    let one = source("read(flags)");
+    assert_eq!(unread(&one), Vec::<String>::new());
+    let input = |kind| [kind, 3, 30, 31];
     assert_eq!(
-        unread(&source("read(flags)")),
-        ["t/flags_obj <- t/flags_obj: instance/with no position"]
+        read(&one, &input(1)),
+        r#"{"kind":1,"flags":3,"flags_obj":{"byte":31}}"#
+    );
+    assert_eq!(
+        read(&one, &input(2)),
+        r#"{"kind":2,"flags":3,"flags_obj":{"byte":30}}"#
     );
 }
 
 #[test]
 fn an_instance_with_no_position_that_depends_on_the_place_is_refused_by_name() {
+    // The structure is read in the stream of the first type, which may read
+    // on before anything asks for the instance.
     let source = |instance: &str| {
         described(&format!(
             "
 seq:
-  - id: n
-    type: u1
-instances:
-  far:
-{instance}
+  - id: part
+    type: part
 types:
+  part:
+    seq:
+      - id: n
+        type: u1
+    instances:
+      far:
+{instance}
   empty:
     instances:
       zero:
@@ -724,7 +738,8 @@ types:
 "
         ))
     };
-    let takes = "instance/with no position";
+    let takes = "instance/with no position, in a stream that is not that of its structure";
+    let there = "instance/with no position";
     let to_the_end = "instance/with no position, repeated to the end of its stream";
     let until = "instance/with no position, repeated until a condition";
     let cases = [
@@ -746,8 +761,8 @@ types:
         ("    type: strz", takes),
         ("    terminator: 0", takes),
         ("    type: one", takes),
-        ("    io: _root._io\n    type: u1", takes),
-        ("    io: _root._io\n    type: one", takes),
+        ("    io: _root._io\n    type: u1", there),
+        ("    io: _root._io\n    type: one", there),
         ("    type: u1\n    repeat: expr\n    repeat-expr: n", takes),
         ("    type: u1\n    repeat: eos", takes),
         // What takes none, as many times as the place says, or as a plan
@@ -760,28 +775,31 @@ types:
         ),
     ];
     for (instance, expected) in cases {
-        let source = source(instance);
+        let source = source(&instance.replace("    ", "        "));
         // Nobody needs it: it is left unread, and what refused it is kept.
         let left = match expected {
             "lowered" => Vec::new(),
-            construct => vec![format!("t/far <- t/far: {construct}")],
+            construct => vec![format!("t::part/far <- t::part/far: {construct}")],
         };
         assert_eq!(unread(&source), left, "{instance}");
     }
-    // Something needs it: the description is refused, by the same name.
-    let needed = |instance: &str| {
-        source(instance).replace(
-            "instances:\n  far:",
-            "  - id: x\n    size: 'far == [1] ? 1 : 0'\ninstances:\n  far:",
-        )
+    // A field needs it: it is read before the field, unless the field may
+    // do without it. The description is refused then, by a name that says
+    // so.
+    let needed = |instance: &str, size: &str| {
+        let field = format!("      - id: x\n        size: '{size}'\n    instances:\n      far:");
+        source(instance).replace("    instances:\n      far:", &field)
     };
-    assert_eq!(refused(&needed("    size: 1")), [format!("t/far: {takes}")]);
-    let counted = source("    size: 0\n    repeat: eos").replace(
-        "instances:\n  far:",
-        "  - id: x\n    size: far.size\ninstances:\n  far:",
+    let [always, perhaps] = ["far == [1] ? 1 : 0", "n == 1 and far == [1] ? 1 : 0"];
+    assert_eq!(refused(&needed("        size: 1", always)), ["lowered"]);
+    let may_not = "instance/with no position, asked for by a field that may not ask";
+    assert_eq!(
+        refused(&needed("        size: 1", perhaps)),
+        [format!("t::part/far: {may_not}")]
     );
-    assert_eq!(refused(&counted), [format!("t/far: {to_the_end}")]);
-    assert_eq!(refused(&needed("    size: 0")), ["lowered"]);
+    let counted = needed("        size: 0\n        repeat: eos", "far.size");
+    assert_eq!(refused(&counted), [format!("t::part/far: {to_the_end}")]);
+    assert_eq!(refused(&needed("        size: 0", perhaps)), ["lowered"]);
 }
 
 #[test]

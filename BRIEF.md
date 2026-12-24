@@ -1115,7 +1115,8 @@ Raised by the decision on what parsing gives (5.9):
     number of times that is read, ended by a terminator, or of a type that
     a value chooses, even when every case is as long; not a structure that
     ends inside a byte. A size is worked out through 64 types inside one
-    another at most.
+    another at most. Since then, a field under a condition counts, and so
+    does what ends inside a byte (point 93).
 29. **Phase 1 (11.1).** Proposed with the plan and awaiting the maintainer:
     the corpus keeps every format of the gallery for which a file that may
     be used freely exists, rather than the forty of section 5.4; the object
@@ -2458,7 +2459,8 @@ Raised by the decision on what parsing gives (5.9):
     or a number of times. That is what the six descriptions of the
     gallery that write one mean by it. With `io`, the structure read
     stands at the start of that stream, which is its own. One that
-    would take bytes stays refused (`instance/with no position`), and
+    would take bytes stays refused (`instance/with no position`; read
+    since where its place is known, point 93), and
     one repeated to the end of its stream or until a condition is
     refused by a name of its own. A count of nothing that no byte
     bounds ends at the bound on the work of a run, tested with every
@@ -2556,7 +2558,8 @@ Raised by the decision on what parsing gives (5.9):
     reads, has the size its description says, as a field of a sequence
     has; and a field under a condition leaves its type a size when it
     takes no byte where it is there (a size of 0, a count of 0),
-    except where it would end a byte that bit fields began. Still
+    except where it would end a byte that bit fields began (every
+    field counts since, point 93). Still
     refused under the same name: a field under a condition that takes
     bytes, one read to the end of its stream or to a terminator, a
     count that is not constant, a computed instance, a choice of
@@ -3844,11 +3847,11 @@ Raised by the decision on what parsing gives (5.9):
       that its languages read (done since, point 89);
     - **methods and syntax that the user guide does not have**: `to_b`,
       `index_of`, the remainder of a float (done since, point 90), two
-      strings side by side,
-      `.5`, `_on`, `ks-zero-copy-substream`;
+      strings side by side, `.5`, `_on`, `ks-zero-copy-substream` (done
+      since, point 93, but for `to_b` and `index_of` in a plan);
     - **the stream of another structure**: an instance that reads bytes
       decoded for it (done since, point 92), `_io.pos` and `_io.eof` in
-      the data.
+      the data (done since, point 93).
 
     What these cases do not show, known from the test suite and the
     gallery: an instance read when it is asked for (point 36), opaque
@@ -3994,6 +3997,65 @@ Raised by the decision on what parsing gives (5.9):
     instance that an expression names is read even where the expression
     would not reach it (`flag == 1 and far.a == 2`): Kaitai reads the file
     when `far` is outside it and `flag` is 0, trame does not.
+93. **Expressions and keys as the compiler of Kaitai has them (5.2, points
+    28, 65, 86 and 88).** As built, to confirm. What the user guide does not
+    say was read in the compiler (`469a5bcb`), and nothing copied. The list
+    `GAPS` of point 88 goes from 93 lines to 67: one was added on the way, a
+    number among the types of a choice that has a `size`, which takes all of
+    the size here and its own bytes in Kaitai.
+
+    **Expressions** are read by Kaitai's grammar: strings side by side are
+    one, `.5` and `5.` are floats, `007` is refused, a word may touch a
+    number (`1or 2`), `not`, `and` and `or` are names where no operator may
+    stand, a name that starts with `::` is looked for from the first type.
+    In the data, a string has `to_b`, bytes have `index_of`, and a list of
+    numbers that bytes hold is asked what bytes are. Bounds of trame's own:
+    128 bits for a whole number, a finite `f64` for a float, no half of a
+    surrogate pair.
+
+    **The stream of another structure** (`part._io.pos`) stands, in the
+    data, where the sequence of `part` ended.
+
+    **Keys.** The importer passes over a key that says nothing where it
+    stands (`ks-zero-copy-substream`, a terminator on a number, a size
+    beside `contents`), and reads the others as the compiler does: `_on`,
+    `imports` as one string, a parameter with no name, the booleans and the
+    octal numbers of YAML 1.1.
+
+    **Sizes** (`_sizeof`, `sizeof<>`), which replaces what points 28 and 65
+    say of a field under a condition: every field counts, there or not, and
+    a size in bytes is rounded up. The place of an element in an array still
+    takes only what every file takes.
+
+    **An instance with neither `pos` nor `io`** that takes bytes, which
+    point 65 left refused, is read where its stream stands when it is first
+    asked for, and leaves the stream where it ends: before the field that
+    asks for it, when that field asks whatever the file says, or after the
+    sequence, in the order of the description, when the structure has a
+    stream of its own. Any other is refused by a name that says what is not
+    known: a stream shared with what holds it, part of a byte, a field that
+    may not ask. Where a stream stands is no longer told in the data when
+    such an instance may have moved it.
+
+    Chosen by the worker, to confirm:
+    - `index_of` a number that no byte holds is -1; `to_b` of a character
+      that the encoding lacks is an error;
+    - `_sizeof` of a repeated field is that of all its elements (Kaitai's
+      compiler fails on it);
+    - what is not bits starts on a byte in a size as it does when it is
+      read: `b4`, `u1`, `b4` are 3 bytes, and 2 for Kaitai's compiler;
+    - two instances with no position that one field asks for are refused.
+
+    **Measured by the worker**: the reports on Kaitai's tests, the gallery,
+    the suite and the 303 files of the corpus are the same, byte for byte,
+    and so are the steps of the lowering.
+
+    Left, known and different from Kaitai: the arguments of a type with a
+    size that name `_io.pos` are worked out before its bytes are taken, and
+    after in Kaitai; a list of fields of one byte (`[n, m]`) is a list in the
+    data and bytes in Kaitai; `['65']` in `contents` is text here and a byte
+    there; `any-of` with one value and `xor` with no parentheses are
+    refused.
 
 ## 15. References
 

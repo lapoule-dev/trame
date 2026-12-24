@@ -27,6 +27,9 @@
 //!   stands at the end of the sequence, if the structure has a stream of its
 //!   own. Asking for it in the `pos` of an instance is not in the middle:
 //!   the stream has not moved yet;
+//! - where an instance that has no position takes bytes of a stream, it
+//!   moves the stream when it is asked for: where the stream stands is
+//!   refused in every structure that is read in it;
 //! - an instance that may be asked for at another time is refused: by
 //!   `valid`, `repeat-until`, the key of a `process` or the arguments of a
 //!   type read in a stream of its own, by an instance read at a position
@@ -223,6 +226,11 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where the stream that a structure is read from stood once its
     /// sequence was read: after the last thing that was read of it.
     fn last_read(&self, spans: &Spans, at: At) -> Result<Stand, EvalError> {
+        // An instance with no position moves it once more, when it is asked
+        // for.
+        if self.sizes().is_moved(self.structure(at).ty) {
+            return Err(asked_when("pos"));
+        }
         // From the end: what is left to look at of each structure and each
         // array, the innermost last. Structures nest as deep as a file says.
         let fields = |at: At| Part::Sequence(at, self.ty(self.structure(at).ty).seq.len());
@@ -315,6 +323,9 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let one = self.structure(at);
         let ty = self.ty(one.ty);
+        if self.sizes().is_moved(one.ty) {
+            return unknown("pos");
+        }
         let naming = self.naming(&ty.instances[index].id);
         let look = Look {
             within: at,
