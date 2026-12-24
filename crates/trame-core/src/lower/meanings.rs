@@ -223,22 +223,11 @@ impl Known<'_> {
 
 /// The rules that a rule calls.
 fn calls(op: &Op, found: &mut BTreeSet<usize>) {
-    match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter().for_each(|item| calls(item, found)),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().for_each(|case| calls(&case.body, found));
-            if let Some(default) = default {
-                calls(default, found);
-            }
-        }
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => calls(body, found),
-        Op::Also(body) | Op::Field { body, .. } => calls(body, found),
-        Op::At { body, .. } | Op::Decode { body, .. } => calls(body, found),
-        Op::Call { rule, .. } => {
+    op.each(&mut |op| {
+        if let Op::Call { rule, .. } = op {
             found.insert(*rule);
         }
-        _ => {}
-    }
+    });
 }
 
 /// Why what a field holds cannot be given as its reading says, if it

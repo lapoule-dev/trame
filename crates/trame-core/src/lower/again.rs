@@ -399,28 +399,9 @@ fn asked(shapes: &[Field], rounds: &Rounds, from: usize, kept: Kept, op: &Op) ->
 fn quiet(op: &Op) -> bool {
     match op {
         Op::Field { .. } | Op::Call { .. } | Op::Open { .. } | Op::Again { .. } => false,
-        Op::Seq(items) | Op::Choice(items) => items.iter().all(quiet),
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).all(quiet),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().all(|case| quiet(&case.body)) && default.as_deref().is_none_or(quiet)
-        }
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Also(body) => quiet(body),
         // Whatever is found there is not kept.
         Op::Ahead(_) | Op::Not(_) => true,
-        Op::Lit(_)
-        | Op::Byte(_)
-        | Op::Run { .. }
-        | Op::Prim { .. }
-        | Op::Skip(_)
-        | Op::Make { .. }
-        | Op::Let { .. }
-        | Op::Check(_)
-        | Op::End => true,
+        _ => op.parts().all(quiet),
     }
 }
 

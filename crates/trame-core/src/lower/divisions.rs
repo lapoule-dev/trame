@@ -82,44 +82,10 @@ pub(super) fn under(value: Num, holds: &Num) -> Num {
 /// divides by zero: a number of a plan never fails by itself.
 pub(super) fn guard(op: &mut Op) {
     let mut found = Vec::new();
-    match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(guard),
-        Op::Tried { ways, past } => ways.iter_mut().chain(&mut past[..]).for_each(guard),
-        Op::Many { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::Field { body, .. } => guard(body),
-        // What a rule says it reads are numbers it was handed.
-        Op::Open { numbers, body, .. } => {
-            numbers.iter().for_each(|value| divisors(value, &mut found));
-            guard(body);
-        }
-        Op::Times { count: value, body } | Op::Sub { len: value, body } => {
-            divisors(value, &mut found);
-            guard(body);
-        }
-        Op::At { pos, end, body } => {
-            divisors(pos, &mut found);
-            divisors(end, &mut found);
-            guard(body);
-        }
-        Op::Decode { decoder, body } => {
-            decoder.nums().for_each(|value| divisors(value, &mut found));
-            guard(body);
-        }
-        Op::Switch { on, cases, default } => {
-            divisors(on, &mut found);
-            cases.iter_mut().for_each(|case| guard(&mut case.body));
-            default.iter_mut().for_each(|body| guard(body));
-        }
-        Op::Call { args: numbers, .. } | Op::Again { numbers, .. } => {
-            numbers.iter().for_each(|value| divisors(value, &mut found));
-        }
-        Op::Skip(value) | Op::Check(value) | Op::Let { value, .. } => divisors(value, &mut found),
-        Op::Make { make, .. } => make.nums().for_each(|value| divisors(value, &mut found)),
-        Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => {}
-    }
+    op.nums()
+        .into_iter()
+        .for_each(|value| divisors(value, &mut found));
+    op.parts_mut().for_each(guard);
     if !found.is_empty() {
         let checks = found.into_iter().map(|divisor| check(divisor.is_not(0)));
         let guarded = std::mem::replace(op, nothing());

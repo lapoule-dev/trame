@@ -435,18 +435,7 @@ fn passed(bound: Bound) -> i64 {
 
 /// Whether running `op` can add a span.
 fn records(op: &Op) -> bool {
-    match op {
-        Op::Field { .. } | Op::Call { .. } => true,
-        Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => records(body),
-        Op::At { body, .. } | Op::Decode { body, .. } | Op::Open { body, .. } => records(body),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
-        }
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(records),
-        _ => false,
-    }
+    op.holds(&|op| matches!(op, Op::Field { .. } | Op::Call { .. }))
 }
 
 impl<'a, 'b> Emit<'a, 'b> {

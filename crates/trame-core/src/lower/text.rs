@@ -132,35 +132,7 @@ fn spread(
 
 /// Calls `on` for each operation inside this one, then for itself.
 pub(super) fn each(op: &mut Op, on: &mut impl FnMut(&mut Op)) {
-    match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter_mut().for_each(|item| each(item, on)),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => each(body, on),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => each(body, on),
-        Op::Open { body, .. } => each(body, on),
-        Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => each(body, on),
-        Op::Switch { cases, default, .. } => {
-            cases.iter_mut().for_each(|case| each(&mut case.body, on));
-            if let Some(default) = default {
-                each(default, on);
-            }
-        }
-        Op::Tried { ways, past } => {
-            (ways.iter_mut().chain(&mut past[..])).for_each(|item| each(item, on));
-        }
-        // Named one by one: an operation added later that holds others
-        // must say here what it holds.
-        Op::Lit(_)
-        | Op::Byte(_)
-        | Op::Run { .. }
-        | Op::Prim { .. }
-        | Op::Skip(_)
-        | Op::Call { .. }
-        | Op::Let { .. }
-        | Op::Make { .. }
-        | Op::Again { .. }
-        | Op::Check(_)
-        | Op::End => {}
-    }
+    op.parts_mut().for_each(|part| each(part, on));
     on(op);
 }
 

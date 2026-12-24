@@ -491,22 +491,5 @@ fn asked_by(op: &Op, sure: usize) -> Option<Num> {
 
 /// Whether an operation reads a structure, or makes bytes or a string.
 fn reads(op: &Op) -> bool {
-    match op {
-        Op::Call { .. } | Op::Make { .. } => true,
-        Op::Seq(items) | Op::Choice(items) => items.iter().any(reads),
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Field { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body) => reads(body),
-        Op::Switch { cases, default, .. } => {
-            let bodies = cases.iter().map(|case| &case.body);
-            bodies.chain(default.as_deref()).any(reads)
-        }
-        _ => false,
-    }
+    op.holds(&|op| matches!(op, Op::Call { .. } | Op::Make { .. }))
 }

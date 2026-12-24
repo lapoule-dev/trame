@@ -18,7 +18,7 @@
 //! nest deeper.
 
 use trame_core::lower::{Lowered, Reading};
-use trame_core::plan::{Case, Op, Plan, Rule};
+use trame_core::plan::{Op, Plan, Rule};
 
 /// The plan of a description with only the fields that say which
 /// instances were left out, and where.
@@ -29,7 +29,7 @@ pub(crate) fn marks(lowered: &Lowered) -> Plan {
         return plan.bare();
     }
     let kept = |(index, rule): (usize, &Rule)| Rule {
-        body: keeps.kept(&rule.body, (false, keeps.tried[index])),
+        body: keeps.kept(rule.body.clone(), (false, keeps.tried[index])),
         ..rule.clone()
     };
     Plan {
@@ -88,166 +88,48 @@ impl Keeps<'_> {
 
     /// Whether a mark may be found while this runs.
     fn holds(&self, op: &Op) -> bool {
-        let any = |items: &[Op]| items.iter().any(|item| self.holds(item));
-        match op {
-            Op::Field { field, body } => self.is_mark(*field) || self.holds(body),
+        op.holds(&|op| match op {
+            Op::Field { field, .. } => self.is_mark(*field),
             Op::Call { rule, .. } => self.holds.get(*rule).copied().unwrap_or(false),
-            Op::Seq(items) | Op::Choice(items) => any(items),
-            Op::Tried { ways, past } => any(ways) || any(&past[..]),
-            Op::Many { body, .. }
-            | Op::Times { body, .. }
-            | Op::Sub { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body)
-            | Op::At { body, .. }
-            | Op::Open { body, .. }
-            | Op::Decode { body, .. } => self.holds(body),
-            Op::Switch { cases, default, .. } => {
-                cases.iter().any(|case| self.holds(&case.body))
-                    || default.as_ref().is_some_and(|body| self.holds(body))
-            }
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Let { .. }
-            | Op::Make { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => false,
-        }
+            _ => false,
+        })
     }
 
     /// The operation with only the fields that are kept. `numbered`: it
     /// stands in an array, where every field is an element and is kept for
     /// its number. `tried`: it may run inside what is tried.
-    fn kept(&self, op: &Op, (numbered, tried): (bool, bool)) -> Op {
-        let inside = (numbered, tried);
-        let all = |items: &[Op]| items.iter().map(|item| self.kept(item, inside)).collect();
-        let boxed = |body: &Op| Box::new(self.kept(body, inside));
-        match op {
-            Op::Field { field, body } => {
-                if !(numbered || self.is_mark(*field) || self.holds(body)) {
-                    let body = self.kept(body, (false, tried));
+    fn kept(&self, mut op: Op, (numbered, tried): (bool, bool)) -> Op {
+        let mut inside = (numbered, tried);
+        match &op {
+            Op::Field { field, .. } => {
+                if !(numbered || self.holds(&op)) {
+                    let Op::Field { body, .. } = op else {
+                        unreachable!("a field");
+                    };
+                    let body = self.kept(*body, (false, tried));
                     return match tried {
                         true => Op::Seq(vec![body]),
                         false => body,
                     };
                 }
-                let array = matches!(self.reading(*field), Some(Reading::Array));
-                Op::Field {
-                    field: *field,
-                    body: Box::new(self.kept(body, (array, tried))),
-                }
+                inside.0 = matches!(self.reading(*field), Some(Reading::Array));
             }
-            Op::Seq(items) => Op::Seq(all(items)),
-            Op::Choice(items) => Op::Choice(all(items)),
-            Op::Tried { ways, past } => {
-                let kept = |item: &Op| self.kept(item, (numbered, true));
-                Op::Tried {
-                    ways: ways.iter().map(kept).collect(),
-                    past: Box::new(past.each_ref().map(kept)),
-                }
-            }
-            Op::Many { min, body } => Op::Many {
-                min: *min,
-                body: boxed(body),
-            },
-            Op::Times { count, body } => Op::Times {
-                count: count.clone(),
-                body: boxed(body),
-            },
-            Op::Sub { len, body } => Op::Sub {
-                len: len.clone(),
-                body: boxed(body),
-            },
-            Op::Switch { on, cases, default } => {
-                let kept = |case: &Case| Case {
-                    body: self.kept(&case.body, inside),
-                    ..case.clone()
-                };
-                Op::Switch {
-                    on: on.clone(),
-                    cases: cases.iter().map(kept).collect(),
-                    default: default.as_deref().map(boxed),
-                }
-            }
-            Op::Ahead(body) => Op::Ahead(boxed(body)),
-            Op::Not(body) => Op::Not(boxed(body)),
-            Op::Also(body) => Op::Also(boxed(body)),
-            Op::At { pos, end, body } => Op::At {
-                pos: pos.clone(),
-                end: end.clone(),
-                body: boxed(body),
-            },
-            Op::Decode { decoder, body } => Op::Decode {
-                decoder: decoder.clone(),
-                body: boxed(body),
-            },
-            Op::Open {
-                rule,
-                numbers,
-                body,
-            } => Op::Open {
-                rule: *rule,
-                numbers: numbers.clone(),
-                body: boxed(body),
-            },
-            // Named one by one: an operation added later that holds others
-            // must say here what it becomes.
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Call { .. }
-            | Op::Let { .. }
-            | Op::Make { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => op.clone(),
+            Op::Tried { .. } => inside.1 = true,
+            _ => {}
         }
+        op.parts_mut()
+            .for_each(|part| part.take_with(|part| self.kept(part, inside)));
+        op
     }
 }
 
 /// The rules that are called inside what is tried: all that an operation
 /// calls, when it is itself `tried`.
 fn called(op: &Op, tried: bool, found: &mut Vec<usize>) {
-    match op {
-        Op::Call { rule, .. } => found.extend(tried.then_some(*rule)),
-        Op::Seq(items) | Op::Choice(items) => {
-            items.iter().for_each(|item| called(item, tried, found));
-        }
-        Op::Tried { ways, past } => {
-            (ways.iter().chain(&past[..])).for_each(|item| called(item, true, found));
-        }
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::At { body, .. }
-        | Op::Open { body, .. }
-        | Op::Field { body, .. }
-        | Op::Decode { body, .. } => called(body, tried, found),
-        Op::Switch { cases, default, .. } => {
-            cases
-                .iter()
-                .for_each(|case| called(&case.body, tried, found));
-            default.iter().for_each(|body| called(body, tried, found));
-        }
-        Op::Lit(_)
-        | Op::Byte(_)
-        | Op::Run { .. }
-        | Op::Prim { .. }
-        | Op::Skip(_)
-        | Op::Let { .. }
-        | Op::Make { .. }
-        | Op::Again { .. }
-        | Op::Check(_)
-        | Op::End => {}
-    }
+    let tried = match op {
+        Op::Call { rule, .. } => return found.extend(tried.then_some(*rule)),
+        Op::Tried { .. } => true,
+        _ => tried,
+    };
+    op.parts().for_each(|part| called(part, tried, found));
 }

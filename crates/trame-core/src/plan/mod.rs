@@ -180,6 +180,7 @@ mod function;
 pub mod known;
 mod make;
 mod moves;
+mod parts;
 mod reader;
 mod run;
 mod same;
@@ -434,27 +435,11 @@ impl Op {
     ///
     /// Call it on checked plans only: it recurses as deep as the answer.
     pub fn nesting(&self) -> usize {
-        let deepest = |items: &[Op]| items.iter().map(Op::nesting).max().unwrap_or(0);
-        if let Op::Open { body, .. } = self {
+        let deepest = self.parts().map(Op::nesting).max().unwrap_or(0);
+        match self {
             // Nothing is held for it but an entry of a list.
-            return body.nesting();
-        }
-        1 + match self {
-            Op::Seq(items) | Op::Choice(items) => deepest(items),
-            Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
-            Op::Ahead(body) | Op::Not(body) | Op::Also(body) => body.nesting(),
-            Op::Field { body, .. } | Op::At { body, .. } => body.nesting(),
-            Op::Decode { body, .. } => body.nesting(),
-            Op::Tried { ways, past } => deepest(ways).max(deepest(&past[..])),
-            Op::Switch { cases, default, .. } => {
-                let of_cases = cases
-                    .iter()
-                    .map(|case| case.body.nesting())
-                    .max()
-                    .unwrap_or(0);
-                of_cases.max(default.as_ref().map_or(0, |body| body.nesting()))
-            }
-            _ => 0,
+            Op::Open { .. } => deepest,
+            _ => 1 + deepest,
         }
     }
 }
@@ -464,40 +449,14 @@ impl Op {
     /// `depth` deep itself, as the check counts: a number is one level
     /// below the operation that holds it. 0 when it holds no number.
     fn numbers(&self, depth: usize) -> usize {
-        let num = |value: &Num| depth + value.nesting();
-        let inside = |body: &Op| body.numbers(depth + 1);
-        let deepest = |found: Option<usize>| found.unwrap_or(0);
-        match self {
-            Op::Seq(items) | Op::Choice(items) => deepest(items.iter().map(inside).max()),
-            Op::Many { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body)
-            | Op::Field { body, .. } => inside(body),
-            Op::Times { count: value, body } | Op::Sub { len: value, body } => {
-                num(value).max(inside(body))
-            }
-            Op::At { pos, end, body } => num(pos).max(num(end)).max(inside(body)),
-            Op::Decode { decoder, body } => {
-                deepest(decoder.nums().map(num).max()).max(inside(body))
-            }
-            Op::Switch { on, cases, default } => {
-                let of_cases = cases.iter().map(|case| inside(&case.body)).max();
-                let default = default.as_deref().map_or(0, inside);
-                num(on).max(deepest(of_cases)).max(default)
-            }
-            Op::Tried { ways, past } => deepest(ways.iter().chain(&past[..]).map(inside).max()),
-            Op::Call { args, .. } => deepest(args.iter().map(num).max()),
-            Op::Again { numbers, .. } => deepest(numbers.iter().map(num).max()),
-            Op::Open { numbers, body, .. } => {
-                deepest(numbers.iter().map(num).max()).max(body.numbers(depth))
-            }
-            Op::Let { value, .. } | Op::Skip(value) | Op::Check(value) => num(value),
-            Op::Make { make, .. } => deepest(make.nums().map(num).max()),
-            // Named one by one: an operation added later that holds a
-            // number must say so here.
-            Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => 0,
-        }
+        let nums = self.nums().into_iter();
+        let own = nums.map(|value| depth + value.nesting()).max();
+        let below = match self {
+            Op::Open { .. } => depth,
+            _ => depth + 1,
+        };
+        let inside = self.parts().map(|part| part.numbers(below)).max();
+        own.max(inside).unwrap_or(0)
     }
 }
 
@@ -524,7 +483,7 @@ impl Plan {
     /// within the bounds the plan was within.
     pub fn bare(&self) -> Plan {
         let bare = |rule: &Rule| Rule {
-            body: rule.body.bare(),
+            body: rule.body.clone().bare(),
             ..rule.clone()
         };
         Plan {
@@ -536,75 +495,12 @@ impl Plan {
 
 impl Op {
     /// The operation with what is inside each field in place of the field.
-    fn bare(&self) -> Op {
-        let all = |items: &[Op]| items.iter().map(Op::bare).collect();
-        let boxed = |body: &Op| Box::new(body.bare());
-        match self {
-            Op::Field { body, .. } => body.bare(),
-            Op::Seq(items) => Op::Seq(all(items)),
-            Op::Choice(items) => Op::Choice(all(items)),
-            Op::Many { min, body } => Op::Many {
-                min: *min,
-                body: boxed(body),
-            },
-            Op::Times { count, body } => Op::Times {
-                count: count.clone(),
-                body: boxed(body),
-            },
-            Op::Sub { len, body } => Op::Sub {
-                len: len.clone(),
-                body: boxed(body),
-            },
-            Op::Switch { on, cases, default } => {
-                let bare = |case: &Case| Case {
-                    body: case.body.bare(),
-                    ..case.clone()
-                };
-                Op::Switch {
-                    on: on.clone(),
-                    cases: cases.iter().map(bare).collect(),
-                    default: default.as_deref().map(boxed),
-                }
-            }
-            Op::Ahead(body) => Op::Ahead(boxed(body)),
-            Op::Not(body) => Op::Not(boxed(body)),
-            Op::Also(body) => Op::Also(boxed(body)),
-            Op::At { pos, end, body } => Op::At {
-                pos: pos.clone(),
-                end: end.clone(),
-                body: boxed(body),
-            },
-            Op::Decode { decoder, body } => Op::Decode {
-                decoder: decoder.clone(),
-                body: boxed(body),
-            },
-            Op::Tried { ways, past } => Op::Tried {
-                ways: all(ways),
-                past: Box::new(past.each_ref().map(Op::bare)),
-            },
-            Op::Open {
-                rule,
-                numbers,
-                body,
-            } => Op::Open {
-                rule: *rule,
-                numbers: numbers.clone(),
-                body: boxed(body),
-            },
-            // Named one by one: an operation added later that holds others
-            // must say here what it becomes.
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Call { .. }
-            | Op::Let { .. }
-            | Op::Make { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => self.clone(),
-        }
+    fn bare(mut self) -> Op {
+        let Op::Field { body, .. } = self else {
+            self.parts_mut().for_each(|part| part.take_with(Op::bare));
+            return self;
+        };
+        body.bare()
     }
 }
 

@@ -109,7 +109,7 @@ fn with_mark(way: &Op, mark: u32, other: u32) -> Op {
 /// Whether running an operation may pass a bound: whether it takes a step or
 /// calls a rule.
 fn may_pass(op: &Op) -> bool {
-    match op {
+    op.holds(&|op| match op {
         Op::Call { .. }
         | Op::Many { .. }
         | Op::Times { .. }
@@ -117,29 +117,27 @@ fn may_pass(op: &Op) -> bool {
         | Op::Decode { .. }
         | Op::Make { .. }
         | Op::Again { .. } => true,
-        Op::Seq(items) | Op::Choice(items) => items.iter().any(may_pass),
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(may_pass),
-        Op::Sub { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::Field { body, .. }
-        | Op::Open { body, .. }
-        | Op::At { body, .. } => may_pass(body),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().any(|case| may_pass(&case.body))
-                || default.as_deref().is_some_and(may_pass)
-        }
+        Op::Seq(_)
+        | Op::Choice(_)
+        | Op::Tried { .. }
+        | Op::Sub { .. }
+        | Op::Ahead(_)
+        | Op::Not(_)
+        | Op::Also(_)
+        | Op::Field { .. }
+        | Op::Open { .. }
+        | Op::At { .. }
+        | Op::Switch { .. }
         // Named one by one: an operation added later must say here whether
         // it takes a step.
-        Op::Lit(_)
+        | Op::Lit(_)
         | Op::Byte(_)
         | Op::Prim { .. }
         | Op::Skip(_)
         | Op::Let { .. }
         | Op::Check(_)
         | Op::End => false,
-    }
+    })
 }
 
 #[cfg(test)]

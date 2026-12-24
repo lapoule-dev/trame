@@ -57,36 +57,7 @@ impl Op {
     ///
     /// Call it on checked plans only: it recurses as deep as it nests.
     fn has_streams(&self) -> bool {
-        match self {
-            Op::Decode { .. } | Op::Make { .. } => true,
-            Op::Seq(items) | Op::Choice(items) => items.iter().any(Op::has_streams),
-            Op::Many { body, .. }
-            | Op::Times { body, .. }
-            | Op::Sub { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body)
-            | Op::At { body, .. }
-            | Op::Open { body, .. }
-            | Op::Field { body, .. } => body.has_streams(),
-            Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(Op::has_streams),
-            Op::Switch { cases, default, .. } => {
-                let default = default.as_deref().is_some_and(Op::has_streams);
-                default || cases.iter().any(|case| case.body.has_streams())
-            }
-            // Named one by one: an operation added later that holds others
-            // must say so here.
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Call { .. }
-            | Op::Let { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => false,
-        }
+        self.holds(&|op| matches!(op, Op::Decode { .. } | Op::Make { .. }))
     }
 }
 

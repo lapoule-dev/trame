@@ -651,23 +651,7 @@ impl Op {
     fn first_field(&self) -> Option<u32> {
         match self {
             Op::Field { field, .. } => Some(*field),
-            Op::Seq(items) | Op::Choice(items) => items.iter().find_map(Op::first_field),
-            Op::Switch { cases, default, .. } => {
-                let mut cases = cases.iter();
-                let case = cases.find_map(|case| case.body.first_field());
-                case.or_else(|| default.as_ref()?.first_field())
-            }
-            Op::Tried { ways, past } => (ways.iter().chain(&past[..])).find_map(Op::first_field),
-            Op::Decode { body, .. }
-            | Op::Many { body, .. }
-            | Op::Times { body, .. }
-            | Op::Sub { body, .. }
-            | Op::At { body, .. }
-            | Op::Open { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body) => body.first_field(),
-            _ => None,
+            _ => self.parts().find_map(Op::first_field),
         }
     }
 
@@ -678,53 +662,22 @@ impl Op {
         field: Option<u32>,
         found: &mut Vec<Called<'a>>,
     ) {
-        match self {
-            Op::Decode { decoder, body } => {
-                if let Some(function) = names(decoder) {
-                    let called = Called {
-                        function,
-                        rule,
-                        field: body.first_field().or(field),
-                    };
-                    if !found.contains(&called) {
-                        found.push(called);
-                    }
-                }
-                body.add_called(names, rule, field, found);
+        if let Op::Decode { decoder, body } = self
+            && let Some(function) = names(decoder)
+        {
+            let called = Called {
+                function,
+                rule,
+                field: body.first_field().or(field),
+            };
+            if !found.contains(&called) {
+                found.push(called);
             }
-            Op::Field { field, body } => body.add_called(names, rule, Some(*field), found),
-            Op::Seq(items) | Op::Choice(items) => {
-                (items.iter()).for_each(|item| item.add_called(names, rule, field, found));
-            }
-            Op::Tried { ways, past } => {
-                let items = ways.iter().chain(&past[..]);
-                items.for_each(|item| item.add_called(names, rule, field, found));
-            }
-            Op::Switch { cases, default, .. } => {
-                (cases.iter()).for_each(|case| case.body.add_called(names, rule, field, found));
-                (default.iter()).for_each(|body| body.add_called(names, rule, field, found));
-            }
-            Op::Many { body, .. }
-            | Op::Times { body, .. }
-            | Op::Sub { body, .. }
-            | Op::At { body, .. }
-            | Op::Open { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body) => body.add_called(names, rule, field, found),
-            // Named one by one: an operation added later that holds others
-            // must say so here.
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Call { .. }
-            | Op::Let { .. }
-            | Op::Make { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => {}
         }
+        let field = match self {
+            Op::Field { field, .. } => Some(*field),
+            _ => field,
+        };
+        (self.parts()).for_each(|part| part.add_called(names, rule, field, found));
     }
 }

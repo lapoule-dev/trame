@@ -75,44 +75,16 @@ fn tightened(mut rules: Vec<Rule>, text: &[bool]) -> Vec<Rule> {
 
 /// How many operations there are in one, itself included.
 fn size(op: &Op) -> usize {
-    1 + match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter().map(size).sum(),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => size(body),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => size(body),
-        Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => size(body),
-        Op::Open { body, .. } => size(body),
-        Op::Switch { cases, default, .. } => {
-            let cases: usize = cases.iter().map(|case| size(&case.body)).sum();
-            cases + default.as_deref().map_or(0, size)
-        }
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).map(size).sum(),
-        _ => 0,
-    }
+    1 + op.parts().map(size).sum::<usize>()
 }
 
 /// Calls `on` for each call in an operation.
 pub(super) fn calls(op: &Op, on: &mut impl FnMut(usize)) {
-    match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter().for_each(|item| calls(item, on)),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => calls(body, on),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => calls(body, on),
-        Op::Field { body, .. } | Op::At { body, .. } | Op::Decode { body, .. } => calls(body, on),
-        Op::Switch { cases, default, .. } => {
-            cases.iter().for_each(|case| calls(&case.body, on));
-            if let Some(default) = default {
-                calls(default, on);
-            }
-        }
-        Op::Tried { ways, past } => {
-            (ways.iter().chain(&past[..])).for_each(|item| calls(item, on));
-        }
-        Op::Open { rule, body, .. } => {
+    op.each(&mut |op| {
+        if let Op::Call { rule, .. } | Op::Again { rule, .. } | Op::Open { rule, .. } = op {
             on(*rule);
-            calls(body, on);
         }
-        Op::Call { rule, .. } | Op::Again { rule, .. } => on(*rule),
-        _ => {}
-    }
+    });
 }
 
 /// Whether an operation holds one that reads or gives other bytes than those
@@ -120,19 +92,7 @@ pub(super) fn calls(op: &Op, on: &mut impl FnMut(usize)) {
 /// function reads does. A rule that says what it reads stays a rule, as they
 /// do.
 fn decodes(op: &Op) -> bool {
-    match op {
-        Op::Decode { .. } | Op::Make { .. } | Op::Open { .. } => true,
-        Op::Seq(items) | Op::Choice(items) => items.iter().any(decodes),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => decodes(body),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => decodes(body),
-        Op::Field { body, .. } | Op::At { body, .. } => decodes(body),
-        Op::Switch { cases, default, .. } => {
-            let default = default.as_deref().is_some_and(decodes);
-            default || cases.iter().any(|case| decodes(&case.body))
-        }
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(decodes),
-        _ => false,
-    }
+    op.holds(&|op| matches!(op, Op::Decode { .. } | Op::Make { .. } | Op::Open { .. }))
 }
 
 /// Writes rules where they are read: the smallest first, as long as one can

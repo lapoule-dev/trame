@@ -96,43 +96,9 @@ impl Op {
     }
 
     fn add_counted<'a>(&'a self, found: &mut Vec<&'a Op>) {
-        match self {
-            Op::Times { body, .. } => {
-                found.push(body);
-                body.add_counted(found);
-            }
-            Op::Seq(items) | Op::Choice(items) => {
-                items.iter().for_each(|item| item.add_counted(found));
-            }
-            Op::Tried { ways, past } => {
-                (ways.iter().chain(&past[..])).for_each(|item| item.add_counted(found));
-            }
-            Op::Switch { cases, default, .. } => {
-                cases.iter().for_each(|case| case.body.add_counted(found));
-                default.iter().for_each(|body| body.add_counted(found));
-            }
-            Op::Many { body, .. }
-            | Op::Sub { body, .. }
-            | Op::At { body, .. }
-            | Op::Decode { body, .. }
-            | Op::Field { body, .. }
-            | Op::Open { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body) => body.add_counted(found),
-            // Named one by one: an operation added later that holds others
-            // must say so here.
-            Op::Lit(_)
-            | Op::Byte(_)
-            | Op::Run { .. }
-            | Op::Prim { .. }
-            | Op::Skip(_)
-            | Op::Call { .. }
-            | Op::Let { .. }
-            | Op::Make { .. }
-            | Op::Again { .. }
-            | Op::Check(_)
-            | Op::End => {}
+        if let Op::Times { body, .. } = self {
+            found.push(body);
         }
+        self.parts().for_each(|part| part.add_counted(found));
     }
 }
