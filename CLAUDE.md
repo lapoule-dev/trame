@@ -264,6 +264,7 @@ crates/
                 structure is read whole, bit fields, casts, text,
                 what a text is worth (`meanings`), its rules written
                 where they are read (`tighten`),
+                bytes and strings as values (`values`, `elements`),
                 composites, `process`, roots and parents, the order of
                 bytes and of floats, ...), so that two workers seldom
                 meet in one file;

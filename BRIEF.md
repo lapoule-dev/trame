@@ -3304,8 +3304,9 @@ Raised by the decision on what parsing gives (5.9):
     is asked of that structure, as any value of it (point 66). What a
     description writes out is asked without reading.
 
-    **A string that an expression makes** is kept nowhere. It can
-    only be compared with constants, and which constant it is is
+    **A string that an expression makes** is made by the plan when it
+    is asked anything else (point 103), which was refused here. When it
+    is only compared with constants, which constant it is is
     known from what it is made of: bytes read as text (`to_s`) are a
     constant when they are its bytes in that encoding; a string
     reversed, when the string is the constant reversed; a string
@@ -3320,7 +3321,8 @@ Raised by the decision on what parsing gives (5.9):
     byte of no bytes, a string that writes no number, a part that the
     string does not have.
 
-    **Refused by name**: a place, a radix or the places of a part
+    **Refused by name** at this point, and read since point 103 but for
+    a radix that is worked out: a place, a radix or the places of a part
     that are worked out; the length of a string in an encoding that is
     not known (`encoding/{name} for a string that is measured`; `to_i`
     and a part in UTF-16 or UTF-32 are read since point 89); a number
@@ -4344,6 +4346,51 @@ Raised by the decision on what parsing gives (5.9):
     makes a choice whose alternatives start with different bytes a switch
     on the next one: the same files are read and the same fields found,
     and JSON nests 168 deep before it is an error, where it did 113.
+103. **Bytes and strings as values of a plan (5.2, points 31, 50, 75 and
+    98).** As built in `lower/values.rs` and `lower/elements.rs`, to
+    confirm. A value that is bytes or a string is two numbers: where it
+    starts and how many bytes it is. What a field reads has them already.
+    What an expression makes (strings joined, reversed, cut, a number
+    written as text, bytes read as text) is written by the plan in a
+    stream of its own, and asked and compared there as what is read is.
+    A string that is made is in UTF-8.
+
+    So bytes and strings are compared with each other and put in order,
+    whatever their encodings; handed to a type; what `valid` says of a
+    field; the key of `process: xor`; what a choice is made on, and its
+    cases; an element of an array or of a list, at a place that is worked
+    out, the least and the greatest included. The list of constructions
+    of Kaitai that were tried and did not work
+    (`trame-cli/tests/constructs.rs`) is empty. It is a list of what was
+    thought of: what a plan still refuses is under this point and those
+    before it.
+
+    Chosen by the worker, to confirm:
+    - a value that was not read, its `if` not holding, can be part of
+      nothing that is made, which is no match. Of one that is compared,
+      only `!=` holds; a choice made on it takes its default; it may
+      stand in a list, which then has no least and no greatest;
+    - strings in two encodings are compared as text, in UTF-8; bytes that
+      are not text in their encoding are no match there;
+    - text that is made of bytes and compared with a constant is not
+      checked to be text: `b.to_s("UTF-16LE") == "a"` is false on bytes
+      that are no text, where the evaluator has an error;
+    - a field in ASCII compared with one in UTF-8 is compared as its
+      bytes stand;
+    - Kaitai builds a list before it asks anything of it: every value of
+      it is made, and one that cannot be is no match;
+    - a parameter that declares no type is bytes or a string when a field
+      hands it that, and a number otherwise;
+    - a key of `xor` of no byte is no match;
+    - the cases of a choice are looked at in the order they are written;
+    - an instance that asks where the stream stands is worked out once,
+      where it is first asked for, as Kaitai does.
+
+    **Refused, by name**: an instance that is a list, or one of two arrays
+    or structures, and that asks where the stream stands; a radix that is
+    worked out; bytes or a string handed to a function given to the
+    library, unless the description writes them. The last two are read by
+    Kaitai, and come next.
 
 ## 15. References
 
