@@ -477,3 +477,61 @@ fn a_list_may_hold_what_was_not_read() {
         assert_eq!(member(&data, "w").unwrap_or_default(), value, "{expr}");
     }
 }
+
+/// What `valid` says of a float may be a number that is worked out, or one
+/// that no float is.
+#[test]
+fn a_float_has_to_be_what_a_number_says() {
+    let lets_pass = |valid: &str, float: f32| {
+        let source = format!(
+            "{SEQ}  - {{id: x, type: f4, valid: {valid}}}\n{TYPES}{INSTANCES}  \
+             v: {{value: f * 2}}\n"
+        );
+        let mut input = input(2);
+        input[20..24].copy_from_slice(&float.to_le_bytes());
+        read(&parsers(&source).unwrap(), &input) != "no match"
+    };
+    // `f` is 1.5 and `n` is 2.
+    for (valid, passes, others) in [
+        ("f", &[1.5][..], &[1.25, -1.5, f32::NAN][..]),
+        ("{min: f}", &[1.5, 9.0, f32::INFINITY], &[1.25, f32::NAN]),
+        ("{max: n}", &[1.5, 2.0, f32::NEG_INFINITY], &[2.5, f32::NAN]),
+        ("{min: neg, max: v}", &[-1.0, 3.0], &[-300.0, 3.5]),
+        ("{min: 1, max: n}", &[1.0, 2.0], &[0.5, 2.5]),
+        ("{any-of: [n, f, 7]}", &[1.5, 2.0, 7.0], &[0.0, f32::NAN]),
+        // The first that is the float is enough.
+        ("{any-of: [n, 1 / (n - 2)]}", &[2.0], &[1.5]),
+        (
+            "{min: 0x20000000000001}",
+            &[9_007_199_254_740_992.0, 1e20],
+            &[1.5, 9_007_198_717_870_080.0],
+        ),
+        ("{max: -0x20000000000001}", &[-1e20], &[1.5]),
+        // An expression says alone what passes.
+        ("{expr: _ != f}", &[1.25, f32::NAN], &[1.5]),
+        ("{expr: _ > f}", &[2.0], &[1.5, f32::NAN]),
+    ] {
+        for float in passes {
+            assert!(lets_pass(valid, *float), "{valid}: {float}");
+        }
+        for float in others {
+            assert!(!lets_pass(valid, *float), "{valid}: {float}");
+        }
+    }
+}
+
+/// A float is asked for while it is read, whether its field has a name or
+/// not.
+#[test]
+fn a_float_that_has_no_name_is_asked_for_as_it_is_read() {
+    for (field, matches) in [
+        ("{type: f4, repeat: until, repeat-until: _ > f}", true),
+        ("{type: f4, valid: {expr: _ > f}}", true),
+        ("{type: f4, valid: {expr: _ < f}}", false),
+        ("{type: f8, valid: {expr: _ > f and _ != 2.5}}", true),
+    ] {
+        let source = format!("{SEQ}  - {field}\n{TYPES}{INSTANCES}");
+        let read = read(&parsers(&source).unwrap(), &input(2));
+        assert_eq!(read != "no match", matches, "{field}: {read}");
+    }
+}

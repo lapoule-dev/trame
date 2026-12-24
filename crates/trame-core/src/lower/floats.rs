@@ -37,25 +37,27 @@
 //! or an integer where a float is, is refused each time it is handed.
 //!
 //! Refused as well: a float in an operation on bits or on conditions, a
-//! float seen as another type, any method of a float but `to_i`, and `_`
-//! for a float that has no name.
+//! float seen as another type, and any method of a float but `to_i`.
 //!
 //! # What `valid` says of a float
 //!
 //! It is said with the integers of a plan, from the bits as they were
-//! read. Their order is that of
-//! the floats all the same once the sign is set apart, because the other
-//! bits grow with the size of the number. So a float has a place on a
-//! line of integers: its bits without the sign, counted downwards below
-//! zero. Two floats compare as their places do, and the two zeros are one
+//! read. Their order is that of the floats all the same once the sign is
+//! set apart, because the other bits grow with the size of the number. So a
+//! float has a place on a line of integers: its bits without the sign,
+//! counted downwards below zero. Two floats compare as their places do, and the two zeros are one
 //! place. What is not a number has bits above those of every float: it
-//! has no place, is equal to nothing and is in no range, so `valid` never
-//! lets it pass.
+//! has no place, is equal to nothing and is in no range, so no number that
+//! `valid` says lets it pass. An expression alone says what it lets pass.
 //!
 //! What a float is compared with is a number written out, which is given
 //! its place when the plan is written. A float of four bytes is compared
 //! as the number it is: a constant that no float of four bytes is stands
 //! between two of them, and nothing is equal to it.
+//!
+//! Where one of these numbers has to be worked out, the float is compared
+//! with each as two floats are in an expression. An integer that no float
+//! is counts for the nearest in both ways, as in an expression.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -240,16 +242,20 @@ fn around(value: f64, wide: bool) -> (i64, i64) {
     }
 }
 
-/// A number that a description writes out, as a float of eight bytes. One
-/// below zero is read as one number, with its sign.
-fn written(expr: &Expr) -> Result<f64, &'static str> {
+/// A number that a description writes out, as the nearest float of eight
+/// bytes. One below zero is read as one number, with its sign.
+fn written(expr: &Expr) -> Option<f64> {
     match expr {
-        Expr::Float(value) => Ok(*value),
-        // Every integer of 53 bits is a float.
-        Expr::Int(value) if value.unsigned_abs() <= 1 << 53 => Ok(*value as f64),
-        Expr::Int(_) => Err("valid/on a float with an integer of more than 53 bits"),
-        _ => Err("valid/on a float with other than a number written out"),
+        Expr::Float(value) => Some(*value),
+        Expr::Int(value) => Some(*value as f64),
+        _ => None,
     }
+}
+
+/// The name under which a rule keeps the float that a field reads when
+/// nothing can name it: no name of a description has a space.
+pub(super) fn unnamed(place: usize) -> String {
+    format!("{place} read")
 }
 
 /// Whether a float that is read is kept as one of eight bytes, and not
@@ -264,61 +270,109 @@ fn wide(what: &What) -> bool {
 }
 
 impl Lowerer<'_> {
-    /// Where a number that a float is compared with stands, or nothing
-    /// for what is refused.
-    fn beside(&mut self, scope: &Scope, expr: &Expr, wide: bool) -> Option<(i64, i64)> {
-        let around = written(expr).map(|value| around(value, wide));
-        around
-            .map_err(|construct| self.refuse(scope, construct))
-            .ok()
-    }
-
     /// What a float must be, as checks after it: `bits` is the slot that
     /// keeps its bits, which is left with its place.
     pub(super) fn valid_float(
         &mut self,
-        scope: &Scope,
+        scope: &mut Scope,
         what: &What,
         valid: &Valid,
         bits: usize,
     ) -> Vec<Op> {
-        let wide = wide(what);
-        // Where the sign is, the other bits, and the bits of infinity.
-        let (sign, rest, most) = match wide {
-            true => (63, i64::MAX, f64::INFINITY.to_bits() as i64),
-            false => (31, i64::from(i32::MAX), i64::from(f32::INFINITY.to_bits())),
-        };
-        let size = slot(bits) & rest;
-        let below = (slot(bits) >> sign) & 1;
-        let mut ops = vec![
-            check(size.clone().at_most(most)),
-            set(bits, size * (num(1) - below * 2)),
-        ];
-        let at = || slot(bits);
-        let mut beside = |with: &Option<Expr>| {
-            let with = with.as_ref();
-            with.and_then(|with| self.beside(scope, with, wide))
-        };
-        if let Some((under, over)) = beside(&valid.eq) {
-            ops.push(check(at().is(under) & i64::from(under == over)));
+        let ends = [&valid.eq, &valid.min, &valid.max];
+        let ends = ends.into_iter().flatten().chain(&valid.any_of);
+        match ends.map(written).collect::<Option<Vec<_>>>().as_deref() {
+            // An expression alone says what it lets pass.
+            Some([]) => Vec::new(),
+            Some(_) => placed(what, valid, bits),
+            None => self.valid_worked(scope, what, valid, bits),
         }
-        if let Some((_, over)) = beside(&valid.min) {
-            ops.push(check(at().at_least(over)));
+    }
+
+    /// The same where a number has to be worked out: the float itself is
+    /// compared with each.
+    fn valid_worked(
+        &mut self,
+        scope: &mut Scope,
+        what: &What,
+        valid: &Valid,
+        bits: usize,
+    ) -> Vec<Op> {
+        let mut ops = Vec::new();
+        ops.extend(widened(what, Some(bits)));
+        let read = || slot(bits);
+        if let Some(eq) = &valid.eq {
+            let eq = self.real(scope, eq);
+            scope.flush(&mut ops);
+            ops.push(check(worked(NumOp::FEq, read(), eq)));
         }
-        if let Some((under, _)) = beside(&valid.max) {
-            ops.push(check(at().at_most(under)));
+        if let Some(min) = &valid.min {
+            let min = self.real(scope, min);
+            scope.flush(&mut ops);
+            ops.push(check(worked(NumOp::FLe, min, read())));
         }
-        if !valid.any_of.is_empty() {
-            let mut any: Num = num(0);
-            for one in &valid.any_of {
-                if let Some((under, over)) = self.beside(scope, one, wide) {
-                    any = any | (at().is(under) & i64::from(under == over));
+        if let Some(max) = &valid.max {
+            let max = self.real(scope, max);
+            scope.flush(&mut ops);
+            ops.push(check(worked(NumOp::FLe, read(), max)));
+        }
+        let mut any: Option<Num> = None;
+        for one in &valid.any_of {
+            let same = |own: &mut Self, scope: &mut Scope| {
+                worked(NumOp::FEq, read(), own.real(scope, one))
+            };
+            // Kaitai stops at the first that is the number.
+            any = Some(match any {
+                Some(any) => {
+                    let open = any.clone().is(0);
+                    let same = self.only_when(scope, &open, same);
+                    any | under(same, &open)
                 }
-            }
-            ops.push(check(any));
+                None => same(self, scope),
+            });
         }
+        scope.flush(&mut ops);
+        ops.extend(any.map(check));
         ops
     }
+}
+
+/// What a float must be, where every number that it is compared with is
+/// written out: by its place among the floats, which `bits` is left with.
+fn placed(what: &What, valid: &Valid, bits: usize) -> Vec<Op> {
+    let wide = wide(what);
+    // Where the sign is, the other bits, and the bits of infinity.
+    let (sign, rest, most) = match wide {
+        true => (63, i64::MAX, f64::INFINITY.to_bits() as i64),
+        false => (31, i64::from(i32::MAX), i64::from(f32::INFINITY.to_bits())),
+    };
+    let size = slot(bits) & rest;
+    let below = (slot(bits) >> sign) & 1;
+    let mut ops = vec![
+        check(size.clone().at_most(most)),
+        set(bits, size * (num(1) - below * 2)),
+    ];
+    let at = || slot(bits);
+    let beside = |with: &Expr| written(with).map(|value| around(value, wide));
+    if let Some((under, over)) = valid.eq.as_ref().and_then(beside) {
+        ops.push(check(at().is(under) & i64::from(under == over)));
+    }
+    if let Some((_, over)) = valid.min.as_ref().and_then(beside) {
+        ops.push(check(at().at_least(over)));
+    }
+    if let Some((under, _)) = valid.max.as_ref().and_then(beside) {
+        ops.push(check(at().at_most(under)));
+    }
+    if !valid.any_of.is_empty() {
+        let mut any: Num = num(0);
+        for one in &valid.any_of {
+            if let Some((under, over)) = beside(one) {
+                any = any | (at().is(under) & i64::from(under == over));
+            }
+        }
+        ops.push(check(any));
+    }
+    ops
 }
 
 /// Whether what an attribute reads is a float: for a choice, when each of
@@ -891,18 +945,20 @@ impl Lowerer<'_> {
     fn named_float(&mut self, scope: &mut Scope, name: &str) -> Num {
         if name == "_" {
             // The float just read is kept under the name of its field,
-            // once something asks for it as a number: an instance that
-            // has the name of a field cannot be named.
+            // once something asks for it as a number, or under one of its
+            // own: an instance that has the name of a field cannot be
+            // named.
             let place = scope.place();
             let kept = self.name_at(scope.ty, place);
             let fields = self.nodes[scope.ty].ty.seq.len();
             let named = place < fields || self.instance_at(scope.ty, kept) == Some(place);
-            return match scope.held.get(kept) {
-                _ if kept.is_empty() || !named => {
-                    self.bad(scope, "expr/a float that has no name as a value")
-                }
+            let kept = match named && !kept.is_empty() {
+                true => kept.to_string(),
+                false => unnamed(place),
+            };
+            return match scope.held.get(&kept) {
                 Some(&held) => slot(held),
-                None if self.kept.insert((scope.ty, kept.to_string())) => {
+                None if self.kept.insert((scope.ty, kept)) => {
                     self.changed = true;
                     num(0)
                 }

@@ -1307,7 +1307,11 @@ seq:
             ["t/reals: expr/a float where an integer is wanted"]
         );
     }
-    // A field without a name keeps no float.
+    // A field without a name keeps its float as well.
+    let bytes = |floats: &[f64]| -> Vec<u8> {
+        let bytes = floats.iter().map(|float| float.to_le_bytes());
+        bytes.flatten().collect()
+    };
     let source = "
 meta:
   id: t
@@ -1318,9 +1322,10 @@ seq:
     repeat-until: _ > 1.0
 ";
     assert_eq!(
-        refused(source),
-        ["t/_unnamed0: expr/a float that has no name as a value"]
+        read(source, &bytes(&[0.5, 1.0, 1.5])),
+        r#"{"_unnamed0":[0.5,1,1.5]}"#
     );
+    assert_eq!(read(source, &bytes(&[0.5, 1.0])), "no match");
 }
 
 #[test]

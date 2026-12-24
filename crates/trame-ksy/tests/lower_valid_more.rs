@@ -768,22 +768,7 @@ instances:
 #[test]
 fn what_cannot_be_said_of_a_float_is_refused_by_name() {
     let cases = [
-        (
-            "      min: other\n",
-            "valid/on a float with other than a number written out",
-        ),
-        (
-            "      any-of: [0.5, true]\n",
-            "valid/on a float with other than a number written out",
-        ),
-        (
-            "      eq: 9007199254740993\n",
-            "valid/on a float with an integer of more than 53 bits",
-        ),
-        (
-            "      max: -9007199254740993\n",
-            "valid/on a float with an integer of more than 53 bits",
-        ),
+        ("      min: other\n", "expr/field that is not read yet"),
         ("      in-enum: true\n", "valid/in-enum on a float"),
     ];
     for (valid, expected) in cases {
@@ -794,7 +779,7 @@ fn what_cannot_be_said_of_a_float_is_refused_by_name() {
             "{valid}: {refusals:?}"
         );
     }
-    // The widest integer that is taken.
+    // An integer that is a float, and one that is taken for the nearest.
     let source = float("f8", "      eq: -9007199254740992\n");
     assert!(matches(
         &lowered(&source),
@@ -804,6 +789,10 @@ fn what_cannot_be_said_of_a_float_is_refused_by_name() {
         &lowered(&source),
         &(-9007199254740990.0_f64).to_be_bytes()
     ));
+    let source = float("f8", "      eq: 9007199254740993\n");
+    for (value, same) in [(9007199254740992.0_f64, true), (9007199254740994.0, false)] {
+        assert_eq!(matches(&lowered(&source), &value.to_be_bytes()), same);
+    }
     // An expression that does not name the float holds or not.
     let source = "
 meta:
