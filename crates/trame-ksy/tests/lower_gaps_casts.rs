@@ -220,34 +220,30 @@ const ARRAYS: &str = "  - id: which
     repeat-expr: 2
 ";
 
-const CAST: &str = "t/x: expr/cast in an instance that depends on where the stream is";
-
 #[test]
-fn a_cast_that_may_fail_is_named_in_an_instance_that_depends_on_the_stream() {
-    // Such an instance keeps the place of its first use, whether that use
-    // is reached or not: what may be no match there is refused, and as a
-    // cast when a cast is what may not hold.
+fn a_cast_that_may_fail_is_worked_out_where_the_stream_stands() {
+    // Such an instance keeps the place of its first use: what may be no
+    // match is, where that is reached.
     let of = |value: &str| {
         let fields = format!("{FIELDS}{ARRAYS}");
         let rest = format!("instances:\n  here:\n    value: {value}\n{TYPES}");
         showing(&fields, "here", &rest)
     };
-    for value in [
-        // A member of a choice of types.
-        "_io.pos + body.as<one>.a",
-        // An element of an array of them, read again.
-        "_io.pos + bodies[which].as<one>.a",
-        // The first type seen as another, which it never is.
-        "_io.pos + _root.as<one>.a",
-    ] {
-        assert_eq!(refused(&of(value)), [CAST], "{value}");
-    }
-    // An element that no cast sees is refused as an element.
-    let element = "t/x: expr/element in an instance that depends on where the stream is";
-    assert_eq!(refused(&of("_io.pos + numbers[which]")), [element]);
-    // A cast that always holds is worked out, and so is a size, which is
-    // known before anything is read: `x` starts 15 bytes in.
     let input = long(b"\x01\x05\x02\0\0\x01\x01\x06\0\0\x07\0\0\0\0");
+    for (value, wanted) in [
+        // A member of a choice of types.
+        ("_io.pos + body.as<one>.a - 12", Some(8)),
+        // An element of an array of them, read again.
+        ("_io.pos + bodies[which].as<one>.a - 12", Some(9)),
+        // The first type seen as another, which it never is.
+        ("_io.pos + _root.as<one>.a - 12", None),
+        ("_io.pos + numbers[which] - 12", Some(3)),
+    ] {
+        let plan = lowered(&of(value)).plan;
+        assert_eq!(shown(&plan, &input), wanted, "{value}");
+    }
+    // A cast that always holds, and a size, which is known before anything
+    // is read: `x` starts 15 bytes in.
     for value in [
         "_io.pos + _root.as<t>.kind - 12",
         "_io.pos + body.as<two>.n._sizeof - 12",
@@ -258,10 +254,10 @@ fn a_cast_that_may_fail_is_named_in_an_instance_that_depends_on_the_stream() {
 }
 
 #[test]
-fn elements_that_ask_what_the_one_before_was_read_as_do_not_hide_a_cast() {
+fn elements_that_ask_what_the_one_before_was_read_as_are_read_again() {
     // Each element is padded as the one before it says, when that one is of
     // the other type. Reading one again asks that of each element before
-    // it: it is still a cast that may fail, and named as one.
+    // it.
     let source = "meta:
   id: t
 seq:
@@ -279,7 +275,7 @@ seq:
     size: VALUE
 instances:
   here:
-    value: _io.pos + items[which].as<one>.a
+    value: _io.pos + items[which].as<one>.a - 10
 types:
   one:
     params:
@@ -300,12 +296,13 @@ types:
       - id: pad
         size: p
 ";
-    assert_eq!(refused(&source.replace("VALUE", "here")), [CAST]);
-    // Without the place in the stream, the element is read.
-    let plan = lowered(&source.replace("VALUE", "items[which].as<one>.a")).plan;
-    let input = |which: u8| long(&[which, 2, 0, 3, 0, 0, 4, 0, 0, 0]);
-    let found = [0, 1, 2].map(|which| shown(&plan, &input(which)));
-    assert_eq!(found, [Some(2), None, Some(4)]);
+    // `x` starts 10 bytes in.
+    for value in ["here", "items[which].as<one>.a"] {
+        let plan = lowered(&source.replace("VALUE", value)).plan;
+        let input = |which: u8| long(&[which, 2, 0, 3, 0, 0, 4, 0, 0, 0]);
+        let found = [0, 1, 2].map(|which| shown(&plan, &input(which)));
+        assert_eq!(found, [Some(2), None, Some(4)], "{value}");
+    }
 }
 
 #[test]

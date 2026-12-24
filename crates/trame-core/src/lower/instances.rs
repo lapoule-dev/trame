@@ -478,10 +478,14 @@ impl Lowerer<'_> {
             // It is kept before the field, whether it is used there or not.
             // The parts that a number without a sign is worked out from go
             // with it, when there is nothing to check among them.
-            let ops = scope.before.split_off(mark.0);
             let parts = self.casts == casts && self.concerned(scope, written);
+            let ops = &scope.before[mark.0..];
             let filled = scope.doubt.is_none() && ops.iter().all(|op| fills(op, false));
             if !(ops.is_empty() || parts && filled) {
+                // What may be no match is worked out where it is reached.
+                if let Some(index) = index.filter(|_| used && own) {
+                    return self.kept_when_reached(scope, (index, &instance.id), value, mark);
+                }
                 let construct = match self.casts > casts {
                     true => "expr/cast in an instance that depends on where the stream is",
                     false if parts && ops.iter().all(|op| fills(op, true)) => EITHER_THERE,
@@ -489,6 +493,7 @@ impl Lowerer<'_> {
                 };
                 return self.bad(scope, construct);
             }
+            let ops = scope.before.split_off(mark.0);
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
             if let Some(index) = index {

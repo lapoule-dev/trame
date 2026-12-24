@@ -1270,31 +1270,34 @@ fn an_instance_that_depends_on_where_the_stream_is_divides_a_number_without_a_si
         let of = Some((wanted & 7) as usize);
         assert_eq!(from_where_it_is(value, "n & 7", a, 3), of, "{value}");
     }
-    // A check would be made whether the value is used or not, so there is
-    // none: what needs one is refused.
-    let of = |value: &str| {
-        refused(&format!(
-            "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: u8\n  - id: r\n    \
-             type: u8\n    repeat: expr\n    repeat-expr: 2\n  - id: said\n    size: 'n & 1'\n\
-             instances:\n  n:\n    value: '{value}'\n"
-        ))
-    };
-    let sign = "expr/number with a sign or without, that depends on where the stream is";
-    assert_eq!(of("a * a / 3 - _io.pos"), [sign]);
-    assert_eq!(of("(a > 5 ? a * a / 3 : 0) - _io.pos"), [sign]);
-    let element = "expr/element in an instance that depends on where the stream is";
-    assert_eq!(of("r[0] / 3 - _io.pos"), [element]);
-    // Nor is it said there that a value which is handed is missing: that is
-    // said beside the value, from what comes later.
+    // What is no match unless a number holds it is so where it is reached.
+    for value in ["a * a / 3 - _io.pos", "(a > 5 ? a * a / 3 : 0) - _io.pos"] {
+        assert_eq!(from_where_it_is(value, "n", 6, 3), Some(3), "{value}");
+        assert_eq!(
+            from_where_it_is(value, "n & 7", u64::MAX, 3),
+            None,
+            "{value}"
+        );
+    }
+    // So is one that is handed, and that the structure asks for.
     let handed = |value: &str, size: &str| {
-        refused(&format!(
+        format!(
             "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: u8\n  - id: x\n    \
              type: part\ninstances:\n  n:\n    value: '{value}'\ntypes:\n  part:\n    seq:\n      \
              - id: said\n        size: '{size}'\n"
-        ))
+        )
     };
-    assert_eq!(handed("a * a / 3 - _io.pos", "_parent.n & 1"), [sign]);
-    assert_eq!(handed("a * a - _io.pos", "_parent.n > 5 ? 1 : 2"), [sign]);
+    let third = handed("a * a / 3 - _io.pos", "_parent.n");
+    let ends = |a: u64| {
+        let input = [&a.to_le_bytes()[..], &[0; 8]].concat();
+        read(&third, &input).map(|(end, _)| end - 8)
+    };
+    assert_eq!(ends(6), Some(4));
+    assert_eq!(ends(u64::MAX), None);
+    // Of one that is asked for its high bits, nothing says that it is used.
+    let sign = "expr/number with a sign or without, that depends on where the stream is";
+    let compared = handed("a * a - _io.pos", "_parent.n > 5 ? 1 : 2");
+    assert_eq!(refused(&compared), [sign]);
     // Before the start of the stream, the difference is negative.
     assert_eq!(
         from_where_it_is("(a - _io.pos) / 4", "n == -2 ? 1 : 2", 3, 3),
