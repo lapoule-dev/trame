@@ -3,7 +3,7 @@
 //! - `cargo xtask check`: what a commit must pass: formatting, lints and
 //!   every test, over all the cores (`cargo nextest`).
 //! - `cargo xtask each BASE`: formatting and lints of each commit after
-//!   `BASE`, in a worktree of its own.
+//!   `BASE`, in a worktree of its own that is built in a place of its own.
 //!
 //! A step that passes is one line. Of one that fails, only what failed is
 //! shown, and cut short: this is read by whoever has to put it right.
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
 }
 
 fn check(root: &Path) -> Outcome {
-    lint(root)?;
+    lint(root, clippy(root))?;
     println!("formatting and lints: ok");
     for given in ["kaitai/formats", "kaitai/tests"] {
         if is_empty(&root.join(given)) {
@@ -58,9 +58,13 @@ fn is_empty(directory: &Path) -> bool {
 }
 
 /// Formatting, then lints: the second takes a build.
-fn lint(at: &Path) -> Outcome {
+fn lint(at: &Path, clippy: Command) -> Outcome {
     let formatted = ["fmt", "--all", "--check", "--", "--files-with-diff"];
     done("not formatted", cargo(at, &formatted))?;
+    done("lints", clippy)
+}
+
+fn clippy(at: &Path) -> Command {
     let lints = [
         "clippy",
         "--quiet",
@@ -69,7 +73,16 @@ fn lint(at: &Path) -> Outcome {
         "--",
         "--deny=warnings",
     ];
-    done("lints", cargo(at, &lints))
+    cargo(at, &lints)
+}
+
+/// The same, built inside the worktree. Two worktrees never share a build:
+/// cargo looks at the dates of the files, and takes what it built of one as
+/// the build of the other.
+fn clippy_apart(at: &Path) -> Command {
+    let mut clippy = clippy(at);
+    clippy.env("CARGO_TARGET_DIR", at.join("target"));
+    clippy
 }
 
 /// Each commit builds and is clean by itself, not only the last.
@@ -86,7 +99,7 @@ fn each(root: &Path, base: &str) -> Outcome {
     for commit in commits.lines() {
         done("checkout", git(&place, &["checkout", "--quiet", commit]))?;
         let title = output(git(&place, &["log", "-1", "--format=%h %s"]))?;
-        match lint(&place) {
+        match lint(&place, clippy_apart(&place)) {
             Ok(()) => println!("ok      {}", title.trim_end()),
             Err(why) => {
                 failed += 1;
@@ -154,6 +167,16 @@ mod tests {
     fn a_long_text_is_cut_and_says_so() {
         assert_eq!(short("a\n\nb\nc\nd\n", 2), "a\nb\n... 2 lines more");
         assert_eq!(short("a\nb\n", 2), "a\nb");
+    }
+
+    #[test]
+    fn a_worktree_is_built_in_a_place_of_its_own() {
+        let at = Path::new("one/worktree");
+        let clippy = clippy_apart(at);
+        let place = Some(at.join("target").into_os_string());
+        let set: Vec<_> = clippy.get_envs().collect();
+        assert_eq!(set, [("CARGO_TARGET_DIR".as_ref(), place.as_deref())]);
+        assert_eq!(clippy.get_current_dir(), Some(at));
     }
 
     #[test]
