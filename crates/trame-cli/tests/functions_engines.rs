@@ -414,6 +414,8 @@ types:
     seq:
       - {{id: len, type: u1}}
       - {{id: a, type: u1, repeat: expr, repeat-expr: len}}
+    instances:
+      may: {{value: '[len + 0, 300]', if: len == 2}}
 "
     ))
 }
@@ -464,7 +466,32 @@ fn a_function_is_handed_lists_that_are_read_or_made() {
         ("nest[1]", "List([Int(300)])"),
         ("nest[n - 1]", "List([Int(300)])"),
         ("nest.first", "List([Int(2), Int(1)])"),
+        ("nest.last", "List([Int(300)])"),
+        ("e[0].may", "List([Int(2), Int(300)])"),
+        ("[e[0].may, u][n - 2]", "List([Int(2), Int(300)])"),
+        ("[e[1].may, u][n - 1]", "List([Int(300), Int(301)])"),
+        ("[two, u][1]", "List([Int(300), Int(301)])"),
+        ("[[300 / (n - 1)], u][1]", "List([Int(300), Int(301)])"),
         ("[1, 256]", "List([Int(1), Int(256)])"),
+        ("[].as<u2[]>", "List([])"),
+        ("[].as<bytes>", "Bytes([])"),
+        ("n == 2 ? [].as<u2[]> : u", "List([])"),
+        (
+            "n == 3 ? [].as<f4[]> : f",
+            "List([Float(1.5), Float(-2.0)])",
+        ),
+        (
+            "n == 3 ? [].as<bool[]> : b",
+            "List([Bool(true), Bool(false), Bool(true)])",
+        ),
+        (
+            "[[].as<str[]>, [\"a\"]]",
+            "List([List([]), List([Str('a')])])",
+        ),
+        (
+            "[[].as<bytes[]>, d]",
+            "List([List([]), List([Bytes([97, 98]), Bytes([97, 100])])])",
+        ),
         ("[n, 1.5]", "List([Float(2.0), Float(1.5)])"),
         ("[n == 2, b[1]]", "List([Bool(true), Bool(false)])"),
         (
@@ -501,6 +528,12 @@ fn a_list_that_is_not_there_is_no_match_where_it_is_handed() {
         "nest[n + 1]",
         "[u[n]]",
         "[n / (n - 1)]",
+        "nest[2]",
+        "e[n].may",
+        "e.last.may",
+        "[e.last.may, u][n - 1]",
+        "[[300 / (n - 1)], u][1]",
+        "[[300 / (n - 1)], u].last",
     ] {
         let parsers = listing(args);
         let not = if args == "o" { 2 } else { 1 };
@@ -541,14 +574,17 @@ seq:
   - {{id: v, type: u1, enum: some}}
   - {{id: l, type: u1, repeat: expr, repeat-expr: 2}}
   - {{id: r, size: 2}}
-  - {{id: s, type: 'sub(a, l)'}}
+  - {{id: s, type: 'sub(a, l, v)'}}
 instances:
   alias: {{value: a}}
   bytes: {{value: '[a, 3]'}}
   same: {{value: bytes}}
 types:
   sub:
-    params: [{{id: h, type: u1}}, {{id: many, type: 'u1[]'}}]
+    params:
+      - {{id: h, type: u1}}
+      - {{id: many, type: 'u1[]'}}
+      - {{id: k, type: u1, enum: some}}
     seq:
       - {{id: x, type: 'said({arg})'}}
 enums: {{some: {{1: one}}}}
@@ -572,6 +608,10 @@ enums: {{some: {{1: one}}}}
         ("[_root.v]", "List([Int(1)])"),
         ("[_root.a + 0]", "List([Int(7)])"),
         ("[_root.c.as<u1>]", "Bytes([1])"),
+        ("[_root.c.as<s1>]", "Bytes([1])"),
+        ("[k]", "List([Int(1)])"),
+        ("[many]", "List([List([Int(4), Int(5)])])"),
+        ("[_root.l]", "List([List([Int(4), Int(5)])])"),
         ("[_root.alias]", "Bytes([7])"),
         ("[_root.l[0], _root.l.last]", "Bytes([4, 5])"),
         ("[_root.r[0], _root.r.last]", "Bytes([97, 98])"),
@@ -604,6 +644,27 @@ fn refused(source: &str) -> String {
     };
     let parser = Parser::new_with(&library, &[], Engine::Reference, &functions());
     parser.map(|_| ()).expect_err(source).to_string()
+}
+
+/// Nothing says what a list of nothing holds, but a type that it is seen as.
+#[test]
+fn a_list_of_nothing_that_is_not_cast_is_refused() {
+    for arg in ["[]", "n == 1 ? [] : []", "[[], [n]]", "none", "[none]"] {
+        let source = format!(
+            "
+meta: {{id: t, ks-opaque-types: true}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: x, type: 'said({arg})'}}
+instances:
+  none: {{value: '[]'}}"
+        );
+        let said = refused(&source);
+        assert!(
+            said.contains("t/x: type/argument that is an empty list"),
+            "{arg}: {said}"
+        );
+    }
 }
 
 /// What is looked at to say what is handed is bounded, whatever the
@@ -752,4 +813,124 @@ instances:
     );
     let wanted = format!(r#""d":"{here} List([{here}, List([Int(3)])]) Bytes([1])""#);
     assert!(data.contains(&wanted), "{data}");
+}
+
+/// A field that is read when a list has two items, which `n` tells of.
+fn two_items(list: &str, more: &str) -> String {
+    format!(
+        "
+meta: {{id: t, endian: le, encoding: ASCII}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: u, type: u2, repeat: expr, repeat-expr: 2}}
+  - {{id: q, type: p}}
+  - {{id: r, type: p}}
+  - {{id: z, type: u1, if: '{list}.size == 2'}}
+instances:
+  two: {{value: '[n, u[0]]'}}
+  by: {{value: '[300 / (n - 1), 5]'}}
+  may: {{value: '[300 / (n - 1), 5]', if: n != 1}}
+  nest: {{value: '[[n + 0, 1], [n + 5, 2]]'}}
+  same: {{value: u}}
+  both: {{value: '[q, r]'}}
+  one: {{value: q}}
+{more}
+types:
+  p:
+    seq: [{{id: a, type: u1}}]
+    instances:
+      two: {{value: '[a, 300]'}}
+      by: {{value: '[300 / (_root.n - 1), 5]'}}
+      may: {{value: '[300 / (_root.n - 1), 5]', if: _root.n != 1}}
+      same: {{value: _root.u}}
+      both: {{value: '[_root.q, _root.r]'}}
+"
+    )
+}
+
+/// Kaitai makes a list before anything is asked of it, with the lists that
+/// it is made of: one that cannot be worked out is no match, asked for or
+/// not.
+#[test]
+fn a_list_is_worked_out_with_the_lists_that_it_is_made_of() {
+    let file = |n: u8| [n, 44, 1, 45, 1, 7, 8, b'z'];
+    for (list, with_one) in [
+        ("[two, u]", true),
+        ("[u, two]", true),
+        ("[same, u]", true),
+        ("[two.as<u4[]>, u]", true),
+        ("[nest, nest]", true),
+        ("[nest[n - 1], nest[0]]", true),
+        ("[both, both]", true),
+        ("[one, q]", true),
+        ("[q.two, u]", true),
+        ("[q.same, u]", true),
+        ("[q.both, both]", true),
+        ("[[two, u], [u, u]]", true),
+        // The division is by nothing where `n` is 1.
+        ("[by, u]", false),
+        ("[u, by]", false),
+        ("[[300 / (n - 1)], u]", false),
+        ("[[by], [u]]", false),
+        ("[nest[2 - n], u]", true),
+        ("[nest[n * 3 - 5 + (n == 1 ? 2 : 0)], u]", true),
+        ("[nest[n == 1 ? 2 : 0], u]", false),
+        ("[u, nest[n - 2]]", false),
+        ("[q.by, u]", false),
+        // Nothing is worked out of what is not there, or not chosen.
+        ("[may, u]", true),
+        ("[q.may, u]", true),
+        ("[n == 1 ? u : by, u]", true),
+        ("[n == 1 ? by : u, u]", false),
+        ("[300 / (n - 1) == 300 ? q : r, q]", false),
+    ] {
+        let parsers = parsers(&two_items(list, ""));
+        let read = |n| agreed(&parsers, &file(n)).is_some_and(|data| data.contains("\"z\":122"));
+        assert!(read(2), "{list}");
+        assert_eq!(read(1), with_one, "{list}");
+    }
+}
+
+/// What a list is made of is looked through to a bound.
+#[test]
+fn a_list_inside_too_many_others_is_refused() {
+    let chain = |links: usize, next: &dyn Fn(&str) -> String| -> String {
+        let link = |i: usize| match i {
+            0 => "  a0: {value: two}\n".into(),
+            i => format!("  a{i}: {{value: '{}'}}\n", next(&format!("a{}", i - 1))),
+        };
+        (0..links).map(link).collect()
+    };
+    let same = |to: &str| to.to_string();
+    let inside = |to: &str| format!("[{to}]");
+    let twice = |to: &str| format!("[{to}, {to}]");
+    let deep = "expr/nested more than 64 deep";
+    // What is not looked through to its end is not known to be a list.
+    let unknown = "expr/array";
+    for (last, more, why) in [
+        ("a1999", chain(2000, &same), deep),
+        ("a1999", chain(2000, &inside), deep),
+        ("a1999", chain(2000, &twice), unknown),
+        (
+            "a",
+            "  a: {value: '[b, b]'}\n  b: {value: '[a, a]'}\n".into(),
+            unknown,
+        ),
+        (
+            "a",
+            "  a: {value: b}\n  b: {value: a}\n".into(),
+            "instance/defined by itself",
+        ),
+    ] {
+        let said = refused(&two_items(&format!("[{last}, {last}]"), &more));
+        assert!(said.contains(&format!("t/z: {why}")), "{said}");
+    }
+    for (last, more) in [
+        ("a30", chain(31, &same)),
+        ("a20", chain(21, &inside)),
+        ("a9", chain(10, &twice)),
+    ] {
+        let parsers = parsers(&two_items(&format!("[{last}, {last}]"), &more));
+        assert!(agreed(&parsers, &[2, 44, 1, 45, 1, 7, 8, b'z']).is_some());
+    }
 }

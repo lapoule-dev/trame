@@ -415,6 +415,8 @@ fn order(op: &'static str, a: &Value, b: &Value) -> Result<Option<Ordering>, Eva
     Ok(match (a, b) {
         (Int(x), Int(y)) => Some(x.cmp(y)),
         (Int(_) | Float(_), Int(_) | Float(_)) => as_f64(a).partial_cmp(&as_f64(b)),
+        // What holds comes after what does not.
+        (Bool(x), Bool(y)) => Some(x.cmp(y)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
         (Bytes(x), Bytes(y)) => Some(x.cmp(y)),
         // Beside bytes, a list is one of bytes: they are compared one by

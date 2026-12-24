@@ -574,6 +574,10 @@ impl Lowerer<'_> {
                 }
                 continue;
             }
+            if self.holds_others(scope, item) {
+                self.built_inside(scope, item);
+                continue;
+            }
             if self.sort_of(scope, item).is_some() {
                 continue;
             }
