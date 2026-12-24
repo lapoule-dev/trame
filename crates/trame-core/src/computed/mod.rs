@@ -479,7 +479,8 @@ impl<'a, S: Source> Values<'a, S> {
         }
     }
 
-    /// Works an item out, whoever asks for it.
+    /// Works an item out, whoever asks for it, and keeps it: what waits for
+    /// it would come as deep again.
     fn redo(&self, item: Item) -> Evaluated {
         match item {
             Item::Value(at, index) => self.instance(at, index),
@@ -489,9 +490,9 @@ impl<'a, S: Source> Values<'a, S> {
                 self.case(at, held).map(|_| Value::Bool(true))
             }
             Item::Parent(at) => self.parent(at),
-            Item::Io(at) => self.named_stream(at),
-            Item::Position(at, index) => self.position(at, index),
-            Item::Rest(at) => self.rest(at),
+            Item::Io(at) => self.beside(item, || self.named_stream(at)),
+            Item::Position(at, index) => self.beside(item, || self.position(at, index)),
+            Item::Rest(at) => self.beside(item, || self.rest(at)),
         }
     }
 

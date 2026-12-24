@@ -910,3 +910,21 @@ fn a_count_is_not_asked_for_where_its_field_is_not_there() {
         r#"{"b":[],"c":1,"d":"","k":0}"#
     );
 }
+
+/// What nests too deep is worked out alone, then kept for who waits for it.
+/// `x` is asked for through forty instances, and by a deep expression.
+#[test]
+fn where_a_stream_stands_is_worked_out_once_however_deep_it_is_asked() {
+    let deep = (0..28).fold("x - x".to_string(), |expr, _| format!("({expr}) + 0"));
+    for chain in [20, 32, 40, 46, 60] {
+        let named = |at: usize| format!("y{at}: {{value: y{} + 0}}, ", at + 1);
+        let named: String = (0..chain).map(named).collect();
+        let keys = format!("instances: {{{named}y{chain}: {{value: x}}, x: {{value: _io.pos}}}}\n");
+        let description = with(&["id: a, type: u1", &format!("id: b, size: {deep}")], &keys);
+        let data = read(&description, &[0]);
+        assert!(
+            data.ends_with(&format!(r#""y{chain}":1,"x":1}}"#)),
+            "{data}"
+        );
+    }
+}
