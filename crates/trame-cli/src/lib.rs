@@ -82,6 +82,7 @@ mod types;
 mod why;
 
 pub use trame_core::computed::{TooMuch, Uncomputed};
+pub use trame_core::contents::{Contents, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
@@ -93,8 +94,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
+use trame_core::contents::{Filled, Malformed, Unwritten, contents, with_computed};
 use trame_core::expr;
-use trame_core::json::{Malformed, Unwritten, Written, json, with_computed};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::Library;
 use trame_core::plan::{self, Parsed, Plan, Ready, Span};
@@ -347,6 +348,16 @@ pub struct Data {
     pub left_out: Vec<LeftOut>,
     /// The computed instances that are not in the data: they could not be
     /// worked out for this file.
+    pub uncomputed: Vec<Uncomputed>,
+}
+
+/// What a file holds, in memory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Values<'a> {
+    pub contents: Contents<'a>,
+    /// As in [`Data`].
+    pub left_out: Vec<LeftOut>,
+    /// As in [`Data`].
     pub uncomputed: Vec<Uncomputed>,
 }
 
@@ -690,17 +701,31 @@ impl Parser {
         self.known.get_or_init(known).as_ref()
     }
 
-    /// The data of a file from its fields, with what is computed from them.
-    fn written(&self, parsed: &Parsed, input: &[u8]) -> Result<Written, Failed> {
-        let Some(known) = self.known() else {
-            let json = json(&self.lowered, parsed, input).map_err(Failed::Fields)?;
-            let uncomputed = Vec::new();
-            return Ok(Written { json, uncomputed });
+    /// What a file holds, in memory, from the fields that were found in it
+    /// ([`Parser::fields`]): the values themselves, and the instances that
+    /// are not among them. [`Parser::data`] writes the same as JSON.
+    ///
+    /// Text and bytes that need no change are those of `input`, or of what
+    /// its bytes were decoded to and of what a function found in them, which
+    /// `fields` holds.
+    pub fn values<'a>(&'a self, input: &'a [u8], fields: &'a Parsed) -> Result<Values<'a>, Failed> {
+        let filled = match self.known() {
+            Some(known) => with_computed((&self.library, known), &self.lowered, fields, input),
+            None => contents(&self.lowered, fields, input)
+                .map(|contents| Filled {
+                    contents,
+                    uncomputed: Vec::new(),
+                })
+                .map_err(Unwritten::Malformed),
         };
-        let of = (&self.library, known);
-        with_computed(of, &self.lowered, parsed, input).map_err(|why| match why {
+        let filled = filled.map_err(|why| match why {
             Unwritten::Malformed(error) => Failed::Fields(error),
             Unwritten::TooMuch(error) => Failed::Computed(error),
+        })?;
+        Ok(Values {
+            contents: filled.contents,
+            left_out: self.left_out(fields),
+            uncomputed: filled.uncomputed,
         })
     }
 
@@ -717,12 +742,12 @@ impl Parser {
         let Some(parsed) = self.fields(input).map_err(Failed::Run)? else {
             return Ok(None);
         };
-        let written = self.written(&parsed, input)?;
+        let values = self.values(input, &parsed)?;
         Ok(Some(Data {
             end: parsed.end,
-            json: written.json,
-            left_out: self.left_out(&parsed),
-            uncomputed: written.uncomputed,
+            json: values.contents.to_json(),
+            left_out: values.left_out,
+            uncomputed: values.uncomputed,
         }))
     }
 }
