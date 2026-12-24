@@ -435,7 +435,7 @@ fn walk<'a>(
                 index = end;
                 // The elements of a list are of one field, most often: those
                 // that follow it are given without a look at anything else.
-                while holder.holds == Holds::Array
+                while matches!(holder.holds, Holds::Array | Holds::List)
                     && index < holder.end
                     && let Some(next) = spans.get(index)
                     && (next.field, next.inside) == (span.field, 0)
@@ -628,7 +628,8 @@ struct Texts<'a> {
     parsed: &'a Parsed,
     input: &'a [u8],
     /// The whole of the input, when it is looked at once to be UTF-8 and
-    /// not at each piece: a file that is all text.
+    /// not at each piece: a file that is all text. A piece of a stream is
+    /// past its end.
     whole: Option<&'a str>,
 }
 
@@ -644,9 +645,7 @@ impl<'a> Texts<'a> {
         };
         let means = |field: &Field| matches!(field.reading, Reading::Means(Meaning::Text));
         let all = lowered.fields.iter().all(text) && lowered.fields.iter().any(means);
-        let whole = (all && parsed.streams.is_empty())
-            .then(|| std::str::from_utf8(input).ok())
-            .flatten();
+        let whole = all.then(|| std::str::from_utf8(input).ok()).flatten();
         Texts {
             lowered,
             parsed,
