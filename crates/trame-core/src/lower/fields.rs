@@ -11,7 +11,7 @@ use crate::prim::Kind;
 use super::bits::{Bits, Rounds};
 use super::bytes::{cut, measured, text, up_to};
 use super::cases::as_it_stands;
-use super::floats::widened;
+use super::floats::{float_of_case, widened};
 use super::instances::Away;
 use super::numbers::word;
 use super::parents::otherwise;
@@ -401,6 +401,7 @@ impl<'a> Lowerer<'a> {
                             .and_then(|ty| self.code(scope.ty, place, ty)),
                     };
                     body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
+                    body.extend(float_of_case(&attr.what, what, value));
                     let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
@@ -552,8 +553,20 @@ pub(super) fn sort(what: &What) -> Option<&'static str> {
         What::User { .. } | What::Composite { .. } | What::TypeParam(_) => Some("a structure"),
         What::Switch(choice) => {
             let cases = &choice.cases;
-            let integers = !cases.is_empty() && cases.iter().all(|(_, what)| integer(what));
-            (!integers).then_some("a structure")
+            let all = |is: &dyn Fn(&What) -> bool| {
+                !cases.is_empty() && cases.iter().all(|(_, what)| is(what))
+            };
+            // An integer or a float is a float, as the sides of a `?:` are.
+            // One bit is no number.
+            let bit = |what: &What| matches!(what, What::Bits { width: 1, .. });
+            let number = |what: &What| {
+                (integer(what) && !bit(what)) || matches!(sort(what), Some("a float"))
+            };
+            match (all(&integer), all(&number)) {
+                (true, _) => None,
+                (false, true) => Some("a float"),
+                (false, false) => Some("a structure"),
+            }
         }
     }
 }

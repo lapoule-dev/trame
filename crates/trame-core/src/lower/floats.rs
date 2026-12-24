@@ -19,7 +19,9 @@
 //!
 //! A float of four bytes is kept as the same float of eight: where a
 //! field that an expression names is read, and where an element is read
-//! again. So every float in a slot, handed to a rule or given back by
+//! again. A field that chooses between numbers is a float when one of them
+//! is, and what it takes is kept as a float of eight there, an integer too.
+//! So every float in a slot, handed to a rule or given back by
 //! one is of eight bytes, whatever was read.
 //!
 //! What takes an integer refuses a float, by name: a size, a count, a
@@ -71,7 +73,7 @@ use super::later::IN_THE_END;
 use super::once::either;
 use super::scope::{It, Scope};
 use super::sides::spread;
-use super::unsigned::{HIGH, Span, held_by, integers};
+use super::unsigned::{HIGH, Span, held_by, integers, read_unsigned};
 
 /// A float where an integer is taken.
 const WANTED: &str = "expr/a float where an integer is wanted";
@@ -173,9 +175,11 @@ fn written(expr: &Expr) -> Result<f64, &'static str> {
     }
 }
 
-/// Whether a float that is read has eight bytes, and not four.
+/// Whether a float that is read is kept as one of eight bytes, and not
+/// of four. A choice keeps one of eight whatever it takes.
 fn wide(what: &What) -> bool {
     match what {
+        What::Switch(_) => true,
         What::Number(Number::Exact(prim)) => prim.size() == 8,
         What::Number(Number::Default { bytes, .. }) => *bytes == 8,
         _ => false,
@@ -240,9 +244,9 @@ impl Lowerer<'_> {
     }
 }
 
-/// Whether what an attribute reads is a float. One of the types that a
-/// field chooses from is none that an expression can name.
-fn reads_float(what: &What) -> bool {
+/// Whether what an attribute reads is a float: for a choice, when each of
+/// its cases is a number, and one of them a float.
+pub(crate) fn reads_float(what: &What) -> bool {
     sort(what) == Some("a float")
 }
 
@@ -288,6 +292,18 @@ pub(super) fn widened(what: &What, kept: Option<usize>) -> Option<Op> {
     let narrow = sort(what) == Some("a float") && !wide(what);
     let kept = kept.filter(|_| narrow)?;
     Some(set(kept, worked(NumOp::FromSingle, slot(kept), num(0))))
+}
+
+/// What makes the number that a case of a choice left in a slot the float
+/// that the choice is. Nothing for a choice that is no float.
+pub(super) fn float_of_case(choice: &What, case: &What, kept: Option<usize>) -> Option<Op> {
+    let kept = kept.filter(|_| reads_float(choice))?;
+    let from = match (reads_float(case), read_unsigned(case)) {
+        (true, _) => return widened(case, Some(kept)),
+        (false, true) => NumOp::FromUnsigned,
+        (false, false) => NumOp::FromInt,
+    };
+    Some(set(kept, worked(from, slot(kept), num(0))))
 }
 
 impl Lowerer<'_> {
