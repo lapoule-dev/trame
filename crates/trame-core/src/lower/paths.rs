@@ -6,6 +6,8 @@ use crate::expr::{BinOp, Expr};
 
 use super::Lowerer;
 use super::casts::{Cast, seen_as};
+use super::names::Found;
+use super::scope::Scope;
 use super::sizes::bytes_for;
 
 /// The member of `_io` that stands for where a stream starts. No
@@ -31,8 +33,14 @@ pub(super) const THERE: &str = "whether it is there";
 impl Lowerer<'_> {
     /// An expression of a type as another type writes it, which names the
     /// structure of the first `of`. Nothing for what cannot be written.
-    pub(super) fn rebased(&self, owner: usize, of: &Expr, expr: &Expr) -> Option<Expr> {
-        let again = |expr: &Expr| self.rebased(owner, of, expr);
+    pub(super) fn rebased(
+        &self,
+        scope: &Scope,
+        owner: usize,
+        of: &Expr,
+        expr: &Expr,
+    ) -> Option<Expr> {
+        let again = |expr: &Expr| self.rebased(scope, owner, of, expr);
         let boxed = |expr: &Expr| again(expr).map(Box::new);
         let bytes = |bits: Option<u64>| Some(Expr::Int(i128::from(bytes_for(bits?))));
         Some(match expr {
@@ -44,6 +52,7 @@ impl Lowerer<'_> {
             Expr::Member(base, name) if name == "_sizeof" => bytes(self.bits_of(owner, base))?,
             Expr::Name(name) => match name.as_str() {
                 "_index" => expr.clone(),
+                "_root" if self.one_root(scope, of) => expr.clone(),
                 "_sizeof" => bytes(self.bits_of_type(owner))?,
                 // The round of what is read again is not that of `of`.
                 _ if mentions(of, "_index") => return None,
@@ -72,6 +81,31 @@ impl Lowerer<'_> {
             }
             Expr::Interp(parts) => Expr::Interp(parts.iter().map(again).collect::<Option<_>>()?),
         })
+    }
+}
+
+impl Lowerer<'_> {
+    /// Whether the first structure above the one that `of` names is the one
+    /// above whoever names it: every structure on the way is of the
+    /// description that names it. A value of it has then one name, however
+    /// far around the value is asked from.
+    fn one_root(&self, scope: &Scope, of: &Expr) -> bool {
+        let mut at = of;
+        loop {
+            let ty = match self.find(scope, at) {
+                Some(Found::Structure(ty, _) | Found::Choice(ty, ..)) => ty,
+                Some(Found::Array(array)) => array.owner,
+                None => return false,
+            };
+            if self.top(ty) != self.top(scope.ty) {
+                return false;
+            }
+            match at {
+                Expr::Name(_) => return true,
+                Expr::Member(base, _) | Expr::Index(base, _) | Expr::Cast(base, _) => at = base,
+                _ => return false,
+            }
+        }
     }
 }
 

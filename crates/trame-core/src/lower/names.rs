@@ -225,7 +225,7 @@ impl<'a> Lowerer<'a> {
         let left = left.checked_sub(1)?;
         match &of {
             None => self.find_through(scope, value, left),
-            Some(of) => self.find_through(scope, &self.rebased(owner, of, value)?, left),
+            Some(of) => self.find_through(scope, &self.rebased(scope, owner, of, value)?, left),
         }
     }
 
