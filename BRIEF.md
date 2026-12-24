@@ -3603,7 +3603,7 @@ Raised by the decision on what parsing gives (5.9):
       bytes are given, with the name of the encoding (point 89 reads all
       those of Kaitai);
     - 7 instances of `elf` and `rpm`, 6 of them because a rule keeps 32
-      values.
+      values (read since, point 105).
 
     **Refused:**
     - `params` on the first type: nothing gives them a value (done since,
@@ -4449,6 +4449,46 @@ Raised by the decision on what parsing gives (5.9):
     one in decoded bytes, or handed bytes or a string that are made, as
     each time makes a stream of its own; a type that comes back to itself
     through another description that reads it as an opaque type.
+105. **Every description of the gallery read whole (5.2, points 38, 56, 70,
+    74 and 75).** As built in `lower/{later,scope,arrays,paths}.rs`, to
+    confirm. Two descriptions still left instances unread, `elf` and `rpm`,
+    as a rule would have kept more than 32 numbers. The bound has not
+    moved: fewer numbers are kept.
+    - A slot is used again once its number is of no use: those handed to a
+      structure once it is called, those that say where an element is once
+      it is read.
+    - An element read again is handed only what the values asked of it
+      need, and leaves unread the instances that need the rest. A structure
+      that is read for good is not handed what only an element read again
+      uses.
+    - An element of an array of one steady size, as the section headers of
+      `elf`, is found by its place: those before it are not read again.
+    - A value of `_root` has one name however far it is asked from, where
+      it had one for each way to it.
+
+    The 191 descriptions of the gallery that need no values for their
+    parameters are now read with no instance left unread
+    (`trame-ksy/tests/lower_gallery_whole.rs`, where the submodules are).
+    The most numbers kept by a rule are 30, in `gguf`.
+
+    Chosen by the worker, to confirm: a bound of its own on the elements
+    read again for one element, `MAX_AGAIN`, 32. The slots are used again,
+    so the bound on numbers no longer stops an array whose elements each
+    ask for two of another.
+
+    **What it costs**, by the worker, medians of five runs built for
+    release on a machine that did other work, one description and one
+    file each time; the program that measures is not kept:
+
+    | File | Compiled, before | after | Reference, before | after |
+    |---|---:|---:|---:|---:|
+    | `libc.so.6`, 2.1 MB | 178 µs | 348 µs | 2.19 ms | 2.80 ms |
+    | `libz.so`, 113 KB | 16.1 µs | 20.2 µs | 232 µs | 197 µs |
+    | `/bin/ls`, 142 KB | 43.0 µs | 23.4 µs | 307 µs | 225 µs |
+
+    A library takes longer because more of it is read: the instances that
+    were left out. That `libc.so.6` takes twice as long is for the pass
+    over the compiled engine to look at.
 
 ## 15. References
 
