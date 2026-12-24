@@ -90,6 +90,11 @@ pub(super) fn guard(op: &mut Op) {
         | Op::Not(body)
         | Op::Also(body)
         | Op::Field { body, .. } => guard(body),
+        // What a rule says it reads are numbers it was handed.
+        Op::Open { numbers, body, .. } => {
+            numbers.iter().for_each(|value| divisors(value, &mut found));
+            guard(body);
+        }
         Op::Times { count: value, body } | Op::Sub { len: value, body } => {
             divisors(value, &mut found);
             guard(body);
@@ -108,7 +113,9 @@ pub(super) fn guard(op: &mut Op) {
             cases.iter_mut().for_each(|case| guard(&mut case.body));
             default.iter_mut().for_each(|body| guard(body));
         }
-        Op::Call { args, .. } => args.iter().for_each(|arg| divisors(arg, &mut found)),
+        Op::Call { args: numbers, .. } | Op::Again { numbers, .. } => {
+            numbers.iter().for_each(|value| divisors(value, &mut found));
+        }
         Op::Skip(value) | Op::Check(value) | Op::Let { value, .. } => divisors(value, &mut found),
         Op::Make { make, .. } => make.nums().for_each(|value| divisors(value, &mut found)),
         Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::Prim { .. } | Op::End => {}

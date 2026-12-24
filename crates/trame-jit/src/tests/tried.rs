@@ -228,61 +228,45 @@ fn a_reader_that_gives_up_is_gone_past_in_compiled_code_too() {
     ));
 }
 
+/// Calls `on` for each operation inside this one, then for itself.
+pub(super) fn each(op: &mut Op, on: &mut dyn FnMut(&mut Op)) {
+    let mut all = |items: &mut [Op]| items.iter_mut().for_each(|item| each(item, on));
+    match op {
+        Op::Seq(items) | Op::Choice(items) => all(items),
+        Op::Tried { ways, past } => {
+            all(ways);
+            all(&mut past[..]);
+        }
+        Op::Switch { cases, default, .. } => {
+            cases.iter_mut().for_each(|case| each(&mut case.body, on));
+            default.iter_mut().for_each(|body| each(body, on));
+        }
+        Op::Many { body, .. }
+        | Op::Times { body, .. }
+        | Op::Sub { body, .. }
+        | Op::Ahead(body)
+        | Op::Not(body)
+        | Op::Also(body)
+        | Op::At { body, .. }
+        | Op::Decode { body, .. }
+        | Op::Open { body, .. }
+        | Op::Field { body, .. } => each(body, on),
+        _ => {}
+    }
+    on(op);
+}
+
 /// The same operation, some of what it holds being tried and some past a
 /// bound.
-fn trying(op: &Op, rng: &mut Rng) -> Op {
-    let boxed = |body: &Op, rng: &mut Rng| Box::new(trying(body, rng));
-    let mut all = |items: &[Op]| -> Vec<Op> { items.iter().map(|op| trying(op, rng)).collect() };
-    let op = match op {
-        Op::Seq(items) => Op::Seq(all(items)),
-        Op::Choice(items) => Op::Choice(all(items)),
-        Op::Switch { on, cases, default } => Op::Switch {
-            on: on.clone(),
-            cases: (cases.iter())
-                .map(|case| Case {
-                    body: trying(&case.body, rng),
-                    ..case.clone()
-                })
-                .collect(),
-            default: default.as_deref().map(|body| boxed(body, rng)),
-        },
-        Op::Many { min, body } => Op::Many {
-            min: *min,
-            body: boxed(body, rng),
-        },
-        Op::Times { count, body } => Op::Times {
-            count: count.clone(),
-            body: boxed(body, rng),
-        },
-        Op::Sub { len, body } => Op::Sub {
-            len: len.clone(),
-            body: boxed(body, rng),
-        },
-        Op::Ahead(body) => Op::Ahead(boxed(body, rng)),
-        Op::Not(body) => Op::Not(boxed(body, rng)),
-        Op::Also(body) => Op::Also(boxed(body, rng)),
-        Op::At { pos, end, body } => Op::At {
-            pos: pos.clone(),
-            end: end.clone(),
-            body: boxed(body, rng),
-        },
-        Op::Decode { decoder, body } => Op::Decode {
-            decoder: decoder.clone(),
-            body: boxed(body, rng),
-        },
-        Op::Field { field, body } => Op::Field {
-            field: *field,
-            body: boxed(body, rng),
-        },
-        other => other.clone(),
-    };
+pub(super) fn trying(op: &mut Op, rng: &mut Rng) {
     // A call is where a run goes deep, and rounds are where it goes on.
     let often = match op {
+        Op::Open { .. } => return,
         Op::Call { .. } | Op::Times { .. } | Op::Many { .. } => 2,
         _ => 8,
     };
     if !rng.one_in(often) {
-        return op;
+        return;
     }
     let past = std::array::from_fn(|_| match rng.below(8) {
         0 => fail(),
@@ -291,9 +275,9 @@ fn trying(op: &Op, rng: &mut Rng) -> Op {
         3 => skip(rng.below(3) as i64),
         _ => field(rng.below(3) as u32, nothing()),
     });
-    let mut ways = vec![op];
+    let mut ways = vec![op.clone()];
     ways.extend((rng.one_in(2)).then(|| field(rng.below(3) as u32, nothing())));
-    tried(ways, past)
+    *op = tried(ways, past);
 }
 
 #[test]
@@ -310,16 +294,10 @@ fn plans_drawn_at_random_go_on_past_the_same_bounds() {
             units.clear();
         }
         let plain = drawn_plan(&mut rng);
-        let bodies = |rule: &Rule, rng: &mut Rng| Rule {
-            body: trying(&rule.body, rng),
-            ..rule.clone()
-        };
-        let plan = Plan {
-            rules: (plain.rules.iter())
-                .map(|rule| bodies(rule, &mut rng))
-                .collect(),
-            fields: plain.fields.clone(),
-        };
+        let mut plan = plain.clone();
+        for rule in &mut plan.rules {
+            each(&mut rule.body, &mut |op| trying(op, &mut rng));
+        }
         assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
         let program = units.compile(&plan).unwrap();
         let ready = Ready::new(plan.clone()).unwrap();

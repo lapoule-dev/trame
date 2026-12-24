@@ -174,6 +174,7 @@ impl Known<'_> {
                 held.often();
             }
             Op::Sub { body, .. }
+            | Op::Open { body, .. }
             | Op::Also(body)
             | Op::At { body, .. }
             | Op::Decode { body, .. } => {
@@ -212,6 +213,7 @@ impl Known<'_> {
             | Op::Skip(_)
             | Op::Make { .. }
             | Op::Let { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => {}
         }

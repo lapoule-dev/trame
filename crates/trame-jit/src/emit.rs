@@ -70,7 +70,7 @@ pub(crate) const GAVE_UP: i64 = -7;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 8;
+pub(crate) const LAYOUT: u32 = 9;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
@@ -106,13 +106,15 @@ pub(crate) struct Context {
     /// What the rule that last matched gives back to the one that called
     /// it. It comes after what the code of nearly every rule may read, so
     /// that no place of that depends on how many numbers a rule may give:
-    /// what comes after it is for the few that try something. Nothing is written there before a run: a rule that
-    /// matches writes each number it gives, and the call that follows reads
-    /// those and no other.
+    /// what comes after it is for the few that try something, or say what
+    /// they read. Nothing is written there before a run: a rule that matches
+    /// writes each number it gives, and the call that follows reads those
+    /// and no other.
     ///
     /// It is also where the numbers handed to a function that decodes are
-    /// left for the host ([`decoding::FUNCTION`]), and those that bytes are
-    /// made with ([`Making`]): what a rule gave was taken from here before.
+    /// left for the host ([`decoding::FUNCTION`]), those that bytes are made
+    /// with ([`Making`]) and those that go with what is read
+    /// ([`decoding::OPEN`]): what a rule gave was taken from here before.
     pub given: MaybeUninit<[i64; MAX_SLOTS]>,
     /// How many steps the run may still take elsewhere: in what is tried,
     /// or while that is tried in what is not.
@@ -120,6 +122,9 @@ pub(crate) struct Context {
     /// Whether the run is in an `Op::Tried`, or is inside another run: 1, or
     /// 0. What is decoded meanwhile counts apart too.
     pub trying: u64,
+    /// How many of the entries of the host are what is being read now
+    /// ([`decoding::OPEN`]): those after them are over.
+    pub opened: u64,
 }
 
 /// The function of the host that decodes the bytes of a view,
@@ -130,7 +135,8 @@ pub(crate) struct Context {
 /// decoding costs from `steps`, and gives the address the stream starts
 /// at; or one of the negative codes, and then the context is as it was but
 /// for its steps. For [`decoding::VIEW`] it makes no stream and takes no
-/// step: the stream is the one that both addresses are of.
+/// step: the stream is the one that both addresses are of. For
+/// [`decoding::OPEN`] and [`decoding::AGAIN`] the stream being read stays.
 pub(crate) type Decode = unsafe extern "C" fn(*mut Context, i64, i64, i64, i64, i64) -> i64;
 
 /// The function of the host that works out `NumOp::FRem` of two numbers:
@@ -175,6 +181,16 @@ pub(crate) mod decoding {
     /// limit are both of, its end included, in this order, is wanted.
     /// [`FAIL`](super::FAIL) when there is none.
     pub const VIEW: i64 = 7;
+    /// Nothing is decoded: from the position to the limit is being read by
+    /// the rule whose record is at the address `a`, with the `b` first
+    /// numbers of `given`. It takes no step, `opened` of the context is one
+    /// more, and the answer is 0.
+    pub const OPEN: i64 = 8;
+    /// Nothing is decoded: how many spans there were when what `OPEN` would
+    /// say was said, by the innermost rule that still reads it.
+    /// [`FAIL`](super::FAIL) when none does. It takes the steps that
+    /// `Opened::find` says.
+    pub const AGAIN: i64 = 9;
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -231,6 +247,7 @@ const REMAINDER: i32 = offset_of!(Context, remainder) as i32;
 const MAKE: i32 = offset_of!(Context, make) as i32;
 const APART: i32 = offset_of!(Context, apart) as i32;
 const TRYING: i32 = offset_of!(Context, trying) as i32;
+const OPENED: i32 = offset_of!(Context, opened) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -421,7 +438,7 @@ fn records(op: &Op) -> bool {
         Op::Seq(items) | Op::Choice(items) => items.iter().any(records),
         Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => records(body),
         Op::Ahead(body) | Op::Not(body) | Op::Also(body) => records(body),
-        Op::At { body, .. } | Op::Decode { body, .. } => records(body),
+        Op::At { body, .. } | Op::Decode { body, .. } | Op::Open { body, .. } => records(body),
         Op::Switch { cases, default, .. } => {
             cases.iter().any(|case| records(&case.body)) || default.as_deref().is_some_and(records)
         }
@@ -636,6 +653,32 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.switch_to_block(done);
             }
             Op::Tried { ways, past } => self.tried(ways, past, limit, fail, inside),
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => {
+                let zero = self.same(decoding::OPEN, (*rule, numbers), limit);
+                self.settle(zero, fail);
+                let (undo, done) = (self.b.create_block(), self.b.create_block());
+                // It is no level of depth.
+                self.op(body, limit, undo, level);
+                self.close();
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(undo);
+                self.close();
+                self.b.ins().jump(fail, &[]);
+                self.b.switch_to_block(done);
+            }
+            Op::Again {
+                rule,
+                numbers,
+                into,
+            } => {
+                let found = self.same(decoding::AGAIN, (*rule, numbers), limit);
+                self.settle(found, fail);
+                self.b.def_var(self.slots[*into], found);
+            }
             Op::Many { min, body } => {
                 let rounds = self.b.declare_var(I64);
                 let zero = self.b.ins().iconst(I64, 0);
@@ -952,15 +995,33 @@ impl<'a, 'b> Emit<'a, 'b> {
         }
     }
 
+    /// Tells the host what is being read, or asks it whether it is. A rule is
+    /// said by its record, which no other rule of the program has.
+    fn same(&mut self, kind: i64, (rule, numbers): (usize, &[Num]), limit: Value) -> Value {
+        // A checked plan has `MAX_SLOTS` of them at most.
+        self.leave_numbers(numbers.iter(), limit);
+        let record = self.word(record::code(self.calls[&rule]) + 1);
+        let count = self.b.ins().iconst(I64, numbers.len() as i64);
+        self.host(limit, kind, [record, count])
+    }
+
+    /// What was last said to be read is over.
+    fn close(&mut self) {
+        let opened = self.b.ins().load(I64, field(), self.context, OPENED);
+        let around = self.b.ins().iadd_imm_s(opened, -1);
+        self.b.ins().store(field(), around, self.context, OPENED);
+    }
+
     /// `Op::Tried`: a choice, whose ways do not leave the function when they
     /// pass a bound. They come here instead, whatever called them had begun:
-    /// the position, the spans and the stream being read are put back, and
-    /// the operation for that bound is run.
+    /// the position, the spans, what is being read and the stream it is in
+    /// are put back, and the operation for that bound is run.
     fn tried(&mut self, ways: &[Op], past: &[Op; 4], limit: Value, fail: Block, level: i64) {
         let (pos, spans) = (self.pos(), self.span_len());
         let base = self.b.ins().load(I64, field(), self.context, BASE);
         let len = self.b.ins().load(I64, field(), self.context, INPUT_LEN);
         let outer = (self.input, base, len);
+        let opened = self.b.ins().load(I64, field(), self.context, OPENED);
         // Inside another one, or in a run inside another, the steps are
         // those it was turned to already.
         let trying = self.b.ins().load(I64, field(), self.context, TRYING);
@@ -986,6 +1047,7 @@ impl<'a, 'b> Emit<'a, 'b> {
         let code = self.b.use_var(self.result);
         self.restore((pos, Some(spans)));
         self.back_to(outer);
+        self.b.ins().store(field(), opened, self.context, OPENED);
         for (bound, op) in Bound::ALL.into_iter().zip(past) {
             let (this, next) = (self.b.create_block(), self.b.create_block());
             let passed = self.b.ins().icmp_imm_s(IntCC::Equal, code, passed(bound));
