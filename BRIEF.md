@@ -4770,6 +4770,22 @@ Raised by the decision on what parsing gives (5.9):
     The order proposed: these choices; a slow and simple calculator; its
     decoder; the gates; the acceptance of relations; the exam; then the
     fast version, which gives the same costs to the bit; then the freeze.
+111. **An instance that another one asks for, and that other is not there
+    (5.2, points 48 and 108).** Found by reading files broken at random
+    with trame and with the compiler of Kaitai: an instance that stands at
+    a place of its own was lost with the first one that asked for it, when
+    what is read in that one takes a size or ends with a terminator. It is
+    read by itself now, as anywhere else.
+
+    Two differences found with it are Kaitai's in Python, and are not
+    followed, to confirm:
+    - a list that fails at one of its elements is kept in part, so whoever
+      asks for it a second time is given the elements read until then.
+      trame says that the list was left out (`section_names` of an ELF
+      file, `type_name` of a DEX file);
+    - `x.as<t>` is not checked, and a member that two types have by the
+      same name is read from the other one. trame says what the structure
+      is and that it is no `t` (`name_as_str` of a Java class).
 
 ## 15. References
 
