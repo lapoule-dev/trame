@@ -14,6 +14,7 @@ ksy = ["dep:trame-ksy"]
 engines = ["ksy", "dep:trame-cli"]
 
 [dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std", "handle-panics"] }
 trame-core = { path = "../trame-core" }
 trame-cli = { path = "../trame-cli", optional = true }
 trame-ksy = { path = "../trame-ksy", optional = true }

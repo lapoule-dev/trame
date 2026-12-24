@@ -7,6 +7,7 @@ mod choices_values;
 mod compared;
 mod computed;
 mod counts;
+mod drawn;
 mod elements;
 mod elf;
 mod encodings;
