@@ -135,6 +135,7 @@ fn may_pass(op: &Op) -> bool {
         | Op::Byte(_)
         | Op::Prim { .. }
         | Op::Skip(_)
+        | Op::Worth { .. }
         | Op::Let { .. }
         | Op::Check(_)
         | Op::End => false,

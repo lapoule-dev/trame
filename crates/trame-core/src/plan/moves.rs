@@ -78,6 +78,7 @@ impl Op {
             | Op::Not(_)
             | Op::Also(_)
             | Op::At { .. }
+            | Op::Worth { .. }
             | Op::Let { .. }
             | Op::Make { .. }
             | Op::Again { .. }

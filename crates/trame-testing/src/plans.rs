@@ -699,7 +699,7 @@ impl Draw<'_> {
     }
 
     fn leaf(&mut self) -> Op {
-        match self.c.below(11) {
+        match self.c.below(12) {
             0 => {
                 let len = self.c.pick(&[0, 1, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17]);
                 Op::Lit(self.letters(len))
@@ -714,7 +714,8 @@ impl Draw<'_> {
             5 => check(self.num(2)),
             6 => end(),
             7 => self.keeping(),
-            8 | 9 => {
+            8 => worth(self.c.below(3) as u32, self.num(2)),
+            9 | 10 => {
                 let prim = self.c.pick(Prim::ALL);
                 Op::Prim {
                     prim,

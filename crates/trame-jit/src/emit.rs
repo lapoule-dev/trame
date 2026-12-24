@@ -77,7 +77,7 @@ pub(crate) const LAYOUT: u32 = 10;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 13;
+pub(crate) const CODE: u32 = 14;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -449,14 +449,15 @@ fn passed(bound: Bound) -> i64 {
 
 /// Whether running `op` can add a span.
 fn records(op: &Op) -> bool {
-    op.holds(&|op| matches!(op, Op::Field { .. } | Op::Call { .. }))
+    op.holds(&|op| matches!(op, Op::Field { .. } | Op::Worth { .. } | Op::Call { .. }))
 }
 
 /// How many fields stand in `op`.
 fn recorded(op: &Op) -> i64 {
     let count = Cell::new(0);
     op.holds(&|op| {
-        count.set(count.get() + i64::from(matches!(op, Op::Field { .. })));
+        let one = matches!(op, Op::Field { .. } | Op::Worth { .. });
+        count.set(count.get() + i64::from(one));
         false
     });
     count.get()
@@ -658,6 +659,31 @@ impl<'a, 'b> Emit<'a, 'b> {
         self.b.ins().load(I64, field(), self.context, SPANS)
     }
 
+    /// Records a field at this address, which ends there as far as is known.
+    /// Gives where the spans are, how far from there this one is, and how
+    /// many there are with it.
+    fn record(&mut self, index: u32, at: Value, inside: u32) -> (Value, Value, Value) {
+        let count = self.span_len();
+        let spans = match self.room {
+            Some(spans) => spans,
+            None => self.make_room(count),
+        };
+        self.room = Some(spans);
+        let offset = self.b.ins().imul_imm_s(count, SPAN_SIZE);
+        let span = self.b.ins().iadd(spans, offset);
+        self.b.ins().store(field(), at, span, SPAN_START);
+        self.b.ins().store(field(), at, span, SPAN_END);
+        // Which field this is in the plan is in the record.
+        let index = self.word(record::field(self.calls.len(), self.fields[&index]));
+        let index = self.b.ins().ireduce(types::I32, index);
+        self.b.ins().store(field(), index, span, SPAN_FIELD);
+        let inside = self.b.ins().iconst(types::I32, i64::from(inside));
+        self.b.ins().store(field(), inside, span, SPAN_INSIDE);
+        let more = self.b.ins().iadd_imm_s(count, 1);
+        self.b.ins().store(field(), more, self.context, SPAN_LEN);
+        (spans, offset, more)
+    }
+
     /// What a catcher keeps to put things back: the position and, when the
     /// body can add spans, how many there were.
     fn mark(&mut self, body: &Op) -> (Value, Option<Value>) {
@@ -699,6 +725,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             op,
             Op::Seq(_)
                 | Op::Field { .. }
+                | Op::Worth { .. }
                 | Op::Sub { .. }
                 | Op::Ahead(_)
                 | Op::Also(_)
@@ -1025,26 +1052,10 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.b.def_var(self.pos, after);
             }
             Op::Field { field: index, body } => {
-                let count = self.span_len();
-                let spans = match self.room {
-                    Some(spans) => spans,
-                    None => self.make_room(count),
-                };
-                self.room = Some(spans);
-                let offset = self.b.ins().imul_imm_s(count, SPAN_SIZE);
-                let span = self.b.ins().iadd(spans, offset);
                 let pos = self.pos();
-                self.b.ins().store(field(), pos, span, SPAN_START);
-                self.b.ins().store(field(), pos, span, SPAN_END);
-                // Which field this is in the plan is in the record.
-                let index = self.word(record::field(self.calls.len(), self.fields[index]));
-                let index = self.b.ins().ireduce(types::I32, index);
-                self.b.ins().store(field(), index, span, SPAN_FIELD);
                 // The host may look at the span before the field ends.
-                let open = self.b.ins().iconst(types::I32, i64::from(Span::OPEN));
-                self.b.ins().store(field(), open, span, SPAN_INSIDE);
-                let more = self.b.ins().iadd_imm_s(count, 1);
-                self.b.ins().store(field(), more, self.context, SPAN_LEN);
+                let (spans, offset, more) = self.record(*index, pos, Span::OPEN);
+                let span = self.b.ins().iadd(spans, offset);
                 self.then(body, limit, fail, inside);
                 // Making room for what it holds may have moved them all.
                 let span = match self.room {
@@ -1062,6 +1073,10 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let held = self.b.ins().isub(now, more);
                 let held = self.b.ins().ireduce(types::I32, held);
                 self.b.ins().store(field(), held, span, SPAN_INSIDE);
+            }
+            Op::Worth { field, value } => {
+                let value = self.num(value, limit);
+                self.record(*field, value, 0);
             }
             Op::Let { slot, value } => {
                 let value = self.num(value, limit);

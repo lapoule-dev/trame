@@ -214,6 +214,7 @@ fn moved(op: &mut Op, first: usize) {
         | Op::Skip(num)
         | Op::Sub { len: num, .. }
         | Op::Switch { on: num, .. }
+        | Op::Worth { value: num, .. }
         | Op::Check(num) => number(num, first),
         Op::At { pos, end, .. } => {
             number(pos, first);
@@ -468,7 +469,11 @@ impl Look {
                     *known = both(*known, set.inverted());
                 }
             }
-            Op::Let { .. } | Op::Check(_) | Op::Make { .. } | Op::Again { .. } => {}
+            Op::Let { .. }
+            | Op::Worth { .. }
+            | Op::Check(_)
+            | Op::Make { .. }
+            | Op::Again { .. } => {}
             Op::Open { body, .. } => return self.starts(body, start),
             Op::Call { rule, .. } => start.then(self.rules[*rule]),
             Op::Many { .. }

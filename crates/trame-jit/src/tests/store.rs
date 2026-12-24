@@ -462,8 +462,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            13,
-            "030a4182b2352a618454fb01d9ed14769a163165f1e7eddfa6ef3279b6d9ae24"
+            14,
+            "e80a4913a786251e8d07bd2d812493029184dbe0e0df9726f50cd94c8f0f6695"
         )
     );
 }

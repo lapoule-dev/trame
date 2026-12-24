@@ -58,6 +58,8 @@
 //! - A [`Op::Field`] records a span when it is entered, so spans come in the
 //!   order of a walk from the root, parents first. Each says how many of
 //!   the spans after it are inside it: the list is a tree.
+//! - A field may be worth a number that no byte says: [`Op::Worth`] records
+//!   the number where the others say where they are.
 //! - Spans may share bytes: [`Op::Also`] reads bytes that what follows it
 //!   reads again, and keeps the fields found both times.
 //! - A span inside another is a field found while the other was read: with
@@ -404,6 +406,9 @@ pub enum Op {
     },
     /// The bytes the body covers are a field.
     Field { field: u32, body: Box<Op> },
+    /// A field that is worth a number: no byte says it, and it does not
+    /// move. Its span starts and ends at that number, whatever it is.
+    Worth { field: u32, value: Num },
     /// Sets a slot.
     Let { slot: usize, value: Num },
     /// Fails when the number is zero.
@@ -498,13 +503,17 @@ impl Plan {
 }
 
 impl Op {
-    /// The operation with what is inside each field in place of the field.
+    /// The operation with what is inside each field in place of the field,
+    /// and nothing in place of one that is worth a number.
     fn bare(mut self) -> Op {
-        let Op::Field { body, .. } = self else {
-            self.parts_mut().for_each(|part| part.take_with(Op::bare));
-            return self;
-        };
-        body.bare()
+        match self {
+            Op::Field { body, .. } => body.bare(),
+            Op::Worth { .. } => Op::Seq(Vec::new()),
+            _ => {
+                self.parts_mut().for_each(|part| part.take_with(Op::bare));
+                self
+            }
+        }
     }
 }
 

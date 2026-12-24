@@ -189,7 +189,7 @@ pub(super) fn shuffled(plan: &Plan, c: &mut Choices) -> Plan {
             Op::Call { rule, .. } | Op::Open { rule, .. } | Op::Again { rule, .. } => {
                 *rule = place(*rule);
             }
-            Op::Field { field, .. } => *field = renumber(*field),
+            Op::Field { field, .. } | Op::Worth { field, .. } => *field = renumber(*field),
             _ => {}
         });
     }

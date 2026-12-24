@@ -12,6 +12,7 @@ mod same;
 mod streams_from_outside;
 mod tried;
 mod types;
+mod worth;
 
 use trame_core::plan::{Op, Plan, Rule};
 

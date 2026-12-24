@@ -30,6 +30,7 @@ impl Op {
             | Op::Prim { .. }
             | Op::Skip(_)
             | Op::Call { .. }
+            | Op::Worth { .. }
             | Op::Let { .. }
             | Op::Make { .. }
             | Op::Again { .. }
@@ -63,6 +64,7 @@ impl Op {
             | Op::Prim { .. }
             | Op::Skip(_)
             | Op::Call { .. }
+            | Op::Worth { .. }
             | Op::Let { .. }
             | Op::Make { .. }
             | Op::Again { .. }
@@ -87,6 +89,7 @@ impl Op {
             | Op::Switch { on: value, .. }
             | Op::Skip(value)
             | Op::Check(value)
+            | Op::Worth { value, .. }
             | Op::Let { value, .. } => vec![value],
             Op::At { pos, end, .. } => vec![pos, end],
             Op::Call { args: numbers, .. }

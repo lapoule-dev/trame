@@ -212,6 +212,7 @@ impl Known<'_> {
             | Op::Prim { .. }
             | Op::Skip(_)
             | Op::Make { .. }
+            | Op::Worth { .. }
             | Op::Let { .. }
             | Op::Again { .. }
             | Op::Check(_)
