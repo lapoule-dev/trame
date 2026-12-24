@@ -701,8 +701,8 @@ impl<'a> Lowerer<'a> {
         };
         // A choice that has bits is read again as it was read, when each of
         // its types takes whole bytes.
+        self.whole_again(scope, (again.owner, again.field), attr);
         if in_bits(&attr.what) {
-            self.whole_again(scope, attr);
             frame.bits = self.alone(again.owner, attr);
         }
         scope.swap(&mut frame);

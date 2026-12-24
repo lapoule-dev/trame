@@ -3,7 +3,7 @@
 
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Size, What};
-use crate::plan::build::{also, call_into, check, num, set, skip, slot};
+use crate::plan::build::{also, call_into, num, set, skip, slot};
 use crate::plan::{Num, Op};
 
 use super::bytes::up_to;
@@ -13,9 +13,10 @@ use super::instances::{INSIDE, moved, moves};
 use super::later::FOR_VALUES;
 use super::numbers::reads_here;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
+use super::process::decodes;
 use super::refusals::NEVER;
 use super::scope::{It, Scope};
-use super::{Asked, Lowerer};
+use super::{Asked, Key, Lowerer};
 
 /// Kaitai works an instance out when it is first asked for: here that may
 /// be before the bytes of a type are read, or after, or not at all.
@@ -56,16 +57,29 @@ impl Lowerer<'_> {
             let construct = "type/arguments that do not match its parameters";
             return vec![self.no(scope, construct)];
         }
-        let key = self.key(callee, scope.order);
+        // The call runs in the view of the field when the field has one: the
+        // structure starts at a whole byte there, and nothing goes on after
+        // it.
+        if attr.extent.is_some() || decodes(attr) {
+            let key = self.key(callee, scope.order, None);
+            let (before, call) = self.call(scope, attr, key, args);
+            return self.fitted(scope, attr, id, before, call);
+        }
+        let mut each = Vec::new();
+        for way in self.ways_in(scope, callee) {
+            let key = self.key(callee, scope.order, way.entered);
+            let (mut ops, call) = self.call(scope, attr, key, args);
+            ops.extend(self.crossed_by(scope, callee, (id, call), way));
+            each.push((way.count, ops));
+        }
+        scope.by_count(each)
+    }
+
+    /// A call to a rule of a type, and what comes before it.
+    fn call(&mut self, scope: &mut Scope, attr: &Attr, key: Key, args: &[Expr]) -> (Vec<Op>, Op) {
+        let callee = key.0;
         let rule = self.rule(key);
-        // The call runs in the view of the field when the field has one.
         let narrowed = attr.extent.is_some();
-        // Whoever reads next from the same stream would go on from the
-        // middle of a byte: the rule says how many bits it left taken.
-        let left = match narrowed {
-            true => None,
-            false => self.left_by(scope, attr, callee),
-        };
         let abroad = self.nodes[callee].file != self.nodes[scope.ty].file;
         if let Some((_, home)) = &scope.home {
             let reader = self.index[&scope.key];
@@ -127,9 +141,7 @@ impl Lowerer<'_> {
         }
         scope.handed = handed;
         let into = self.kept_here(scope, callee);
-        let mut ops = self.fitted(scope, attr, id, before, call_into(rule, given, into));
-        ops.extend(left.map(|left| check(slot(left).is(0))));
-        ops
+        (before, call_into(rule, given, into))
     }
 
     /// Where what a type gives back is kept, for each of what it gives: what

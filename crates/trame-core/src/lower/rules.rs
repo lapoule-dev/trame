@@ -27,6 +27,7 @@ pub const MAX_KEPT: usize = 32;
 const _: () = assert!(MAX_KEPT <= MAX_SLOTS);
 use crate::prim::Order;
 
+use super::bits::Entered;
 use super::divisions::guard;
 use super::scope::{It, Scope};
 use super::{Key, Lowerer};
@@ -49,12 +50,13 @@ impl<'a> Lowerer<'a> {
     /// The rule of a type for a caller that reads in this order. The order
     /// of the caller only counts for a type whose order is computed by a
     /// type around it.
-    pub(super) fn key(&self, ty: usize, caller: Option<Order>) -> Key {
-        match self.endian(ty) {
-            Some((_, Endian::Fixed(order))) => (ty, Some(*order)),
-            Some((by, Endian::Switch(_))) if by != ty => (ty, caller),
-            _ => (ty, None),
-        }
+    pub(super) fn key(&self, ty: usize, caller: Option<Order>, entered: Entered) -> Key {
+        let order = match self.endian(ty) {
+            Some((_, Endian::Fixed(order))) => Some(*order),
+            Some((by, Endian::Switch(_))) if by != ty => caller,
+            _ => None,
+        };
+        (ty, order, entered)
     }
 
     /// The index of a rule, written later if it is new.
@@ -70,7 +72,7 @@ impl<'a> Lowerer<'a> {
     }
 
     pub(super) fn body(&mut self, key: Key) -> Rule {
-        let (index, order) = key;
+        let (index, order, entered) = key;
         let ty = self.nodes[index].ty;
         let path = self.nodes[index].path.clone();
         self.spend(&path, 1);
@@ -124,6 +126,7 @@ impl<'a> Lowerer<'a> {
             doubt: None,
             handed: Vec::new(),
         };
+        self.enter(&mut scope, entered);
         let mut body = match &ty.endian {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
@@ -186,6 +189,10 @@ impl<'a> Lowerer<'a> {
             Some(Order::Big) => format!("{path}@be"),
             None => path,
         };
+        let name = match entered {
+            Some(taken) => format!("{name}@{}", taken.first()),
+            None => name,
+        };
         let name = self.named_again(index, name);
         Rule {
             name,
@@ -200,7 +207,7 @@ impl<'a> Lowerer<'a> {
         let path = self.nodes[scope.ty].path.clone();
         let mut ops = Vec::new();
         // Where each field stands in a byte.
-        let stands = self.stands(scope.ty);
+        let stands = self.stands(scope.ty, scope.key.2);
         for (index, attr) in ty.seq.iter().enumerate() {
             let name = match &attr.id {
                 Some(id) => id.clone(),

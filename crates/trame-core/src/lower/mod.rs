@@ -119,6 +119,9 @@
 //! several counts: a slot then says which, and the bit field is written
 //! once for each. Until a byte is finished the plan stays at its start;
 //! `_io.pos` is then after it and `_io.eof` does not hold, as in Kaitai.
+//! The bits left go on from one structure to another in one stream: a type
+//! that may start with them has a rule for each count of bits taken where
+//! it starts, and gives back how many it left when a value decides it.
 //!
 //! Every round of a loop of a plan moves forward, and a bit field may not:
 //! bit fields that are repeated are read several to a round, as many as it
@@ -272,13 +275,9 @@
 //! - A value handed to a structure, or given back by one, is worked out
 //!   whether it is used or not. Where it names an instance that was left
 //!   out, it is whoever uses it that is not there.
-//! - A structure read from the stream of the one that holds it starts and
-//!   ends with a whole byte. Kaitai would go on with the bits left of a
-//!   byte, from one structure into the other: where that always happens the
-//!   description is refused, and where a value decides it there is no
-//!   match. Nothing is lost when the structure starts by reading whole
-//!   bytes, or when what follows it always does: the bits are dropped
-//!   there, as Kaitai drops them.
+//! - Structures repeated until a condition holds, which may start or end
+//!   inside a byte, are refused where one may take less than a byte: a
+//!   round of a plan must move forward.
 //! - Once a byte that bit fields left unfinished is passed, a plan does
 //!   not know that bits were left. Kaitai does until the next read, and
 //!   says until then that its stream is not at its end. A structure, an
@@ -646,8 +645,9 @@ fn unsupported(at: &str, construct: impl Into<String>) -> Unsupported {
     }
 }
 
-/// A type and the byte order it is read in when a caller decides it.
-type Key = (usize, Option<Order>);
+/// A type, the byte order it is read in when a caller decides it, and the
+/// place in a byte it is read from when that is not a whole one.
+type Key = (usize, Option<Order>, bits::Entered);
 
 /// A value asked of a structure: the type of the structure, and the value as
 /// that type writes it.
@@ -765,6 +765,8 @@ struct Lowerer<'a> {
     unsigned: unsigned::Unsigned,
     /// What is known of the instances with no position.
     unplaced: unplaced::Unplaced<'a>,
+    /// What is known of how types start and end in a byte.
+    bits: bits::Known,
 }
 
 impl<'a> Lowerer<'a> {
@@ -856,6 +858,7 @@ impl<'a> Lowerer<'a> {
             floats: floats::Floats::default(),
             unsigned: unsigned::Unsigned::default(),
             unplaced: unplaced::Unplaced::default(),
+            bits: bits::Known::default(),
         };
         // The types of every use of a composite are types like the others
         // from here on.
@@ -887,7 +890,7 @@ impl<'a> Lowerer<'a> {
             let at = self.nodes[root].path.clone();
             self.refused.insert(unsupported(&at, NEEDS_VALUES));
         }
-        let key = self.key(root, None);
+        let key = self.key(root, None, None);
         // A root that is given something is given where its stream starts:
         // a rule before it says so.
         let given = self.needs.get(&key).map_or(0, Vec::len);

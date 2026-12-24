@@ -8,7 +8,7 @@ use crate::plan::build::{
 use crate::plan::{Num, Op};
 use crate::prim::Kind;
 
-use super::bits::Bits;
+use super::bits::{Bits, Rounds};
 use super::bytes::{cut, measured, text, up_to};
 use super::cases::as_it_stands;
 use super::floats::widened;
@@ -112,9 +112,11 @@ impl<'a> Lowerer<'a> {
         // Where the field stands in a byte: its elements may be told
         // another place.
         let stands = scope.bits;
-        let in_rounds = self.in_rounds(scope, attr);
+        // Structures that share a byte with what is before or after them.
+        let crossing = self.crossing(scope, attr);
+        let in_rounds = crossing.is_none() && self.in_rounds(scope, attr);
         let mut after = Vec::new();
-        if !in_rounds {
+        if !in_rounds && crossing.is_none() {
             let (before, passed) = self.around_rounds(scope, attr, &mut count);
             ops.extend(before);
             after = passed;
@@ -214,6 +216,26 @@ impl<'a> Lowerer<'a> {
         ops.extend(counter.map(|counter| set(counter, 0)));
         match &attr.repeat {
             None => ops.extend(one),
+            Some(repeat) if let Some(bits) = crossing => {
+                let mut ended_by = None;
+                let rounds = match repeat {
+                    Repeat::Until(_) => {
+                        let state = scope.take();
+                        let [first, rounds, found] =
+                            rounds_until(state, (one, read), ended, counter);
+                        ops.push(first);
+                        ended_by = Some(found);
+                        Rounds::Until(rounds)
+                    }
+                    _ => {
+                        one.extend(next);
+                        Rounds::Each(one)
+                    }
+                };
+                let rounds = (id, count, rounds);
+                ops.extend(self.crossed_rounds(scope, attr, rounds, (bits, stands)));
+                ops.extend(ended_by);
+            }
             Some(Repeat::Times(_)) => {
                 one.extend(next);
                 ops.push(field(id, times(count, Op::Seq(one))));
@@ -228,7 +250,9 @@ impl<'a> Lowerer<'a> {
                 ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
             }
             Some(Repeat::Until(_)) => {
-                ops.extend(rounds_until(scope.take(), id, (one, read), ended, counter));
+                let [first, rounds, found] =
+                    rounds_until(scope.take(), (one, read), ended, counter);
+                ops.extend([first, field(id, rounds), found]);
             }
             Some(Repeat::Many { min }) => {
                 ops.extend(self.many(scope, (id, *min), one, (next, value)));

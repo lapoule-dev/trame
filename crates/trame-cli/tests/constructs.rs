@@ -1441,6 +1441,27 @@ const WHOLES: &[Whole] = &[
         given: ("z2", "121"),
     },
     Whole {
+        name: "bits after a structure",
+        seq: "  - {id: x, type: p}\n  - {id: z, type: b4}\n",
+        types: "  p: {seq: [{id: a, type: b12}]}\n",
+        instances: "",
+        given: ("z", "9"),
+    },
+    Whole {
+        name: "bits into a structure",
+        seq: "  - {id: x, type: b4}\n  - {id: z, type: p}\n",
+        types: "  p: {seq: [{id: a, type: b4}, {id: b, type: u1}]}\n",
+        instances: "",
+        given: ("z", r#"{"a":10,"b":121}"#),
+    },
+    Whole {
+        name: "bits over elements",
+        seq: "  - {id: z, type: p, repeat: expr, repeat-expr: 2}\n",
+        types: "  p: {seq: [{id: a, type: b12}]}\n",
+        instances: "",
+        given: ("z", r#"[{"a":1959},{"a":2424}]"#),
+    },
+    Whole {
         name: "bits repeated",
         seq: "  - {id: z, type: b4, repeat: expr, repeat-expr: 3}",
         types: "",

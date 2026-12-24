@@ -2,22 +2,30 @@
 //! where trame once gave something else or refused it. The values were
 //! worked out by hand from the bytes.
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Found, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
-/// The data a description finds in these bytes, the same by both engines;
-/// why there is none otherwise: what is refused, or `no match`.
-fn read(description: &str, input: &[u8]) -> String {
+/// What a description finds in the bytes it is given, the same by both
+/// engines: the data, or why there is none, which is what is refused or `no
+/// match`.
+fn reader(description: &str) -> impl Fn(&[u8]) -> String {
     let library = Library::alone(import(description).unwrap_or_else(|error| panic!("{error}")));
-    let run = |engine| {
-        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
-        let data = parser.data(input).map_err(|error| error.to_string())?;
-        data.map(|data| data.json).ok_or("no match".to_string())
-    };
-    let [one, other] = [Engine::Reference, Engine::Compiled].map(run);
-    assert_eq!(one, other, "the engines differ: {description}");
-    one.unwrap_or_else(|why| why)
+    let of = |engine| Parser::new(&library, engine).map_err(|error| error.to_string());
+    let parsers = [Engine::Reference, Engine::Compiled].map(of);
+    move |input| {
+        let [one, other] = [&parsers[0], &parsers[1]].map(|parser| {
+            let parser = parser.as_ref().map_err(String::clone)?;
+            let data = parser.data(input).map_err(|error| error.to_string())?;
+            data.map(|data| data.json).ok_or("no match".to_string())
+        });
+        assert_eq!(one, other, "the engines differ");
+        one.unwrap_or_else(|why| why)
+    }
+}
+
+fn read(description: &str, input: &[u8]) -> String {
+    reader(description)(input)
 }
 
 /// A description of this sequence, in little-endian, with nothing else but
@@ -192,6 +200,326 @@ instances: {i: {value: \"a::e::seven.to_i\"}}
         read(&source, &[1, 2, 7]),
         r#"{"z":{"x":1},"y":{"v":{"x":2},"w":{"name":"seven","value":7}},"i":7}"#
     );
+}
+
+/// A generator of numbers, for descriptions and bytes.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, most: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % most
+    }
+}
+
+/// Fields one after the other, and the same in types that share a stream,
+/// which must read the same.
+struct Alike {
+    dice: Dice,
+    /// The fields of one type, and those of the types of the other.
+    flat: String,
+    types: String,
+    fields: usize,
+    groups: usize,
+}
+
+impl Alike {
+    /// Some fields, down to types inside one another. Each stands in the
+    /// flat description once for each time its structures are read: `reads`
+    /// says when, and what the name of a copy ends with.
+    fn some(&mut self, deep: u64, reads: &[(String, String)]) -> String {
+        let mut seq = String::new();
+        for _ in 0..1 + self.dice.below(3) {
+            if deep > 0 && self.dice.below(3) > 0 {
+                seq += &self.group(deep, reads);
+                continue;
+            }
+            let id = format!("f{}", self.fields);
+            self.fields += 1;
+            let what = match self.dice.below(8) {
+                0 => "type: u1".to_string(),
+                1 => "size: 1".to_string(),
+                // What reads nothing: where the stream stands.
+                2 => "type: 'told(_io.pos, _io.eof)'".to_string(),
+                _ => format!("type: b{}", 1 + self.dice.below(13)),
+            };
+            let said = match self.dice.below(4) {
+                0 => Some(format!("_root.n & {} != 0", 1 << self.dice.below(3))),
+                _ => None,
+            };
+            let when = |also: &str| {
+                let both = [said.as_deref().unwrap_or(""), also];
+                let both: Vec<&str> = both.into_iter().filter(|one| !one.is_empty()).collect();
+                match both.is_empty() {
+                    true => String::new(),
+                    false => format!(", if: {}", both.join(" and ")),
+                }
+            };
+            seq += &format!("      - {{id: {id}, {what}{}}}\n", when(""));
+            for (read, copy) in reads {
+                // Copies are written later than what they are copies of.
+                self.flat += &format!("{copy}|  - {{id: {id}_{copy}, {what}{}}}\n", when(read));
+            }
+        }
+        seq
+    }
+
+    /// A field that reads a type, once, perhaps, or several times.
+    fn group(&mut self, deep: u64, reads: &[(String, String)]) -> String {
+        let name = format!("g{}", self.groups);
+        self.groups += 1;
+        let start = self.flat.len();
+        let (keys, copies): (String, Vec<String>) = match self.dice.below(4) {
+            0 => {
+                let when = format!("_root.n & {} != 0", 1 << self.dice.below(3));
+                (format!(", if: {when}"), vec![when])
+            }
+            1 => {
+                let count = "(_root.n >> 3) % 4";
+                let there = (0..3).map(|at| format!("{count} > {at}")).collect();
+                (format!(", repeat: expr, repeat-expr: {count}"), there)
+            }
+            2 => (
+                ", repeat: expr, repeat-expr: 2".into(),
+                vec![String::new(); 2],
+            ),
+            _ => (String::new(), vec![String::new()]),
+        };
+        let mut inner = Vec::new();
+        for (when, copy) in reads {
+            for (at, there) in copies.iter().enumerate() {
+                let both = [when.as_str(), there.as_str()];
+                let both: Vec<&str> = both.into_iter().filter(|one| !one.is_empty()).collect();
+                inner.push((both.join(" and "), format!("{copy}{at}")));
+            }
+        }
+        let seq = self.some(deep - 1, &inner);
+        // What was written of each copy goes together, the first ones
+        // first.
+        let written = self.flat.split_off(start);
+        for (_, copy) in reads {
+            for at in 0..copies.len() {
+                let of = format!("{copy}{at}");
+                for line in written.lines().filter(|line| line.starts_with(&of)) {
+                    self.flat += &format!("{copy}{}\n", &line[line.find('|').unwrap()..]);
+                }
+            }
+        }
+        self.types += &format!("  {name}:\n    seq:\n{seq}");
+        format!("      - {{id: {name}, type: {name}{keys}}}\n")
+    }
+}
+
+/// The values of fields in the order in which they are read, without the
+/// structures, the arrays and what a name ends with.
+fn values(data: &str) -> String {
+    let mut found = String::new();
+    for part in data.split(['{', '}', '[', ']', ',']) {
+        match part.split_once(':') {
+            Some((name, value)) if !value.is_empty() => {
+                let name = name.split('_').next().unwrap_or(name).trim_matches('"');
+                found += &format!("{name}:{value} ");
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Kaitai keeps the bits left of a byte with the stream: fields that are
+/// put in types of the same stream read what they read without them.
+#[test]
+fn types_of_one_stream_read_as_if_their_fields_were_there() {
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let (mut matched, mut inside) = (0, 0);
+    for round in 0..100 {
+        let mut alike = Alike {
+            dice: Dice(dice.0 | 1),
+            flat: String::new(),
+            types: String::new(),
+            fields: 0,
+            groups: 0,
+        };
+        dice.below(1);
+        let seq = alike.some(3, &[(String::new(), "c".into())]);
+        let order = ["be", "le"][round % 2];
+        let head = format!("meta: {{id: t, bit-endian: {order}}}\nseq:\n");
+        let n = "{id: n, type: u1}\n";
+        let told = "types:\n  told:\n    params: [{id: p, type: u4}, {id: e, type: bool}]\n    \
+                    instances: {at: {value: p}, end: {value: e}}\n";
+        let flat = alike
+            .flat
+            .lines()
+            .map(|line| line.split_once('|').unwrap().1);
+        let flat: Vec<&str> = flat.collect();
+        let flat = format!("{head}  - {n}{}\n{told}", flat.join("\n"));
+        let nested = format!("{head}      - {n}{seq}{told}{}", alike.types);
+        inside += usize::from(nested.contains("type: g") && nested.contains("type: b"));
+        let (flat_reader, nested_reader) = (reader(&flat), reader(&nested));
+        for _ in 0..3 {
+            let len = 1 + dice.below(24);
+            let bytes: Vec<u8> = (0..len).map(|_| dice.below(256) as u8).collect();
+            let (one, other) = (flat_reader(&bytes), nested_reader(&bytes));
+            assert!(!one.contains("bits/"), "{one}\n{flat}");
+            assert_eq!(
+                values(&other),
+                values(&one),
+                "{bytes:?}\n{nested}\n{flat}\n{other}\n{one}"
+            );
+            assert_eq!(
+                other == "no match",
+                one == "no match",
+                "{bytes:?}\n{nested}"
+            );
+            matched += usize::from(one != "no match");
+        }
+    }
+    // Enough of them read something, and have bits in types.
+    assert!(matched > 130 && inside > 70, "{matched} {inside}");
+}
+
+#[test]
+fn bits_left_by_one_structure_are_read_by_the_next() {
+    let nibbles = "types: {nibbles: {seq: [{id: x, type: b12}]}}\n";
+    // In the structure that holds it.
+    let fields = "  - {id: l, type: nibbles}\n  - {id: y, type: b4}\n  - {id: z, type: u1}\n";
+    assert_eq!(
+        read(&seq(fields, nibbles), &[0x12, 0x34, 5]),
+        r#"{"l":{"x":291},"y":4,"z":5}"#
+    );
+    // What reads bytes drops them.
+    let dropped = fields.replace("y, type: b4", "y, size: 1");
+    assert_eq!(
+        read(&seq(&dropped, nibbles), &[0x12, 0x34, 5, 6]),
+        r#"{"l":{"x":291},"y":"05","z":6}"#
+    );
+    // One after the other, by count, to the end, and up to one of them.
+    let two = r#"{"l":[{"x":291},{"x":1110}],"y":"07"}"#;
+    for repeat in ["expr, repeat-expr: 2", "until, repeat-until: _.x == 0x456"] {
+        let fields = format!(
+            "  - {{id: l, type: nibbles, repeat: {repeat}}}\n  - {{id: y, size-eos: true}}\n"
+        );
+        let data = read(&seq(&fields, nibbles), &[0x12, 0x34, 0x56, 7]);
+        assert_eq!(data, two, "{repeat}");
+    }
+    let fields = "  - {id: l, type: nibbles, repeat: eos}\n";
+    let data = read(&seq(fields, nibbles), &[0x12, 0x34, 0x56]);
+    assert_eq!(data, r#"{"l":[{"x":291},{"x":1110}]}"#);
+    // The four bits left are not the end of the stream.
+    assert_eq!(read(&seq(fields, nibbles), &[0x12, 0x34]), "no match");
+    // Elements of less than a byte, to the end.
+    let half = nibbles.replace("b12", "b2");
+    assert_eq!(
+        read(&seq(fields, &half), &[0b0001_1011]),
+        r#"{"l":[{"x":0},{"x":1},{"x":2},{"x":3}]}"#
+    );
+    // An instance reads from a whole byte, and what follows it in the
+    // sequence goes on where the sequence was.
+    let keys = format!("{nibbles}instances: {{i: {{pos: 0, type: nibbles}}}}\n");
+    let fields = "  - {id: a, type: b4}\n  - {id: l, type: nibbles}\n";
+    assert_eq!(
+        read(&seq(fields, &keys), &[0x12, 0x34]),
+        r#"{"a":1,"l":{"x":564},"i":{"x":291}}"#
+    );
+}
+
+/// What a type starts and ends with is found once for each count of bits,
+/// however many ways lead to it.
+#[test]
+fn bits_of_a_choice_go_on_whatever_the_size_of_their_field() {
+    // Kaitai reads the bits from the stream of the field. Eight elements
+    // take a byte, and the stream ends once no bit is left.
+    let types = "types:
+  p:
+    seq:
+      - {id: z, size: 1, type: {switch-on: _root.n, cases: {1: b1, _: q}}}
+  q: {seq: [{id: a, type: u1}]}
+";
+    let source = seq(
+        "  - {id: n, type: u1}\n  - {id: many, type: p, repeat: eos}\n",
+        types,
+    );
+    let all = reader(&source);
+    let bits = [
+        "true", "false", "true", "false", "false", "false", "false", "true",
+    ];
+    let bits = bits.map(|bit| format!(r#"{{"z":{bit}}}"#)).join(",");
+    assert_eq!(all(&[1, 0xa1]), format!(r#"{{"n":1,"many":[{bits}]}}"#));
+    let sized = r#"{"n":2,"many":[{"z":{"a":161}},{"z":{"a":7}}]}"#;
+    assert_eq!(all(&[2, 0xa1, 7]), sized);
+}
+
+#[test]
+fn a_type_that_is_not_defined_is_read_from_a_whole_byte() {
+    let description = "meta: {id: t, ks-opaque-types: true, bit-endian: be}
+seq:
+  - {id: a, type: b3}
+  - {id: b, type: held}
+  - {id: c, type: b4}
+  - {id: d, type: byte, repeat: expr, repeat-expr: 2}
+types:
+  held: {seq: [{id: x, type: byte}, {id: y, type: b4}]}
+";
+    let library = Library::alone(import(description).unwrap());
+    let functions = Functions::new().with_type("byte", |_| {
+        Ok(Box::new(|bytes: &[u8]| match bytes.first() {
+            Some(byte) => Ok((1, Found::int(*byte))),
+            None => Err("there is no byte".into()),
+        }))
+    });
+    for engine in Engine::ALL {
+        let parser = Parser::new_with(&library, &[], engine, &functions).unwrap();
+        let data = parser.data(&[0xe0, 9, 0x5a, 7, 8]).unwrap().unwrap();
+        let expected = r#"{"a":7,"b":{"x":9,"y":5},"c":10,"d":[7,8]}"#;
+        assert_eq!((data.end, &*data.json), (5, expected), "{engine:?}");
+    }
+}
+
+#[test]
+fn where_bits_go_through_many_types_is_found_once_for_each() {
+    // Two of the next type in each, thirty types down: a billion ways. The
+    // last reads a bit when `n` is not 0.
+    let mut types = String::from("types:\n");
+    for at in 0..30 {
+        let next = format!("t{}", at + 1);
+        types += &format!("  t{at}: {{seq: [{{id: a, type: {next}, if: _root.n > {at}}}, ");
+        types += &format!("{{id: b, type: {next}, if: _root.n == {at}}}]}}\n");
+    }
+    types += "  t30: {seq: [{id: x, type: b1}]}\n";
+    let fields = "  - {id: n, type: u1}\n  - {id: t, type: t0}\n  - {id: y, type: b7}\n";
+    let data = read(&seq(fields, &types), &[29, 0b1000_0011]);
+    assert!(
+        data.contains(r#""x":true"#) && data.ends_with(r#""y":3}"#),
+        "{data}"
+    );
+    // Types that read one another, until a bit is 0.
+    let types = "types:\n  one: {seq: [{id: a, type: b1}, {id: more, type: two, if: a}]}\n  \
+                 two: {seq: [{id: b, type: b2}, {id: more, type: one, if: b > 0}]}\n";
+    let fields = "  - {id: t, type: one}\n  - {id: y, type: b3}\n  - {id: z, type: u1}\n";
+    // 1 01 1 00, then 101 over two bytes.
+    assert_eq!(
+        read(&seq(fields, types), &[0b1011_0010, 0b1100_0000, 7]),
+        r#"{"t":{"a":true,"more":{"b":1,"more":{"a":true,"more":{"b":0}}}},"y":5,"z":7}"#
+    );
+}
+
+#[test]
+fn an_element_that_shares_a_byte_is_not_read_again() {
+    // Where it starts in its byte is not kept.
+    let types = "types: {nibbles: {seq: [{id: x, type: b12}]}}\n";
+    let fields = "  - {id: n, type: u1}\n  - {id: l, type: nibbles, repeat: expr, \
+                  repeat-expr: 2}\n  - {id: y, type: u1, if: 'l[n].x == 291'}\n";
+    let data = read(&seq(fields, types), &[0, 0x12, 0x34, 0x56, 7]);
+    assert!(data.contains("bits/element read again"), "{data}");
+    // One that takes whole bytes is, where the first starts at one.
+    let whole = types.replace("b12", "b16");
+    let data = read(&seq(fields, &whole), &[1, 0x12, 0x34, 1, 0x23, 7]);
+    assert_eq!(data, r#"{"n":1,"l":[{"x":4660},{"x":291}],"y":7}"#);
+    let after = fields.replace("- {id: l", "- {id: b, type: b4}\n  - {id: l");
+    let data = read(&seq(&after, &whole), &[1, 0x12, 0x34, 1, 0x23, 7]);
+    assert!(data.contains("bits/element read again"), "{data}");
 }
 
 /// A type that is handed a number, which it gives back and decides with.

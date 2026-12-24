@@ -706,10 +706,8 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
     let y = |lines: &str| format!("  - id: y\n{lines}");
     let repeated = "    repeat: expr\n    repeat-expr: n\n";
     const EACH: &str = "t/x: bits/in a choice that each element makes";
-    const NOTHING: &str =
-        "t/y: bits/that end inside a byte before a repeated field that may read nothing";
-    const SHARED: &str = "t/y: bits/that end inside a byte of a shared stream";
-    const INTO: &str = "t/y: bits/that go on in another structure";
+    const LITTLE: &str =
+        "t/y: bits/that end inside a byte of a repeated structure that may take less than a byte";
     const AGAIN: &str = "t/z: bits/element read again from a place that a value decides";
     const LOWERED: &str = "lowered";
     let nibble = "  - id: x\n    type: b4\n";
@@ -756,20 +754,24 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
             format!("{choice}{}{repeated}", choice.replace("x\n", "y\n")),
             "t/y: bits/in a repeated choice that starts inside a byte",
         ),
-        // What is repeated and may read nothing does not say, from round to
-        // round, whether the byte was passed.
-        (format!("{nibble}{bytes}{repeated}"), NOTHING),
+        // What is repeated and may read nothing, or go on from the bits
+        // left, says from round to round how many are taken. Where a
+        // condition ends the rounds each must take a byte.
+        (format!("{nibble}{bytes}{repeated}"), LOWERED),
+        (
+            format!("{nibble}{bytes}    repeat: until\n    repeat-until: true\n"),
+            LITTLE,
+        ),
         (format!("{nibble}{bytes}"), LOWERED),
         (
             format!(
                 "{nibble}{}",
                 y(&format!("    type: half\n{repeated}{whole}"))
             ),
-            NOTHING,
+            LOWERED,
         ),
-        // A structure of the same stream that may start with bits: no
-        // match where a byte is unfinished, and refused where one always
-        // is.
+        // A structure of the same stream that may start with bits, or end
+        // inside a byte.
         (
             format!("{choice}{}", y(&format!("    type: half\n{whole}"))),
             LOWERED,
@@ -783,11 +785,8 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
         ),
         (
             format!("{nibble}{}", y(&format!("    type: half\n{whole}"))),
-            INTO,
+            LOWERED,
         ),
-        // A structure that may end inside a byte: no match where it does,
-        // and refused where it always does, unless what follows reads
-        // from a whole byte whatever happens.
         (y(&format!("    type: half\n{half}")), LOWERED),
         (y(&format!("    type: half\n    size: 1\n{half}")), LOWERED),
         (y(&format!("    type: half\n{whole}")), LOWERED),
@@ -803,7 +802,7 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
                 "    type: half\n{}",
                 half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 3")
             )),
-            SHARED,
+            LOWERED,
         ),
         (
             y(&format!(
@@ -817,7 +816,7 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
                 "    type: half\n  - id: z\n    type: u1\n    if: n == 1\n{}",
                 half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 3")
             )),
-            SHARED,
+            LOWERED,
         ),
         (
             y(&format!(
@@ -1098,11 +1097,10 @@ fn a_bit_field_reaches_into_a_ninth_byte() {
 }
 
 /// A structure read from the stream of the one that holds it: the bits left
-/// of a byte are dropped by the first thing it reads from whole bytes.
-/// Where bits would go on from one structure into another, there is no
-/// match.
+/// of a byte are dropped by the first thing it reads from whole bytes, and
+/// bits go on from one structure into another.
 #[test]
-fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
+fn structures_of_one_stream_go_on_from_the_bits_left() {
     let of = |seq: &str, types: &str| format!("meta:\n  id: t\nseq:\n{seq}types:\n{types}");
     let n = "  - id: n\n    type: u1\n";
     let sub = |seq: &str| format!("  sub:\n    seq:\n{seq}");
@@ -1116,7 +1114,7 @@ fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
         reads(&source, b"\xab\x07"),
         "2: a 0..1, s 1..2, x 1..2 {\"a\":10,\"s\":{\"x\":7}}"
     );
-    // It starts with bits: they would go on from the bits before.
+    // It starts with bits: they go on from the bits before.
     let source = of(
         &format!("{n}  - id: a\n    type: b4\n    if: n == 1\n  - id: s\n    type: sub\n"),
         &sub("      - id: h\n        type: b8\n"),
@@ -1125,7 +1123,10 @@ fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
         reads(&source, b"\0\x2a"),
         "2: n 0..1, s 1..2, h 1..2 {\"n\":0,\"s\":{\"h\":42}}"
     );
-    assert_eq!(reads(&source, b"\x01\xab\xcd"), "no match");
+    assert_eq!(
+        reads(&source, b"\x01\xab\xcd"),
+        "3: n 0..1, a 1..2, s 1..3, h 1..3 {\"n\":1,\"a\":10,\"s\":{\"h\":188}}"
+    );
     // It may end inside a byte, and bits follow.
     let half = sub("      - id: h\n        type: b4\n        if: _root.n == 1\n");
     let source = of(
@@ -1136,7 +1137,10 @@ fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
         reads(&source, b"\0\xab"),
         "2: n 0..1, s 1..1, y 1..2 {\"n\":0,\"s\":{},\"y\":10}"
     );
-    assert_eq!(reads(&source, b"\x01\xab"), "no match");
+    assert_eq!(
+        reads(&source, b"\x01\xab"),
+        "2: n 0..1, s 1..2, h 1..2, y 1..2 {\"n\":1,\"s\":{\"h\":10},\"y\":11}"
+    );
     // A byte follows: it drops what is left.
     let source = of(
         &format!("{n}  - id: s\n    type: sub\n  - id: y\n    type: u1\n"),
@@ -1156,7 +1160,7 @@ fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
         reads(&source, b"\xab\xcd"),
         "2: s 0..2, g 0..1, h 0..2, h 0..1, h 1..2, h 1..2 {\"s\":{\"g\":10,\"h\":[11,12,13]}}"
     );
-    // Each element of a repeated field ends with a whole byte.
+    // Elements that end with a whole byte or not.
     let pair = sub(
         "      - id: f\n        type: b1\n      - id: a\n        type: b7\n        if: f\n      \
          - id: b\n        type: b3\n        if: not f\n",
@@ -1167,7 +1171,14 @@ fn structures_of_one_stream_start_and_end_with_a_whole_byte() {
         "2: p 0..2, p 0..1, f 0..1, a 0..1, p 1..2, f 1..2, a 1..2 \
          {\"p\":[{\"f\":true,\"a\":1},{\"f\":true,\"a\":2}]}"
     );
-    assert_eq!(reads(&source, b"\x81\x01"), "no match");
+    // 1 0000001, 0 001, 0 010: the last ends the stream.
+    assert_eq!(
+        reads(&source, b"\x81\x12"),
+        "2: p 0..2, p 0..1, f 0..1, a 0..1, p 1..2, f 1..2, b 1..2, p 1..2, f 1..2, b 1..2 \
+         {\"p\":[{\"f\":true,\"a\":1},{\"f\":false,\"b\":1},{\"f\":false,\"b\":2}]}"
+    );
+    // Four bits are left, and a byte is asked for.
+    assert_eq!(reads(&source, b"\x81\x1f"), "no match");
 }
 
 /// An element of repeated bits that an expression names is found in the
