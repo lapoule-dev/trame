@@ -266,6 +266,7 @@ impl Source for Spans<'_> {
                 }
                 _ => unsupported("field that is not one of a run"),
             },
+            Reading::Means(_) => unsupported("piece of a text that has a meaning"),
             _ => unsupported("field that holds others"),
         }
     }
@@ -314,6 +315,7 @@ mod tests {
             enums: Vec::new(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         };
         let stream = |start: u64, read| Stream {
             start,

@@ -12,3 +12,7 @@ blake3 = { version = "1.8.9", features = ["pure"] }
 # Shift_JIS, as the Encoding Standard decodes it.
 encoding_rs = "0.8.44"
 trame-codec = { path = "../trame-codec" }
+
+[dev-dependencies]
+# Floats as they are written, to the bit.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

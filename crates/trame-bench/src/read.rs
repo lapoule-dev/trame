@@ -247,8 +247,22 @@ pub struct Row {
 /// a run decoded are given when a field is found in what they decode to and
 /// every byte of that is given: none of them alone is the byte of a field.
 pub fn given(parsed: &plan::Parsed) -> u64 {
-    let leaves = parsed.spans.iter().filter(|span| span.inside == 0);
-    let mut leaves: Vec<_> = leaves.map(|span| (span.start, span.end)).collect();
+    given_where(parsed, |_| false)
+}
+
+/// As [`given`], with the fields that are one value whatever they hold: a
+/// text that has escapes in it is given all its bytes.
+pub fn given_where(parsed: &plan::Parsed, one_value: impl Fn(u32) -> bool) -> u64 {
+    let mut leaves = Vec::new();
+    let mut spans = parsed.spans.iter();
+    while let Some(span) = spans.next() {
+        if span.inside == 0 {
+            leaves.push((span.start, span.end));
+        } else if one_value(span.field) {
+            leaves.push((span.start, span.end));
+            spans.nth(span.inside as usize - 1);
+        }
+    }
     leaves.sort_unstable();
     // The bytes of the file come before every stream, and a stream after
     // the one its bytes were decoded from: the last one first.
@@ -496,7 +510,7 @@ fn row(parsers: &Parsers, entry: &Entry, input: &[u8]) -> Row {
     let given = match &parsers.reference {
         Ok(parser) if reference.matches() && size <= DATA_LIMIT => {
             let parsed = parser.fields(input).ok().flatten();
-            parsed.map(|parsed| given(&parsed))
+            parsed.map(|parsed| given_where(&parsed, |field| parser.is_one_text(field)))
         }
         _ => None,
     };

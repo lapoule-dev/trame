@@ -219,6 +219,12 @@
 //! bytes and types that are text, and text is found in it or in a type it
 //! names: nothing that Kaitai's grammar says is one. A field that holds no
 //! name at all is read as text, not as a structure ([`Reading::Text`]).
+//! A piece that the description says the worth of ([`Meaning`]) is one
+//! field, with a name or without, whatever it is made of
+//! ([`Reading::Means`]). So is a type that a function reads, of which
+//! nothing says what it holds ([`Reading::Opaque`]). How a structure of text
+//! is given then is worked out once everything is written
+//! ([`Lowered::gathered`]): see `meanings`.
 //!
 //! A composite is a description used by its hash, which may be given
 //! types as well as values (`composite`). Each distinct list of types that
@@ -320,6 +326,7 @@ mod left_out;
 mod lists;
 mod lists_compared;
 mod made;
+mod meanings;
 mod names;
 mod numbers;
 mod once;
@@ -341,6 +348,7 @@ mod streams;
 mod strings;
 mod structures;
 mod text;
+mod tighten;
 mod unplaced;
 mod unsigned;
 mod until;
@@ -356,6 +364,7 @@ pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 pub use constants::MAX_WRITINGS;
 pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
+pub use meanings::Gathered;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
 pub(crate) use sizes::{Sizes, bytes_for};
@@ -363,7 +372,7 @@ pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;
 use crate::model::tree::Tree;
-use crate::model::{Library, Path, Type};
+use crate::model::{Library, Meaning, Path, Type};
 use crate::plan::build::call_into;
 use crate::plan::{Plan, Rule};
 use crate::prim::Order;
@@ -401,12 +410,16 @@ pub struct Lowered {
     /// aside because it needs another one that cannot be written has the
     /// refusals of that other, found in that other.
     pub why_unread: Vec<Vec<Unsupported>>,
+    /// The structures of text whose fields are not given one by one, each
+    /// as the field that it is, or `None` for the first.
+    pub gathered: BTreeMap<Option<u32>, Gathered>,
 }
 
 /// What a field of a plan is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// Its name in the structure that holds it.
+    /// Its name in the structure that holds it. It is empty for a piece of
+    /// text that has none and is worth something ([`Reading::Means`]).
     pub name: String,
     pub reading: Reading,
     /// The names of its values, as an index into [`Lowered::enums`].
@@ -449,6 +462,10 @@ pub enum Reading {
         encoding: Option<String>,
         cut: Cut,
     },
+    /// Text that is worth what the description says: the fields found
+    /// inside it are the pieces of a text that stand for something else,
+    /// or the values of a list or of a map.
+    Means(Meaning),
     /// No bytes: the mark that an instance read at a position was left
     /// out of this file, and why. It holds nothing and is not in the data.
     LeftOut(Missing),
@@ -627,6 +644,9 @@ fn settle(
             break;
         }
     }
+    if settled && !lowerer.is_stopped() {
+        lowerer.look_over();
+    }
     *work -= granted - lowerer.left;
     if let Some(at) = &lowerer.stopped {
         return Err(vec![out_of_work(at, granted)]);
@@ -767,6 +787,8 @@ struct Lowerer<'a> {
     unplaced: unplaced::Unplaced<'a>,
     /// What is known of how types start and end in a byte.
     bits: bits::Known,
+    /// How the structures of text are given: see `meanings`.
+    gathered: BTreeMap<Option<u32>, Gathered>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -859,6 +881,7 @@ impl<'a> Lowerer<'a> {
             unsigned: unsigned::Unsigned::default(),
             unplaced: unplaced::Unplaced::default(),
             bits: bits::Known::default(),
+            gathered: BTreeMap::new(),
         };
         // The types of every use of a composite are types like the others
         // from here on.
@@ -923,13 +946,23 @@ impl<'a> Lowerer<'a> {
         !self.changed
     }
 
-    fn finish(mut self) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+    /// What is said and refused once every rule is written.
+    fn look_over(&mut self) {
         self.refuse_endless();
         self.refuse_ahead_inside();
+        if self.refused.is_empty() {
+            self.settle_text();
+            self.gathered = self.gather();
+            if self.refused.is_empty() && !self.is_stopped() {
+                self.tighten();
+            }
+        }
+    }
+
+    fn finish(self) -> Result<(Lowered, Aside), Vec<Unsupported>> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
-        self.settle_text();
         let rules = self.rules.into_iter().flatten().collect();
         let fields = self.fields;
         let plan = Plan { rules, fields };
@@ -948,6 +981,7 @@ impl<'a> Lowerer<'a> {
             enums: self.enums,
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: self.gathered,
         };
         Ok((lowered, aside))
     }

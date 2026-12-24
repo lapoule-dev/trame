@@ -277,8 +277,11 @@ impl Made {
         };
         match self.found(&parsed, bytes, left) {
             Ok(found) => Ok((parsed.end, found)),
-            Err(Unwritten::Malformed(error)) => Err(gave_up(error)),
-            Err(Unwritten::TooMuch(error)) => Err(gave_up(error)),
+            Err(Unwritten::NoValue(error)) => {
+                let error = self.parser.no_value(&parsed, error);
+                Err(gave_up(format!("from where it starts, {error}")))
+            }
+            Err(error) => Err(gave_up(error)),
         }
     }
 

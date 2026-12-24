@@ -2,9 +2,10 @@
 //! whichever engine ran, those that its JSON is written from, and borrowed
 //! wherever nothing had to change.
 
-use trame_cli::{Engine, Failed, Found, Functions, Item, Kind, Parser};
+use trame_cli::{Engine, Failed, Found, Functions, Item, Kind, NoValue, Parser};
 use trame_core::contents::Malformed;
-use trame_core::model::Library;
+use trame_core::model::{Attr, Constant, Library, Meaning, Repeat, Text, Type, What};
+use trame_core::plan::ByteSet;
 use trame_ksy::import::import;
 
 fn library(source: &str) -> Library {
@@ -260,5 +261,206 @@ fn what_a_function_found_of_a_type_is_among_the_values() {
         let four = |item: Item| format!("{item:?}");
         assert_eq!(four(some("four")), "0.1f32");
         assert_eq!(root.get("four").map(four).as_deref(), Some("0.1f32"));
+    }
+}
+
+/// Words, then settings: `a,b,|x=1;y="p\q";z=[1,2,]`, where a backslash
+/// and `q` are a quote. A setting has no name, and a word has one.
+fn settings() -> Library {
+    let plain = |what: What| Attr::new(what);
+    let means = |what: What, meaning: Meaning| Attr {
+        means: Some(meaning),
+        ..Attr::new(what)
+    };
+    let named = |id: &str, attr: Attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let many = |attr: Attr| Attr {
+        repeat: Some(Repeat::Many { min: 0 }),
+        ..attr
+    };
+    let user = |name: &str| What::User {
+        path: vec![name.into()],
+        args: Vec::new(),
+    };
+    let run = |set: ByteSet| {
+        What::Text(Text::Run {
+            set,
+            min: 1,
+            max: None,
+        })
+    };
+    let lit = |text: &str| What::Magic(text.as_bytes().to_vec());
+    let choice = |alternatives: Vec<Attr>| What::Text(Text::Choice(alternatives));
+    let letters = || run(ByteSet::span(b'a', b'z'));
+    let of_numbers = ByteSet::span(b'0', b'9').and_bytes(b"e");
+    let number = || means(run(of_numbers), Meaning::Number { base: 10 });
+    let quote = Meaning::Is(Constant::Str("\"".into()));
+    let pieces = choice(vec![
+        plain(run(ByteSet::of(b"\\\"").inverted())),
+        means(lit("\\q"), quote),
+    ]);
+    let ty = |id: &str, seq: Vec<Attr>| Type {
+        id: id.into(),
+        seq,
+        ..Type::default()
+    };
+    let value = choice(vec![
+        number(),
+        plain(user("text")),
+        means(user("list"), Meaning::List),
+    ]);
+    let types = vec![
+        ty(
+            "word",
+            vec![named("word", plain(letters())), plain(lit(","))],
+        ),
+        ty(
+            "setting",
+            vec![
+                means(letters(), Meaning::Text),
+                plain(lit("=")),
+                plain(value),
+                plain(lit(";")),
+            ],
+        ),
+        ty(
+            "text",
+            vec![
+                plain(lit("\"")),
+                many(means(pieces, Meaning::Text)),
+                plain(lit("\"")),
+            ],
+        ),
+        ty("item", vec![number(), plain(lit(","))]),
+        ty(
+            "list",
+            vec![plain(lit("[")), many(plain(user("item"))), plain(lit("]"))],
+        ),
+    ];
+    let settings = Attr {
+        means: Some(Meaning::Map),
+        ..many(plain(user("setting")))
+    };
+    let seq = vec![
+        many(plain(user("word"))),
+        plain(lit("|")),
+        named("settings", settings),
+    ];
+    Library::alone(Type {
+        types,
+        ..ty("settings", seq)
+    })
+}
+
+#[test]
+fn a_text_is_the_values_it_writes_whichever_engine_ran() {
+    let input = br#"a,b,|x=1;y="p\q";z=[1,2e3,];"#;
+    let expected = r#"{"word":["a","b"],"settings":{"x":1,"y":"p\"","z":[1,2000]}}"#;
+    for engine in Engine::ALL {
+        let parser = Parser::new(&settings(), engine).unwrap();
+        let fields = parser.fields(input).unwrap().expect("no match");
+        let values = parser.values(input, &fields).unwrap();
+        assert_eq!(values.contents.to_json(), expected, "{engine:?}");
+        let z = values.contents.root().get("settings").unwrap().get("z");
+        assert_eq!(z.and_then(|z| z.nth(1)).unwrap().as_float(), Some(2000.0));
+        assert_eq!(parser.data(input).unwrap().unwrap().json, expected);
+    }
+}
+
+#[test]
+fn a_text_that_is_worth_nothing_says_where_it_is() {
+    for engine in Engine::ALL {
+        let parser = Parser::new(&settings(), engine).unwrap();
+        let failed = |input: &[u8]| {
+            let fields = parser.fields(input).unwrap().expect("no match");
+            let failed = parser.values(input, &fields).unwrap_err();
+            assert_eq!(parser.data(input).unwrap_err(), failed);
+            failed
+        };
+        let what = "a number too large for a float";
+        let nothing = |path: &str, at| {
+            let path = path.into();
+            Failed::NoValue(NoValue { path, at, what })
+        };
+        let alone = failed(b"a,|x=1;y=1e999;");
+        assert_eq!(alone, nothing("settings/value 1", 9));
+        let inside = failed(b"|x=[1,1e999,];");
+        assert_eq!(inside, nothing("settings/value 0/1", 6));
+        assert_eq!(
+            inside.to_string(),
+            "settings/value 0/1, at byte 6: a number too large for a float"
+        );
+        let text = failed(b"|x=\"\xff\";").to_string();
+        assert_eq!(text, "settings/value 0, at byte 4: text that is not UTF-8");
+    }
+}
+
+/// The same text, read as a type of another description: it is worth what it
+/// is worth alone, and when it is worth nothing that file has no data.
+#[test]
+fn a_text_is_a_type_of_another_description() {
+    let outer = "
+meta: {id: outer, ks-opaque-types: true}
+seq: [{id: n, type: u1}, {id: text, type: settings, size-eos: true}]
+";
+    for engine in Engine::ALL {
+        let text = Parser::new(&settings(), engine).unwrap();
+        let functions = Functions::new().with_type("settings", text.into_type());
+        let parser = Parser::new_with(&library(outer), &[], engine, &functions).unwrap();
+        let input = b"\x05a,|x=1;y=\"p\\q\";z=[2e3,];";
+        let fields = parser.fields(input).unwrap().expect("no match");
+        let values = parser.values(input, &fields).unwrap();
+        assert_eq!(
+            values.contents.to_json(),
+            r#"{"n":5,"text":{"word":["a"],"settings":{"x":1,"y":"p\"","z":[2000]}}}"#
+        );
+        let failed = parser.data(b"\x05a,|x=1;y=1e999;").unwrap_err().to_string();
+        let why = "from where it starts, settings/value 1, at byte 9: \
+                   a number too large for a float";
+        assert!(failed.contains(why), "{failed}");
+    }
+}
+
+/// A type that a function reads is a value of a text, with a name or not.
+#[test]
+fn a_type_without_a_name_is_a_value_of_a_text() {
+    let user = |name: &str| What::User {
+        path: vec![name.into()],
+        args: Vec::new(),
+    };
+    let end = What::Text(Text::Run {
+        set: ByteSet::of(b";"),
+        min: 1,
+        max: None,
+    });
+    let only = Type {
+        id: "only".into(),
+        seq: vec![Attr::new(user("digit")), Attr::new(end)],
+        ..Type::default()
+    };
+    let text = Library::alone(Type {
+        id: "text".into(),
+        seq: vec![Attr {
+            id: Some("a".into()),
+            ..Attr::new(user("only"))
+        }],
+        types: vec![only],
+        opaque_types: true,
+        ..Type::default()
+    });
+    let digit = |bytes: &[u8]| match bytes.first() {
+        Some(byte @ b'0'..=b'9') => Ok((1, Found::int(byte - b'0'))),
+        _ => Err("no digit".to_string()),
+    };
+    let functions = Functions::new().with_type("digit", move |_| Ok(Box::new(digit)));
+    for engine in Engine::ALL {
+        let parser = Parser::new_with(&text, &[], engine, &functions).unwrap();
+        let fields = parser.fields(b"7;").unwrap().expect("no match");
+        let values = parser.values(b"7;", &fields).unwrap();
+        assert_eq!(values.contents.to_json(), r#"{"a":7}"#);
+        let why = parser.explain(b"x;").unwrap().unwrap().to_string();
+        assert!(why.contains("in a/value: "), "{why}");
     }
 }

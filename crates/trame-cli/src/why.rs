@@ -11,6 +11,7 @@ use std::fmt::{self, Write};
 use std::ops::Range;
 
 use trame_core::lower::{Lowered, Reading};
+use trame_core::model::Meaning;
 use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unmade};
 
 /// The most bytes of a constant that are written out.
@@ -114,10 +115,13 @@ impl fmt::Display for Why {
     }
 }
 
-/// The path of a field, from the fields that lead to it.
+/// The path of a field, from the fields that lead to it. An element is its
+/// number, and so are the keys and the values of a map that a text writes,
+/// each by its pair. Any other piece of a text that has no name is what it
+/// is worth.
 pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
     let mut path = Vec::new();
-    let mut in_array = false;
+    let mut held: Option<&Reading> = None;
     for step in steps {
         let field = &lowered.fields[step.field as usize];
         // What was found of a type is no other field than the one that it
@@ -125,13 +129,31 @@ pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
         if field.reading == Reading::Found {
             break;
         }
-        path.push(match in_array {
-            true => step.nth.to_string(),
-            false => field.name.clone(),
+        let nth = step.nth;
+        path.push(match (held, &field.reading) {
+            (Some(Reading::Array | Reading::Means(Meaning::List)), _) => nth.to_string(),
+            (Some(Reading::Means(Meaning::Map)), _) => {
+                format!("{} {}", ["key", "value"][nth % 2], nth / 2)
+            }
+            (_, Reading::Means(meaning)) if field.name.is_empty() => word(meaning).to_string(),
+            (_, Reading::Opaque) if field.name.is_empty() => "value".into(),
+            _ => field.name.clone(),
         });
-        in_array = field.reading == Reading::Array;
+        held = Some(&field.reading);
     }
     path.join("/")
+}
+
+/// What a piece of a text is called when it has no name.
+fn word(meaning: &Meaning) -> &'static str {
+    match meaning {
+        Meaning::Is(_) => "constant",
+        Meaning::Number { .. } => "number",
+        Meaning::Text => "text",
+        Meaning::Char => "character",
+        Meaning::List => "list",
+        Meaning::Map => "map",
+    }
 }
 
 fn bytes(count: u64) -> String {
@@ -318,6 +340,7 @@ mod tests {
             enums: Vec::new(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         };
         let read = Read {
             bytes: input,
@@ -514,6 +537,7 @@ mod tests {
             enums: Vec::new(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         };
         let explained = |zip: &[u8]| {
             let (answer, stopped) = trame_core::plan::run_explained(&lowered.plan, zip);
@@ -566,6 +590,7 @@ mod tests {
             enums: Vec::new(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         };
         let told = |plan: &Plan| {
             let stopped = run_explained(plan, b".WARP.").1.unwrap();
@@ -638,6 +663,7 @@ mod tests {
             enums: Vec::new(),
             unread: Vec::new(),
             why_unread: Vec::new(),
+            gathered: Default::default(),
         };
         let why = Why::new(&lowered, &stopped, b".WARP.");
         assert_eq!((why.at, why.decoded, why.made), (2, None, true));

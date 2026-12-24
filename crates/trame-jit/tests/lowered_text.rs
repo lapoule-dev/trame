@@ -10,6 +10,7 @@ mod text_inputs;
 
 use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
 use text_inputs::{yaml_known, yaml_made};
+use trame_core::contents::Unwritten;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Library, known};
@@ -75,9 +76,13 @@ impl Both {
             return;
         };
         let compiled = self.program.run(input).unwrap().expect("a match");
-        let data = json(&self.lowered, &reference, input).unwrap();
-        assert_eq!(json(&self.lowered, &compiled, input).unwrap(), data);
-        assert!(data.len() > 1, "{data}");
+        // Half a character of UTF-16 alone is of the syntax, and no text.
+        let data = json(&self.lowered, &reference, input);
+        assert_eq!(json(&self.lowered, &compiled, input), data);
+        match data {
+            Ok(data) => assert!(!data.is_empty()),
+            Err(why) => assert!(matches!(why, Unwritten::NoValue(_)), "{why}"),
+        }
     }
 }
 
@@ -112,7 +117,7 @@ fn both_engines_read_yaml_from_the_model_alike() {
     for input in [yaml_known(), written.to_vec(), yaml_made(12, 100)].concat() {
         both.agree_around(&input, b" -:\n#'\"\t");
     }
-    assert_eq!((both.matched, both.not), (31_746, 27_270));
+    assert_eq!((both.matched, both.not), (28_697, 30_319));
 }
 
 #[test]

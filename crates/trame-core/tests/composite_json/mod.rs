@@ -11,13 +11,6 @@ fn plain(what: What) -> Attr {
     Attr::new(what)
 }
 
-fn named(id: &str, what: What) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..Attr::new(what)
-    }
-}
-
 fn user(name: &str) -> What {
     What::User {
         path: vec![name.into()],
@@ -25,7 +18,8 @@ fn user(name: &str) -> What {
     }
 }
 
-/// Something, then as many more as there are commas.
+/// Something, then as many more as there are commas. Nothing of it has a
+/// name: what it holds is what the map or the list around it is made of.
 fn held() -> Type {
     let ws = || {
         plain(What::Text(Text::Run {
@@ -35,20 +29,15 @@ fn held() -> Type {
         }))
     };
     let one = || What::TypeParam("one".into());
-    let next = vec![
-        ws(),
-        plain(What::Magic(b",".to_vec())),
-        ws(),
-        named("next", one()),
-    ];
+    let next = vec![ws(), plain(What::Magic(b",".to_vec())), ws(), plain(one())];
     let others = Attr {
         repeat: Some(Repeat::Many { min: 0 }),
-        ..named("others", user("next"))
+        ..plain(user("next"))
     };
     Type {
         id: "held".into(),
         type_params: vec!["one".into()],
-        seq: vec![named("first", one()), others],
+        seq: vec![plain(one()), others],
         types: vec![Type {
             id: "next".into(),
             seq: next,
@@ -72,8 +61,8 @@ pub fn json_with_a_composite() -> Library {
     for (some, one) in [("members", "member"), ("items", "value")] {
         let ty = json.types.iter_mut().find(|ty| ty.id == some);
         let ty = ty.expect("the model names what an object and an array hold");
-        let ids: Vec<_> = ty.seq.iter().map(|attr| attr.id.as_deref()).collect();
-        assert_eq!(ids[..2], [Some("first"), Some("others")]);
+        assert_eq!(ty.seq[0], plain(user(one)));
+        assert!(matches!(ty.seq[1].repeat, Some(Repeat::Many { min: 0 })));
         let composite = What::Composite {
             hash,
             args: Vec::new(),

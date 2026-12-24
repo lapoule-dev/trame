@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use trame_core::computed::Known;
 use trame_core::found::Found;
-use trame_core::json::{json, with_computed};
+use trame_core::json::{Unwritten, json, with_computed};
 use trame_core::lower::{Lowered, Reading, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::model::hash::Hashes;
@@ -777,7 +777,10 @@ fn what_was_found_is_only_written_in_the_field_of_its_type() {
     let written = |change: &dyn Fn(&mut Vec<Span>)| {
         let mut parsed = parsed.clone();
         change(&mut parsed.spans);
-        json(&lowered, &parsed, &input).map_err(|error| (error.span, error.what))
+        json(&lowered, &parsed, &input).map_err(|why| match why {
+            Unwritten::Malformed(error) => (error.span, error.what),
+            other => panic!("{other}"),
+        })
     };
     assert!(written(&|_| ()).is_ok());
     let not_found = "not what was found of a type";

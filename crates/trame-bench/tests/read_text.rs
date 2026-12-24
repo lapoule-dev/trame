@@ -111,8 +111,8 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
          - Files named: 8\n- Types: 3\n"
     );
     assert!(ran.out.starts_with(&start), "{}", ran.out);
-    // What is given to a field is what the structure names: in the first
-    // file two keys, a number, a literal, a string, and the end of an
+    // What is given to a field is what is worth something: in the first file
+    // two keys, a number, a literal, a string without its quotes, and an
     // object that holds nothing.
     for line in [
         "| Read whole | 4 | 4 |",
@@ -124,14 +124,14 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
         "- Read whole by both: 4 with no instance left out, 0 with instances left out",
         "- Data: 4 same, 0 differ, 0 not written, 0 over 1 MiB",
         "- Explained whole: 1 of 4 files that match and are at most 1 MiB",
-        "- Bytes given to a field, in those files: 45 of 84",
-        "| `text/json` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 0 | 15 of 33 |",
-        "| `text/yaml` | 2 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 14 of 31 |",
+        "- Bytes given to a field, in those files: 32 of 84",
+        "| `text/json` | 3 | 1 | 0 | 2 | 0 | 0 | 0 | 0 | 10 of 33 |",
+        "| `text/yaml` | 2 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 6 of 31 |",
         "| `text/plain` | 3 | 2 | 0 | 1 | 0 | 0 | 0 | 1 | 16 of 20 |",
-        "| `text/json` | `a.json` | 33 | whole | whole | yes | same | 15 |",
+        "| `text/json` | `a.json` | 33 | whole | whole | yes | same | 10 |",
         "| `text/json` | `comma.json` | 4 | no match | no match | yes | - | - |",
         "| `text/json` | `two.json` | 16 | no match | no match | yes | - | - |",
-        "| `text/yaml` | `a.yaml` | 31 | whole | whole | yes | same | 14 |",
+        "| `text/yaml` | `a.yaml` | 31 | whole | whole | yes | same | 6 |",
         "| `text/yaml` | `flow.yaml` | 10 | no match | no match | yes | - | - |",
         "| `text/plain` | `a.txt` | 20 | whole | whole | yes | same | 16 |",
         "| `text/plain` | `caf\u{e9}.txt` | 6 | no match | no match | yes | - | - |",
@@ -141,15 +141,29 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
     }
     // Where each file that is not the text stops being it.
     for (file, at) in [
-        ("`text/json` | `comma.json`", "at byte 3, in value/array/"),
-        ("`text/json` | `two.json`", "at byte 8, after value: "),
-        ("`text/yaml` | `flow.yaml`", "at byte 3, in map/value: "),
+        (
+            "`text/json` | `comma.json`",
+            "at byte 3, in list, after list/0: the byte 5d is not one of [22 ",
+        ),
+        ("`text/json` | `two.json`", "at byte 8, after map: "),
+        (
+            "`text/yaml` | `flow.yaml`",
+            "at byte 3, in map, after map/key 0: ",
+        ),
         ("`text/plain` | `caf\u{e9}.txt`", "at byte 3, in lines/0, "),
     ] {
         let start = format!("| {file} | {at}");
         let stopped = ran.out.lines().filter(|one| one.starts_with(&start));
         assert_eq!(stopped.count(), 1, "{start}\n{}", ran.out);
     }
+}
+
+#[test]
+fn a_string_with_escapes_is_given_all_its_bytes() {
+    // Two letters, an escape of two bytes and one of six: one string.
+    let files: [(&str, &str, &[u8]); 1] = [("text/json", "a", br#"["ab\n\u00e9", 7]"#)];
+    let rows = fixture("escapes", &files).rows();
+    assert_eq!((&rows[0].data, rows[0].given), (&Data::Same, Some(11)));
 }
 
 #[test]
@@ -233,17 +247,12 @@ fn the_structures_are_those_of_the_model_and_each_engine_reads_with_its_own() {
     let all = known::all();
     let nowhere = Path::new(env!("CARGO_TARGET_TMPDIR")).join("text-no-descriptions");
     for (kind, name, input, data) in [
-        (
-            "text/json",
-            "json",
-            &b"[-0.5e3, null]"[..],
-            r#"{"value":{"array":{"items":{"first":{"number":"-0.5e3"},"others":[{"next":{"literal":"null"}}]}}}}"#,
-        ),
+        ("text/json", "json", &b"[-0.5e3, null]"[..], "[-500,null]"),
         (
             "text/yaml",
             "yaml",
             b"a:\n    b: 'c'\n",
-            r#"{"map":{"key":"a","map":{"key":"b","value":"'c'"}}}"#,
+            r#"{"a":{"b":"c"}}"#,
         ),
         (
             "text/plain",
@@ -307,7 +316,7 @@ fn text_nested_deeper_than_an_engine_goes_is_given_up_on_and_no_crash() {
     let rows = fixture.rows();
     let gave_up = Outcome::GaveUp(plan::Error::TooDeep.to_string());
     assert_eq!(rows[0].reference, Outcome::Whole);
-    assert_eq!((&rows[0].data, rows[0].given), (&Data::Same, Some(1)));
+    assert_eq!((&rows[0].data, rows[0].given), (&Data::Same, Some(2)));
     for row in &rows[1..] {
         assert_eq!((&row.reference, &row.compiled), (&gave_up, &gave_up));
         assert_eq!(row.agree(), Some(true));
@@ -358,14 +367,11 @@ fn the_text_of_the_corpus_is_read_the_same_by_both_engines() {
     // Read whole, and how many bytes are those of a field.
     for (path, given) in [
         ("json.json", 1),
-        (
-            "autotest/ogr/data/geojson/featurecollection_point.json",
-            104,
-        ),
-        ("tests/conformance/data/NoData/NoData-pad.json", 225),
+        ("autotest/ogr/data/geojson/featurecollection_point.json", 84),
+        ("tests/conformance/data/NoData/NoData-pad.json", 173),
         ("README.privsep", 8008),
         ("README.dns", 1568),
-        (".github/workflows/ci.yml", 1158),
+        (".github/workflows/ci.yml", 960),
     ] {
         let row = of(path);
         assert_eq!(
