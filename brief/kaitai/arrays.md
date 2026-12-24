@@ -123,8 +123,17 @@ time.
   worked out later, is refused by name: a plan would hand it the array as it
   was so far.
 - A value that a structure computes from a field read after it is written where
-  it is asked for, when it is made of constants, parameters and fields of one
-  value. Made of an array, a stream or what is under an `if`, it is refused.
+  it is asked for (`lower/awaited.rs`), when what it is made of no longer
+  changes by then: constants, parameters, fields, instances that another
+  structure keeps, and arrays that are known to be read to their end. A stream
+  moves: a value made of where it stands is refused.
+- Asked of an element, or of what is under an `if`, it is written with what has
+  to hold for the structure to be there, and is no match where that does not. An
+  instance under an `if` is written as a hidden instance of whoever asks. A
+  negative place is no match, where Python counts from the last.
+- What is written out has at most `MAX_PARTS` parts, 65 536, all together: a
+  value that doubles eight times over is read, and one that does so twelve
+  times is refused by name. A test holds both.
 - `_parent` of a first type that is inside itself is given where its own
   description reads it there; asked of the outermost one, it is no match. A
   root that nothing reads inside itself stays refused.
