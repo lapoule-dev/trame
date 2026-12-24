@@ -522,6 +522,102 @@ fn an_element_that_shares_a_byte_is_not_read_again() {
     assert!(data.contains("bits/element read again"), "{data}");
 }
 
+/// An instance with no position is read where its stream stands when it is
+/// first asked for.
+#[test]
+fn instances_that_one_field_asks_for_are_read_in_the_order_it_asks() {
+    let instances = "instances: {w: {type: u1}, x: {type: u1}, v: {value: x - 1}}\n\
+                     types: {p: {params: [{id: q, type: u1}, {id: k, type: u1}], \
+                     seq: [{id: r, type: u1, if: q < k}]}}\n";
+    for (keys, input, data) in [
+        ("type: u1, if: w - x == 1", [5, 4, 9], (r#""a":9,"#, 5, 4)),
+        ("type: u1, if: x - w == 1", [5, 4, 9], (r#""a":9,"#, 4, 5)),
+        ("type: u1, if: x - w == 1", [4, 5, 9], ("", 5, 4)),
+        // Through a value, and what is asked twice is read once.
+        (
+            "type: u1, if: v * w == x * 2",
+            [3, 3, 9],
+            (r#""a":9,"#, 3, 3),
+        ),
+        ("size: x - w", [2, 1, 9], (r#""a":"09","#, 1, 2)),
+        ("type: 'p(x, w)'", [4, 5, 9], (r#""a":{"r":9},"#, 5, 4)),
+        ("type: 'p(w, x)'", [4, 5, 9], (r#""a":{"r":9},"#, 4, 5)),
+    ] {
+        let source = seq(&format!("  - {{id: a, {keys}}}\n"), instances);
+        let (a, w, x) = data;
+        let data = format!(r#"{{{a}"w":{w},"x":{x},"v":{}}}"#, x - 1);
+        assert_eq!(read(&source, &input), data, "{keys}");
+    }
+    // What chooses the order of bytes asks before the first field.
+    let source = "meta: {id: t, endian: {switch-on: x, cases: {1: be, _: le}}}\n\
+                  seq: [{id: a, type: u2, if: w == 2}]\n\
+                  instances: {w: {type: u1}, x: {type: u1}}\n";
+    assert_eq!(read(source, &[1, 2, 0, 3]), r#"{"a":3,"w":2,"x":1}"#);
+}
+
+#[test]
+fn an_instance_with_no_position_passes_part_of_a_byte() {
+    // After the sequence, and each after the other.
+    let instances = "instances: {w: {type: u1}, x: {type: b3}, y: {type: u1}}\n";
+    assert_eq!(
+        read(
+            &seq("  - {id: n, type: b3}\n", instances),
+            &[0x2f, 5, 0x40, 7]
+        ),
+        r#"{"n":1,"w":5,"x":2,"y":7}"#
+    );
+    // Before a field that starts at a whole byte.
+    let fields = "  - {id: n, type: b3}\n  - {id: s, size: w}\n  - {id: m, type: b4}\n";
+    let instances = "instances: {w: {type: u1}}\n";
+    assert_eq!(
+        read(&seq(fields, instances), &[0x2f, 2, 5, 6, 0x70]),
+        r#"{"n":1,"s":"0506","m":7,"w":2}"#
+    );
+    let bits = instances.replace("u1", "b3");
+    assert_eq!(
+        read(
+            &seq(&fields.replace("b3", "u1"), &bits),
+            &[1, 0x5f, 5, 6, 0x70]
+        ),
+        r#"{"n":1,"s":"0506","m":7,"w":2}"#
+    );
+}
+
+/// A file that is read whole has the instances of what a field holds before
+/// those of the structure that has the field.
+#[test]
+fn the_last_structure_of_a_stream_has_instances_after_it() {
+    let s = "s: {seq: [{id: k, type: u1}], instances: {w: {type: u1}, x: {type: u1}}}";
+    let types = format!("types:\n  {s}\n  q: {{seq: [{{id: v, type: b3}}, {{id: b, type: s}}]}}\n");
+    let of = |field: &str, keys: &str, input: &[u8]| {
+        let fields = format!("  - {{id: n, type: u1}}\n  - {{id: a, {field}}}\n");
+        read(&seq(&fields, &format!("{keys}{types}")), input)
+    };
+    let input = [1, 2, 3, 4, 5];
+    assert_eq!(
+        of("type: s", "", &input),
+        r#"{"n":1,"a":{"k":2,"w":3,"x":4}}"#
+    );
+    // Through another type, or a choice of both, and there or not.
+    let inner = r#"{"n":1,"a":{"v":0,"b":{"k":3,"w":4,"x":5}}}"#;
+    assert_eq!(of("type: q", "", &input), inner);
+    let choice = "type: {switch-on: n, cases: {1: q, _: s}}";
+    assert_eq!(of(choice, "", &input), inner);
+    let data = r#"{"n":2,"a":{"k":2,"w":3,"x":4}}"#;
+    assert_eq!(of(choice, "", &[2, 2, 3, 4, 5]), data);
+    assert_eq!(of("type: s, if: n == 1", "", &[2, 2, 3, 4]), r#"{"n":2}"#);
+    // The structure that has the field asks for them later.
+    let keys = "instances: {far: {pos: a.w, type: u1}, sum: {value: a.x + 1}}\n";
+    assert_eq!(
+        of("type: s", keys, &[1, 2, 0, 4, 5]),
+        r#"{"n":1,"a":{"k":2,"w":0,"x":4},"far":1,"sum":5}"#
+    );
+    // Where the stream then stands is not said, and nothing else is.
+    let keys = "instances: {far: {pos: _io.pos - 1, type: u1}, pos: {value: _io.pos}}\n";
+    let data = r#"{"n":1,"a":{"k":2,"w":3,"x":4}}"#;
+    assert_eq!(of("type: s", keys, &input), data);
+}
+
 /// A type that is handed a number, which it gives back and decides with.
 const TOLD: &str = "types:
   at:

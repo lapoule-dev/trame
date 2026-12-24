@@ -625,6 +625,13 @@ impl<'a> Lowerer<'a> {
         known[&first]
     }
 
+    /// Whether a field may start inside a byte, in a type that starts at a
+    /// whole one.
+    pub(super) fn starts_inside(&self, ty: usize, field: usize) -> bool {
+        let stands = self.stands(ty, None);
+        stands.get(field).is_some_and(|bits| bits.before.inside())
+    }
+
     /// Whether the sequence of a type may end inside a byte.
     pub(super) fn ends_inside_a_byte(&self, ty: usize) -> bool {
         self.ends_at(ty, Taken::NONE).inside()
@@ -632,7 +639,7 @@ impl<'a> Lowerer<'a> {
 
     /// Whether an attribute reads from a whole byte whatever happens: the
     /// field before it may then leave the plan after the byte it ends in.
-    fn closes(&self, ty: usize, attr: &Attr) -> bool {
+    pub(super) fn closes(&self, ty: usize, attr: &Attr) -> bool {
         self.starts(ty, attr, &mut Vec::new()) == Start::Whole
     }
 

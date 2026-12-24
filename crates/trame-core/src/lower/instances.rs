@@ -103,7 +103,11 @@ impl Lowerer<'_> {
         // Kaitai goes to where an instance is when an expression first
         // names it, and a stream that moves forgets the byte it had not
         // finished: when that happens cannot be said here.
-        if scope.bits.is_some_and(|bits| bits.before.inside()) {
+        // One with no position goes nowhere: it is read after the byte,
+        // which the field was to pass.
+        let turn = self.turn(scope, index);
+        let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
+        if !in_line && scope.bits.is_some_and(|bits| bits.before.inside()) {
             self.refuse(scope, "bits/before an instance that an expression needs");
         }
         // An instance starts at a whole byte, and nothing goes on after it.
@@ -122,7 +126,6 @@ impl Lowerer<'_> {
             }
             None => None,
         };
-        let turn = self.turn(scope, index);
         let path = &self.nodes[scope.ty].path;
         // The instance is written from the same rule, and as if nothing
         // else was being written.

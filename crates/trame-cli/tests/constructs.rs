@@ -1441,6 +1441,20 @@ const WHOLES: &[Whole] = &[
         given: ("z2", "121"),
     },
     Whole {
+        name: "instances after the last structure",
+        seq: "  - {id: z, type: p}\n",
+        types: "  p: {seq: [{id: a, type: b4}], instances: {w: {type: u1}, x: {size: 2}}}\n",
+        instances: "",
+        given: ("z", r#"{"a":7,"w":121,"x":"7877"}"#),
+    },
+    Whole {
+        name: "two instances asked for by one field",
+        seq: "  - {id: z, size: x - w}\n",
+        types: "",
+        instances: "  w: {type: u1}\n  x: {type: u1}\n",
+        given: ("z", "\"78\""),
+    },
+    Whole {
         name: "bits after a structure",
         seq: "  - {id: x, type: p}\n  - {id: z, type: b4}\n",
         types: "  p: {seq: [{id: a, type: b12}]}\n",

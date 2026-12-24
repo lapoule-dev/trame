@@ -977,6 +977,7 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
     let elsewhere = said(", asked for where its stream may be elsewhere");
     let perhaps = said(", asked for by a field that may not ask");
     let whose = said(", beside an expression that asks where a stream is");
+    let moved = "expr/where a stream stands after an instance with no position";
     let several = said(", one of several and asked for by an expression");
     for (body, expected) in [
         // It is known: nothing is refused.
@@ -984,27 +985,59 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
             "seq: [{id: n, type: u1}]\ninstances: {w: {type: u1}}",
             String::new(),
         ),
-        // The structure is read in the stream of the first type, which
-        // goes on after it.
+        // The structure is the last read of the stream of the first type,
+        // or something follows it there.
         (
             "seq: [{id: a, type: s}]\ntypes: {s: {instances: {w: {type: u1}}}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: a, type: s}, {id: n, type: u1}]\n\
+             types: {s: {instances: {w: {type: u1}}}}",
             format!("t::s/w: {shared}"),
+        ),
+        (
+            "seq: [{id: a, type: s, repeat: expr, repeat-expr: 1}]\n\
+             types: {s: {instances: {w: {type: u1}}}}",
+            format!("t::s/w: {shared}"),
+        ),
+        // The instances of what a type holds are read before its own, which
+        // start where the last of them ends.
+        (
+            "seq: [{id: a, type: s}]\ninstances: {w: {type: u1}}\n\
+             types: {s: {instances: {x: {type: u1}}}}",
+            format!("t/w: {beside}"),
+        ),
+        (
+            "seq: [{id: a, type: {switch-on: 1, cases: {1: r}}}, {id: b, type: s}]\n\
+             types: {s: {instances: {w: {type: u1}}}, r: {instances: {x: {type: u1}}}}",
+            format!("t::r/x: {shared}; t::s/w: {beside}"),
         ),
         (
             "instances: {w: {type: u1}, a: {pos: 0, type: s}}\n\
              types: {s: {instances: {w: {type: u1}}}}",
             format!("t/w: {beside}; t::s/w: {shared}"),
         ),
+        // What starts with bits after part of a byte.
         (
-            "seq: [{id: n, type: b3}]\ninstances: {w: {type: u1}}",
+            "seq: [{id: n, type: b3}]\ninstances: {w: {type: b5}}",
             format!("t/w: {in_a_byte}"),
         ),
         (
-            "seq: [{id: n, type: u1}]\ninstances: {w: {type: b3}, x: {type: u1}}",
+            "seq: [{id: n, type: b3}]\ninstances: {w: {type: u1, if: n == 1}, x: {type: b3}}",
             format!("t/w: {in_a_byte}; t/x: {in_a_byte}"),
         ),
         (
-            "seq: [{id: n, type: u1}]\ninstances: {w: {type: u1}, x: {pos: 0, size: w}}",
+            "seq: [{id: n, type: u1}]\ninstances: {w: {type: b3}, x: {type: b5}}",
+            format!("t/w: {in_a_byte}; t/x: {in_a_byte}"),
+        ),
+        (
+            "seq: [{id: n, type: b4}, {id: a, type: s}]\n\
+             types: {s: {seq: [{id: k, type: b4}], instances: {w: {type: u1, if: k == 1}}}}",
+            format!("t::s/w: {in_a_byte}"),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\ninstances: {x: {pos: 0, size: w}, w: {type: u1}}",
             format!("t/w: {elsewhere}"),
         ),
         (
@@ -1057,19 +1090,42 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
             format!("t/w: {in_a_byte}"),
         ),
         (
-            "seq: [{id: n, type: u1}]\n\
-             instances: {w: {type: u1}, x: {pos: _io.pos, type: u1}}",
-            format!("t/w: {whose}"),
-        ),
-        (
-            "seq: [{id: n, type: u1}]\n\
-             instances: {w: {type: u1}, x: {type: u1}, y: {pos: x, type: u1}}",
-            format!("t/w: {several}; t/x: {several}"),
+            "seq: [{id: n, type: b3}, {id: m, type: b5, if: w == 1}]\n\
+             instances: {w: {type: u1}}",
+            format!("t/m: bits/before an instance that an expression needs; t/w: {in_a_byte}"),
         ),
         (
             "seq: [{id: n, type: u1, if: w == x}]\n\
-             instances: {w: {type: u1}, x: {type: u1}}",
+             instances: {w: {type: b3}, x: {type: b3}}",
+            format!("t/w: {in_a_byte}; t/x: {in_a_byte}"),
+        ),
+        // `x` is not where the sequence ended.
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {w: {type: u1}, x: {pos: _io.pos, type: u1}}",
+            format!("t/x: {moved}"),
+        ),
+        (
+            "seq: [{id: a, type: s}]\ninstances: {x: {type: u1, pos: 0, if: _io.eof}}\n\
+             types: {s: {instances: {w: {type: u1}}}}",
+            format!("t/x: {moved}"),
+        ),
+        (
+            "seq: [{id: a, type: s, size: 2}]\ninstances: {w: {type: u1}}\n\
+             types: {s: {instances: {x: {pos: _parent._io.pos, type: u1}}}}",
+            format!("t/w: {whose}"),
+        ),
+        // `y` asks for the second first.
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {y: {pos: x, type: u1}, w: {type: u1}, x: {type: u1}}",
             format!("t/w: {several}; t/x: {several}"),
+        ),
+        // One is asked for, and the other perhaps.
+        (
+            "seq: [{id: n, type: u1, if: w == 1 or x == 1}]\n\
+             instances: {w: {type: u1}, x: {type: u1}}",
+            format!("t/x: {perhaps}"),
         ),
     ] {
         assert_eq!(of(body), expected, "{body}");
