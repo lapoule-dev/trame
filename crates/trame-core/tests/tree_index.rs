@@ -24,7 +24,7 @@ use trame_core::lower::lower;
 use trame_core::model::check::{Fault, Step, Wrong, faults};
 use trame_core::model::deps::{Deps, Place};
 use trame_core::model::hash::Hashes;
-use trame_core::model::tree::Tree;
+use trame_core::model::tree::{MAX_LOOKED_FROM, Tree};
 use trame_core::model::{
     Attr, Codec, Extent, Layer, Level, Library, Number, Size, Text, Type, What,
 };
@@ -75,43 +75,46 @@ fn beside(count: usize, read: impl Fn(usize) -> String) -> Library {
     Library::alone(named("r", (0..count).map(one).collect()))
 }
 
-// The lookup as it was.
+// The lookup, written as its rule is said.
 
 /// The type a path names, every name compared one by one in the order the
-/// types are written: what the tree did before it kept them sorted. After
-/// an empty name they are looked up from the first type of the description.
+/// types are written, with nothing kept of what was looked at. After an
+/// empty name they are looked up from the first type of the description.
 fn one_by_one(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
     let nodes = tree.nodes();
-    let (from, path) = match path {
+    match path {
         [top, names @ ..] if top.is_empty() && !names.is_empty() => {
-            (tree.roots()[nodes[from].file], names)
+            outwards(library, tree, tree.roots()[nodes[from].file], names)
         }
-        names => (from, names),
-    };
+        names => outwards(library, tree, from, names),
+    }
+}
+
+fn outwards(library: &Library, tree: &Tree, from: usize, path: &[String]) -> Option<usize> {
+    let nodes = tree.nodes();
     let (first, rest) = path.split_first()?;
-    let named = |among: &[usize], name: &String| {
-        let is = |&&node: &&usize| nodes[node].ty.id == *name;
+    let named = |among: &[usize]| {
+        let is = |&&node: &&usize| nodes[node].ty.id == *first;
         among.iter().find(is).copied()
     };
-    let mut found = None;
-    let mut at = Some(from);
-    while let (None, Some(index)) = (found, at) {
-        let node = &nodes[index];
-        let itself = (node.parent.is_none() && node.ty.id == *first).then_some(index);
-        found = named(&node.children, first).or(itself);
-        at = node.parent;
-    }
-    let imported = || {
-        let imports = library.imports.get(nodes[from].file)?;
-        let roots: Vec<usize> = imports
-            .iter()
-            .filter_map(|&file| tree.roots().get(file).copied())
-            .collect();
-        named(&roots, first)
+    // The other names, from what the first one is.
+    let through = |found: usize| match rest {
+        [] => Some(found),
+        rest => outwards(library, tree, found, rest),
     };
-    let start = found.or_else(imported)?;
-    rest.iter()
-        .try_fold(start, |ty, part| named(&nodes[ty].children, part))
+    let node = &nodes[from];
+    if let Some(found) = named(&node.children).and_then(through) {
+        return Some(found);
+    }
+    if let Some(parent) = node.parent {
+        return outwards(library, tree, parent, path);
+    }
+    if node.ty.id == *first {
+        return through(from);
+    }
+    let files = library.imports.get(node.file)?;
+    let roots = files.iter().filter_map(|&file| tree.roots().get(file));
+    named(&roots.copied().collect::<Vec<_>>()).and_then(through)
 }
 
 // The rules.
@@ -219,8 +222,9 @@ fn a_first_type_is_known_inside_itself_by_its_own_name() {
             ("SS", "s", Some("SS")),
             ("SSK", "s", Some("SS")),
             ("ST", "s::k", Some("SSK")),
-            ("ST", "s::t", None),
-            ("S", "s::s", None),
+            // It has no `t`, and what is around it has one.
+            ("ST", "s::t", Some("ST")),
+            ("S", "s::s", Some("SS")),
             // Only a first type is known by its own name: a type nested is
             // found as one of those beside it, and is the first of them.
             ("U2", "u", Some("U1")),
@@ -288,7 +292,7 @@ fn a_name_nothing_around_has_is_looked_up_among_the_imports() {
 }
 
 #[test]
-fn a_path_of_several_names_goes_inwards_from_the_first() {
+fn each_name_of_a_path_is_looked_up_outwards_from_the_one_before() {
     let a = ty("a", "A", vec![ty("b", "AB", vec![ty("c", "ABC", vec![])])]);
     let n = ty(
         "n",
@@ -311,18 +315,21 @@ fn a_path_of_several_names_goes_inwards_from_the_first() {
             ("NM", "n::m", Some("NM")),
             ("ABC", "r::n::a::z", Some("NAZ")),
             ("ABC", "n::a", Some("NA")),
-            // Each further name is nested in the type found so far, and
-            // only there: not deeper, not around it.
+            // Each further name is nested in the type found so far, or
+            // around it, and not deeper.
             ("R", "a::c", None),
-            ("R", "a::b::a", None),
-            ("R", "a::a", None),
-            ("R", "a::n", None),
-            ("R", "n::r", None),
-            // The first name is settled before the others are read: the
-            // nearer `a` has no `b`, and the one around is not tried.
-            ("NM", "a::b", None),
-            ("NA", "a::b", None),
-            ("N", "a::b::c", None),
+            ("R", "a::b::a", Some("A")),
+            ("R", "a::a", Some("A")),
+            ("R", "a::n", Some("N")),
+            ("R", "a::n::a", Some("NA")),
+            ("R", "n::r", Some("R")),
+            ("R", "a::b::nowhere", None),
+            // The first name is looked up again when the others lead
+            // nowhere: the nearer `a` has no `b`, and nothing around it
+            // has, so it is the one further out.
+            ("NM", "a::b", Some("AB")),
+            ("NA", "a::b", Some("AB")),
+            ("N", "a::b::c", Some("ABC")),
         ],
     );
     // No name at all names nothing.
@@ -436,18 +443,21 @@ fn a_type_hides_those_of_its_name_further_out() {
             // around of that name,
             ("IL", "x", Some("IX")),
             ("IL", "x::q", Some("IXQ")),
-            // and what that one holds with it: nothing is looked up twice.
-            ("IL", "x::y", None),
+            // and not what that one holds: a name it does not have is
+            // looked up in the one around.
+            ("IL", "x::y", Some("XY")),
             // A type nested in the one that writes the name does as much.
             ("I", "x", Some("IX")),
-            ("I", "x::y", None),
+            ("I", "x::y", Some("XY")),
             // The first type of the description is hidden like any other,
+            // and the next name is that of the type beside the one that
+            // hides it.
             ("IL", "main", Some("IM")),
-            ("IL", "main::x", None),
-            ("IXQ", "main::in", None),
-            // and so is a description that is imported.
+            ("IL", "main::x", Some("IX")),
+            ("IXQ", "main::in", Some("I")),
+            // So is a description that is imported.
             ("IL", "other", Some("IO")),
-            ("IXQ", "other::part", None),
+            ("IXQ", "other::part", Some("OP")),
         ],
     );
 }
@@ -654,9 +664,11 @@ fn the_comparisons_of_a_lookup_are_counted_one_by_one() {
     assert_eq!(counted(&one, 1, "m"), (Some(1), 2));
     assert_eq!(counted(&one, 1, "a"), (None, 3));
     assert_eq!(counted(&one, 1, "r"), (Some(0), 2));
-    // Each further name is compared with what the type found so far holds.
+    // Each further name is compared with what the type found so far holds,
+    // then with what is around it.
     assert_eq!(counted(&one, 0, "r::m"), (Some(1), 4));
-    assert_eq!(counted(&one, 0, "m::m"), (None, 2));
+    assert_eq!(counted(&one, 0, "m::m"), (Some(1), 4));
+    assert_eq!(counted(&one, 0, "m::r"), (Some(0), 4));
     assert_eq!(counted(&one, 0, "z::m"), (None, 2));
     // What nothing around has is compared with the imports.
     let two = Library {
@@ -815,6 +827,48 @@ fn a_lookup_compares_a_few_names_for_each_type_around() {
     let (found, steps) = tree.find_type_counted(0, &inwards);
     assert_eq!(found, Some(innermost));
     assert!((depth..=most).contains(&steps), "{steps}");
+}
+
+#[test]
+fn a_path_is_looked_up_from_so_many_types_and_no_more() {
+    // Types `a` and `b` in one another on every side, so deep: a path of
+    // the two names in turn may go through all of them.
+    fn both(depth: usize) -> Vec<Type> {
+        match depth {
+            0 => Vec::new(),
+            _ => vec![named("a", both(depth - 1)), named("b", both(depth - 1))],
+        }
+    }
+    let library = Library::alone(named("r", both(13)));
+    let tree = Tree::new(&library);
+    let turns = |count: usize| (0..count).map(|at| ["a", "b"][at % 2].to_string());
+    let nowhere = |count: usize| {
+        let names: Vec<String> = turns(count).chain(["nowhere".into()]).collect();
+        tree.find_type_counted(0, &names)
+    };
+    // Each type takes the names of the two nested in it, and that of the
+    // first type at most.
+    let from = |steps: usize| steps / 4;
+    let (found, few) = nowhere(6);
+    assert_eq!(found, None);
+    assert!((20..200).contains(&from(few)), "{few}");
+    for count in [40, 400, 4_000] {
+        let (found, steps) = nowhere(count);
+        assert_eq!(found, None);
+        assert!(
+            from(steps) <= count + 2 * MAX_LOOKED_FROM,
+            "{count}: {steps}"
+        );
+    }
+    // One that is there is found however long its path is: the way in is
+    // looked at first.
+    let inwards: Vec<String> = turns(13).collect();
+    let (found, steps) = tree.find_type_counted(0, &inwards);
+    assert_eq!(
+        found.map(|ty| tree.path(ty)),
+        Some(format!("r::{}", inwards.join("::")))
+    );
+    assert!(steps <= 4 * 13, "{steps}");
 }
 
 // What a composite reads as a tree.

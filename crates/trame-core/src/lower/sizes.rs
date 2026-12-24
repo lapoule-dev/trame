@@ -8,20 +8,16 @@
 //! suite gives the size of a number, of bytes of a constant size, of a
 //! structure whose fields all have one, and of a field with a `size`, which
 //! is that size. Its compiler settles that every field counts, whether it
-//! is there or not, and that a size in bytes is rounded up. Two readings
-//! are added:
-//!
-//! - what is asked of an instance read like a field is what its description
-//!   says, as for a field of the sequence: the descriptions of the gallery
-//!   ask for it;
-//! - what is not bits starts on a byte, as it does when it is read. The
-//!   compiler adds up the bits with nothing between: `b4`, `u1` and `b4`
-//!   are two bytes for it, and three here.
+//! is there or not, that the bits are added up with nothing between, and
+//! that a size in bytes is rounded up, once: `b4`, `u1` and `b4` are two
+//! bytes, though reading them takes three. One reading is added: what is
+//! asked of an instance read like a field is what its description says, as
+//! for a field of the sequence. The descriptions of the gallery ask for it.
 //!
 //! What a plan needs, to find an element of an array without reading those
-//! before it, is how many bytes are taken in any file. A field under a
-//! condition has such a size when it takes no byte where it is there: it
-//! takes none either way.
+//! before it, is how many bytes are taken in any file. What is not bits
+//! then starts on a byte. A field under a condition has such a size when it
+//! takes no byte where it is there: it takes none either way.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -155,10 +151,11 @@ impl<'a> Lowerer<'a> {
         through.above += 1;
         let mut fields = self.nodes[ty].ty.seq.iter();
         let total = fields.try_fold((0u64, 1), |(total, types), attr| {
-            // What is not bits is read from the start of a byte.
-            let start = match attr.what {
-                What::Bits { .. } => total,
-                _ => total.next_multiple_of(8),
+            // What is not bits is read from the start of a byte, which is
+            // not in what is said of the type.
+            let start = match (&attr.what, counted) {
+                (What::Bits { .. }, _) | (_, Counted::Said) => total,
+                (_, Counted::Taken) => total.next_multiple_of(8),
             };
             // A field that may not be there, and takes nothing where it
             // is, still ends a byte that bits began: only where it is.

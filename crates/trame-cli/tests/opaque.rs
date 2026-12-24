@@ -250,6 +250,39 @@ seq:
     assert_eq!(data(&one, &[("point", POINT)], &[1, 2, 3]), None);
 }
 
+/// The bytes that a type is shown are read first when they are counted, or
+/// end at a terminator: `_io.pos` is past them, as in Kaitai.
+#[test]
+fn an_argument_is_worked_out_once_the_bytes_of_the_type_are_read() {
+    let at = "
+meta: {id: at}
+params: [{id: p, type: u4}]
+seq: [{id: m, size: 'p == 3 ? 1 : 0'}]
+instances: {got: {value: p}}
+";
+    let source = open(
+        "t",
+        "
+seq:
+  - {id: a, type: at(_io.pos), size: 3}
+  - {id: b, type: at(_io.pos), terminator: 0x2c}
+  - {id: c, type: at(_io.pos), terminator: 0x2c, consume: false}
+  - {id: e, type: at(_io.pos)}
+  - {id: f, type: at(here), size: 2}
+  - {id: g, size: here - 8}
+  - {id: h, type: 'at(_io.eof ? 3 : 0)', size-eos: true}
+instances: {here: {value: _io.pos}}
+",
+    );
+    let held = |m: &str, got: u8| format!(r#"{{"m":"{m}","got":{got}}}"#);
+    let [a, b, c, e] = [("61", 3), ("", 6), ("", 7), ("", 7)].map(|(m, got)| held(m, got));
+    let (f, h) = (held("", 9), held("7a", 3));
+    let expected =
+        format!(r#"{{"a":{a},"b":{b},"c":{c},"e":{e},"f":{f},"g":"78","h":{h},"here":9}}"#);
+    let input = b"abcde,f,,xz";
+    assert_eq!(data(&source, &[("at", at)], input), Some(expected));
+}
+
 /// Every sort of value that a type is handed is a value of its parameter.
 #[test]
 fn a_parameter_is_given_every_sort_of_argument() {

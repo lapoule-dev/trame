@@ -17,7 +17,9 @@
 //!   Asked for from inside, by an instance that nothing asks for while
 //!   anything is read, it stands there too;
 //! - the arguments of a type that is read where its field is, and what a
-//!   choice looks at, are worked out where the field starts;
+//!   choice looks at, are worked out where the field starts; those of a type
+//!   whose bytes are found first, by their size or their terminator, once
+//!   these are read;
 //! - an instance that a field of its own structure asks for, in its `if`,
 //!   its count, its size, its choice or its arguments, is worked out where
 //!   that field starts, or the element for what is said of each. The
@@ -124,12 +126,17 @@ impl<'a, S: Source> Values<'a, S> {
         self.work_out(io, from)
     }
 
-    /// When what is said of a field is worked out, which for the arguments
-    /// of a type is only known where the type has no stream of its own.
+    /// When the arguments of a type are worked out: where the type starts,
+    /// or once the bytes that it is read in are read, when they are found
+    /// first.
     pub(super) fn when_called(&self, at: At, held: Holding<'a>) -> When {
-        match held.attr.extent {
-            None => self.when_chosen(at, held),
-            Some(_) => When::Unknown,
+        match (&held.attr.extent, self.source.spans()) {
+            (Some(_), Some(spans)) if self.elsewhere(held).is_none() => {
+                let past = self.past(spans, at, held);
+                past.map_or(When::Unknown, When::Read)
+            }
+            (Some(_), _) => When::Unknown,
+            (None, _) => self.when_chosen(at, held),
         }
     }
 
@@ -353,6 +360,7 @@ impl<'a, S: Source> Values<'a, S> {
         for (nth, attr) in ty.seq.iter().enumerate() {
             let asked = asked_by(attr);
             let (once, each) = (may_ask(asked.once), may_ask(asked.each));
+            let passed = may_ask(asked.passed);
             if self.any_asks(&once, look, look.place(None, stand))? {
                 return stand.told();
             }
@@ -371,7 +379,7 @@ impl<'a, S: Source> Values<'a, S> {
             let count = attr.repeat.as_ref().map(|_| self.source.count(found));
             // One by one when what is said of each may ask, and otherwise
             // the last alone.
-            let first = match (count, each.is_empty()) {
+            let first = match (count, each.is_empty() && passed.is_empty()) {
                 (Some(count), true) => count.saturating_sub(1),
                 _ => 0,
             };
@@ -406,6 +414,9 @@ impl<'a, S: Source> Values<'a, S> {
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
                 };
+                if self.any_asks(&passed, look, look.place(index, stand))? {
+                    return stand.told();
+                }
             }
             // From here on, it may have been asked for in the middle.
             let structure = matches!(attr.what, What::User { .. } | What::Switch(_));
@@ -444,8 +455,9 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where a stream stands once a field is read from it, that is no
     /// structure which shares it.
     fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
-        let end = taken_from(spans, at, held.attr).map(|from| from.end);
-        let (Some(mut end), Some(field)) = (end, spans.field(at)) else {
+        let range = taken_from(spans, at, held.attr);
+        let (Some(std::ops::Range { start, mut end }), Some(field)) = (range, spans.field(at))
+        else {
             return Err(asked_when("pos"));
         };
         let bits_left = match field.reading {
@@ -461,17 +473,32 @@ impl<'a, S: Source> Values<'a, S> {
                 return Ok(Stand { at: end, bits_left });
             }
         };
-        let ender = match (&held.attr.extent, self.case(at, held)?) {
-            (Some(Extent::Terminated(ender)), _) => Some(*ender),
-            (None, Some(What::Str { zero_ended, .. })) if *zero_ended => Some(Terminator::new(0)),
+        let what = self.case(at, held)?;
+        let zero = matches!(what, Some(What::Str { zero_ended, .. }) if *zero_ended);
+        let ender = match &held.attr.extent {
+            Some(Extent::Terminated(ender)) => Some(*ender),
+            None if zero => Some(Terminator::new(0)),
             _ => None,
         };
-        if let Some(ender) = ender.filter(|ender| ender.consume && !ender.include) {
-            let after = end + u64::from(ender_width(ender.byte, text));
-            let found = spans.between(end, after);
-            if found.is_some_and(|found| found.iter().all(|byte| *byte == ender.byte)) {
-                end = after;
+        let Some(ender) = ender.filter(|ender| ender.consume != ender.include) else {
+            return Ok(Stand { at: end, bits_left });
+        };
+        let width = u64::from(ender_width(ender.byte, text, zero));
+        let ends = |from: Option<u64>, to: u64| {
+            let found = from.and_then(|from| spans.between(from, to));
+            found.is_some_and(|found| found.iter().all(|byte| *byte == ender.byte))
+        };
+        if ender.consume {
+            if ends(Some(end), end + width) {
+                end += width;
             }
+            return Ok(Stand { at: end, bits_left });
+        }
+        // One that is part of the value and left for what follows: the
+        // stream stands where it starts.
+        let long = end - start;
+        if long >= width && long.is_multiple_of(width) && ends(end.checked_sub(width), end) {
+            end -= width;
         }
         Ok(Stand { at: end, bits_left })
     }

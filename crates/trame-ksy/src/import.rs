@@ -835,7 +835,12 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     let magic = matches!(what, What::Magic(_));
     let number = matches!(what, What::Number(_) | What::Bits { .. });
     // The three flags of a `strz` with no terminator written are kept on a
-    // terminator of zero.
+    // terminator of zero: the one that ends the string of itself, as wide
+    // as its characters. With one written, it is that byte that ends the
+    // string, as it does any other.
+    if raw.terminator.is_some() {
+        ended_as_written(&mut what);
+    }
     let flags = [raw.include, raw.consume, raw.eos_error];
     let terminator = match ends && flags.iter().any(Option::is_some) {
         _ if magic || number => None,
@@ -899,6 +904,19 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         _ => return Ok(()),
     };
     refuse(node, construct, "the keys of this field do not go together")
+}
+
+/// The same strings, which end where it is written that they do and not of
+/// themselves: those of a choice too.
+fn ended_as_written(what: &mut What) {
+    match what {
+        What::Str { zero_ended, .. } => *zero_ended = false,
+        What::Switch(choice) => {
+            let cases = choice.cases.iter_mut();
+            cases.for_each(|(_, what)| ended_as_written(what));
+        }
+        _ => {}
+    }
 }
 
 /// Whether a field is a structure, or may be one by its value.

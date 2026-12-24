@@ -1250,7 +1250,7 @@ seq:
   - id: f
     size: bitsizeof<b3> + bitsizeof<b12le> + bitsizeof<pair> - 38
   - id: g
-    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 25
+    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 20
   - id: h
     size: sizeof<t::head::far> + later._sizeof
   - id: head
@@ -3356,7 +3356,7 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
             "process/argument that is an empty list",
         ),
         ("    type: u1\n    enum: missing", "enum/not found"),
-        ("    type: u1\n    enum: pair::kinds", "enum/not found"),
+        ("    type: u1\n    enum: pair::nope", "enum/not found"),
         ("    type: u1\n    enum: missing::kinds", "enum/not found"),
         ("    size: kinds::two", "enum/value not found"),
         ("    size: missing::one", "enum/value not found"),
@@ -3396,17 +3396,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         (
             "    type:\n      switch-on: n\n      cases:\n        1: str",
             "attr/bytes with no size",
-        ),
-        // A structure up to a terminator, or in bytes that a terminator
-        // or padding cuts, is lowered: what is refused of a terminator is
-        // refused of it too.
-        (
-            "    type: pair\n    terminator: 0\n    include: true\n    consume: false",
-            "attr/terminator kept and not consumed",
-        ),
-        (
-            "    terminator: 0\n    include: true\n    consume: false",
-            "attr/terminator kept and not consumed",
         ),
         ("    size: 1.5", "expr/a float where an integer is wanted"),
         ("    size: '\"a\"'", "expr/string"),

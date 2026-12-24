@@ -200,7 +200,11 @@ const EDITS: &[(&str, &str)] = &[
         "type: str\n    size: n",
         "type: str\n    encoding: ASCII\n    size: n",
     ),
-    ("type: str\n    size: n", "type: strz\n    size: n"),
+    ("    type: strz\n", "    type: strz\n    include: true\n"),
+    (
+        "    type: strz\n",
+        "    type: strz\n    terminator: 0\n    include: true\n",
+    ),
     ("size: n\n", "size: m\n"),
     ("size: n\n", "size-eos: true\n"),
     ("terminator: 7", "terminator: 17"),

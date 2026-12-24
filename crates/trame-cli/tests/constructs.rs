@@ -511,6 +511,23 @@ const WHOLES: &[Whole] = &[
         given: ("z", r#""7a7978""#),
     },
     Whole {
+        name: "terminator kept and left",
+        seq: r"  - {id: z, terminator: 0x78, include: true, consume: false}
+",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a7978""#),
+    },
+    Whole {
+        name: "after a terminator kept and left",
+        seq: r"  - {id: x, terminator: 0x78, include: true, consume: false}
+  - {id: z, type: u1}
+",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
         name: "terminator eos-error false",
         seq: "  - {id: z, terminator: 0x01, eos-error: false}",
         types: "",
@@ -1209,6 +1226,21 @@ const WHOLES: &[Whole] = &[
         instances: "",
         // The words are booleans in YAML 1.1, and the names are theirs.
         given: ("z", r#"{"name":"false","value":0}"#),
+    },
+    Whole {
+        name: "str utf16 up to a zero byte",
+        seq: r"  - {id: x, size: 32}
+",
+        types: "",
+        instances: "  z: {pos: 7, type: str, encoding: UTF-16BE, terminator: 0}",
+        given: ("z", "{\"encoding\":\"UTF-16BE\",\"bytes\":\"09\"}"),
+    },
+    Whole {
+        name: "a path of types that goes outwards",
+        seq: "  - {id: z, type: \"pt::sub\"}",
+        types: "",
+        instances: "",
+        given: ("z", r#"{"q":122,"pe":123}"#),
     },
     Whole {
         name: "strz utf16",

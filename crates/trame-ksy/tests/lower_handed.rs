@@ -568,17 +568,17 @@ fn a_field_of_no_byte_under_a_condition_leaves_a_size() {
         r#"{"entry":{"kind":7,"next":4}}"#
     );
     assert_eq!(read(&one, b"\x07\x03\x00"), "no match");
-    // A field of no byte ends the byte that bits began, and counts so: 4
-    // bits, 4 more from the next byte on, 1 byte and 2.
+    // A field of no byte ends the byte that bits began, which the size does
+    // not count: 4 bits and 4 more, 1 byte and 2.
     let after_bits = conditional(
         "      - id: half\n        type: b4\n      - size: 0\n        if: start < 0\n      \
          - id: other\n        type: b4",
     );
     assert_eq!(
-        read(&after_bits, b"\x21\x07\x05\x00"),
-        r#"{"entry":{"half":2,"other":1,"kind":7,"next":5}}"#
+        read(&after_bits, b"\x21\x07\x04\x00"),
+        r#"{"entry":{"half":2,"other":1,"kind":7,"next":4}}"#
     );
-    assert_eq!(read(&after_bits, b"\x21\x07\x04\x00"), "no match");
+    assert_eq!(read(&after_bits, b"\x21\x07\x03\x00"), "no match");
     // On a whole byte it ends nothing.
     let whole = conditional(
         "      - id: half\n        type: b4\n      - id: other\n        type: b4\n      \

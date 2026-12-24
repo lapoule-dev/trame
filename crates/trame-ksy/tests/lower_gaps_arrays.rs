@@ -516,11 +516,13 @@ fn an_element_read_again_from_elsewhere_names_what_its_own_structure_has() {
 ";
     let plan = lowered(&showing(fields, "header.a[n].sum", types)).plan;
     // In six bytes: `k`, two elements of two bytes, one of the byte that is
-    // left, and one of none. Each is given 2 and 3: 23 and its byte.
+    // left, and one of none. Each is given 2 and 3: 23 and its byte. The
+    // bytes of the last two are read when they are told whether the stream
+    // is at its end, and it is.
     for (n, expected) in [
         (0, Some(24)),
         (1, Some(25)),
-        (2, Some(23)),
+        (2, Some(0)),
         (3, Some(0)),
         (4, None),
     ] {
@@ -534,7 +536,7 @@ fn an_element_read_again_from_elsewhere_names_what_its_own_structure_has() {
         &[&[1, 9][..], b"\x03\x01-\x02-\x00", &[0; 80]].concat(),
     );
     let elements = "t/header 2..8, t::header/k 2..3, t::header/a 3..8, t::header/a 3..5, \
-        t::piece/v 3..4, t::header/a 5..7, t::piece/v 5..6, t::header/a 7..8, t::piece/v 7..8, \
+        t::piece/v 3..4, t::header/a 5..7, t::piece/v 5..6, t::header/a 7..8, \
         t::header/a 8..8, t/below 8..33";
     assert!(found.contains(elements), "{found}");
 }

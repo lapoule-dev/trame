@@ -460,8 +460,8 @@ types:
 
 #[test]
 fn a_size_counts_every_field_there_or_not() {
-    // `cond` is 3 bytes whatever is there. The bits are 4, then 8 from the
-    // next byte on, then 1: the third byte is begun.
+    // `cond` is 3 bytes whatever is there. The bits are 4, 8 and 1: the
+    // second byte is begun, though reading them takes three.
     let source = "
 meta: {id: t}
 seq:
@@ -485,7 +485,7 @@ types:
     // `_parent._sizeof` is 3 + 3 + 1, so `of` is 0 and `x` is not there.
     let data = concat!(
         r#"{"a":{"k":1,"of":0,"k_size":1},"#,
-        r#""b":{"h":15,"m":"02","l":true},"w":9,"s":3317}"#
+        r#""b":{"h":15,"m":"02","l":true},"w":9,"s":3213}"#
     );
     gives(
         source,

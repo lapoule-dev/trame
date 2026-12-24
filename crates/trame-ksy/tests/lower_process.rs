@@ -595,8 +595,8 @@ seq:
     let input = [0x77 ^ 2, 0x61 ^ 2, 0x72 ^ 20, 0x70 ^ 20];
     assert_eq!(data(&each, &input), r#"{"bufs":["7761","7270"]}"#);
 
-    // What a type is handed is worked out where its bytes start, as it is
-    // for a type whose bytes are not decoded.
+    // What a type is handed is worked out there too, as it is for a type
+    // whose bytes are not decoded.
     let handed = |process: &str| {
         described(&format!(
             "
@@ -605,7 +605,7 @@ seq:
     type: u1
   - id: body
     size: 4
-{process}    type: inner(_io.pos, _io.size)
+{process}    type: inner(_io.pos - 4, _io.size)
 types:
   inner:
     params:
@@ -1066,11 +1066,6 @@ fn what_a_plan_cannot_decode_is_refused_by_name() {
         (
             "    size: 1\n    process: xor(later)",
             "process/key that is bytes not read before",
-        ),
-        // A terminator that is part of the value and left for what follows.
-        (
-            "    terminator: 0\n    include: true\n    consume: false\n    process: xor(1)",
-            "attr/terminator kept and not consumed",
         ),
         // What would look at the bytes before they are decoded.
         (

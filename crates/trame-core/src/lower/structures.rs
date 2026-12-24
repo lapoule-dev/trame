@@ -2,18 +2,25 @@
 //! above, and those it gives back.
 
 use crate::expr::Expr;
-use crate::model::{Attr, What};
-use crate::plan::build::{call_into, check, num, set, slot};
+use crate::model::{Attr, Extent, Size, What};
+use crate::plan::build::{also, call_into, check, num, set, skip, slot};
 use crate::plan::{Num, Op};
 
+use super::bytes::up_to;
 use super::casts::seen;
 use super::fields::sort;
-use super::instances::INSIDE;
+use super::instances::{INSIDE, moved, moves};
 use super::later::FOR_VALUES;
+use super::numbers::reads_here;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
 use super::refusals::NEVER;
 use super::scope::{It, Scope};
 use super::{Asked, Lowerer};
+
+/// Kaitai works an instance out when it is first asked for: here that may
+/// be before the bytes of a type are read, or after, or not at all.
+const FIRST_ASKED: &str =
+    "type/arguments that ask first for an instance that depends on where the stream is";
 
 impl Lowerer<'_> {
     /// A type of the description: a call to its rule, with its arguments
@@ -67,16 +74,22 @@ impl Lowerer<'_> {
         // Another type of a choice may be handed the same values: each
         // works them out.
         let handed = std::mem::take(&mut scope.handed);
+        let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
             let value = self.argument(scope, param, arg);
             scope.flush(&mut before);
-            given.push(scope.hoisted(value, narrowed, &mut before));
+            given.push(value);
         }
+        // Which of them is where the stream of the callee starts.
+        let mut start = None;
         scope.expanding.push(INSIDE.into());
         for need in self.needs.get(&key).cloned().unwrap_or_default() {
             scope.among = self.among_of(callee, &need);
             let before_it = self.handing(scope, callee, &need);
+            if narrowed && anchor(&need) == "_io" {
+                start = Some(given.len());
+            }
             let value = match anchor(&need) {
                 FOR_VALUES => self.for_values(scope),
                 // What an element uses in no value it gives back, it has
@@ -99,9 +112,19 @@ impl Lowerer<'_> {
             self.handed_on(before_it);
             scope.flush(&mut before);
             scope.among.clear();
-            given.push(scope.hoisted(value, narrowed, &mut before));
+            given.push(value);
         }
         scope.expanding.pop();
+        let first = std::mem::replace(&mut scope.early, early);
+        scope.needed = needed;
+        if narrowed {
+            let given = given.iter_mut().enumerate();
+            let given = given.filter(|(at, _)| Some(*at) != start);
+            let given = given.map(|(_, value)| value).collect();
+            before = self.once_passed(scope, attr, (first, before), given);
+        } else {
+            scope.first(first);
+        }
         scope.handed = handed;
         let into = self.kept_here(scope, callee);
         let mut ops = self.fitted(scope, attr, id, before, call_into(rule, given, into));
@@ -123,6 +146,82 @@ impl Lowerer<'_> {
                 _ => wanted(&give).then(|| scope.member(scope.place(), &give)),
             })
             .collect()
+    }
+
+    /// What works out what a type is handed that is read in bytes found
+    /// first, by their count or by their terminator. Kaitai has read them by
+    /// then, so what depends on where the stream is (`_io.pos`) is worked
+    /// out past them, and past the terminator that ends them when it is
+    /// consumed. `first` is what these numbers need read before the field,
+    /// and `before` what comes before the numbers; each number is one for
+    /// the view of those bytes in the end.
+    pub(super) fn once_passed(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        (first, mut before): (Vec<Op>, Vec<Op>),
+        given: Vec<&mut Num>,
+    ) -> Vec<Op> {
+        let kept = first.iter().any(moved);
+        if !(kept || before.iter().any(moved) || given.iter().any(|value| moves(value))) {
+            scope.first(first);
+            for value in given {
+                let here = std::mem::replace(value, num(0));
+                *value = scope.hoisted(here, true, &mut before);
+            }
+            return before;
+        }
+        let mut ops = Vec::new();
+        let passes = match &attr.extent {
+            Some(Extent::Sized { size, .. }) => {
+                if kept && self.names_an_instance(scope.ty, size) {
+                    self.refuse(scope, FIRST_ASKED);
+                }
+                let len = self.size(scope, size);
+                scope.flush(&mut ops);
+                skip(len)
+            }
+            Some(Extent::Terminated(ender)) => up_to(*ender, 1).passes(),
+            None => unreachable!("only bytes that are found first are passed"),
+        };
+        let mut late = vec![passes];
+        match kept {
+            // An instance that is asked for here first, and once.
+            true => {
+                let choice = matches!(attr.what, What::Switch(_));
+                if attr.cond.is_some() || attr.repeat.is_some() || choice {
+                    self.refuse(scope, FIRST_ASKED);
+                }
+                late.extend(first);
+            }
+            false => scope.first(first),
+        }
+        late.extend(before);
+        for value in given {
+            if reads_here(value) {
+                let kept = scope.borrow();
+                late.push(set(kept, std::mem::replace(value, slot(kept))));
+            }
+        }
+        ops.push(also(Op::Seq(late)));
+        ops
+    }
+
+    /// Whether a size is written with a name that is that of an instance of
+    /// the type.
+    fn names_an_instance(&self, ty: usize, size: &Size) -> bool {
+        let Size::Bytes(size) = size else {
+            return false;
+        };
+        let instances = &self.nodes[ty].ty.instances;
+        let mut left = vec![size];
+        while let Some(expr) = left.pop() {
+            if matches!(expr, Expr::Name(name) if instances.iter().any(|one| one.id == *name)) {
+                return true;
+            }
+            left.extend(expr.parts());
+        }
+        false
     }
 
     /// What a value asked of the structure of a field is asked of: the type
