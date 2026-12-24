@@ -5,7 +5,7 @@
 //! lowering does: before an expression is written it is asked what it is
 //! ([`Nature`]), from the description alone. A number written with a
 //! point is a float, and so are a field that reads one, a parameter of
-//! that type, what is worked out from a float by `+ - * /` or `-`, the
+//! that type, what is worked out from a float by `+ - * / %` or `-`, the
 //! side of a `?:` when either side is one, and what a computed instance
 //! or a member of a structure is when its own value is one.
 //!
@@ -14,7 +14,8 @@
 //! `to_i` cuts a float toward zero. A float that no integer of 64 bits
 //! holds, or that is no number, has none: there is no match, only where
 //! Kaitai looks for it, as for a division by zero. Dividing a float by
-//! zero is no error: it gives an infinity, or what is no number.
+//! zero is no error: it gives an infinity, or what is no number, and its
+//! remainder is what is no number.
 //!
 //! A float of four bytes is kept as the same float of eight: where a
 //! field that an expression names is read, and where an element is read
@@ -33,10 +34,10 @@
 //! what takes it for the same alone: a float where an integer is taken,
 //! or an integer where a float is, is refused each time it is handed.
 //!
-//! Refused as well: the remainder of a float, a float in an operation on
-//! bits or on conditions, a float seen as another type, any method of a
-//! float but `to_i`, an element of a list of floats written out, and
-//! `_` for a float that has no name.
+//! Refused as well: a float in an operation on bits or on conditions, a
+//! float seen as another type, any method of a float but `to_i`, an
+//! element of a list of floats written out, and `_` for a float that has
+//! no name.
 //!
 //! # What `valid` says of a float
 //!
@@ -793,11 +794,11 @@ impl Lowerer<'_> {
             BinOp::Sub => (NumOp::FSub, true),
             BinOp::Mul => (NumOp::FMul, true),
             BinOp::Div => (NumOp::FDiv, true),
+            BinOp::Rem => (NumOp::FRem, true),
             BinOp::Eq => (NumOp::FEq, false),
             BinOp::Ne => (NumOp::FNe, false),
             BinOp::Lt | BinOp::Gt => (NumOp::FLt, false),
             BinOp::Le | BinOp::Ge => (NumOp::FLe, false),
-            BinOp::Rem => return self.bad(scope, "expr/remainder of a float"),
             _ => return self.bad(scope, BITS),
         };
         if gives_float && !open {

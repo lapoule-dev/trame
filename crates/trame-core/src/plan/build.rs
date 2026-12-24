@@ -258,6 +258,11 @@ impl Num {
         self.bin(NumOp::FDiv, other)
     }
 
+    /// What is left of a float, 0 or of the sign of the other.
+    pub fn f_rem(self, other: Num) -> Num {
+        self.bin(NumOp::FRem, other)
+    }
+
     /// 1 when both are equal, as floats are.
     pub fn f_is(self, other: Num) -> Num {
         self.bin(NumOp::FEq, other)

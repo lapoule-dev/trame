@@ -3555,7 +3555,8 @@ Raised by the decision on what parsing gives (5.9):
 
     **Refused by name**: a float where an integer is wanted (a size, a
     count, a place, a condition); an integer handed to a parameter that
-    is a float, and the other way; the remainder of a float; a float in
+    is a float, and the other way; the remainder of a float (since then,
+    point 90); a float in
     an operation on bits or on conditions; a cast of a float; any method
     of a float but `to_i`; `_` for a float that has no name; the least
     and the greatest of floats.
@@ -3840,7 +3841,8 @@ Raised by the decision on what parsing gives (5.9):
     - **encodings**: 26 of the 35 of Kaitai's list, and four outside it
       that its languages read (done since, point 89);
     - **methods and syntax that the user guide does not have**: `to_b`,
-      `index_of`, the remainder of a float, two strings side by side,
+      `index_of`, the remainder of a float (done since, point 90), two
+      strings side by side,
       `.5`, `_on`, `ks-zero-copy-substream`;
     - **the stream of another structure**: an instance that reads bytes
       decoded for it, `_io.pos` and `_io.eof` in the data.
@@ -3902,6 +3904,16 @@ Raised by the decision on what parsing gives (5.9):
     ended by one zero byte there and by two here, as `strz` is;
     `pad-right: 0` is not taken off a wide `strz` there; a constant that the
     encoding cannot write is refused here.
+90. **The remainder of a float (5.2, points 22 and 79).** As built, to
+    confirm. `NumOp::FRem` has one definition, `plan::float_remainder`,
+    for both engines and for the data; compiled code calls it, since
+    Cranelift has no instruction for it. The user guide says it of
+    integers (`-5 % 3` is 1) and leaves a divisor below zero undefined;
+    the compiler of Kaitai hands `%` on floats to each language, and they
+    do not agree: Python and Ruby round down, Java and JavaScript cut
+    toward zero, C++ has none. Chosen: rounded down, 0 or of the sign of
+    the divisor, as for integers. By zero or of an infinity it is not a
+    number, and no error.
 
 ## 15. References
 

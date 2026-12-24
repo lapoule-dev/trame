@@ -60,13 +60,13 @@ pub(crate) const BROKEN: i64 = -6;
 /// arguments: [`Context`], [`record`] and the spans. Code kept on disk goes
 /// with one version and is not run by a program that has another. Raise it
 /// with any change there.
-pub(crate) const LAYOUT: u32 = 5;
+pub(crate) const LAYOUT: u32 = 6;
 
 /// The version of the code this module generates. Raise it with any change
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 6;
+pub(crate) const CODE: u32 = 7;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -89,6 +89,8 @@ pub(crate) struct Context {
     pub decode: Decode,
     /// What that function works with. Generated code reads nothing of it.
     pub host: *mut (),
+    /// What `NumOp::FRem` calls.
+    pub remainder: Remainder,
     /// What the rule that last matched gives back to the one that called
     /// it. It comes last, so that no other place depends on how many numbers
     /// a rule may give. Nothing is written there before a run: a rule that
@@ -110,6 +112,10 @@ pub(crate) struct Context {
 /// at; or one of the negative codes, and then the context is as it was but
 /// for its steps.
 pub(crate) type Decode = unsafe extern "C" fn(*mut Context, i64, i64, i64, i64, i64) -> i64;
+
+/// The function of the host that works out `NumOp::FRem` of two numbers:
+/// Cranelift has no instruction for it. It touches nothing else.
+pub(crate) type Remainder = extern "C" fn(i64, i64) -> i64;
 
 /// What generated code asks the host to decode with.
 pub(crate) mod decoding {
@@ -182,6 +188,7 @@ const INPUT_LEN: i32 = offset_of!(Context, input_len) as i32;
 const STEPS: i32 = offset_of!(Context, steps) as i32;
 const BASE: i32 = offset_of!(Context, base) as i32;
 const DECODE: i32 = offset_of!(Context, decode) as i32;
+const REMAINDER: i32 = offset_of!(Context, remainder) as i32;
 const SPAN_SIZE: i64 = size_of::<Span>() as i64;
 const SPAN_START: i32 = offset_of!(Span, start) as i32;
 const SPAN_END: i32 = offset_of!(Span, end) as i32;
@@ -1003,6 +1010,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                     NumOp::Le => compare(self, IntCC::SignedLessThanOrEqual),
                     NumOp::Div | NumOp::Rem => self.divide(*op, a, b),
                     NumOp::FAdd | NumOp::FSub | NumOp::FMul | NumOp::FDiv => self.float(*op, a, b),
+                    NumOp::FRem => self.remainder(a, b),
                     NumOp::FEq => self.compare_floats(FloatCC::Equal, a, b),
                     NumOp::FNe => self.compare_floats(FloatCC::NotEqual, a, b),
                     NumOp::FLt => self.compare_floats(FloatCC::LessThan, a, b),
@@ -1112,6 +1120,17 @@ impl<'a, 'b> Emit<'a, 'b> {
             _ => self.b.ins().fdiv(a, b),
         };
         self.float_bits(result)
+    }
+
+    /// `NumOp::FRem`, which the host works out as `NumOp::apply` does.
+    fn remainder(&mut self, a: Value, b: Value) -> Value {
+        let mut signature = Signature::new(self.conv);
+        signature.params.extend([AbiParam::new(I64); 2]);
+        signature.returns.push(AbiParam::new(I64));
+        let signature = self.b.import_signature(signature);
+        let host = (self.b.ins()).load(I64, field(), self.context, REMAINDER);
+        let call = self.b.ins().call_indirect(signature, host, &[a, b]);
+        self.b.inst_results(call)[0]
     }
 
     /// A comparison of floats, worth 0 or 1. What is not a number is

@@ -1746,10 +1746,6 @@ types:
 #[test]
 fn what_is_not_done_with_a_float_is_refused_by_name() {
     for (size, construct) in [
-        ("real % 2", "expr/remainder of a float"),
-        ("n % real", "expr/remainder of a float"),
-        ("(real % 2).to_i", "expr/remainder of a float"),
-        ("7.5 % 2", "expr/remainder of a float"),
         ("real & 1", "expr/bits or logic on a float"),
         ("n | real", "expr/bits or logic on a float"),
         ("real ^ real", "expr/bits or logic on a float"),

@@ -4,6 +4,7 @@ use std::fmt;
 use super::MAX_DEPTH;
 use super::ast::{BinOp, Expr, UnOp};
 use crate::encoding::Encoding;
+use crate::plan::float_remainder;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -300,12 +301,14 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, EvalError> {
     Ok(match (op, &a, &b) {
         (Add, Value::Str(x), Value::Str(y)) => Value::Str(format!("{x}{y}")),
         (_, Value::Int(x), Value::Int(y)) => Value::Int(int_op(op, *x, *y)?),
-        (Add | Sub | Mul | Div, _, _) => match (as_f64(&a), as_f64(&b)) {
+        (Add | Sub | Mul | Div | Rem, _, _) => match (as_f64(&a), as_f64(&b)) {
             (Some(x), Some(y)) => Value::Float(match op {
                 Add => x + y,
                 Sub => x - y,
                 Mul => x * y,
-                _ => x / y,
+                Div => x / y,
+                // Rounded down, as that of integers.
+                _ => float_remainder(x, y),
             }),
             _ => return Err(mismatch(sym, &[&a, &b])),
         },
@@ -635,10 +638,7 @@ mod tests {
         assert!(truth(
             "ratio > 2 and 2 < ratio and ratio == 2.5 and 3 == 3.0"
         ));
-        assert!(matches!(
-            run("ratio % 2"),
-            Err(EvalError::Type { op: "%", .. })
-        ));
+        assert_eq!(run("ratio % 2"), Ok(Value::Float(0.5)));
         assert!(matches!(
             run("ratio & 1"),
             Err(EvalError::Type { op: "&", .. })

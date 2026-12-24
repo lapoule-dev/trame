@@ -341,6 +341,7 @@ impl Writing {
                     NumOp::UShr => 29,
                     NumOp::UMulHigh => 30,
                     NumOp::FromUnsigned => 31,
+                    NumOp::FRem => 32,
                 });
                 self.num(a);
                 self.num(b);
