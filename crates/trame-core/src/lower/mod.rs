@@ -128,8 +128,9 @@
 //!
 //! A size (`header._sizeof`, `sizeof<header>`, `_sizeof` for the type an
 //! expression stands in) is a number known before anything is read, as in
-//! Kaitai: that of a type every field of which is always there and has a
-//! size of its own. Anything else has no such size and is refused.
+//! Kaitai: that of a type every field of which has a size of its own, each
+//! counted whatever its `if` says. Anything else has no such size and is
+//! refused.
 //!
 //! Bytes and strings are compared with constants
 //! (`magic == "RIFF"`, a choice of types on a string). Every constant of
@@ -324,6 +325,7 @@ mod refusals;
 mod roots;
 mod rules;
 mod scope;
+mod simpler;
 mod sizes;
 mod streams;
 mod strings;
@@ -346,7 +348,7 @@ pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use params::MAX_NAMES;
 pub use rules::MAX_KEPT;
-pub(crate) use sizes::Sizes;
+pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;
@@ -356,6 +358,7 @@ use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
 use constants::Fixed;
+use simpler::Simpler;
 use work::out_of_work;
 
 pub use left_out::LeftOut;
@@ -529,6 +532,8 @@ struct Source<'a> {
 
 /// [`lower`], within these steps: they are left with as many fewer.
 fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
+    let simpler = Simpler::of(source);
+    let source = simpler.as_ref().map_or(source, Simpler::source);
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::Lowered;
+use crate::lower::{Lowered, bytes_for};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Process, Repeat, Size, Type, What,
@@ -588,8 +588,8 @@ impl<S: Source> Env for Scope<'_, '_, S> {
         };
         match size {
             Some(size) if bits => Ok(i128::from(size)),
-            Some(size) if size % 8 == 0 => Ok(i128::from(size / 8)),
-            _ => unsupported(format!("size of `{ty}`")),
+            Some(size) => Ok(i128::from(bytes_for(size))),
+            None => unsupported(format!("size of `{ty}`")),
         }
     }
 
@@ -648,8 +648,8 @@ impl<S: Source> Scope<'_, '_, S> {
     /// A size in bytes, which only what has a whole number of them has.
     fn size(&self, bits: Option<u64>) -> Evaluated {
         self.values.computed.set(true);
-        match bits.filter(|bits| bits % 8 == 0) {
-            Some(bits) => Ok(Value::Int(i128::from(bits / 8))),
+        match bits {
+            Some(bits) => Ok(Value::Int(i128::from(bytes_for(bits)))),
             None => unsupported(SIZE_OF),
         }
     }

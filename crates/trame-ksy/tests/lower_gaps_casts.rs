@@ -125,6 +125,7 @@ fn a_cast_to_a_number_follows_a_cast_to_a_type() {
         ),
         ("body.as<two>.list[1].as<u1>", [None, None, Some(8)]),
         ("body.as<two>.list.size.as<u1>", [None, None, Some(2)]),
+        ("body.as<two>.list.as<u1[]>[0]", [None, None, Some(7)]),
         (
             "body.as<two>.items[0].as<one>.b.as<u1>",
             [None, None, Some(2)],
@@ -139,7 +140,7 @@ fn a_cast_to_a_number_follows_a_cast_to_a_type() {
     for (value, expected) in [
         ("body.as<one>.b.as<bool>", "expr/cast to bool"),
         ("body.as<one>.as<struct>.a", "expr/cast to struct"),
-        ("body.as<two>.list.as<u1[]>[0]", "expr/cast to an array"),
+        ("body.as<two>.list.as<s1[]>[0]", "expr/cast to an array"),
         (
             "body.as<one>.as<nope>.a",
             "expr/cast to a type that is not found",

@@ -239,7 +239,7 @@ impl Lowerer<'_> {
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
             _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
             "_sizeof" => {
-                let bits = self.bits_of_type(scope.ty, &mut Vec::new());
+                let bits = self.bits_of_type(scope.ty);
                 self.sized(scope, bits, "_sizeof")
             }
             _ => {

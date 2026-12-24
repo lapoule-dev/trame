@@ -7,6 +7,10 @@
 //! looked up in its grammar. The expressions are written for this file.
 
 use trame_core::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval, parse, parse_stored};
+use trame_core::lower::lower;
+use trame_core::model::store::{MAX_TEXT_DEPTH, MAX_TYPE_DEPTH};
+use trame_core::model::{Attr, Extent, Library, Number, Size, Text, Type, What};
+use trame_core::prim::Prim;
 
 /// Parses, prints in the storage form, and checks that both readers read
 /// that form back as the same tree.
@@ -535,5 +539,75 @@ fn a_list_beside_bytes_is_compared_byte_by_byte() {
     for source in [r#"["a", n] < b"#, "b > [n, 1.5]", "b < [[n]]"] {
         let refused = matches!(of(source), Err(EvalError::Type { .. }));
         assert!(refused, "{source}: {:?}", of(source));
+    }
+}
+
+/// A cast that says what its base is, beside a field that holds something.
+fn with_a_cast(what: What) -> Type {
+    let named = |id: &str, what: What| Attr {
+        id: Some(id.into()),
+        ..Attr::new(what)
+    };
+    let one = Some(Extent::Sized {
+        size: Size::Bytes(Expr::Int(1)),
+        terminator: None,
+        pad_right: None,
+    });
+    let raw = Attr {
+        extent: one,
+        ..named("raw", What::Bytes)
+    };
+    let cond = parse("raw.as<bytes>[0] == 1").unwrap();
+    let number = What::Number(Number::Exact(Prim::from_name("u1").unwrap()));
+    let when = Attr {
+        cond: Some(cond),
+        ..named("when", number)
+    };
+    Type {
+        id: "t".into(),
+        seq: vec![raw, when, named("x", what)],
+        ..Type::default()
+    }
+}
+
+/// A cast is taken out of a copy of the library: one that nests too deep is
+/// not copied, and is refused by what nests.
+#[test]
+fn a_cast_beside_what_nests_too_deep_is_refused_and_does_not_crash() {
+    let deep = |depth: usize| {
+        let held = |what, _| What::Text(Text::Ahead(Box::new(what)));
+        Library::alone(with_a_cast((0..depth).fold(What::Magic(b"x".into()), held)))
+    };
+    assert!(lower(&deep(MAX_TEXT_DEPTH)).is_ok());
+    for depth in [MAX_TEXT_DEPTH + 1, 100_000] {
+        let library = deep(depth);
+        let refused = lower(&library).unwrap_err();
+        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
+        // The cast is refused by its name too: it is left as it is written.
+        assert!(
+            refused.contains(&"t/x: text/nested more than 32 deep".to_string()),
+            "{depth}: {refused:?}"
+        );
+        // Letting go of it is what would run out of stack.
+        std::mem::forget(library);
+    }
+}
+
+#[test]
+fn a_cast_beside_types_that_nest_too_deep_does_not_crash() {
+    for depth in [MAX_TYPE_DEPTH - 1, MAX_TYPE_DEPTH, 3_000] {
+        let mut root = with_a_cast(What::Magic(b"x".into()));
+        let mut inside = Type::default();
+        for _ in 1..depth {
+            inside = Type {
+                id: "s".into(),
+                types: vec![std::mem::take(&mut inside)],
+                ..Type::default()
+            };
+        }
+        root.types.push(inside);
+        let library = Library::alone(root);
+        assert_eq!(lower(&library).is_ok(), depth < MAX_TYPE_DEPTH, "{depth}");
+        std::mem::forget(library);
     }
 }

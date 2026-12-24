@@ -1,0 +1,231 @@
+//! Expressions written more simply, before anything is lowered: what they
+//! are worth is the same, and a plan can say it.
+//!
+//! - A cast that says what its base already is changes nothing, and is
+//!   taken out: `name.as<str>` of a string, `body.as<bytes>` of bytes,
+//!   `list.as<u1[]>` of an array of `u1`, `ratio.as<f8>` of a float. The
+//!   base is a field, an instance that is read, a parameter, or a constant.
+//! - An element of a list of constants, at a constant place, is that
+//!   constant: `[[1, 2], [3]][0][1]` is `2`.
+//!
+//! Anything else is left as it is, and refused by name where a plan cannot
+//! say it. The data of a file is worked out from the description as it is
+//! written.
+
+use crate::expr::{Expr, MAX_DEPTH};
+use crate::model::store::MAX_TYPE_DEPTH;
+use crate::model::{Library, Number, Type, ValueType, What, check};
+use crate::prim::{Kind, Prim};
+
+use super::casts::Cast;
+use super::given::each;
+use super::paths::chain;
+use super::{Lowerer, Source};
+
+/// A library whose expressions are written more simply.
+pub(super) struct Simpler {
+    library: Library,
+    again: Option<Type>,
+}
+
+impl Simpler {
+    /// Nothing when no expression is written another way. Nothing either
+    /// when a type nests deeper than the stored form keeps, or anything it
+    /// holds: that is refused by name, and not copied.
+    pub(super) fn of(source: Source) -> Option<Simpler> {
+        let mut any = false;
+        let roots = source.library.roots.iter().chain(source.again);
+        let mut left: Vec<(&Type, usize)> = roots.map(|root| (root, 1)).collect();
+        while let Some((ty, depth)) = left.pop() {
+            if depth > MAX_TYPE_DEPTH {
+                return None;
+            }
+            any |= check::expressions(ty)?.into_iter().any(may_be_simpler);
+            left.extend(ty.types.iter().map(|ty| (ty, depth + 1)));
+        }
+        if !any {
+            return None;
+        }
+        let mut library = source.library.clone();
+        let mut again = source.again.cloned();
+        let mut any = false;
+        let mut looked: Option<Lowerer> = None;
+        // `None` is the first type of all as its own description reads it
+        // again.
+        let mut write = |ty: Option<usize>, whole: &mut Type| {
+            each(whole, &mut |expr| {
+                if may_be_simpler(expr) {
+                    let known = looked.get_or_insert_with(|| Lowerer::new(source));
+                    let ty = ty.or(known.inside[0]).unwrap_or(0);
+                    any |= known.simpler(ty, expr, MAX_DEPTH);
+                }
+            });
+        };
+        // In the order that the lowering gives the types their places.
+        let mut place = 0;
+        for root in &mut library.roots {
+            let mut todo = vec![root];
+            while let Some(ty) = todo.pop() {
+                write(Some(place), ty);
+                place += 1;
+                todo.extend(ty.types.iter_mut().rev());
+            }
+        }
+        if let Some(again) = &mut again {
+            write(None, again);
+        }
+        any.then_some(Simpler { library, again })
+    }
+
+    pub(super) fn source(&self) -> Source<'_> {
+        Source {
+            library: &self.library,
+            again: self.again.as_ref(),
+        }
+    }
+}
+
+/// Whether an expression has a cast, or an element of a list written out.
+fn may_be_simpler(expr: &Expr) -> bool {
+    let mut left = vec![expr];
+    while let Some(part) = left.pop() {
+        match part {
+            Expr::Cast(..) => return true,
+            // A list in a list is reached by its own element.
+            Expr::Index(base, _) if matches!(**base, Expr::Array(_)) => return true,
+            _ => left.extend(part.parts()),
+        }
+    }
+    false
+}
+
+/// What a constant is: two of one kind may stand in one list.
+#[derive(PartialEq)]
+enum Sort {
+    Integer,
+    Float,
+    Text,
+    Truth,
+    List(Box<Sort>),
+}
+
+/// Nothing for what is not a constant, or a list of several sorts.
+fn sort_of(expr: &Expr) -> Option<Sort> {
+    Some(match expr {
+        Expr::Int(_) => Sort::Integer,
+        Expr::Float(_) => Sort::Float,
+        Expr::Str(_) => Sort::Text,
+        Expr::Bool(_) => Sort::Truth,
+        Expr::Array(items) => {
+            let mut sorts = items.iter().map(sort_of);
+            let first = sorts.next()??;
+            let same = sorts.all(|sort| sort.as_ref() == Some(&first));
+            same.then(|| Sort::List(Box::new(first)))?
+        }
+        _ => return None,
+    })
+}
+
+impl Lowerer<'_> {
+    /// Writes an expression of a type more simply, from the inside out, as
+    /// far down as `left`. Says whether it did.
+    fn simpler(&self, ty: usize, expr: &mut Expr, left: usize) -> bool {
+        let Some(left) = left.checked_sub(1) else {
+            return false;
+        };
+        let mut any = false;
+        for part in expr.parts_mut() {
+            any |= self.simpler(ty, part, left);
+        }
+        let instead = match expr {
+            Expr::Cast(base, written) if self.is_already(ty, base, written) => (**base).clone(),
+            Expr::Index(base, index) => match (&**base, &**index) {
+                (Expr::Array(items), Expr::Int(at)) if sort_of(base).is_some() => {
+                    match usize::try_from(*at).ok().and_then(|at| items.get(at)) {
+                        Some(item) => item.clone(),
+                        None => return any,
+                    }
+                }
+                _ => return any,
+            },
+            _ => return any,
+        };
+        *expr = instead;
+        true
+    }
+
+    /// Whether what stands before a cast is already what the cast says.
+    fn is_already(&self, from: usize, base: &Expr, written: &str) -> bool {
+        let (one, many) = match written.strip_suffix("[]") {
+            Some(one) => (one, true),
+            None => (written, false),
+        };
+        // A number seen as an integer is lowered as it is written.
+        if !many && matches!(self.cast(from, one), Cast::Integer { .. }) {
+            return false;
+        }
+        match base {
+            Expr::Str(_) => return written == "str",
+            Expr::Float(_) => return written == "f8",
+            Expr::Array(items) => {
+                let byte = |item: &Expr| matches!(item, Expr::Int(0..=255));
+                return written == "bytes" && !items.is_empty() && items.iter().all(byte);
+            }
+            _ => {}
+        }
+        let plain = self.uncast(from, base);
+        let Some(names) = chain(plain.as_ref().unwrap_or(base)) else {
+            return false;
+        };
+        let Some((ty, names)) = self.named_from(from, &names) else {
+            return false;
+        };
+        if let [name] = names
+            && let Some(param) = self.nodes[ty].ty.params.iter().find(|one| one.id == *name)
+        {
+            return match (&param.ty, many) {
+                (Some(ValueType::Array(of)), true) => is_a(of, one),
+                (Some(ty), false) => is_a(ty, one),
+                // One with no type is bytes.
+                (None, many) => !many && one == "bytes" && param.enum_name.is_none(),
+                _ => false,
+            };
+        }
+        let Some((owner, attr)) = self.attr_named(ty, names) else {
+            return false;
+        };
+        if attr.repeat.is_some() != many {
+            return false;
+        }
+        match &attr.what {
+            What::Bytes | What::Magic(_) => one == "bytes",
+            What::Str { .. } => one == "str",
+            What::Number(number) => is_a(&ValueType::Number(*number), one),
+            What::User { path, .. } => {
+                let cast = self.cast(from, one);
+                many && self.find_type(owner, path).map(Cast::Type) == Some(cast)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether a value of this type is what a cast to `written` gives, with
+/// nothing to check. A float of four bytes is one of eight.
+fn is_a(ty: &ValueType, written: &str) -> bool {
+    let number = |order: &str| Prim::from_name(&format!("{written}{order}"));
+    let cast = number("").or_else(|| number("le"));
+    match (ty, cast) {
+        (ValueType::Str, None) => written == "str",
+        (ValueType::Bytes, None) => written == "bytes",
+        (ValueType::Number(held), Some(cast)) => {
+            let (kind, bytes) = match held {
+                Number::Exact(prim) => (prim.kind(), prim.size()),
+                Number::Default { kind, bytes } => (*kind, *bytes),
+            };
+            let wider = kind == Kind::Float && bytes < cast.size();
+            kind == cast.kind() && (bytes == cast.size() || wider)
+        }
+        _ => false,
+    }
+}

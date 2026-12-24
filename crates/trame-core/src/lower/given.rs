@@ -435,7 +435,7 @@ fn held(constant: &Expr) -> expr::Value {
 /// Kaitai's grammar has: not those of the types inside it. An expression
 /// of text, of a layer, of a relation or of a composite is left as it is,
 /// and finds the computed instance.
-fn each(ty: &mut Type, on: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn each(ty: &mut Type, on: &mut dyn FnMut(&mut Expr)) {
     if let Some(Endian::Switch(choice)) = &mut ty.endian {
         on(&mut choice.on);
         choice

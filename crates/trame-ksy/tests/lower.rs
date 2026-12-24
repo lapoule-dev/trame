@@ -1352,7 +1352,7 @@ t/g 29..31, t/h 31..37, t/head 37..60, ";
     input[65] = 4;
     assert_eq!(reads(source, &input), "no match");
 
-    // A size takes the fields that are always there and always as long.
+    // A size takes the fields that are always as long, there or not.
     let sized = |field: &str| {
         let source = format!(
             "
@@ -1400,7 +1400,7 @@ types:
             "        type: u1\n        repeat: expr\n        repeat-expr: 0",
             "a size",
         ),
-        ("        type: u1\n        if: n == 1", "none"),
+        ("        type: u1\n        if: n == 1", "a size"),
         ("        type: u1\n        repeat: eos", "none"),
         (
             "        type: u1\n        repeat: until\n        repeat-until: _ == 0",
@@ -1414,15 +1414,24 @@ types:
             "        type: u1\n        repeat: expr\n        repeat-expr: -1",
             "none",
         ),
+        // What names nothing is a constant.
+        ("        size: 2 * 3 - 1", "a size"),
+        (
+            "        type: u1\n        repeat: expr\n        repeat-expr: \"[1, 3][1]\"",
+            "a size",
+        ),
         ("        size: n", "none"),
+        ("        size: n - n", "none"),
+        ("        size: 1 / 0", "none"),
         ("        size: -1", "none"),
+        ("        size: 2 - 3", "none"),
         ("        size-eos: true", "none"),
         ("        terminator: 0", "none"),
         ("        type: strz\n        encoding: ASCII", "none"),
         ("        type: nope", "none"),
         ("        type: s", "none"),
-        // A structure that ends inside a byte has no size in bytes.
-        ("        type: half", "none"),
+        // A byte that a structure begins is one of its bytes.
+        ("        type: half", "a size"),
         (
             "        type:\n          switch-on: n\n          cases:\n            1: u1\n            2: u1",
             "none",
