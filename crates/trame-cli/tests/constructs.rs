@@ -2158,6 +2158,29 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "122"),
     },
+    Whole {
+        name: "expr/an array of integers handed as one of floats",
+        seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "expr/array: max of numbers some with a sign and some without",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: x.max > 5}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/number with a sign or without, where which it is is not kept",
+        seq: r#"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[n - 1] > 5"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2577,22 +2600,6 @@ const LEFT: &[Whole] = &[
         given: ("z", r#"{"v":122}"#),
     },
     // Values compared.
-    Whole {
-        name: "expr/array: max of numbers some with a sign and some without",
-        seq: r"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
-  - {id: z, type: u1, if: x.max > 5}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/number with a sign or without, where which it is is not kept",
-        seq: r#"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
-  - {id: z, type: u1, if: "x[n - 1] > 5"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
     // Where a stream is, when that is asked.
     Whole {
         name: "expr/array or structure in an instance that depends on where the stream is",
@@ -2779,13 +2786,6 @@ const LEFT: &[Whole] = &[
     // The bytes are decoded, then compared.
     // Among the types of a choice, a string is read as it stands.
     Whole {
-        name: "expr/an array of integers handed as one of floats",
-        seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
-    },
-    Whole {
         name: "process/argument that is a structure",
         seq: "  - {id: z, size: 1, process: same(sb)}",
         types: "",
@@ -2879,8 +2879,6 @@ const GAPS: &[&str] = &[
     "read: expr/member of a parameter",
     "read: expr/a structure as a value (given as anything)",
     // Values compared.
-    "read: expr/array: max of numbers some with a sign and some without",
-    "read: expr/number with a sign or without, where which it is is not kept",
     // Where a stream is, when that is asked.
     "read: expr/array or structure in an instance that depends on where the stream is",
     "read: expr/cast in an instance that depends on where the stream is",
@@ -2911,7 +2909,6 @@ const GAPS: &[&str] = &[
     // What is decoded, and what a function is handed. Kaitai hands a structure
     // and a stream as the objects they are; what a function written in Rust would
     // be handed is still to be decided, and `same` does not look.
-    "read: expr/an array of integers handed as one of floats",
     "read: process/argument that is a structure",
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",

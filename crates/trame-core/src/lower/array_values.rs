@@ -171,6 +171,13 @@ impl Lowerer<'_> {
             && let Some(Found::Array(array)) = self.find(scope, of)
         {
             let attr = self.attr_at(array.owner, array.field);
+            if name == HIGH && signs_apart(&attr.what) {
+                // The array of another structure is asked of that structure.
+                array.of.is_none().then_some(())?;
+                let extreme = Extreme::asked_by(asked)?;
+                self.num(scope, base);
+                return Some(self.high_of_extreme(scope, &extreme.kept_as(array.field)));
+            }
             return Some(match (sort(&attr.what), name) {
                 (Some(sort), _) => self.bad(scope, not_kept(asked, sort)),
                 (None, WHICH) => self.unlike(scope, "a number"),
@@ -197,9 +204,6 @@ impl Lowerer<'_> {
         // Floats are kept as integers are, where one is let through.
         if let Some(sort) = self.not_kept(scope, &attr.what) {
             return self.bad(scope, not_kept(name, sort));
-        }
-        if signs_apart(&attr.what) {
-            return self.bad(scope, not_kept(name, "a number with a sign or without"));
         }
         // A round that fails has set what a round that counts would.
         if let Some(Repeat::Many { .. }) = attr.repeat {
@@ -353,10 +357,15 @@ impl Lowerer<'_> {
             if !self.kept.contains(&(scope.ty, kept_as.clone())) {
                 continue;
             }
+            let attr = self.attr_at(scope.ty, scope.place());
+            if signs_apart(&attr.what) {
+                let least = matches!(extreme, Extreme::Least);
+                ops.extend(self.extreme_apart(scope, value, (&kept_as, least)));
+                continue;
+            }
             let kept = scope.hold(Some(&kept_as));
             // The first element is both, whatever the slot held.
             let first = self.name(scope, "_index").is(0);
-            let attr = self.attr_at(scope.ty, scope.place());
             let better = match (extreme, read_unsigned(&attr.what)) {
                 _ if sort(&attr.what).is_some() => extreme.floats(&slot(value), &slot(kept)),
                 (Extreme::Least, false) => slot(value).below(slot(kept)),
@@ -651,7 +660,6 @@ fn not_kept(name: &str, sort: &str) -> String {
         "a float" => "floats",
         "a structure" => "structures",
         "an array" => "arrays",
-        "a number with a sign or without" => "numbers some with a sign and some without",
         other => other,
     };
     format!("expr/array: {name} of {several}")

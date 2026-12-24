@@ -25,6 +25,9 @@ const TYPES: &str = "types:
     instances: {part: {value: 12 / (y - 3)}}
   deep: {seq: [{id: inner, type: pt}]}
   sub: {seq: [{id: q, type: u1}], instances: {pe: {value: q + 1}}}
+  has:
+    seq:
+      - {id: list, type: {switch-on: _root.n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 1}
 ";
 const INSTANCES: &str = "enums: {e: {1: one, 2: two, 3: three}}
 instances:
@@ -586,6 +589,143 @@ fn contents_are_decoded_and_a_string_of_a_choice_is_not() {
     ] {
         assert_eq!(z(field), value, "{field}");
     }
+}
+
+/// A list of integers that may stand where one of floats does is handed as
+/// one: each is the nearest float.
+#[test]
+fn integers_beside_floats_are_handed_as_floats() {
+    let said = |arg: &str| {
+        let source = format!(
+            "{SEQ}  - {{id: z, size: 1, process: {}}}\n{TYPES}  \
+             reads: {{seq: [{{id: ints, type: s2, repeat: expr, repeat-expr: 2}}]}}\n\
+             {INSTANCES}  \
+             other: {{pos: 18, type: reads}}\n  \
+             great: {{pos: 12, type: u8, repeat: expr, repeat-expr: 1}}\n  \
+             either: {{pos: 12, type: {{switch-on: n, cases: {{2: u8, 3: s8}}}}, \
+             repeat: expr, repeat-expr: 1}}\n  \
+             below: {{pos: 12, type: {{switch-on: n, cases: {{3: u8, 2: s8}}}}, \
+             repeat: expr, repeat-expr: 1}}\n  \
+             chosen: {{value: 'n == 2 ? arr : flts'}}\n",
+            quoted(&format!("said({arg})"))
+        );
+        let read = read(&parsers(&source).unwrap(), &input(2));
+        let hex = member(&read, "z").unwrap_or_else(|| panic!("{read}"));
+        let byte = |at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
+        String::from_utf8((1..hex.len() - 1).step_by(2).map(byte).collect()).unwrap()
+    };
+    for (arg, handed) in [
+        (
+            "n == 2 ? arr : flts",
+            "List([Float(5.0), Float(3.0), Float(1.0), Float(9.0)])",
+        ),
+        ("n == 3 ? arr : flts", "List([Float(1.5)])"),
+        (
+            "chosen",
+            "List([Float(5.0), Float(3.0), Float(1.0), Float(9.0)])",
+        ),
+        (
+            "n == 2 ? other.ints : flts",
+            "List([Float(-257.0), Float(31098.0)])",
+        ),
+        // Without a sign, with one, and a choice that read one or the other.
+        (
+            "n == 2 ? great : flts",
+            "List([Float(1.8374405014160617e19)])",
+        ),
+        (
+            "n == 2 ? either : flts",
+            "List([Float(1.8374405014160617e19)])",
+        ),
+        (
+            "n == 2 ? below : flts",
+            "List([Float(-7.233905954893358e16)])",
+        ),
+        ("[arr, flts][1]", "List([Float(1.5)])"),
+        (
+            "[arr, flts]",
+            "List([List([Float(5.0), Float(3.0), Float(1.0), Float(9.0)]), List([Float(1.5)])])",
+        ),
+        // The same array as what it is, and as floats.
+        (
+            "arr, n == 2 ? arr : flts",
+            "List([Int(5), Int(3), Int(1), Int(9)]) List([Float(5.0), Float(3.0), Float(1.0), Float(9.0)])",
+        ),
+    ] {
+        assert_eq!(said(arg), handed, "{arg}");
+    }
+}
+
+/// Numbers of eight bytes some of which have a sign and some of which have
+/// none, by what each element of an array was read as.
+#[test]
+fn which_numbers_of_an_array_have_a_sign_is_kept() {
+    // The first is below zero with a sign, and the second is not.
+    let more = "  both: {pos: 12, type: {switch-on: _index, cases: {0: s8, 1: u8}}, \
+                repeat: expr, repeat-expr: 2}
+  apart: {pos: 12, type: {switch-on: _index, cases: {0: u8, 1: s8}}, \
+                repeat: expr, repeat-expr: 2}
+  chosen: {pos: 12, type: {switch-on: n, cases: {2: u8, 3: s8}}, \
+                repeat: expr, repeat-expr: 1}
+  told: {pos: 4, type: {switch-on: \"_index == 0 ? 0 : told[_index - 1] > 5 ? 1 : 2\", \
+                cases: {0: s8, 1: u8, 2: s8}}, repeat: expr, repeat-expr: 3}
+  having: {pos: 12, type: has}
+  great: {value: chosen.max}
+";
+    hold(
+        more,
+        &[
+            ("both.max", "8608764254616058234", "8608764254616058234"),
+            ("both.min", "-72339059548933583", "-72339059548933583"),
+            ("both.last", "8608764254616058234", "8608764254616058234"),
+            ("both[n - 2]", "-72339059548933583", "-72339059548933583"),
+            ("apart.max", "18374405014160618033", "18374405014160618033"),
+            ("apart.min", "8608764254616058234", "8608764254616058234"),
+            (
+                "apart.first",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "apart[n - 2]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            ("apart[n - 1]", "8608764254616058234", "8608764254616058234"),
+            (
+                "told[n - 1]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            ("told.max", "18374405014160618033", "18374405014160618033"),
+            ("told.min", "4593671620068967173", "4593671620068967173"),
+            ("great", "18374405014160618033", "18374405014160618033"),
+            (
+                "having.list.max",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "having.list[n - 2]",
+                "18374405014160618033",
+                "18374405014160618033",
+            ),
+            (
+                "[both[0], both[1]].min",
+                "-72339059548933583",
+                "-72339059548933583",
+            ),
+            ("both[0] < both[n - 1]", "true", "true"),
+            ("both[n - 2] < 0", "true", "true"),
+            ("apart[n - 2] > apart.last", "true", "true"),
+            ("apart.max > apart[1]", "true", "true"),
+            ("chosen.max > 5", "true", "true"),
+            ("chosen[n - 2] > 5", "true", "true"),
+            ("great > 5", "true", "true"),
+            ("having.list[0] > 5", "true", "true"),
+            ("having.list.last > 5", "true", "true"),
+        ],
+    );
 }
 
 /// A constant with a character that an encoding cannot write is a string

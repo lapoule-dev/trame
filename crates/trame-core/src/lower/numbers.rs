@@ -11,7 +11,7 @@ use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
 use super::instances::circular;
-use super::lists_handed::HANDED;
+use super::lists_handed::{AS_FLOATS, HANDED};
 use super::names::Found;
 use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
@@ -354,8 +354,8 @@ impl Lowerer<'_> {
         {
             return high;
         }
-        if name == HANDED
-            && let Some(start) = self.stands_here(scope, base)
+        if let HANDED | AS_FLOATS = name
+            && let Some(start) = self.stands_here(scope, base, name)
         {
             return start;
         }
