@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod family;
 pub mod manifest;
 pub mod read;
 pub mod store;

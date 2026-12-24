@@ -51,3 +51,4 @@ gives no other date.
 | The target for the brief is a tree, by subject (2026-12-24) | `BRIEF.md` |
 | GitHub runs the checks on `main` alone (2026-12-24) | point 113 |
 | The tests are refactored too: no duplicates, and properties held for inputs drawn at random (2026-12-24) | point 113 |
+| The known formats are in one graph under any array of bytes, computed from their descriptions (2026-12-24) | `brief/formats.md` |

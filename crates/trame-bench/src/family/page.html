@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Arbre des formats</title>
+<meta name="description" content="Interactive family tree of 250 file formats, from any file down to PNG, ZIP, WebP or GeoJSON. Search a format, see its ancestors as a metro-style map, compare two formats to find their nearest common ancestors, and read the byte structure of each. White page with red and blue lines. Also: file format genealogy, Kaitai Struct explorer, format lattice.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111418,#f1f3f6);--soft:light-dark(#5a626d,#a6afbb);--rule:light-dark(#d5dae0,#333a45);--zone:light-dark(#f3f5f7,#171b22);--a:light-dark(#d81f19,#ff6a63);--b:light-dark(#0a5cff,#6ea0ff);--fix:light-dark(#111418,#f1f3f6);--num:light-dark(#ffb400,#ffc53d);--on:light-dark(#fff,#0e1116)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+header,main,footer{max-width:1240px;margin:auto;padding-inline:max(16px,3vw)}
+header{padding-block:28px 18px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:800;margin:0;letter-spacing:-.02em}
+header p{grid-column:1/-1;margin:8px 0 0;max-width:68ch}
+h2{font-size:22px;line-height:1.2;font-weight:800;margin:0 0 10px}
+h3{font-size:16px;font-weight:600;margin:22px 0 8px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--b);outline-offset:2px}
+#lang{border:1px solid var(--rule);background:none;border-radius:22px;min-height:44px;min-width:52px;align-self:start}
+#pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-block:14px;border-block:1px solid var(--rule)}
+.field{position:relative}
+.field label{display:flex;gap:8px;align-items:center;font-weight:600;font-size:14px;margin-bottom:4px}
+.field label::before{content:"";width:22px;height:8px;border-radius:4px;background:var(--c)}
+.field input{width:100%;min-height:46px;padding:0 48px 0 12px;border:2px solid var(--c);border-radius:8px;background:var(--bg);font-size:16px}
+.field .x{position:absolute;right:2px;bottom:1px;width:44px;height:44px;border:0;background:none;font-size:22px;line-height:1}
+.list{position:absolute;z-index:9;top:100%;left:0;right:0;margin:4px 0 0;padding:4px;list-style:none;max-height:320px;overflow:auto;background:var(--bg);border:1px solid var(--rule);border-radius:8px;box-shadow:0 8px 24px #0003}
+.list li{padding:9px 10px;border-radius:6px;cursor:pointer}
+.list li[aria-selected=true],.list li:hover{background:var(--zone)}
+.list small,.chip small{color:var(--soft)}
+#say{margin:16px 0 4px;font-size:18px;max-width:72ch}
+#map{position:relative;margin:12px 0 30px}
+#map svg{position:absolute;inset:0;width:100%;height:100%}
+#map path{fill:none;stroke-width:5;stroke-linecap:round}
+.stop{position:absolute;translate:-50% 0;background:var(--bg);border:2px solid var(--ink);border-radius:10px;padding:7px 9px;font-size:14px;line-height:1.25;text-align:center;min-height:44px}
+.stop:hover{background:var(--zone)}
+.stop b{display:block;font-weight:600;overflow-wrap:anywhere}.stop span{color:var(--soft);font-size:13px}
+.stop.a{border-color:var(--a)}.stop.b{border-color:var(--b)}
+.stop.near{background:var(--ink);color:var(--bg)}.stop.near span{color:inherit}
+.stop.me{border-width:4px}
+#two{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:36px;border-top:1px solid var(--rule);padding-block:26px}
+.meta{color:var(--soft);margin:0 0 14px}
+a{color:var(--b)}
+.form{display:flex;flex-wrap:wrap;gap:5px;align-items:stretch}
+.form>*,.form .form>*{border-radius:6px;padding:6px 9px;font-size:14px;line-height:1.35;display:flex;flex-direction:column;justify-content:center;max-width:100%}
+.lit{background:var(--fix);color:var(--on);font-weight:600;overflow-wrap:anywhere}
+.num{background:var(--num);color:#111418;font-weight:600}
+.gap{border:1px dashed var(--soft);color:var(--soft)}
+.box{border:2px solid var(--ink);gap:6px}.box.num2{border-color:var(--num)}.box.rep{border-style:double;border-width:5px}
+.box>span{font-size:13px;font-weight:600}
+.box>.form{padding:0;flex-direction:row;justify-content:flex-start}
+.or{padding:0 2px!important;color:var(--soft)}
+ul.plain{list-style:none;margin:0;padding:0}
+.up li{padding:9px 0;border-top:1px solid var(--rule)}.up li:first-child{border:0}
+.link{border:0;background:none;padding:0;text-align:start;color:var(--b);text-decoration:underline;text-underline-offset:3px;min-height:28px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--rule);background:var(--bg);border-radius:8px;padding:7px 11px;min-height:44px;text-align:start;line-height:1.25;font-size:15px;overflow-wrap:anywhere}
+.chip:hover{border-color:var(--ink)}
+.chip.big{border:2px solid var(--ink)}
+section.wide{border-top:1px solid var(--rule);padding-block:26px}
+#all svg{display:block;width:100%}
+#all circle{cursor:pointer;stroke:var(--ink);stroke-width:2;fill:var(--bg)}
+#all circle.on{fill:var(--ink)}#all circle:hover{fill:var(--num)}
+#all line{stroke:var(--rule)}
+#all text{font-size:13px;font-weight:600;text-anchor:middle;pointer-events:none;fill:var(--ink)}#all text.on{fill:var(--bg)}
+#tell{min-height:26px;margin:6px 0 0;font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}.cols p{margin:0;max-width:60ch}.cols h3{margin-top:0}
+footer{color:var(--soft);font-size:14px;padding-block:18px 40px;border-top:1px solid var(--rule)}
+@media(max-width:760px){#two,.cols{grid-template-columns:minmax(0,1fr);gap:22px}#pick{gap:8px}.stop{font-size:13px;padding:5px 6px}}
+</style>
+</head>
+<body>
+<header>
+<h1 data-t="title"></h1><button id="lang" type="button"></button>
+<p id="lead"></p>
+</header>
+<main>
+<div id="pick">
+<div class="field" style="--c:var(--a)"><label for="qa" data-t="one"></label><input id="qa" role="combobox" aria-expanded="false" aria-controls="la" autocomplete="off" spellcheck="false"><button class="x" id="xa" type="button">×</button><ul class="list" id="la" role="listbox" hidden></ul></div>
+<div class="field" style="--c:var(--b)"><label for="qb" data-t="other"></label><input id="qb" role="combobox" aria-expanded="false" aria-controls="lb" autocomplete="off" spellcheck="false"><button class="x" id="xb" type="button">×</button><ul class="list" id="lb" role="listbox" hidden></ul></div>
+</div>
+<p id="say" aria-live="polite"></p>
+<div id="map"></div>
+<div id="two"><div id="what"></div><div id="next"></div></div>
+<section class="wide" id="all"><h2 data-t="whole"></h2><p class="meta" data-t="wholeSay"></p><svg id="sky" role="img"></svg><p id="tell" aria-live="polite"></p></section>
+<section class="wide cols"><div><h3 data-t="h1"></h3><p data-t="p1"></p></div><div><h3 data-t="h2"></h3><p id="p2"></p></div><div><h3 data-t="h3"></h3><p id="p3"></p></div></section>
+</main>
+<footer data-t="foot"></footer>
+<script>
+{
+const G=/*GRAPH*/[];
+const rev="REVISION";
+const T={fr:{title:"Arbre des formats",one:"Format",other:"Comparer avec",whole:"Tous les ancêtres communs",wholeSay:"Un rond par ancêtre calculé, du plus général en haut au plus précis en bas. Le chiffre dit combien de formats en descendent. Touchez un rond pour y aller.",
+h1:"Ce que veut dire une flèche",p1:"Un format est placé sous un autre quand tout fichier lu par le premier est forcément lu par le second. Cela se démontre à partir des deux descriptions, sans ouvrir de fichier. Un petit vérificateur a repris chaque démonstration, étape par étape.",
+h2:"D'où viennent les ancêtres",h3:"Ce que l'arbre ne dit pas",foot:"Descriptions : galerie Kaitai Struct, complétée de formats décrits pour trame. Les titres des formats de la galerie sont les siens.",
+any:"N'importe quel fichier",text:"Du texte, sans octets de contrôle",len:"Longueur, puis contenu",lenBlocks:"Longueur, puis des blocs dedans",lenLen:"Longueur, puis un contenu qui a la sienne",arr:"Nombre, puis tableau",arrLen:"Nombre, puis éléments à longueur",arr2:"Deux tableaux d'éléments à longueur",blocks:"Suite de blocs à longueur",recs:"Suite d'enregistrements de même taille",starts:"Commence par",ftyp:"Boîte ftyp en tête",
+le:"petit-boutiste",be:"gros-boutiste",bytes:n=>n>1?n+" octets":n+" octet",formats:n=>n>1?n+" formats":n+" format",inner:"éléments : ",under:"Juste en dessous",up:"Juste au-dessus",form:"Sa structure",formMore:"Ce que sa description impose",nothing:"Rien : cette description ne refuse que les fichiers trop courts, ou pour une raison que l'analyse ne suit pas.",anything:"Aucune contrainte : c'est la racine.",onlyBytes:"Seulement des octets de texte, sans caractère de contrôle hormis tabulation et fins de ligne.",
+gap:n=>n+(n>1?" octets libres":" octet libre"),gapH:h=>h+" octets libres",gapAny:"suite libre",num:"nombre",width:"taille selon le format",content:"contenu",to:"répété jusqu'à la fin",times:"répété",some:"répété, au moins une fois",maybe:"facultatif",or:"ou",until:"jusqu'à l'octet",
+proof:n=>"démontré en "+n+(n>1?" étapes":" étape"),def:"par définition",here:"Ici : ",kinds:{any:"Racine",common:"Ancêtre commun, calculé",gallery:"Format de la galerie Kaitai",added:"Format décrit pour trame",model:"Syntaxe connue de trame",inside:"Un format, plus une condition"},see:"Voir la description",ref:"Voir la référence",
+near:(a,b,n)=>n.length>1?`${a} et ${b} ont ${n.length} plus proches ancêtres communs : ${n.join(" ; ")}.`:`Le plus proche ancêtre commun de ${a} et ${b} : ${n[0]}.`,sub:(a,b)=>`${a} descend de ${b}.`,sole:(a,n)=>`${a} a ${n} ancêtre${n>1?"s":""}.`,solo:(n)=>`${n} formats descendent d'ici.`,
+none:"Aucun résultat",clear:"Effacer",search:"Chercher : png, zip, json…",add:"Choisir un second format",group:{"3d":"3D",archive:"Archives",cad:"CAO",common:"Briques communes",database:"Bases de données",executable:"Exécutables",filesystem:"Systèmes de fichiers",firmware:"Micrologiciels",font:"Polices",game:"Jeux",geospatial:"Géographie",hardware:"Matériel",image:"Images",log:"Journaux",machine_code:"Code machine",macos:"macOS",media:"Son et vidéo",ml:"Apprentissage",network:"Réseau",scientific:"Science",security:"Sécurité",serialization:"Sérialisation",windows:"Windows",formats:"Ajoutés pour trame","":"Syntaxes",json:"En JSON",zip:"En ZIP",sqlite:"En SQLite"},shapes:"Ancêtres plus précis",leaf:"Rien : c'est une feuille de l'arbre.",
+lead:(f,c,p)=>`${f} formats de fichiers, une seule racine. Plus on descend, plus la structure est précise ; ${c} ancêtres communs ont été calculés à partir des descriptions.`,
+p2:"On superpose les structures de deux formats. Ce qu'elles disent pareil reste ; là où elles diffèrent, il reste un trou, noté a, b, c, que chaque format remplit à sa façon. On recommence entre les résultats jusqu'à ne plus rien trouver. Partager une longueur est une ressemblance de construction, pas une origine commune.",
+p3:(s,d)=>`Une flèche absente ne prouve rien : ce problème n'a pas de méthode générale, et la recherche a pu s'arrêter. ${s} formats ne refusent presque rien dans leur description et restent sous la racine. ${d} liens sont posés par définition, comme DOCX sous ZIP.`},
+en:{title:"Tree of formats",one:"Format",other:"Compare with",whole:"All common ancestors",wholeSay:"One circle for each computed ancestor, the most general at the top. The number says how many formats are under it. Tap a circle to go there.",
+h1:"What an arrow means",p1:"A format is under another when every file the first reads, the second must read too. That is proven from the two descriptions, with no file opened. A small checker took every proof again, step by step.",
+h2:"Where ancestors come from",h3:"What the tree does not say",foot:"Descriptions: the Kaitai Struct gallery, with formats described for trame added. The titles of the gallery's formats are its own.",
+any:"Any file",text:"Text, with no control bytes",len:"Length, then content",lenBlocks:"Length, then blocks inside",lenLen:"Length, then content with its own",arr:"Count, then array",arrLen:"Count, then items with a length",arr2:"Two arrays of items with a length",blocks:"Run of blocks with a length",recs:"Run of records of one size",starts:"Starts with",ftyp:"An ftyp box first",
+le:"little-endian",be:"big-endian",bytes:n=>n+(n>1?" bytes":" byte"),formats:n=>n+(n>1?" formats":" format"),inner:"items: ",under:"Right below",up:"Right above",form:"Its structure",formMore:"What its description requires",nothing:"Nothing: this description refuses only files that are too short, or for a reason the analysis does not follow.",anything:"No constraint: this is the root.",onlyBytes:"Only bytes of text: no control character but tabs and line ends.",
+gap:n=>n+(n>1?" free bytes":" free byte"),gapH:h=>h+" free bytes",gapAny:"anything",num:"number",width:"size set by the format",content:"content",to:"repeated to the end",times:"repeated",some:"repeated, once at least",maybe:"optional",or:"or",until:"up to byte",
+proof:n=>"proven in "+n+(n>1?" steps":" step"),def:"by definition",here:"Here: ",kinds:{any:"Root",common:"Common ancestor, computed",gallery:"Format of the Kaitai gallery",added:"Format described for trame",model:"Syntax known to trame",inside:"A format, plus a condition"},see:"See the description",ref:"See the reference",
+near:(a,b,n)=>n.length>1?`${a} and ${b} have ${n.length} nearest common ancestors: ${n.join("; ")}.`:`Nearest common ancestor of ${a} and ${b}: ${n[0]}.`,sub:(a,b)=>`${a} is under ${b}.`,sole:(a,n)=>`${a} has ${n} ancestor${n>1?"s":""}.`,solo:(n)=>`${n} formats are under this one.`,
+none:"No result",clear:"Clear",search:"Search: png, zip, json…",add:"Pick a second format",group:{"3d":"3D",archive:"Archives",cad:"CAD",common:"Common pieces",database:"Databases",executable:"Executables",filesystem:"File systems",firmware:"Firmware",font:"Fonts",game:"Games",geospatial:"Geospatial",hardware:"Hardware",image:"Images",log:"Logs",machine_code:"Machine code",macos:"macOS",media:"Sound and video",ml:"Machine learning",network:"Network",scientific:"Science",security:"Security",serialization:"Serialization",windows:"Windows",formats:"Added for trame","":"Syntaxes",json:"In JSON",zip:"In ZIP",sqlite:"In SQLite"},shapes:"More precise ancestors",leaf:"Nothing: this is a leaf of the tree.",
+lead:(f,c)=>`${f} file formats, one root. The further down, the more precise the structure; ${c} common ancestors were computed from the descriptions.`,
+p2:"The structures of two formats are laid over each other. What they say alike stays; where they differ there is a hole, written a, b, c, that each format fills its own way. This goes on between the results until nothing new comes. To share a length is to be built alike, not to have a common origin.",
+p3:(s,d)=>`A missing arrow proves nothing: the question has no general method, and the search may have stopped. ${s} formats refuse almost nothing in their description, and stay under the root. ${d} links hold by definition, such as DOCX under ZIP.`}};
+let L=/^fr/i.test(navigator.language)?"fr":"en";try{L=localStorage.getItem("lang")||L}catch{}
+if(!T[L])L="fr";
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const kids=G.map(()=>[]);G.forEach((e,i)=>{e.i=i;e.up.forEach(u=>kids[u[0]].push(i))});
+const above=G.map((e,i)=>{const s=new Set();const go=i=>G[i].up.forEach(([p])=>{if(!s.has(p)){s.add(p);go(p)}});go(i);return s});
+const isF=e=>e.kind!=="common"&&e.kind!=="any",count=G.map(()=>0);
+G.forEach((e,i)=>isF(e)&&above[i].forEach(p=>count[p]++));
+const depth=[];G.forEach((e,i)=>depth[i]=e.up.length?1+Math.max(...e.up.map(u=>depth[u[0]])):0);
+const short=e=>{const s=e.name.split("/").pop();return s};
+const known={"image/webp":"WebP","database/sqlite3":"SQLite 3","formats/iso_media":"ISO media (MP4)","formats/arrow_file":"Arrow","formats/parquet":"Parquet","formats/avro":"Avro","formats/safetensors":"safetensors","formats/riff_file":"RIFF","formats/iff_form":"IFF","formats/seven_zip":"7-Zip","formats/tar_ustar":"tar","formats/zstd_frame":"Zstandard","formats/lz4_frame":"LZ4","formats/tzif":"TZif","formats/git_pack":"Git pack","formats/git_index":"Git index","formats/redis_rdb":"Redis RDB","formats/ani_cursor":"ANI","formats/soundfont2":"SoundFont 2","json/geojson":"GeoJSON","json/geojson_feature":"GeoJSON Feature","json/geojson_feature_collection":"GeoJSON FeatureCollection","json/topojson":"TopoJSON","json/gltf":"glTF","json/ipynb":"Jupyter notebook","json/openapi":"OpenAPI","json/cyclonedx":"CycloneDX","json/source_map":"Source map","json/stac_item":"STAC Item","sqlite/geopackage":"GeoPackage","lines":"ASCII lines"};
+"image/png image/gif image/jpeg image/bmp image/ico media/avi media/wav archive/zip archive/rar archive/rpm archive/lzh json yaml json/har json/sarif zip/apk zip/docx zip/xlsx zip/pptx zip/epub zip/jar zip/odf zip/opc formats/wave formats/aiff formats/ilbm formats/avif formats/heic formats/m4a formats/orc formats/hdf5 formats/npy formats/xz formats/pdf formats/flac formats/ebml formats/wasm formats/woff formats/woff2 formats/pcapng".split(" ").forEach(n=>known[n]=n.split("/").pop().toUpperCase());
+const hex=h=>{const b=h.match(/../g).map(x=>parseInt(x,16));let o="",run=0;const seen=b.filter(c=>c>32&&c<127).length;if(seen*2<b.length)return b.length>12?b.slice(0,10).map(c=>c.toString(16).padStart(2,"0")).join(" ")+" …":b.map(c=>c.toString(16).padStart(2,"0")).join(" ");
+b.forEach(c=>{o+=c>31&&c<127?String.fromCharCode(c):c===10?"\\n":c===13?"\\r":"\\x"+c.toString(16).padStart(2,"0")});o=o.length>34?o.slice(0,32)+"…":o;return L==="fr"?"«\u00a0"+o+"\u00a0»":"“"+o+"”"};
+// The kind of a structure, in words, and what sets it apart.
+const find=(f,k)=>f.find(x=>x[0]===k);
+const numOf=n=>{const t=T[L],q=[];if(typeof n[2]==="number")q.push(t.bytes(n[2]));if(n[3]===0)q.push(t.le);if(n[3]===1)q.push(t.be);return q.join(", ")};
+const said=e=>{const t=T[L],f=e.form;if(e.kind==="any")return[t.any,""];if(e.text)return[t.text,""];
+const n=find(f,"num"),s=find(f,"sized"),r=find(f,"rep"),l=find(f,"lit");let q=n?numOf(n):"";
+if(l&&l[1]==="66747970")return[t.ftyp,""];if(l&&f[0]===l)return[t.starts+" "+hex(l[1]),s&&find(s[3],"rep")?t.lenBlocks.toLowerCase():""];
+if(s){const b=find(s[3],"rep"),m=find(s[3],"num");const exact=s[2]===0?" =":"";const x=f[0][0]==="gap"&&typeof f[0][1]==="number"?t.gap(f[0][1])+", ":"";return[b?t.lenBlocks:m?t.lenLen:t.len,x+q]}
+if(r&&n){const m=find(r[3],"num"),two=f.filter(x=>x[0]==="rep").length>1;const mq=m?numOf(m):"";return[two?t.arr2:m?t.arrLen:t.arr,[q,mq&&t.inner+mq].filter(Boolean).join(" ; ")]}
+if(r){const m=find(r[3],"num");return[m?t.blocks:t.recs,m?numOf(m):""]}return[t.kinds.common,""]};
+const label=e=>isF(e)?known[e.name]||short(e):said(e).filter(Boolean).join(", ");
+const slug=e=>isF(e)?"f-"+e.name.replace(/[^a-z0-9]+/gi,"-"):e.i?"c-"+e.i:"root";
+const bySlug=new Map(G.map(e=>[slug(e),e.i]));
+const letter=h=>{const n=+h.slice(1);return n<26?String.fromCharCode(97+n):"a"+n};
+const draw=(f,o=[])=>{const t=T[L];return `<div class="form">${f.map(x=>{const[k,a,b,c]=x;
+if(k==="gap")return `<div class="gap">${a===null?t.gapAny:typeof a==="number"?t.gap(a):t.gapH(letter(a))}</div>`;
+if(k==="lit")return `<div class="lit">${esc(hex(a))}</div>`;
+if(k==="num"){const w=typeof b==="number"?t.bytes(b):t.width;const e=c===0?t.le:c===1?t.be:"";return `<div class="num">${t.num} n${a+1}<span style="font-weight:400">${[w,b===1?"":e].filter(Boolean).join(", ")}</span></div>`}
+if(k==="sized"){const len=a===null?t.bytes(b):"n"+(a+1)+(typeof b==="string"?" + "+letter(b):b?(b>0?" + ":" − ")+Math.abs(b):"")+(L==="fr"?" octets":" bytes");return `<div class="box num2"><span>${t.content}, ${len}</span>${c.length?draw(c):""}</div>`}
+if(k==="term")return `<div class="gap">${t.until} ${a.toString(16).padStart(2,"0")}</div>`;
+if(k==="rep"){const r=a==="end"?t.to:a==="field"?t.times+" n"+(b+1)+(L==="fr"?" fois":" times"):a==="const"?t.times+" "+b+(L==="fr"?" fois":" times"):t.some;return `<div class="box rep"><span>${r}</span>${draw(c)}</div>`}
+if(k==="opt")return `<div class="box" style="border-style:dashed"><span>${t.maybe}</span>${draw(a)}</div>`;
+if(k==="choice"){const all=a.slice(0,8).map(y=>draw(y)).join(`<div class="or">${t.or}</div>`);return `<div class="box"><span></span><div class="form">${all}${a.length>8?`<div class="or">… (${a.length})</div>`:""}</div></div>`}
+return""}).join("")}</div>`};
+const bigs=f=>{const s=new Set();const go=f=>f.forEach(x=>{if(x[0]==="num"&&typeof x[3]==="string")s.add(+x[3].slice(1));if(x[0]==="sized"||x[0]==="rep")go(x[3]);if(x[0]==="opt")go(x[1]);if(x[0]==="choice")x[1].forEach(go)});go(f);return s};
+const fills=(p,h)=>{const b=bigs(G[p].form),t=T[L];return(h||[]).filter(([i,n,o])=>!o.length&&!b.has(i)).map(([i,n])=>letter("h"+i)+" = "+String(n).replace("-","−")).join(", ")};
+let A=0,B=null;
+const link=(i,cls)=>{const e=G[i];return `<button type="button" class="${cls}" data-go="${i}">${esc(label(e))}${cls!=="link"?` <small>${isF(e)?(e.title&&e.title.toLowerCase()!==label(e).toLowerCase()?esc(e.title):""):T[L].formats(count[i])}</small>`:""}</button>`};
+const map=()=>{const box=$("map"),W=box.clientWidth;const sa=new Set([...above[A],A]),sb=B===null?new Set():new Set([...above[B],B]);
+const all=[...new Set([...sa,...sb])];const both=B===null?[]:all.filter(i=>sa.has(i)&&sb.has(i));const near=both.filter(i=>!both.some(j=>above[j].has(i)));
+const rows=[];all.forEach(i=>(rows[depth[i]]??=[]).push(i));const lines=rows.filter(Boolean);
+// A line that passes a row has a place of its own in it, beside the boxes.
+const row={};lines.forEach((r,k)=>r.forEach(i=>row[i]=k));const ways=[];all.forEach(i=>G[i].up.forEach(([p])=>{const via=[];for(let k=row[p]+1;k<row[i];k++){const v="v"+p+"-"+i+"-"+k;via.push(v);lines[k].push(v)}ways.push({p,i,via})}));
+const from={};ways.forEach(({p,i,via})=>[p,...via].forEach((q,k,l)=>(from[l[k+1]??i]??=[]).push(q)));const end=v=>typeof v==="string"?+v.split("-")[1]:v;
+// Under what is above it; the two formats on their own sides.
+const at={};const side=i=>sa.has(i)&&sb.has(i)?0:sa.has(i)?-1:1;
+lines.forEach(r=>{const mid=i=>{const u=(from[i]||[]).map(p=>at[p]);return u.length?u.reduce((s,p)=>s+p.x,0)/u.length:W/2};r.sort((x,y)=>(B===null?0:side(end(x))-side(end(y)))||mid(x)-mid(y)||end(x)-end(y));const thin=W<600?14:40,n=r.filter(i=>typeof i==="number").length,w=(W-thin*(r.length-n))/n;let x=0;r.forEach(i=>{const own=typeof i==="number"?w:thin;at[i]={x:x+own/2,w:Math.min(230,w-10)};x+=own})});
+box.innerHTML="<svg aria-hidden='true'></svg>"+all.map(i=>{const e=G[i],[a,b]=isF(e)?[label(e),e.title.toLowerCase()===label(e).toLowerCase()?"":e.title]:said(e);const c=B===null?"":side(i)<0?"a":side(i)>0?"b":"";return `<button type="button" class="stop ${c} ${near.includes(i)&&i!==A&&i!==B?"near":""} ${i===A||i===B?"me "+(i===A?"a":"b"):""}" data-go="${i}" data-i="${i}" style="width:${at[i].w}px;left:${at[i].x}px"><b>${esc(a)}</b><span>${esc(b&&b.length>60?b.slice(0,57)+"…":b)}</span></button>`}).join("");
+let y=0;const el={};box.querySelectorAll(".stop").forEach(s=>el[s.dataset.i]=s);
+lines.forEach(r=>{const h=Math.max(...r.map(i=>el[i]?.offsetHeight||0));r.forEach(i=>{if(el[i])el[i].style.top=y+"px";at[i].y=y;at[i].h=el[i]?el[i].offsetHeight:h});y+=h+(W<600?34:44)});
+box.style.height=y-(W<600?34:44)+"px";
+box.firstChild.innerHTML=ways.map(({p,i,via})=>{const c=B===null?"var(--a)":side(i)<0?"var(--a)":side(i)>0?"var(--b)":"var(--ink)";const l=[p,...via,i];let d="";l.forEach((n,k)=>{if(!k)return;const u=at[l[k-1]],v=at[n],y1=u.y+u.h,m=(v.y-y1)/2;d+=`M${u.x} ${y1}C${u.x} ${y1+m} ${v.x} ${v.y-m} ${v.x} ${v.y}`;if(typeof n==="string")d+=`V${v.y+v.h}`});return `<path d="${d}" style="stroke:${c}"/>`}).join("");
+const t=T[L],a=label(G[A]);$("say").textContent=B===null?(isF(G[A])?t.sole(a,above[A].size)+(count[A]?" "+t.solo(count[A]):""):t.solo(count[A])):above[A].has(B)?t.sub(a,label(G[B])):above[B].has(A)?t.sub(label(G[B]),a):t.near(a,label(G[B]),near.map(i=>label(G[i])))};
+const detail=()=>{const t=T[L],e=G[A];const url=e.kind==="gallery"?`https://github.com/kaitai-io/kaitai_struct_formats/blob/${rev}/${e.name}.ksy`:e.link;
+$("what").innerHTML=`<h2>${esc(isF(e)&&e.title?e.title:label(e))}</h2><p class="meta">${t.kinds[e.kind]}${isF(e)?" · "+esc(e.name):""}${/^https?:/.test(url)?` · <a href="${esc(url)}" target="_blank" rel="noopener">${e.kind==="gallery"?t.see:t.ref}</a>`:""}</p>`
++(e.kind==="inside"?`<p>${esc(label(G[e.up[0][0]]))} + ${esc(e.note)}</p>`:`<h3>${e.whole?t.form:t.formMore}</h3>`+(e.form.length?draw(e.form):`<p>${e.kind==="any"?t.anything:e.text?t.onlyBytes:t.nothing}</p>`))
++(e.up.length?`<h3>${t.up}</h3><ul class="plain up">${e.up.map(([p,n,h])=>{const f=fills(p,h);return `<li>${link(p,"link")}<br><span class="meta">${n?t.proof(n):t.def}${f?". "+t.here+f:""}</span></li>`}).join("")}</ul>`:"");
+const k=kids[A],sh=k.filter(i=>!isF(G[i])).sort((x,y)=>count[y]-count[x]),fo=k.filter(i=>isF(G[i]));const g={};fo.forEach(i=>(g[G[i].name.includes("/")?G[i].name.split("/")[0]:""]??=[]).push(i));
+$("next").innerHTML=`<h2>${t.under}</h2>`+(k.length?"":`<p>${t.leaf}</p>`)+(sh.length?`<h3>${t.shapes}</h3><div class="chips">${sh.map(i=>link(i,"chip big")).join("")}</div>`:"")+Object.keys(g).sort().map(n=>`<h3>${esc(t.group[n]||n)}</h3><div class="chips">${g[n].sort((x,y)=>label(G[x])<label(G[y])?-1:1).map(i=>link(i,"chip")).join("")}</div>`).join("")};
+const sky=()=>{const s=$("sky"),W=s.clientWidth;const nodes=G.filter(e=>!isF(e)).map(e=>e.i),rows=[];nodes.forEach(i=>(rows[depth[i]]??=[]).push(i));const at={},on=new Set([...above[A],A,...(B===null?[]:[...above[B],B])]);
+const per=Math.max(6,Math.floor(W/46));let y=26,out="",ln="";rows.filter(Boolean).forEach(r=>{const mid=i=>{const u=G[i].up.map(p=>at[p[0]]).filter(Boolean);return u.reduce((s,p)=>s+p.x,0)/u.length||W/2};r.sort((a,b)=>mid(a)-mid(b)||count[b]-count[a]);for(let c=0;c<r.length;c+=per){const q=r.slice(c,c+per);q.forEach((i,k)=>at[i]={x:W*(k+.5)/q.length,y,r:Math.min(24,10+Math.sqrt(count[i])*1.7)});y+=66}y+=10});
+nodes.forEach(i=>G[i].up.forEach(([p])=>{if(at[p])ln+=`<line x1="${at[p].x}" y1="${at[p].y}" x2="${at[i].x}" y2="${at[i].y}" ${on.has(i)?'style="stroke:var(--ink);stroke-width:3"':""}/>`}));
+nodes.forEach(i=>{const p=at[i],o=on.has(i)?"on":"";out+=`<circle class="${o}" cx="${p.x}" cy="${p.y}" r="${p.r}" data-go="${i}" tabindex="0" role="button" aria-label="${esc(label(G[i]))}"></circle><text class="${o}" x="${p.x}" y="${p.y+4.5}">${count[i]}</text>`});
+s.style.height=y-30+"px";s.innerHTML=ln+out};
+const set=(a,b,keep)=>{A=a;B=b===a?null:b;$("qa").value=label(G[A]);$("qb").value=B===null?"":label(G[B]);map();detail();sky();if(!keep){const h="#"+slug(G[A])+(B===null?"":"--"+slug(G[B]));if(location.hash!==h)location.hash=h}};
+const read=()=>{const[a,b]=location.hash.slice(1).split("--");const i=bySlug.get(a);if(i===undefined)return false;set(i,b&&bySlug.has(b)?bySlug.get(b):null,true);return true};
+const box=(q,l,x,put)=>{const inp=$(q),ul=$(l);let hits=[],cur=0;const close=()=>{ul.hidden=true;inp.setAttribute("aria-expanded","false")};
+const show=()=>{const w=inp.value.trim().toLowerCase().split(/\s+/).filter(Boolean);const s=e=>(label(e)+" "+e.name+" "+e.title).toLowerCase();hits=G.filter(e=>w.every(p=>s(e).includes(p)));const rank=e=>{const n=label(e).toLowerCase();return n===w[0]?0:n.startsWith(w[0]||"")?1:2};hits.sort((a,b)=>(isF(b)-isF(a))||rank(a)-rank(b)||(label(a)<label(b)?-1:1));hits=hits.slice(0,60);cur=0;
+ul.innerHTML=hits.length?hits.map((e,k)=>`<li role="option" id="${l}${k}" aria-selected="${k===0}" data-k="${k}">${esc(label(e))} <small>${esc(isF(e)?e.title||e.name:T[L].formats(count[e.i]))}</small></li>`).join(""):`<li>${T[L].none}</li>`;ul.hidden=false;inp.setAttribute("aria-expanded","true")};
+const move=d=>{cur=Math.max(0,Math.min(hits.length-1,cur+d));[...ul.children].forEach((c,k)=>c.setAttribute("aria-selected",k===cur));ul.children[cur]?.scrollIntoView({block:"nearest"});inp.setAttribute("aria-activedescendant",l+cur)};
+const take=k=>{if(hits[k]){close();put(hits[k].i);inp.blur()}};
+inp.onfocus=()=>{inp.select()};inp.oninput=show;inp.onclick=()=>{if(ul.hidden){const v=inp.value;inp.value="";show();inp.value=v;inp.select()}};
+inp.onkeydown=e=>{if(e.key==="ArrowDown"){e.preventDefault();ul.hidden?show():move(1)}else if(e.key==="ArrowUp"){e.preventDefault();move(-1)}else if(e.key==="Enter"&&!ul.hidden)take(cur);else if(e.key==="Escape")close()};
+ul.onmousedown=e=>{e.preventDefault();const li=e.target.closest("[data-k]");if(li)take(+li.dataset.k)};
+inp.onblur=()=>{close();$("qa").value=label(G[A]);$("qb").value=B===null?"":label(G[B])};};
+box("qa","la","xa",i=>set(i,B));box("qb","lb","xb",i=>set(A,i));
+$("xa").onclick=()=>set(0,null);$("xb").onclick=()=>set(A,null);
+const go=e=>{const b=e.target.closest("[data-go]");if(!b)return;const top=b.closest("#map")?null:1;set(+b.dataset.go,null);if(top)$("pick").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"})};
+document.querySelector("main").addEventListener("click",go);$("sky").addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();go(e)}});
+for(const v of["pointerover","focusin"])$("sky").addEventListener(v,e=>{const c=e.target.closest("[data-go]");if(c)$("tell").textContent=label(G[c.dataset.go])+" ("+T[L].formats(count[c.dataset.go])+")"});
+const words=()=>{const t=T[L];document.documentElement.lang=L;document.querySelectorAll("[data-t]").forEach(e=>e.textContent=t[e.dataset.t]);const F=G.filter(isF).length,C=G.filter(e=>e.kind==="common").length,D=G.filter(e=>e.kind==="inside").length,S=G.filter(e=>["gallery","added","model"].includes(e.kind)&&!e.form.length&&!e.text).length;
+$("lead").textContent=t.lead(F,C);$("p2").textContent=t.p2;$("p3").textContent=t.p3(S,D);$("lang").textContent=L==="fr"?"EN":"FR";$("lang").setAttribute("aria-label",L==="fr"?"English":"Français");$("qa").placeholder=t.search;$("qb").placeholder=t.add;$("xa").setAttribute("aria-label",t.clear);$("xb").setAttribute("aria-label",t.clear)};
+$("lang").onclick=()=>{L=L==="fr"?"en":"fr";try{localStorage.setItem("lang",L)}catch{}words();set(A,B,true)};
+addEventListener("hashchange",read);
+let last=0;const wide=new ResizeObserver(()=>{const w=$("map").clientWidth;if(w!==last){last=w;map();sky()}});
+words();
+if(!read())set(bySlug.get("f-image-webp")??0,bySlug.get("f-media-avi")??null,true);
+last=$("map").clientWidth;wide.observe($("map"));document.fonts?.ready.then(()=>map());
+}
+</script>
+</body>
+</html>

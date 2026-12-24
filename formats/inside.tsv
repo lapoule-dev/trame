@@ -1,0 +1,22 @@
+# Formats that are another one with something more: name, title, parent, what it adds, where that is said.
+json/geojson	GeoJSON	json	an object whose "type" is one of the nine of GeoJSON	https://www.rfc-editor.org/rfc/rfc7946
+json/geojson_feature	GeoJSON Feature	json/geojson	"type" is "Feature"	https://www.rfc-editor.org/rfc/rfc7946#section-3.2
+json/geojson_feature_collection	GeoJSON FeatureCollection	json/geojson	"type" is "FeatureCollection"	https://www.rfc-editor.org/rfc/rfc7946#section-3.3
+json/stac_item	STAC Item	json/geojson_feature	has "stac_version"	https://github.com/radiantearth/stac-spec/blob/master/item-spec/item-spec.md
+json/topojson	TopoJSON	json	"type" is "Topology"	https://github.com/topojson/topojson-specification
+json/gltf	glTF	json	has "asset" with "version"	https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
+json/ipynb	Jupyter notebook	json	has "nbformat"	https://nbformat.readthedocs.io/en/latest/format_description.html
+json/har	HTTP Archive (HAR)	json	has "log" with "version" and "entries"	http://www.softwareishard.com/blog/har-12-spec/
+json/sarif	SARIF 2.1.0	json	"version" is "2.1.0", has "runs"	https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
+json/openapi	OpenAPI 3, in JSON	json	has "openapi"	https://spec.openapis.org/oas/latest.html
+json/cyclonedx	CycloneDX, in JSON	json	"bomFormat" is "CycloneDX"	https://cyclonedx.org/docs/latest/json/
+json/source_map	Source map	json	"version" is 3, has "mappings"	https://tc39.es/ecma426/
+zip/opc	Open Packaging Conventions	archive/zip	holds [Content_Types].xml	https://ecma-international.org/publications-and-standards/standards/ecma-376/
+zip/docx	Word document (DOCX)	zip/opc	its main part is a WordprocessingML document	https://ecma-international.org/publications-and-standards/standards/ecma-376/
+zip/xlsx	Excel workbook (XLSX)	zip/opc	its main part is a SpreadsheetML workbook	https://ecma-international.org/publications-and-standards/standards/ecma-376/
+zip/pptx	PowerPoint presentation (PPTX)	zip/opc	its main part is a PresentationML presentation	https://ecma-international.org/publications-and-standards/standards/ecma-376/
+zip/odf	OpenDocument package	archive/zip	holds META-INF/manifest.xml	https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part2-packages/OpenDocument-v1.3-os-part2-packages.html
+zip/epub	EPUB	archive/zip	holds META-INF/container.xml	https://www.w3.org/TR/epub-33/#sec-container-metainf-container.xml
+zip/jar	Java archive with a manifest	archive/zip	holds META-INF/MANIFEST.MF	https://docs.oracle.com/en/java/javase/21/docs/specs/jar/jar.html
+zip/apk	Android package	archive/zip	holds AndroidManifest.xml	https://developer.android.com/guide/topics/manifest/manifest-intro
+sqlite/geopackage	GeoPackage	database/sqlite3	application id "GPKG", at byte 68	https://www.geopackage.org/spec/
