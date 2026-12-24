@@ -23,6 +23,7 @@ const TYPES: &str = "types:
   pt:
     seq: [{id: x, type: u1}, {id: y, type: u1}]
     instances: {part: {value: 12 / (y - 3)}}
+  deep: {seq: [{id: inner, type: pt}]}
   sub: {seq: [{id: q, type: u1}], instances: {pe: {value: q + 1}}}
 ";
 const INSTANCES: &str = "enums: {e: {1: one, 2: two, 3: three}}
@@ -32,6 +33,7 @@ instances:
   flts: {pos: 8, type: f4, repeat: expr, repeat-expr: 1}
   pts: {pos: 4, type: pt, repeat: expr, repeat-expr: 2}
   sb: {pos: 4, type: sub, size: 3}
+  deeps: {pos: 4, type: deep, repeat: expr, repeat-expr: 2}
 ";
 
 /// A string, four bytes, a float, a string of digits, then the number `n`,
@@ -105,6 +107,24 @@ fn hold(more: &str, cases: &[(&str, &str, &str)]) {
         let data = read(&parsers, &input(2));
         assert_eq!(member(&data, "w"), Some(*value), "{expr}: {data}");
         assert_eq!(member(&data, "z"), Some("122"), "{expr}: {data}");
+    }
+}
+
+/// Holds each expression to having no value: none in the data, and no match
+/// where a plan needs it.
+fn without_value(more: &str, cases: &[&str]) {
+    for expr in cases {
+        let data = format!(
+            "{SEQ}{TYPES}{INSTANCES}{more}  w: {{value: {}}}\n",
+            quoted(expr)
+        );
+        let parsers = parsers(&data).unwrap_or_else(|why| panic!("{expr}: {why}"));
+        let data = read(&parsers, &input(2));
+        assert_eq!(member(&data, "w"), None, "{expr}: {data}");
+        let needed = quoted(&format!("({expr}) == ({expr})"));
+        let plan = format!("{SEQ}  - {{id: z, type: u1, if: {needed}}}\n{TYPES}{INSTANCES}{more}");
+        let parsers = self::parsers(&plan).unwrap_or_else(|why| panic!("{expr}: {why}"));
+        assert_eq!(read(&parsers, &input(2)), "no match", "{expr}");
     }
 }
 
@@ -206,5 +226,54 @@ fn the_place_of_an_item_says_which_is_asked() {
             assert_eq!(found, wanted, "{expr} at {n}: {data}");
             assert_eq!(data == "no match", is.is_none(), "{expr} at {n}: {data}");
         }
+    }
+}
+
+/// Kaitai builds a list before it takes anything of it: an element of an
+/// array that is in the list has to be there, whichever item is asked for.
+#[test]
+fn what_is_in_a_list_has_to_be_there() {
+    hold(
+        "",
+        &[
+            ("[pts[n-1], pts[0]].size", "2", "2"),
+            ("[pts.last, pts.first].size", "2", "2"),
+            ("[pts[0], [pts[1], pts[0]][n-1]].size", "2", "2"),
+            ("[deeps[1].inner, deeps[0].inner].size", "2", "2"),
+            ("[n == 1 ? pts[9] : pts[0], pts[1]].size", "2", "2"),
+        ],
+    );
+    without_value(
+        "  none: {pos: 4, type: pt, repeat: expr, repeat-expr: 0}\n",
+        &[
+            "[none.first, pts[0]].size",
+            "[pts[0], none.last].size",
+            "[pts[0], pts[1]][n-2].part",
+            "[pts[9], pts[0]].size",
+            "[pts[0], pts[9]].size",
+            "[pts[9], pts[0]][1].x",
+            "[pts[0], pts[9]][n-2].x",
+            "[pts[n+7], pts[0]].size",
+            "[pts[0], [pts[1], pts[9]][0]].size",
+            "[pts[0], [pts[1], pts[0]][n]].size",
+            "[[pts[9]], [pts[0]]].size",
+            "[deeps[9].inner, deeps[0].inner].size",
+            "[pts[0], pts[1]][n].x",
+            "[pts[0], pts[1]][5].x",
+            "[[n, 300], [n, 400]][2][0]",
+            "[n == 2 ? pts[9] : pts[0], pts[1]].size",
+            "[[arr[9], 300], [n, 400]][1][0]",
+        ],
+    );
+    // A place below zero is none: Python alone counts from the end.
+    for item in [
+        "[pts[n - 3], pts[0]][1].x",
+        "[[n, 300], [n, 400]][n - 3][0]",
+        "[pts[0]][-1].x",
+    ] {
+        let needed = quoted(&format!("{item} != 9"));
+        let source = format!("{SEQ}  - {{id: z, type: u1, if: {needed}}}\n{TYPES}{INSTANCES}");
+        let parsers = parsers(&source).unwrap();
+        assert_eq!(read(&parsers, &input(2)), "no match", "{item}");
     }
 }
