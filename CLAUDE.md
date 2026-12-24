@@ -100,7 +100,10 @@ keeps the stack in order.
 - Each worker has a worktree of its own, and each worktree a build
   directory of its own: a program built for one is not the program of
   another, whatever cargo says of its freshness.
-- Workers who add tests to one crate each write a test file of their own.
+- Workers who add tests to one crate each write a file of their own, in the
+  directory of its theme: `trame-ksy/tests/lower`, `trame-cli/tests/engines`,
+  `trame-core/tests/{plans,models,encodings}`. Each directory is one test
+  program, whose `main.rs` names the files.
 - `cargo-mutants` copies the tree it is run from, with the worktrees inside
   it and all they built: run it from a worktree outside the repository.
 - A mutant that ran out of time while the machine was busy is run again
@@ -123,7 +126,7 @@ checked by whoever opens it, before it is opened.
 
 A step that passes prints one line, one that fails only what failed. While
 working, run the tests that the change concerns and print no more than that:
-`cargo test -q -p trame-ksy --test lower_bits 2>&1 | tail -20`.
+`cargo test -q -p trame-ksy --test lower bits:: 2>&1 | tail -20`.
 
 ### Tests
 

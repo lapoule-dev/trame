@@ -125,9 +125,9 @@ that is lifted, each given another refusal to count on: the
 example of a description that gives no parser, in the tests of
 `trame-cli` (`src/lib.rs` and `tests/trame.rs`), is a `to_i` in
 UTF-16 where it was one in ASCII; eleven cases of
-`trame-ksy/tests/lower.rs`, three of `lower_arrays.rs`, one each
-of `lower_casts.rs` and `lower_instances.rs`; three lines taken
-out of `lower_lists.rs`, whose case is in the worker's file.
+`trame-ksy/tests/lower/plans.rs`, three of `arrays.rs`, one each
+of `casts.rs` and `instances.rs`; three lines taken
+out of `lists.rs`, whose case is in the worker's file.
 
 By the integrator, on the rebase: one case of the worker's tests
 counted on Shift_JIS being unknown to `to_s`, which it no longer

@@ -151,7 +151,7 @@ moved: fewer numbers are kept.
 
 The 191 descriptions of the gallery that need no values for their
 parameters are now read with no instance left unread
-(`trame-ksy/tests/lower_gallery_whole.rs`, where the submodules are).
+(`trame-ksy/tests/lower/gallery_whole.rs`, where the submodules are).
 The most numbers kept by a rule are 30, in `gguf`.
 
 Chosen by the worker, to confirm: a bound of its own on the elements

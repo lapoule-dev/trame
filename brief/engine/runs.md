@@ -270,7 +270,7 @@ descriptions of point 70: a chain of 22 conditions is checked
 in 0.002 s, where the worker measured 15.9 s before, and a
 chain of 10 values each naming the next in 0.003 s, where 16.2 s.
 The steps, with
-`cargo test --release -p trame-ksy --test lower_work_steps -- --ignored --nocapture`:
+`cargo test --release -p trame-ksy --test lower work_steps:: -- --ignored --nocapture`:
 672 934 for the 194 descriptions of the gallery, of which
 363 797 for `elf`, less than a tenth of the bound, 57 714 for
 `gguf` and 30 387 for `jpeg`; 16 454 for the 339 of Kaitai's

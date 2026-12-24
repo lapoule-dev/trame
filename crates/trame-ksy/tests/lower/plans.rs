@@ -1870,7 +1870,7 @@ types:
         )
     };
     // Given back to the structure above: what a zero divisor does is in
-    // `lower_handed.rs`.
+    // `handed.rs`.
     assert_eq!(refused(&source("part.share")), ["lowered"]);
     // By a power of two or a constant there is nothing to fail.
     assert_eq!(refused(&source("part.half")), ["lowered"]);

@@ -298,8 +298,8 @@ before. Lowering the gallery takes what it took.
 
 Tests that existed were changed where they counted on a refusal
 that is lifted: three cases taken out of a list of refusals in
-`lower.rs`, two in `lower_instances_streams.rs`; in
-`lower_casts.rs` one refusal has its narrower name, and the test
+`lower.rs`, two in `instances_streams.rs`; in
+`casts.rs` one refusal has its narrower name, and the test
 that a cast of a parameter is refused now holds that it is read.
 
 Raised by the worker in what was there, not changed:

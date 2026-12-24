@@ -12,12 +12,12 @@ use trame_core::plan::{
     self, ByteSet, Op, Plan, Reason, Rule, Span, Step, Stopped, TRIES, Try, run, run_explained,
 };
 
-const PNG: &[u8] = include_bytes!("data/tiny.png");
-const WAV: &[u8] = include_bytes!("data/tiny.wav");
-const ZIP: &[u8] = include_bytes!("data/tiny.zip");
-const JSON: &[u8] = include_bytes!("data/sample.json");
+const PNG: &[u8] = include_bytes!("../data/tiny.png");
+const WAV: &[u8] = include_bytes!("../data/tiny.wav");
+const ZIP: &[u8] = include_bytes!("../data/tiny.zip");
+const JSON: &[u8] = include_bytes!("../data/sample.json");
 /// Four lines, each ended by a carriage return and a line feed.
-const LINES: &[u8] = include_bytes!("data/text/dos.txt");
+const LINES: &[u8] = include_bytes!("../data/text/dos.txt");
 
 /// A plan of one rule.
 fn one(body: Op) -> Plan {

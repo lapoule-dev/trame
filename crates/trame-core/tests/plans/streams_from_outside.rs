@@ -9,7 +9,7 @@ use trame_core::plan::{
 };
 use trame_core::prim::Prim;
 
-const PNG: &[u8] = include_bytes!("data/tiny.png");
+const PNG: &[u8] = include_bytes!("../data/tiny.png");
 
 const A: u32 = 0;
 const B: u32 = 1;

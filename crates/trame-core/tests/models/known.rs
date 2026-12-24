@@ -6,11 +6,9 @@
 //! It is held against the plans written by hand, and for YAML, of which
 //! that plan reads less and more, against the plan of the lowering.
 
-mod by_hand;
-
 use std::collections::HashMap;
 
-use by_hand::Found;
+use crate::by_hand::Found;
 
 use trame_core::expr::{Env, EvalError, Expr, Value, eval};
 use trame_core::hash::Hash;
@@ -365,7 +363,10 @@ impl<'a> Reader<'a> {
         let start = self.at;
         let place = self.found.len();
         // One that has no name shows by what it is worth.
-        let named = attr.id.clone().or(attr.means.as_ref().map(by_hand::word));
+        let named = attr
+            .id
+            .clone()
+            .or(attr.means.as_ref().map(crate::by_hand::word));
         let shows = named.is_some();
         self.found.extend(named.map(|name| (name, start, start)));
         let value = match &attr.repeat {
@@ -482,7 +483,7 @@ fn run_lowered(lowered: &Lowered, input: &[u8]) -> Read {
         Field {
             reading: Reading::Means(meaning),
             ..
-        } => by_hand::word(meaning),
+        } => crate::by_hand::word(meaning),
         field => field.name.clone(),
     };
     let found = parsed.spans.iter();
@@ -530,9 +531,9 @@ fn whole(library: &Library, input: &[u8]) -> bool {
     read(library, input).is_some_and(|(end, _)| end == input.len())
 }
 
-const JSON: &[u8] = include_bytes!("data/sample.json");
-const COMPACT_JSON: &[u8] = include_bytes!("data/compact.json");
-const YAML: &[u8] = include_bytes!("data/sample.yaml");
+const JSON: &[u8] = include_bytes!("../data/sample.json");
+const COMPACT_JSON: &[u8] = include_bytes!("../data/compact.json");
+const YAML: &[u8] = include_bytes!("../data/sample.yaml");
 
 #[test]
 fn json_says_what_its_plan_says() {
@@ -542,11 +543,11 @@ fn json_says_what_its_plan_says() {
     let (library, plan) = (known::json(), plan::known::json());
     let model = |input: &[u8]| {
         let (end, found) = read(&library, input)?;
-        Some((end, by_hand::of_the_model(found)))
+        Some((end, crate::by_hand::of_the_model(found)))
     };
     let plan = |input: &[u8]| {
         let (end, found) = run(&plan, input)?;
-        Some((end, by_hand::of_the_plan(input, found)))
+        Some((end, crate::by_hand::of_the_plan(input, found)))
     };
     let (matched, not) = same(model, plan, &samples, b"\"0,}\\ ");
     assert!(matched > 1_000 && not > 1_000, "{matched} and {not}");

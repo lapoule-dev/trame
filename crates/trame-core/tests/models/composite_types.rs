@@ -602,7 +602,7 @@ fn what_is_given_is_something_the_type_that_gives_it_depends_on() {
     assert_eq!(deps.missing(), []);
     assert_eq!(deps.reachable(0), [1, 2, 3, 4, 5]);
     // The composite does not depend on what a use gives it.
-    assert_eq!(deps.reachable(5), []);
+    assert!(deps.reachable(5).is_empty());
 }
 
 #[test]

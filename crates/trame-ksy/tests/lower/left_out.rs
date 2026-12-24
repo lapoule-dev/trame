@@ -857,7 +857,7 @@ types:
 fn a_real_archive_is_read_without_the_records_it_does_not_have() {
     let lowered = lowered(ZIP);
     assert_eq!(lowered.unread, Vec::<String>::new());
-    let zip = include_bytes!("../../trame-core/tests/data/tiny.zip");
+    let zip = include_bytes!("../../../trame-core/tests/data/tiny.zip");
     // It is not a ZIP64 archive: the bytes where the locator would be are
     // the end of a name. Nothing comes after its last record.
     assert_eq!(&zip[228..232], b"r/ro");
@@ -874,7 +874,7 @@ fn a_real_archive_is_read_without_the_records_it_does_not_have() {
     // A file of another kind has none of them: every instance is left
     // out, and with no sequence to read the description says nothing
     // against the file.
-    let wav = include_bytes!("../../trame-core/tests/data/tiny.wav");
+    let wav = include_bytes!("../../../trame-core/tests/data/tiny.wav");
     assert_eq!(
         found(&lowered, wav),
         concat!(

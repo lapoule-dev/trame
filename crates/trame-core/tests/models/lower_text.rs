@@ -2,12 +2,9 @@
 //! structures of JSON, of YAML and of lines held against the plans written
 //! by hand for the same syntaxes.
 
-mod by_hand;
-mod text_inputs;
-
-use by_hand::Found;
-use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
-use text_inputs::{yaml_known, yaml_made};
+use crate::by_hand::Found;
+use crate::text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
+use crate::text_inputs::{yaml_known, yaml_made};
 use trame_core::expr::parse;
 use trame_core::lower::{Field, Lowered, Reading, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
@@ -689,7 +686,7 @@ impl Pair {
         let found = |plan| found(plan, input).unwrap_or_else(|error| panic!("{error}: {shown}"));
         let (ours, theirs) = (found(&self.lowered.plan), found(&self.by_hand));
         let meaning = |field: &Field| match &field.reading {
-            Reading::Means(meaning) => Some(by_hand::word(meaning)),
+            Reading::Means(meaning) => Some(crate::by_hand::word(meaning)),
             _ => None,
         };
         let words: Vec<_> = self.lowered.fields.iter().map(meaning).collect();
@@ -707,9 +704,9 @@ impl Pair {
                 Some((word, span.start as usize, span.end as usize))
             };
             let found = parsed.spans.iter().filter_map(word).collect();
-            (parsed.end, by_hand::of_the_model(found))
+            (parsed.end, crate::by_hand::of_the_model(found))
         });
-        let theirs = theirs.map(|(end, found)| (end, by_hand::of_the_plan(input, found)));
+        let theirs = theirs.map(|(end, found)| (end, crate::by_hand::of_the_plan(input, found)));
         [ours, theirs]
     }
 
@@ -804,7 +801,10 @@ fn json_from_the_model_reads_what_the_plan_by_hand_reads() {
 #[test]
 fn json_written_for_these_tests_is_read_alike() {
     let mut pair = json();
-    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    let written = [
+        crate::text_inputs::MENU.to_vec(),
+        crate::text_inputs::EDGE.to_vec(),
+    ];
     assert_eq!(pair.agree_around(&written, IN_JSON), 2);
     assert_eq!((pair.matched, pair.not), (2_449, 5_075));
 }
@@ -831,7 +831,10 @@ fn yaml_from_the_model_reads_what_the_plan_by_hand_reads() {
 #[test]
 fn yaml_written_for_these_tests_is_read_alike() {
     let mut pair = yaml();
-    let written = [text_inputs::BUILD.to_vec(), text_inputs::NOTES.to_vec()];
+    let written = [
+        crate::text_inputs::BUILD.to_vec(),
+        crate::text_inputs::NOTES.to_vec(),
+    ];
     assert_eq!(pair.agree_around(&written, IN_YAML), 2);
     assert_eq!((pair.matched, pair.not, pair.apart), (2_699, 1_740, 1_980));
 }
@@ -852,7 +855,10 @@ fn yaml_made_by_a_formula_is_read_alike() {
 #[test]
 fn lines_from_the_model_read_what_the_plan_by_hand_reads() {
     let mut pair = lines();
-    let written = [text_inputs::POEM.to_vec(), text_inputs::DOS.to_vec()];
+    let written = [
+        crate::text_inputs::POEM.to_vec(),
+        crate::text_inputs::DOS.to_vec(),
+    ];
     let known = pair.agree_around(&lines_known(), IN_LINES);
     assert_eq!(pair.agree_around(&written, IN_LINES), 2);
     // Seed 3, 300 texts: all are lines.

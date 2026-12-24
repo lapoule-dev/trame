@@ -133,7 +133,7 @@ machine, with a harness kept out of the repository: the ring of
 1 600 written against its order, 34.3 s before and 80 ms after;
 that of 4 000, 703 s and 0.46 s; a type that reads every type of a
 ring of 1 600, 60.6 s and 150 ms. What reproduces it here is the
-test of 4 000 types: `cargo test -p trame-core --test check_bound
+test of 4 000 types: `cargo test -p trame-core --test models check_bound::
 in_time`.
 
 **The tests with no limit of their own.** With each of two changes
