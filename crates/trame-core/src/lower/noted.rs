@@ -414,8 +414,9 @@ impl Lowerer<'_> {
                 high = Some(kept);
             }
             (Some(member), _) => {
-                let of = self.asked_of(array.owner, array.field, member);
-                let of = of.expect("a type that was looked for");
+                let Some(of) = self.asked_of(array.owner, array.field, member) else {
+                    return self.bad(scope, "type/not found");
+                };
                 scope.among.clone_from(&among);
                 self.hand_on(scope, of.0, &of.1);
                 scope.among.clear();

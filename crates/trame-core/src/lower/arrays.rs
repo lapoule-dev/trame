@@ -726,7 +726,9 @@ impl<'a> Lowerer<'a> {
             self.want(scope, &array, member);
             scope.among.clear();
             let asked = self.asked_of(array.owner, array.field, member);
-            let (callee, inside) = asked.expect("a type that was looked for");
+            let Some((callee, inside)) = asked else {
+                return self.bad(scope, "type/not found");
+            };
             if let Some(construct) = self.not_read_for(callee, &inside) {
                 return self.bad(scope, construct);
             }
