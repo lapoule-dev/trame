@@ -10,10 +10,17 @@ use std::ops::ControlFlow;
 use std::sync::mpsc::channel;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// How many files a thread may be ahead of the one that is told next, on
 /// average. What they give is in memory until then, so this bounds it.
 const AHEAD: usize = 4;
+
+/// How long a batch is worked on by the thread that calls before others are
+/// started: about what it takes to start them. A batch that ends before is
+/// not slowed down by them, and one that does not has lost no more than
+/// that.
+const ALONE: Duration = Duration::from_micros(100);
 
 /// How many files are read at the same time when nothing says it: as many as
 /// there are cores.
@@ -81,6 +88,10 @@ impl Drop for Stops<'_> {
 /// and tells what each gave to `tell`, in the order of the numbers and on
 /// the thread that calls. Nothing more is begun once `tell` breaks.
 ///
+/// Threads are started when there is work for more than the time that this
+/// takes. Until then the thread that calls does it: no work may wait for
+/// another.
+///
 /// ```
 /// use std::num::NonZero;
 /// use std::ops::ControlFlow;
@@ -102,21 +113,34 @@ pub fn in_order<T: Send>(
     count: usize,
     threads: NonZero<usize>,
     work: impl Fn(usize) -> T + Sync,
+    tell: impl FnMut(usize, T) -> ControlFlow<()>,
+) {
+    in_order_after(ALONE, count, threads, work, tell);
+}
+
+/// [`in_order`], with the threads started once this has been spent: at once
+/// when it is nothing.
+pub fn in_order_after<T: Send>(
+    alone: Duration,
+    count: usize,
+    threads: NonZero<usize>,
+    work: impl Fn(usize) -> T + Sync,
     mut tell: impl FnMut(usize, T) -> ControlFlow<()>,
 ) {
-    let threads = threads.get().min(count);
-    if threads <= 1 {
-        for at in 0..count {
-            if tell(at, work(at)).is_break() {
-                return;
-            }
+    let begun = Instant::now();
+    let mut told = 0;
+    // One that is left alone needs no other thread.
+    while told < count && (threads.get().min(count - told) == 1 || begun.elapsed() < alone) {
+        if tell(told, work(told)).is_break() {
+            return;
         }
-        return;
+        told += 1;
     }
+    let threads = threads.get().min(count - told);
     let turns = Turns {
         turn: Mutex::new(Turn {
-            next: 0,
-            told: 0,
+            next: told,
+            told,
             stopped: false,
         }),
         moved: Condvar::new(),
@@ -145,7 +169,6 @@ pub fn in_order<T: Send>(
         drop(gives);
         let mut waiting: Vec<Option<T>> = Vec::new();
         waiting.resize_with(turns.ahead, || None);
-        let mut told = 0;
         for (at, done) in given {
             waiting[at % turns.ahead] = Some(done);
             while let Some(done) = waiting[told % turns.ahead].take() {
