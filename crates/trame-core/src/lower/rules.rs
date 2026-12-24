@@ -178,6 +178,7 @@ impl<'a> Lowerer<'a> {
             scope.flush(&mut whole);
             body = Op::Seq(whole);
         }
+        body = self.own_place_kept(&mut scope, body);
         body = self.ahead_first(&mut scope, params, body);
         guard(&mut body);
         if gives.len() > MAX_KEPT {

@@ -193,12 +193,12 @@ pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{
     Arg, Broken, Called, Each, Function, Functions, Given, Handed, Held, MAX_ARGS, MAX_LISTS,
-    Unhanded, one_of,
+    SoFar, Trees, Unhanded, one_of,
 };
 pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
 pub use reader::{Left, MOST_MADE, NotRead, Reader};
 pub use run::{
-    Error, MAX_FIELDS, Parsed, RUN_STEP, Ready, Span, Work, most_steps, run, run_bounded,
+    Error, MAX_FIELDS, Parsed, RUN_STEP, Ready, Recorded, Span, Work, most_steps, run, run_bounded,
     run_counted, run_with,
 };
 pub use same::{Opened, Same};
@@ -509,7 +509,7 @@ impl Num {
     pub fn nesting(&self) -> usize {
         match self {
             Num::Bin(_, a, b) => 1 + a.nesting().max(b.nesting()),
-            Num::Const(_) | Num::Slot(_) | Num::Pos | Num::Left | Num::Peek(_) => 1,
+            Num::Const(_) | Num::Slot(_) | Num::Pos | Num::Left | Num::Peek(_) | Num::Found => 1,
         }
     }
 }
@@ -627,6 +627,12 @@ pub enum Num {
     Left,
     /// The byte that many places ahead, or -1 past the end of the view.
     Peek(u32),
+    /// How many fields the run has recorded so far ([`Parsed::spans`]):
+    /// where a rule starts, the place of the structure that it reads, one
+    /// more than that of its field in the list, and 0 for the first one,
+    /// which no field is. It says nothing in a plan whose fields were taken
+    /// away ([`Plan::bare`]).
+    Found,
     Bin(NumOp, Box<Num>, Box<Num>),
 }
 

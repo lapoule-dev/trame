@@ -584,7 +584,7 @@ pub(super) fn circular(expanding: &[String], id: &str) -> Option<&'static str> {
 /// depends on the position, other than for where the view ends.
 pub(super) fn moves(value: &Num) -> bool {
     match value {
-        Num::Pos | Num::Left | Num::Peek(_) => true,
+        Num::Pos | Num::Left | Num::Peek(_) | Num::Found => true,
         Num::Bin(NumOp::Add, a, b) if (&**a, &**b) == (&Num::Pos, &Num::Left) => false,
         Num::Bin(_, a, b) => moves(a) || moves(b),
         Num::Const(_) | Num::Slot(_) => false,

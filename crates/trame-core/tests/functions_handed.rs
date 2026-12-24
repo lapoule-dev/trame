@@ -360,7 +360,7 @@ fn the_check_refuses_what_no_run_holds() {
         plan.check().map_err(|error| error.what)
     };
     for each in Each::ALL {
-        let alone = matches!(each, Each::Str | Each::Bytes);
+        let alone = matches!(each, Each::Str | Each::Bytes | Each::Stream | Each::Tree);
         let refused = Err("argument 1 of the function `f` is nothing that a run holds".into());
         assert_eq!(
             checked((0, each)),

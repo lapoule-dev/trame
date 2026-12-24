@@ -3,9 +3,11 @@
 
 use super::store::Dir;
 use super::*;
+use trame_core::contents::{Builder, Contents};
 use trame_core::found::Found;
 use trame_core::plan::{
-    Arg, Each, Functions, Given, Held, Left, MAX_ARGS, MAX_LISTS, NotRead, Piece, Reader, run_with,
+    Arg, Each, Functions, Given, Held, Left, MAX_ARGS, MAX_LISTS, NotRead, Piece, Reader, SoFar,
+    Trees, Unhanded, run_with,
 };
 
 /// Says how many levels it is told are left.
@@ -22,8 +24,58 @@ impl Reader for Levels {
     }
 }
 
+/// Gives, in place of the data of a structure, all that the engine says of
+/// the run. A step is taken for each place before that of the structure.
+struct Recorded;
+
+impl Trees for Recorded {
+    fn tree<'a>(
+        &'a self,
+        run: SoFar<'a>,
+        at: u32,
+        steps: &mut u64,
+    ) -> Option<Result<Contents<'a>, Unhanded>> {
+        let spans = run.found.spans;
+        if at as usize > spans.len() {
+            return Some(Err(Unhanded::Nowhere));
+        }
+        *steps = steps.checked_sub(u64::from(at))?;
+        let spans = spans.iter().map(|span| {
+            let inside = match span.is_open() {
+                true => "open".into(),
+                false => span.inside.to_string(),
+            };
+            let Span {
+                field, start, end, ..
+            } = span;
+            format!("{field}@{start}-{end}:{inside}")
+        });
+        let spans: Vec<String> = spans.collect();
+        let (levels, streams) = (run.levels, run.found.streams.len());
+        let mut to = Builder::with_room(1);
+        to.made_str(&format!(
+            "{at} of {} with {streams}, {levels} left",
+            spans.join(" ")
+        ));
+        Some(Ok(to.finish()))
+    }
+}
+
 fn functions() -> Functions {
-    let told = |args: &[Arg]| format!("{args:?}");
+    fn one(arg: &Arg) -> String {
+        match arg {
+            Arg::Tree(tree) => tree.to_json(),
+            Arg::List(items) => format!("{:?}", items.iter().map(one).collect::<Vec<_>>()),
+            other => format!("{other:?}"),
+        }
+    }
+    let told = |args: &[Arg]| {
+        let trees = args.iter().any(|arg| one(arg).contains(" left"));
+        match trees {
+            true => (args.iter().map(one).collect::<Vec<_>>().join("; ")).replace(['"', '\\'], ""),
+            false => format!("{args:?}"),
+        }
+    };
     Functions::new()
         // What it was handed, as text, whatever the bytes.
         .with("told", move |args| {
@@ -35,9 +87,10 @@ fn functions() -> Functions {
             Ok(Box::new(move |_: &[u8]| Ok((0, told.clone()))))
         })
         .with_type("levels", |_| Ok(Box::new(Levels)))
+        .telling(Arc::new(Recorded))
 }
 
-fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
+pub(super) fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
     Given::Held {
         of: Held {
             lists: of.0,
@@ -48,11 +101,11 @@ fn held(of: (u8, Each), at: impl Into<Num>, len: impl Into<Num>) -> Given {
     }
 }
 
-const TEXT: (u8, Each) = (0, Each::Str);
-const BYTES: (u8, Each) = (0, Each::Bytes);
+pub(super) const TEXT: (u8, Each) = (0, Each::Str);
+pub(super) const BYTES: (u8, Each) = (0, Each::Bytes);
 
 /// The function handed these, over nothing.
-fn handing(args: impl Into<Vec<Given>>) -> Op {
+pub(super) fn handing(args: impl Into<Vec<Given>>) -> Op {
     let decoder = Decoder::Function {
         name: "told".into(),
         args: args.into(),
@@ -83,7 +136,7 @@ fn agree_with(
 
 /// Both engines give the same answer with the steps of a run, with as many
 /// as it takes and with one fewer. Gives the answer.
-fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
+pub(super) fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
     let program = Program::compile(plan).unwrap();
     let program = program.with_functions(functions());
     let (answer, steps) = agree_with(plan, &program, input, most_steps(input.len()));
@@ -98,7 +151,7 @@ fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
 }
 
 /// What the last function of a run gave.
-fn given(plan: &Plan, input: &[u8]) -> String {
+pub(super) fn given(plan: &Plan, input: &[u8]) -> String {
     let parsed = same(plan, input).expect("no match");
     String::from_utf8(parsed.streams.last().unwrap().bytes.clone()).unwrap()
 }

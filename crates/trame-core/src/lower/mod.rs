@@ -882,6 +882,8 @@ struct Lowerer<'a> {
     /// The instances that depend on where a stream is, and what asks for
     /// them from another structure.
     wandering: wandering::Wandering,
+    /// Types that hand a structure, or several, to a function.
+    hand: BTreeSet<usize>,
     changed: bool,
     /// The steps this try may still take, and where it stood when it had
     /// none left: see `work`.
@@ -1005,6 +1007,7 @@ impl<'a> Lowerer<'a> {
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
             wandering,
+            hand: BTreeSet::new(),
             changed: false,
             left: MAX_TRY,
             stopped: None,

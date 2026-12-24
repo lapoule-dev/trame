@@ -332,6 +332,7 @@ impl<'a> Asks<'a> {
                 };
                 self.named((index, asker), expr);
             }
+            self.shown(lowerer, (index, Asker::Reading(field)), attr);
         }
         for (nth, instance) in ty.instances.iter().enumerate() {
             match &instance.body {
@@ -353,7 +354,38 @@ impl<'a> Asks<'a> {
                         };
                         self.named((index, asker), expr);
                     }
+                    self.shown(lowerer, (index, Asker::Placed(nth)), attr);
                 }
+            }
+        }
+    }
+
+    /// Notes the streams that a function is handed: it is told where they
+    /// stand, though no expression asks.
+    fn shown(&mut self, lowerer: &Lowerer<'a>, by: (usize, Asker), attr: &'a Attr) {
+        let mut left: Vec<&Expr> = Vec::new();
+        if let Some(Process::Custom { args, .. }) = &attr.process {
+            left.extend(args);
+        }
+        let mut read = vec![&attr.what];
+        while let Some(what) = read.pop() {
+            match what {
+                What::Switch(choice) => read.extend(choice.cases.iter().map(|(_, what)| what)),
+                What::User { args, .. } => {
+                    let outside = lowerer.structure_of(by.0, what);
+                    if outside.is_some_and(|ty| lowerer.is_opaque(ty)) {
+                        left.extend(args);
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Some(expr) = left.pop() {
+            match expr {
+                Expr::Array(items) => left.extend(items),
+                Expr::Name(name) if name == "_io" => self.here.entry(by.0).or_default().push(by),
+                expr if lowerer.is_one_stream(by.0, expr) => _ = self.there.insert(by),
+                _ => {}
             }
         }
     }

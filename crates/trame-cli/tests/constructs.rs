@@ -2490,6 +2490,36 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "121"),
     },
+    // What a function is handed: `same` does not look at it.
+    Whole {
+        name: "expr/a stream as a value",
+        seq: "  - {id: z, size: 1, process: same(_io)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    // What a function is handed: `same` does not look at it.
+    Whole {
+        name: "process/argument that is a structure",
+        seq: "  - {id: z, size: 1, process: same(sb)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "process/argument that is an array of structures",
+        seq: "  - {id: z, size: 1, process: same(pts)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "instance/with no position, after one that is not read",
+        seq: "  - {id: z, type: u1}",
+        types: "",
+        instances: "  v: {size: 1, process: same(sb)}\n  w: {type: u1}",
+        given: ("w", "120"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2838,13 +2868,6 @@ const LEFT: &[Whole] = &[
         given: ("y", "65"),
     },
     Whole {
-        name: "instance/with no position, after one that is not read",
-        seq: "  - {id: z, type: u1}",
-        types: "",
-        instances: "  v: {size: 1, process: same(sb)}\n  w: {type: u1}",
-        given: ("w", "120"),
-    },
-    Whole {
         name: "instance/with no position, repeated to the end of its stream",
         seq: "  - {id: x, size: 32}",
         types: "",
@@ -2865,32 +2888,6 @@ const LEFT: &[Whole] = &[
         instances: r"  w: {type: u1}
   x: {pos: _io.pos, type: u1}",
         given: ("x", "120"),
-    },
-    // What is decoded, and what a function is handed. Kaitai hands a structure
-    // and a stream as the objects they are; what a function written in Rust would
-    // be handed is still to be decided, and `same` does not look.
-    // The bytes are decoded, then compared.
-    // Among the types of a choice, a string is read as it stands.
-    Whole {
-        name: "process/argument that is a structure",
-        seq: "  - {id: z, size: 1, process: same(sb)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
-    },
-    Whole {
-        name: "process/argument that is an array of structures",
-        seq: "  - {id: z, size: 1, process: same(pts)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
-    },
-    Whole {
-        name: "expr/a stream as a value",
-        seq: "  - {id: z, size: 1, process: same(_io)}",
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
     },
     Whole {
         name: "place of a stream after an instance with no position, in the data",
@@ -2915,6 +2912,24 @@ const LEFT: &[Whole] = &[
         seq: r#"  - {id: x, type: {switch-on: _index, cases: {0: p, 1: p}}, repeat: expr, repeat-expr: 2}
   - {id: z, type: u1, if: "x[1].l[0] == 121"}"#,
         types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
+    // What a function is handed is the data of a structure where it was read:
+    // reading ahead, and reading an element again, records nothing.
+    Whole {
+        name: "expr/a structure that is read later or read again, handed",
+        seq: "  - {id: k, type: nest, repeat: expr, repeat-expr: 2}
+  - {id: z, size: 1, process: 'same(k[0].w)'}",
+        types: "  nest: {seq: [{id: w, type: sub}]}",
+        instances: "",
+        given: ("z", r#""78""#),
+    },
+    Whole {
+        name: "expr/a value of what hands a structure to a function, read ahead or again",
+        seq: "  - {id: k, type: nest, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: 'k[0].w.q == 0x7a'}",
+        types: "  nest: {seq: [{id: w, type: sub}, {id: v, size: 0, process: same(w)}]}",
         instances: "",
         given: ("z", "120"),
     },
@@ -2959,18 +2974,13 @@ const GAPS: &[&str] = &[
     "read: instance/with no position, asked for where its stream may be elsewhere",
     "read: instance/with no position, beside an expression that asks where a stream is",
     "read: instance/with no position, one of several and asked for by an expression",
-    "read: instance/with no position, after one that is not read",
     "read: instance/with no position, repeated to the end of its stream",
     "read: instance/with no position, repeated until a condition",
     "read: expr/where a stream stands after an instance with no position",
-    // What is decoded, and what a function is handed. Kaitai hands a structure
-    // and a stream as the objects they are; what a function written in Rust would
-    // be handed is still to be decided, and `same` does not look.
-    "read: process/argument that is a structure",
-    "read: process/argument that is an array of structures",
-    "read: expr/a stream as a value",
     "read: place of a stream after an instance with no position, in the data",
     // An element of a list of a length that no description says.
     "read: expr/element of a parameter (an array read as many times as a field says, at a place that its type reads)",
     "read: expr/element of an array that an element of an array does not read (one of a choice of types)",
+    "read: expr/a structure that is read later or read again, handed",
+    "read: expr/a value of what hands a structure to a function, read ahead or again",
 ];

@@ -703,6 +703,9 @@ impl Lowerer<'_> {
     /// there in that run itself.
     pub(super) fn ahead_of_itself(&mut self, scope: &mut Scope, value: &Expr) -> (Num, Num) {
         let ty = scope.key.0;
+        if let Some(construct) = self.not_read_for(ty, value) {
+            return (self.bad(scope, construct), num(1));
+        }
         let alone = self.need(scope, Expr::Name(FOR_VALUES.into()));
         let known = self.late_slot(scope, value);
         // The run ahead works the value out as this rule asks for it: it

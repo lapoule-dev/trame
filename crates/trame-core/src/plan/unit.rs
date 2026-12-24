@@ -524,6 +524,7 @@ impl Writing {
                 self.num(a);
                 self.num(b);
             }
+            Num::Found => self.tag(6),
         }
     }
 }

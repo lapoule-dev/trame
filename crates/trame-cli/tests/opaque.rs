@@ -876,7 +876,7 @@ fn a_description_that_gives_no_type_says_so() {
     assert_eq!(made(BUFFER), "");
     let missing = made(&open("t", "seq: [{id: a, type: gone}]\n"));
     assert!(missing.contains("t/a: gone"), "{missing}");
-    // No argument is a structure.
+    // No value that is given is a structure.
     let whole = "
 meta: {id: t}
 params: [{id: n, type: u1}, {id: of, type: t}, {id: io, type: io}]

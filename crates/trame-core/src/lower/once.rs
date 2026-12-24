@@ -103,7 +103,7 @@ fn heavy_and_settled(scope: &Scope, value: &Num) -> bool {
     while let Some(part) = left.pop() {
         size += 1;
         match part {
-            Num::Pos | Num::Left | Num::Peek(_) => return false,
+            Num::Pos | Num::Left | Num::Peek(_) | Num::Found => return false,
             Num::Slot(slot) if scope.busy.contains(slot) || scope.lasting.contains(slot) => {
                 return false;
             }

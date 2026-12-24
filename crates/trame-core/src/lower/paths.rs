@@ -14,6 +14,11 @@ use super::sizes::bytes_for;
 /// description can write it.
 pub(super) const START: &str = "start of the stream";
 
+/// The member of `_io` that stands for one more than that: 0, which it never
+/// is, for the stream of a structure that was not read. No description can
+/// write it.
+pub(super) const PAST_START: &str = "one past the start of the stream";
+
 /// The member of bytes or of a string that says which constant they are.
 /// No description can write it.
 pub(super) const WHICH: &str = "which constant it is";
@@ -181,7 +186,7 @@ pub(super) fn members(names: &[&str]) -> Expr {
 /// what stays true once the structure is read.
 pub(super) fn past_its_stream(names: &[&str]) -> bool {
     let stream = names.iter().position(|name| *name == "_io");
-    stream.is_some_and(|at| !matches!(names[at + 1..], ["size" | START | END]))
+    stream.is_some_and(|at| !matches!(names[at + 1..], ["size" | START | PAST_START | END]))
 }
 
 /// Whether every element a value needs is there, as a value itself.

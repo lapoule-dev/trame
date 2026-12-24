@@ -560,9 +560,10 @@ impl Context {
 /// [`decoding::FUNCTION`] and for [`decoding::TYPE`], `a` is the address of
 /// `b` bytes that may be read during the call, and that nothing writes
 /// meanwhile. For the second, they are what [`function::written`] wrote, and
-/// `given` in the context holds the numbers of each argument they say. For the
-/// third, they are what [`function::written_type`] wrote, and `given` holds
-/// one number more after those.
+/// `given` in the context holds the numbers of each argument they say, then
+/// one number more. For the third, they are what [`function::written_type`]
+/// wrote, with the same numbers. For both, each span below `span_len` was
+/// written whole.
 unsafe extern "C" fn decode(
     context: *mut Context,
     pos: i64,
@@ -608,7 +609,21 @@ unsafe extern "C" fn decode(
         context.steps -= steps;
         return found.map_or(emit::FAIL, |spans| spans as i64);
     }
-    let (named, args, typed);
+    let (named, args, depth, typed);
+    // What the run recorded so far, for a function that is handed some of
+    // it.
+    let spans = match kind {
+        // SAFETY: `run_from` put there the address of a list that has room
+        // for `span_cap` of them, which it does not touch until the run is
+        // over. Generated code wrote each of those below `span_len`, all four
+        // words, before it raised that number, and writes none during this
+        // call.
+        decoding::FUNCTION | decoding::TYPE => unsafe {
+            std::slice::from_raw_parts(context.spans, context.span_len as usize)
+        },
+        _ => &[],
+    };
+    let levels = |depth: i64| MAX_DEPTH.saturating_sub(depth as usize);
     let given = context.given.as_mut_ptr().cast::<i64>();
     // SAFETY: generated code writes a number at each place that is asked for
     // here, just before this call: see each kind that asks. There are fewer
@@ -635,13 +650,15 @@ unsafe extern "C" fn decode(
             // `written`, one after the other, and no other is asked for. As
             // for the number of a codec below: there is no other writing.
             match function::read(written, number) {
-                Some(read) => (named, args) = read,
+                Some(read) => (named, args, depth) = read,
                 None => return emit::FAIL,
             }
             How::Function {
                 functions: host.functions,
                 name: named,
                 args: &args,
+                spans,
+                levels: levels(depth),
             }
         }
         decoding::TYPE => {
@@ -657,7 +674,8 @@ unsafe extern "C" fn decode(
                 name: typed.name,
                 args: &typed.args,
                 asked: &typed.asked,
-                levels: MAX_DEPTH.saturating_sub(typed.depth as usize),
+                spans,
+                levels: levels(typed.depth),
             })
         }
         // The number of a codec is its place among all of them.
@@ -964,11 +982,13 @@ impl Program {
             // tables of the unit. For a function that is not in the plan,
             // these are the address and the length of what `emit` wrote for
             // that call in the same tables, and the code has just written
-            // in `given` the one or two numbers of each argument that says.
-            // A type that is not in the plan is said the same way, with one
-            // number more in `given`, how deep the run is: a checked plan
-            // hands `MAX_ARGS` arguments at most, and `given` has more
-            // places than two for each and that one, which `emit` asserts.
+            // in `given` the one or two numbers of each argument that says,
+            // and how deep the run is: a checked plan hands `MAX_ARGS`
+            // arguments at most, and `given` has more places than two for
+            // each and that one, which `emit` asserts. A type that is not in
+            // the plan is said the same way. For both, `decode` reads the
+            // spans below `span_len`, each of which the code wrote whole
+            // before it counted it.
             // For a type the first place of `given` says, when that call
             // gives a stream, where the bytes that were read end: an address
             // from the position to the limit that the call was given. The
@@ -995,7 +1015,8 @@ impl Program {
             // most in a checked plan. They put nothing in the context but
             // how much is being read and the steps left, which are part of
             // no address. It writes spans only below `span_cap`, the
-            // capacity of `spans` at most, and what a rule gives back only
+            // capacity of `spans` at most, each whole before `span_len`
+            // counts it, and what a rule gives back only
             // in `given`, at the index of each number: a
             // checked rule gives `MAX_SLOTS` at most. `given` starts with
             // nothing written. Generated code reads there, after a call that

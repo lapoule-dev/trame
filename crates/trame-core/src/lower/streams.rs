@@ -52,6 +52,7 @@ use super::Lowerer;
 use super::numbers::reads_here;
 use super::paths::START;
 use super::scope::Scope;
+use super::sides::computed;
 
 pub(super) const NOT_A_STREAM: &str = "instance/io that is not the stream of a structure";
 
@@ -95,6 +96,39 @@ impl Lowerer<'_> {
             Expr::Name(name) if handed(name) || stands(name) => Ok(()),
             _ => Err(NOT_A_STREAM),
         }
+    }
+
+    /// Whether an expression is a stream, as what a function is handed: what
+    /// a computed instance stands for is looked at. Of the two sides of a
+    /// condition both are, and what is not found is none.
+    pub(super) fn is_one_stream(&self, ty: usize, expr: &Expr) -> bool {
+        // Each instance is looked at once. One that stands for itself is
+        // refused where it is worked out.
+        let described = self.nodes[ty].ty;
+        let (mut left, mut seen) = (vec![expr], Vec::new());
+        while let Some(expr) = left.pop() {
+            match expr {
+                Expr::Ternary(_, one, other) => left.extend([&**one, other]),
+                Expr::Member(_, name) if name == "_io" => {}
+                Expr::Name(name) if name == "_io" => {}
+                Expr::Name(name) => {
+                    if let Some(param) = described.params.iter().find(|one| one.id == *name) {
+                        if param.ty != Some(ValueType::Io) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    match computed(described, name) {
+                        Some(_) if seen.contains(&name) => continue,
+                        Some((value, _)) => left.push(value),
+                        None => return false,
+                    }
+                    seen.push(name);
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// A member of the stream of the type, asked where another stream is

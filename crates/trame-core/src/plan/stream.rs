@@ -5,9 +5,10 @@
 //! steps and give up at the same point. The rules are stated in the module
 //! above.
 
-use super::function::{Broken, Functions, Given, Handed, Unhanded, handed};
+use super::function::{Broken, Functions, Given, Handed, Not, SoFar, Unhanded, handed};
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
 use super::reader::{Left, Made, NotRead};
+use super::run::{Recorded, Span};
 use super::{Num, RUN_STEP};
 use crate::found::MAX_NESTED;
 use std::ops::Range;
@@ -100,6 +101,11 @@ pub enum How<'a> {
         functions: &'a Functions,
         name: &'a str,
         args: &'a [Handed<'a>],
+        /// What the run recorded so far, for the structures it is handed.
+        spans: &'a [Span],
+        /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not
+        /// in.
+        levels: usize,
     },
     Type(Typed<'a>),
 }
@@ -112,6 +118,8 @@ pub struct Typed<'a> {
     pub name: &'a str,
     pub args: &'a [Handed<'a>],
     pub asked: &'a [Vec<String>],
+    /// What the run recorded so far, for the structures it is handed.
+    pub spans: &'a [Span],
     /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
     pub levels: usize,
 }
@@ -338,14 +346,18 @@ impl Streams {
                 functions,
                 name,
                 args,
+                spans,
+                levels,
             } => {
-                let args = match handed(input, &self.list, args, left) {
-                    Some(Ok(args)) => args,
-                    Some(Err((place, why))) => {
-                        let name = name.into();
-                        return Ok(Err(Undecoded::Argument { name, place, why }));
-                    }
-                    None => return Err(no_step(left)),
+                let streams = &self.list;
+                let run = SoFar {
+                    input,
+                    found: Recorded { spans, streams },
+                    levels,
+                };
+                let args = match handed(run, functions, args, left) {
+                    Ok(args) => args,
+                    Err(not) => return not_handed(not, name, left),
                 };
                 let given = functions.decode(name, &args, raw);
                 let given = match given.map_err(Over::Function)? {
@@ -402,13 +414,15 @@ impl Streams {
         let Typed { name, asked, .. } = typed;
         let raw = bytes_at(input, &self.list, pos, pos + len as u64).unwrap_or_default();
         take(left, 1)?;
-        let args = match handed(input, &self.list, typed.args, left) {
-            Some(Ok(args)) => args,
-            Some(Err((place, why))) => {
-                let name = name.into();
-                return Ok(Err(Undecoded::Argument { name, place, why }));
-            }
-            None => return Err(no_step(left)),
+        let (spans, streams) = (typed.spans, &self.list);
+        let run = SoFar {
+            input,
+            found: Recorded { spans, streams },
+            levels: typed.levels,
+        };
+        let args = match handed(run, typed.functions, typed.args, left) {
+            Ok(args) => args,
+            Err(not) => return not_handed(not, name, left),
         };
         let mut room = Left {
             steps: *left,
@@ -586,6 +600,16 @@ fn over(room: u64, paid: u64, left: &mut u64) -> Over {
             Over::Steps
         }
         false => Over::Bytes,
+    }
+}
+
+/// What comes of a function that was not handed all that it takes.
+fn not_handed(not: Not, name: &str, left: &mut u64) -> Result<Result<usize, Undecoded>, Over> {
+    let name = name.into();
+    match not {
+        Not::Steps => Err(no_step(left)),
+        Not::There(place, why) => Ok(Err(Undecoded::Argument { name, place, why })),
+        Not::Told => Err(Over::Function(Broken::NotTold(name))),
     }
 }
 

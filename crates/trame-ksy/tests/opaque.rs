@@ -495,7 +495,7 @@ types:
         ("s", "lowered"),
         ("l", "lowered"),
         ("[]", "t/a: type/argument that is an empty list"),
-        ("a", "t/a: type/argument that is a structure"),
+        ("a", "t/a: expr/field that is not read yet"),
     ];
     for (args, expected) in expected {
         assert_eq!(with(args), [expected], "{args}");
