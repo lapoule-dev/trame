@@ -51,7 +51,11 @@ impl Lowerer<'_> {
     /// Nothing when it asks none of one.
     pub(super) fn float_listed(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Num> {
         let (base, asked) = Asked::of(expr)?;
-        let items = self.listed(scope, base)?;
+        let place = match asked {
+            Asked::At(at) => Some(at),
+            _ => None,
+        };
+        let items = self.listed_for(scope, base, place)?;
         if self.nature_here(scope, base) != Nature::Floats {
             return None;
         }

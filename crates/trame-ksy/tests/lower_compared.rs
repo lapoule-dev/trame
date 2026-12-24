@@ -4,6 +4,7 @@
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::Library;
 use trame_ksy::check::check_alone;
+use trame_ksy::import::import;
 
 /// The fields that the expressions name.
 const HEAD: &str = "
@@ -208,4 +209,122 @@ fn a_size_is_looked_for_within_a_bound() {
     };
     assert_eq!(sizes(3), Ok(()));
     assert!(sizes(60).unwrap_err().contains("no size is known for"));
+}
+
+/// A list that another structure computes is asked for each of its
+/// elements where the place is worked out, and for no more than a rule
+/// keeps. What the description writes out is handed by nobody.
+#[test]
+fn a_list_of_another_structure_is_asked_for_a_bounded_number_of_elements() {
+    let asked = |item: &str, items: usize, at: &str| {
+        let list = vec![item; items].join(", ");
+        let source = format!(
+            "{HEAD}  - {{id: h, type: holds}}\n  - {{id: z, size: 0, if: 'h.l[{at}] == 3'}}\n\
+             types:\n  pair: {{seq: [{{id: x, type: u1}}, {{id: f, type: f4}}]}}\n  \
+             holds: {{seq: [{{id: a, type: u1}}], instances: {{l: {{value: '[{list}]'}}}}}}\n"
+        );
+        lower(&library(&source)).map_err(|refused| refused[0].to_string())
+    };
+    // How many numbers the rules give back.
+    let handed = |lowered: Lowered| -> usize {
+        let rules = lowered.plan.rules.iter();
+        rules.map(|rule| rule.gives.len()).sum()
+    };
+    assert_eq!(asked("700", 200, "n").map(handed), Ok(0));
+    assert_eq!(asked("a + 1", 24, "n").map(handed), Ok(24));
+    // They are numbers that this rule keeps, beside its own.
+    let kept = "t: type/more than 32 values kept";
+    assert_eq!(asked("a + 1", 32, "n").map(|_| ()), Err(kept.into()));
+    // At a written place, one element is one number.
+    assert_eq!(asked("a + 1", 33, "30").map(handed), Ok(1));
+    let refused = "t/z: expr/element of an array that another structure does not read, \
+                   at a place that is not a constant";
+    assert_eq!(asked("a + 1", 33, "n").map(|_| ()), Err(refused.into()));
+}
+
+/// `_root` is another structure in another description: a place that is
+/// one of it is not taken for one of whoever hands the list.
+#[test]
+fn a_place_of_a_list_that_is_handed_is_taken_through_no_other_root() {
+    let main = "
+meta: {id: main, imports: [other]}
+seq:
+  - {id: n, type: u1}
+  - {id: ends, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: a, type: 'other::part(ends, n)'}
+";
+    let other = "
+meta: {id: other}
+seq:
+  - {id: n, type: u1}
+  - {id: ends, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: a, type: 'part(ends, n)'}
+types:
+  part:
+    params: [{id: ends, type: 'u1[]'}, {id: i, type: u1}]
+    seq: [{id: m, size: 'ends[AT]'}]
+";
+    let lowered = |first: &str, at: &str| {
+        let library = Library {
+            roots: [first, other]
+                .map(|source| import(&source.replace("AT", at)).unwrap())
+                .into(),
+            imports: vec![vec![1], vec![]],
+        };
+        let refused = lower(&library).map(|_| ());
+        refused.map_err(|refused| refused[0].to_string())
+    };
+    assert_eq!(lowered(main, "i"), Ok(()));
+    assert_eq!(
+        lowered(main, "_root.n"),
+        Err("main/a: expr/_root of another description".into())
+    );
+    // Inside its own description it is the same root.
+    assert_eq!(
+        lowered(&main.replace("other::part(ends, n)", "other"), "_root.n"),
+        Ok(())
+    );
+}
+
+/// What another structure or an element cannot give of a list, by name.
+#[test]
+fn what_is_not_known_of_a_list_elsewhere_is_refused_by_name() {
+    const PLACE: &str = "expr/element of an array that another structure does not read, \
+                         at a place that is not a constant";
+    const IN_ITSELF: &str = "expr/element of the array it is in, other than the one before it";
+    for (asked, construct) in [
+        // Of two lengths, by a condition.
+        ("one.either[n] == 3", PLACE),
+        (
+            "one.as<holds>.either[n] == 3",
+            "expr/cast to a type that is never read there",
+        ),
+        (
+            "h[1].as<pair>.l[0] == 3",
+            "expr/cast to a type that is never read there",
+        ),
+        ("h[1].before == 3", IN_ITSELF),
+    ] {
+        let source = format!(
+            "{HEAD}  - {{id: h, type: holds(_index), repeat: expr, repeat-expr: 2}}
+  - {{id: z, size: 0, if: '{asked}'}}
+types:
+  pair:
+    seq: [{{id: x, type: u1}}, {{id: f, type: f4}}]
+    instances:
+      l: {{value: '[x, 300]'}}
+      either: {{value: 'x == 1 ? [x, 300] : [x, 300, 400]'}}
+  holds:
+    params: [{{id: i, type: u1}}]
+    seq: [{{id: a, type: u1}}]
+    instances:
+      l: {{value: '[a, 300]'}}
+      either: {{value: 'a == 1 ? [a, 300] : [a, 300, 400]'}}
+      before: {{value: 'i == 0 ? 7 : _parent.h[0].l[0]'}}
+"
+        );
+        let refused = lower(&library(&source)).map(|_| ()).unwrap_err();
+        let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
+        assert_eq!(refused, [format!("t/z: {construct}")], "{asked}");
+    }
 }

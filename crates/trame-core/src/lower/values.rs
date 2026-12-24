@@ -60,7 +60,7 @@ use super::fields::{named_as, nothing};
 use super::instances::circular;
 use super::later::IN_THE_END;
 use super::once::either;
-use super::paths::WHICH;
+use super::paths::{WHICH, handed_whole};
 use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
 use super::scope::{Handed, It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
@@ -163,7 +163,13 @@ impl Lowerer<'_> {
     /// What an expression is, as a type writes it: `it` is the place of the
     /// field that `_` stands for. Nothing more is said of it once `left`
     /// expressions were looked at.
-    fn sort_in(&self, ty: usize, it: Option<usize>, expr: &Expr, left: &mut usize) -> Sort {
+    pub(super) fn sort_in(
+        &self,
+        ty: usize,
+        it: Option<usize>,
+        expr: &Expr,
+        left: &mut usize,
+    ) -> Sort {
         let Some(less) = left.checked_sub(1) else {
             return Sort::Other;
         };
@@ -376,9 +382,10 @@ impl Lowerer<'_> {
         args: &[Expr],
     ) -> Option<Num> {
         let sort = self.is_value(scope, base)?;
-        // An element of an array is asked no method that is given arguments.
-        let here =
-            self.made_here(scope, base) || (!args.is_empty() && self.in_an_element(scope, base));
+        // An element of an array is asked no method that is given arguments:
+        // it is asked where it is.
+        let element = |own: &Self| own.in_an_element(scope, base) || own.is_an_element(scope, base);
+        let here = self.made_here(scope, base) || (!args.is_empty() && element(self));
         if !here || self.of_a_float(scope, base) {
             return None;
         }
@@ -436,7 +443,8 @@ impl Lowerer<'_> {
             !(last(base) && this.at_written_place(scope, base))
                 && (this.made_here(scope, base)
                     || this.of_a_list(scope, base)
-                    || this.in_an_element(scope, base))
+                    || this.in_an_element(scope, base)
+                    || !handed_whole(base))
         };
         if self.is_value(scope, base)? != Sort::Bytes || (matches!(at, Expr::Int(_)) && !here(self))
         {

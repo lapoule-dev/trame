@@ -332,9 +332,24 @@ fn a_list_written_out_is_handed_as_what_is_written_there() {
 }
 
 #[test]
-fn an_element_of_a_handed_array_at_a_place_that_is_worked_out_is_refused() {
+fn an_element_of_a_handed_array_is_taken_where_its_place_is_known() {
+    // The array is known where it is handed, and so is a number of the
+    // structure above.
     let source = arrays("heads").replace("hs[0].len", "hs[_root.count - 1].len");
+    assert_eq!(
+        read(&source, b"\x02\x01\x03abcdzz11122229QQQ"),
+        r#"{"count":2,"heads":[{"len":1},{"len":3}],"bodies":[{"a":"61"},{"a":"626364"}],"pair":{"n":"7a7a","f":"313131","l":"323232","g":"32395151"}}"#
+    );
+    // What the type reads itself is not, and how many heads there are only
+    // a field says.
+    let source = arrays("heads").replace("hs[0].len", "hs[n[0]].len");
     assert_eq!(refused(&source), ["t::pair/f: expr/element of a parameter"]);
+    // Of a list that is written out, each element is handed.
+    let source = arrays("[heads[1], heads[0]]").replace("hs[0].len", "hs[n[0]].len");
+    assert_eq!(
+        read(&source, b"\x02\x01\x03abcd\0z1112QQQQ"),
+        r#"{"count":2,"heads":[{"len":1},{"len":3}],"bodies":[{"a":"61"},{"a":"626364"}],"pair":{"n":"007a","f":"313131","l":"32","g":"51515151"}}"#
+    );
 }
 
 #[test]

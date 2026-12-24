@@ -328,7 +328,11 @@ impl<'a> Lowerer<'a> {
             unreachable!("an element of an array");
         };
         // A list that an expression makes is no array that is read.
-        if let Some(items) = self.listed(scope, base) {
+        let place = match pick {
+            Pick::At(index) => Some(index),
+            Pick::First | Pick::Last => None,
+        };
+        if let Some(items) = self.listed_for(scope, base, place) {
             return self.element_listed(scope, &items, &pick, &rest);
         }
         let fixed = matches!(pick, Pick::First | Pick::Last)
@@ -339,7 +343,10 @@ impl<'a> Lowerer<'a> {
             _ if fixed && handed_whole(base) && matches!(anchor(base), "_parent" | "_root") => {
                 return self.outside(scope, whole);
             }
-            _ if fixed && handed_whole(base) && self.takes_whole(scope.ty, anchor(base)) => {
+            _ if handed_whole(base)
+                && self.takes_whole(scope.ty, anchor(base))
+                && place.is_none_or(|at| self.is_known_outside(scope.ty, at)) =>
+            {
                 return self.of_parameter(scope, whole);
             }
             _ => {
@@ -349,6 +356,9 @@ impl<'a> Lowerer<'a> {
                 // So may a structure that a field holds.
                 let held = (fixed && handed_whole(base)).then(|| self.held_by(scope, whole));
                 if let Some(value) = held.flatten() {
+                    return value;
+                }
+                if let Some(value) = self.inside_element(scope, whole) {
                     return value;
                 }
                 let construct = self.no_element(scope, base);
@@ -623,7 +633,12 @@ impl<'a> Lowerer<'a> {
 
     /// The same while the array is being read again. That there is one was
     /// checked when the array was first read.
-    fn previous(&mut self, scope: &mut Scope, array: &Array, member: Option<Expr>) -> Num {
+    pub(super) fn previous(
+        &mut self,
+        scope: &mut Scope,
+        array: &Array,
+        member: Option<Expr>,
+    ) -> Num {
         if let Some(again) = &mut scope.again
             && let (Some(number), Some(kind)) = (again.number, again.kind)
             && member.as_ref().is_some_and(is_high)

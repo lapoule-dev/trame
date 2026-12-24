@@ -2467,6 +2467,29 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#"{"v":122}"#),
     },
+    Whole {
+        name: "expr/element of a parameter",
+        seq: "  - {id: z, type: pa(arr)}",
+        types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: "p[_root.n] == 1"}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "expr/element of an array that an element of an array does not read",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].l[0] == 121"}"#,
+        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/element of an array that another structure does not read, at a place that is not a constant",
+        seq: r#"  - {id: x, type: p}
+  - {id: z, type: u1, if: "x.l[n - 1] == 300"}"#,
+        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "121"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2600,30 +2623,6 @@ const LEFT: &[Whole] = &[
         types: "  p: {seq: [{id: a, type: b3}]}",
         instances: "",
         given: ("z", r#"[{"a":3},{"a":6},{"a":4}]"#),
-    },
-    // An element of a list that a value of the description holds.
-    Whole {
-        name: "expr/element of a parameter",
-        seq: "  - {id: z, type: pa(arr)}",
-        types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: "p[_root.n] == 1"}]}"#,
-        instances: "",
-        given: ("z", r#"{"v":122}"#),
-    },
-    Whole {
-        name: "expr/element of an array that an element of an array does not read",
-        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
-  - {id: z, type: u1, if: "x[1].l[0] == 121"}"#,
-        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/element of an array that another structure does not read, at a place that is not a constant",
-        seq: r#"  - {id: x, type: p}
-  - {id: z, type: u1, if: "x.l[n - 1] == 300"}"#,
-        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
-        instances: "",
-        given: ("z", "121"),
     },
     // An array asked while its elements are read, or elements read again.
     Whole {
@@ -2902,6 +2901,23 @@ const LEFT: &[Whole] = &[
   v: {value: _io.pos}",
         given: ("v", "22"),
     },
+    // An element of a list of a length that no description says.
+    Whole {
+        name: "expr/element of a parameter (an array read as many times as a field says, at a place that its type reads)",
+        seq: r#"  - {id: x, type: u1, repeat: expr, repeat-expr: n + 1}
+  - {id: z, type: pa(x)}"#,
+        types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: a, type: u1}, {id: v, type: u1, if: "p[a - 118] == 121"}]}"#,
+        instances: "",
+        given: ("z", r#"{"a":119,"v":122}"#),
+    },
+    Whole {
+        name: "expr/element of an array that an element of an array does not read (one of a choice of types)",
+        seq: r#"  - {id: x, type: {switch-on: _index, cases: {0: p, 1: p}}, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].l[0] == 121"}"#,
+        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
 ];
 
 /// What does not work yet.
@@ -2911,10 +2927,6 @@ const GAPS: &[&str] = &[
     "read: bits/in a repeated choice that starts inside a byte",
     "read: bits/in a choice that each element makes",
     "read: bits/that end inside a byte of a repeated structure that may take less than a byte",
-    // An element of a list that a value of the description holds.
-    "read: expr/element of a parameter",
-    "read: expr/element of an array that an element of an array does not read",
-    "read: expr/element of an array that another structure does not read, at a place that is not a constant",
     // An array asked while its elements are read, or elements read again.
     "read: expr/field that is read later, in a structure inside itself",
     "read: expr/field that is not read yet (an array, asked for through a structure)",
@@ -2958,4 +2970,7 @@ const GAPS: &[&str] = &[
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",
     "read: place of a stream after an instance with no position, in the data",
+    // An element of a list of a length that no description says.
+    "read: expr/element of a parameter (an array read as many times as a field says, at a place that its type reads)",
+    "read: expr/element of an array that an element of an array does not read (one of a choice of types)",
 ];

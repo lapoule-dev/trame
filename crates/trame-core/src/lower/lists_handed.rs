@@ -505,7 +505,11 @@ impl Lowerer<'_> {
             Expr::Member(list, name) if name == "last" => (list, Pick::Last),
             _ => return None,
         };
-        let items = self.listed(scope, list)?;
+        let place = match pick {
+            Pick::At(at) => Some(at),
+            Pick::First | Pick::Last => None,
+        };
+        let items = self.listed_for(scope, list, place)?;
         let at = match pick {
             Pick::First => Some(0),
             Pick::Last => items.len().checked_sub(1),

@@ -326,6 +326,7 @@ mod constants;
 mod divisions;
 mod elements;
 mod endless;
+mod far_lists;
 mod fields;
 mod float_lists;
 mod floats;
@@ -834,6 +835,9 @@ struct Lowerer<'a> {
     /// What the parameters are that declare no type, by the type that has
     /// them and their place in it: those that are handed bytes or a string.
     texts_handed: BTreeMap<(usize, usize), values::Sort>,
+    /// How many elements the lists have that types are handed, by the type
+    /// and the place of the parameter, when that is known.
+    lists_handed: BTreeMap<(usize, usize), usize>,
 
     // What is learnt from one pass to the next.
     /// Fields whose number is kept in a slot, as a type and a name.
@@ -985,6 +989,7 @@ impl<'a> Lowerer<'a> {
             above: Vec::new(),
             readers: Vec::new(),
             texts_handed: BTreeMap::new(),
+            lists_handed: BTreeMap::new(),
             kept: BTreeSet::new(),
             needs: HashMap::new(),
             gives: HashMap::new(),
@@ -1034,6 +1039,7 @@ impl<'a> Lowerer<'a> {
         lowerer.read_otherwise();
         lowerer.count_readers();
         lowerer.find_handed();
+        lowerer.count_handed();
         lowerer
     }
 
