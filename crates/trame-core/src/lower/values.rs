@@ -50,6 +50,7 @@ use crate::plan::{Change, MAX_CHANGES, Num, Op, Piece};
 use super::Lowerer;
 use super::cases::once;
 use super::casts::{Cast, seen};
+use super::characters::{NOT_A_NUMBER, number};
 use super::compared::{BEGIN, BYTES, MAX_PIECES};
 use super::constants::{Fixed, encoded};
 use super::divisions::under;
@@ -371,10 +372,7 @@ impl Lowerer<'_> {
         if !place_asked && matches!(base, Expr::Name(name) if named(name)) {
             return None;
         }
-        let asked = match self.what_asks(scope, sort == Sort::Bytes, name, args)? {
-            Ok(asked) => asked,
-            Err(refused) => return Some(refused),
-        };
+        let asked = self.what_asks(scope, sort == Sort::Bytes, name, args)?;
         let place = self.place_of(scope, base);
         Some(self.measured_of(scope, place, asked))
     }
@@ -445,6 +443,31 @@ impl Lowerer<'_> {
             scope.demand(slot(kept).is_not(none), Vec::new());
         }
         slot(kept)
+    }
+
+    /// The number that a string writes in a radix that is not written, or
+    /// that is none: both are worked out where the number is asked for. A
+    /// radix that is not from 2 to 36 is no match. Nothing for a radix that
+    /// the description writes: that number is kept where the string is read.
+    pub(super) fn in_radix(&mut self, scope: &mut Scope, base: &Expr, radix: &Expr) -> Option<Num> {
+        let written = matches!(self.constant(scope.ty, radix), Some(2..=36));
+        if written || self.is_value(scope, base)? != Sort::Text || self.of_a_float(scope, base) {
+            return None;
+        }
+        let (start, size) = self.place_of(scope, base);
+        let radix = self.num(scope, radix);
+        let radix = once(scope, radix);
+        let is_one = radix.clone().at_least(2) & radix.clone().at_most(36);
+        let kept = scope.borrow();
+        let from = start.clone() - 1;
+        let looked = at(
+            from.clone(),
+            from + size,
+            number(Encoding::Utf8, kept, &radix),
+        );
+        scope.demand(start.is_not(0) & is_one, vec![looked]);
+        scope.demand(slot(kept).is_not(NOT_A_NUMBER), Vec::new());
+        Some(slot(kept))
     }
 
     /// Which constant a value is, among those it is compared with, or 0:

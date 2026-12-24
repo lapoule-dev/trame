@@ -714,23 +714,20 @@ impl Lowerer<'_> {
                 !matches!(self.attr_at(scope.ty, *place).what, What::Str { .. })
             }
         };
-        match self.what_asks(scope, is_bytes, name, args)? {
-            Ok(asked) => self.answer(scope, named, asked),
-            Err(refused) => Some(refused),
-        }
+        let asked = self.what_asks(scope, is_bytes, name, args)?;
+        self.answer(scope, named, asked)
     }
 
     /// What a method asks of bytes, or of a string when they are not
-    /// `is_bytes`, or its refusal. Nothing for what is not asked of them
-    /// that way.
+    /// `is_bytes`. Nothing for what is not asked of them that way.
     pub(super) fn what_asks(
-        &mut self,
+        &self,
         scope: &Scope,
         is_bytes: bool,
         name: &str,
         args: &[Expr],
-    ) -> Option<Result<Asked, Num>> {
-        Some(Ok(match (is_bytes, name, args) {
+    ) -> Option<Asked> {
+        Some(match (is_bytes, name, args) {
             (true, "size" | "length", []) => Asked::Size,
             (true, "first", []) => Asked::At(0),
             (true, "last", []) => Asked::Last,
@@ -740,16 +737,13 @@ impl Lowerer<'_> {
             (_, BYTES, []) => Asked::Size,
             (false, "length", []) => Asked::Chars,
             (false, "to_i", []) => Asked::Number(10),
-            (false, "to_i", [radix]) => match self.constant(scope.ty, radix) {
-                Some(radix @ 2..=36) => Asked::Number(radix as u8),
-                _ => {
-                    let construct =
-                        "expr/string: to_i in a radix that is not a constant from 2 to 36";
-                    return Some(Err(self.bad(scope, construct)));
-                }
+            // Any other radix was looked at before (`in_radix`).
+            (false, "to_i", [radix]) => match self.constant(scope.ty, radix)? {
+                radix @ 2..=36 => Asked::Number(radix as u8),
+                _ => return None,
             },
             _ => return None,
-        }))
+        })
     }
 
     /// The answer to what is asked of bytes or of a string: known here for
@@ -1037,7 +1031,7 @@ pub(super) fn worked_out(measure: Measure, kept: usize, encoding: Option<Encodin
         // Only a string in an encoding that is known is asked for these.
         Measure::Chars => encoding.map(|of| count(of, kept)).into_iter().collect(),
         Measure::Number(radix) => {
-            let number = encoding.map(|of| number(of, kept, radix));
+            let number = encoding.map(|of| number(of, kept, &num(radix.into())));
             number.into_iter().collect()
         }
     }

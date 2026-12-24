@@ -1780,22 +1780,16 @@ fn a_method_is_refused_where_its_arguments_are_not_the_same_above() {
         assert_eq!(holds_in(&lowered, b"\x01baxy\x01"), Some(false), "{cond}");
         assert_eq!(holds_in(&lowered, b"\x03abxy\x03"), None, "{cond}");
     }
-    for cond in [
-        "_parent.name.to_i(n) == 1",
-        "_parent.name.to_i(n).to_i == 1",
-    ] {
-        assert_eq!(of(cond), "t::box/same: expr/method: to_i", "{cond}");
-    }
+    assert_eq!(
+        of("_parent.name.to_i(n).to_i(n) == 1"),
+        "t::box/same: expr/method: to_i"
+    );
     // What the structure above cannot say is refused there, by what it
     // is.
     assert_eq!(of("_parent.n.foo(1) == 1"), "t/box: expr/method: foo");
     assert_eq!(
         of("_parent.name.substring(0, 1).size == 1"),
         "t/box: expr/method: size"
-    );
-    assert_eq!(
-        of("_parent.name.to_i(40) == 1"),
-        "t/box: expr/string: to_i in a radix that is not a constant from 2 to 36"
     );
     // The first type has no structure above it.
     let rest = "seq:\n  - id: name\n    type: str\n    size: 2\n  - id: same\n    size: 0\n    if: _parent.name.substring(0, 1) == \"a\"\n";

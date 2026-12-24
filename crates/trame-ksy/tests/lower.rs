@@ -3425,10 +3425,6 @@ fn what_a_plan_cannot_say_yet_is_refused_by_name() {
         ),
         ("    size: text.first", "expr/string: first"),
         ("    size: raw.to_i", "expr/bytes: to_i"),
-        (
-            "    size: text.to_i(1)",
-            "expr/string: to_i in a radix that is not a constant from 2 to 36",
-        ),
         ("    size: text.reverse", "expr/string: reverse"),
         ("    size: text.substring(0, 1)", "expr/method: substring"),
         (
