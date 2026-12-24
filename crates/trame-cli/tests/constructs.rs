@@ -13,12 +13,15 @@
 //!
 //! [`GAPS`] is what trame does not do yet, by name. It holds exactly that:
 //! a construct that starts to work must leave the list, and one that stops
-//! fails the test.
+//! fails the test. A gap has the name by which trame refuses it, and the
+//! test fails when it is refused by another: the list says what is left, in
+//! the words of who meets it.
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use trame_cli::{Arg, Engine, Functions, Parser};
+use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
 
@@ -77,14 +80,20 @@ fn quoted(expr: &str) -> String {
     format!("'{}'", expr.replace('\'', "''"))
 }
 
-/// A function that gives what it was handed, in place of the bytes that it
-/// decodes: strings are written between `'`.
+/// `said` gives what it was handed, in place of the bytes that it decodes:
+/// strings are written between `'`. `same` gives those bytes, whatever it
+/// is handed.
 fn functions() -> Functions {
-    Functions::new().with("said", |args: &[Arg]| {
+    let said = |args: &[Arg]| {
         let args: Vec<String> = args.iter().map(|arg| format!("{arg:?}")).collect();
-        let said = args.join(" ").replace('"', "'").into_bytes();
-        Ok(Box::new(move |_: &[u8]| Ok(said.clone())))
-    })
+        args.join(" ").replace('"', "'").into_bytes()
+    };
+    Functions::new()
+        .with("said", move |args| {
+            let said = said(args);
+            Ok(Box::new(move |_: &[u8]| Ok(said.clone())))
+        })
+        .with("same", |_| Ok(Box::new(|bytes: &[u8]| Ok(bytes.to_vec()))))
 }
 
 /// Whether both engines read the description, and give the field this
@@ -107,8 +116,18 @@ fn given(description: &str, input: &[u8], (field, value): (&str, &str)) -> Resul
     });
     match there {
         true => Ok(()),
-        false => Err(format!("no {wanted} in {one}")),
+        false => Err(format!(
+            "no {wanted} in {one}: {}",
+            unread(&library).join("; ")
+        )),
     }
+}
+
+/// The names that keep the instances of a description from being read.
+fn unread(library: &Library) -> Vec<String> {
+    let lowered = lower(library).expect("a parser was made of it");
+    let names = lowered.why_unread.iter().flatten();
+    names.map(|name| name.to_string()).collect()
 }
 
 /// The names of what does not work, those that start so in [`GAPS`]
@@ -131,14 +150,28 @@ fn hold(kind: &str, cases: Vec<Case>) {
         let ran = ran.unwrap_or_else(|_| panic!("{name} panicked"));
         if let Err(why) = ran {
             found.insert(name.as_str());
-            if !expected.contains(name.as_str()) {
+            if !expected.contains(name.as_str()) || !why.contains(refused_as(name)) {
                 wrong.push(format!("{name}: {why}"));
             }
         }
     }
     let works: Vec<_> = expected.difference(&found).collect();
-    assert!(wrong.is_empty(), "no longer works:\n{}", wrong.join("\n"));
+    let wrong = wrong.join("\n");
+    assert!(
+        wrong.is_empty(),
+        "no longer works, or not so named:\n{wrong}"
+    );
     assert!(works.is_empty(), "works, take it out of GAPS: {works:#?}");
+}
+
+/// The name by which trame refuses a gap, when that is how it is named:
+/// `sort/what`, which may be followed by what is meant between parentheses.
+fn refused_as(gap: &str) -> &str {
+    let (_, name) = gap.split_once("read: ").unwrap_or_default();
+    match name.contains('/') {
+        true => name.split(" (").next().unwrap_or_default(),
+        false => "",
+    }
 }
 
 /// One construct tried.
@@ -196,7 +229,7 @@ fn a_construct_is_read() {
         let text = description(whole.seq, whole.types, whole.instances);
         Case::new(format!("read: {}", whole.name), text, whole.given)
     };
-    hold("read: ", WHOLES.iter().map(case).collect());
+    hold("read: ", WHOLES.iter().chain(LEFT).map(case).collect());
 }
 
 #[test]
@@ -1979,5 +2012,799 @@ const ENCODINGS: &[(&str, &str, &str)] = &[
     ("koi8-r", "c1b3", "аЁ"),
     ("sjis", "88a0b1", "唖ｱ"),
 ];
+/// What is left: what Kaitai reads and trame does not yet, each under the
+/// name by which it is refused, where it has one. A name that is there twice
+/// says between parentheses what is meant.
+const LEFT: &[Whole] = &[
+    // Bits: `7a 79 78 77` is 011 11010 01111001 01111000 01110111.
+    // To read the instance moves the stream, which forgets the rest of the byte.
+    Whole {
+        name: "bits/before an instance that an expression needs",
+        seq: r#"  - {id: x, type: b3}
+  - {id: z, type: b5, if: "pts[0].x == 5"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "15"),
+    },
+    Whole {
+        name: "bits/in a repeated choice that starts inside a byte",
+        seq: r"  - {id: x, type: b3}
+  - {id: z, type: {switch-on: x, cases: {3: b3, 2: b5}}, repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: "",
+        given: ("z", "[6,4]"),
+    },
+    Whole {
+        name: "bits/in a choice that each element makes",
+        seq: "  - {id: z, type: {switch-on: _index, cases: {0: b3, 1: b5}}, repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: "",
+        given: ("z", "[3,26]"),
+    },
+    Whole {
+        name: "bits/that end inside a byte of a repeated structure that may take less than a byte",
+        seq: "  - {id: z, type: p, repeat: until, repeat-until: _.a == 4}",
+        types: "  p: {seq: [{id: a, type: b3}]}",
+        instances: "",
+        given: ("z", r#"[{"a":3},{"a":6},{"a":4}]"#),
+    },
+    Whole {
+        name: "bits/element read again from a place that a value decides",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[n - 1].a"}"#,
+        types: "  p: {seq: [{id: a, type: b1}, {id: c, type: b2}, {id: g, type: b8, if: a}]}",
+        instances: "",
+        given: ("z", "119"),
+    },
+    // An element of a list that a value of the description holds.
+    Whole {
+        name: "expr/element of a list written out",
+        seq: r#"  - {id: z, type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of an array",
+        seq: r#"  - {id: z, type: u1, if: "w[0][1] == 300"}"#,
+        types: "",
+        instances: r#"  w: {value: "[[n, 300], [n, 400]]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of a list at a place that is not a constant, asked for more than its number",
+        seq: r#"  - {id: x, type: sub}
+  - {id: z, type: u1, if: "[sb, x][n - 1].q == 122"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/element of a parameter",
+        seq: "  - {id: z, type: pa(arr)}",
+        types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: "p[_root.n] == 1"}]}"#,
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "expr/element of an array that an element of an array does not read",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].l[0] == 121"}"#,
+        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/element of an array that another structure does not read, at a place that is not a constant",
+        seq: r#"  - {id: x, type: p}
+  - {id: z, type: u1, if: "x.l[n - 1] == 300"}"#,
+        types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/method: to_i",
+        seq: r#"  - {id: z, type: u1, if: "[d, s][0].to_i(16) == 4660"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a float where an integer is wanted",
+        seq: r#"  - {id: x, type: p}
+  - {id: z, type: u1, if: "[x, x][0].a > 1.5"}"#,
+        types: "  p: {seq: [{id: a, type: f4}]}",
+        instances: "",
+        given: ("z", "122"),
+    },
+    // An array asked while its elements are read, or elements read again.
+    Whole {
+        name: "expr/element of the array it is in, other than the one before it",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[2].c == 121"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[0].a == 122"}]}"#,
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/element read again inside itself",
+        seq: r#"  - {id: x, type: p(_index), repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[1].c == 119"}"#,
+        types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 0 or _parent.x[_root.n - 2].c == 121"}]}"#,
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element that is bytes of the array it is in, while an element is read again",
+        seq: r#"  - {id: x, size: "_index == 0 ? 1 : x[0].length + 1", repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[n].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7978""#),
+    },
+    Whole {
+        name: "expr/element that is bytes: the last of the array it is in, where an element is read",
+        seq: r#"  - {id: x, size: "_index > 0 and x.last == [122] ? 2 : 1", repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[1].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "expr/array: min of the array it is in, while an element is read again",
+        seq: r#"  - {id: x, type: str, size: '_index > 0 and x.min == "z" ? 2 : 1', repeat: expr, repeat-expr: 3}
+  - {id: z, size: "x[1].length"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "expr/the array it is in, handed while an element is read again",
+        seq: r#"  - {id: x, size: 1, process: same(x), repeat: expr, repeat-expr: 3}
+  - {id: z, type: u1, if: "x[1][0] == 121"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "119"),
+    },
+    Whole {
+        name: "expr/element that takes what cannot be named from here",
+        seq: r#"  - {id: x, type: p, repeat: expr, repeat-expr: 2}
+  - {id: z, size: "x[_index].l[1].v - 118", repeat: expr, repeat-expr: 2}"#,
+        types: r"  p: {seq: [{id: c, type: u1}, {id: l, type: r(c), repeat: expr, repeat-expr: 2}]}
+  r: {params: [{id: k, type: u4}], seq: [{id: v, type: u1, if: k > 0}]}",
+        instances: "",
+        given: ("z", r#"["7877","7a7978"]"#),
+    },
+    Whole {
+        name: "expr/field that is read later, in a structure inside itself",
+        seq: "  - {id: x, type: p}",
+        types: "  p: {seq: [{id: a, type: u1}, {id: i, type: p, if: a == 122}, {id: m, type: u1}], instances: {far: {pos: _parent.as<p>.m - 119, type: u1, if: a == 121}}}",
+        instances: "",
+        given: ("far", "65"),
+    },
+    // What a choice of types reads is of one sort where its types are.
+    Whole {
+        name: "expr/field of a choice of types",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: sub, 3: sub}}}
+  - {id: z, type: u1, if: x.q == 122}",
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "size of a choice of one type",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: pt, _: pt}}}
+  - {id: z, type: u1, if: x._sizeof == 2}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/a structure as a value (a choice of floats)",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: f4, _: f8}}}
+  - {id: z, type: u1, if: x > 1.5}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a structure compared with a string",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: 'x == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/a string compared with no constant",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: x != s}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/order of a string",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: x > s}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/method: substring",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: 'x.substring(0, 1) == "z"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/method: length",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, size: 'x.to_b("UTF-16LE").length'}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""78777a79""#),
+    },
+    Whole {
+        name: "expr/cast to a string",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: strz}}}
+  - {id: z, type: u1, if: 'x.as<str> == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/array: min of strings",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: '["zz", x].min == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "expr/a number where a string is taken",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: pa(x + "a")}"#,
+        types: "  pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}",
+        instances: "",
+        given: ("z", r#"{"v":"78777a"}"#),
+    },
+    Whole {
+        name: "valid/on a structure",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}, valid: '"zy"'}
+  - {id: z, type: u1}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "valid/on a string with other than a constant",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: str, size: 2, valid: {max: x}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""xw""#),
+    },
+    // Casts.
+    Whole {
+        name: "expr/cast of a float",
+        seq: r#"  - {id: z, type: u1, if: "(f * 2).as<u1> == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/cast to a float",
+        seq: r#"  - {id: z, type: u1, if: "n.as<f4> == 2.0"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/cast to bits",
+        seq: r#"  - {id: z, type: u1, if: "n.as<b3> == 2"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/cast to bool",
+        seq: r#"  - {id: x, type: b1}
+  - {id: z, type: u1, if: "not x.as<bool>"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/cast to struct",
+        seq: r#"  - {id: z, type: u1, if: "sb.as<struct>._io.size == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/cast to io",
+        seq: r#"  - {id: z, type: u1, if: "sb._io.as<io>.size == 3"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "instance/io that is not the stream of a structure",
+        seq: "",
+        types: "",
+        instances: "  w: {io: sb._io.as<io>, pos: 0, type: u1}",
+        given: ("w", "5"),
+    },
+    Whole {
+        name: "expr/parameter that is not an integer",
+        seq: "  - {id: z, type: pa(n)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<u1> == 2}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "expr/member of a parameter",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1, if: p.as<sub>.q == 5}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "expr/a structure as a value (given as anything)",
+        seq: "  - {id: z, type: pa(sb)}",
+        types: "  pa: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    // Values compared.
+    Whole {
+        name: "encoding/cannot write a constant",
+        seq: r#"  - {id: z, type: u1, if: 'b.to_s("ASCII") != "\ufffd"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "to_b in an encoding that is worked out",
+        seq: r#"  - {id: z, type: u1, if: 's.to_b(n == 2 ? "UTF-8" : "ASCII").length == 4'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/bytes compared with no constant",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3, 1, 9] == b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/order of bytes",
+        seq: r#"  - {id: z, type: u1, if: "[sb.q, 3] < b"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a float that has no name as a value",
+        seq: r"  - {type: f4, repeat: until, repeat-until: _ > 1.0}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/_sizeof of what has no fixed size",
+        seq: r#"  - {id: z, type: u1, if: "pts[1]._sizeof == 2"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/array: max of numbers some with a sign and some without",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: x.max > 5}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/number with a sign or without, where which it is is not kept",
+        seq: r#"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
+  - {id: z, type: u1, if: "x[n - 1] > 5"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on a float with other than a number written out",
+        seq: r"  - {id: x, type: f4, valid: {min: f}}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on a float with an integer of more than 53 bits",
+        seq: r"  - {id: x, type: f4, valid: {min: 0x20000000000001}}
+  - {id: z, type: u1}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "valid/on bytes with other than a constant",
+        seq: "",
+        types: "",
+        instances: r#"  w: {pos: 4, size: 2, valid: "[sb.q, 3]"}"#,
+        given: ("w", r#""0503""#),
+    },
+    // Where a stream is, when that is asked.
+    Whole {
+        name: "expr/array or structure in an instance that depends on where the stream is",
+        seq: r#"  - {id: z, type: u1, if: "w[0] == 20"}"#,
+        types: "",
+        instances: r#"  w: {value: "[_io.pos, 300]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/cast in an instance that depends on where the stream is",
+        seq: r#"  - {id: x, type: {switch-on: n, cases: {2: sub, 3: pt}}}
+  - {id: z, type: u1, if: "w == 143"}"#,
+        types: "",
+        instances: r#"  w: {value: "_io.pos + x.as<sub>.q"}"#,
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/element in an instance that depends on where the stream is",
+        seq: r#"  - {id: z, type: u1, if: "w == 5"}"#,
+        types: "",
+        instances: r#"  w: {value: "arr[_io.pos - 20]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/number with a sign or without, that depends on where the stream is",
+        seq: r"  - {id: x, type: u8}
+  - {id: z, type: u1, if: w > 5}",
+        types: "",
+        instances: "  w: {value: (x + n) / _io.pos}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "type/arguments that ask first for an instance that depends on where the stream is",
+        seq: "  - {id: z, type: pa(w), size: w - 17}",
+        types: "  pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p - 18}]}",
+        instances: "  w: {value: _io.pos}",
+        given: ("z", r#"{"v":"7a79"}"#),
+    },
+    Whole {
+        name: "instance/that depends on where the stream is, asked for before by a field that may not ask",
+        seq: r"  - {id: x, type: u1, if: n == 3 and w == 122}
+  - {id: z, type: u1, if: w == 122}",
+        types: "",
+        instances: "  w: {pos: _io.pos, type: u1}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/place in a stream that is still read, asked from another structure",
+        seq: "  - {id: z, type: pa(_io)}",
+        types: "  pa: {params: [{id: p, type: io}], seq: [{id: v, type: u1, if: p.pos == 20}]}",
+        instances: "",
+        given: ("z", r#"{"v":122}"#),
+    },
+    Whole {
+        name: "expr/stream of a structure, other than its size",
+        seq: r"  - {id: x, type: p, size: 8}
+  - {id: z, size: x.w._io.pos}",
+        types: "  p: {seq: [{id: a, size: 2, type: sub}], instances: {w: {io: a._io, pos: 0, type: sub}}}",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "expr/stream of one type of a choice, with no bytes of its own",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: sub, 3: pt}}}
+  - {id: z, type: u1, if: x.as<sub>._io.pos == 21}",
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/_io in what is read in another stream",
+        seq: r#"  - {id: z, size: "l[1].v - 1"}"#,
+        types: "  r: {params: [{id: k, type: u4}], seq: [{id: v, type: u1, if: k == 52}]}",
+        instances: "  l: {io: sb._io, pos: 0, type: r(_io.size), repeat: expr, repeat-expr: 2}",
+        given: ("z", r#""7a79""#),
+    },
+    Whole {
+        name: "instance/asked for by what is read in it",
+        seq: "  - {id: z, type: u1, if: m.a == 5}",
+        types: r"  p: {seq: [{id: a, type: u1}, {id: l, type: r}, {id: g, type: c, size: 2}]}
+  c: {seq: [{id: v, size-eos: true}]}
+  r: {seq: [{id: h, type: u1}], instances: {i: {io: _root.m.g._io, pos: 0, size: 1}}}",
+        instances: r"  m: {pos: 4, type: p}
+  m2: {pos: 4, type: p}",
+        given: ("i", r#""01""#),
+    },
+    // Instances with no position: each is read where the stream is when it is
+    // first asked for, by an expression or by who writes the data, which asks for
+    // them in order once the fields are read.
+    Whole {
+        name: "instance/with no position",
+        seq: r"  - {id: x, type: p}
+  - {id: z, type: u1, if: x.w == 122}",
+        types: "  p: {instances: {w: {io: _root._io, type: u1}}}",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "instance/with no position, in a stream that is not that of its structure",
+        seq: r"  - {id: x, type: p}
+  - {id: z, type: u1, if: x.w == 122}",
+        types: "  p: {instances: {w: {type: u1}}}",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "instance/with no position, beside another in what is read of its stream",
+        seq: "  - {id: x, type: p}",
+        types: "  p: {instances: {v: {type: u1}}}",
+        instances: "  w: {type: u1}",
+        given: ("w", "121"),
+    },
+    Whole {
+        name: "instance/with no position, before or after part of a byte",
+        seq: r"  - {id: x, type: b3}
+  - {id: z, type: u1, if: w == 121}",
+        types: "",
+        instances: "  w: {type: u1}",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "instance/with no position, asked for by a field that may not ask",
+        seq: "  - {id: z, type: u1, if: n == 2 and w == 122}",
+        types: "",
+        instances: "  w: {type: u1}",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "instance/with no position, asked for where its stream may be elsewhere",
+        seq: "  - {id: z, type: u1, if: y.a == 1}",
+        types: "  p: {seq: [{id: v, type: u1, if: _parent.w == 5}, {id: a, type: u1}]}",
+        instances: r"  w: {type: u1}
+  y: {pos: 4, type: p}",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "instance/with no position, beside an expression that asks where a stream is",
+        seq: "  - {id: z, type: u1, if: w + _io.pos == 143}",
+        types: "",
+        instances: "  w: {type: u1}",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "instance/with no position, one of several and asked for by an expression",
+        seq: "  - {id: z, type: u1}",
+        types: "",
+        instances: r"  y: {pos: x - 121, type: u1}
+  w: {type: u1}
+  x: {type: u1}",
+        given: ("y", "65"),
+    },
+    Whole {
+        name: "instance/with no position, after one that is not read",
+        seq: "  - {id: z, type: u1}",
+        types: "",
+        instances: r#"  v: {type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}
+  w: {type: u1}"#,
+        given: ("w", "120"),
+    },
+    Whole {
+        name: "instance/with no position, repeated to the end of its stream",
+        seq: "  - {id: x, size: 32}",
+        types: "",
+        instances: "  w: {size: 0, repeat: eos}",
+        given: ("w", "[]"),
+    },
+    Whole {
+        name: "instance/with no position, repeated until a condition",
+        seq: "  - {id: x, type: u1}",
+        types: "",
+        instances: "  w: {size: 0, repeat: until, repeat-until: n == 2}",
+        given: ("w", r#"[""]"#),
+    },
+    Whole {
+        name: "expr/where a stream stands after an instance with no position",
+        seq: "  - {id: z, type: u1}",
+        types: "",
+        instances: r"  w: {type: u1}
+  x: {pos: _io.pos, type: u1}",
+        given: ("x", "120"),
+    },
+    // What is decoded, and what a function is handed. Kaitai hands a structure
+    // and a stream as the objects they are; what a function written in Rust would
+    // be handed is still to be decided, and `same` does not look.
+    // The bytes are decoded, then compared.
+    Whole {
+        name: "process/on contents",
+        seq: "  - {id: z, contents: [123], process: xor(1)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7b""#),
+    },
+    // Among the types of a choice, a string is read as it stands.
+    Whole {
+        name: "process/on a string",
+        seq: "  - {id: z, size: 1, process: xor(1), type: {switch-on: n, cases: {2: str, _: sub}}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""z""#),
+    },
+    Whole {
+        name: "expr/an array of integers handed as one of floats",
+        seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "process/argument that is a structure",
+        seq: "  - {id: z, size: 1, process: same(sb)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "process/argument that is an array of structures",
+        seq: "  - {id: z, size: 1, process: same(pts)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    Whole {
+        name: "expr/a stream as a value",
+        seq: "  - {id: z, size: 1, process: same(_io)}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
+    // Values that a plan decides with, and that are not worked out in the data.
+    Whole {
+        name: "size of a number of an element, in the data",
+        seq: "",
+        types: "",
+        instances: r#"  w: {value: "pts[1].x._sizeof"}"#,
+        given: ("w", "1"),
+    },
+    Whole {
+        name: "cast to bits, in the data",
+        seq: "",
+        types: "",
+        instances: "  w: {value: n.as<b3>}",
+        given: ("w", "2"),
+    },
+    Whole {
+        name: "cast of a float, in the data",
+        seq: "",
+        types: "",
+        instances: "  w: {value: (f * 2).as<u1>}",
+        given: ("w", "3"),
+    },
+    Whole {
+        name: "place of a stream after an instance with no position, in the data",
+        seq: r"  - {id: x, type: u1, if: w == 122}
+  - {id: z, type: u1, if: v == 22}",
+        types: "",
+        instances: r"  w: {type: u1}
+  v: {value: _io.pos}",
+        given: ("v", "22"),
+    },
+];
+
 /// What does not work yet.
-const GAPS: &[&str] = &[];
+const GAPS: &[&str] = &[
+    // Bits: `7a 79 78 77` is 011 11010 01111001 01111000 01110111.
+    "read: bits/before an instance that an expression needs",
+    "read: bits/in a repeated choice that starts inside a byte",
+    "read: bits/in a choice that each element makes",
+    "read: bits/that end inside a byte of a repeated structure that may take less than a byte",
+    "read: bits/element read again from a place that a value decides",
+    // An element of a list that a value of the description holds.
+    "read: expr/element of a list written out",
+    "read: expr/element of an array",
+    "read: expr/element of a list at a place that is not a constant, asked for more than its number",
+    "read: expr/element of a parameter",
+    "read: expr/element of an array that an element of an array does not read",
+    "read: expr/element of an array that another structure does not read, at a place that is not a constant",
+    "read: expr/method: to_i",
+    "read: expr/a float where an integer is wanted",
+    // An array asked while its elements are read, or elements read again.
+    "read: expr/element of the array it is in, other than the one before it",
+    "read: expr/element read again inside itself",
+    "read: expr/element that is bytes of the array it is in, while an element is read again",
+    "read: expr/element that is bytes: the last of the array it is in, where an element is read",
+    "read: expr/array: min of the array it is in, while an element is read again",
+    "read: expr/the array it is in, handed while an element is read again",
+    "read: expr/element that takes what cannot be named from here",
+    "read: expr/field that is read later, in a structure inside itself",
+    // What a choice of types reads is of one sort where its types are.
+    "read: expr/field of a choice of types",
+    "read: size of a choice of one type",
+    "read: expr/a structure as a value (a choice of floats)",
+    "read: expr/a structure compared with a string",
+    "read: expr/a string compared with no constant",
+    "read: expr/order of a string",
+    "read: expr/method: substring",
+    "read: expr/method: length",
+    "read: expr/cast to a string",
+    "read: expr/array: min of strings",
+    "read: expr/a number where a string is taken",
+    "read: valid/on a structure",
+    "read: valid/on a string with other than a constant",
+    // Casts.
+    "read: expr/cast of a float",
+    "read: expr/cast to a float",
+    "read: expr/cast to bits",
+    "read: expr/cast to bool",
+    "read: expr/cast to struct",
+    "read: expr/cast to io",
+    "read: instance/io that is not the stream of a structure",
+    "read: expr/parameter that is not an integer",
+    "read: expr/member of a parameter",
+    "read: expr/a structure as a value (given as anything)",
+    // Values compared.
+    "read: encoding/cannot write a constant",
+    "read: to_b in an encoding that is worked out",
+    "read: expr/bytes compared with no constant",
+    "read: expr/order of bytes",
+    "read: expr/a float that has no name as a value",
+    "read: expr/_sizeof of what has no fixed size",
+    "read: expr/array: max of numbers some with a sign and some without",
+    "read: expr/number with a sign or without, where which it is is not kept",
+    "read: valid/on a float with other than a number written out",
+    "read: valid/on a float with an integer of more than 53 bits",
+    "read: valid/on bytes with other than a constant",
+    // Where a stream is, when that is asked.
+    "read: expr/array or structure in an instance that depends on where the stream is",
+    "read: expr/cast in an instance that depends on where the stream is",
+    "read: expr/element in an instance that depends on where the stream is",
+    "read: expr/number with a sign or without, that depends on where the stream is",
+    "read: type/arguments that ask first for an instance that depends on where the stream is",
+    "read: instance/that depends on where the stream is, asked for before by a field that may not ask",
+    "read: expr/place in a stream that is still read, asked from another structure",
+    "read: expr/stream of a structure, other than its size",
+    "read: expr/stream of one type of a choice, with no bytes of its own",
+    "read: expr/_io in what is read in another stream",
+    "read: instance/asked for by what is read in it",
+    // Instances with no position: each is read where the stream is when it is
+    // first asked for, by an expression or by who writes the data, which asks for
+    // them in order once the fields are read.
+    "read: instance/with no position",
+    "read: instance/with no position, in a stream that is not that of its structure",
+    "read: instance/with no position, beside another in what is read of its stream",
+    "read: instance/with no position, before or after part of a byte",
+    "read: instance/with no position, asked for by a field that may not ask",
+    "read: instance/with no position, asked for where its stream may be elsewhere",
+    "read: instance/with no position, beside an expression that asks where a stream is",
+    "read: instance/with no position, one of several and asked for by an expression",
+    "read: instance/with no position, after one that is not read",
+    "read: instance/with no position, repeated to the end of its stream",
+    "read: instance/with no position, repeated until a condition",
+    "read: expr/where a stream stands after an instance with no position",
+    // What is decoded, and what a function is handed. Kaitai hands a structure
+    // and a stream as the objects they are; what a function written in Rust would
+    // be handed is still to be decided, and `same` does not look.
+    "read: process/on contents",
+    "read: process/on a string",
+    "read: expr/an array of integers handed as one of floats",
+    "read: process/argument that is a structure",
+    "read: process/argument that is an array of structures",
+    "read: expr/a stream as a value",
+    // Values that a plan decides with, and that are not worked out in the data.
+    "read: size of a number of an element, in the data",
+    "read: cast to bits, in the data",
+    "read: cast of a float, in the data",
+    "read: place of a stream after an instance with no position, in the data",
+];
