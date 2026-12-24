@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::expr::Expr;
-use crate::model::{Attr, Instance, InstanceBody};
+use crate::model::{Attr, Instance, InstanceBody, What};
 use crate::plan::build::{ahead, at, check, field, num, set, slot};
 use crate::plan::{Case, Num, NumOp, Op};
 
@@ -15,6 +15,7 @@ use super::paths::chain;
 use super::reached::{asks_for_one, known_as};
 use super::refusals::EITHER_THERE;
 use super::scope::{It, Scope};
+use super::wandering::BEGUN;
 use super::{Field, Lowerer, Missing, Reading};
 
 /// Where an instance is read.
@@ -84,6 +85,7 @@ impl Lowerer<'_> {
         if scope.done.contains(&index) {
             if named {
                 self.asked_again(scope, index);
+                self.asked_late(scope, index);
             }
             if named && scope.left.contains(&index) {
                 self.there(scope, index);
@@ -107,6 +109,17 @@ impl Lowerer<'_> {
         // which the field was to pass.
         let turn = self.turn(scope, index);
         let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
+        let here = match named {
+            true => self.read_in_place(scope, index, in_line),
+            false => Ok(false),
+        };
+        let here = match here {
+            Ok(here) => here,
+            Err(construct) => {
+                self.refuse(scope, construct);
+                return;
+            }
+        };
         if !in_line && scope.bits.is_some_and(|bits| bits.before.inside()) {
             self.refuse(scope, "bits/before an instance that an expression needs");
         }
@@ -181,8 +194,10 @@ impl Lowerer<'_> {
             handed: Vec::new(),
             made: Vec::new(),
             alone: None,
+            wanders: std::mem::take(&mut scope.wanders),
         };
         let outer = std::mem::replace(scope, inner);
+        let mut once_over = std::mem::take(&mut scope.wanders.once_over);
         scope.expanding.push(instance.id.clone());
         scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr, turn);
         scope.perhaps = false;
@@ -196,7 +211,21 @@ impl Lowerer<'_> {
             // What it is known to be read as, where nothing says otherwise.
             ops.extend(flag.map(|flag| set(flag, 1)));
             // What the instance needs was put aside: this is what reads it.
-            let own = self.attr(scope, attr);
+            let mut own = self.attr(scope, attr);
+            if here && outer.index.is_some() {
+                let alone = is_plain(attr) && scope.needed.as_ref().is_none_or(Vec::is_empty);
+                own = match Written::of(own, place.clone()).filter(|_| alone) {
+                    Some(written) => {
+                        let (round, over) = written.in_a_round([scope.take(), scope.take()]);
+                        once_over.push(over);
+                        round
+                    }
+                    None => {
+                        self.refuse(&outer, BEGUN);
+                        Vec::new()
+                    }
+                };
+            }
             match leaving {
                 true => {
                     let tried = self.or_left(scope, index, own, place, (flag, next));
@@ -228,11 +257,15 @@ impl Lowerer<'_> {
         scope.spare = inner.spare;
         scope.places = inner.places;
         scope.counts = inner.counts;
+        scope.wanders = inner.wanders;
+        scope.wanders.once_over = once_over;
         // What it needs is read first and stands by itself: it is there
         // whether this one is or not.
-        scope.first(needed);
-        scope.first(ops);
-        if named && (scope.perhaps || scope.tried) {
+        match here {
+            true => self.first_here(scope, needed.into_iter().chain(ops)),
+            false => scope.first(needed.into_iter().chain(ops)),
+        }
+        if named && (scope.perhaps || scope.tried || scope.wanders.unused()) {
             self.asked_perhaps(scope, index);
         }
         if named && leaving {
@@ -417,11 +450,20 @@ impl Lowerer<'_> {
         let value = self.expanded(scope, &instance.id, written, cond.as_ref());
         let moved = || scope.before[mark.0..].iter().any(moved);
         let late = scope.held.contains_key(&known_as(&instance.id));
-        let kept = scope.ahead && (moves(&value) || moved());
+        let wanders = moves(&value) || moved();
+        if wanders && let Some(construct) = self.first_named(scope) {
+            return self.bad(scope, construct);
+        }
+        let kept = scope.ahead && wanders;
         // Bytes that cannot be made are no match only where it is reached.
         let made = scope.before[mark.0..].iter().any(makes);
+        // Once the field is begun, it is kept from there on and not from
+        // before the field: so is one that the field may not reach.
+        let used = scope.doubt.is_none() || scope.wanders.used();
+        let begun = wanders && !scope.ahead && !scope.gives_back();
+        let own = scope.home.is_none() && scope.again.is_none();
         if let Some(index) = index
-            && (late || kept && (scope.perhaps || made) && scope.doubt.is_none())
+            && (late || begun && own || kept && (scope.perhaps || made) && used)
         {
             return self.kept_when_reached(scope, (index, &instance.id), value, mark);
         }
@@ -445,7 +487,7 @@ impl Lowerer<'_> {
             if let Some(index) = index {
                 self.keeps(scope, index);
             }
-            if let (true, Some(index)) = (scope.tried, index) {
+            if let (true, Some(index)) = (scope.tried || scope.wanders.unused(), index) {
                 self.asked_perhaps(scope, index);
             }
             scope.first(ops.into_iter().chain([set(kept, value)]));
@@ -570,6 +612,14 @@ fn makes(op: &Op) -> bool {
     }
 }
 
+/// Whether an instance is one number wherever it is read: nothing else says
+/// how.
+fn is_plain(attr: &Attr) -> bool {
+    let bound = attr.extent.is_some() || !attr.layers.is_empty();
+    let checked = attr.valid.is_some() || attr.cond.is_some();
+    matches!(attr.what, What::Number(_)) && !bound && !checked && attr.repeat.is_none()
+}
+
 /// Whether what an operation works out where it stands is such a number.
 pub(super) fn moved(op: &Op) -> bool {
     match op {
@@ -660,6 +710,17 @@ impl Written {
             end,
             body,
         })
+    }
+
+    /// What reads it in a round of a repetition, and what writes its field
+    /// once the repetition is over: it is no element. `kept` are the slots
+    /// that say where it is.
+    fn in_a_round(self, kept: [usize; 2]) -> (Vec<Op>, Op) {
+        let [pos, end] = kept;
+        let there = at(slot(pos), slot(end), self.body.clone());
+        let mut found = vec![set(pos, self.pos.clone()), set(end, self.end.clone())];
+        found.push(ahead(there.clone()));
+        (self.with(found), there)
     }
 
     /// The same with this in place of what is read at the place. Where

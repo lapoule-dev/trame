@@ -539,8 +539,8 @@ fn where_a_stream_stands_is_not_told_when_something_else_may_have_asked() {
 types:
   inside:
     seq:
-      - {id: c, type: u1}
       - {id: d, size: up - up}
+      - {id: c, type: u1}
     instances:
       up: {value: _parent.x}
 ";

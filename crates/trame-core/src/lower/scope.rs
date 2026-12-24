@@ -15,6 +15,7 @@ use super::instances::Away;
 use super::later::When;
 use super::numbers::{reads_here, reads_left};
 use super::values::Known;
+use super::wandering::{Around, Where};
 use super::{Asked, Key};
 
 /// What `_` stands for.
@@ -51,6 +52,8 @@ pub(super) struct Handed {
     pub(super) always: bool,
     /// When what it needs has to be known.
     pub(super) when: When,
+    /// Where it was worked out, for one that depends on where the stream is.
+    pub(super) around: Option<Around>,
 }
 
 /// Where a rule is in the writing of its body.
@@ -186,6 +189,8 @@ pub(super) struct Scope {
     /// While a value is handed that is of no use where the rule is read for
     /// its values alone: the slot that says whether it is.
     pub(super) alone: Option<usize>,
+    /// When what depends on where the stream is was asked for.
+    pub(super) wanders: Where,
 }
 
 impl Scope {

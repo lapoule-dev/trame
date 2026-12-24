@@ -647,20 +647,21 @@ impl Lowerer<'_> {
         };
         scope.expanding.pop();
         match self.is_kept(scope, name) {
-            true => self.kept_from_there(scope, name, place, mark),
+            true => self.kept_from_there(scope, name, place, (mark, cond.is_none())),
             false => place,
         }
     }
 
     /// Keeps where the value of a computed instance is that depends on where
     /// the stream is: what was written for it since `mark` runs where it is
-    /// named, when nothing has given it a value yet.
+    /// named, when nothing has given it a value yet. `always` says that it
+    /// then has one: that it has no `if`.
     fn kept_from_there(
         &mut self,
         scope: &mut Scope,
         name: &str,
         place: Place,
-        mark: (usize, usize),
+        (mark, always): ((usize, usize), bool),
     ) -> Place {
         let part = |of: &str| format!("{name}: {of}");
         let start = scope.hold(Some(&part(BEGIN)));
@@ -672,8 +673,11 @@ impl Lowerer<'_> {
         let is = |one: &Instance| one.id == name;
         let instances = &self.nodes[scope.ty].ty.instances;
         if let Some(index) = instances.iter().position(is) {
+            if let Some(construct) = self.made_first(scope, index, always) {
+                self.refuse(scope, construct);
+            }
             self.asked_again(scope, index);
-            if scope.tried {
+            if scope.tried || scope.wanders.unused() {
                 self.asked_perhaps(scope, index);
             }
         }

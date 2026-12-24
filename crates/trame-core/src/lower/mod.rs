@@ -279,14 +279,11 @@
 //! - Kaitai reads an instance when it is asked for, and a plan tries them
 //!   all: a file is read no further for it, and what cannot be read is
 //!   left out. One under an `if` that does not hold is not read.
-//! - An instance read in another stream that asks where the stream of its
-//!   type stands is told where it stood before the field that first names
-//!   the instance, or after the sequence. Kaitai tells where it stands
-//!   when the instance is asked for, which is further on when what names
-//!   it is worked out once the field is read.
-//! - An instance that depends on where the stream is, and that a field names
-//!   where it may not reach it, is refused to the fields that follow when
-//!   it is read: where Kaitai would read it depends on the file.
+//! - An instance that depends on where the stream is when it is first asked
+//!   for has the value it has in Kaitai, or is refused by name: where it is
+//!   read and a field that may not reach it names it first, for the fields
+//!   that follow (see `reached`), and where another structure asks for it
+//!   once the stream moved (see `wandering`).
 //! - A value handed to a structure, or given back by one, is worked out
 //!   whether it is used or not. Where it names an instance that was left
 //!   out, it is whoever uses it that is not there.
@@ -368,6 +365,7 @@ mod unsigned;
 mod until;
 mod valid;
 mod values;
+mod wandering;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -779,6 +777,9 @@ struct Lowerer<'a> {
     /// Choices of types that are seen as one of them, as a type and the
     /// place of the field in it: which type was read is kept.
     told_apart: BTreeSet<(usize, usize)>,
+    /// The instances that depend on where a stream is, and what asks for
+    /// them from another structure.
+    wandering: wandering::Wandering,
     changed: bool,
     /// The steps this try may still take, and where it stood when it had
     /// none left: see `work`.
@@ -874,6 +875,7 @@ impl<'a> Lowerer<'a> {
                 opaque.insert(name.clone(), at);
             }
         }
+        let wandering = wandering::Wandering::of(&nodes);
         let mut lowerer = Lowerer {
             library,
             nodes,
@@ -897,6 +899,7 @@ impl<'a> Lowerer<'a> {
             counted: BTreeSet::new(),
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
+            wandering,
             changed: false,
             left: MAX_TRY,
             stopped: None,

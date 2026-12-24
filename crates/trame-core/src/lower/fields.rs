@@ -287,6 +287,7 @@ impl<'a> Lowerer<'a> {
         (placed, mut first, mut ops): (Vec<Op>, Vec<Op>, Vec<Op>),
     ) -> Vec<Op> {
         (scope.stream, scope.ahead, scope.perhaps) = (None, true, false);
+        ops.append(&mut scope.wanders.once_over);
         if let Some(Away { in_line: true, .. }) = &away {
             ops.splice(0..0, placed);
         } else if let Some(Away {

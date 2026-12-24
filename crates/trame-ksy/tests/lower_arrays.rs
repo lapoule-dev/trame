@@ -1510,7 +1510,10 @@ fn an_array_may_be_read_in_the_stream_of_another_structure() {
         size: len
       - id: v
         type: u1
+      - size: 0
+        if: whole < 0
     instances:
+      # Asked for by the piece itself: `a` leaves its stream where it was.
       whole:
         value: _io.size + _io.pos
 ";

@@ -1,0 +1,294 @@
+//! What trame refuses by name, where it once gave another value than
+//! Kaitai, and what it reads that it once refused.
+
+use trame_core::lower::lower;
+use trame_core::model::Library;
+use trame_ksy::import::import;
+
+/// What a description says that no plan holds, by name: nothing when a
+/// plan holds it all.
+fn refused(source: &str) -> Vec<String> {
+    let first = import(source).unwrap_or_else(|error| panic!("{error}\n{source}"));
+    match lower(&Library::alone(first)) {
+        Ok(_) => Vec::new(),
+        Err(all) => all.iter().map(|one| one.to_string()).collect(),
+    }
+}
+
+/// A description of these fields, one to a line, and of these other keys.
+fn with(fields: &[&str], keys: &str) -> String {
+    let fields = fields.iter().map(|field| format!("  - {{{field}}}\n"));
+    let fields: String = fields.collect();
+    format!("meta: {{id: t, endian: le}}\nseq:\n{fields}{keys}")
+}
+
+/// Holds descriptions of these keys to what is refused of them.
+#[track_caller]
+fn all_refused(keys: &str, cases: &[(&[&str], &[&str])]) {
+    for (fields, wanted) in cases {
+        let description = with(fields, keys);
+        assert_eq!(refused(&description), *wanted, "{description}");
+    }
+}
+
+const ELSEWHERE: &str =
+    "instance/that depends on where the stream is, asked for from another structure once it moved";
+const BEGUN: &str =
+    "instance/that depends on where the stream is, asked for by a field that is begun";
+const UNSETTLED: &str =
+    "instance/that depends on where the stream is, asked for before by a field that may not ask";
+
+/// Where `l` ended is not where the stream stands once more was read:
+/// Kaitai says where it stands then, and a plan does not know it.
+#[test]
+fn a_structure_asked_where_its_stream_stands_once_it_moved() {
+    let keys = "instances: {far: {value: l.w + 1}}\ntypes:
+  l:
+    seq: [{id: b, size: 2}]
+    instances: {w: {value: _io.pos}, twice: {value: w + w}, over: {value: _io.eof}}
+";
+    let at_z = &[&*format!("t/z: {ELSEWHERE}")];
+    let array = "id: l, type: l, repeat: expr, repeat-expr: 2";
+    all_refused(
+        keys,
+        &[
+            (&["id: l, type: l", "id: z, size: l.w"], &[]),
+            (
+                &["id: l, type: l", "id: a, type: u1", "id: z, size: l.w"],
+                at_z,
+            ),
+            (
+                &["id: l, type: l", "id: a, type: u1", "id: z, size: far"],
+                at_z,
+            ),
+            (
+                &["id: l, type: l", "id: a, type: u1", "id: z, size: l.twice"],
+                at_z,
+            ),
+            (
+                &[
+                    "id: l, type: l",
+                    "id: a, type: u1",
+                    "id: z, type: u1, if: not l.over",
+                ],
+                at_z,
+            ),
+            // Known from there on, when what comes first asks in any case:
+            // it may not under a condition.
+            (
+                &[
+                    "id: l, type: l",
+                    "id: a, type: u1, if: l.w == 2",
+                    "id: z, size: l.w",
+                ],
+                &[],
+            ),
+            (
+                &[
+                    "id: l, type: l",
+                    "id: a, type: u1, if: 'l.b[0] == 9 and l.w == 2'",
+                    "id: z, size: l.w",
+                ],
+                at_z,
+            ),
+            // The last element alone was just read.
+            (&[array, "id: z, size: l.last.w"], &[]),
+            (&[array, "id: z, size: l.first.w"], at_z),
+            (&[array, "id: z, size: 'l[0].w'"], at_z),
+            (&[array, "id: a, type: u1", "id: z, size: l.last.w"], at_z),
+        ],
+    );
+}
+
+/// So is an instance that is read there, for each value it is asked for.
+#[test]
+fn what_a_structure_reads_where_its_stream_stands() {
+    let keys = "types:
+  l:
+    seq: [{id: b, type: u1}]
+    instances: {r: {pos: _io.pos, type: u1}, more: {value: r + 1}}
+";
+    let asked = ["id: z, size: l.r", "id: y, size: l.more"];
+    let at = |field: &str| format!("t/{field}: {ELSEWHERE}");
+    let [z, y] = asked;
+    let fields = ["id: l, type: l", "id: a, type: u1", z, y];
+    assert_eq!(refused(&with(&fields, keys)), [at("y"), at("z")]);
+    assert_eq!(refused(&with(&["id: l, type: l", z, y], keys)), [at("y")]);
+}
+
+/// The same from one structure to another, and from one that is held to
+/// the one above.
+#[test]
+fn a_structure_above_or_beside_asked_where_its_stream_stands() {
+    let keys = |body: &str| {
+        format!(
+            "instances: {{w: {{value: _io.pos}}, more: {{value: w + 1}}, over: {{value: _io.eof}}}}\ntypes:
+  l: {{seq: [{{id: b, size: 2}}], instances: {{w: {{value: _io.pos}}}}}}
+  m: {{seq: [{body}]}}
+  n: {{seq: [{{id: b, type: u1}}, {{id: m, type: m}}]}}
+  p: {{params: [{{id: p, type: l}}], seq: [{{id: b, type: u1}}, {{id: z, size: p.w}}]}}
+"
+        )
+    };
+    let m = ["id: a, type: u1", "id: m, type: m"];
+    let first = keys("{id: z, size: _parent.w}, {id: y, size: _parent.w}");
+    assert_eq!(refused(&with(&m, &first)), [""; 0]);
+    let after = keys("{id: b, type: u1}, {id: z, size: _parent.w}");
+    let at_m = [format!("t/m: {ELSEWHERE}")];
+    assert_eq!(refused(&with(&m, &after)), at_m);
+    // So is what is worked out from it, and whether it is at its end.
+    for asked in ["size: _parent.more", "type: u1, if: not _parent.over"] {
+        let body = |first: &str| keys(&format!("{first}{{id: z, {asked}}}"));
+        assert_eq!(refused(&with(&m, &body(""))), [""; 0]);
+        let after = body("{id: b, type: u1}, ");
+        assert_eq!(refused(&with(&m, &after)), at_m, "{asked}");
+    }
+    // The one that asks starts where the other does not.
+    let two = keys("{id: z, size: _root.w}");
+    let n = ["id: a, type: u1", "id: m, type: n"];
+    assert_eq!(refused(&with(&n, &two)), at_m);
+    // Under two names it is one value, that the first may not ask for.
+    let both = keys("").replace(
+        "seq: [{id: b, type: u1}, {id: z, size: p.w}]",
+        "seq: [{id: b, type: u1, if: 'p.b[0] == 9 and p.w == 2'}, {id: y, size: _parent.l.w}]",
+    );
+    let fields = ["id: l, type: l", "id: m, type: p(l)"];
+    assert_eq!(refused(&with(&fields, &both)), at_m);
+    // A structure that is handed is asked where it is named.
+    let handed = ["id: l, type: l", "id: m, type: p(l)"];
+    assert_eq!(refused(&with(&handed, &two)), at_m);
+    // What is held may not ask: the field that follows does not know.
+    let maybe = keys("{id: b, type: u1, if: _parent.a == 1 and _parent.w == 1}");
+    let then = [m[0], m[1], "id: z, size: w"];
+    assert_eq!(refused(&with(&then, &maybe)), [format!("t/z: {UNSETTLED}")]);
+}
+
+/// An instance of the structure above that `m` asks for once it has read
+/// something, on the stream they share: Kaitai has the place reached by
+/// then, whatever holds `m`.
+#[test]
+fn what_is_worked_out_below_is_refused_whatever_holds_it() {
+    let below = |value: &str, asked: &str| {
+        format!(
+            "instances: {{k: {{value: {value}}}}}
+types:
+  m: {{seq: [{{id: f, size: 2}}, {{id: a, size: _parent.{asked}}}]}}
+  o: {{seq: [{{id: a, size: _parent.{asked}}}]}}
+  n: {{seq: [{{id: f, type: u1}}, {{id: m, type: deep}}]}}
+  deep: {{seq: [{{id: a, size: _root.{asked}}}]}}
+"
+        )
+    };
+    let h = "id: h, type: u1";
+    let held = [
+        "id: x, type: m",
+        "id: x, type: m, if: h == 0",
+        "id: x, type: m, repeat: expr, repeat-expr: 2",
+        "id: x, type: m, repeat: until, repeat-until: '_.f[0] == 1'",
+        "id: x, type: {switch-on: h, cases: {0: m, _: o}}",
+        "id: x, type: {switch-on: h, cases: {0: o, _: m}}",
+        "id: x, type: n",
+    ];
+    for (value, asked) in [("_io.pos", "k"), ("_io.pos.to_s", "k.length")] {
+        let keys = below(value, asked);
+        for x in held {
+            let description = with(&[h, x, "id: z, type: u1"], &keys);
+            let at_x = [format!("t/x: {ELSEWHERE}")];
+            assert_eq!(refused(&description), at_x, "{description}");
+        }
+        // Once it was asked for above, it is the same everywhere.
+        let first = format!("id: g, size: {asked}");
+        for x in held {
+            let description = with(&[h, &first, x], &keys);
+            assert_eq!(refused(&description), [""; 0], "{description}");
+        }
+    }
+}
+
+/// A string that says where the stream stands is made where it is first
+/// asked for, and only what asks for it in any case settles it.
+#[test]
+fn a_string_that_may_not_be_made_yet_is_refused_from_below() {
+    let types = "types:
+  m: {seq: [{id: q, type: u1}, {id: r, size: _parent.k.length}]}
+  o: {seq: [{id: r, type: u1, if: '_parent.a == 9 and _parent.k == \"1\"'}]}
+";
+    let plain = format!("instances: {{k: {{value: _io.pos.to_s}}}}\n{types}");
+    let late = plain.replace("to_s}", "to_s, if: _io.pos > 1}");
+    let [a, m] = ["id: a, type: u1", "id: m, type: m"];
+    let asks = "id: g, size: 1, if: k == '1'";
+    let perhaps = "id: g, size: 1, if: a == 9 and k == '1'";
+    let at_m = [format!("t/m: {ELSEWHERE}")];
+    let round = "id: g, type: u1, repeat: expr, repeat-expr: 2, valid: {expr: k == '2'}";
+    for asks in [asks, round] {
+        assert_eq!(refused(&with(&[a, asks, m], &plain)), [""; 0]);
+        assert_eq!(refused(&with(&[a, asks, m], &late)), at_m);
+    }
+    assert_eq!(refused(&with(&[a, perhaps, m], &plain)), at_m);
+    // What is handed may not be used: whether it was made is not known.
+    let then = [a, "id: o, type: o", "id: z, size: k.length"];
+    assert_eq!(refused(&with(&then, &plain)), [format!("t/z: {UNSETTLED}")]);
+    // Every value that is given back is refused, and not the first alone.
+    let given = "types: {l: {seq: [{id: b, size: 2}], instances: {k: {value: _io.pos.to_s}}}}\n";
+    let [z, y] = ["id: z, size: l.k.length", "id: y, size: l.k.to_i"];
+    let fields = ["id: l, type: l", a, z, y];
+    let at = |field: &str| format!("t/{field}: {ELSEWHERE}");
+    assert_eq!(refused(&with(&fields, given)), [at("y"), at("z")]);
+}
+
+/// Of two types that a field chooses from, one asks at once and the other
+/// once it read something.
+#[test]
+fn each_type_of_a_choice_asks_where_the_stream_stands() {
+    let keys = |second: &str| {
+        format!(
+            "types:
+  l: {{seq: [{{id: b, size: 2}}], instances: {{w: {{value: _io.pos}}}}}}
+  one: {{seq: [{{id: z, size: _parent.l.w}}]}}
+  two: {{seq: [{second}{{id: z, size: _parent.l.w}}]}}
+"
+        )
+    };
+    let m = "id: m, type: {switch-on: 'l.b[0]', cases: {0: one, 1: two}}";
+    let fields = ["id: l, type: l", m];
+    assert_eq!(refused(&with(&fields, &keys(""))), [""; 0]);
+    let moved = keys("{id: b, type: u1}, ");
+    assert_eq!(
+        refused(&with(&fields, &moved)),
+        [format!("t/m: {ELSEWHERE}")]
+    );
+}
+
+/// An instance that is read where the stream stands, once its field is
+/// begun: in a round it is one number, that is asked for in any case.
+#[test]
+fn an_instance_read_by_a_field_that_is_begun() {
+    let keys = "instances:
+  r: {pos: _io.pos, type: u1}
+  s: {pos: _io.pos, size: 1}
+  o: {pos: _io.pos, type: u1, if: a == 0}
+";
+    let until = |cond: &str| {
+        let x = format!("id: x, type: u1, repeat: until, repeat-until: {cond}");
+        refused(&with(&["id: a, type: u1", &x], keys))
+    };
+    let begun = [format!("t/x: {BEGUN}")];
+    assert_eq!(until("_ == r"), [""; 0]);
+    assert_eq!(until("_ == 3 or _ == r"), begun);
+    assert_eq!(until("'_ == s[0]'"), begun);
+    assert_eq!(until("_ == o"), begun);
+    let valid = |keys: &str| format!("id: x, type: u1, valid: {{expr: {keys}}}");
+    for (cond, wanted) in [("x == r", &[][..]), ("x == 3 or x == r", &begun)] {
+        let fields = ["id: a, type: u1", &valid(cond)];
+        assert_eq!(refused(&with(&fields, keys)), *wanted, "{cond}");
+    }
+    // One whose place is known by then is as any other.
+    let known = "instances: {w: {value: _io.pos}, r: {pos: w, type: u1}}\n";
+    let x = "id: x, type: u1, repeat: until, repeat-until: _ == 3 or _ == r";
+    assert_eq!(refused(&with(&["id: a, type: u1", x], known)), begun);
+    let asked = ["id: a, type: u1", "size: 0, if: w < 0", x];
+    assert_eq!(refused(&with(&asked, known)), [""; 0]);
+    // A key is worked out once the bytes are passed over.
+    let key = ["id: a, type: u1", "id: x, size: 2, process: xor(r)"];
+    assert_eq!(refused(&with(&key, keys)), begun);
+}

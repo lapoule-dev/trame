@@ -1919,6 +1919,35 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#"{"v":"7a7978"}"#),
     },
+    Whole {
+        name: "place kept from repeat-until",
+        seq: "
+  - {id: u, type: u1, repeat: until, repeat-until: at == 21 and _ == 120}
+  - {id: w, size: at - 20}
+",
+        types: "",
+        instances: "  at: {value: _io.pos}\n",
+        given: ("w", r#""77""#),
+    },
+    Whole {
+        name: "place where a structure ended",
+        seq: "
+  - {id: l, type: lw}
+  - {id: w, size: l.at - 20}
+",
+        types: "  lw: {seq: [{id: x, type: u1}], instances: {at: {value: _io.pos}}}\n",
+        instances: "",
+        given: ("w", r#""79""#),
+    },
+    Whole {
+        name: "place as a key",
+        seq: "
+  - {id: w, size: 1, process: xor(at)}
+",
+        types: "",
+        instances: "  at: {value: _io.pos}\n",
+        given: ("w", r#""6f""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
