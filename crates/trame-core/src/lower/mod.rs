@@ -89,8 +89,9 @@
 //! A plan has no memory for the elements of an array: it keeps where the
 //! array starts and how many elements it has, and an element that an
 //! expression names is read again from its bytes, without its fields. When
-//! every element has one size known before anything is read, its place is
-//! computed. Otherwise the elements before it are read again first. Two
+//! every element has one size known before anything is read, or is given a
+//! size that no element changes, its place is computed. Otherwise the
+//! elements before it are read again first. Two
 //! elements need no reading: the last one that was read, and the one before
 //! the element being read (`entries[_index - 1]`), whose numbers are still
 //! in the slots that a repetition fills. An array of another structure

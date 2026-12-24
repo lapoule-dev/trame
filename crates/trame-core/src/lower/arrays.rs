@@ -2,7 +2,9 @@
 //!
 //! A plan has no memory for the elements of an array. One that an expression
 //! names is found in the slots that a repetition has just filled, or is read
-//! again from its bytes, from the place where the array starts.
+//! again from its bytes, from the place where the array starts: at once
+//! when every element takes as many bytes, and after those before it
+//! otherwise.
 
 use std::collections::BTreeSet;
 
@@ -666,6 +668,10 @@ impl<'a> Lowerer<'a> {
             .as_ref()
             .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
         let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
+        let steady = match chained {
+            true => None,
+            false => steady(&one, round),
+        };
         one.extend(widened(&attr.what, number));
         // Bytes that are written have nothing to work out as they are read.
         if let (Some([start, size]), What::Magic(fixed)) = (held, &attr.what) {
@@ -680,10 +686,17 @@ impl<'a> Lowerer<'a> {
         let bits = self.bits_taken(array.owner, &single);
         let size = bits.filter(|bits| bits % 8 == 0 && !chained);
         let size = size.and_then(|bits| i64::try_from(bits / 8).ok());
+        // Such a field is a stream of its own: nothing in it can tell where
+        // the one around it ends.
+        let apart = size.is_none() && steady.is_some();
+        let size = size.map(num).or(steady);
         // An element is read again up to where its stream ends. A number of
         // a known size does not ask where that is.
-        let end = match (&array.of, number.or(held.map(|[start, _]| start)), size) {
-            (_, Some(_), Some(size)) => place.clone() + index.clone() * size + size,
+        let number = number.or(held.map(|[start, _]| start));
+        let end = match (&array.of, number, &size) {
+            (_, number, Some(size)) if apart || number.is_some() => {
+                place.clone() + index.clone() * size.clone() + size.clone()
+            }
             _ if io.is_some() => self.num(scope, &named_in(io, END)),
             (None, ..) => self.num(scope, &of_io(None, END)),
             (Some(of), ..) => self.num(scope, &of_io(Some(of.clone()), END)),
@@ -839,6 +852,29 @@ impl<'a> Lowerer<'a> {
         }
         self.again.clear();
     }
+}
+
+/// The size of every element of an array, when what reads one is only a
+/// field of counted bytes, and nothing in the count changes from one element
+/// to the next: `round` is the slot that counts them. The field takes that
+/// many bytes, whatever is read in them.
+fn steady(one: &[Op], round: Option<usize>) -> Option<Num> {
+    let [Op::Field { body, .. }] = one else {
+        return None;
+    };
+    let Op::Sub { len, .. } = &**body else {
+        return None;
+    };
+    let mut left = vec![len];
+    while let Some(part) = left.pop() {
+        match part {
+            Num::Pos | Num::Left | Num::Peek(_) => return None,
+            Num::Slot(kept) if Some(*kept) == round => return None,
+            Num::Const(_) | Num::Slot(_) => {}
+            Num::Bin(_, a, b) => left.extend([&**a, &**b]),
+        }
+    }
+    Some(len.clone())
 }
 
 /// Whether an index is that of the element before the one being read.
