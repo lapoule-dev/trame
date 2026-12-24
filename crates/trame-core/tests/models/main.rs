@@ -4,6 +4,7 @@
 mod by_hand;
 mod check;
 mod check_bound;
+mod columns;
 #[path = "../composite_json/mod.rs"]
 mod composite_json;
 mod composite_types;

@@ -157,7 +157,7 @@ impl Known {
     }
 
     /// Whether an expression names this.
-    pub(super) fn names(&self, name: &str) -> bool {
+    pub(crate) fn names(&self, name: &str) -> bool {
         self.named.contains(name)
     }
 

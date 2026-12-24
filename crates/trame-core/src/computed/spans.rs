@@ -159,8 +159,14 @@ impl<'r> Spans<'r> {
         }
         let inside = self.span(array).map_or(0, |span| span.inside as usize);
         let count = self.held_by(array).count();
+        // Nothing asks for a number of those that are found at once, but where
+        // the last one ends: all are as one, and none when there is none.
+        let column = |field: &Field| matches!(field.reading, Reading::Column(_));
+        let none = inside == 1
+            && self.range(array + 1).is_empty()
+            && self.field(array + 1).is_some_and(column);
         let found = Rc::new(match count == inside {
-            true => Elements::Leaves(count),
+            true => Elements::Leaves(if none { 0 } else { count }),
             false => Elements::Listed(self.held_by(array).collect()),
         });
         self.elements.borrow_mut().insert(array, Rc::clone(&found));

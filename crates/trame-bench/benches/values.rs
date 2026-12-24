@@ -24,7 +24,7 @@ use std::io::Cursor;
 
 use img_parts::Bytes;
 use saphyr::LoadableYamlNode;
-use trame_cli::Engine;
+use trame_cli::{Contents, Engine};
 
 mod formats;
 #[path = "../../trame-jit/benches/inputs/mod.rs"]
@@ -123,6 +123,13 @@ fn others<'a>(table: &mut Table<'a>, format: &'a Format) {
     }
 }
 
+/// The samples of a sound, as the other parser gives them: ours leaves the
+/// numbers of a list where they are until they are asked for.
+fn samples(values: &Contents) -> Option<Vec<i16>> {
+    let data = values.root().get("body")?.get("chunks")?.nth(1)?;
+    data.get("body")?.get("samples")?.as_column()?.numbers()
+}
+
 fn main() {
     let timer = Timer::from_args();
     println!("## From bytes to values\n");
@@ -145,7 +152,8 @@ fn main() {
         ] {
             table.row(name, format.gives, move || {
                 let fields = parser.fields(input).unwrap().unwrap();
-                parser.values(input, &fields).unwrap().contents.len()
+                let values = parser.values(input, &fields).unwrap().contents;
+                (values.len(), samples(&values))
             });
         }
         others(&mut table, format);

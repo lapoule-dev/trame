@@ -232,6 +232,7 @@ types:
 
 #[test]
 fn a_field_is_repeated_a_number_of_times_to_the_end_or_until_a_value() {
+    // Numbers that nothing names are one field, where their list is.
     let source = "
 meta: {id: t, endian: le}
 seq:
@@ -244,12 +245,12 @@ seq:
     places(
         source,
         "
-        02 0100 0200 'abc' 05 06 ff 07 08 => 13: t/count 0..1, t/items 1..5, t/items 1..3,
-            t/items 3..5, t/sized 5..8, t/sized 5..6, t/sized 6..8, t/until 8..11, t/until 8..9,
-            t/until 9..10, t/until 10..11, t/rest 11..13, t/rest 11..12, t/rest 12..13
+        02 0100 0200 'abc' 05 06 ff 07 08 => 13: t/count 0..1, t/items 1..5, t/items 1..5,
+            t/sized 5..8, t/sized 5..6, t/sized 6..8, t/until 8..11, t/until 8..9,
+            t/until 9..10, t/until 10..11, t/rest 11..13, t/rest 11..13
         # Nothing is left for the last field: it is there, and empty.
-        00 'abc' ff => 5: t/count 0..1, t/items 1..1, t/sized 1..4, t/sized 1..2, t/sized 2..4,
-            t/until 4..5, t/until 4..5, t/rest 5..5
+        00 'abc' ff => 5: t/count 0..1, t/items 1..1, t/items 1..1, t/sized 1..4,
+            t/sized 1..2, t/sized 2..4, t/until 4..5, t/until 4..5, t/rest 5..5, t/rest 5..5
         # The value that ends the third field never comes.
         02 0100 0200 'abc' 05 06 => no match
         # More items are announced than there are bytes.

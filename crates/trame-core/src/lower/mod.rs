@@ -317,6 +317,7 @@ mod cases;
 mod casts;
 mod characters;
 mod choices;
+mod columns;
 mod compared;
 mod composites;
 mod constants;
@@ -462,7 +463,8 @@ pub struct Field {
 pub enum Reading {
     /// A structure: it holds the fields found inside it.
     Structure,
-    /// A repeated field: its elements are the fields found inside it.
+    /// A repeated field: its elements are the fields found inside it, or are
+    /// all in the one that is ([`Reading::Column`]).
     Array,
     /// What a function read of a type that the description names and does
     /// not define. It holds one field, [`Reading::Found`]: what it is.
@@ -474,6 +476,10 @@ pub enum Reading {
     /// itself.
     Found,
     Number(crate::prim::Prim),
+    /// All the elements of an array, one after the other, which are numbers of
+    /// this type: the one field that is in the array, however many there are.
+    /// So are found those that no expression names.
+    Column(crate::prim::Prim),
     /// Bits of the bytes of the field: `width` of them, after the `taken`
     /// first bits of the first byte, counted from the highest bit down
     /// when the order is big and from the lowest up when it is little.
@@ -1126,6 +1132,7 @@ impl<'a> Lowerer<'a> {
             self.leave_past_bounds();
             if self.refused.is_empty() && !self.is_stopped() {
                 self.tighten();
+                self.columns();
             }
         }
     }

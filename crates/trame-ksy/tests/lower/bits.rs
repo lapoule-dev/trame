@@ -175,14 +175,17 @@ fn bit_by_bit(
         if item.cond && !holds || item.repeated == Repeated::No && elements.is_empty() {
             continue;
         }
-        let (each, values): (Vec<_>, Vec<_>) = elements.into_iter().unzip();
+        let (mut each, values): (Vec<_>, Vec<_>) = elements.into_iter().unzip();
+        // Bytes that nothing is asked of are found as one field.
+        let (none, checked) = (values.is_empty(), (1..=3).contains(&values.len()));
+        let counted = !matches!(item.repeated, Repeated::No | Repeated::Until);
+        let bytes = !item.chosen && matches!(item.types[0], One::Byte);
+        if counted && bytes && !checked {
+            each = vec![format!("f{index} {start}..{}", start + values.len())];
+        }
         let mut values = values.join(",");
         if item.repeated != Repeated::No {
-            let end = if each.is_empty() {
-                start
-            } else {
-                at.div_ceil(8)
-            };
+            let end = if none { start } else { at.div_ceil(8) };
             spans.push(format!("f{index} {start}..{end}"));
             values = format!("[{values}]");
         }

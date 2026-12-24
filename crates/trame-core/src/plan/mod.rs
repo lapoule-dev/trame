@@ -452,7 +452,7 @@ impl Op {
     /// How deep the deepest number stands in this operation, which stands
     /// `depth` deep itself, as the check counts: a number is one level
     /// below the operation that holds it. 0 when it holds no number.
-    fn numbers(&self, depth: usize) -> usize {
+    pub(crate) fn numbers(&self, depth: usize) -> usize {
         let nums = self.nums().into_iter();
         let own = nums.map(|value| depth + value.nesting()).max();
         let below = match self {

@@ -6,7 +6,9 @@
 //! whose keys are what it wrote.
 //!
 //! The values stand in one list, each before those it holds, so a file of
-//! any size takes a few allocations. Text and bytes are borrowed from the
+//! any size takes a few allocations. Numbers of one type that follow one
+//! another in the file are left there ([`Column`]): however many, they are one
+//! value of that list. Text and bytes are borrowed from the
 //! file, or from what its bytes decode to, whenever they are there as they
 //! are; what had to be made (an escape undone, a text in another encoding)
 //! stands with what else was made, end to end. The names of the fields are
@@ -21,6 +23,7 @@
 //! calls itself, however deep a file nests.
 
 mod build;
+mod column;
 mod hold;
 mod mean;
 mod print;
@@ -30,6 +33,7 @@ mod walk;
 use std::fmt;
 
 pub use build::{Builder, Opened};
+pub use column::Column;
 pub use shown::Shown;
 pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};
 pub(crate) use walk::{bits, kept, within};
@@ -44,6 +48,8 @@ pub struct Contents<'a> {
     bytes: Vec<u8>,
     /// The whole numbers that 64 bits do not hold.
     wide: Vec<i128>,
+    /// How many numbers the columns hold.
+    in_columns: usize,
 }
 
 /// One value, or the start of one that holds others: they follow it.
@@ -65,6 +71,8 @@ enum Node<'a> {
     Bytes(&'a [u8]),
     MadeBytes(usize, usize),
     List(Held),
+    /// A list too.
+    Column(Column<'a>),
     /// Keys and values, in turn.
     Map(Held),
     /// A name, then the number it is that of.
@@ -88,7 +96,11 @@ struct Held {
     nodes: usize,
 }
 
-impl Node<'_> {
+impl<'a> Node<'a> {
+    fn of_unsigned(value: u64) -> Node<'a> {
+        i64::try_from(value).map_or(Node::Unsigned(value), Node::Int)
+    }
+
     /// How many nodes of those that follow are part of it.
     fn inside(&self) -> usize {
         match self {
@@ -139,18 +151,26 @@ pub enum Kind<'c> {
 pub struct Item<'c> {
     of: &'c Contents<'c>,
     at: usize,
+    /// One more than its place in the column that stands there, when it is
+    /// a number of one.
+    element: usize,
 }
 
 impl<'a> Contents<'a> {
     /// The value of the whole file.
     pub fn root(&self) -> Item<'_> {
-        Item { of: self, at: 0 }
+        self.item(0)
+    }
+
+    fn item(&self, at: usize) -> Item<'_> {
+        let (of, element) = (self, 0);
+        Item { of, at, element }
     }
 
     /// How many values there are, those that hold others and the keys
     /// included.
     pub fn len(&self) -> usize {
-        self.nodes.len()
+        self.nodes.len() + self.in_columns
     }
 
     /// As JSON, on one line: see [`crate::json`].
@@ -170,7 +190,11 @@ impl<'a> Contents<'a> {
     }
 
     fn text_at(&self, at: usize) -> &str {
-        match self.node(at) {
+        self.text_of(self.node(at))
+    }
+
+    fn text_of<'c>(&'c self, node: Node<'c>) -> &'c str {
+        match node {
             Node::Str(text) => text,
             Node::MadeStr(start, end) => &self.text[start..end],
             _ => "",
@@ -178,7 +202,11 @@ impl<'a> Contents<'a> {
     }
 
     fn bytes_at(&self, at: usize) -> &[u8] {
-        match self.node(at) {
+        self.bytes_of(self.node(at))
+    }
+
+    fn bytes_of<'c>(&'c self, node: Node<'c>) -> &'c [u8] {
+        match node {
             Node::Bytes(bytes) => bytes,
             Node::MadeBytes(start, end) => &self.bytes[start..end],
             _ => &[],
@@ -186,33 +214,15 @@ impl<'a> Contents<'a> {
     }
 
     fn int_at(&self, at: usize) -> i128 {
-        match self.node(at) {
+        self.int_of(self.node(at))
+    }
+
+    fn int_of(&self, node: Node) -> i128 {
+        match node {
             Node::Int(value) => value.into(),
             Node::Unsigned(value) => value.into(),
             Node::Wide(at) => self.wide[at],
             _ => 0,
-        }
-    }
-
-    /// Whether two nodes are the same, but for what they hold.
-    fn same(&self, other: &Contents, at: usize, there: usize) -> bool {
-        use Node::*;
-        match (self.node(at), other.node(there)) {
-            (Null, Null) | (Named, Named) | (Undecoded, Undecoded) | (Path, Path) => true,
-            (Bool(one), Bool(two)) => one == two,
-            (Int(_) | Unsigned(_) | Wide(_), Int(_) | Unsigned(_) | Wide(_)) => {
-                self.int_at(at) == other.int_at(there)
-            }
-            (Float(one), Float(two)) => one.to_bits() == two.to_bits(),
-            (Single(one), Single(two)) => one.to_bits() == two.to_bits(),
-            (Str(_) | MadeStr(..), Str(_) | MadeStr(..)) => {
-                self.text_at(at) == other.text_at(there)
-            }
-            (Bytes(_) | MadeBytes(..), Bytes(_) | MadeBytes(..)) => {
-                self.bytes_at(at) == other.bytes_at(there)
-            }
-            (List(one), List(two)) | (Map(one), Map(two)) => one == two,
-            _ => false,
         }
     }
 }
@@ -225,10 +235,51 @@ impl PartialEq for Contents<'_> {
 
 impl PartialEq for Item<'_> {
     fn eq(&self, other: &Self) -> bool {
-        // Each list or map says how many nodes it holds: two that follow
-        // the same nodes hold the same.
-        (0..=self.of.node(self.at).inside())
-            .all(|next| self.of.same(other.of, self.at + next, other.at + next))
+        use Node::*;
+        // Each list or map says how many it holds: two whose nodes are the
+        // same one after the other, as far as they hold some, are the same.
+        let (mut one, mut two, mut left) = (*self, *other, 1);
+        while left > 0 {
+            left -= 1;
+            let nodes = (one.node(), two.node());
+            let same = match nodes {
+                (Null, Null) => true,
+                (Bool(one), Bool(two)) => one == two,
+                (Int(_) | Unsigned(_) | Wide(_), Int(_) | Unsigned(_) | Wide(_)) => {
+                    one.of.int_of(nodes.0) == two.of.int_of(nodes.1)
+                }
+                (Float(one), Float(two)) => one.to_bits() == two.to_bits(),
+                (Single(one), Single(two)) => one.to_bits() == two.to_bits(),
+                (Str(_) | MadeStr(..), Str(_) | MadeStr(..)) => {
+                    one.of.text_of(nodes.0) == two.of.text_of(nodes.1)
+                }
+                (Bytes(_) | MadeBytes(..), Bytes(_) | MadeBytes(..)) => {
+                    one.of.bytes_of(nodes.0) == two.of.bytes_of(nodes.1)
+                }
+                (Column(a), Column(b)) if a.prim() == b.prim() => {
+                    if a.bytes() != b.bytes() {
+                        return false;
+                    }
+                    (one, two) = (one.after(), two.after());
+                    continue;
+                }
+                (List(_) | Column(_), List(_) | Column(_)) | (Map(_), Map(_)) => {
+                    let (held, other) = (one.count_in(), two.count_in());
+                    left += held;
+                    held == other
+                }
+                (Named, Named) | (Undecoded, Undecoded) | (Path, Path) => {
+                    left += one.count_in();
+                    true
+                }
+                _ => false,
+            };
+            if !same {
+                return false;
+            }
+            (one, two) = (one.following(), two.following());
+        }
+        true
     }
 }
 
@@ -261,45 +312,96 @@ impl fmt::Display for Item<'_> {
 }
 
 impl<'c> Item<'c> {
-    pub fn kind(self) -> Kind<'c> {
-        let Item { of, at } = self;
-        let first = Item { of, at: at + 1 };
-        match of.node(at) {
-            Node::Null => Kind::Null,
-            Node::Bool(value) => Kind::Bool(value),
-            Node::Int(_) | Node::Unsigned(_) | Node::Wide(_) => Kind::Int(of.int_at(at)),
-            Node::Float(value) => Kind::Float(value),
-            Node::Single(value) => Kind::Float(value.into()),
-            Node::Str(_) | Node::MadeStr(..) => Kind::Str(of.text_at(at)),
-            Node::Bytes(_) | Node::MadeBytes(..) => Kind::Bytes(of.bytes_at(at)),
-            Node::List(held) => Kind::List(List { first, held }),
-            Node::Map(held) => Kind::Map(Map { first, held }),
-            Node::Named => Kind::Named {
-                name: of.text_at(at + 1),
-                value: of.int_at(at + 2),
-            },
-            Node::Undecoded => Kind::Undecoded {
-                encoding: first.as_str(),
-                bytes: of.bytes_at(at + 2),
-            },
-            Node::Path => Kind::Path(of.text_at(at + 1)),
+    fn node(self) -> Node<'c> {
+        match (self.of.node(self.at), self.element.checked_sub(1)) {
+            (Node::Column(column), Some(index)) => column.node(index),
+            (node, _) => node,
         }
     }
 
-    /// The value that follows it and is not in it.
-    fn after(self) -> Item<'c> {
+    /// The first value in it.
+    fn first(self) -> Item<'c> {
+        let within = matches!(self.node(), Node::Column(_));
         Item {
-            of: self.of,
-            at: self.at + 1 + self.of.node(self.at).inside(),
+            at: self.at + usize::from(!within),
+            element: usize::from(within),
+            ..self
+        }
+    }
+
+    pub fn kind(self) -> Kind<'c> {
+        let (of, node) = (self.of, self.node());
+        match node {
+            Node::Null => Kind::Null,
+            Node::Bool(value) => Kind::Bool(value),
+            Node::Int(_) | Node::Unsigned(_) | Node::Wide(_) => Kind::Int(of.int_of(node)),
+            Node::Float(value) => Kind::Float(value),
+            Node::Single(value) => Kind::Float(value.into()),
+            Node::Str(_) | Node::MadeStr(..) => Kind::Str(of.text_of(node)),
+            Node::Bytes(_) | Node::MadeBytes(..) => Kind::Bytes(of.bytes_of(node)),
+            Node::List(Held { count, .. }) => Kind::List(self.list(count)),
+            Node::Column(column) => Kind::List(self.list(column.len())),
+            Node::Map(Held { count, .. }) => Kind::Map(Map {
+                first: self.first(),
+                count,
+            }),
+            Node::Named => Kind::Named {
+                name: of.text_at(self.at + 1),
+                value: of.int_at(self.at + 2),
+            },
+            Node::Undecoded => Kind::Undecoded {
+                encoding: self.first().as_str(),
+                bytes: of.bytes_at(self.at + 2),
+            },
+            Node::Path => Kind::Path(of.text_at(self.at + 1)),
+        }
+    }
+
+    fn list(self, count: usize) -> List<'c> {
+        let first = self.first();
+        List { first, count }
+    }
+
+    /// How many values follow it that are part of it, and of none that is.
+    fn count_in(self) -> usize {
+        match self.node() {
+            Node::List(held) => held.count,
+            Node::Map(held) => 2 * held.count,
+            Node::Column(column) => column.len(),
+            Node::Named | Node::Undecoded => 2,
+            Node::Path => 1,
+            _ => 0,
+        }
+    }
+
+    /// The value that follows it, in it when it holds some.
+    fn following(self) -> Item<'c> {
+        match self.node() {
+            Node::Column(column) if !column.is_empty() => self.first(),
+            _ if self.element == 0 => self.of.item(self.at + 1),
+            _ => self.after(),
+        }
+    }
+
+    /// The value that follows it and is not in it. After the last number of
+    /// a column it is what follows the column.
+    fn after(self) -> Item<'c> {
+        let node = self.of.node(self.at);
+        match node {
+            Node::Column(column) if (1..column.len()).contains(&self.element) => Item {
+                element: self.element + 1,
+                ..self
+            },
+            _ => self.of.item(self.at + 1 + node.inside()),
         }
     }
 
     pub fn is_null(self) -> bool {
-        matches!(self.of.node(self.at), Node::Null)
+        matches!(self.node(), Node::Null)
     }
 
     pub fn as_bool(self) -> Option<bool> {
-        match self.of.node(self.at) {
+        match self.node() {
             Node::Bool(value) => Some(value),
             _ => None,
         }
@@ -356,18 +458,28 @@ impl<'c> Item<'c> {
         self.as_map()?.filter(named).last().map(|(_, value)| value)
     }
 
+    /// The numbers of a list, when they follow one another in the file.
+    pub fn as_column(self) -> Option<Column<'c>> {
+        match self.node() {
+            Node::Column(column) => Some(column),
+            _ => None,
+        }
+    }
+
     /// The element of this number in a list, from 0. It passes over those
     /// before it, unless none of them holds others: to look at them all,
     /// go through the [`List`].
     pub fn nth(self, index: usize) -> Option<Item<'c>> {
-        let list = self.as_list()?;
-        let Held { count, nodes } = list.held;
-        match count == nodes {
-            true => (index < count).then(|| Item {
-                of: self.of,
-                at: list.first.at + index,
+        let (first, there) = (self.first(), index < self.count_in());
+        match self.node() {
+            Node::Column(_) => there.then(|| Item {
+                element: 1 + index,
+                ..first
             }),
-            false => { list }.nth(index),
+            Node::List(Held { count, nodes }) if count == nodes => {
+                there.then(|| self.of.item(first.at + index))
+            }
+            _ => self.as_list()?.nth(index),
         }
     }
 }
@@ -376,21 +488,21 @@ impl<'c> Item<'c> {
 #[derive(Clone, Copy)]
 pub struct List<'c> {
     first: Item<'c>,
-    held: Held,
+    count: usize,
 }
 
 impl<'c> Iterator for List<'c> {
     type Item = Item<'c>;
 
     fn next(&mut self) -> Option<Item<'c>> {
-        self.held.count = self.held.count.checked_sub(1)?;
+        self.count = self.count.checked_sub(1)?;
         let item = self.first;
         self.first = item.after();
         Some(item)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.held.count, Some(self.held.count))
+        (self.count, Some(self.count))
     }
 }
 
@@ -401,14 +513,14 @@ impl ExactSizeIterator for List<'_> {}
 #[derive(Clone, Copy)]
 pub struct Map<'c> {
     first: Item<'c>,
-    held: Held,
+    count: usize,
 }
 
 impl<'c> Iterator for Map<'c> {
     type Item = (Item<'c>, Item<'c>);
 
     fn next(&mut self) -> Option<(Item<'c>, Item<'c>)> {
-        self.held.count = self.held.count.checked_sub(1)?;
+        self.count = self.count.checked_sub(1)?;
         let key = self.first;
         let value = key.after();
         self.first = value.after();
@@ -416,7 +528,7 @@ impl<'c> Iterator for Map<'c> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.held.count, Some(self.held.count))
+        (self.count, Some(self.count))
     }
 }
 

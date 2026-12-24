@@ -87,7 +87,7 @@ mod types;
 mod why;
 
 pub use trame_core::computed::{TooMuch, Uncomputed};
-pub use trame_core::contents::{Contents, Item, Kind};
+pub use trame_core::contents::{Column, Contents, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn each_reason_is_told_from_a_description() {
-        let cases: [(&str, &[u8], &[&str]); 8] = [
+        let cases: [(&str, &[u8], &[&str]); 11] = [
             (
                 "seq:\n  - id: magic\n    contents: AB\n",
                 b"AC",
@@ -939,6 +939,23 @@ mod tests {
                  \x20   repeat: expr\n    repeat-expr: n\n",
                 b"\x05ab",
                 &["at byte 1, in all: 5 elements are asked for and 2 bytes are left"],
+            ),
+            (
+                "seq:\n  - id: n\n    type: u8\n  - id: all\n    type: u2\n\
+                 \x20   repeat: expr\n    repeat-expr: n\n",
+                b"\x03\0\0\0\0\0\0\0abcd",
+                &["at byte 8, in all: 3 elements are asked for and 4 bytes are left"],
+            ),
+            (
+                "seq:\n  - id: n\n    type: u8\n  - id: all\n    type: u2\n\
+                 \x20   repeat: expr\n    repeat-expr: n\n",
+                b"\0\0\0\0\0\0\0\x40abcd",
+                &["at byte 8, in all: more elements are asked for than there are bytes"],
+            ),
+            (
+                "seq:\n  - id: all\n    type: u2\n    repeat: eos\n",
+                b"abcde",
+                &["at byte 4, in all: the end comes too soon: 2 bytes wanted, 1 left"],
             ),
             // Where an instance is read, and in what.
             (

@@ -211,7 +211,8 @@ types:
         "
         type: u1, if: 'a[0] == 1' => 1
         type: u1, if: 'a[1] == 1' =>
-        type: u1, repeat: expr, repeat-expr: 'a[1]' => 2,1,1
+        # Numbers that nothing names are found as one field.
+        type: u1, repeat: expr, repeat-expr: 'a[1]' => 2,2
         type: u1, repeat: until, repeat-until: '_ == 96 + a[1]' => 2,1,1
         size: 'a[_index]', repeat: expr, repeat-expr: 2 => 3,1,2
         type: {switch-on: 'a[2]', cases: {3: u2, 4: u1}} => 2

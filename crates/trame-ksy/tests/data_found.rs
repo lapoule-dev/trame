@@ -144,6 +144,13 @@ types: {row: {instances: {all: {io: _root._io, pos: 0, size: _root._io.size}}}}
 ";
     let (whole, _) = Read::of(source, bytes("e803 5a*1022")).whole();
     assert!(whole.size() > 1000 << 10, "{}", whole.size());
+    // Numbers that stay in the file are counted as those that are held.
+    let source = "
+seq: [{id: count, type: u2}, {id: rows, type: row, repeat: expr, repeat-expr: count}]
+types: {row: {instances: {all: {io: _root._io, pos: 0, type: u1, repeat: eos}}}}
+";
+    let (_, needed) = Read::of(source, bytes("6400 5a*1022")).whole();
+    assert!(needed > 100 << 10, "{needed}");
     // What takes much to work out and is small once it is.
     let source = "
 seq: [{id: text, type: strz}, {id: rows, type: row, repeat: eos}]

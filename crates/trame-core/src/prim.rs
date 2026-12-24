@@ -83,6 +83,41 @@ macro_rules! carriers {
 }
 carriers!(unsigned: u8, u16, u32, u64; signed: i8, i16, i32, i64);
 
+/// A type of Rust whose values are those of a primitive.
+pub trait Number: Copy + sealed::Sealed {
+    /// The numbers of this primitive that these bytes are, one after the
+    /// other, or `None` when its values are of another type. What is left
+    /// after the last whole one is none.
+    fn all(prim: Prim, bytes: &[u8]) -> Option<Vec<Self>>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! numbers {
+    ($($type:ty: $kind:ident),*) => {$(
+        impl sealed::Sealed for $type {}
+        impl Number for $type {
+            fn all(prim: Prim, bytes: &[u8]) -> Option<Vec<$type>> {
+                if (prim.kind(), prim.size()) != (Kind::$kind, size_of::<$type>()) {
+                    return None;
+                }
+                let (each, _) = bytes.as_chunks();
+                Some(match prim.order() {
+                    Some(Order::Big) => each.iter().map(|one| <$type>::from_be_bytes(*one)).collect(),
+                    _ => each.iter().map(|one| <$type>::from_le_bytes(*one)).collect(),
+                })
+            }
+        }
+    )*};
+}
+numbers!(
+    u8: Unsigned, u16: Unsigned, u32: Unsigned, u64: Unsigned,
+    i8: Signed, i16: Signed, i32: Signed, i64: Signed,
+    f32: Float, f64: Float
+);
+
 /// The bytes of one field, `offset` bytes into a record.
 #[inline]
 fn field<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {

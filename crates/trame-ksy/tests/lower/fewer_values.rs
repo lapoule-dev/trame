@@ -203,7 +203,7 @@ fn what_only_an_element_read_again_gives_may_need_what_is_read_after_it() {
     let grows = |more: &str| {
         let source = LATER.replace(
             "{id: v, type: u1}]",
-            "{id: v, type: u1}, {id: rest, type: u1, repeat: eos}]",
+            "{id: v, type: u1}, {id: rest, size: 1, repeat: eos}]",
         );
         let plan = lowered(&source.replace("body.v'}]", &format!("body.v'}}{more}]")));
         let of = |long: u8| {
