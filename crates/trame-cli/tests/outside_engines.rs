@@ -8,7 +8,6 @@ use std::path::Path;
 use trame_cli::{Engine, Parser};
 use trame_core::lower::Missing;
 use trame_core::model::Library;
-use trame_core::plan;
 use trame_ksy::import::import;
 
 /// The parsers of a description, one for each engine: every instance of it
@@ -557,9 +556,10 @@ types:
 }
 
 #[test]
-fn streams_that_read_one_another_for_ever_are_an_error() {
+fn streams_that_read_one_another_end_where_they_come_back() {
     // The first byte of the file is read in decoded bytes, which are
-    // decoded from it, and so on.
+    // decoded from it, and so on: what is read of the file is then the same
+    // structure, whatever the bytes that name it were decoded from.
     let parsers = parsers(
         "
 meta: {id: t}
@@ -575,8 +575,9 @@ types:
       - {id: a, type: body, size: 1, process: xor(1)}
 ",
     );
+    let data = r#"{"a":{"b":121,"again":{"a":{"b":121,"again":{"path":"a/again"}}}}}"#;
     for parser in &parsers {
-        assert_eq!(parser.fields(b"x"), Err(plan::Error::TooDeep));
+        assert_eq!(parser.parse(b"x"), Ok(Some((1, data.to_string()))));
     }
 }
 

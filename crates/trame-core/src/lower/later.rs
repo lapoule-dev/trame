@@ -109,7 +109,8 @@ pub(super) struct Later {
     varies: BTreeSet<(usize, String)>,
     /// The types that are told when they are read for their values alone,
     /// besides those that read themselves ahead: an element that would be
-    /// read again without end, whoever asks for it, and those between.
+    /// read again without end, whoever asks for it, and those between, and
+    /// those that an instance may find being read (`again`).
     told: BTreeSet<usize>,
 
     // While a value is handed.
@@ -496,7 +497,7 @@ impl Lowerer<'_> {
 
     /// For each rule, the slot that tells it that it is read for its
     /// values alone, when it is told.
-    fn told_slots(&self) -> Vec<Option<usize>> {
+    pub(super) fn told_slots(&self) -> Vec<Option<usize>> {
         let mut told = vec![None; self.rules.len()];
         for (key, rule) in &self.index {
             told[*rule] = self.told_slot(*key);
@@ -572,8 +573,14 @@ impl Lowerer<'_> {
         let types = self.index.iter().filter(|(_, rule)| between.contains(rule));
         let types: Vec<usize> = types.map(|(key, _)| key.0).collect();
         for ty in types {
-            self.changed |= self.later.told.insert(ty);
+            self.tell(ty);
         }
+    }
+
+    /// Has a type told when it is read for its values alone, the next time
+    /// everything is written.
+    pub(super) fn tell(&mut self, ty: usize) {
+        self.changed |= self.later.told.insert(ty);
     }
 }
 
@@ -588,7 +595,7 @@ struct Call {
     again: bool,
 }
 
-fn is_told(need: &Expr) -> bool {
+pub(super) fn is_told(need: &Expr) -> bool {
     matches!(need, Expr::Name(name) if name == FOR_VALUES)
 }
 

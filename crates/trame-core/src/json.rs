@@ -69,6 +69,12 @@
 //! and neither is one that was left out of this file, whose field says so
 //! and covers no byte ([`Lowered::left_out`]).
 //!
+//! An instance that would read a structure that is being read around it is
+//! that structure ([`Reading::Same`](crate::lower::Reading::Same)): it is written as a computed instance
+//! that names one is, by its `path`. These ways may take 256 bytes for each
+//! byte and each field of the file, and four million more: past that the
+//! data is not written.
+//!
 //! # What a description computes
 //!
 //! [`with_computed`] writes the computed instances too (`value`), which no

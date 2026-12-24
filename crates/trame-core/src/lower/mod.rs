@@ -297,11 +297,13 @@
 //!   stream then forgets the byte it had not finished. A plan reads the
 //!   instance before the field that names it: where a byte may be
 //!   unfinished there, the description is refused.
-//! - Structures that instances put inside one another without end, as a
-//!   list whose last element points back at its first, go as deep as an
-//!   engine goes, which is an error: an instance that reads itself is not
-//!   one that cannot be read, and is not left out.
+//! - A structure that an instance puts inside itself, as a list whose last
+//!   element points back at its first, is read once: the instance is the
+//!   structure that is being read ([`Reading::Same`]), found by its type,
+//!   its place, its size and what it is handed (see `again`). Kaitai reads
+//!   it again each time it is asked for, and finds the same.
 
+mod again;
 mod array_values;
 mod arrays;
 mod bits;
@@ -471,6 +473,13 @@ pub enum Reading {
     /// inside it are the pieces of a text that stand for something else,
     /// or the values of a list or of a map.
     Means(Meaning),
+    /// An instance that would read a structure that is being read around it:
+    /// it is that structure, and reads nothing. Its bytes were made and are
+    /// the number of the structure, on four bytes, the lowest first: the
+    /// place of its field among those of the run, from 1 on, or 0 for the
+    /// first structure. In the data it is the way to that structure, as a
+    /// computed instance that names one is.
+    Same,
     /// No bytes: the mark that an instance read at a position was left
     /// out of this file, and why. It holds nothing and is not in the data.
     LeftOut(Missing),
@@ -953,6 +962,9 @@ impl<'a> Lowerer<'a> {
             });
         }
         self.tell_between();
+        if !self.changed {
+            self.tell_those_found();
+        }
         !self.changed
     }
 
@@ -963,6 +975,7 @@ impl<'a> Lowerer<'a> {
         if self.refused.is_empty() {
             self.settle_text();
             self.gathered = self.gather();
+            self.ask_what_is_read();
             if self.refused.is_empty() && !self.is_stopped() {
                 self.tighten();
             }

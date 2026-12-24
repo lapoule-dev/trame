@@ -19,7 +19,7 @@ use super::mean::{constant, number};
 use super::{Builder, Contents, Item, Opened};
 use crate::computed::{
     At, FIRST, Known, Seen, Spans, TooMuch, Uncomputed, Values, brief, deeper, most_work,
-    of_the_file,
+    of_the_file, same,
 };
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
@@ -322,6 +322,10 @@ fn walk<'a>(
     let whole = room.as_deref().copied().unwrap_or(u64::MAX);
     let mut room = Room { left: room, whole };
     let texts = Texts::new(lowered, parsed, input);
+    // The bytes that the ways to structures may still take: each may be as
+    // long as the structures are deep.
+    let most = most_work(input.len(), spans.len());
+    let mut ways = most;
     // A name and a value for each field.
     let mut to = Builder::with_room(1 + 2 * spans.len());
     // The first structure holds every field and is closed last.
@@ -421,6 +425,19 @@ fn walk<'a>(
                     };
                     to.found(item, &from);
                 }
+                None
+            }
+            Reading::Same if span.inside == 0 => {
+                let same = same(bytes).and_then(|at| {
+                    let within = open.iter().position(|one| one.at == at)?;
+                    let place = open[within].at.checked_sub(1);
+                    let way = |place: At| way(lowered, spans, &open[..within], place as usize);
+                    Some(place.map_or(String::new(), way))
+                });
+                let path = same.ok_or_else(|| malformed("not a structure that it is in"))?;
+                to.path(&path);
+                ways = (ways.checked_sub(path.len() as u64))
+                    .ok_or(Unwritten::TooMuch(TooMuch { steps: most }))?;
                 None
             }
             _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
@@ -1017,6 +1034,7 @@ fn value_of<'a>(
             return Err(malformed("holds fields"));
         }
         Reading::Found => return Err(malformed("what was found of no type")),
+        Reading::Same => return Err(malformed("what stands elsewhere")),
         Reading::LeftOut(_) => return Err(malformed("was left out")),
     }
     Ok(())
