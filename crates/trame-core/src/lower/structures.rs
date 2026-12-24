@@ -413,6 +413,9 @@ impl Lowerer<'_> {
     /// A value of a structure above. A root is its own `_root`; any other
     /// type is given the value by whoever calls it.
     pub(super) fn outside(&mut self, scope: &mut Scope, whole: &Expr) -> Num {
+        if let Some(here) = self.where_above_stands(scope, whole) {
+            return here;
+        }
         match (anchor(whole), self.nodes[scope.ty].parent) {
             ("_root", None) => self.num(scope, &strip(whole)),
             ("_parent", None) => self.bad(scope, "expr/_parent of a root"),

@@ -53,7 +53,7 @@
 //! nothing that says which type was read.
 
 use crate::expr::Expr;
-use crate::model::{InstanceBody, Param, ValueType};
+use crate::model::{Param, ValueType};
 use crate::plan::Num;
 use crate::plan::build::num;
 
@@ -172,6 +172,27 @@ impl Lowerer<'_> {
         value
     }
 
+    /// Where the stream of a structure above stands, asked by one that reads
+    /// from the same stream: where its own is. Nothing for anything else,
+    /// and for a structure that has bytes of its own: they are passed over
+    /// before it is read, and the stream above stands still.
+    pub(super) fn where_above_stands(&mut self, scope: &mut Scope, asked: &Expr) -> Option<Num> {
+        let names = chain(asked).filter(|_| moves(asked))?;
+        let stream = names.iter().position(|name| *name == "_io")?;
+        let (above, own) = names.split_at(stream);
+        if above
+            .iter()
+            .any(|name| !matches!(*name, "_parent" | "_root"))
+        {
+            return None;
+        }
+        match self.is_in_stream_of(scope, above) {
+            Some(true) => Some(self.num(scope, &members(own))),
+            Some(false) => None,
+            None => Some(self.bad(scope, MOVING)),
+        }
+    }
+
     /// Where the stream of a structure stands, asked where the structure
     /// is named through the field that holds it: `names` are what is asked
     /// of that structure, the last of them of a stream.
@@ -243,13 +264,8 @@ impl Lowerer<'_> {
     /// Whether what a field reads has bytes of its own: nothing for what
     /// is repeated, or read in a stream that `io` names.
     fn reads_apart(&self, ty: usize, place: usize) -> Option<bool> {
-        let (described, attr) = (self.nodes[ty].ty, self.attr_at(ty, place));
-        let instance = place.checked_sub(described.seq.len());
-        let io = instance.and_then(|index| match &described.instances[index].body {
-            InstanceBody::Read { io, .. } => io.as_ref(),
-            InstanceBody::Value { .. } => None,
-        });
-        let elsewhere = self.other_stream(ty, io).is_some();
+        let attr = self.attr_at(ty, place);
+        let elsewhere = self.reads_elsewhere(ty, place);
         (attr.repeat.is_none() && (attr.extent.is_some() || !elsewhere))
             .then_some(attr.extent.is_some())
     }

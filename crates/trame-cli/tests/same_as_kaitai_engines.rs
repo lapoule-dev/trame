@@ -864,3 +864,76 @@ instances:
          \"n\":\"05\",\"m\":\"060708\"}"
     );
 }
+
+#[test]
+fn a_stream_above_that_is_the_same_stands_where_it_is_asked() {
+    // The structure reads from the stream of the one above it, which has
+    // gone on since the structure began: three bytes read, then five.
+    let of = |types: &str| seq("  - {id: n, type: u1}\n  - {id: k, type: k}\n", types);
+    let types = "types:
+  k: {seq: [{id: a, type: u2}, {id: b, size: _parent._io.pos}, {id: m, type: m}]}
+  m: {seq: [{id: c, type: u1}, {id: d, size: _root._io.pos - 6},
+            {id: e, size: _parent._parent._io.pos - 7, if: not _root._io.eof}]}
+";
+    let read_all = "{\"n\":1,\"k\":{\"a\":770,\"b\":\"040506\",\"m\":{\"c\":7,\"d\":\"08\"";
+    assert_eq!(
+        read(&of(types), &[1, 2, 3, 4, 5, 6, 7, 8]),
+        format!("{read_all}}}}}}}")
+    );
+    assert_eq!(
+        read(&of(types), &[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        format!("{read_all},\"e\":\"09\"}}}}}}")
+    );
+    // A byte that is begun counts.
+    let types = "types:\n  k: {seq: [{id: a, type: b4}, {id: b, size: _parent._io.pos}]}\n";
+    assert_eq!(
+        read(&of(types), &[1, 0x23, 4, 5]),
+        r#"{"n":1,"k":{"a":2,"b":"0405"}}"#
+    );
+
+    // One with bytes of its own: they are passed over before it is read,
+    // and the stream above stands after them.
+    let of = |types: &str| seq("  - {id: k, type: k, size: 4, repeat: eos}\n", types);
+    let types = "types:\n  k: {seq: [{id: a, type: u1}, {id: b, size: _parent._io.pos / 4}]}\n";
+    assert_eq!(
+        read(&of(types), &[1, 2, 3, 4, 5, 6, 7, 8]),
+        r#"{"k":[{"a":1,"b":"02"},{"a":5,"b":"0607"}]}"#
+    );
+    // One inside it goes on in the bytes of the structure and leaves the
+    // file where it is.
+    let types = "types:
+  k: {seq: [{id: a, type: u1}, {id: m, type: m}]}
+  m: {seq: [{id: b, type: u1}, {id: c, size: _parent._io.pos - 1}, {id: d, size: 5 - _root._io.pos}]}
+";
+    assert_eq!(
+        read(&of(types), &[1, 2, 3, 4]),
+        r#"{"k":[{"a":1,"m":{"b":2,"c":"03","d":"04"}}]}"#
+    );
+
+    // Read both ways, or below a structure that the description names, it
+    // is refused.
+    let moving = "expr/place in a stream that is still read, asked from another structure";
+    let types = "types:\n  k: {seq: [{id: a, type: u1}, {id: b, size: _parent._io.pos}]}\n";
+    let both = "  - {id: k, type: k}\n  - {id: l, type: k, size: 4}\n";
+    let data = read(&seq(both, types), &[0; 9]);
+    assert!(data.contains(&format!("t::k/b: {moving}")), "{data}");
+    let types = "types:
+  k: {seq: [{id: m, type: m, parent: _parent}]}
+  m: {seq: [{id: a, type: u1}, {id: b, size: _parent._io.pos}]}
+";
+    let data = read(&seq("  - {id: k, type: k}\n", types), &[0; 9]);
+    assert!(data.contains(&format!("t::m/b: {moving}")), "{data}");
+    // A structure beside this one stood somewhere when it ended.
+    let types = "types:
+  l: {seq: [{id: a, type: u1}]}
+  k: {seq: [{id: b, size: _parent.l._io.pos}]}
+";
+    let beside = "  - {id: l, type: l}\n  - {id: k, type: k}\n";
+    let data = read(&seq(beside, types), &[0; 9]);
+    assert!(data.contains(&format!("t/k: {moving}")), "{data}");
+    let beside = beside.replace("type: l}", "type: l, size: 3}");
+    assert_eq!(
+        read(&seq(&beside, types), &[1, 2, 3, 4]),
+        r#"{"l":{"a":1},"k":{"b":"04"}}"#
+    );
+}

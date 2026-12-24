@@ -159,6 +159,8 @@ pub(super) struct Asks<'a> {
     /// The types that something reads in its own stream: which types do,
     /// each with the place of the field.
     shared: HashMap<usize, Vec<(usize, usize)>>,
+    /// The types that something reads in bytes of their own.
+    apart: HashSet<usize>,
     /// Whether the stream of a structure is moved by an instance that names
     /// it with `io`, or something is read that no description of Kaitai
     /// has, whose expressions are not looked at.
@@ -288,6 +290,8 @@ impl<'a> Asks<'a> {
                 let readers = asks.shared.entry(one.ty).or_default();
                 readers.push((index, one.place));
             }
+            let apart = reads.iter().filter(|one| !one.shared);
+            asks.apart.extend(apart.map(|one| one.ty));
             asks.reads.push(reads);
         }
         asks.there = asks.through(&lowerer.nodes, asks.there.iter().copied().collect());
@@ -570,6 +574,62 @@ impl<'a> Lowerer<'a> {
         };
         self.unplaced.asks = Some(Rc::clone(&asks));
         asks
+    }
+
+    /// Whether a structure above a type, as these names lead to it from the
+    /// type, is read from the same stream. Nothing when that is not known:
+    /// it is so for some of what reads the type and not for the rest, or a
+    /// key says which structure is `_parent`.
+    pub(super) fn is_in_stream_of(&mut self, scope: &Scope, above: &[&str]) -> Option<bool> {
+        let asks = self.who_asks();
+        let mut level = BTreeSet::from([scope.ty]);
+        for name in above {
+            let (mut left, mut seen) = (level, BTreeSet::new());
+            let mut next = BTreeSet::new();
+            let (mut apart, mut steps) = (false, 1);
+            while let Some(ty) = left.pop_first() {
+                // A type that is not nested is its own `_root`.
+                if *name == "_root" && self.nodes[ty].parent.is_none() {
+                    next.insert(ty);
+                    continue;
+                }
+                if !seen.insert(ty) {
+                    continue;
+                }
+                let shared = asks.shared.get(&ty).into_iter().flatten();
+                apart |= asks.apart.contains(&ty);
+                for &(reader, place) in shared {
+                    steps += 1;
+                    let said = self.attr_at(reader, place).parent.is_some();
+                    let named = self.reads_elsewhere(reader, place);
+                    if named || said && *name == "_parent" {
+                        return None;
+                    }
+                    match *name {
+                        "_root" => left.insert(reader),
+                        _ => next.insert(reader),
+                    };
+                }
+            }
+            self.spend(&scope.at, steps);
+            // Read apart, whichever way leads there.
+            if apart {
+                return next.is_empty().then_some(false);
+            }
+            level = next;
+        }
+        Some(true)
+    }
+
+    /// Whether what a field reads is read in a stream that `io` names.
+    pub(super) fn reads_elsewhere(&self, ty: usize, place: usize) -> bool {
+        let described = self.nodes[ty].ty;
+        let instance = place.checked_sub(described.seq.len());
+        let io = instance.and_then(|index| match &described.instances[index].body {
+            InstanceBody::Read { io, .. } => io.as_ref(),
+            InstanceBody::Value { .. } => None,
+        });
+        self.other_stream(ty, io).is_some()
     }
 
     /// Whether the stream was moved by an instance with no position when an
