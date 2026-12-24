@@ -2,7 +2,6 @@
 
 mod array_values;
 mod asked;
-mod bits;
 mod bytes_compared;
 mod choices_values;
 mod compared;
@@ -25,12 +24,12 @@ mod limits;
 mod lists_of_floats;
 mod lists_values;
 mod lost_with_another;
-mod lower_work;
 mod outside;
 mod past_the_end;
 mod places;
 mod rewritten;
 mod same_as_kaitai;
+mod shapes;
 mod skipped;
 mod spoilt;
 mod strings_values;
