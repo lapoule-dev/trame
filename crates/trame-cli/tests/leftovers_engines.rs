@@ -431,6 +431,232 @@ fn a_key_is_worked_out_once_the_bytes_are_read() {
     );
 }
 
+/// The same bytes with 0 first, for which there is no match, and with 1.
+#[track_caller]
+fn only_with_one(description: &str, rest: &[u8], given: &str) {
+    let of = |first: u8| read(description, &[&[first], rest].concat());
+    assert_eq!(of(0), "no match", "{description}");
+    assert_eq!(of(1), format!("{{\"a\":1,{given}}}"), "{description}");
+}
+
+/// `w` stands for something read, and is nothing where `a` is not 1.
+#[test]
+fn what_an_instance_under_an_if_stands_for_is_nothing_without_it() {
+    let types = "\ntypes:
+  l: {seq: [{id: b, type: u1}]}
+  p: {params: [{id: p, type: l}], seq: [{id: x, size: p.b - 1}]}
+  q: {seq: [{id: x, size: _root.w.b - 1}]}
+";
+    let one = |held: &str, field: &str| {
+        let types = if held.contains("type: l") { types } else { "" };
+        let keys = format!("instances: {{w: {{value: l, if: a == 1}}}}{types}");
+        with(&["id: a, type: u1", held, field], &keys)
+    };
+    // A structure, whoever asks: a size, a value of a `?:`, a structure
+    // that is handed it or that names it from inside.
+    let l = "id: l, type: l";
+    for (field, given) in [
+        ("id: z, size: w.b - 1", r#""z":"03""#),
+        ("id: z, size: _root.w.b - 1", r#""z":"03""#),
+        ("id: z, size: \"a < 5 ? w.b - 1 : 9\"", r#""z":"03""#),
+        ("id: z, type: u1, valid: {min: w.b}", r#""z":3"#),
+        ("id: z, type: p(w)", r#""z":{"x":"03"}"#),
+        ("id: z, type: q", r#""z":{"x":"03"}"#),
+    ] {
+        let given = format!(r#""l":{{"b":2}},{given},"w":{{"path":"l"}}"#);
+        only_with_one(&one(l, field), &[2, 3, 4], &given);
+    }
+    // An array, bytes, a string: an element, how many, a method.
+    let list = "id: l, type: u1, repeat: expr, repeat-expr: 2";
+    let list_of = |z: &str| format!(r#""l":[2,3],"z":"{z}","w":[2,3]"#);
+    only_with_one(
+        &one(list, "id: z, size: \"w[0]\""),
+        &[2, 3, 4, 5],
+        &list_of("0405"),
+    );
+    only_with_one(
+        &one(list, "id: z, size: w.size - 1"),
+        &[2, 3, 4, 5],
+        &list_of("04"),
+    );
+    let wide = "id: l, type: u2, repeat: expr, repeat-expr: 2";
+    let given = r#""l":[2,3],"z":"0405","w":[2,3]"#;
+    for size in ["\"w[0]\"", "w.first", "w.size"] {
+        let z = format!("id: z, size: {size}");
+        only_with_one(&one(wide, &z), &[2, 0, 3, 0, 4, 5], given);
+    }
+    let many = "id: l, type: l, repeat: expr, repeat-expr: 2";
+    let given = r#""l":[{"b":2},{"b":3}],"z":"0405","w":[{"path":"l/0"},{"path":"l/1"}]"#;
+    for size in ["\"w[0].b\"", "w.last.b - 1", "w.size"] {
+        let z = format!("id: z, size: {size}");
+        let description = one(many, &z)
+            .replace("size: p.b - 1", "size: 0")
+            .replace("_root.w.b - 1", "0");
+        only_with_one(&description, &[2, 3, 4, 5], given);
+    }
+    let bytes = r#""l":"0203","z":"0405","w":"0203""#;
+    for size in ["w[0]", "w.length", "w.first"] {
+        let z = format!("id: z, size: \"{size}\"");
+        only_with_one(&one("id: l, size: 2", &z), &[2, 3, 4, 5], bytes);
+    }
+    let string = "id: l, type: str, encoding: ASCII, size: 1";
+    for cond in [
+        "w.to_i == 2",
+        "w.length == 1",
+        "w.substring(0, 1) == '2'",
+        "w.reverse == '2'",
+        "w.to_b('ASCII')[0] == 50",
+        "(w + 'x').length == 2",
+    ] {
+        let z = format!("id: z, type: u1, if: \"{cond}\"");
+        only_with_one(&one(string, &z), b"2\x04", r#""l":"2","z":4,"w":"2""#);
+    }
+    // A list that is written, a choice of two and a number, whose text is
+    // asked for.
+    for (value, cond, given) in [
+        ("'[a, 7]'", "w[1] == 7", "[1,7]"),
+        ("'a < 5 ? [a, 7] : [a, 8]'", "w[1] == 7", "[1,7]"),
+        ("l", "w.to_s == '2'", "2"),
+    ] {
+        let z = format!("id: z, type: u1, if: \"{cond}\"");
+        let description =
+            one("id: l, type: u1", &z).replace("value: l", &format!("value: {value}"));
+        let given = format!(r#""l":2,"z":4,"w":{given}"#);
+        only_with_one(&description, &[2, 4], &given);
+    }
+    // A stream.
+    let stream = one(l, "id: z, size: v.pos").replace("{w:", "{v: {value: _io, if: a == 1}, w:");
+    let given = r#""l":{"b":2},"z":"0304","w":{"path":"l"}"#;
+    only_with_one(&stream, &[2, 3, 4], given);
+}
+
+/// Through another instance too, whichever of the two has the `if`, and
+/// from the structure that holds them.
+#[test]
+fn an_if_counts_through_other_instances() {
+    let of = |instances: &str, z: &str| {
+        format!(
+            "meta: {{id: t, endian: le}}
+seq: [{{id: a, type: u1}}, {{id: h, type: h}}, {{id: z, size: {z}}}]
+types:
+  l: {{seq: [{{id: b, type: u1}}]}}
+  h: {{seq: [{{id: l, type: l}}], instances: {instances}}}
+"
+        )
+    };
+    let given = r#""h":{"l":{"b":2},"v":{"path":"h/l"},"w":{"path":"h/l"}},"z":"0304""#;
+    for instances in [
+        "{v: {value: l, if: _parent.a == 1}, w: {value: v, if: _parent.a == 1}}",
+        "{v: {value: l, if: _parent.a == 1}, w: {value: v, if: _parent.a < 2}}",
+        "{v: {value: l, if: _parent.a < 2}, w: {value: v, if: _parent.a == 1}}",
+        "{v: {value: l, if: _parent.a == 1}, w: {value: v}}",
+    ] {
+        let input = |first: u8| [first, 2, 3, 4];
+        let description = of(instances, "h.w.b");
+        assert_eq!(read(&description, &input(0)), "no match", "{instances}");
+        assert_eq!(
+            read(&description, &input(1)),
+            format!("{{\"a\":1,{given}}}")
+        );
+    }
+}
+
+/// So it does for bytes and a string: of two instances, each `if` counts.
+#[test]
+fn an_if_counts_through_other_instances_for_bytes_and_a_string() {
+    let bytes = "id: l, size: 2";
+    let string = "id: l, type: str, encoding: ASCII, size: 2";
+    for (held, cond) in [
+        (bytes, "w[0] == 50"),
+        (bytes, "w.first == 50"),
+        (bytes, "w.length == 2"),
+        (string, "w.to_i == 23"),
+        (string, "w.substring(0, 1) == '2'"),
+    ] {
+        for instances in [
+            "{v: {value: l, if: a == 1}, w: {value: v}}",
+            "{v: {value: l, if: a == 1}, w: {value: v, if: a < 2}}",
+            "{v: {value: l, if: a < 2}, w: {value: v, if: a == 1}}",
+        ] {
+            let z = format!("id: z, type: u1, if: \"{cond}\"");
+            let keys = format!("instances: {instances}\n");
+            let description = with(&["id: a, type: u1", held, &z], &keys);
+            let given = |first: u8| read(&description, &[first, 50, 51, 4]);
+            assert_eq!(given(0), "no match", "{cond} {instances}");
+            assert!(given(1).contains("\"z\":4"), "{cond} {instances}");
+        }
+    }
+}
+
+/// Nothing is asked of it where nobody needs it, and compared as it is it
+/// is equal to nothing.
+#[test]
+fn an_instance_under_an_if_is_asked_only_where_it_counts() {
+    let one = |held: &str, cond: &str| {
+        let keys = "instances: {w: {value: l, if: a == 1}}
+types:
+  l: {seq: [{id: b, type: u1}]}
+";
+        let z = format!("id: z, type: u1, if: \"{cond}\"");
+        read(&with(&["id: a, type: u1", held, &z], keys), &[0, 50, 4])
+    };
+    let l = "id: l, type: l";
+    // A number is one all the same.
+    assert_eq!(one("id: l, type: u1", "w == 50"), r#"{"a":0,"l":50,"z":4}"#);
+    let (there, absent) = (r#"{"a":0,"l":{"b":50},"z":4}"#, r#"{"a":0,"l":{"b":50}}"#);
+    assert_eq!(one(l, "a == 0 or w.b == 50"), there);
+    assert_eq!(one(l, "a == 1 and w.b == 50"), absent);
+    assert_eq!(one(l, "(a == 1 ? w.b : 50) == 50"), there);
+    let string = "id: l, type: str, encoding: ASCII, size: 1";
+    let (there, absent) = (r#"{"a":0,"l":"2","z":4}"#, r#"{"a":0,"l":"2"}"#);
+    for (cond, wanted) in [
+        ("w == '2'", absent),
+        ("w != '2'", there),
+        ("'2' == w", absent),
+        ("'2' != w", there),
+        ("w == ''", absent),
+        ("w == w", absent),
+        ("w == l", absent),
+        ("w < '3'", absent),
+        ("w < l + 'x'", absent),
+    ] {
+        assert_eq!(one(string, cond), wanted, "{cond}");
+    }
+    // Through another that has the `if`, by itself or as well: what it
+    // stands for is not looked for either.
+    for instances in [
+        "{v: {value: l, if: a == 1}, w: {value: v}}",
+        "{v: {value: l, if: a == 1}, w: {value: v, if: a == 1}}",
+        "{v: {value: k, if: a == 1}, w: {value: v.s, if: a == 1}}",
+    ] {
+        let keys = format!(
+            "instances: {instances}
+types: {{k: {{seq: [{{id: s, type: str, encoding: ASCII, size: 1}}]}}}}
+"
+        );
+        let fields = ["id: a, type: u1", string, "id: k, type: k"];
+        for cond in ["w == '2'", "w == l", "w < l + 'x'", "_root.w == l"] {
+            let z = format!("id: z, type: u1, if: \"{cond}\"");
+            let description = with(&[&fields[..], &[&z]].concat(), &keys);
+            let given = |first: u8| read(&description, &[first, 50, 50, 4]);
+            let read = r#""l":"2","k":{"s":"2"}"#;
+            let absent = format!("{{\"a\":0,{read}}}");
+            assert_eq!(given(0), absent, "{instances} {cond}");
+            assert!(given(1).contains("\"z\":4"), "{instances} {cond}");
+        }
+    }
+    // Bytes, named through the structure too.
+    let (there, absent) = (r#"{"a":0,"l":"32","z":4}"#, r#"{"a":0,"l":"32"}"#);
+    for (cond, wanted) in [
+        ("_root.w == l", absent),
+        ("_root.w < [90]", absent),
+        ("_root.w != l", there),
+        ("w == [50]", absent),
+    ] {
+        assert_eq!(one("id: l, size: 1", cond), wanted, "{cond}");
+    }
+}
+
 /// Where a structure above stands, for one that it holds.
 #[test]
 fn a_structure_above_is_asked_before_anything_is_read() {

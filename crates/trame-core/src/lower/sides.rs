@@ -92,7 +92,7 @@ pub(super) fn computed<'a>(ty: &'a Type, name: &str) -> Option<(&'a Expr, Option
 
 /// What an expression takes a member, an element or a method of, or sees as
 /// a type.
-fn under(expr: &Expr) -> Option<&Expr> {
+pub(super) fn under(expr: &Expr) -> Option<&Expr> {
     match expr {
         Expr::Member(base, _)
         | Expr::Index(base, _)
@@ -103,7 +103,7 @@ fn under(expr: &Expr) -> Option<&Expr> {
 }
 
 /// What a chain of members, elements and methods starts from.
-fn bottom(mut expr: &Expr) -> &Expr {
+pub(super) fn bottom(mut expr: &Expr) -> &Expr {
     while let Some(base) = under(expr) {
         expr = base;
     }

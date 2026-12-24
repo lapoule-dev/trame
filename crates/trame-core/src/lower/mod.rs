@@ -272,6 +272,8 @@
 //!   and whoever uses the value fails then.
 //! - A computed instance is a number whatever its `if` says: 0 where that
 //!   says no and the value names an instance that a file may be without.
+//!   What is asked of an instance whose `if` says no is no match, and bytes
+//!   or a string are equal to nothing (see `under_if`).
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
 //!   Bytes or a string that were not read are equal to no constant. An
@@ -360,6 +362,7 @@ mod strings;
 mod structures;
 mod text;
 mod tighten;
+mod under_if;
 mod unplaced;
 mod unsigned;
 mod until;

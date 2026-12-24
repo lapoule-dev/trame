@@ -318,14 +318,20 @@ impl Lowerer<'_> {
     }
 
     /// Whether an expression is the name of a computed instance that is not
-    /// its value wherever it is named: it has one only where its `if` holds,
-    /// or keeps the one it had where it was first asked for.
+    /// its value wherever it is named: that has one only where its `if`
+    /// holds, or that names such an instance. What depends on where the
+    /// stream is is made, and is no field nor constant by another name.
     pub(super) fn has_its_own(&self, scope: &Scope, expr: &Expr) -> bool {
-        let Expr::Name(name) = expr else {
-            return false;
-        };
-        let computed = self.computed_as(scope, name);
-        computed.is_some_and(|(_, cond)| cond.is_some()) || self.is_kept(scope, name)
+        let mut expr = expr;
+        for _ in 0..=ALIASES {
+            let Expr::Name(name) = expr else { break };
+            match self.computed_as(scope, name) {
+                Some((value, None)) => expr = value,
+                Some((_, Some(_))) => return true,
+                None => break,
+            }
+        }
+        false
     }
 
     /// Whether a name is that of a computed instance whose value is worked
@@ -512,9 +518,12 @@ impl Lowerer<'_> {
         let (value, cond) = self.computed_as(scope, name)?;
         let cond = cond?;
         let among = std::mem::take(&mut scope.among);
-        let holds = self.num(scope, cond);
-        let holds = once(scope, holds);
+        let holds = self.its_if(scope, name, cond);
         scope.among = among;
+        let holds = match holds {
+            Ok(holds) => once(scope, holds),
+            Err(construct) => return Some(self.bad(scope, construct)),
+        };
         let which = Expr::Member(Box::new(value.clone()), WHICH.into());
         let which = self.only_when(scope, &holds, |own, scope| {
             own.expanded(scope, name, &which, None)

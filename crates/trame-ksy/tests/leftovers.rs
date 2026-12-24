@@ -296,6 +296,23 @@ fn each_type_of_a_choice_asks_where_the_stream_stands() {
     );
 }
 
+/// What stands for a structure where that structure says so is nothing that
+/// can be worked out.
+#[test]
+fn an_if_that_asks_for_its_own_instance() {
+    let keys = "instances: {w: {value: l, if: w.b == 1}, s: {value: x, if: s == 'a'}}
+types: {l: {seq: [{id: b, type: u1}]}}
+";
+    let itself = "t/z: instance/defined by itself";
+    let l = "id: l, type: l";
+    assert_eq!(refused(&with(&[l, "id: z, size: w.b"], keys)), [itself]);
+    let x = "id: x, type: str, encoding: ASCII, size: 1";
+    for cond in ["s == 'b'", "'b' < s"] {
+        let z = format!("id: z, type: u1, if: \"{cond}\"");
+        assert_eq!(refused(&with(&[l, x, &z], keys)), [itself], "{cond}");
+    }
+}
+
 /// An instance that is read where the stream stands, once its field is
 /// begun: in a round it is one number, that is asked for in any case.
 #[test]

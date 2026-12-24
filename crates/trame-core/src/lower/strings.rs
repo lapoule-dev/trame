@@ -184,6 +184,9 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Option<Num> {
+        if matches!(name, BEGIN | BYTES) && self.has_its_own(scope, base) {
+            return None;
+        }
         let named = self.text_named(scope, base, ALIASES)?;
         self.asked_by(scope, named, name, &[])
     }

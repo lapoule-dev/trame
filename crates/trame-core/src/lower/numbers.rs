@@ -69,6 +69,9 @@ impl Lowerer<'_> {
         if scope.home.is_some() {
             return self.at_home(scope, expr);
         }
+        if let Err(construct) = self.found_through(scope, expr) {
+            return self.bad(scope, construct);
+        }
         scope.depth += 1;
         let around = std::mem::take(&mut self.written);
         let value = self.value(scope, expr);

@@ -1,0 +1,93 @@
+//! Computed instances with an `if`, where something is asked of them.
+//!
+//! What a computed instance stands for is known from the description, and
+//! what is asked of it is asked of that: a member of a structure, an element
+//! of an array, a method. Its `if` counts all the same: where it says no,
+//! Kaitai has nothing, and anything asked of nothing is an error. So the
+//! `if` of each instance that an expression is found through is demanded
+//! where the expression is worked out: where one says no, there is no
+//! match. This is stricter than a field that was not read, of which
+//! anything is 0.
+//!
+//! Bytes and strings are compared all the same: those whose `if` says no are
+//! equal to nothing, as those that were not read. The languages of Kaitai do
+//! not agree there: some say that they are not equal, others stop.
+//!
+//! A list of lists is made with one that is not there as well as with the
+//! others: that one is nowhere, which is no fault until it is asked for or
+//! handed.
+//!
+//! A computed instance that is a number is one whatever its `if` says,
+//! where it is named and nothing is asked of it.
+
+use crate::expr::Expr;
+use crate::plan::Num;
+
+use super::Lowerer;
+use super::compared::{BEGIN, BYTES};
+use super::instances::circular;
+use super::lists_handed::HANDED;
+use super::paths::WHICH;
+use super::scope::Scope;
+use super::sides::{bottom, computed, under};
+use super::strings::ALIASES;
+use super::values::IN_UTF8;
+
+impl Lowerer<'_> {
+    /// Demands the `if` of each computed instance that a member, an element
+    /// or a method is found through. Gives why it cannot be, for one whose
+    /// `if` asks for the instance itself.
+    pub(super) fn found_through(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+    ) -> Result<(), &'static str> {
+        if under(expr).is_none() || is_compared(expr) {
+            return Ok(());
+        }
+        let ty = self.nodes[scope.ty].ty;
+        let mut from = bottom(expr);
+        for _ in 0..=ALIASES {
+            let Expr::Name(name) = from else { break };
+            let Some((value, cond)) = computed(ty, name) else {
+                break;
+            };
+            if let Some(cond) = cond {
+                let holds = self.its_if(scope, name, cond)?;
+                scope.demand(holds, Vec::new());
+            }
+            from = bottom(value);
+        }
+        Ok(())
+    }
+
+    /// The `if` of an instance. Gives why it cannot be worked out, for one
+    /// that asks for the instance itself.
+    pub(super) fn its_if(
+        &mut self,
+        scope: &mut Scope,
+        id: &str,
+        cond: &Expr,
+    ) -> Result<Num, &'static str> {
+        if let Some(construct) = circular(&scope.expanding, id) {
+            return Err(construct);
+        }
+        scope.expanding.push(id.to_string());
+        let holds = self.num(scope, cond);
+        scope.expanding.pop();
+        Ok(holds)
+    }
+}
+
+/// Whether an expression asks what a comparison needs of bytes or of a
+/// string that is named, which constant it is or where it is, or where a
+/// list is that is handed. One that is not there has an answer: it is none
+/// of them, and is nowhere.
+fn is_compared(expr: &Expr) -> bool {
+    let named = |of: &Expr| match of {
+        Expr::Member(of, name) if name == IN_UTF8 => matches!(**of, Expr::Name(_)),
+        _ => matches!(of, Expr::Name(_)),
+    };
+    let asked = |name: &str| matches!(name, WHICH | BEGIN | BYTES | HANDED);
+    matches!(expr, Expr::Member(of, name) if asked(name) && named(of))
+}

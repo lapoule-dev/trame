@@ -1940,6 +1940,16 @@ const WHOLES: &[Whole] = &[
         given: ("w", r#""79""#),
     },
     Whole {
+        name: "structure under an if",
+        seq: "
+  - {id: l, type: lw}
+  - {id: w, size: o.x - 121}
+",
+        types: "  lw: {seq: [{id: x, type: u1}]}\n",
+        instances: "  o: {value: l, if: l.x > 0}\n",
+        given: ("w", r#""79""#),
+    },
+    Whole {
         name: "place as a key",
         seq: "
   - {id: w, size: 1, process: xor(at)}
