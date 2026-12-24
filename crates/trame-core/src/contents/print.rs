@@ -198,8 +198,30 @@ impl Write for Count {
 impl Item<'_> {
     /// How many bytes it is written with, as JSON.
     pub(crate) fn written(self) -> usize {
+        if let super::Kind::Int(number) = self.kind() {
+            let digits = 1 + number.unsigned_abs().checked_ilog10().unwrap_or(0);
+            return digits as usize + usize::from(number < 0);
+        }
         let mut count = Count(0);
         print(&mut count, self, Style::Json).expect("counting takes it all");
         count.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::contents::{Builder, Item};
+
+    #[test]
+    fn a_number_is_as_long_as_it_is_written() {
+        let powers = (0..38).map(|power| 10i128.pow(power));
+        let edges = [0, i128::MAX, i128::MIN, i64::MAX.into(), i64::MIN.into()];
+        for number in powers.flat_map(|one| [one, one - 1, -one]).chain(edges) {
+            let mut to = Builder::default();
+            to.int(number);
+            let values = to.finish();
+            let item: Item = values.root();
+            assert_eq!(item.written(), number.to_string().len(), "{number}");
+        }
     }
 }

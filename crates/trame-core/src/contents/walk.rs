@@ -18,8 +18,8 @@ use std::sync::Arc;
 use super::mean::{constant, number};
 use super::{Builder, Contents, Item, Opened};
 use crate::computed::{
-    At, FIRST, Known, Seen, Spans, TooMuch, Uncomputed, Values, brief, deeper, most_work,
-    of_the_file, same,
+    At, FIRST, Known, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief, deeper,
+    most_work, of_the_file, same,
 };
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
@@ -195,6 +195,9 @@ impl<'a> Turns<'a> {
 enum Entered {
     /// It was not: nothing in it is known to need it.
     No,
+    /// It was not: it is of this type, and what that computes is worked out
+    /// from its own fields when it is closed.
+    Alone(usize),
     /// It was, and it computes nothing.
     Quiet,
     /// It was, and its instances are worked out when it is closed.
@@ -348,9 +351,15 @@ fn part<'a>(
 /// What works out the computed instances while the data is read.
 struct Computing<'a> {
     values: Values<'a, Spans<'a>>,
+    lowered: &'a Lowered,
+    run: Recorded<'a>,
     uncomputed: Vec<Uncomputed>,
     /// Where those are that are told once for all the structures of a type.
     told: HashMap<String, usize>,
+    /// What the instances of the structure that is being closed are worth,
+    /// as far as that is quickly known.
+    quick: Vec<Quick>,
+    scratch: Scratch,
     /// How many steps each value takes, once it is worked out.
     size: fn(Item) -> usize,
 }
@@ -417,7 +426,7 @@ fn walk<'a>(
         && at != FIRST
         && !open[above].still
     {
-        computing.enter(lowered, parsed, &mut open);
+        computing.enter(&mut open);
     }
     let mut index = at as usize;
     while open.len() > above
@@ -580,10 +589,14 @@ fn walk<'a>(
         let this = opened(&mut to, lowered, parsed, aside, this)?;
         open.push(this);
         index += 1;
+        let last = open.len() - 1;
         if let Some(computing) = &mut computing
             && holds == Holds::Named
         {
-            computing.enter(lowered, parsed, &mut open);
+            match computing.values.alone(index as At) {
+                Some(ty) => open[last].entered = Entered::Alone(ty),
+                None => computing.enter(&mut open),
+            }
         }
     }
     Ok(to.finish())
@@ -839,16 +852,12 @@ fn close<'a>(
     open: &mut Vec<Open>,
     computing: &mut Option<&mut Computing<'a>>,
 ) -> Result<(), Wrong> {
-    let Some(mut last) = open.pop() else {
+    if let Some(computing) = computing {
+        computing.members(to, open);
+    }
+    let Some(last) = open.pop() else {
         return Ok(());
     };
-    if let Some(computing) = computing
-        && last.entered == Entered::Computes
-        && last.holds == Holds::Named
-        && !last.still
-    {
-        computing.members(to, &mut last);
-    }
     to.put_last(last.later);
     let count = match last.holds {
         Holds::One if last.count != 1 => return Err(Wrong::Malformed("not one value")),
@@ -1054,21 +1063,27 @@ impl<'a> Computing<'a> {
         let spans = Spans::of(lowered, run, input, Arc::clone(known));
         Computing {
             values: Values::new(library, Arc::clone(known), spans, &lowered.unread, steps),
+            lowered,
+            run,
             uncomputed: Vec::new(),
             told: HashMap::new(),
+            quick: Vec::new(),
+            scratch: Scratch::default(),
             size: |item| item.written(),
         }
     }
 
     /// Says what the structure that was just opened is, when it may compute
     /// something, and first what holds it.
-    fn enter(&mut self, lowered: &Lowered, parsed: Recorded, open: &mut [Open]) {
+    fn enter(&mut self, open: &mut [Open]) {
+        let (lowered, parsed) = (self.lowered, self.run);
         let last = open.len() - 1;
         if self.values.computes_nothing(open[last].at) {
             return;
         }
         // What holds the last that was entered was too.
-        let entered = |one: &Open| !one.array() && one.entered != Entered::No;
+        let not = |one: &Open| matches!(one.entered, Entered::No | Entered::Alone(_));
+        let entered = |one: &Open| !one.array() && !not(one);
         let from = open.iter().rposition(entered).map_or(0, |at| at + 1);
         for this in from..open.len() {
             if open[this].array() {
@@ -1114,12 +1129,46 @@ impl<'a> Computing<'a> {
 
     /// The computed instances of a structure that is being closed, as its
     /// members that come after the others.
-    fn members(&mut self, to: &mut Builder<'a>, last: &mut Open) {
-        for &index in self.values.computed_of(last.at).iter() {
+    fn members(&mut self, to: &mut Builder<'a>, open: &mut [Open]) {
+        let Some(last) = open.last_mut() else {
+            return;
+        };
+        if last.holds != Holds::Named || last.still {
+            return;
+        }
+        let ty = match last.entered {
+            Entered::Computes => self.values.type_of(last.at),
+            Entered::Alone(ty) => ty,
+            Entered::No | Entered::Quiet | Entered::Failed => return,
+        };
+        let computed = self.values.computed_of(ty);
+        self.values
+            .quickly(last.at, ty, &mut self.scratch, &mut self.quick);
+        // What is not quickly known needs all that is around it.
+        if matches!(last.entered, Entered::Alone(_))
+            && computed
+                .iter()
+                .any(|index| self.quick[*index] == Quick::Unknown)
+        {
+            self.enter(open);
+        }
+        let Some(last) = open
+            .last_mut()
+            .filter(|last| last.entered != Entered::Failed)
+        else {
+            return;
+        };
+        for &index in computed.iter() {
             let (mark, start) = (to.mark(), to.here());
-            to.str(self.values.name_of(last.at, index));
-            let value = self.values.computed_at(last.at, index);
-            match value.and_then(|value| self.give(to, &value, 0)) {
+            to.str(self.values.name_in(ty, index));
+            let given = match self.quick[index] {
+                Quick::Unknown => {
+                    let value = self.values.computed_at(last.at, index);
+                    value.and_then(|value| self.give(to, &value, 0))
+                }
+                known => self.give_quickly(to, known),
+            };
+            match given {
                 Ok(true) => {
                     last.count += 1;
                     last.later.push((index, start..to.here()));
@@ -1160,6 +1209,18 @@ impl<'a> Computing<'a> {
             why,
             others: 0,
         });
+    }
+
+    fn give_quickly(&self, to: &mut Builder<'a>, value: Quick) -> Result<bool, EvalError> {
+        let start = to.here();
+        match value {
+            Quick::Int(number) => to.int(i128::from(number)),
+            Quick::Float(float) => to.float(float),
+            Quick::Bool(bit) => to.bool(bit),
+            Quick::Nothing | Quick::Unknown => return Ok(false),
+        }
+        self.values.wrote((self.size)(to.item(start)))?;
+        Ok(true)
     }
 
     /// Gives a value that was worked out, in so many lists: `false` for what

@@ -5,6 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use super::names::Member;
+use super::quick::{Numbers, Quick, Scratch};
 use super::{At, Evaluated, Handle, Held, Holding, Source, Spans, Values, unsupported};
 use crate::expr::{EvalError, Value};
 use crate::found::Found;
@@ -185,10 +186,9 @@ impl<'a> Values<'a, Spans<'a>> {
         }
     }
 
-    /// The computed instances of a structure that was entered, by their
-    /// places among those of its type.
-    pub(crate) fn computed_of(&self, at: At) -> Rc<[usize]> {
-        let ty = self.structure(at).ty;
+    /// The computed instances of a type, by their places among those that it
+    /// has.
+    pub(crate) fn computed_of(&self, ty: usize) -> Rc<[usize]> {
         let new = || {
             let instances = self.ty(ty).instances.iter().enumerate();
             let computed =
@@ -198,9 +198,45 @@ impl<'a> Values<'a, Spans<'a>> {
         Rc::clone(self.of_types.borrow_mut().entry(ty).or_insert_with(new))
     }
 
+    /// The type of a structure, when what it computes needs nothing but its
+    /// own fields: it is not to be entered for that.
+    pub(crate) fn alone(&self, at: At) -> Option<usize> {
+        let Some(Held::Structure(Some(ty))) = self.source.held(at) else {
+            return None;
+        };
+        self.numbers(ty).filter(|numbers| numbers.alone).map(|_| ty)
+    }
+
+    /// The type of a structure that was entered.
+    pub(crate) fn type_of(&self, at: At) -> usize {
+        self.structure(at).ty
+    }
+
+    fn numbers(&self, ty: usize) -> Option<&Numbers> {
+        let numbers = self.known.numbers(ty, || Numbers::of(self, ty));
+        (!numbers.is_empty() && !self.known.by_name()).then_some(numbers)
+    }
+
+    /// What the instances of a structure of this type are worth, by their
+    /// places among those of the type, as far as that is quickly known.
+    pub(crate) fn quickly(&self, at: At, ty: usize, scratch: &mut Scratch, to: &mut Vec<Quick>) {
+        to.clear();
+        to.resize(self.ty(ty).instances.len(), Quick::Unknown);
+        if let Some(numbers) = self.numbers(ty)
+            && self.spend(numbers.steps).is_ok()
+        {
+            numbers.run(self, at, scratch, to);
+        }
+    }
+
+    /// The name of an instance of a type.
+    pub(crate) fn name_in(&self, ty: usize, index: usize) -> &'a str {
+        &self.ty(ty).instances[index].id
+    }
+
     /// The name of an instance of a structure that was entered.
     pub(crate) fn name_of(&self, at: At, index: usize) -> &'a str {
-        &self.ty(self.structure(at).ty).instances[index].id
+        self.name_in(self.structure(at).ty, index)
     }
 
     /// The same, after that of its type: `type/instance`.

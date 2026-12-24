@@ -89,7 +89,8 @@ pub fn read(source: &str, input: &[u8]) -> String {
 
 /// The data of a file read with these functions, and what the description
 /// computes from it: `None` when it is no match, and why the run gave up in
-/// place of the data when it did.
+/// place of the data when it did. The numbers it computes are those that the
+/// evaluator gives, name by name.
 pub fn written(
     library: &Library,
     lowered: &Lowered,
@@ -106,11 +107,16 @@ pub fn written(
             return Ok(Some(Written { json, uncomputed }));
         }
     };
-    let Some(known) = Known::of(library, lowered).map(Arc::new) else {
+    let Some(known) = Known::of(library, lowered) else {
         let (json, uncomputed) = (json(lowered, &parsed, input)?, Vec::new());
         return Ok(Some(Written { json, uncomputed }));
     };
-    with_computed((library, &known), lowered, &parsed, input).map(Some)
+    let [quickly, by_name] = [known.clone(), known.by_name_only()]
+        .map(|known| with_computed((library, &Arc::new(known)), lowered, &parsed, input));
+    if let (Ok(quickly), Ok(by_name)) = (&quickly, &by_name) {
+        assert_eq!(quickly, by_name);
+    }
+    quickly.map(Some)
 }
 
 /// The same as text, for a description that asks for no instance in vain:

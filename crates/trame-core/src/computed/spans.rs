@@ -135,6 +135,18 @@ impl<'r> Spans<'r> {
         })
     }
 
+    /// The same, each with its field.
+    pub(super) fn of_structure(&self, at: At) -> impl Iterator<Item = (At, &'r Span)> {
+        let field = |at| Some((at, self.span(at)?));
+        self.held_by(at).filter_map(field)
+    }
+
+    /// An element of an array of which none holds a field.
+    pub(super) fn leaf(&self, array: At, index: usize) -> Option<At> {
+        let inside = self.span(array)?.inside as usize;
+        (index < inside).then(|| array + 1 + index as At)
+    }
+
     fn elements(&self, array: At) -> Rc<Elements> {
         if let Some(known) = self.elements.borrow().get(&array) {
             return Rc::clone(known);

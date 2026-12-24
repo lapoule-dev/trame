@@ -63,11 +63,13 @@ use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type,
 mod loose;
 mod names;
 mod places;
+mod quick;
 mod spans;
 mod streams;
 mod told;
 
 pub use names::Known;
+pub(crate) use quick::{Quick, Scratch};
 pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Seen, brief, of_the_file};
