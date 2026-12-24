@@ -87,6 +87,11 @@ pub(super) struct Again {
     pub(super) kind: Option<usize>,
     /// Whether it depends on the element before it.
     pub(super) chained: bool,
+    /// The types that its reading is written to call so far.
+    pub(super) called: Vec<usize>,
+    /// Whether one of them was asked for more of the element before once it
+    /// was written: it does not give that.
+    pub(super) missed: bool,
 }
 
 impl Again {
@@ -567,6 +572,7 @@ impl<'a> Lowerer<'a> {
             let kept = scope.borrow_for_long();
             let again = scope.again.as_mut().expect("an element read again");
             again.members.push((member.clone(), kept));
+            again.missed |= again.called.contains(&member.0);
             kept
         })
     }
@@ -638,6 +644,8 @@ impl<'a> Lowerer<'a> {
             held,
             kind: kind.map(|(kind, _)| kind),
             chained: false,
+            called: Vec::new(),
+            missed: false,
         };
         // The stream an instance is read in, as it is named here.
         let ty = self.nodes[array.owner].ty;
@@ -740,13 +748,38 @@ impl<'a> Lowerer<'a> {
 
     /// What reads one element again, the slot that counts the elements when
     /// it is needed, and whether an element depends on the one before it.
+    ///
+    /// A type may be written before another of the same choice asks it for
+    /// more of the element before: the element is then written again, now
+    /// that this is known. Each time adds a value to those asked, which are
+    /// values that the types give back.
     fn element_again(
+        &mut self,
+        scope: &mut Scope,
+        attr: &'a Attr,
+        mut again: Again,
+        stream: Option<Num>,
+    ) -> (Vec<Op>, Option<usize>, bool) {
+        loop {
+            let (ops, round, mut written) =
+                self.element_written(scope, attr, again, stream.clone());
+            if !std::mem::take(&mut written.missed) {
+                return (ops, round, written.chained);
+            }
+            written.called.clear();
+            again = written;
+        }
+    }
+
+    /// The same with what is asked of the element before as far as it is
+    /// known, and what is known of it then.
+    fn element_written(
         &mut self,
         scope: &mut Scope,
         attr: &'a Attr,
         again: Again,
         stream: Option<Num>,
-    ) -> (Vec<Op>, Option<usize>, bool) {
+    ) -> (Vec<Op>, Option<usize>, Again) {
         let name = self.name_at(again.owner, again.field);
         let after = self.nodes[again.owner].ty.seq.len();
         // The order of a type may be computed by one around it: it is known
@@ -792,8 +825,8 @@ impl<'a> Lowerer<'a> {
         let index = std::mem::replace(&mut scope.index, outer_index);
         (scope.taken, scope.past, scope.step) = (taken, past, step);
         scope.swap(&mut frame);
-        let chained = again.is_some_and(|again| again.chained);
-        (ops, index.flatten(), chained)
+        let again = again.expect("an element read again");
+        (ops, index.flatten(), again)
     }
 
     /// Refuses an element that is read again by the rule of a structure
