@@ -168,6 +168,10 @@ pub(super) struct Later {
     /// is so far, by a structure that is still reading it: as the type and
     /// the value it writes.
     varies: BTreeSet<(usize, String)>,
+    /// The computed instances that a rule works out once and keeps, where
+    /// the first to name one does not need it at once: as the type and the
+    /// number of the instance in it.
+    kept: BTreeSet<(usize, usize)>,
     /// The types that are told when they are read for their values alone,
     /// besides those that read themselves ahead: an element that would be
     /// read again without end, whoever asks for it, and those between, and
@@ -206,18 +210,19 @@ impl Lowerer<'_> {
     /// nothing names from where it counts, nor in a value handed to a rule
     /// that does not use it where its own sequence is read.
     fn when(&self, scope: &Scope) -> When {
+        let named = |index: usize| match (scope.ty, index) {
+            one if self.later.observed.contains(&one) => When::Now,
+            one if self.later.observed_again.contains_key(&one) => When::Again,
+            _ => When::Later,
+        };
+        if let Some(index) = self.worked_out_once(scope) {
+            return named(index);
+        }
         let after = self.nodes[scope.ty].ty.seq.len();
         let instance = scope.reading.and_then(|place| place.checked_sub(after));
         let written = match instance {
-            Some(index) => {
-                let one = (scope.ty, index);
-                match scope.leaving {
-                    false => When::Now,
-                    true if self.later.observed.contains(&one) => When::Now,
-                    true if self.later.observed_again.contains_key(&one) => When::Again,
-                    true => When::Later,
-                }
-            }
+            Some(index) if scope.leaving => named(index),
+            Some(_) => When::Now,
             None if self.later.giving_again.is_some() => When::Again,
             None => When::Now,
         };
@@ -229,14 +234,49 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The computed instance being worked out that the rule keeps, by its
+    /// number in the type: what it needs is needed as soon as anything that
+    /// names it does, whichever is the first to.
+    fn worked_out_once(&self, scope: &Scope) -> Option<usize> {
+        let ty = self.nodes[scope.ty].ty;
+        let mut kept = self
+            .later
+            .kept
+            .range((scope.ty, 0)..=(scope.ty, usize::MAX));
+        kept.next()?;
+        let read = scope.reading.and_then(|at| at.checked_sub(ty.seq.len()));
+        let around = scope.expanding.iter().rev();
+        let around = around.map_while(|id| ty.instances.iter().position(|one| one.id == *id));
+        let mut around = around.take_while(|index| Some(*index) != read);
+        around.find(|index| self.later.kept.contains(&(scope.ty, *index)))
+    }
+
+    /// Says that the rule being written works a computed instance out once,
+    /// for all that name it. Where that is for something needed at once, all
+    /// that it needs is.
+    pub(super) fn keeps(&mut self, scope: &Scope, index: usize) {
+        if !self.now(scope) {
+            self.changed |= self.later.kept.insert((scope.ty, index));
+        }
+    }
+
+    /// Says that an expression names a computed instance, which counts for
+    /// one that the rule keeps.
+    pub(super) fn names_computed(&mut self, scope: &Scope, index: usize) {
+        if self.later.kept.contains(&(scope.ty, index)) {
+            self.names_instance(scope, index);
+        }
+    }
+
     /// The values given back that what is being written is for, where that
     /// is for an element read again.
     fn wanted_for(&self, scope: &Scope) -> BTreeSet<Wanted> {
         let after = self.nodes[scope.ty].ty.seq.len();
         let instance = scope.reading.map(|place| place.checked_sub(after));
-        let known = match instance {
-            None => return BTreeSet::from([self.later.giving_again.clone()]),
-            Some(instance) => instance.filter(|_| scope.leaving),
+        let known = match (self.worked_out_once(scope), instance) {
+            (Some(index), _) => Some(index),
+            (None, None) => return BTreeSet::from([self.later.giving_again.clone()]),
+            (None, Some(instance)) => instance.filter(|_| scope.leaving),
         };
         let known = known.and_then(|index| self.later.observed_again.get(&(scope.ty, index)));
         known.cloned().unwrap_or_else(|| BTreeSet::from([None]))

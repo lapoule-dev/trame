@@ -1048,3 +1048,51 @@ types:
         assert_eq!(all(&data, "x"), vec!["9"; there], "{data}");
     }
 }
+
+#[test]
+fn a_value_that_a_rule_works_out_once_is_worked_out_for_all_that_name_it() {
+    // The sum is made of so many numbers that it is kept: `at` names it
+    // first, and is of no use to who asks an item for the sum, whether or
+    // not something else asks an item for `at`.
+    let twice = |of: String, _| format!("({of} + {of})");
+    let sum = (0..7).fold("(v + _root.k)".to_string(), twice);
+    let source = format!(
+        "
+meta:
+  id: t
+seq:
+  - id: k
+    type: u1
+  - id: items
+    type: item
+    repeat: expr
+    repeat-expr: 3
+  - id: which
+    type: u1
+  - id: x
+    size: items[which].sum / 128
+types:
+  item:
+    seq:
+      - id: v
+        type: u1
+    instances:
+      sum:
+        value: '{sum}'
+      at:
+        pos: sum / 1000
+        type: u1
+"
+    );
+    let both = source.replace(
+        "  - id: x\n",
+        "  - id: y\n    size: items[0].at\n  - id: x\n",
+    );
+    for source in [source, both] {
+        let plan = lowered(&source);
+        for (which, size) in [(0, 2), (1, 4), (2, 3)] {
+            let data = found(&plan, &[1, 1, 3, 2, which, 9, 9, 9, 9, 9]);
+            assert_eq!(all(&data, "x"), ["09".repeat(size)], "{data}");
+        }
+    }
+}
