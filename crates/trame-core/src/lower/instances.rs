@@ -400,6 +400,9 @@ impl Lowerer<'_> {
         };
         let is = |one: &Instance| std::ptr::eq(one, instance);
         let index = self.nodes[scope.ty].ty.instances.iter().position(is);
+        if let Some(index) = index {
+            self.names_computed(scope, index);
+        }
         if let (Some(index), Some(kept)) = (index, scope.held.get(&instance.id))
             && scope.done.contains(&index)
         {
@@ -436,6 +439,9 @@ impl Lowerer<'_> {
             }
             let kept = scope.hold(Some(&instance.id));
             scope.done.extend(index);
+            if let Some(index) = index {
+                self.keeps(scope, index);
+            }
             if let (true, Some(index)) = (scope.tried, index) {
                 self.asked_perhaps(scope, index);
             }
@@ -450,6 +456,7 @@ impl Lowerer<'_> {
         {
             let kept = scope.hold(Some(&instance.id));
             scope.done.insert(index);
+            self.keeps(scope, index);
             scope.first([set(kept, value)]);
             return slot(kept);
         }
