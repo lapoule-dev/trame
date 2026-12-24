@@ -225,8 +225,10 @@ pub(super) fn asked_by_instance(one: &Instance) -> Vec<&Expr> {
 /// The expressions of a field, by when they are worked out.
 #[derive(Default)]
 pub(super) struct Asked<'e> {
-    /// Where the field starts, once.
-    pub once: Vec<&'e Expr>,
+    /// Where the field starts, first: its `if`.
+    pub cond: Option<&'e Expr>,
+    /// Where the field starts, once, when its `if` holds: its count.
+    pub count: Option<&'e Expr>,
     /// Where each element starts.
     pub each: Vec<&'e Expr>,
     /// Once the bytes of each element are read, before what is read in
@@ -234,29 +236,31 @@ pub(super) struct Asked<'e> {
     pub passed: Vec<&'e Expr>,
     /// Once something was read of it, or it is not known when.
     pub after: Vec<&'e Expr>,
-    /// Whether the first of `once` is the condition.
-    has_cond: bool,
 }
 
 impl<'e> Asked<'e> {
     fn all(self) -> Vec<&'e Expr> {
-        [self.once, self.each, self.passed, self.after].concat()
+        self.cond.into_iter().chain(self.once_there()).collect()
     }
 
     /// Those of an instance that are worked out once its stream has moved to
     /// its position: all but the condition, which comes first.
     fn once_there(self) -> Vec<&'e Expr> {
-        let first = usize::from(self.has_cond);
-        [&self.once[first..], &self.each, &self.passed, &self.after].concat()
+        let rest = [self.each, self.passed, self.after];
+        self.count
+            .into_iter()
+            .chain(rest.into_iter().flatten())
+            .collect()
     }
 }
 
 pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
-    let mut asked = Asked::default();
-    asked.once.extend(&attr.cond);
-    asked.has_cond = attr.cond.is_some();
+    let mut asked = Asked {
+        cond: attr.cond.as_ref(),
+        ..Asked::default()
+    };
     match &attr.repeat {
-        Some(Repeat::Times(count)) => asked.once.push(count),
+        Some(Repeat::Times(count)) => asked.count = Some(count),
         Some(Repeat::Until(ended)) => asked.after.push(ended),
         Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
     }

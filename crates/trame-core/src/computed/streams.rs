@@ -435,8 +435,8 @@ impl<'a, S: Source> Values<'a, S> {
                 .iter()
                 .any(|(name, read)| *read && self.known.asked(name).is_some()),
         };
-        let may_ask = |exprs: Vec<&'a Expr>| {
-            let mut asking = exprs;
+        let may_ask = |exprs: &[&'a Expr]| {
+            let mut asking = exprs.to_vec();
             asking.retain(|expr| {
                 let mut asks = false;
                 each_name(expr, &mut |name, _| asks |= naming.contains_key(name));
@@ -449,23 +449,28 @@ impl<'a, S: Source> Values<'a, S> {
         let mut stand = self.enters(spans, at)?;
         for (nth, attr) in ty.seq.iter().enumerate() {
             let asked = asked_by(attr);
-            let (once, each) = (may_ask(asked.once), may_ask(asked.each));
-            let passed = may_ask(asked.passed);
-            if self.any_asks(&once, look, look.place(None, stand))? {
+            let (each, passed) = (may_ask(&asked.each), may_ask(&asked.passed));
+            let cond = may_ask(asked.cond.as_slice());
+            let count = may_ask(asked.count.as_slice());
+            if self.any_asks(&cond, look, look.place(None, stand))? {
                 return stand.told();
             }
             let Some(found) = self.source.member(at, &name_of(ty, nth), None)? else {
                 // It is not there, or its choice took no case.
                 let from = look.place(None, stand);
+                let asking = [&count[..], &each[..]].concat();
                 let chosen = match &attr.cond {
-                    Some(cond) if !each.is_empty() => self.holds(cond, from)?,
+                    Some(cond) if !asking.is_empty() => self.holds(cond, from)?,
                     _ => true,
                 };
-                if chosen && self.any_asks(&each, look, from)? {
+                if chosen && self.any_asks(&asking, look, from)? {
                     return stand.told();
                 }
                 continue;
             };
+            if self.any_asks(&count, look, look.place(None, stand))? {
+                return stand.told();
+            }
             let count = attr.repeat.as_ref().map(|_| self.source.count(found));
             // One by one when what is said of each may ask, and otherwise
             // the last alone.
@@ -509,7 +514,7 @@ impl<'a, S: Source> Values<'a, S> {
             }
             // From here on, it may have been asked for in the middle.
             let structure = matches!(attr.what, What::User { .. } | What::Switch(_));
-            if !may_ask(asked.after).is_empty() || through && structure {
+            if !may_ask(&asked.after).is_empty() || through && structure {
                 return unknown("pos");
             }
         }

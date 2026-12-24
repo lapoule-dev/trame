@@ -878,3 +878,35 @@ instances: {OFF: {value: 'a[1].b'}}
         assert!(data.contains(&named), "{data}");
     }
 }
+
+/// A count is not asked for where the `if` of its field says no: `k` is
+/// what it was for the field after, in the data as in the plan.
+#[test]
+fn a_count_is_not_asked_for_where_its_field_is_not_there() {
+    let fields = [
+        "id: a, type: u1",
+        "id: b, type: u1, if: a == 1, repeat: expr, repeat-expr: k",
+        "id: c, type: u1",
+        "id: d, size: k",
+    ];
+    let description = with(&fields, "instances: {k: {value: _io.pos}}\n");
+    assert_eq!(
+        read(&description, &[0, 1, 2, 3]),
+        r#"{"a":0,"c":1,"d":"0203","k":2}"#
+    );
+    assert_eq!(
+        read(&description, &[1, 1, 2, 3]),
+        r#"{"a":1,"b":[1],"c":2,"d":"03","k":1}"#
+    );
+    // Of a field that is there with no element, the count was asked for.
+    let fields = [
+        "id: b, type: u1, repeat: expr, repeat-expr: k",
+        "id: c, type: u1",
+        "id: d, size: k",
+    ];
+    let description = with(&fields, "instances: {k: {value: _io.pos}}\n");
+    assert_eq!(
+        read(&description, &[1, 2]),
+        r#"{"b":[],"c":1,"d":"","k":0}"#
+    );
+}
