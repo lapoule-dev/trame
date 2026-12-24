@@ -367,7 +367,7 @@ seq:
     type:
       switch-on: kind.to_i
       cases:
-        kind: u1
+        kind.to_i: u1
 ";
     let dir = directory("refused", &[("t.ksy", refused.as_bytes())]);
     let description = dir.join("t.ksy");

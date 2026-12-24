@@ -2,9 +2,9 @@
 //!
 //! ```sh
 //! trame parse [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
-//!             DESCRIPTION FILE...
+//!             [--warnings] DESCRIPTION FILE...
 //! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
-//!             DESCRIPTION FILE...
+//!             [--warnings] DESCRIPTION FILE...
 //! ```
 //!
 //! An import that starts with `/` is looked for in the directories given
@@ -59,6 +59,18 @@
 //! deeper: the file is checked as deep as it ever was, and the line is
 //! then that what was left out is not told, and why.
 //!
+//! A description that means nothing somewhere gives no parser, and standard
+//! error says all that is wrong in it, one line for each, with the way of
+//! keys to it:
+//!
+//! ```text
+//! trame: wrong in the description:
+//!   /formats/png.ksy: line 12: /seq/0/if: a boolean is wanted, and this is a whole number
+//! ```
+//!
+//! With `--warnings`, what is only unusual in it is told too, before any
+//! file is read: a line for each, that says `warning:`. It stops nothing.
+//!
 //! A description may decode bytes with a function that it names and does
 //! not define (`process: nested.custom_fx(7)`). The command has no way to
 //! be given one: it says which are missing, and that the library takes
@@ -82,9 +94,9 @@ use trame_cli::{Engine, Error, LeftOut, Parser, Value};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
-                   [--param NAME=VALUE]... DESCRIPTION FILE...
+                   [--param NAME=VALUE]... [--warnings] DESCRIPTION FILE...
        trame check [--engine NAME] [-I DIR]... [--root DIR]
-                   [--param NAME=VALUE]... DESCRIPTION FILE...
+                   [--param NAME=VALUE]... [--warnings] DESCRIPTION FILE...
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
@@ -94,6 +106,7 @@ check   says whether each file is what the description says
                 the value of a parameter of the first type, once for each:
                 a number, true or false, the name of a value of an enum,
                 bytes in hexadecimal, or a string as it is
+--warnings      say what is unusual in DESCRIPTION and is no fault
 -I DIR          where imports that start with / are looked for before the
                 root, in the order given; an import may be there too
 --root DIR      where imports that start with / are read from, and what
@@ -103,6 +116,7 @@ check   says whether each file is what the description says
 struct Args {
     check: bool,
     engine: Engine,
+    warnings: bool,
     /// The directories given with `-I`, in the order given.
     dirs: Vec<PathBuf>,
     root: Option<PathBuf>,
@@ -120,7 +134,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         _ => return Err(format!("unknown command: {}", command.display())),
     };
     let (mut engine, mut root, mut paths) = (Engine::Tiered, None, Vec::new());
-    let (mut dirs, mut params) = (Vec::new(), Vec::new());
+    let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--engine") => {
@@ -130,6 +144,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             }
             Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
             Some("-I") => dirs.push(given.next().ok_or("-I: no directory")?.into()),
+            Some("--warnings") => warnings = true,
             Some("--param") => {
                 let param = given.next().ok_or("--param: no name")?;
                 let shown = param.display();
@@ -157,6 +172,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     Ok(Args {
         check,
         engine,
+        warnings,
         dirs,
         root,
         params,
@@ -258,6 +274,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.warnings {
+        for warning in parser.warnings() {
+            eprintln!("trame: {warning}");
+        }
+    }
     if !args.check && !parser.unread().is_empty() {
         let unread = parser.unread().join(", ");
         eprintln!("trame: instances read at a position are not printed: {unread}");

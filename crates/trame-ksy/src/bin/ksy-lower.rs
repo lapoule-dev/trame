@@ -2,6 +2,8 @@
 //! lowered and what stood in the way, in Markdown. The directory is also
 //! where imports that start with `/` are read from, after the directories
 //! given with `-I`, in the order they are given ([`trame_ksy::args`]).
+//! One that means nothing somewhere is told among those that are not read
+//! ([`trame_ksy::check`]).
 //! It has no value to give to the parameters of a first type: a description
 //! whose first type has some is told apart from those that are refused.
 //!
@@ -13,7 +15,8 @@ use std::process::ExitCode;
 
 use trame_core::lower::lower;
 use trame_ksy::args::{Given, usage};
-use trame_ksy::load::load_from;
+use trame_ksy::check::check_from;
+use trame_ksy::load::LoadError;
 use trame_ksy::{coverage, gallery};
 
 fn main() -> ExitCode {
@@ -36,7 +39,8 @@ fn main() -> ExitCode {
     let outcomes: Vec<_> = files
         .iter()
         .map(|path| {
-            let outcome = load_from(path, &given.dirs).map(|library| lower(&library));
+            let checked = check_from(path, &given.dirs).map_err(LoadError::from);
+            let outcome = checked.map(|checked| lower(&checked.library));
             (gallery::name(root, path), outcome)
         })
         .collect();

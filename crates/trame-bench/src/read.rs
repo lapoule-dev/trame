@@ -35,6 +35,7 @@ use trame_cli::{Engine, Error, Failed, LeftOut, NotGiven, Parser};
 use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::{Library, known};
 use trame_core::plan;
+use trame_ksy::check::Refused;
 
 use crate::manifest::Entry;
 use crate::store::{self, State};
@@ -411,6 +412,10 @@ fn refusal(descriptions: &Path, error: Error) -> NotRun {
                 Path::new(name.unwrap_or_default())
             });
             NotRun::BadDescription(format!("{}: {}", file.display(), error.error))
+        }
+        Error::Faults { faults, load } => {
+            let all = Refused::Faults { faults, load };
+            refusal(descriptions, Error::Load(all.into()))
         }
         Error::Refused(constructs) => {
             let constructs: BTreeSet<String> =

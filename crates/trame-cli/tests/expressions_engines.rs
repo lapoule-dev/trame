@@ -681,7 +681,6 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
         ("a.as<bytes>.length == 2", "expr/cast to bytes"),
         ("b.as<str>.length == 2", "expr/cast to a string"),
         ("s.as<bytes>.length == 3", "expr/cast to bytes"),
-        ("nope.as<str>.length == 3", "expr/cast to a string"),
         ("c.u.as<u1[]>.size == 1", "expr/cast to an array"),
         ("[].as<bytes>.length == 0", "expr/cast to bytes"),
     ] {
@@ -779,10 +778,14 @@ instances: {v: {value: COND}}
         };
         assert_eq!(agreed(&source, &[2, 3]).as_deref(), Some(data), "{cond}");
     }
-    // One of lists whose items are not of one sort is no constant.
+    // One of lists whose items are not of one sort is no constant. Such a
+    // list has a fault, and no parser is made: a plan does not count on it.
     for cond in ["[[2], ['a']][0][0] == n", "[[2], 3][0][0] == n"] {
-        let why = read(&source.replace("COND", &format!("{cond:?}")), &[2, 3]).unwrap_err();
-        assert!(why.contains("not said by a plan yet"), "{cond}: {why}");
+        let source = source.replace("COND", &format!("{cond:?}"));
+        let why = read(&source, &[2, 3]).unwrap_err();
+        assert!(why.contains("a value is of one kind"), "{cond}: {why}");
+        let library = Library::alone(import(&source).unwrap());
+        assert!(lower(&library).is_err(), "{cond}");
     }
 }
 

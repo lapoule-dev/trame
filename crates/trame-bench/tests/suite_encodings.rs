@@ -183,22 +183,16 @@ fn bytes_that_are_not_text_in_a_code_page_are_a_value_found() {
 
 #[test]
 fn text_in_an_encoding_that_is_not_known_is_still_not_judged() {
-    // An encoding that trame has no table for, a name that Kaitai's suite
-    // makes up, and no encoding at all.
+    // An encoding that trame has no table for, and a name that Kaitai's
+    // suite makes up.
     let description = r#"
 seq:
   - {id: wide, type: str, size: 2, encoding: KOI8-U}
   - {id: odd, type: str, size: 1, encoding: 'SJIS\"x'}
-  - {id: bare, type: str, size: 1}
   - {id: known, type: str, size: 1, encoding: SJIS}
 "#;
-    let said = [
-        ("wide", "\"a\""),
-        ("odd", "\"a\""),
-        ("bare", "\"a\""),
-        ("known", "\"a\""),
-    ];
-    let row = judged("unknown", description, &[0x61, 0, 0x61, 0x61, 0x61], &said);
+    let said = [("wide", "\"a\""), ("odd", "\"a\""), ("known", "\"a\"")];
+    let row = judged("unknown", description, &[0x61, 0, 0x61, 0x61], &said);
     assert_eq!(row.outcome, Outcome::NotJudged, "{row:?}");
     let told: Vec<&str> = row.asserts[..2].iter().map(form).collect();
     let expected = [
@@ -206,7 +200,7 @@ seq:
         "text in SJIS\\\"x, which trame gives as bytes",
     ];
     assert_eq!(told, expected);
-    assert_eq!(row.asserts[3].verdict, Verdict::Holds, "{row:?}");
+    assert_eq!(row.asserts[2].verdict, Verdict::Holds, "{row:?}");
 }
 
 /// Kaitai's own suite, when its submodule is there, read with its gallery

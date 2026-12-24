@@ -285,8 +285,8 @@ crates/
                 found and what the lowering says each field is
     computed    what a description computes from the fields that were
                 found (`value`), for the data and for the judge
-    encoding    text encodings: what a name means, the text that bytes
-                are, the bytes of a text
+    typing      what each value of a library is, and all that is wrong
+                with how it is used, by its place
   trame-codec   byte codecs behind one interface: base64, hex, deflate,
                 zlib, gzip, LZ4, Zstandard; each a proven crate, next to a
                 bench that measures it against what trame wrote
@@ -296,8 +296,9 @@ crates/
                 the only crate with `unsafe`
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports from the
-                directories a command is given (`args`), construct
-                census, coverage reports, the round trip through the
+                directories a command is given (`args`), all that
+                is wrong in a description, by its place (`check`),
+                construct census, coverage reports, the round trip through the
                 store, what the types of descriptions depend on, and the
                 specifications of Kaitai's test suite (`kst`)
   trame-cli     a parser from a description (`Parser`: description, the

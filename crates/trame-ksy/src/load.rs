@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_core::model::Library;
+use trame_core::model::{Library, Type};
 
 use crate::import::{ImportError, import};
 
@@ -45,6 +45,16 @@ pub fn load(file: &Path, root: &Path) -> Result<Library, LoadError> {
 /// it. No import may leave them: whatever is imported, by a path that
 /// starts with `/` or not, is in one of them.
 pub fn load_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Library, LoadError> {
+    walk(file, dirs, |_, source| import(source))
+}
+
+/// The same, with how the text of each file is imported: [`crate::check`]
+/// looks at it on the way.
+pub(crate) fn walk<D: AsRef<Path>>(
+    file: &Path,
+    dirs: &[D],
+    mut import: impl FnMut(&Path, &str) -> Result<Type, ImportError>,
+) -> Result<Library, LoadError> {
     let failed = |file: &Path, construct: &str, msg: String| LoadError {
         file: file.to_path_buf(),
         error: ImportError {
@@ -69,7 +79,7 @@ pub fn load_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Library, Loa
     // while it is walked.
     while let Some(file) = files.get(library.roots.len()).cloned() {
         let source = fs::read_to_string(&file).map_err(|error| unreadable(&file, error))?;
-        let ty = import(&source).map_err(|error| LoadError {
+        let ty = import(&file, &source).map_err(|error| LoadError {
             file: file.clone(),
             error,
         })?;

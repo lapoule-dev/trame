@@ -1,7 +1,8 @@
 //! Imports every `.ksy` file under a directory into the model and prints
 //! what was imported and what was refused, in Markdown. Each description is
 //! read alone: `-I` is taken as the other commands of this crate take it
-//! ([`trame_ksy::args`]), and changes nothing here.
+//! ([`trame_ksy::args`]), and changes nothing here. One that is imported and
+//! that means nothing somewhere is refused too ([`trame_ksy::check`]).
 //!
 //! ```sh
 //! cargo run -p trame-ksy --bin ksy-import -- [-I <directory>]... <directory> [where it came from]
@@ -11,7 +12,8 @@ use std::fs;
 use std::process::ExitCode;
 
 use trame_ksy::args::{Given, usage};
-use trame_ksy::import::{ImportError, import};
+use trame_ksy::check::check_alone;
+use trame_ksy::import::ImportError;
 use trame_ksy::{coverage, gallery};
 
 fn main() -> ExitCode {
@@ -42,7 +44,7 @@ fn main() -> ExitCode {
             let source = fs::read_to_string(path).map_err(unreadable);
             (
                 gallery::name(root, path),
-                source.and_then(|src| import(&src)),
+                source.and_then(|src| check_alone(&src)),
             )
         })
         .collect();
