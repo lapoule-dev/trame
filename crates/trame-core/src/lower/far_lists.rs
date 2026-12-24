@@ -362,7 +362,9 @@ impl Lowerer<'_> {
         let Some(Step::Member(first)) = steps.pop() else {
             return None;
         };
-        if !(sort(what) == Some("a structure") && (seen(first).is_some() || one_type(what))) {
+        if !(sort(what) == Some("a structure")
+            && (seen(first).is_some() || self.type_of(array.owner, what).is_some()))
+        {
             return None;
         }
         let names: Vec<&str> = (steps.iter().rev())
@@ -392,9 +394,4 @@ impl Lowerer<'_> {
         scope.demand(count.above(0), Vec::new());
         value
     }
-}
-
-/// Whether a field reads structures of one type.
-fn one_type(what: &What) -> bool {
-    matches!(what, What::User { .. })
 }

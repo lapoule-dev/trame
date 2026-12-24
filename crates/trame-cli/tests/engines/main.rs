@@ -29,6 +29,7 @@ mod limits;
 mod lists_of_floats;
 mod lists_values;
 mod lost_with_another;
+mod one_type;
 mod outside;
 mod past_the_end;
 mod places;
