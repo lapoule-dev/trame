@@ -63,7 +63,9 @@ pub enum Expr {
     Str(String),
     Bool(bool),
     Name(String),
-    /// `path::to::enum::label`
+    /// `path::to::enum::label`. The path starts with an empty name when it
+    /// is written with a leading `::`: the types it goes through are then
+    /// looked for from the first type of the description.
     EnumLit {
         path: Vec<String>,
         label: String,
@@ -77,9 +79,10 @@ pub enum Expr {
     /// `base.name(args)`
     Call(Box<Expr>, String, Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
-    /// `base.as<type>`
+    /// `base.as<type>`. The type is kept as it is written: a leading `::`
+    /// says that it is looked for from the first type of the description.
     Cast(Box<Expr>, String),
-    /// `sizeof<type>` or `bitsizeof<type>`
+    /// `sizeof<type>` or `bitsizeof<type>`, with the type as in a cast.
     SizeOf {
         ty: String,
         bits: bool,
@@ -118,6 +121,8 @@ impl fmt::Display for Expr {
                 f.write_str("\"")
             }
             Expr::Bool(v) => write!(f, "{v}"),
+            // On its own it would be the operator, whatever follows.
+            Expr::Name(n) if n == "not" => f.write_str("(not)"),
             Expr::Name(n) => f.write_str(n),
             Expr::EnumLit { path, label } => write!(f, "{}::{label}", path.join("::")),
             Expr::Array(items) => {

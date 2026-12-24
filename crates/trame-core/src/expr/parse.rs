@@ -2,7 +2,7 @@ use std::fmt;
 
 use super::MAX_DEPTH;
 use super::ast::{BinOp, Expr, UnOp, add_text};
-use super::lex::{Tok, lex};
+use super::lex::{Words, err};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -29,17 +29,19 @@ const MAX_NESTING: usize = 32;
 
 /// Parses an expression. A leading `-` on a number literal is part of the
 /// literal: `-5` is `Int(-5)`.
+///
+/// What is read is what the grammar of Kaitai Struct says, and no more.
+/// `not`, `and` and `or` are names like others where no operator may stand:
+/// `(not)`, `a and or`.
 pub fn parse(src: &str) -> Result<Expr, ParseError> {
     let mut p = Parser {
-        toks: lex(src)?,
-        at: 0,
-        end: src.len(),
+        words: Words::new(src)?,
         nesting: 0,
     };
     let node = p.ternary()?;
-    match p.peek() {
-        None => Ok(node.expr),
-        Some(_) => Err(p.error("unexpected token")),
+    match p.words.is_done() {
+        true => Ok(node.expr),
+        false => Err(p.unexpected()),
     }
 }
 
@@ -53,10 +55,8 @@ fn leaf(expr: Expr) -> Node {
     Node { expr, depth: 1 }
 }
 
-struct Parser {
-    toks: Vec<(usize, Tok)>,
-    at: usize,
-    end: usize,
+struct Parser<'a> {
+    words: Words<'a>,
     nesting: usize,
 }
 
@@ -69,6 +69,7 @@ const LEVELS: [&[(&str, BinOp)]; 5] = [
     &[("+", BinOp::Add), ("-", BinOp::Sub)],
 ];
 const TERM: &[(&str, BinOp)] = &[("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Rem)];
+/// Longest first: `<=` is not `<`.
 const COMPARE: &[(&str, BinOp)] = &[
     ("==", BinOp::Eq),
     ("!=", BinOp::Ne),
@@ -78,58 +79,68 @@ const COMPARE: &[(&str, BinOp)] = &[
     (">", BinOp::Gt),
 ];
 
-impl Parser {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.at).map(|(_, t)| t)
+/// The type written between `<` and `>`, taken when it is all there:
+/// `<path::to::type>`, `<::type>` or `<type[]>`, as it is stored.
+pub(super) fn type_arg(words: &mut Words) -> Option<String> {
+    let mut after = *words;
+    if !after.eat("<") {
+        return None;
     }
+    let mut ty = String::new();
+    if after.eat("::") {
+        ty.push_str("::");
+    }
+    ty.push_str(after.eat_name()?);
+    while after.eat("::") {
+        ty.push_str("::");
+        ty.push_str(after.eat_name()?);
+    }
+    if after.eat("[") {
+        after.eat("]").then_some(())?;
+        ty.push_str("[]");
+    }
+    after.eat(">").then_some(())?;
+    *words = after;
+    Some(ty)
+}
 
+/// The value of an enum whose name was read: the names written one after
+/// another, two at least, and whether `::` was written before them.
+///
+/// The names before the last two are those of types, the first of them
+/// looked for from where the expression is, or from the top of the
+/// description after a leading `::`. The path then starts with an empty
+/// name. With no type to look for, a leading `::` says nothing.
+pub(super) fn enum_literal(top: bool, mut names: Vec<String>) -> Option<Expr> {
+    let label = names.pop().filter(|_| !names.is_empty())?;
+    if top && names.len() > 1 {
+        names.insert(0, String::new());
+    }
+    Some(Expr::EnumLit { path: names, label })
+}
+
+impl Parser<'_> {
     fn error(&self, msg: &str) -> ParseError {
-        let pos = self.toks.get(self.at).map_or(self.end, |(pos, _)| *pos);
-        ParseError {
-            pos,
-            msg: msg.to_string(),
-        }
+        err(self.words.at(), msg)
     }
 
-    fn eat_op(&mut self, op: &str) -> bool {
-        let hit = matches!(self.peek(), Some(Tok::Op(o)) if *o == op);
-        self.at += usize::from(hit);
-        hit
+    fn unexpected(&self) -> ParseError {
+        self.error(match self.words.next() {
+            None => "unexpected end of expression",
+            Some(_) => "unexpected token",
+        })
     }
 
-    fn eat_word(&mut self, word: &str) -> bool {
-        let hit = matches!(self.peek(), Some(Tok::Ident(w)) if w == word);
-        self.at += usize::from(hit);
-        hit
-    }
-
-    fn expect_op(&mut self, op: &str) -> Result<(), ParseError> {
-        if self.eat_op(op) {
-            Ok(())
-        } else {
-            Err(self.error(&format!("expected `{op}`")))
-        }
-    }
-
-    fn ident(&mut self) -> Result<String, ParseError> {
-        match self.peek() {
-            Some(Tok::Ident(name)) => {
-                let name = name.clone();
-                self.at += 1;
-                Ok(name)
-            }
-            _ => Err(self.error("expected a name")),
+    fn expect(&mut self, sign: &str) -> Result<(), ParseError> {
+        match self.words.eat(sign) {
+            true => Ok(()),
+            false => Err(self.error(&format!("expected `{sign}`"))),
         }
     }
 
     fn one_of(&mut self, ops: &[(&str, BinOp)]) -> Option<BinOp> {
-        let found = ops
-            .iter()
-            .find(|(sym, _)| matches!(self.peek(), Some(Tok::Op(o)) if o == sym));
-        found.map(|(_, op)| {
-            self.at += 1;
-            *op
-        })
+        let found = ops.iter().find(|(sign, _)| self.words.eat(sign));
+        found.map(|(_, op)| *op)
     }
 
     /// Runs `f` one nesting level down.
@@ -167,11 +178,11 @@ impl Parser {
     fn ternary(&mut self) -> Result<Node, ParseError> {
         self.nested(|p| {
             let cond = p.or()?;
-            if !p.eat_op("?") {
+            if !p.words.eat("?") {
                 return Ok(cond);
             }
             let then = p.ternary()?;
-            p.expect_op(":")?;
+            p.expect(":")?;
             let other = p.ternary()?;
             let below = cond.depth.max(then.depth).max(other.depth);
             let expr = Expr::Ternary(
@@ -185,7 +196,7 @@ impl Parser {
 
     fn or(&mut self) -> Result<Node, ParseError> {
         let mut left = self.and()?;
-        while self.eat_word("or") {
+        while self.words.eat_word("or") {
             let right = self.and()?;
             left = self.binary_node(BinOp::Or, left, right)?;
         }
@@ -194,7 +205,7 @@ impl Parser {
 
     fn and(&mut self) -> Result<Node, ParseError> {
         let mut left = self.not()?;
-        while self.eat_word("and") {
+        while self.words.eat_word("and") {
             let right = self.not()?;
             left = self.binary_node(BinOp::And, left, right)?;
         }
@@ -202,7 +213,7 @@ impl Parser {
     }
 
     fn not(&mut self) -> Result<Node, ParseError> {
-        if self.eat_word("not") {
+        if self.eat_not() {
             let inner = self.nested(Self::not)?;
             return self.node(inner.depth, Expr::Unary(UnOp::Not, Box::new(inner.expr)));
         }
@@ -215,6 +226,28 @@ impl Parser {
             }
             None => Ok(left),
         }
+    }
+
+    /// Takes `not` where it is the operator: when what may start a value
+    /// follows it. It is a name otherwise.
+    fn eat_not(&mut self) -> bool {
+        let mut after = self.words;
+        let found = after.eat_word("not") && {
+            let mut value = after;
+            match after.next() {
+                Some(b'\'' | b'"' | b'(' | b'[' | b'+' | b'-' | b'~') => true,
+                // One name after `::` is no value.
+                Some(b':') => {
+                    let named = value.eat("::") && value.eat_name().is_some();
+                    named && value.eat("::") && value.name().is_some()
+                }
+                _ => after.name().is_some() || after.is_number(),
+            }
+        };
+        if found {
+            self.words = after;
+        }
+        found
     }
 
     fn binary(&mut self, level: usize) -> Result<Node, ParseError> {
@@ -236,11 +269,11 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Node, ParseError> {
-        let op = if self.eat_op("-") {
+        let op = if self.words.eat("-") {
             UnOp::Neg
-        } else if self.eat_op("~") {
+        } else if self.words.eat("~") {
             UnOp::BitNot
-        } else if self.eat_op("+") {
+        } else if self.words.eat("+") {
             return self.nested(Self::unary);
         } else {
             return self.postfix();
@@ -259,21 +292,27 @@ impl Parser {
     fn postfix(&mut self) -> Result<Node, ParseError> {
         let mut e = self.atom()?;
         loop {
-            if self.eat_op(".") {
-                let name = self.ident()?;
+            if self.words.eat(".") {
+                let name = self.words.eat_name();
+                let name = name.ok_or_else(|| self.error("expected a name"))?;
+                // `x.as < y` compares a member.
+                let cast = (name == "as").then(|| type_arg(&mut self.words));
                 let base = Box::new(e.expr);
-                e = if name == "as" && matches!(self.peek(), Some(Tok::Op("<"))) {
-                    let ty = self.type_arg()?;
-                    self.node(e.depth, Expr::Cast(base, ty))?
-                } else if self.eat_op("(") {
-                    let (args, below) = self.list(")")?;
-                    self.node(e.depth.max(below), Expr::Call(base, name, args))?
-                } else {
-                    self.node(e.depth, Expr::Member(base, name))?
+                e = match cast.flatten() {
+                    Some(ty) => self.node(e.depth, Expr::Cast(base, ty))?,
+                    None => self.node(e.depth, Expr::Member(base, name.to_string()))?,
                 };
-            } else if self.eat_op("[") {
+            } else if matches!(e.expr, Expr::Member(..)) && self.words.eat("(") {
+                let Expr::Member(base, name) = e.expr else {
+                    unreachable!("looked at above");
+                };
+                let (args, below) = self.list(")")?;
+                // The member was one level above its base, as the call is.
+                let below = below.max(e.depth - 1);
+                e = self.node(below, Expr::Call(base, name, args))?;
+            } else if self.words.eat("[") {
                 let index = self.ternary()?;
-                self.expect_op("]")?;
+                self.expect("]")?;
                 let below = e.depth.max(index.depth);
                 e = self.node(below, Expr::Index(Box::new(e.expr), Box::new(index.expr)))?;
             } else {
@@ -282,126 +321,103 @@ impl Parser {
         }
     }
 
-    /// `<path::to::type>` or `<type[]>`, kept as text.
-    fn type_arg(&mut self) -> Result<String, ParseError> {
-        self.expect_op("<")?;
-        let mut ty = self.ident()?;
-        while self.eat_op("::") {
-            ty.push_str("::");
-            ty.push_str(&self.ident()?);
-        }
-        if self.eat_op("[") {
-            self.expect_op("]")?;
-            ty.push_str("[]");
-        }
-        self.expect_op(">")?;
-        Ok(ty)
-    }
-
     /// Comma-separated expressions up to `close`, which is consumed. A comma
-    /// may follow the last item. Also returns the depth of the deepest item.
+    /// may follow the last item of an array, not the last argument of a
+    /// call. Also returns the depth of the deepest item.
     fn list(&mut self, close: &str) -> Result<(Vec<Expr>, usize), ParseError> {
         let mut items = Vec::new();
         let mut below = 0;
-        if self.eat_op(close) {
+        if self.words.eat(close) {
             return Ok((items, below));
         }
         loop {
             let item = self.ternary()?;
             below = below.max(item.depth);
             items.push(item.expr);
-            if self.eat_op(close) {
+            if self.words.eat(close) {
                 return Ok((items, below));
             }
-            self.expect_op(",")?;
-            if self.eat_op(close) {
+            self.expect(",")?;
+            if close == "]" && self.words.eat(close) {
                 return Ok((items, below));
             }
         }
     }
 
     fn atom(&mut self) -> Result<Node, ParseError> {
-        let Some(tok) = self.peek().cloned() else {
-            return Err(self.error("unexpected end of expression"));
+        if self.words.is_number() {
+            return self.words.number().map(leaf);
+        }
+        if let Some(text) = self.words.strings()? {
+            return Ok(leaf(Expr::Str(text)));
+        }
+        if self.words.eat("(") {
+            let e = self.ternary()?;
+            self.expect(")")?;
+            return Ok(e);
+        }
+        if self.words.eat("[") {
+            let (items, below) = self.list("]")?;
+            return self.node(below, Expr::Array(items));
+        }
+        let start = self.words.at();
+        if self.words.eat_values_string() {
+            return self.interp(start);
+        }
+        let top = self.words.eat("::");
+        let Some(name) = self.words.eat_name() else {
+            return Err(self.unexpected());
         };
-        self.at += 1;
-        match tok {
-            Tok::Int(v) => Ok(leaf(Expr::Int(v))),
-            Tok::Float(v) => Ok(leaf(Expr::Float(v))),
-            Tok::Str(s) => Ok(leaf(Expr::Str(s))),
-            Tok::Op("(") => {
-                let e = self.ternary()?;
-                self.expect_op(")")?;
-                Ok(e)
-            }
-            Tok::Op("[") => {
-                let (items, below) = self.list("]")?;
-                self.node(below, Expr::Array(items))
-            }
-            Tok::Ident(name) => {
-                match name.as_str() {
-                    "true" => return Ok(leaf(Expr::Bool(true))),
-                    "false" => return Ok(leaf(Expr::Bool(false))),
-                    "sizeof" | "bitsizeof" if matches!(self.peek(), Some(Tok::Op("<"))) => {
-                        let ty = self.type_arg()?;
-                        return Ok(leaf(Expr::SizeOf {
-                            ty,
-                            bits: name == "bitsizeof",
-                        }));
-                    }
-                    "not" | "and" | "or" => {
-                        self.at -= 1;
-                        return Err(self.error("unexpected keyword"));
-                    }
-                    _ => {}
-                }
-                if !matches!(self.peek(), Some(Tok::Op("::"))) {
-                    return Ok(leaf(Expr::Name(name)));
-                }
-                let mut path = vec![name];
-                while self.eat_op("::") {
-                    path.push(self.ident()?);
-                }
-                let label = path.pop().expect("at least two segments");
-                Ok(leaf(Expr::EnumLit { path, label }))
-            }
-            Tok::Start => self.interp(),
-            // The text and the end of a string follow its start.
-            Tok::Op(_) | Tok::Text(_) | Tok::End => {
-                self.at -= 1;
-                Err(self.error("unexpected token"))
+        if !top {
+            let size = matches!(name, "sizeof" | "bitsizeof");
+            if let Some(ty) = size.then(|| type_arg(&mut self.words)).flatten() {
+                let bits = name == "bitsizeof";
+                return Ok(leaf(Expr::SizeOf { ty, bits }));
             }
         }
+        let mut names = vec![name.to_string()];
+        loop {
+            // `::` goes with the name after it: `a ? b :::c::d` has a `:`.
+            let mut after = self.words;
+            let next = after.eat("::").then(|| after.eat_name()).flatten();
+            let Some(name) = next else { break };
+            names.push(name.to_string());
+            self.words = after;
+        }
+        if names.len() == 1 && !top {
+            return Ok(leaf(match name {
+                "true" => Expr::Bool(true),
+                "false" => Expr::Bool(false),
+                name => Expr::Name(name.to_string()),
+            }));
+        }
+        let literal = enum_literal(top, names);
+        literal.map(leaf).ok_or_else(|| self.error("expected `::`"))
     }
 
-    /// A string with values inside it, after its start: its text and its
-    /// values in turn, up to its end.
-    fn interp(&mut self) -> Result<Node, ParseError> {
+    /// A string with values inside it, after its start at `open`: its text
+    /// and its values in turn, up to its end.
+    fn interp(&mut self, open: usize) -> Result<Node, ParseError> {
         let mut parts = Vec::new();
         let mut below = 0;
         loop {
-            if let Some(Tok::Text(text)) = self.peek() {
-                add_text(&mut parts, text);
-                below = below.max(1);
-                self.at += 1;
-            }
-            if !self.eat_op("{") {
-                break;
+            let mut text = String::new();
+            let value = self.words.values_text(open, &mut text)?;
+            add_text(&mut parts, &text);
+            below = below.max(usize::from(!text.is_empty()));
+            if !value {
+                return self.node(below, Expr::Interp(parts));
             }
             let value = self.ternary()?;
-            self.expect_op("}")?;
+            if !self.words.eat_value_end() {
+                return Err(self.error("expected `}`"));
+            }
             below = below.max(value.depth);
             match value.expr {
                 Expr::Str(text) => add_text(&mut parts, &text),
                 value => parts.push(value),
             }
         }
-        match self.peek() {
-            Some(Tok::End) => self.at += 1,
-            // The lexer ends every string it starts.
-            _ => return Err(self.error("unexpected token")),
-        }
-        self.node(below, Expr::Interp(parts))
     }
 }
 
@@ -448,7 +464,6 @@ mod tests {
         assert_eq!(show("[1, [2, 3], true]"), "[1, [2, 3], true]");
         assert_eq!(show("[]"), "[]");
         assert_eq!(show("[1, [2, 3,], ]"), "[1, [2, 3]]");
-        assert_eq!(show("s.substring(1, 2,)"), "s.substring(1, 2)");
         assert_eq!(show("1500. + x / 2.5e3"), "(1500.0 + (x / 2500.0))");
         // A dot followed by a name is always a member access.
         assert_eq!(show("2.e3"), "2.e3");
@@ -521,11 +536,13 @@ mod tests {
             ("12ab", 0),
             ("0x", 0),
             ("a ? b", 5),
-            ("a and or", 6),
+            ("a and", 5),
             ("x.as<", 5),
             ("[1,", 3),
             ("[,]", 1),
             ("[1,,]", 3),
+            // A list may end with a comma, the arguments of a call may not.
+            ("s.substring(1, 2,)", 17),
             ("1..2", 3),
             ("1 + )", 4),
         ] {

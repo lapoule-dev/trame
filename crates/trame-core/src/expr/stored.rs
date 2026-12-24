@@ -8,28 +8,27 @@
 
 use super::MAX_DEPTH;
 use super::ast::{BinOp, Expr, UnOp, add_text};
-use super::lex::{Tok, lex};
-use super::parse::ParseError;
+use super::lex::{Words, err};
+use super::parse::{ParseError, enum_literal, type_arg};
 
-const BINARY: [BinOp; 18] = [
+/// The operators written with signs, longest first: `<=` is not `<`.
+const SIGNS: [BinOp; 16] = [
+    BinOp::Shl,
+    BinOp::Shr,
+    BinOp::Eq,
+    BinOp::Ne,
+    BinOp::Le,
+    BinOp::Ge,
+    BinOp::Lt,
+    BinOp::Gt,
     BinOp::Add,
     BinOp::Sub,
     BinOp::Mul,
     BinOp::Div,
     BinOp::Rem,
-    BinOp::Shl,
-    BinOp::Shr,
     BinOp::BitAnd,
     BinOp::BitOr,
     BinOp::BitXor,
-    BinOp::Eq,
-    BinOp::Ne,
-    BinOp::Lt,
-    BinOp::Le,
-    BinOp::Gt,
-    BinOp::Ge,
-    BinOp::And,
-    BinOp::Or,
 ];
 
 /// An expression with the depth of its tree.
@@ -49,9 +48,9 @@ enum Open {
     Array(Vec<Expr>, usize),
     Call(Node, String, Vec<Expr>, usize),
     Index(Node),
-    /// A string with values inside it, whose value is being read: its
-    /// parts so far and the depth of the deepest.
-    Interp(Vec<Expr>, usize),
+    /// A string with values inside it, whose value is being read: where it
+    /// starts, its parts so far and the depth of the deepest.
+    Interp(usize, Vec<Expr>, usize),
 }
 
 /// Reads the storage form of an expression: every tree at most [`MAX_DEPTH`]
@@ -59,9 +58,7 @@ enum Open {
 /// read too; whoever needs the one writing of a tree prints it again.
 pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
     let mut reader = Reader {
-        toks: lex(src)?,
-        at: 0,
-        end: src.len(),
+        words: Words::new(src)?,
     };
     let mut open = Vec::new();
     loop {
@@ -72,7 +69,7 @@ pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
         // is a part of. Each turn closes one thing, or leaves to read more.
         loop {
             if reader.eat(".") {
-                let name = reader.ident()?;
+                let name = reader.name()?;
                 if name == "as" && reader.angle_follows() {
                     let ty = reader.type_arg()?;
                     let base = Box::new(node.expr);
@@ -94,9 +91,9 @@ pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
                 break;
             }
             let Some(waiting) = open.pop() else {
-                return match reader.peek() {
-                    None => Ok(node.expr),
-                    Some(_) => Err(reader.error("unexpected token")),
+                return match reader.words.is_done() {
+                    true => Ok(node.expr),
+                    false => Err(reader.error("unexpected token")),
                 };
             };
             match waiting {
@@ -165,14 +162,16 @@ pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
                     let expr = Expr::Index(Box::new(base.expr), Box::new(node.expr));
                     node = reader.node(below, expr)?;
                 }
-                Open::Interp(mut parts, below) => {
-                    reader.expect("}")?;
+                Open::Interp(start, mut parts, below) => {
+                    if !reader.words.eat_value_end() {
+                        return Err(reader.error("expected `}`"));
+                    }
                     let below = below.max(node.depth);
                     match node.expr {
                         Expr::Str(text) => add_text(&mut parts, &text),
                         value => parts.push(value),
                     }
-                    match reader.interp(parts, below, &mut open)? {
+                    match reader.interp(start, parts, below, &mut open)? {
                         Some(whole) => node = whole,
                         None => break,
                     }
@@ -182,87 +181,49 @@ pub fn parse_stored(src: &str) -> Result<Expr, ParseError> {
     }
 }
 
-struct Reader {
-    toks: Vec<(usize, Tok)>,
-    at: usize,
-    end: usize,
+struct Reader<'a> {
+    words: Words<'a>,
 }
 
-impl Reader {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.at).map(|(_, tok)| tok)
-    }
-
-    /// The token `ahead` places after the next one.
-    fn after(&self, ahead: usize) -> Option<&Tok> {
-        self.toks.get(self.at + ahead).map(|(_, tok)| tok)
-    }
-
+impl Reader<'_> {
     fn error(&self, msg: &str) -> ParseError {
-        let pos = self.toks.get(self.at).map_or(self.end, |(pos, _)| *pos);
-        ParseError {
-            pos,
-            msg: msg.to_string(),
-        }
+        err(self.words.at(), msg)
     }
 
-    fn eat(&mut self, op: &str) -> bool {
-        let hit = matches!(self.peek(), Some(Tok::Op(found)) if *found == op);
-        self.at += usize::from(hit);
-        hit
+    fn eat(&mut self, sign: &str) -> bool {
+        self.words.eat(sign)
     }
 
-    fn expect(&mut self, op: &str) -> Result<(), ParseError> {
-        match self.eat(op) {
+    fn expect(&mut self, sign: &str) -> Result<(), ParseError> {
+        match self.eat(sign) {
             true => Ok(()),
-            false => Err(self.error(&format!("expected `{op}`"))),
+            false => Err(self.error(&format!("expected `{sign}`"))),
         }
     }
 
-    fn ident(&mut self) -> Result<String, ParseError> {
-        match self.peek() {
-            Some(Tok::Ident(name)) => {
-                let name = name.clone();
-                self.at += 1;
-                Ok(name)
-            }
-            _ => Err(self.error("expected a name")),
-        }
+    fn name(&mut self) -> Result<String, ParseError> {
+        let name = self.words.eat_name().map(str::to_string);
+        name.ok_or_else(|| self.error("expected a name"))
     }
 
     /// Whether `<` stands against the name just read. A comparison is
     /// written with a space, a type argument without.
     fn angle_follows(&self) -> bool {
-        let Some((pos, Tok::Ident(name))) = self.toks.get(self.at.wrapping_sub(1)) else {
-            return false;
-        };
-        matches!(self.toks.get(self.at), Some((next, Tok::Op("<"))) if *next == pos + name.len())
+        self.words.touch() && self.words.next() == Some(b'<')
     }
 
     fn type_arg(&mut self) -> Result<String, ParseError> {
-        self.expect("<")?;
-        let mut ty = self.ident()?;
-        while self.eat("::") {
-            ty.push_str("::");
-            ty.push_str(&self.ident()?);
-        }
-        if self.eat("[") {
-            self.expect("]")?;
-            ty.push_str("[]");
-        }
-        self.expect(">")?;
-        Ok(ty)
+        type_arg(&mut self.words).ok_or_else(|| self.error("expected a type"))
     }
 
     fn binary(&mut self) -> Result<BinOp, ParseError> {
-        let found = BINARY.into_iter().find(|op| match self.peek() {
-            Some(Tok::Op(written)) => *written == op.symbol(),
-            Some(Tok::Ident(written)) => written == op.symbol(),
-            _ => false,
-        });
-        let op = found.ok_or_else(|| self.error("expected an operator"))?;
-        self.at += 1;
-        Ok(op)
+        let words = [BinOp::And, BinOp::Or];
+        let word = words
+            .into_iter()
+            .find(|op| self.words.eat_word(op.symbol()));
+        let sign = |reader: &mut Self| SIGNS.into_iter().find(|op| reader.eat(op.symbol()));
+        let found = word.or_else(|| sign(self));
+        found.ok_or_else(|| self.error("expected an operator"))
     }
 
     /// A node one level above subtrees whose deepest has depth `below`.
@@ -279,62 +240,37 @@ impl Reader {
     /// The start of an expression: a whole one, or `None` with what it opens
     /// put on `open`.
     fn operand(&mut self, open: &mut Vec<Open>) -> Result<Option<Node>, ParseError> {
-        let Some(tok) = self.peek().cloned() else {
-            return Err(self.error("unexpected end of expression"));
-        };
-        self.at += 1;
-        let leaf = match tok {
-            Tok::Int(value) => Expr::Int(value),
-            Tok::Float(value) => Expr::Float(value),
-            Tok::Str(value) => Expr::Str(value),
-            Tok::Op("-") => {
-                let negated = match self.peek() {
-                    Some(&Tok::Int(value)) => value.checked_neg().map(Expr::Int),
-                    Some(&Tok::Float(value)) => Some(Expr::Float(-value)),
+        let start = self.words.at();
+        let leaf = if self.eat("-") {
+            match self.words.is_number() {
+                true => match self.words.number()? {
+                    Expr::Int(value) => value.checked_neg().map(Expr::Int),
+                    Expr::Float(value) => Some(Expr::Float(-value)),
                     _ => None,
-                };
-                self.at += 1;
-                negated.ok_or_else(|| self.error("expected a number"))?
+                }
+                .ok_or_else(|| self.error("integer out of range"))?,
+                false => return Err(self.error("expected a number")),
             }
-            Tok::Op("(") => {
-                open.push(match self.unary() {
-                    Some(op) => Open::Unary(op),
-                    None => Open::Paren,
-                });
+        } else if self.words.is_number() {
+            self.words.number()?
+        } else if let Some(text) = self.words.strings()? {
+            Expr::Str(text)
+        } else if self.eat("(") {
+            open.push(match self.unary() {
+                Some(op) => Open::Unary(op),
+                None => Open::Paren,
+            });
+            return Ok(None);
+        } else if self.eat("[") {
+            if !self.eat("]") {
+                open.push(Open::Array(Vec::new(), 0));
                 return Ok(None);
             }
-            Tok::Op("[") => {
-                if !self.eat("]") {
-                    open.push(Open::Array(Vec::new(), 0));
-                    return Ok(None);
-                }
-                Expr::Array(Vec::new())
-            }
-            Tok::Ident(name) => match name.as_str() {
-                "true" => Expr::Bool(true),
-                "false" => Expr::Bool(false),
-                "sizeof" | "bitsizeof" if self.angle_follows() => Expr::SizeOf {
-                    ty: self.type_arg()?,
-                    bits: name == "bitsizeof",
-                },
-                _ => {
-                    let mut path = vec![name];
-                    while self.eat("::") {
-                        path.push(self.ident()?);
-                    }
-                    let last = path.pop().expect("at least one segment");
-                    match path.is_empty() {
-                        true => Expr::Name(last),
-                        false => Expr::EnumLit { path, label: last },
-                    }
-                }
-            },
-            Tok::Start => return self.interp(Vec::new(), 0, open),
-            // The text and the end of a string follow its start.
-            Tok::Op(_) | Tok::Text(_) | Tok::End => {
-                self.at -= 1;
-                return Err(self.error("unexpected token"));
-            }
+            Expr::Array(Vec::new())
+        } else if self.words.eat_values_string() {
+            return self.interp(start, Vec::new(), 0, open);
+        } else {
+            self.named()?
         };
         Ok(Some(Node {
             expr: leaf,
@@ -342,51 +278,76 @@ impl Reader {
         }))
     }
 
-    /// Goes on with a string with values inside it, after its start or
-    /// after one of its values: the whole string when it ends there, or
-    /// `None` with the string put on `open` when a value comes first.
+    /// What starts with a name, or with the `::` before one.
+    fn named(&mut self) -> Result<Expr, ParseError> {
+        let top = self.eat("::");
+        if self.words.name().is_none() {
+            return Err(self.error("unexpected token"));
+        }
+        let first = self.name()?;
+        let size = !top && matches!(first.as_str(), "sizeof" | "bitsizeof");
+        if size && self.angle_follows() {
+            let (ty, bits) = (self.type_arg()?, first == "bitsizeof");
+            return Ok(Expr::SizeOf { ty, bits });
+        }
+        let mut names = vec![first];
+        while self.eat("::") {
+            names.push(self.name()?);
+        }
+        if let ([_], false) = (&names[..], top) {
+            let name = names.remove(0);
+            return Ok(match name.as_str() {
+                "true" => Expr::Bool(true),
+                "false" => Expr::Bool(false),
+                _ => Expr::Name(name),
+            });
+        }
+        enum_literal(top, names).ok_or_else(|| self.error("expected `::`"))
+    }
+
+    /// Goes on with a string with values inside it that starts at a place,
+    /// after its start or after one of its values: the whole string when it
+    /// ends there, or `None` with the string put on `open` when a value
+    /// comes first.
     fn interp(
         &mut self,
+        start: usize,
         mut parts: Vec<Expr>,
-        mut below: usize,
+        below: usize,
         open: &mut Vec<Open>,
     ) -> Result<Option<Node>, ParseError> {
-        if let Some(Tok::Text(text)) = self.peek() {
-            add_text(&mut parts, text);
-            below = below.max(1);
-            self.at += 1;
-        }
-        if self.eat("{") {
-            open.push(Open::Interp(parts, below));
+        let mut text = String::new();
+        let value = self.words.values_text(start, &mut text)?;
+        add_text(&mut parts, &text);
+        let below = below.max(usize::from(!text.is_empty()));
+        if value {
+            open.push(Open::Interp(start, parts, below));
             return Ok(None);
-        }
-        match self.peek() {
-            Some(Tok::End) => self.at += 1,
-            // The lexer ends every string it starts.
-            _ => return Err(self.error("unexpected token")),
         }
         self.node(below, Expr::Interp(parts)).map(Some)
     }
 
     /// The unary operator a `(` holds, taken, when it holds one. A `-`
     /// before a number is part of the number, unless something is done to
-    /// the number first: `(-1.to_s)` negates what `to_s` gives.
+    /// the number first: `(-1.to_s)` negates what `to_s` gives. `(not)` is
+    /// the name `not`.
     fn unary(&mut self) -> Option<UnOp> {
-        let op = match self.peek()? {
-            Tok::Op("~") => UnOp::BitNot,
-            Tok::Ident(word) if word == "not" => UnOp::Not,
-            Tok::Op("-") => {
-                let literal = matches!(self.after(1), Some(Tok::Int(_) | Tok::Float(_)));
-                let used = matches!(self.after(2), Some(Tok::Op("." | "[")));
-                if literal && !used {
-                    return None;
-                }
-                UnOp::Neg
+        let before = self.words;
+        if self.eat("~") {
+            return Some(UnOp::BitNot);
+        }
+        if self.words.eat_word("not") && self.words.next() != Some(b')') {
+            return Some(UnOp::Not);
+        }
+        if self.eat("-") {
+            let mut after = self.words;
+            let literal = after.is_number() && after.number().is_ok();
+            if !literal || matches!(after.next(), Some(b'.' | b'[')) {
+                return Some(UnOp::Neg);
             }
-            _ => return None,
-        };
-        self.at += 1;
-        Some(op)
+        }
+        self.words = before;
+        None
     }
 }
 
@@ -411,6 +372,8 @@ mod tests {
             r#"s.to_i(16) + "é\"\\\t\u0001".length"#,
             "x.as<foo::bar>.items[i + 1].first",
             "x.as<u1[]>",
+            "x.as<::foo::bar[]> == sizeof<::t>",
+            "::a::b::c != ::a::b",
             "[1, 2] == _io.read and sizeof<t> % 4 != bitsizeof<b3>",
             "[] + [[1], [a, b]]",
             "f.g() + f.h(1, x - 1)",
@@ -429,6 +392,8 @@ mod tests {
             "(sizeof) < x",
             "(x.as) < y",
             "as.as",
+            "(not) + (not) * not.a - f.g(not)[(not)]",
+            "not (not) and (and or or) or not not (and)",
             "- - - x",
             r#"f"""#,
             r#"f"a{b + 1}c{'d'}{e}\u007b""#,
@@ -550,7 +515,6 @@ mod tests {
             "f\"{x}",
             "f\"{}\"",
             "f\"{x y}\"",
-            "f\"}\"",
             "}",
             "f\"a\" b",
         ] {

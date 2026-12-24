@@ -94,15 +94,16 @@ fn an_octal_escape_takes_one_to_three_digits() {
 }
 
 #[test]
-fn an_octal_escape_above_ascii_is_refused() {
-    // The guide gives the octal escape for a character of ASCII.
-    for written in [r"\200", r"\377", r"\400", r"\777"] {
-        let src = format!("\"ab{written}\"");
-        assert_eq!(
-            refused(&src),
-            (r"octal escape above \177".to_string(), 3),
-            "{written}"
-        );
+fn an_octal_escape_above_ascii_is_the_character_of_that_number() {
+    // The guide speaks of characters of ASCII and refuses nothing.
+    for (written, text) in [
+        (r"\200", "\u{80}"),
+        (r"\377", "\u{ff}"),
+        (r"\400", "\u{100}"),
+        (r"\777", "\u{1ff}"),
+        (r"\3777", "\u{ff}7"),
+    ] {
+        assert_eq!(string(&format!("\"ab{written}\"")), format!("ab{text}"));
     }
 }
 
@@ -500,7 +501,6 @@ fn a_value_that_is_no_integer_and_no_string_is_not_put_in() {
 #[test]
 fn a_malformed_string_with_values_inside_is_refused_with_a_message() {
     let unterminated = "unterminated string";
-    let brace = "`}` that ends no value";
     let cases = [
         // Never ended: the place is where the string starts.
         (r#"f""#, unterminated, 0),
@@ -523,11 +523,8 @@ fn a_malformed_string_with_values_inside_is_refused_with_a_message() {
         (r#"f"{"}""#, unterminated, 0),
         (r#"f"{'}""#, unterminated, 3),
         (r#"f"{"a}""#, unterminated, 0),
-        // A brace that ends no value. Two braces are not one brace.
-        (r#"f"}""#, brace, 2),
-        (r#"f"a{x}}""#, brace, 6),
-        (r#"f"{{x}}""#, brace, 6),
-        (r#"f"{f"}"}""#, brace, 5),
+        // Two braces are not one brace.
+        (r#"f"{{x}}""#, "unexpected token", 3),
         (r#"f"{{""#, unterminated, 4),
         // What is between the braces is one expression, and no more.
         (r#"f"{}""#, "unexpected token", 3),
@@ -546,7 +543,6 @@ fn a_malformed_string_with_values_inside_is_refused_with_a_message() {
         (r#"f"a\qb""#, "unknown escape", 3),
         (r#"f"\{x\}""#, "unknown escape", 2),
         (r#"f"{x}\u12""#, r"bad \u escape", 5),
-        (r#"f"\400""#, r"octal escape above \177", 2),
         // Nothing stands against the end of such a string.
         (r#"f"a" b"#, "unexpected token", 5),
         (r#"f"a"f"b""#, "unexpected token", 4),

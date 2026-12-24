@@ -2,6 +2,7 @@
 //! structure or the array that an expression names.
 
 use crate::expr::Expr;
+use crate::model::tree::from_top;
 use crate::model::{Attr, Enum, InstanceBody, What};
 
 use super::Lowerer;
@@ -27,15 +28,17 @@ pub(super) enum Found {
 
 impl<'a> Lowerer<'a> {
     /// The type a path names, looked up from a type outwards, then among
-    /// the descriptions that its own imports.
+    /// the descriptions that its own imports. A path that starts with an
+    /// empty name is looked up from the first type of the description.
     pub(super) fn find_type(&self, from: usize, path: &[String]) -> Option<usize> {
+        let (top, path) = from_top(path);
+        let mut at = Some(if top { self.top(from) } else { from });
         let (first, rest) = path.split_first()?;
         let named = |nodes: &[usize]| {
             let is = |&&node: &&usize| self.nodes[node].ty.id == *first;
             nodes.iter().find(is).copied()
         };
         let mut found = None;
-        let mut at = Some(from);
         while let (None, Some(index)) = (found, at) {
             let node = &self.nodes[index];
             // A root is known inside itself by its own name: read there,

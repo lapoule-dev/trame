@@ -1,0 +1,429 @@
+//! Expressions that Kaitai Struct has and that say more than a number from
+//! a field, read by every engine: the compiled engine gives the data the
+//! reference engine gives, and that data was worked out by hand from the
+//! bytes.
+
+use trame_cli::{Engine, Parser};
+use trame_core::model::Library;
+use trame_ksy::import::import;
+
+/// The data of these bytes, which every engine gives. Nothing when they do
+/// not match, and why when the description cannot be read or written as a
+/// plan.
+fn read(source: &str, input: &[u8]) -> Result<Option<String>, String> {
+    let library = Library::alone(import(source).map_err(|error| error.to_string())?);
+    let mut data = Vec::new();
+    for engine in Engine::ALL {
+        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
+        let found = parser.data(input).map_err(|error| error.to_string())?;
+        data.push(found.map(|found| found.json));
+    }
+    let [first, others @ ..] = &data[..] else {
+        panic!("no engine");
+    };
+    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
+        assert_eq!(other, first, "{engine:?} on {input:?} of {source}");
+    }
+    Ok(first.clone())
+}
+
+/// The data of these bytes, or `None` when they do not match.
+#[track_caller]
+fn agreed(source: &str, input: &[u8]) -> Option<String> {
+    read(source, input).unwrap_or_else(|error| panic!("{error}\n{source}"))
+}
+
+/// Holds each input to the data it gives.
+#[track_caller]
+fn gives(source: &str, cases: &[(&[u8], Option<&str>)]) {
+    for (input, data) in cases {
+        assert_eq!(agreed(source, input).as_deref(), *data, "{input:?}");
+    }
+}
+
+#[test]
+fn a_name_after_a_double_colon_is_looked_for_from_the_top() {
+    // `t` in the first type, and another in `u`, where the expressions are.
+    let source = "
+meta: {id: top}
+seq: [{id: a, type: u}]
+types:
+  t: {seq: [{id: x, type: u2be}], enums: {e: {1: one}}}
+  u:
+    seq:
+      - {id: k, type: u1}
+      - {id: y, type: u1, if: 'k == ::t::e::one.to_i'}
+      - {id: z, type: u1, if: 'k == t::e::one.to_i'}
+      - {id: s, size: 'sizeof<::t> - sizeof<t>'}
+    types:
+      t: {seq: [{id: x, type: u1}], enums: {e: {2: one}}}
+    instances:
+      far: {value: '::t::e::one.to_i'}
+      near: {value: 't::e::one.to_i'}
+      own: {value: '::top::t::e::one.to_i'}
+      size: {value: 'sizeof<::top::t>'}
+";
+    let rest = r#""far":1,"near":2,"own":1,"size":2"#;
+    let of = |fields: &str| format!(r#"{{"a":{{{fields},{rest}}}}}"#);
+    let (one, two) = (of(r#""k":1,"y":7,"s":"08""#), of(r#""k":2,"z":7,"s":"08""#));
+    gives(
+        source,
+        &[(&[1, 7, 8], Some(&one)), (&[2, 7, 8], Some(&two))],
+    );
+
+    // A structure is seen as the type named from the top.
+    let source = "
+meta: {id: top}
+seq: [{id: a, type: u}]
+types:
+  t: {seq: [{id: x, type: u1}]}
+  u:
+    seq:
+      - {id: k, type: u1}
+      - {id: c, type: {switch-on: k, cases: {1: v, 2: w}}}
+      - {id: y, type: u1, if: 'c.as<::u::v>.x == 5'}
+    types:
+      v: {seq: [{id: x, type: u1}]}
+      w: {seq: [{id: x, type: u2be}]}
+    instances:
+      seen: {value: 'c.as<::u::v>.x'}
+";
+    gives(
+        source,
+        &[
+            (
+                &[1, 5, 9],
+                Some(r#"{"a":{"k":1,"c":{"x":5},"y":9,"seen":5}}"#),
+            ),
+            (&[1, 6], Some(r#"{"a":{"k":1,"c":{"x":6},"seen":6}}"#)),
+            (&[2, 0, 5], None),
+        ],
+    );
+    // What is not found from the top is not looked for around.
+    let lost = source.replace("::u::v", "::v");
+    assert!(read(&lost, &[1, 5, 9]).is_err());
+}
+
+#[test]
+fn a_field_may_have_the_name_of_an_operator() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: not, type: u1}
+  - {id: or, type: u1}
+  - {id: and, type: u1}
+  - {id: x, type: u1, if: 'not == 1 and or == 2 or and == 3'}
+instances:
+  sum: {value: 'not * 100 + or * 10 + (and)'}
+  same: {value: '(not) == _root.not and or == _root.or'}
+";
+    gives(
+        source,
+        &[
+            (
+                &[1, 2, 9, 7],
+                Some(r#"{"not":1,"or":2,"and":9,"x":7,"sum":129,"same":true}"#),
+            ),
+            (
+                &[1, 3, 9],
+                Some(r#"{"not":1,"or":3,"and":9,"sum":139,"same":true}"#),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_cast_may_end_against_an_operator() {
+    let source = "
+meta: {id: t, endian: be}
+seq:
+  - {id: a, type: u2}
+  - {id: x, type: u1, if: 'a.as<u1>>=5'}
+instances:
+  more: {value: 'a.as<u4>>5'}
+  half: {value: 'a.as<u4>>>1'}
+";
+    gives(
+        source,
+        &[
+            (&[0, 5, 7], Some(r#"{"a":5,"x":7,"more":false,"half":2}"#)),
+            (&[0, 4], Some(r#"{"a":4,"more":false,"half":2}"#)),
+        ],
+    );
+}
+
+/// A file with what is asked of the streams of its structures.
+fn asks(instances: &str) -> String {
+    format!(
+        "
+meta: {{id: t, endian: le}}
+seq:
+  - {{id: a, type: part, size: 4}}
+  - {{id: b, type: part, size: 3}}
+  - {{id: c, type: part, terminator: 0}}
+  - {{id: d, type: part}}
+instances:
+{instances}
+types:
+  part: {{seq: [{{id: n, type: u1}}, {{id: s, size: n}}]}}
+"
+    )
+}
+
+#[test]
+fn the_stream_of_a_structure_that_was_read_stands_where_its_sequence_ended() {
+    // `a` leaves two bytes of its own, `b` and `c` none: the terminator is
+    // in no stream but that of the file.
+    let input = [1, 9, 8, 7, 2, 9, 8, 1, 6, 0, 1, 5, 4];
+    let (a, b) = (r#"{"n":1,"s":"09"}"#, r#"{"n":2,"s":"0908"}"#);
+    let (c, d) = (r#"{"n":1,"s":"06"}"#, r#"{"n":1,"s":"05"}"#);
+    let source = asks(
+        "  p: {value: 'a._io.pos * 100 + b._io.pos * 10 + c._io.pos'}
+  e: {value: '(a._io.eof ? 100 : 0) + (b._io.eof ? 10 : 0) + (c._io.eof ? 1 : 0)'}
+  l: {value: a._io.size - a._io.pos}
+  whole: {value: d._io.pos}",
+    );
+    let expected =
+        format!(r#"{{"a":{a},"b":{b},"c":{c},"d":{d},"p":232,"e":11,"l":2,"whole":12}}"#);
+    gives(&source, &[(&input, Some(&expected))]);
+}
+
+#[test]
+fn a_plan_and_the_data_say_the_same_of_the_stream_of_another_structure() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: part, size: 4}
+  - {id: x, type: u1, if: a._io.pos == 2}
+  - {id: y, type: u1, if: a._io.eof}
+instances:
+  at: {value: a._io.pos}
+  over: {value: a._io.eof}
+types:
+  part: {seq: [{id: n, type: u1}, {id: s, size: n}]}
+";
+    gives(
+        source,
+        &[
+            (
+                &[1, 0, 0, 0, 7],
+                Some(r#"{"a":{"n":1,"s":"00"},"x":7,"at":2,"over":false}"#),
+            ),
+            (
+                &[3, 0, 0, 0, 7],
+                Some(r#"{"a":{"n":3,"s":"000000"},"y":7,"at":4,"over":true}"#),
+            ),
+            (
+                &[0, 0, 0, 0, 7],
+                Some(r#"{"a":{"n":0,"s":""},"at":1,"over":false}"#),
+            ),
+        ],
+    );
+}
+
+/// The data and the computed instances it is without, as every engine says.
+#[track_caller]
+fn told(source: &str, input: &[u8]) -> (String, Vec<String>) {
+    let library = Library::alone(import(source).unwrap());
+    let mut data = Engine::ALL.iter().map(|&engine| {
+        let parser = Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"));
+        let found = parser.data(input).unwrap().expect("a match");
+        let without = found.uncomputed.iter().map(ToString::to_string);
+        (found.json, without.collect::<Vec<_>>())
+    });
+    let first = data.next().expect("an engine");
+    assert!(data.all(|other| other == first), "{source}");
+    first
+}
+
+const WHEN: &str = "that depends on when it is asked";
+
+#[test]
+fn where_the_stream_of_what_holds_a_structure_stands_is_known_once_all_is_read() {
+    // Nothing asks for `up` while the file is read: the file stands where
+    // its own sequence ended.
+    let source = |more: &str| {
+        format!(
+            "
+meta: {{id: t}}
+seq:
+  - {{id: a, type: part, size: 2}}
+  - {{id: z, type: u1}}{more}
+types:
+  part:
+    seq: [{{id: n, type: u1}}]
+    instances:
+      up: {{value: _parent._io.pos * 10 + _root._io.pos}}
+      own: {{value: _io.pos}}
+"
+        )
+    };
+    let all = (
+        r#"{"a":{"n":1,"up":33,"own":1},"z":7}"#.to_string(),
+        Vec::new(),
+    );
+    assert_eq!(told(&source(""), &[1, 0, 7, 6]), all);
+    // A field asks for it before the last one is read: it is not known.
+    let asked = source("\n  - {id: y, type: u1, if: 'z == 8 and a.up == 22'}");
+    let input = [1, 0, 7, 6];
+    let library = Library::alone(import(&asked).unwrap());
+    match Parser::new(&library, Engine::Reference) {
+        Ok(parser) => {
+            let found = parser.data(&input).unwrap().expect("a match");
+            assert!(!found.json.contains("up"), "{}", found.json);
+            let why = found.uncomputed.iter().map(ToString::to_string);
+            assert!(
+                why.clone().any(|why| why.contains(WHEN)),
+                "{:?}",
+                found.uncomputed
+            );
+        }
+        Err(error) => assert!(error.to_string().contains("t/y"), "{error}"),
+    }
+}
+
+#[test]
+fn the_end_of_a_sequence_is_that_of_the_last_thing_that_was_read() {
+    // What comes after `last` reads nothing: structures with nothing in
+    // them, an array of them, one of no element, a field that is not there.
+    let source = |last: &str| {
+        // No structure may stand after bits that are left, even empty.
+        let empties = match last.contains("b12") {
+            true => "",
+            false => {
+                "- {id: e, type: empty}\n      - {id: es, type: empty, repeat: expr, repeat-expr: 2}"
+            }
+        };
+        format!(
+            "
+meta: {{id: t, encoding: ASCII}}
+seq:
+  - {{id: a, type: part, size: 3}}
+instances:
+  pos: {{value: a._io.pos}}
+  eof: {{value: a._io.eof}}
+types:
+  part:
+    seq:
+      - {{id: n, type: u1}}
+      - {last}
+      {empties}
+      - {{id: zero, type: u1, repeat: expr, repeat-expr: n - n}}
+      - {{id: not_there, type: u1, if: n == 100}}
+  empty: {{}}
+  one: {{seq: [{{id: x, type: u1}}, {{id: y, type: u1, if: x == 5}}]}}
+  held: {{seq: [{{id: one, type: one, repeat: eos}}]}}
+"
+        )
+    };
+    let ends = |last: &str, input: &[u8]| {
+        let data = agreed(&source(last), input).expect("a match");
+        data.split_once(r#""pos":"#).expect("a place").1.to_string()
+    };
+    for (last, input, expected) in [
+        ("{id: l, type: u1}", [1, 2, 3], r#"2,"eof":false}"#),
+        ("{id: l, type: u2be}", [1, 2, 3], r#"3,"eof":true}"#),
+        // Bits of the last byte are left: the stream is not at its end.
+        ("{id: l, type: b12}", [1, 2, 3], r#"3,"eof":false}"#),
+        ("{id: l, type: b16}", [1, 2, 3], r#"3,"eof":true}"#),
+        // Bytes that are not there still leave a byte whole.
+        ("{id: l, type: one}", [1, 2, 3], r#"2,"eof":false}"#),
+        ("{id: l, type: one}", [1, 5, 3], r#"3,"eof":true}"#),
+        (
+            "{id: l, type: one, repeat: expr, repeat-expr: 2}",
+            [1, 2, 3],
+            r#"3,"eof":true}"#,
+        ),
+        ("{id: l, type: held}", [1, 5, 3], r#"3,"eof":true}"#),
+        // A terminator is passed, and not where it is left in place.
+        ("{id: l, type: strz}", [1, 65, 0], r#"3,"eof":true}"#),
+        ("{id: l, type: strz}", [1, 0, 0], r#"2,"eof":false}"#),
+        (
+            "{id: l, terminator: 0, consume: false}",
+            [1, 65, 0],
+            r#"2,"eof":false}"#,
+        ),
+        ("{id: l, type: one, size: 2}", [1, 2, 3], r#"3,"eof":true}"#),
+        (
+            "{id: l, size: 1, process: xor(1)}",
+            [1, 2, 3],
+            r#"2,"eof":false}"#,
+        ),
+        (
+            "{id: l, type: u1, if: n == 7}",
+            [1, 2, 3],
+            r#"1,"eof":false}"#,
+        ),
+    ] {
+        assert_eq!(ends(last, &input), expected, "{last} on {input:?}");
+    }
+}
+
+#[test]
+fn an_element_of_an_array_has_the_stream_it_was_read_in() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: part, size: 3, repeat: eos}
+instances:
+  first: {value: 'a[0]._io.pos'}
+  last: {value: a.last._io.pos}
+  over: {value: 'a[1]._io.eof and not a[0]._io.eof'}
+types:
+  part: {seq: [{id: n, type: u1}, {id: s, size: n}]}
+";
+    let expected = concat!(
+        r#"{"a":[{"n":0,"s":""},{"n":2,"s":"0506"}],"#,
+        r#""first":1,"last":3,"over":true}"#
+    );
+    gives(source, &[(&[0, 3, 4, 2, 5, 6], Some(expected))]);
+}
+
+#[test]
+fn a_stream_that_was_decoded_stands_where_its_sequence_ended_in_what_was_decoded() {
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: part, size: 3, process: xor(1)}
+  - {id: x, type: u1}
+instances:
+  pos: {value: a._io.pos}
+  eof: {value: a._io.eof}
+types:
+  part: {seq: [{id: n, type: u1}, {id: s, size: n}]}
+";
+    gives(
+        source,
+        &[
+            (
+                &[0, 8, 0, 7],
+                Some(r#"{"a":{"n":1,"s":"09"},"x":7,"pos":2,"eof":false}"#),
+            ),
+            (
+                &[3, 8, 0, 7],
+                Some(r#"{"a":{"n":2,"s":"0901"},"x":7,"pos":3,"eof":true}"#),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_structure_read_in_the_stream_of_another_leaves_it_where_it_stood() {
+    // `b` is read in the stream of `a`, at a position: the stream is put
+    // back where the sequence of `a` left it.
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, type: part, size: 4}
+instances:
+  b: {io: a._io, pos: 2, type: part}
+  pos: {value: a._io.pos * 10 + b._io.pos}
+types:
+  part: {seq: [{id: n, type: u1}, {id: s, size: n}]}
+";
+    let data = concat!(
+        r#"{"a":{"n":1,"s":"09"},"#,
+        r#""b":{"n":1,"s":"05"},"pos":22}"#
+    );
+    gives(source, &[(&[1, 9, 1, 5], Some(data))]);
+}

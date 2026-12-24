@@ -107,8 +107,7 @@ fn a_string_that_is_malformed_is_refused_with_its_line() {
     let cases = [
         ("f\"abc={count\"", "unterminated string at offset 12"),
         ("f\"{}\"", "unexpected token at offset 3"),
-        ("f\"a}\"", "`}` that ends no value at offset 3"),
-        ("\"\\400\"", "octal escape above \\177 at offset 1"),
+        ("\"\\8\"", "unknown escape at offset 1"),
         ("\"\\x41\"", "unknown escape at offset 1"),
     ];
     for (written, why) in cases {
