@@ -3,6 +3,7 @@ use super::*;
 
 mod decode;
 mod limits;
+mod tried;
 use crate::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use crate::prim::Prim;
 

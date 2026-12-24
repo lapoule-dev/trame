@@ -156,6 +156,10 @@ impl Known<'_> {
                 held = Held::default();
                 items.iter().for_each(|item| held.or(&self.held(item)));
             }
+            Op::Tried { ways, past } => {
+                held = Held::default();
+                (ways.iter().chain(&past[..])).for_each(|item| held.or(&self.held(item)));
+            }
             Op::Switch { cases, default, .. } => {
                 held = Held::default();
                 cases

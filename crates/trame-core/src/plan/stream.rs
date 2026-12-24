@@ -211,9 +211,12 @@ pub struct Around<'a> {
 #[derive(Debug)]
 pub struct Streams {
     list: Vec<Stream>,
-    /// How many bytes they hold, and how many they may.
-    held: u64,
+    /// How many bytes they hold, those of what is tried counted apart, and
+    /// how many either may.
+    held: [u64; 2],
     most: u64,
+    /// Whether what is decoded now is only tried.
+    tried: bool,
     /// The address of the stream that comes next.
     next: u64,
     /// What reads types and takes steps to make.
@@ -222,12 +225,13 @@ pub struct Streams {
 
 impl Streams {
     /// Those of a run over an input of `len` bytes, which may hold `most`
-    /// bytes. The input takes the addresses up to `len`, the end included.
+    /// bytes, and as many for what is tried ([`Streams::turn`]). The input takes the addresses up to `len`, the end included.
     pub fn new(len: usize, most: u64) -> Streams {
         Streams {
             list: Vec::new(),
-            held: 0,
+            held: [0; 2],
             most,
+            tried: false,
             next: len as u64 + 1,
             made: Made::default(),
         }
@@ -235,6 +239,17 @@ impl Streams {
 
     pub fn get(&self, index: usize) -> &Stream {
         &self.list[index]
+    }
+
+    /// Turns to what is tried ([`Op::Tried`](super::Op::Tried)), or back to
+    /// what is not: from here on what is decoded or made counts there.
+    pub fn turn(&mut self, tried: bool) {
+        self.tried = tried;
+    }
+
+    /// How many bytes more the streams may hold.
+    fn room(&self) -> u64 {
+        self.most - self.held[usize::from(self.tried)]
     }
 
     /// The bytes that the addresses `pos` and `end` are both of, the end of
@@ -283,7 +298,7 @@ impl Streams {
             return self.typed(typed, raw.len(), input, pos, left);
         }
         take(left, 1 + raw.len() as u64 / RUN_STEP)?;
-        let (room, paid) = (self.most - self.held, paid(*left));
+        let (room, paid) = (self.room(), paid(*left));
         let bytes = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
         let mut out = Vec::new();
         let key = match how {
@@ -493,7 +508,7 @@ impl Streams {
     /// Whether so many bytes fit in what the streams may still hold and in
     /// what the steps left pay for: the run ends when they do not.
     fn fits(&self, len: usize, left: &mut u64) -> Result<(), Over> {
-        let (room, paid) = (self.most - self.held, paid(*left));
+        let (room, paid) = (self.room(), paid(*left));
         match len as u64 <= room.min(paid) {
             true => Ok(()),
             false => Err(over(room, paid, left)),
@@ -510,7 +525,7 @@ impl Streams {
     /// Adds a stream, for which there is room, and gives its place in the
     /// list.
     fn add(&mut self, bytes: Vec<u8>, read: Range<u64>) -> usize {
-        self.held += bytes.len() as u64;
+        self.held[usize::from(self.tried)] += bytes.len() as u64;
         let start = self.next;
         self.next = start + bytes.len() as u64 + 1;
         self.list.push(Stream { start, bytes, read });

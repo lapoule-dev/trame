@@ -100,6 +100,8 @@ impl Plan {
             Op::Seq(items) | Op::Choice(items) => items
                 .iter()
                 .try_for_each(|item| self.op(rule, item, depth + 1, reach)),
+            Op::Tried { ways, past } => (ways.iter().chain(&past[..]))
+                .try_for_each(|item| self.op(rule, item, depth + 1, reach)),
             Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) | Op::Also(body) => {
                 self.op(rule, body, depth + 1, reach)
             }

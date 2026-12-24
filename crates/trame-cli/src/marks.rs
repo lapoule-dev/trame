@@ -80,6 +80,7 @@ impl Keeps<'_> {
             Op::Field { field, body } => self.is_mark(*field) || self.holds(body),
             Op::Call { rule, .. } => self.holds.get(*rule).copied().unwrap_or(false),
             Op::Seq(items) | Op::Choice(items) => any(items),
+            Op::Tried { ways, past } => any(ways) || any(&past[..]),
             Op::Many { body, .. }
             | Op::Times { body, .. }
             | Op::Sub { body, .. }
@@ -123,6 +124,10 @@ impl Keeps<'_> {
             }
             Op::Seq(items) => Op::Seq(all(items)),
             Op::Choice(items) => Op::Choice(all(items)),
+            Op::Tried { ways, past } => Op::Tried {
+                ways: all(ways),
+                past: Box::new(past.each_ref().map(|item| self.kept(item, numbered))),
+            },
             Op::Many { min, body } => Op::Many {
                 min: *min,
                 body: boxed(body),
@@ -187,6 +192,7 @@ impl Keeps<'_> {
 fn still(op: &Op) -> bool {
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter().all(still),
+        Op::Tried { ways, past } => ways.iter().chain(&past[..]).all(still),
         Op::Switch { cases, default, .. } => {
             cases.iter().all(|case| still(&case.body)) && default.as_deref().is_none_or(still)
         }

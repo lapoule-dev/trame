@@ -28,6 +28,7 @@ mod opaque;
 mod outside;
 mod remainder;
 mod store;
+mod tried;
 mod unsigned;
 
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");

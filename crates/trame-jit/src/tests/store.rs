@@ -306,7 +306,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 7] = [
+    let ever: [(u32, &[usize]); 8] = [
         (
             1,
             &[
@@ -372,6 +372,16 @@ fn what_generated_code_reads_changes_with_its_version() {
                 0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
         ),
+        // The steps of what is tried and whether something is, after all
+        // that: nothing else moved.
+        (
+            8,
+            &[
+                0, 8, 16, 24, 88, 32, 40, 48, 56, 64, 72, 80, 2136, 2144, 2152, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
     ];
     let now = [
         offset_of!(Context, input),
@@ -386,6 +396,8 @@ fn what_generated_code_reads_changes_with_its_version() {
         offset_of!(Context, host),
         offset_of!(Context, remainder),
         offset_of!(Context, make),
+        offset_of!(Context, apart),
+        offset_of!(Context, trying),
         size_of::<Context>(),
         offset_of!(Span, start),
         offset_of!(Span, end),
