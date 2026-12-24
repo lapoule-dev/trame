@@ -1,7 +1,6 @@
 # expr/field that is read later, in a structure inside itself
-# An array asked while its elements are read, or elements read again.
+# Each level reads itself ahead for what the one inside it asks for.
 # gives far: 65
-# missing
 seq:
   - {id: x, type: p}
 types:

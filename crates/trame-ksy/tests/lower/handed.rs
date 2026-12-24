@@ -423,13 +423,13 @@ fn a_sequence_is_not_handed_a_field_that_is_read_later() {
         ["t/x: expr/field that is not read yet"]
     );
     // A structure that hands what it has not read yet reads itself ahead
-    // first: twice in all. Inside itself that would be twice at each level,
-    // which the file would choose. The rest is read, and no deeper for it.
+    // first: twice in all. Inside itself it does so at each level, and reads
+    // nothing ahead while it is read ahead.
     reads(
         BEFORE_N,
         r#"
         {seq: [{id: x, type: u1}, {id: sub, type: part, if: x != 0}, {id: m, type: u1}], instances: {far: {pos: _parent.as<part>.m, type: u1, if: _parent.as<part>.x != 0}}}
-          => 0100070809 => {"a":{"x":1,"sub":{"x":0,"m":7},"m":8},"n":9}; unread t::part/far <- t::part: expr/field that is read later, in a structure inside itself
+          => 010007080900000005 => {"a":{"x":1,"sub":{"x":0,"m":7,"far":5},"m":8},"n":9}; a/far (t::part/far): its position cannot be worked out
         "#,
     );
 }

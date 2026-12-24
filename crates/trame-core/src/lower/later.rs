@@ -50,9 +50,14 @@
 //! again for an element, reads nothing ahead itself: what it would learn
 //! is used by nothing that such a run keeps.
 //!
-//! A rule that reads itself ahead reads twice all it reads. A type that
-//! does so and may be inside itself is refused: how many times it would
-//! read would then depend on the file.
+//! A rule that reads itself ahead reads twice all it reads. One of a type
+//! that may be inside itself does so at each level, where it is read for
+//! good: read ahead, it is told so, and reads nothing ahead. What is at
+//! some level is then read once for each level around it and once more. The
+//! levels are bounded by how deep a run goes
+//! ([`MAX_DEPTH`](crate::plan::MAX_DEPTH)), and the whole by its steps
+//! ([`most_steps`](crate::plan::most_steps)): past either the run gives up,
+//! with its error. The types between two such levels are told as well.
 //!
 //! An element of an array is read again from its bytes by the rule that
 //! asks for it. Where that rule is the one of the element, or one that
@@ -856,26 +861,76 @@ impl Lowerer<'_> {
         ])
     }
 
-    /// Refuses a type that reads itself ahead and may be inside itself.
+    /// Refuses a type that would read itself ahead while it is read ahead:
+    /// how many times it would read all it reads would then double with each
+    /// level at which it is inside itself.
     pub(super) fn refuse_ahead_inside(&mut self) {
         let told = self.told_slots();
-        let owners = std::mem::take(&mut self.later.owners);
-        for (owner, ty) in owners {
-            let (mut seen, mut todo) = (BTreeSet::new(), vec![owner]);
-            let mut inside = false;
-            while let Some(rule) = todo.pop() {
-                let found = self.calls(rule, FOR_GOOD, &told);
-                // The run ahead is the one call of itself that is counted.
-                let own = usize::from(rule == owner);
-                let itself = |call: &&Call| call.rule == owner;
-                inside |= found.iter().filter(itself).count() > own;
-                let new = found.into_iter().map(|call| call.rule);
-                todo.extend(new.filter(|called| seen.insert(*called)));
-            }
-            if inside {
+        for (owner, ty) in std::mem::take(&mut self.later.owners) {
+            if self
+                .reached_ahead(owner, &told)
+                .contains(&(owner, FOR_GOOD))
+            {
                 let at = self.nodes[ty].path.clone();
                 self.refused.insert(unsupported(&at, LATER_INSIDE));
             }
+        }
+    }
+
+    /// Has the rules between one that reads itself ahead and itself told
+    /// when they are read for their values alone, the next time everything
+    /// is written: it is then told so by them, and reads nothing ahead.
+    pub(super) fn tell_ahead(&mut self) {
+        let told = self.told_slots();
+        let mut between = BTreeSet::new();
+        for (owner, _) in &self.later.owners {
+            let reached = self.reached_ahead(*owner, &told);
+            if reached.contains(&(*owner, FOR_GOOD)) {
+                let whole = reached.iter().filter(|(_, read_for)| *read_for == FOR_GOOD);
+                let whole = whole.map(|(rule, _)| *rule);
+                between.extend(whole.filter(|rule| self.reached(*rule, &told).contains(owner)));
+            }
+        }
+        self.tell_rules(&between);
+    }
+
+    /// The rules that a rule calls when it is read ahead, and those that they
+    /// do, each with what it is read for.
+    fn reached_ahead(&self, rule: usize, told: &[Option<usize>]) -> BTreeSet<(usize, i64)> {
+        let start = (rule, AHEAD);
+        self.all_called(start, told)
+    }
+
+    /// The rules that a rule calls when it is read for good, itself, and
+    /// those that they call, whatever for.
+    fn reached(&self, rule: usize, told: &[Option<usize>]) -> BTreeSet<usize> {
+        let (mut seen, mut todo) = (BTreeSet::from([rule]), vec![rule]);
+        while let Some(rule) = todo.pop() {
+            let new = self.calls(rule, FOR_GOOD, told);
+            let new = new.into_iter().map(|call| call.rule);
+            todo.extend(new.filter(|called| seen.insert(*called)));
+        }
+        seen
+    }
+
+    /// A rule with what it is read for, and all that are called then.
+    fn all_called(&self, start: (usize, i64), told: &[Option<usize>]) -> BTreeSet<(usize, i64)> {
+        let (mut seen, mut todo) = (BTreeSet::from([start]), vec![start]);
+        while let Some((rule, read_for)) = todo.pop() {
+            let new = self.calls(rule, read_for, told);
+            let new = new.into_iter().map(|call| (call.rule, call.read_for));
+            todo.extend(new.filter(|called| seen.insert(*called)));
+        }
+        seen
+    }
+
+    /// Has the types of these rules told when they are read for their values
+    /// alone.
+    fn tell_rules(&mut self, rules: &BTreeSet<usize>) {
+        let types = self.index.iter().filter(|(_, rule)| rules.contains(rule));
+        let types: Vec<usize> = types.map(|(key, _)| key.0).collect();
+        for ty in types {
+            self.tell(ty);
         }
     }
 
@@ -914,13 +969,7 @@ impl Lowerer<'_> {
                 reader, element, ..
             } = one;
             let read_for = told[*element].map_or(FOR_GOOD, |_| AGAIN);
-            let start = (*element, read_for);
-            let (mut seen, mut todo) = (BTreeSet::from([start]), vec![start]);
-            while let Some((rule, read_for)) = todo.pop() {
-                let found = self.calls(rule, read_for, &told);
-                let new = found.into_iter().map(|call| (call.rule, call.read_for));
-                todo.extend(new.filter(|called| seen.insert(*called)));
-            }
+            let seen = self.all_called((*element, read_for), &told);
             // Read for its values alone, it may leave the element unread.
             let again = |call: &Call| call.rule == *element && call.again;
             let still = |read_for: &i64| {
@@ -939,17 +988,7 @@ impl Lowerer<'_> {
     /// alone, the next time everything is written.
     pub(super) fn tell_between(&mut self) {
         let told = self.told_slots();
-        let reached = |from: usize| {
-            let (mut seen, mut todo) = (BTreeSet::from([from]), vec![from]);
-            while let Some(rule) = todo.pop() {
-                let new = self
-                    .calls(rule, FOR_GOOD, &told)
-                    .into_iter()
-                    .map(|call| call.rule);
-                todo.extend(new.filter(|called| seen.insert(*called)));
-            }
-            seen
-        };
+        let reached = |from: usize| self.reached(from, &told);
         let mut between = BTreeSet::new();
         for again in self.endless() {
             let ReadAgain {
@@ -962,11 +1001,7 @@ impl Lowerer<'_> {
                     .filter(|rule| reached(*rule).contains(&reader)),
             );
         }
-        let types = self.index.iter().filter(|(_, rule)| between.contains(rule));
-        let types: Vec<usize> = types.map(|(key, _)| key.0).collect();
-        for ty in types {
-            self.tell(ty);
-        }
+        self.tell_rules(&between);
     }
 
     /// Has a type told when it is read for its values alone, the next time

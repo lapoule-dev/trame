@@ -1121,6 +1121,7 @@ impl<'a> Lowerer<'a> {
             });
         }
         self.tell_between();
+        self.tell_ahead();
         if !self.changed {
             self.tell_those_found();
         }
