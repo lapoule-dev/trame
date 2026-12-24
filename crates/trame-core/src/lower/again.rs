@@ -41,7 +41,7 @@ use crate::plan::build::{ahead, at, call_into, check, fail, field, make, num, se
 use crate::plan::{Case, MAX_SLOTS, Num, Op, Piece, Rule};
 
 use super::fields::nothing;
-use super::later::is_told;
+use super::later::{AHEAD, is_told};
 use super::paths::{START, anchor, of_io, strip};
 use super::rules::MAX_KEPT;
 use super::text::each;
@@ -326,7 +326,7 @@ fn asked(shapes: &[Field], rounds: &Rounds, from: usize, kept: Kept, op: &Op) ->
             let op = match rounds.told[*rule] {
                 Some(told) if values => {
                     let mut args = args.clone();
-                    args[told] = num(1);
+                    args[told] = num(AHEAD);
                     Op::Seq(vec![found, ahead(call_into(*rule, args, into.clone()))])
                 }
                 _ => found,

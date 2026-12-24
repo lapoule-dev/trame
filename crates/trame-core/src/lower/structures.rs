@@ -120,7 +120,8 @@ impl Lowerer<'_> {
             scope.flush(&mut before);
             given.push(value);
         }
-        // What it gives is what is asked of it so far.
+        // What is handed and what is kept depends on what is asked of an
+        // element that is read again.
         if let (Some(_), Some(again)) = (&scope.home, &mut scope.again) {
             again.called.push(callee);
         }
@@ -133,11 +134,16 @@ impl Lowerer<'_> {
             if narrowed && anchor(&need) == "_io" {
                 start = Some(given.len());
             }
+            let (written, slots) = (before.len(), scope.borrowed());
+            let idle = self.idle(scope, callee, &need);
+            let around = std::mem::replace(&mut scope.alone, idle);
             let value = match anchor(&need) {
                 FOR_VALUES => self.for_values(scope),
                 // What an element uses in no value it gives back, it has
                 // no use for when it is read again.
-                _ if scope.home.is_some() && !self.uses_now(callee, &need) => num(0),
+                _ if scope.home.is_some() && !self.uses_again(scope, callee, &need) => num(0),
+                // Nor what it uses only there, when it is read for good.
+                _ if scope.home.is_none() && !self.uses_for_good(callee, &need) => num(0),
                 // Where the stream of the callee starts: here, or where
                 // this one does.
                 "_io" if narrowed => Num::Pos,
@@ -154,6 +160,9 @@ impl Lowerer<'_> {
             };
             self.handed_on(before_it);
             scope.flush(&mut before);
+            if let Some(alone) = std::mem::replace(&mut scope.alone, around) {
+                scope.unless(alone, slots, &mut before, written);
+            }
             scope.among.clear();
             given.push(value);
         }
@@ -293,11 +302,16 @@ impl Lowerer<'_> {
             _ => (false, key, expr),
         };
         self.handed_as(scope, (ty, key), expr);
+        // One worked out only where the rule is read for good is no value
+        // for what is always handed.
+        let always = scope.alone.is_none();
         // It is looked for among those already handed: a step for it, and
         // one for each that it is compared with.
         let among = scope.among.clone();
-        let is =
-            |known: &Handed| known.value == *expr && (among.is_empty() || known.among == among);
+        let is = |known: &Handed| {
+            let worth = among.is_empty() || known.among == among;
+            known.value == *expr && worth && (known.always || !always)
+        };
         let known = scope.handed.iter().position(is);
         let compared = known.map_or(scope.handed.len(), |at| at + 1);
         if !self.spend(&scope.at, 1 + compared) {
@@ -351,6 +365,7 @@ impl Lowerer<'_> {
                     among,
                     number: number.clone(),
                     sure: sure.clone(),
+                    always,
                 });
             };
             if let Some((other, number)) = beside.filter(|_| !late) {
@@ -434,11 +449,7 @@ impl Lowerer<'_> {
     /// The slot of a value that the structure of a field gives back.
     fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
         let (callee, value) = &asked;
-        let gives = self.gives.entry(*callee).or_default();
-        if !gives.contains(value) {
-            gives.push(value.clone());
-            self.changed = true;
-        }
+        self.gives_back(*callee, value);
         let of_field = self.asked.entry((scope.ty, field)).or_default();
         if !of_field.contains(&asked) {
             of_field.push(asked.clone());

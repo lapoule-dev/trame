@@ -46,6 +46,8 @@ pub(super) struct Handed {
     pub(super) number: Num,
     /// Whether what it needs is there.
     pub(super) sure: Num,
+    /// Whether it is worked out whatever the rule is read for.
+    pub(super) always: bool,
 }
 
 /// Where a rule is in the writing of its body.
@@ -178,6 +180,9 @@ pub(super) struct Scope {
     pub(super) handed: Vec<Handed>,
     /// Bytes and strings made for the attribute being written.
     pub(super) made: Vec<Known>,
+    /// While a value is handed that is of no use where the rule is read for
+    /// its values alone: the slot that says whether it is.
+    pub(super) alone: Option<usize>,
 }
 
 impl Scope {
@@ -370,6 +375,35 @@ impl Scope {
         said.into_iter().reduce(|all, one| all & one)
     }
 
+    /// How many slots are borrowed: those for a while, and those for long.
+    pub(super) fn borrowed(&self) -> (usize, usize) {
+        (self.busy.len(), self.lasting.len())
+    }
+
+    /// What was written from `written` on, which fills the slots borrowed
+    /// since there were `slots`, is of use only where the rule is not read
+    /// for its values alone, which `alone` says. Where it is, nothing is
+    /// read nor made for it: its numbers are 0, and are not there.
+    pub(super) fn unless(
+        &self,
+        alone: usize,
+        (busy, lasting): (usize, usize),
+        ops: &mut Vec<Op>,
+        written: usize,
+    ) {
+        if !ops[written..].iter().any(reads) {
+            return;
+        }
+        let work = ops.split_off(written);
+        let slots = self.busy[busy..].iter().chain(&self.lasting[lasting..]);
+        let zeros = slots.map(|kept| set(*kept, 0)).collect();
+        ops.push(switch_or(
+            slot(alone),
+            [case(0, Op::Seq(work))],
+            Op::Seq(zeros),
+        ));
+    }
+
     /// Runs `then` when `there`, and is no match otherwise. For a value that
     /// may not be used, it only says that something is not there.
     pub(super) fn demand(&mut self, there: Num, then: Vec<Op>) {
@@ -442,4 +476,26 @@ fn asked_by(op: &Op, sure: usize) -> Option<Num> {
         Num::Bin(NumOp::Eq | NumOp::Ne | NumOp::Lt | NumOp::Le, ..) => on.clone(),
         on => on.clone().is_not(0),
     })
+}
+
+/// Whether an operation reads a structure, or makes bytes or a string.
+fn reads(op: &Op) -> bool {
+    match op {
+        Op::Call { .. } | Op::Make { .. } => true,
+        Op::Seq(items) | Op::Choice(items) => items.iter().any(reads),
+        Op::Many { body, .. }
+        | Op::Times { body, .. }
+        | Op::Sub { body, .. }
+        | Op::At { body, .. }
+        | Op::Decode { body, .. }
+        | Op::Field { body, .. }
+        | Op::Ahead(body)
+        | Op::Not(body)
+        | Op::Also(body) => reads(body),
+        Op::Switch { cases, default, .. } => {
+            let bodies = cases.iter().map(|case| &case.body);
+            bodies.chain(default.as_deref()).any(reads)
+        }
+        _ => false,
+    }
 }

@@ -622,11 +622,7 @@ impl<'a> Lowerer<'a> {
         }
         for value in wanted {
             self.hand_on(scope, callee, &value);
-            let gives = self.gives.entry(callee).or_default();
-            if !gives.contains(&value) {
-                gives.push(value);
-                self.changed = true;
-            }
+            self.gives_again(callee, &value);
         }
     }
 
@@ -792,10 +788,10 @@ impl<'a> Lowerer<'a> {
     /// What reads one element again, the slot that counts the elements when
     /// it is needed, and whether an element depends on the one before it.
     ///
-    /// A type may be written before another of the same choice asks it for
-    /// more of the element before: the element is then written again, now
-    /// that this is known. Each time adds a value to those asked, which are
-    /// values that the types give back.
+    /// A type may be written before another of the same choice, or a value
+    /// of its own, asks it for more of the element before: it is then
+    /// written again, now that this is known. Each time adds a value to
+    /// those asked, which are values that the types give back.
     fn element_again(
         &mut self,
         scope: &mut Scope,
