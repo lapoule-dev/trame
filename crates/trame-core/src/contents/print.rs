@@ -1,5 +1,6 @@
 //! The values of a file as text, on one line.
 
+use std::borrow::Cow;
 use std::fmt::{Result, Write};
 
 use super::{Item, Node};
@@ -67,18 +68,27 @@ pub(super) fn print(out: &mut impl Write, item: Item, style: Style) -> Result {
     }
 }
 
-/// The key of a map. JSON has none but strings: a number, a truth or a null
-/// is the text it is written as.
+/// The key of a map.
 fn key(out: &mut impl Write, item: Item, style: Style) -> Result {
-    let text = item.as_str().is_some() || style == Style::Debug;
-    if text {
-        return leaf(out, item, style);
+    match style {
+        Style::Json => string(out, &name(item)),
+        Style::Debug => leaf(out, item, style),
+    }
+}
+
+/// The key of a map as text. JSON has none but strings: a number, a truth or
+/// a null is the text it is written as.
+pub(super) fn name(item: Item<'_>) -> Cow<'_, str> {
+    if let Some(text) = item.as_str() {
+        return text.into();
     }
     let mut written = String::new();
-    leaf(&mut written, item, style)?;
-    match written.starts_with('"') {
-        true => out.write_str(&written),
-        false => string(out, &written),
+    leaf(&mut written, item, Style::Json).expect("a string takes it all");
+    // Bytes and a float that is not finite are strings there too.
+    let quoted = written.strip_prefix('"');
+    match quoted.and_then(|rest| rest.strip_suffix('"')) {
+        Some(text) => text.to_string().into(),
+        None => written.into(),
     }
 }
 
@@ -173,4 +183,23 @@ fn string(out: &mut impl Write, text: &str) -> Result {
     }
     out.write_str(&text[start..])?;
     out.write_char('"')
+}
+
+/// How many bytes were written.
+struct Count(usize);
+
+impl Write for Count {
+    fn write_str(&mut self, text: &str) -> Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+impl Item<'_> {
+    /// How many bytes it is written with, as JSON.
+    pub(crate) fn written(self) -> usize {
+        let mut count = Count(0);
+        print(&mut count, self, Style::Json).expect("counting takes it all");
+        count.0
+    }
 }

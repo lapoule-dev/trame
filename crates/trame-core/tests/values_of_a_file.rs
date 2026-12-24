@@ -2,6 +2,7 @@
 //! printed, and that they are what is written as JSON.
 
 use trame_core::contents::{Builder, Contents, Item, Kind};
+use trame_core::found::Found;
 
 /// A map with one value of each kind, borrowed where it can be.
 fn every_kind() -> Contents<'static> {
@@ -154,6 +155,13 @@ fn values_are_printed_as_json_and_told_apart_for_who_looks_for_a_fault() {
     );
     assert_eq!(format!("{:?}", every_kind()), debug);
     let contents = every_kind();
+    // And as what a function found, there and back: a value of each kind is
+    // that kind there, and a float of four bytes has four.
+    let found = Found::from(contents.root());
+    assert_eq!(found.to_string(), json);
+    let mut back = Builder::default();
+    back.found(found.root(), "");
+    assert_eq!(format!("{:?}", back.finish()), debug);
     let empty = contents.root().get("ints").unwrap().kind();
     assert!(format!("{empty:?}").starts_with("List([0, -1, 92"));
     let named = contents.root().get("empty").unwrap().kind();
@@ -179,6 +187,7 @@ fn a_key_that_is_no_string_is_written_as_one() {
     let contents = to.finish();
     let expected = r#"{"null":0,"false":0,"-1":0,"1.5":0,"NaN":0}"#;
     assert_eq!(contents.to_string(), expected);
+    assert_eq!(Found::from(contents.root()).to_string(), expected);
     assert_eq!(format!("{contents:?}"), "{null:0,false:0,-1:0,1.5:0,NaN:0}");
     // It is not a name.
     assert_eq!(contents.root().get("null"), None);
@@ -286,4 +295,7 @@ fn values_may_nest_as_deep_as_there_are_bytes() {
     assert_eq!(nested(4).to_string(), r#"[{"a":[{"a":null}]}]"#);
     assert_eq!(deep.to_string().len(), 100_000 * 8 + 4);
     assert_eq!(format!("{deep:?}"), deep.to_string());
+    let found = Found::from(deep.root());
+    assert_eq!(found.nested(), 200_000);
+    assert_eq!(found.to_string(), deep.to_string());
 }

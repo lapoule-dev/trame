@@ -12,16 +12,24 @@
 //! stands with what else was made, end to end. The names of the fields are
 //! those of the description.
 //!
-//! [`Contents::root`] gives the first value, and [`Item`] goes from a value
-//! to those it holds. [`Builder`] fills one. Nothing here calls itself,
-//! however deep a file nests.
+//! [`contents`] goes through the fields that an engine found in a file and
+//! gives its values, and [`with_computed`] gives those that the description
+//! computes too. [`Contents::root`] gives the first value, and [`Item`] goes
+//! from a value to those it holds. [`Builder`] fills one. What a function
+//! found of a type ([`crate::found`]) is there as any other value, and a
+//! value is made one of those to be held once the file is gone. Nothing here
+//! calls itself, however deep a file nests.
 
 mod build;
+mod hold;
 mod print;
+mod walk;
 
 use std::fmt;
 
 pub use build::{Builder, Opened};
+pub use walk::{Filled, Malformed, Unwritten, contents, with_computed};
+pub(crate) use walk::{bits, kept, within};
 
 /// The values of a file.
 #[derive(Clone, Default)]
@@ -140,6 +148,13 @@ impl<'a> Contents<'a> {
     /// included.
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// As JSON, on one line: see [`crate::json`].
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        print::print(&mut out, self.root(), print::Style::Json).expect("a string takes it all");
+        out
     }
 
     /// Whether there is none: no file gives this.

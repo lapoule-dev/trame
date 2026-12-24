@@ -35,17 +35,15 @@
 //! Nothing here calls itself, however deep a value nests. A run takes one
 //! that nests [`MAX_NESTED`] deep at most.
 
-pub(crate) mod build;
-mod out;
+mod build;
 mod read;
 
 use std::fmt;
 
-use build::Builder;
-
+use crate::contents;
 use crate::plan::MAX_DEPTH;
 
-pub(crate) use out::Out;
+pub(crate) use build::{Builder, size_of_chunk, size_of_int};
 pub use read::{Event, Events, Held, Item, Kind};
 
 /// How many lists and structures may be inside one another in what a run
@@ -144,9 +142,7 @@ impl Found {
     pub fn list(items: impl IntoIterator<Item = Found>) -> Found {
         Found::one(|all| {
             all.list();
-            items
-                .into_iter()
-                .for_each(|item| all.found(item.root(), ""));
+            items.into_iter().for_each(|item| all.found(item.root()));
             all.close();
         })
     }
@@ -158,7 +154,7 @@ impl Found {
             all.structure();
             for (name, value) in members {
                 all.key(name);
-                all.found(value.root(), "");
+                all.found(value.root());
             }
             all.close();
         })
@@ -182,7 +178,7 @@ impl Found {
     /// The value that these bytes are: a copy of what [`Item::of`] gives.
     pub fn read(bytes: &[u8]) -> Option<Found> {
         let item = Item::of(bytes)?;
-        Some(Found::one(|one| one.found(item, "")))
+        Some(Found::one(|one| one.found(item)))
     }
 
     /// Where a part of it is in it, and the part that is there.
@@ -206,8 +202,8 @@ impl Found {
 /// As JSON, on one line.
 impl fmt::Display for Found {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = String::new();
-        out.found(self.root(), "");
-        f.write_str(&out)
+        let mut all = contents::Builder::default();
+        all.found(self.root(), "");
+        fmt::Display::fmt(&all.finish(), f)
     }
 }
