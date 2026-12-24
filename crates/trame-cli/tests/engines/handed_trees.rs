@@ -326,7 +326,7 @@ fn png_functions() -> Functions {
 
 #[test]
 fn a_real_file_is_checked_by_a_function_that_is_handed_its_chunks() {
-    let file = include_bytes!("../../trame-core/tests/data/tiny.png");
+    let file = include_bytes!("../../../trame-core/tests/data/tiny.png");
     let parsers = parsers(PNG, &png_functions());
     let data = agreed(&parsers, file).unwrap();
     // The length and the name of each chunk, as the file has them.

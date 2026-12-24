@@ -97,7 +97,7 @@ fn a_function_that_was_not_given_is_not_there() {
 fn what_is_asked_of_a_type_takes_room_too() {
     let most = most_decoded(0);
     // Its bytes, with what they are and how long they are, as in
-    // `plan_types.rs`, then nine bytes for each number that is asked for.
+    // `types.rs`, then nine bytes for each number that is asked for.
     let zeros = |count: u64, asked: usize| {
         let names = (0..asked).map(|_| (vec!["a".to_string()], [0, 1]));
         let count = Given::Int(num(count as i64));

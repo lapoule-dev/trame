@@ -3,12 +3,10 @@
 //! schema says.
 
 #[allow(dead_code)]
-mod text_inputs;
-
 use std::collections::BTreeMap;
 
+use crate::text_inputs::{Rng, cut_and_altered, json_known, json_made};
 use serde_json::Value;
-use text_inputs::{Rng, cut_and_altered, json_known, json_made};
 use trame_core::contents::{Item, Kind, NoValue, Unwritten, contents};
 use trame_core::expr::parse;
 use trame_core::found::Found;
@@ -921,7 +919,10 @@ fn json_is_read_as_the_examples_of_its_standard_say() {
 fn json_of_every_test_is_read_as_serde_json_reads_it() {
     let json = json();
     let mut alike = Alike::default();
-    let written = vec![text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    let written = vec![
+        crate::text_inputs::MENU.to_vec(),
+        crate::text_inputs::EDGE.to_vec(),
+    ];
     // Seed 21, 200 texts, each cut and altered at every place.
     for input in [json_known(), written, json_made(21, 200)].concat() {
         alike.add(&json, &input);

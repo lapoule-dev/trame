@@ -1045,7 +1045,7 @@ fn the_element_just_read_may_have_an_array() {
 #[test]
 fn an_element_handed_from_above_is_refused_where_it_cannot_be_said() {
     // An index that divides, in a value that may not be used, is lowered:
-    // what a zero divisor does there is in `lower_handed.rs`.
+    // what a zero divisor does there is in `handed.rs`.
     let types = "types:
   header:
     seq:

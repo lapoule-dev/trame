@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use trame_core::encoding::Encoding;
 
-const PAGES: &str = include_str!("data/code-pages.txt");
+const PAGES: &str = include_str!("../data/code-pages.txt");
 
 /// What the tool says: the name of each encoding, and its characters.
 fn said() -> Vec<(&'static str, Vec<Option<char>>)> {

@@ -1,13 +1,9 @@
 //! Composites lowered from the model: a description used by its hash, with
 //! the values and the types it is given.
 
-mod by_hand;
-mod composite_json;
 #[allow(dead_code)]
-mod text_inputs;
-
-use composite_json::json_with_a_composite;
-use text_inputs::{cut_and_altered, json_known, json_made};
+use crate::composite_json::json_with_a_composite;
+use crate::text_inputs::{cut_and_altered, json_known, json_made};
 use trame_core::expr::parse;
 use trame_core::hash::Hash;
 use trame_core::json::json;
@@ -621,7 +617,7 @@ fn text_and_composites_meet_in_the_data() {
 
 /// Where a plan stops in an input, and what it finds there, each field in
 /// the word that `named` has for it.
-type Found = (usize, Vec<by_hand::Found>);
+type Found = (usize, Vec<crate::by_hand::Found>);
 
 fn found(
     plan: &Plan,
@@ -645,7 +641,7 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     let by_hand = plan::known::json();
     let (mut matched, mut not) = (0, 0);
     let meaning = |field: usize| match &lowered.fields[field].reading {
-        Reading::Means(meaning) => Some(by_hand::word(meaning)),
+        Reading::Means(meaning) => Some(crate::by_hand::word(meaning)),
         _ => None,
     };
     let name = |field: usize| Some(by_hand.fields[field].clone());
@@ -657,8 +653,8 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
         let ours = ours.unwrap_or_else(|error| panic!("{error}: {shown}"));
         let theirs = found(&by_hand, name, input);
         let theirs = theirs.unwrap_or_else(|error| panic!("{error}: {shown}"));
-        let ours = ours.map(|(end, found)| (end, by_hand::of_the_model(found)));
-        let theirs = theirs.map(|(end, found)| (end, by_hand::of_the_plan(input, found)));
+        let ours = ours.map(|(end, found)| (end, crate::by_hand::of_the_model(found)));
+        let theirs = theirs.map(|(end, found)| (end, crate::by_hand::of_the_plan(input, found)));
         assert_eq!(ours, theirs, "{shown}");
         match theirs {
             Some(_) => matched += 1,
@@ -668,7 +664,10 @@ fn json_written_with_a_composite_reads_what_the_plan_by_hand_reads() {
     // What the tests of the plans use, two files written for these tests,
     // and 300 texts made from seed 1: each as it is, then cut and altered
     // at every place.
-    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
+    let written = [
+        crate::text_inputs::MENU.to_vec(),
+        crate::text_inputs::EDGE.to_vec(),
+    ];
     for input in [json_known(), written.to_vec(), json_made(1, 300)].concat() {
         cut_and_altered(&input, b"\"\\,}]0 e", &mut agree);
     }

@@ -8,7 +8,7 @@
 //! as `ksy-lower` finds and reads them.
 //!
 //! ```sh
-//! cargo test --release -p trame-ksy --test lower_work_steps -- --ignored --nocapture
+//! cargo test --release -p trame-ksy --test lower work_steps:: -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};

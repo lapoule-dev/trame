@@ -28,11 +28,11 @@ hand, stop at the same byte and find the fields of those plans at
 the same places: on the inputs of the tests of the plans, on files
 written for it and on texts made from a seed, each as it is, cut at
 every byte, and with each byte taken out or replaced by a few
-others. `cargo test -p trame-core --test lower_text` (seeds 1, 2 and
+others. `cargo test -p trame-core --test models lower_text::` (seeds 1, 2 and
 3; 300, 100 and 300 texts): for JSON 22 895 inputs match and 65 682
 do not, for YAML 35 078 and 31 179, for lines 20 234 and 8 707. JSON
 written with a composite for what an object and an array hold reads
-the same (`--test lower_composites`). Both engines give the same
+the same (`--test models lower_composites::`). Both engines give the same
 answer, the same fields and the same data (`cargo test -p trame-jit
 --test lowered_text`, seeds 11, 12 and 13). No difference was found,
 so no fault of either set of structures. The other half of the gate,

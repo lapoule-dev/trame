@@ -1078,7 +1078,7 @@ fn sizes() -> Vec<usize> {
 
 /// Prints how long each thing that looks names up takes on types beside
 /// each other. It checks nothing: `cargo test --release -p trame-core
-/// --test tree_index -- --ignored --nocapture times_on_types`.
+/// --test models -- --ignored --nocapture times_on_types`.
 #[test]
 #[ignore = "a measure: it prints times and checks nothing"]
 fn times_on_types_beside_each_other() {
@@ -1107,7 +1107,7 @@ fn times_on_types_beside_each_other() {
 
 /// Prints how long the check takes on one choice of many alternatives,
 /// where no name is looked up among many. It checks nothing: `cargo test
-/// --release -p trame-core --test tree_index -- --ignored --nocapture
+/// --release -p trame-core --test models -- --ignored --nocapture
 /// times_of_the_check_on_a_choice`.
 #[test]
 #[ignore = "a measure: it prints times and checks nothing"]
@@ -1150,7 +1150,7 @@ fn times_of_the_check_on_a_choice() {
 
 /// Prints how long the check takes on many uses of a composite that is
 /// given a type. It checks nothing: `cargo test --release -p trame-core
-/// --test tree_index -- --ignored --nocapture times_of_the_check_on_types`.
+/// --test models -- --ignored --nocapture times_of_the_check_on_types`.
 #[test]
 #[ignore = "a measure: it prints times and checks nothing"]
 fn times_of_the_check_on_types_given() {
