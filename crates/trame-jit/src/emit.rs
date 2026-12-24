@@ -76,7 +76,7 @@ pub(crate) const LAYOUT: u32 = 9;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 9;
+pub(crate) const CODE: u32 = 10;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -837,6 +837,8 @@ impl<'a, 'b> Emit<'a, 'b> {
             Op::At { pos, end, body } => {
                 let here = self.pos();
                 let (from, end) = (self.num(pos, limit), self.num(end, limit));
+                // Past the end there is nothing left, as there is at the end.
+                let from = self.b.ins().smin(from, end);
                 match self.crosses {
                     true => self.across([from, end], body, fail, inside),
                     false => {

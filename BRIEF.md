@@ -4583,6 +4583,25 @@ Raised by the decision on what parsing gives (5.9):
     Found by reading files broken at random with both programs, eight of
     9 500 made from the corpus: a model of Quake and a shapefile, whose
     counts are read with a sign.
+108. **A position past the end of its stream (5.2, points 36 and 48).**
+    Kaitai goes there without a word, and what reads no byte is read:
+    bytes of size 0 or to the end of the stream, an array of no element,
+    a structure that has only computed instances. trame left such an
+    instance out, as if it were not there. An `Op::At` whose position is
+    past its end now reads as at its end, where nothing is left, in both
+    engines. A position before the start of the stream still is no place.
+
+    An instance that asks for one byte there is left out as before, and
+    the reason is the same: its position is not in its stream.
+
+    Readings to confirm:
+    - it is what the runtimes in Python, JavaScript, Ruby and C# do, and
+      the one in Java over a file; over bytes in memory, that one
+      refuses the position;
+    - `_io.pos` asked there is refused by name, as everywhere where it
+      depends on when it is asked. Where it can be told, in a stream of
+      its own, it is that of the end, and in Kaitai too: the structure
+      then has a stream of no byte.
 
 ## 15. References
 

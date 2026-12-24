@@ -654,13 +654,18 @@ fn reading_somewhere_else_does_not_move_and_keeps_its_spans() {
         at(Num::Pos + 1, whole(), field(A, skip(Num::Left))),
     ]));
     assert_eq!(spans(&plan, b"abcde"), [(A, 2, 5)]);
-    // 0 <= pos <= end <= the length of the input, or it fails.
+    // Both are 0 or more, and `end` is at most the length of the input, or
+    // it fails. Past `end` nothing is left, as there.
     let placed = |pos: i64, end: i64| stop(&one(at(pos, end, seq([]))), b"abcde");
     assert_eq!(placed(0, 0), Some(0));
     assert_eq!(placed(0, 5), Some(0));
     assert_eq!(placed(5, 5), Some(0));
     assert_eq!(placed(2, 2), Some(0));
-    assert_eq!(placed(3, 2), None);
+    assert_eq!(placed(3, 2), Some(0));
+    assert_eq!(placed(9, 2), Some(0));
+    let left = check((Num::Pos * 10 + Num::Left).is(20));
+    assert_eq!(stop(&one(at(9, 2, left)), b"abcde"), Some(0));
+    assert_eq!(stop(&one(at(3, 2, skip(1))), b"abcde"), None);
     assert_eq!(placed(0, 6), None);
     assert_eq!(placed(6, 6), None);
     assert_eq!(placed(-1, 5), None);
@@ -1474,7 +1479,7 @@ fn each_reason_is_told_where_the_operation_stands() {
         (after(many1(seq([]))), b".x", 1, Reason::Stuck),
         (after(at(3, 9, seq([]))), b".12", 1, outside(3, 9, None)),
         (after(at(-1, 2, seq([]))), b".12", 1, outside(-1, 2, None)),
-        (after(at(2, 1, seq([]))), b".12", 1, outside(2, 1, None)),
+        (after(at(2, 1, skip(1))), b".12", 1, outside(2, 1, None)),
         (after(not(lit(b"x"))), b".x", 1, Reason::Excluded),
     ];
     for (plan, input, at, reason) in cases {

@@ -67,7 +67,9 @@ fn nodes() -> Plan {
         seq([again(1, [], 1), told, skip(Num::Left)]),
         field(0, call(1, [])),
     ]);
-    let there = choice([at(slot(0), Num::Pos + Num::Left, next), nothing()]);
+    let end = Num::Pos + Num::Left;
+    let inside = check(slot(0).at_most(end.clone()));
+    let there = choice([seq([inside, at(slot(0), end, next)]), nothing()]);
     let node = seq([keep(Prim::U8, 0), there, skip(Num::Left)]);
     rules(vec![
         (0, 0, field(0, call(1, []))),

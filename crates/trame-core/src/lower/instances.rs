@@ -310,7 +310,10 @@ impl Lowerer<'_> {
             together(ops)
         };
         let (pos, end) = (&written.pos, &written.end);
-        let there = written.with(vec![at(pos.clone(), end.clone(), nothing())]);
+        // Past the end of the stream an instance that takes no byte is
+        // read: one that is not is told to be outside.
+        let within = check(pos.clone().at_most(end.clone()));
+        let there = written.with(vec![within, at(pos.clone(), end.clone(), nothing())]);
         // A division by zero stops what works out the place: it is worked
         // out with what the place needs.
         let same = |value: &Num| value.clone().is(value.clone());

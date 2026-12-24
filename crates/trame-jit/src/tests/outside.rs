@@ -77,10 +77,11 @@ fn compiled_code_reads_two_addresses_of_one_stream_from_any_other() {
                 let input = input(pos, end);
                 let what = || format!("{place}: {pos} {end}");
                 agree_at_the_bound(&plan, &program, &input, &what);
-                let (pos, end) = (i64::from(pos), i64::from(end));
-                let read = streams.iter().any(|(start, last, since)| {
-                    place >= *since && *start <= pos && pos <= end && end <= *last
-                });
+                // Past the end nothing is left, as there.
+                let (pos, end) = (i64::from(pos.min(end)), i64::from(end));
+                let read = streams
+                    .iter()
+                    .any(|(start, last, since)| place >= *since && *start <= pos && end <= *last);
                 let spans = program.run(&input).unwrap().map(|parsed| parsed.spans);
                 let ends = |span: &Span| (span.start as i64, span.end as i64);
                 let ends = spans.map(|spans| spans.iter().map(ends).collect());
