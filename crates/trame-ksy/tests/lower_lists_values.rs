@@ -1565,3 +1565,32 @@ types:
         lowered(&of(&when, "size: 1"));
     }
 }
+
+/// The size of a field is worked out before what its type is handed, which
+/// is past its bytes: an instance that both ask for is what it was for the
+/// size, whether something else may have asked for it or not.
+#[test]
+fn a_size_asks_for_an_instance_before_what_is_handed() {
+    let source = "meta: {id: t, endian: le}
+seq:
+  - {id: flag, type: u1}
+  - {id: x, size: 1, if: 'flag == 1 and q == 1'}
+  - {id: y, size: q + 1, type: held(q)}
+  - {id: z, size: q}
+instances:
+  q: {value: _io.pos}
+types:
+  held: {params: [{id: p, type: u1}], seq: [{id: a, size: p}]}
+";
+    let held = |flag: u8| read(source, &[flag, 2, 3, 4, 5, 6]).unwrap();
+    assert!(
+        held(0).contains(r#""y":{"a":"02"},"z":"04""#),
+        "{}",
+        held(0)
+    );
+    assert!(
+        held(1).contains(r#""x":"02","y":{"a":"03"},"z":"05""#),
+        "{}",
+        held(1)
+    );
+}
