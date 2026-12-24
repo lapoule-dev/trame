@@ -398,10 +398,11 @@ fn an_element_read_again_reads_only_what_the_value_asked_of_it_needs() {
 }
 
 #[test]
-fn an_element_that_asks_the_one_before_it_is_handed_what_that_one_needs() {
-    // `y` asks for `m` of the item before, and `m` for the bias: read again
-    // for `y`, each item gives its `m` too.
-    let plan = lowered(
+fn an_element_asked_for_the_last_once_all_are_read_is_refused() {
+    // Kaitai works `y` out when `x` asks for it: the last item is then the
+    // fourth, whichever item `y` is of. A plan would hand each the last of
+    // those that were read before it.
+    let refused = refused(
         "
 meta:
   id: t
@@ -430,13 +431,10 @@ types:
         value: _parent.items.last.m + a
 ",
     );
-    let of = |which: u8| {
-        let input = [&[1, 1, 2, 0, 3, which][..], &[b'x'; 20]].concat();
-        let data = found(&plan, &input);
-        assert_eq!(all(&data, "w"), ["7878"]);
-        all(&data, "x").concat().len() / 2
-    };
-    assert_eq!([of(1), of(2), of(3)], [2 + 2, 3, 1 + 3]);
+    assert_eq!(
+        refused,
+        ["t/x: expr/array that is still being read, for a value worked out when it is asked for"]
+    );
 }
 
 #[test]

@@ -411,11 +411,8 @@ impl Lowerer<'_> {
     /// elements for a value that Kaitai works out when something asks for
     /// it: there may be more elements by then. An element that is asked for
     /// by its place is the same then, if it is there.
-    ///
-    /// Only where the elements of an array are written down, with what they
-    /// were when they were read: elsewhere it is handed as it is so far.
     pub(super) fn is_so_far(&mut self, scope: &Scope) {
-        if self.notes_any() && self.is_for_after(scope) {
+        if self.is_for_after(scope) {
             self.refuse(scope, SO_FAR);
         }
     }
