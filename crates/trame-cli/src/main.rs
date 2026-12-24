@@ -2,10 +2,14 @@
 //!
 //! ```sh
 //! trame parse [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
-//!             [--warnings] DESCRIPTION FILE...
+//!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
-//!             [--warnings] DESCRIPTION FILE...
+//!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! ```
+//!
+//! The files are read side by side, as many at the same time as there are
+//! cores, or as `--jobs` says. What is printed, on both outputs, is the same
+//! whatever their number, in the order the files are given.
 //!
 //! An import that starts with `/` is looked for in the directories given
 //! with `-I`, in the order they are given, then in the root. `-I` is the
@@ -92,16 +96,20 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZero;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use trame_cli::{Engine, Error, LeftOut, Parser, Value};
+use trame_cli::{Engine, Error, LeftOut, Parser, Value, batch};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
-                   [--param NAME=VALUE]... [--warnings] DESCRIPTION FILE...
+                   [--param NAME=VALUE]... [--jobs COUNT] [--warnings]
+                   DESCRIPTION FILE...
        trame check [--engine NAME] [-I DIR]... [--root DIR]
-                   [--param NAME=VALUE]... [--warnings] DESCRIPTION FILE...
+                   [--param NAME=VALUE]... [--jobs COUNT] [--warnings]
+                   DESCRIPTION FILE...
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
@@ -111,6 +119,8 @@ check   says whether each file is what the description says
                 the value of a parameter of the first type, once for each:
                 a number, true or false, the name of a value of an enum,
                 bytes in hexadecimal, or a string as it is
+--jobs COUNT    how many files are read at the same time (default: as many
+                as there are cores)
 --warnings      say what is unusual in DESCRIPTION and is no fault
 -I DIR          where imports that start with / are looked for before the
                 root, in the order given; an import may be there too
@@ -121,6 +131,8 @@ check   says whether each file is what the description says
 struct Args {
     check: bool,
     engine: Engine,
+    /// How many files are read at the same time.
+    jobs: NonZero<usize>,
     warnings: bool,
     /// The directories given with `-I`, in the order given.
     dirs: Vec<PathBuf>,
@@ -140,6 +152,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     };
     let (mut engine, mut root, mut paths) = (Engine::Tiered, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
+    let mut jobs = None;
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--engine") => {
@@ -150,6 +163,12 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
             Some("-I") => dirs.push(given.next().ok_or("-I: no directory")?.into()),
             Some("--warnings") => warnings = true,
+            Some("--jobs") => {
+                let count = given.next().ok_or("--jobs: no count")?;
+                let known = count.to_str().and_then(|count| count.parse().ok());
+                let wrong = || format!("--jobs: not a count above zero: {}", count.display());
+                jobs = Some(known.ok_or_else(wrong)?);
+            }
             Some("--param") => {
                 let param = given.next().ok_or("--param: no name")?;
                 let shown = param.display();
@@ -177,6 +196,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     Ok(Args {
         check,
         engine,
+        jobs: jobs.unwrap_or_else(batch::cores),
         warnings,
         dirs,
         root,
@@ -292,9 +312,11 @@ fn main() -> ExitCode {
     parser.expect(args.files.iter().map(size).sum());
 
     let mut out = io::stdout().lock();
-    let mut all = true;
-    for file in &args.files {
-        let printed = match line(&parser, args.check, file) {
+    let (mut all, mut heard) = (true, true);
+    let read = |at: usize| line(&parser, args.check, &args.files[at]);
+    batch::in_order(args.files.len(), args.jobs, read, |at, read| {
+        let file = &args.files[at];
+        let printed = match read {
             Ok((line, left_out)) => {
                 // The file is what the description says all the same.
                 for left in left_out {
@@ -314,11 +336,13 @@ fn main() -> ExitCode {
             }
         };
         // Nobody reads any more: nothing is left to say.
-        if printed.is_err() {
-            return ExitCode::FAILURE;
+        heard = printed.is_ok();
+        match heard {
+            true => ControlFlow::Continue(()),
+            false => ControlFlow::Break(()),
         }
-    }
-    match all {
+    });
+    match all && heard {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }

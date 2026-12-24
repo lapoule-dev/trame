@@ -19,6 +19,10 @@
 //! name of an encoding that nobody else writes so, is told by
 //! [`Parser::warnings`].
 //!
+//! One parser is shared by as many threads as there are:
+//! [`batch::in_order`] reads many files side by side, and tells what each
+//! holds in their order.
+//!
 //! A file that is not what the description says is explained by
 //! [`Parser::explain`]: where the reference engine stopped, in which field
 //! and why.
@@ -77,6 +81,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod batch;
 mod marks;
 mod types;
 mod why;

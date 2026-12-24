@@ -110,6 +110,25 @@ fn a_file_that_is_not_what_the_description_says_is_null_and_an_error() {
     assert_eq!((code, out), (Some(1), format!("null\n{PNG_DATA}")));
 }
 
+/// The files are read side by side, and nobody sees it: what is printed is
+/// in their order on both outputs.
+#[test]
+fn what_is_printed_is_the_same_however_many_files_are_read_at_once() {
+    let (png, wav) = (sample("tiny.png"), sample("tiny.wav"));
+    let format = description("png.ksy");
+    let mut files: Vec<&str> = [&*png, &*wav, &*png, "/nowhere/at/all.png"].repeat(20);
+    files.push(&png);
+    for command in ["parse", "check"] {
+        let printed = |jobs: &[&str]| run(&[&[command], jobs, &[&format], &files[..]].concat());
+        let one = printed(&["--jobs", "1"]);
+        assert_eq!(one.0, Some(1));
+        assert_eq!(one.1.lines().count(), files.len());
+        for jobs in [&["--jobs", "3"][..], &["--jobs", "200"], &[]] {
+            assert_eq!(printed(jobs), one, "{command} {jobs:?}");
+        }
+    }
+}
+
 #[test]
 fn check_says_how_much_of_each_file_is_read_and_prints_no_data() {
     let (png, wav) = (sample("tiny.png"), sample("tiny.wav"));
@@ -299,7 +318,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 11] = [
+    let cases: [(&[&str], &str); 13] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -320,6 +339,11 @@ fn arguments_that_make_no_command_are_refused() {
             "unknown option: --verbose",
         ),
         (&["check", &format, "-", &png], "unknown option: -"),
+        (&["check", &format, &png, "--jobs"], "--jobs: no count"),
+        (
+            &["parse", "--jobs", "0", &format, &png],
+            "--jobs: not a count above zero: 0",
+        ),
     ];
     for (args, message) in cases {
         let (code, out, err) = run(args);
