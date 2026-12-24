@@ -1076,3 +1076,96 @@ fn a_list_may_have_a_value_that_is_not_there() {
     let read = [255, b'a', b'b', 0, b'c', 0];
     assert_eq!(same(&source("[x, s].max == x"), &read).0, Some(true));
 }
+
+#[test]
+fn a_choice_has_cases_that_are_worked_out() {
+    // In each element of an array, on what is handed, and seen again as
+    // the type that was read.
+    let source = format!(
+        "{HEAD}seq:\n  - id: a\n    type: strz\n  - id: b\n    type: strz\n  - id: x\n    \
+         type: 'one(both, b)'\n    repeat: expr\n    repeat-expr: 3\n  \
+         - id: last\n    size: x[2].y.as<two>.v\ninstances:\n  both:\n    value: a + b\n\
+         types:\n  one:\n    params:\n      - id: p\n        type: str\n      - id: q\n        \
+         type: str\n    seq:\n      - id: name\n        type: strz\n      - id: y\n        \
+         type:\n          switch-on: name\n          cases:\n            p: two\n            \
+         _: u1\n            q: u2\n            '\"z\"': u4\n  two:\n    seq:\n      \
+         - id: v\n        type: u1\n"
+    );
+    let found = lowered(&source);
+    let start = b"a\0b\0b\0\x01\x02c\0\x03ab\0\x02!?";
+    assert_eq!(
+        data_of(&found, start),
+        concat!(
+            r#"{"a":"a","b":"b","x":[{"name":"b","y":513},{"name":"c","y":3},"#,
+            r#"{"name":"ab","y":{"v":2}}],"last":"213f"}"#
+        )
+    );
+    // The last is not of the type that it is seen as.
+    assert_eq!(
+        data_of(&found, b"a\0b\0b\0\x01\x02c\0\x03z\0\x02\0\0\0!?"),
+        "no match"
+    );
+}
+
+#[test]
+fn a_choice_on_what_is_not_there_is_the_default() {
+    let source = |on: &str, case: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: s\n    type: strz\n  - id: x\n    \
+             type: strz\n    if: n != 0\n  - id: y\n    type:\n      switch-on: {on}\n      \
+             cases:\n        {case}: u1\n        _: u2\n"
+        )
+    };
+    let y = |source: &str, input: &[u8]| {
+        let data = data_of(&lowered(source), input);
+        let y = data.split("\"y\":").nth(1)?;
+        y.trim_end_matches('}').parse().ok()
+    };
+    for (on, case) in [("x", "s"), ("s", "x")] {
+        let source = source(on, case);
+        assert_eq!(y(&source, b"\x00a\0\x01\x02"), Some(513), "{on}");
+        assert_eq!(y(&source, b"\x01a\0a\0\x01"), Some(1), "{on}");
+        assert_eq!(y(&source, b"\x01a\0b\0\x01\x02"), Some(513), "{on}");
+        assert_eq!(y(&source, b"\x00\0\x01\x02"), Some(513), "{on}");
+    }
+}
+
+#[test]
+fn the_order_of_bytes_is_chosen_by_a_string_that_is_read() {
+    let source = "meta:\n  id: t\n  encoding: ASCII\nseq:\n  - id: s\n    size: 2\n  - id: x\n    \
+                  type: one(s)\ntypes:\n  one:\n    params:\n      - id: p\n        type: bytes\n    \
+                  meta:\n      endian:\n        switch-on: p\n        cases:\n          \
+                  _root.s: be\n          _: le\n    seq:\n      - id: v\n        type: u2\n";
+    let found = lowered(source);
+    assert_eq!(
+        data_of(&found, b"MM\x01\x02"),
+        r#"{"s":"4d4d","x":{"v":258}}"#
+    );
+}
+
+#[test]
+fn a_choice_has_as_many_cases_as_it_has() {
+    // The slots of one case are free for the next.
+    let source = |cases: usize| {
+        let cases: String = (0..cases)
+            .map(|case| format!("        's + \"{case}\"': one({case})\n"))
+            .collect();
+        format!(
+            "{HEAD}seq:\n  - id: s\n    type: strz\n  - id: x\n    type: strz\n  - id: y\n    \
+             type:\n      switch-on: x\n      cases:\n{cases}types:\n  one:\n    params:\n      \
+             - id: p\n        type: u1\n    seq:\n      - id: v\n        size: p\n"
+        )
+    };
+    let found = lowered(&source(60));
+    let slots = found.plan.rules[0].slots;
+    assert_eq!(slots, lowered(&source(2)).plan.rules[0].slots);
+    // A value that is made is made once, whatever the cases are.
+    let on = |on: &str| makes(&lowered(&source(3).replace("on: x", &format!("on: {on}"))));
+    assert_eq!([on("x"), on("x + s"), on("x.reverse")], [0, 1, 1]);
+    for case in [0, 1, 7, 59] {
+        let input = [format!("ab\0ab{case}\0").as_bytes(), &[b'!'; 60][..case]].concat();
+        let data = data_of(&found, &input);
+        let expected = format!("\"y\":{{\"v\":\"{}\"}}}}", "21".repeat(case));
+        assert!(data.ends_with(&expected), "{case} {data}");
+    }
+}
