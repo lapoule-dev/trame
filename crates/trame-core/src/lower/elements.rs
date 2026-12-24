@@ -352,7 +352,7 @@ impl Lowerer<'_> {
     /// The constant that an expression is, whoever writes it.
     pub(super) fn fixed(&self, scope: &Scope, expr: &Expr) -> Option<Fixed> {
         match self.text_named(scope, expr, ALIASES) {
-            Some(Named::Fixed(fixed)) if !self.has_an_if(scope, expr) => Some(fixed),
+            Some(Named::Fixed(fixed)) if !self.has_its_own(scope, expr) => Some(fixed),
             _ => None,
         }
     }

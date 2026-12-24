@@ -1276,3 +1276,214 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
     let any = on(["any", "any"], [".as<str>", ".as<bytes>"]);
     assert_eq!(any, on(["str", "bytes"], ["", ""]));
 }
+
+#[test]
+fn any_bytes_are_asked_where_a_byte_is() {
+    let source = |of: &str, wanted: &str| {
+        format!(
+            "{HEAD}seq:\n  - {{id: n, type: u1}}\n  - {{id: s, type: strz}}\n  \
+             - {{id: b, size: 3}}\n  - {{id: run, size: 2, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: x, type: 'one({of})'}}\n  \
+             - {{id: same, size: 0, if: '({of}).index_of(98) == {wanted}'}}\n\
+             instances:\n  v: {{value: 's.substring(1, n).to_b(\"ASCII\")'}}\n  \
+             w: {{value: b, if: n < 9}}\n\
+             types:\n  one:\n    params: [{{id: p, type: bytes}}]\n    \
+             seq: [{{id: there, size: 0, if: 'p.index_of(98) == {wanted}'}}]\n"
+        )
+    };
+    let found = |of: &str, wanted: &str, n: u8| {
+        let source = source(of, wanted);
+        let input = [&[n][..], b"xab\0cdbabbb"].concat();
+        let data = data_of(&lowered(&source), &input);
+        let (here, there) = (data.contains("\"same\""), data.contains("\"there\""));
+        assert_eq!(here, there, "{of}");
+        (data != "no match").then_some(here)
+    };
+    for (of, n, place) in [
+        ("s.to_b(\"ASCII\")", 0, 2),
+        ("s.reverse.to_b(\"UTF-8\")", 0, 0),
+        ("v", 3, 1),
+        ("v", 2, -1),
+        ("w", 3, 2),
+        ("n == 1 ? b : v", 1, 2),
+        ("n == 1 ? b : v", 3, 1),
+        ("run[n]", 0, 1),
+        ("run[n]", 1, 0),
+        ("run.last", 0, 0),
+        ("[b, s.to_b(\"ASCII\")][n]", 0, 2),
+    ] {
+        assert_eq!(found(of, &place.to_string(), n), Some(true), "{of} {n}");
+        assert_eq!(found(of, "7", n), Some(false), "{of} {n}");
+    }
+    // Of what is not there, nothing is asked.
+    assert_eq!(found("w", "2", 9), None);
+    assert_eq!(found("run[n]", "2", 2), None);
+    assert_eq!(found("v", "1", 4), None);
+    // The bytes of any bytes are those of a list that is bytes.
+    let source = source("s.to_b(\"ASCII\")", "2").replace(
+        "'(s.to_b(\"ASCII\")).index_of(98)",
+        "'[v[0], v.last, v.max].index_of(98)",
+    );
+    assert_eq!(same(&source, b"\x03xab\0cdbabbb").0, Some(false));
+    assert_eq!(
+        same(&source.replace("== 2'", "== 1'"), b"\x03xab\0cdbabbb").0,
+        Some(true)
+    );
+}
+
+#[test]
+fn no_function_is_handed_what_a_plan_makes() {
+    let source = |field: &str, arg: &str| {
+        let field = field.replace("()", &format!("({arg})"));
+        let head = HEAD.replace("  id: t\n", "  id: t\n  ks-opaque-types: true\n");
+        format!(
+            "{head}seq:\n  - {{id: n, type: u1}}\n  - {{id: s, type: strz}}\n  \
+             - {{id: x, {field}}}\n"
+        )
+    };
+    for (field, group) in [
+        ("size: 2, process: 'mine()'", "process"),
+        ("type: 'other()'", "type"),
+    ] {
+        for (arg, is) in [
+            ("s", "a string of the file"),
+            ("s + \"a\"", "a string that is worked out"),
+            ("n.to_s", "a string that is worked out"),
+            ("s.to_b(\"ASCII\")", "bytes that are worked out"),
+            ("n == 1 ? \"a\" : s.reverse", "a string that is worked out"),
+        ] {
+            let wanted = format!("t/x: {group}/argument that is {is}");
+            assert_eq!(refused(&source(field, arg)), wanted, "{arg}");
+        }
+    }
+}
+
+/// A description of a number `n` and what these fields read, with these
+/// instances, then `same` where `k` is this.
+fn first_asked(fields: &str, k: &str, instances: &str, is: &str) -> String {
+    let under = "  under: {seq: [{id: a, size: '_parent.k.length'}]}\n";
+    let under = if fields.contains("under") { under } else { "" };
+    format!(
+        "{HEAD}seq:\n  - {{id: n, type: u1}}\n{fields}  - {{id: rest, size: 2}}\n  \
+         - {{id: same, size: 0, if: 'k == {is}'}}\n\
+         instances:\n  k: {{{k}}}\n{instances}\
+         types:\n  one:\n    params: [{{id: p, type: str}}]\n    \
+         seq: [{{id: a, size: 'p.length'}}]\n{under}"
+    )
+}
+
+/// An instance that depends on where the stream is keeps the value it had
+/// where something first asked for it, whatever asks and wherever.
+#[test]
+fn an_instance_keeps_what_it_was_where_it_was_first_asked() {
+    let input = b"\x01abcdefghijkl";
+    let far = "  far: {pos: 5, size: k.length}\n";
+    for (fields, instances, there) in [
+        ("", "", 3),
+        ("  - {id: x, size: k.length}\n", "", 1),
+        (
+            "  - {id: x, size: k.length}\n  - {id: y, size: k.length + 1}\n",
+            "",
+            1,
+        ),
+        (
+            "  - {id: x, size: 2, valid: {expr: 'k.length > 0'}}\n",
+            "",
+            3,
+        ),
+        (
+            "  - {id: x, size: 1, repeat: until, repeat-until: 'k == \"2\"'}\n",
+            "",
+            2,
+        ),
+        (
+            "  - {id: x, size: k.length, repeat: expr, repeat-expr: 3}\n",
+            "",
+            1,
+        ),
+        // Only where it is reached.
+        ("  - {id: x, size: 1, if: 'n == 1 and k == \"1\"'}\n", "", 1),
+        ("  - {id: x, size: 1, if: 'n == 2 and k == \"1\"'}\n", "", 3),
+        ("  - {id: x, size: 'n == 1 ? 3 : k.length'}\n", "", 6),
+        ("  - {id: x, size: 'n == 1 ? k.length : 3'}\n", "", 1),
+        // Past the bytes that are found first, but for how many they are.
+        ("  - {id: x, size: 2, type: one(k)}\n", "", 3),
+        ("  - {id: x, size: k.length, type: one(k)}\n", "", 1),
+        ("  - {id: x, type: one(k)}\n", "", 1),
+        ("  - {id: x, size: 3, type: under}\n", "", 4),
+        (
+            "  - {id: x, size: 2, process: 'xor(k.to_b(\"ASCII\"))'}\n",
+            "",
+            3,
+        ),
+        // Where what is read elsewhere is.
+        ("  - {id: x, size: far.length}\n", far, 5),
+        // Through another one.
+        (
+            "  - {id: x, size: other.length}\n",
+            "  other: {value: k + \"!\"}\n",
+            1,
+        ),
+    ] {
+        for (k, is) in [
+            ("value: _io.pos.to_s", format!("\"{there}\"")),
+            ("value: _io.pos.to_s, if: n > 0", format!("\"{there}\"")),
+            (
+                "value: '_io.pos < 9 ? _io.pos.to_s : \"?\"'",
+                format!("\"{there}\""),
+            ),
+        ] {
+            let read = |is: &str| same(&first_asked(fields, k, instances, is), input).0;
+            assert_eq!(read(&is), Some(true), "{fields} {k}");
+            assert_eq!(read("\"0\""), Some(false), "{fields} {k}");
+        }
+    }
+    // It has no value yet where its `if` does not hold: it is asked again.
+    let late = "value: _io.pos.to_s, if: _io.pos > 1";
+    let asks = "  - {id: x, size: 1, if: 'k == \"1\" or n == 1'}\n  \
+                - {id: y, size: k.length}\n";
+    assert_eq!(
+        same(&first_asked(asks, late, "", "\"2\""), input).0,
+        Some(true)
+    );
+    // And keeps the one it had where its `if` held.
+    let first = "value: 'n.to_s + \"!\"', if: _io.pos == 1";
+    let asks = "  - {id: x, size: k.length}\n";
+    assert_eq!(
+        same(&first_asked(asks, first, "", "\"1!\""), input).0,
+        Some(true)
+    );
+    // The key of two fields, one of two others: past the first of them.
+    let key = format!(
+        "{HEAD}seq:\n  - {{id: a, size: 1}}\n  - {{id: b, size: 1}}\n  \
+         - {{id: x, size: 1, process: xor(k)}}\n  - {{id: y, size: 1, process: xor(k)}}\n\
+         instances: {{k: {{value: '_io.pos == 3 ? a : b'}}}}\n"
+    );
+    let data = data_of(&lowered(&key), &[1, 2, 0x10, 0x20]);
+    assert!(data.contains(r#""x":"11","y":"21""#), "{data}");
+    // A number that asks something of such a value is kept in the same way.
+    let number = first_asked(
+        "  - {id: x, size: m}\n  - {id: y, size: 8}\n  - {id: z, size: m}\n",
+        "value: _io.pos.to_s",
+        "  m: {value: '(_io.pos.to_s + \"\").length'}\n",
+        "\"0\"",
+    );
+    let data = data_of(&lowered(&number.replace("size: 2}", "size: 0}")), input);
+    assert!(data.contains(r#""z":"6a""#), "{data}");
+}
+
+#[test]
+fn an_instance_that_is_read_asks_for_one_that_moves_in_any_case() {
+    // Whether `far` is reached or not, what it needs is read: where `k` is
+    // then asked first is not known.
+    let far = "  far: {pos: 5, size: k.length}\n";
+    let field = "  - {id: x, size: 1, if: 'n == 1 and far == [101]'}\n";
+    let source = first_asked(field, "value: _io.pos.to_s", far, "\"1\"");
+    let unsettled = "t/same: instance/that depends on where the stream is, asked for before by a \
+                     field that may not ask";
+    assert_eq!(refused(&source), unsettled);
+    let alone = source.replace("  - {id: same, size: 0, if: 'k == \"1\"'}\n", "");
+    let data = |n: u8| data_of(&lowered(&alone), &[&[n][..], b"abcdefghijkl"].concat());
+    assert!(data(1).contains("\"x\":\"61\""), "{}", data(1));
+    assert!(!data(2).contains("\"x\""), "{}", data(2));
+}
