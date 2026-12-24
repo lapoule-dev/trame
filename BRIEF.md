@@ -4141,6 +4141,37 @@ Raised by the decision on what parsing gives (5.9):
     **Measured by the worker**: the reports on the gallery and on the
     corpus are the same. 1395 asserts of the suite hold, of 1407 judged,
     where 1393 of 1405 did.
+96. **Floats, lists, choices and cases that are worked out, in a plan (5.2,
+    point 88).** As built, to confirm. The 17 constructs of this group that
+    a plan did not say are said, with no change to an engine: elements,
+    `min` and `max` of floats, read or written in a list; a choice made on a
+    float; a case that is any expression; two lists compared or put in
+    order; `index_of`; anything asked of one of two arrays, structures or
+    streams; a key of `xor` that is a list worked out, or one of two.
+
+    One behaviour was not that of Kaitai and now is: a number or bits among
+    the cases of a field that has a size, a terminator or a `process` is
+    read as if the field had none.
+
+    Chosen by the worker, to confirm:
+    - with something that is not a number among several floats there is no
+      `min` and no `max`: no match where one is asked for. One float alone
+      is its own, whatever it is;
+    - a whole number beside a float in a list is a float, in the data too;
+    - cases are tried in the order of the description, where Kaitai sorts
+      them by their text: it matters only when two are the same;
+    - two lists of numbers larger than bytes are compared as bytes are,
+      where Kaitai compares no arrays;
+    - `index_of` a number that no byte holds is -1; of bytes that were not
+      read, no match. A list whose items may not fit a byte has none;
+    - a list with an item that may not fit a byte is a key of `xor`, and no
+      match where one does not.
+
+    **Left**: a whole list handed to a type; a whole array that is read, as
+    a value; the fields that a choice makes of floats and that an array of
+    such fields holds; an alias of a structure under an `if`, which is
+    followed without it; in the data, `(c ? 3 : 2.5) / 2` divides whole
+    numbers where the first side is taken, and Kaitai divides floats.
 
 ## 15. References
 
