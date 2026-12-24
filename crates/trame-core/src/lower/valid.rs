@@ -16,7 +16,7 @@ use super::Lowerer;
 use super::bytes::text;
 use super::constants::{Fixed, all_fixed};
 use super::divisions::under;
-use super::fields::nothing;
+use super::fields::{named_as, nothing};
 use super::numbers::word;
 use super::order::bound_of;
 use super::scope::{It, Scope};
@@ -121,7 +121,7 @@ impl Lowerer<'_> {
         valid: &Valid,
         sort: &'static str,
     ) -> Vec<Op> {
-        let encoding = match &attr.what {
+        let encoding = match named_as(&attr.what) {
             What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(scope.ty)),
             _ => None,
         };

@@ -191,26 +191,27 @@ impl Lowerer<'_> {
     }
 
     /// What is looked for in the bytes ahead of a field of bytes or a
-    /// string: what it must be, then which constant it is. What it must be
+    /// string, `what` being what it reads or the type of a choice that it is
+    /// read as: what it must be, then which constant it is. What it must be
     /// that no constant says is looked for after it ([`Lowerer::valid_of`]).
-    pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+    pub(super) fn recognised(&mut self, scope: &mut Scope, attr: &Attr, what: &What) -> Vec<Op> {
         if !self.looks_ahead(scope, attr) {
             return Vec::new();
         }
         let zero_ended = matches!(
-            attr.what,
+            what,
             What::Str {
                 zero_ended: true,
                 ..
             }
         );
         // The encoding of a string: its own, or that of its type.
-        let encoding = match &attr.what {
+        let encoding = match what {
             What::Str { encoding, .. } => encoding.clone().or_else(|| self.encoding(scope.ty)),
             _ => None,
         };
         let unit = unit(encoding.as_deref(), zero_ended);
-        let (len, cut) = match (&attr.what, &attr.extent) {
+        let (len, cut) = match (what, &attr.extent) {
             (What::Magic(fixed), _) => (num(fixed.len() as i64), Cut::default()),
             (_, Some(extent @ Extent::Sized { size, .. })) => {
                 (self.size(scope, size), cut(extent, zero_ended, unit))

@@ -900,6 +900,7 @@ instances:
       switch-on: n
       cases:
         1: pair
+        2: u1
   pair:
     pos: 0
     type: pair

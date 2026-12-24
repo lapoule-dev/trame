@@ -20,6 +20,7 @@ use crate::model::{Attr, InstanceBody, Library, Number, Repeat, Type, ValueType,
 use crate::prim::{Kind, Prim};
 
 use super::casts::Cast;
+use super::fields::named_as;
 use super::given::each;
 use super::paths::chain;
 use super::values;
@@ -130,7 +131,7 @@ fn of_what_is_read(ty: &mut Type) -> bool {
     }
     let mut any = false;
     for attr in read {
-        let is = match &attr.what {
+        let is = match named_as(&attr.what) {
             What::Bytes | What::Magic(_) => "bytes",
             What::Str { .. } => "str",
             _ => continue,
@@ -271,11 +272,10 @@ impl Lowerer<'_> {
             What::Bytes | What::Magic(_) => one == "bytes",
             What::Str { .. } => one == "str",
             What::Number(number) => is_a(&ValueType::Number(*number), one),
-            What::User { path, .. } => {
+            what => {
                 let cast = self.cast(from, one);
-                many && self.find_type(owner, path).map(Cast::Type) == Some(cast)
+                many && self.type_of(owner, what).map(Cast::Type) == Some(cast)
             }
-            _ => false,
         }
     }
 }

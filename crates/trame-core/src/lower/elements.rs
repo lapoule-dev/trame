@@ -32,7 +32,7 @@ use super::arrays::{Array, Pick, Stage, is_before};
 use super::cases::once;
 use super::compared::{AFTER, BEFORE, BEGIN, BYTES, Piece, by_bytes, walk};
 use super::constants::Fixed;
-use super::fields::sort;
+use super::fields::{named_as, sort};
 use super::names::Found;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
@@ -184,7 +184,7 @@ impl Lowerer<'_> {
             return None;
         };
         let attr = self.attr_at(array.owner, array.field);
-        let from = match &attr.what {
+        let from = match named_as(&attr.what) {
             What::Str { encoding, .. } => {
                 let encoding = encoding.clone().or_else(|| self.encoding(array.owner));
                 match read_in(encoding.as_deref()) {
@@ -317,7 +317,7 @@ impl Lowerer<'_> {
             let here = [Measure::Start, Measure::Size]
                 .map(|measure| self.asked_here(scope, place, measure));
             let [start, size] = here;
-            let encoding = match &self.attr_at(scope.ty, place).what {
+            let encoding = match named_as(&self.attr_at(scope.ty, place).what) {
                 What::Str { encoding, .. } => {
                     let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
                     encoding.as_deref().and_then(Encoding::named)

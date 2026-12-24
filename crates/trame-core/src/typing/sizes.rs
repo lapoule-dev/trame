@@ -13,7 +13,7 @@ use super::names::Slot;
 use super::{Kind, Scope, Wrong};
 use crate::expr::Expr;
 use crate::lower::Sizes;
-use crate::model::{Attr, Extent, Repeat, Size, ValueType, What};
+use crate::model::{Attr, Extent, Repeat, Size, Switch, ValueType, What};
 
 /// Whether an expression names nothing of the file: it is the same number in
 /// all of them.
@@ -126,12 +126,45 @@ impl<'a> Typing<'a> {
         }
     }
 
+    /// The type that a choice reads, when it is the same in every case: a
+    /// structure whatever it is handed, a string whatever ends it.
+    fn only_type<'w>(&self, ty: usize, choice: &'w Switch<What>) -> Option<&'w What> {
+        let mut types = choice.cases.iter().map(|(_, what)| what);
+        let first = types.next()?;
+        let same = |other: &What| match (first, other) {
+            (What::User { path, .. }, What::User { path: other, .. }) => {
+                self.tree.find_type(ty, path) == self.tree.find_type(ty, other)
+            }
+            (What::Str { .. }, What::Str { .. }) => true,
+            (first, other) => first == other,
+        };
+        types.all(same).then_some(first)
+    }
+
     pub(super) fn type_has_size(&self, ty: usize) -> bool {
         self.fixed.get(ty).copied().unwrap_or(true)
     }
 
+    /// Whether what a type names of its own has a size. A choice has that
+    /// of its type, when it is the same in every case: that is asked of the
+    /// field alone, and a type that holds a choice has no size.
     fn field_has_size(&self, ty: usize, attr: &Attr, whole: bool) -> bool {
-        match self.fixed(ty, attr, whole) {
+        let one = match &attr.what {
+            What::Switch(choice) => match self.only_type(ty, choice) {
+                Some(what) => {
+                    // A number is read as if nothing were said of its bytes.
+                    let stands = matches!(what, What::Number(_) | What::Bits { .. });
+                    &Attr {
+                        what: what.clone(),
+                        extent: attr.extent.clone().filter(|_| !stands),
+                        ..attr.clone()
+                    }
+                }
+                None => return false,
+            },
+            _ => attr,
+        };
+        match self.fixed(ty, one, whole) {
             Fixed::Yes => true,
             Fixed::No => false,
             Fixed::As(found) => self.type_has_size(found),

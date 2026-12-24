@@ -969,13 +969,24 @@ fn a_type_that_two_fields_read_is_not_named_through_one_of_them() {
         "    type: tag\n    repeat: expr\n    repeat-expr: 2\n",
     );
     assert_eq!(refused(&source), ["t/tag: expr/array: len"]);
-    // A field that reads a choice of types does not name one type.
-    let source = tagged("_root.tag.len - 1", "").replace(
-        "    type: tag\n",
-        "    type:\n      switch-on: 1\n      cases:\n        1: tag\n",
+    // A field that reads a choice of types names one only where all of them
+    // are that one.
+    let chosen = |cases: &str| {
+        tagged("_root.tag.len - 1", "").replace(
+            "    type: tag\n",
+            &format!("    type:\n      switch-on: 1\n      cases:\n{cases}"),
+        )
+    };
+    let refusals = refused(&chosen("        1: tag\n        2: body\n"));
+    assert!(
+        refusals.contains(&"t/tag: expr/field of a choice of types".into()),
+        "{refusals:?}"
     );
-    let refusals = refused(&source);
-    assert_eq!(refusals, ["t/tag: expr/field of a choice of types"]);
+    let source = chosen("        1: tag\n        2: tag\n");
+    assert_eq!(
+        read(&source, &[2, 9, 1, 7]),
+        r#"{"tag":{"len":2,"body":{"kind":9,"rest":"01"},"after":7}}"#
+    );
     // A parent that a key names is not the structure that reads.
     let keyed = tagged("_parent.body.kind", "").replace(
         "        type: body\n",

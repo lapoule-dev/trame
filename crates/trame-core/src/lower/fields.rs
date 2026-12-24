@@ -1,7 +1,7 @@
 //! Fields: what the plan says of each, an attribute with its condition and
 //! its repetition, and one element of it.
 
-use crate::model::{Attr, Extent, Number, Repeat, Size, What};
+use crate::model::{Attr, Extent, Number, Repeat, Size, Switch, What};
 use crate::plan::build::{
     ahead, at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
 };
@@ -11,7 +11,7 @@ use crate::prim::Kind;
 use super::bits::{Bits, Rounds};
 use super::bytes::{cut, measured, text, up_to};
 use super::cases::as_it_stands;
-use super::floats::{float_of_case, unnamed, widened};
+use super::floats::{unnamed, widened};
 use super::instances::Away;
 use super::numbers::word;
 use super::parents::otherwise;
@@ -184,8 +184,10 @@ impl<'a> Lowerer<'a> {
             return self.placed_or_not(scope, attr, stands, (away, cond), (placed, first, ops));
         }
         // One element, with what is checked of it.
-        let mut one = match text(sort) {
-            Some(_) if !decodes(attr) => self.recognised(scope, attr),
+        let mut one = match (text(sort), &attr.what) {
+            // Each type of a choice looks where its own string ends.
+            (Some(_), What::Switch(_)) => Vec::new(),
+            (Some(_), what) if !decodes(attr) => self.recognised(scope, attr, what),
             _ => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
@@ -336,7 +338,7 @@ impl<'a> Lowerer<'a> {
         ops
     }
 
-    fn read_as(
+    pub(super) fn read_as(
         &mut self,
         scope: &mut Scope,
         attr: &'a Attr,
@@ -395,7 +397,7 @@ impl<'a> Lowerer<'a> {
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     self.not_nested(scope, what);
                     let mut body =
-                        self.perhaps(scope, |own, scope| own.element(scope, attr, what, value));
+                        self.perhaps(scope, |own, scope| own.case_read(scope, attr, what, value));
                     let code = match signs_apart(&attr.what) {
                         true => read_unsigned(what).then_some(1),
                         false => self
@@ -403,7 +405,6 @@ impl<'a> Lowerer<'a> {
                             .and_then(|ty| self.code(scope.ty, place, ty)),
                     };
                     body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
-                    body.extend(float_of_case(&attr.what, what, value));
                     let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
@@ -414,6 +415,7 @@ impl<'a> Lowerer<'a> {
                 // bytes, and nothing is read otherwise.
                 let default = default.unwrap_or_else(|| {
                     let mut body = self.perhaps(scope, |own, scope| own.of_no_case(scope, attr));
+                    body.extend(self.none_read(scope, attr, value));
                     body.extend(kind.map(|kind| set(kind, 0)));
                     Op::Seq(body)
                 });
@@ -465,7 +467,16 @@ impl<'a> Lowerer<'a> {
             ..attr.clone()
         };
         let mut ops = self.on_a_byte(scope, &whole, &What::Bytes);
-        ops.extend(self.bytes(scope, &whole));
+        // They are none of what the types of the choice read: what is asked
+        // of that is not asked of them.
+        let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+        if decodes(attr) {
+            ops.extend(self.fitted(scope, &whole, id, Vec::new(), skip(Num::Left)));
+            return ops;
+        }
+        let len = self.size(scope, size);
+        scope.flush(&mut ops);
+        ops.push(field(id, skip(len)));
         ops
     }
 
@@ -553,22 +564,49 @@ pub(super) fn sort(what: &What) -> Option<&'static str> {
         What::Number(Number::Default { kind, .. }) => float(*kind),
         What::Bits { .. } => None,
         What::User { .. } | What::Composite { .. } | What::TypeParam(_) => Some("a structure"),
-        What::Switch(choice) => {
-            let cases = &choice.cases;
-            let all = |is: &dyn Fn(&What) -> bool| {
-                !cases.is_empty() && cases.iter().all(|(_, what)| is(what))
-            };
-            // An integer or a float is a float, as the sides of a `?:` are.
-            // One bit is no number.
-            let bit = |what: &What| matches!(what, What::Bits { width: 1, .. });
-            let number = |what: &What| {
-                (integer(what) && !bit(what)) || matches!(sort(what), Some("a float"))
-            };
-            match (all(&integer), all(&number)) {
-                (true, _) => None,
-                (false, true) => Some("a float"),
-                (false, false) => Some("a structure"),
-            }
+        What::Switch(choice) => shared(choice),
+    }
+}
+
+/// What a choice of types reads when that is not an integer: a float where
+/// all are numbers and one is a float, a string where all are strings in one
+/// encoding, and a structure otherwise, which may be of several types.
+fn shared(choice: &Switch<What>) -> Option<&'static str> {
+    let all = |is: &dyn Fn(&What) -> bool| choice.cases.iter().all(|(_, what)| is(what));
+    let first = match choice.cases.first() {
+        Some((_, first)) => first,
+        None => return Some("a structure"),
+    };
+    if all(&integer) {
+        return None;
+    }
+    // An integer or a float is a float, as the sides of a `?:` are. One bit
+    // is no number.
+    let bit = |what: &What| matches!(what, What::Bits { width: 1, .. });
+    let number =
+        |what: &What| (integer(what) && !bit(what)) || matches!(sort(what), Some("a float"));
+    if all(&number) {
+        return Some("a float");
+    }
+    match first {
+        What::Str { encoding, .. } => {
+            let alike = |what: &What| matches!(what, What::Str { encoding: other, .. } if other == encoding);
+            Some(if all(&alike) {
+                "a string"
+            } else {
+                "a structure"
+            })
         }
+        _ => Some("a structure"),
+    }
+}
+
+/// What an attribute reads as an expression names it: one of the types of a
+/// choice of strings, which are all in one encoding, stands for all of them.
+/// Anything else is what it is.
+pub(super) fn named_as(what: &What) -> &What {
+    match what {
+        What::Switch(choice) if sort(what) == Some("a string") => &choice.cases[0].1,
+        what => what,
     }
 }

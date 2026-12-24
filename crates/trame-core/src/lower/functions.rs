@@ -53,6 +53,18 @@ enum Each {
     Element,
 }
 
+/// Whether what is read is one bit, whatever type a choice reads.
+fn one_bit(what: &What) -> bool {
+    match what {
+        What::Bits { width: 1, .. } => true,
+        What::Switch(choice) => {
+            let mut cases = choice.cases.iter();
+            !choice.cases.is_empty() && cases.all(|(_, what)| one_bit(what))
+        }
+        _ => false,
+    }
+}
+
 impl Lowerer<'_> {
     /// An argument of a function, or nothing when it is refused: `group` is
     /// that of the construct that has it.
@@ -192,9 +204,7 @@ impl Lowerer<'_> {
             return one && param.enum_name.is_none();
         }
         // As the data says it: `true` or `false`.
-        let read = |attr: &Attr| {
-            matches!(attr.what, What::Bits { width: 1, .. }) && attr.enum_name.is_none()
-        };
+        let read = |attr: &Attr| one_bit(&attr.what) && attr.enum_name.is_none();
         let is = |attr: &&Attr| attr.id.as_deref() == Some(name);
         if let Some(attr) = node.seq.iter().find(is) {
             return read(attr);

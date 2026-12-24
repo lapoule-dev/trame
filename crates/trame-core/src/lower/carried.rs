@@ -15,7 +15,6 @@
 //! Only where bytes or a string are is kept this way, two slots for each
 //! value. Anything else of the element before is read again, as before.
 
-use crate::model::What;
 use crate::plan::build::{num, set, slot};
 use crate::plan::{Num, Op};
 
@@ -33,10 +32,10 @@ impl Lowerer<'_> {
     /// an element seen as one type of several, which the element before
     /// may not be.
     pub(super) fn carries(&self, array: &Array, rest: &[&str]) -> bool {
-        let what = &self.attr_at(array.owner, array.field).what;
+        let structure = self.read_by(array.owner, array.field).is_some();
         let cast = rest.first().is_some_and(|name| seen(name).is_some());
         let placed = matches!(rest.last(), Some(&BEGIN | &BYTES));
-        matches!(what, What::User { .. }) && array.of.is_none() && placed && !cast
+        structure && array.of.is_none() && placed && !cast
     }
 
     /// What is asked of the element before the one that was just read:

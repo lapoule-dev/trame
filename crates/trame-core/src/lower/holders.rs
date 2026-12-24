@@ -22,7 +22,7 @@
 //! instance that is being read.
 
 use crate::expr::Expr;
-use crate::model::{Attr, What};
+use crate::model::{Attr, InstanceBody, What};
 
 use super::Lowerer;
 use super::paths::{chain, members};
@@ -46,10 +46,7 @@ impl Lowerer<'_> {
         let in_seq = self.nodes[holder].ty.seq.iter().find(named);
         let placed = || Some(self.attr_at(holder, self.instance_at(holder, field)?));
         let attr = in_seq.or_else(placed)?;
-        let What::User { path, .. } = &attr.what else {
-            return None;
-        };
-        let this = attr.repeat.is_none() && self.find_type(holder, path) == Some(ty);
+        let this = attr.repeat.is_none() && self.type_of(holder, &attr.what) == Some(ty);
         if rest.is_empty() || !this {
             return None;
         }
@@ -69,6 +66,18 @@ impl Lowerer<'_> {
             for (what, _) in read(node.ty) {
                 if let Some(ty) = self.structure_of(reader, what) {
                     readers[ty] += 1;
+                }
+            }
+            // A choice of one type is one place, whatever its cases are.
+            let placed = node.ty.instances.iter().filter_map(|one| match &one.body {
+                InstanceBody::Read { attr, .. } => Some(&**attr),
+                InstanceBody::Value { .. } => None,
+            });
+            for attr in node.ty.seq.iter().chain(placed) {
+                if let What::Switch(choice) = &attr.what
+                    && let Some(ty) = self.type_of(reader, &attr.what)
+                {
+                    readers[ty] -= choice.cases.len() - 1;
                 }
             }
         }

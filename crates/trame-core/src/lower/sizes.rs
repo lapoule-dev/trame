@@ -23,12 +23,12 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::model::{Attr, Extent, Library, Number, Repeat, Size, What};
+use crate::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, What};
 use crate::plan::Num;
 use crate::plan::build::num;
 use crate::prim::Prim;
 
-use super::cases::may_stand;
+use super::cases::{as_it_stands, may_stand};
 use super::casts::seen;
 use super::scope::Scope;
 use super::unplaced::Moved;
@@ -263,8 +263,7 @@ impl<'a> Lowerer<'a> {
                     through.next();
                     Some(cast).filter(|cast| self.reads(ty, at, *cast))?
                 }
-                (None, What::User { path, .. }) => self.find_type(ty, path)?,
-                _ => return None,
+                (None, what) => self.type_of(ty, what)?,
             };
         }
         Some((ty, self.attr_at(ty, place(ty, last)?)))
@@ -291,8 +290,28 @@ impl<'a> Lowerer<'a> {
     /// How many bits a field takes as `_sizeof` says it, all its elements
     /// together.
     pub(super) fn bits_said(&self, ty: usize, attr: &Attr) -> Option<u64> {
+        if let What::Switch(choice) = &attr.what {
+            return self.bits_of_choice(ty, attr, choice);
+        }
         let through = &mut Through::default();
         Some(self.bits_of_field(ty, attr, Counted::Said, through)?.0)
+    }
+
+    /// How many bits a choice takes, as `_sizeof` says it, when that is the
+    /// same whatever type is read. It is asked of the field alone: Kaitai's
+    /// compiler gives no size to a type that holds a choice.
+    fn bits_of_choice(&self, ty: usize, attr: &Attr, choice: &Switch<What>) -> Option<u64> {
+        let mut cases = choice.cases.iter().map(|(_, case)| {
+            let read = Attr {
+                what: case.clone(),
+                extent: attr.extent.clone().filter(|_| !as_it_stands(attr, case)),
+                ..attr.clone()
+            };
+            let through = &mut Through::default();
+            Some(self.bits_of_field(ty, &read, Counted::Said, through)?.0)
+        });
+        let first = cases.next()??;
+        cases.all(|case| case == Some(first)).then_some(first)
     }
 
     /// How many bits a type takes, by the name `sizeof` gives it: a

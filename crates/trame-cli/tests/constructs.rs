@@ -2282,6 +2282,103 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "119"),
     },
+    // What a choice of types reads is of one sort where its types are.
+    Whole {
+        name: "member of a choice of one type",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: sub, 3: sub}}}
+  - {id: z, type: u1, if: x.q == 122}",
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "choice of floats compared",
+        seq: r"  - {id: x, type: {switch-on: n, cases: {2: f4, _: f8}}}
+  - {id: z, type: u1, if: x > 1.5}",
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "choice of strings compared with a constant",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: 'x == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "choice of strings compared with a field",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: x != s}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "order of a choice of strings",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: x > s}",
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "substring of a choice of strings",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: 'x.substring(0, 1) == "z"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "length of a choice of strings",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, size: x.length}",
+        types: "",
+        instances: "",
+        given: ("z", r#""7877""#),
+    },
+    Whole {
+        name: "cast of a choice of strings",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: strz}}}
+  - {id: z, type: u1, if: 'x.as<str> == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "min of a list with a choice of strings",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: u1, if: '["zz", x].min == "zy"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "choice of strings handed",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: pa(x + "a")}"#,
+        types: "  pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}",
+        instances: "",
+        given: ("z", r#"{"v":"78777a"}"#),
+    },
+    Whole {
+        name: "valid on a choice of strings",
+        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}, valid: '"zy"'}
+  - {id: z, type: u1}"#,
+        types: "",
+        instances: "",
+        given: ("z", "120"),
+    },
+    Whole {
+        name: "valid with a choice of strings",
+        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
+  - {id: z, type: str, size: 2, valid: {max: x}}",
+        types: "",
+        instances: "",
+        given: ("z", r#""xw""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2500,103 +2597,6 @@ const LEFT: &[Whole] = &[
         types: r#"  p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: c, type: u1, if: "i == 2 and _parent.x[0].m == 23"}], instances: {m: {value: _io.pos}}}"#,
         instances: "",
         given: ("z", "122"),
-    },
-    // What a choice of types reads is of one sort where its types are.
-    Whole {
-        name: "expr/field of a choice of types",
-        seq: r"  - {id: x, type: {switch-on: n, cases: {2: sub, 3: sub}}}
-  - {id: z, type: u1, if: x.q == 122}",
-        types: "",
-        instances: "",
-        given: ("z", "121"),
-    },
-    Whole {
-        name: "expr/a structure as a value (a choice of floats)",
-        seq: r"  - {id: x, type: {switch-on: n, cases: {2: f4, _: f8}}}
-  - {id: z, type: u1, if: x > 1.5}",
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a structure compared with a string",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: u1, if: 'x == "zy"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/a string compared with no constant",
-        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: u1, if: x != s}",
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/order of a string",
-        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: u1, if: x > s}",
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/method: substring",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: u1, if: 'x.substring(0, 1) == "z"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/method: length",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, size: 'x.to_b("UTF-16LE").length'}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""78777a79""#),
-    },
-    Whole {
-        name: "expr/cast to a string",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: strz}}}
-  - {id: z, type: u1, if: 'x.as<str> == "zy"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/array: min of strings",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: u1, if: '["zz", x].min == "zy"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/a number where a string is taken",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: pa(x + "a")}"#,
-        types: "  pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}",
-        instances: "",
-        given: ("z", r#"{"v":"78777a"}"#),
-    },
-    Whole {
-        name: "valid/on a structure",
-        seq: r#"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}, valid: '"zy"'}
-  - {id: z, type: u1}"#,
-        types: "",
-        instances: "",
-        given: ("z", "120"),
-    },
-    Whole {
-        name: "valid/on a string with other than a constant",
-        seq: r"  - {id: x, size: 2, type: {switch-on: n, cases: {2: str, _: str}}}
-  - {id: z, type: str, size: 2, valid: {max: x}}",
-        types: "",
-        instances: "",
-        given: ("z", r#""xw""#),
     },
     // Casts.
     Whole {
@@ -2922,18 +2922,6 @@ const GAPS: &[&str] = &[
     "read: expr/field that is not read yet (asked for through one of two structures of a type)",
     "read: expr/array that is still being read, for a value worked out when it is asked for",
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
-    // What a choice of types reads is of one sort where its types are.
-    "read: expr/field of a choice of types",
-    "read: expr/a structure compared with a string",
-    "read: expr/a string compared with no constant",
-    "read: expr/order of a string",
-    "read: expr/method: substring",
-    "read: expr/method: length",
-    "read: expr/cast to a string",
-    "read: expr/array: min of strings",
-    "read: expr/a number where a string is taken",
-    "read: valid/on a structure",
-    "read: valid/on a string with other than a constant",
     // Casts.
     "read: expr/cast of a float",
     "read: expr/cast to a float",

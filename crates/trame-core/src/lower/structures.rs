@@ -415,6 +415,7 @@ impl Lowerer<'_> {
         let attr = |place: usize| self.attr_at(scope.ty, place);
         let one = |place: usize| match &attr(place).what {
             What::User { .. } => true,
+            what if self.type_of(scope.ty, what).is_some() => true,
             what => sort(what) == Some("a structure") && seen(next).is_some(),
         };
         if name == "_" {
