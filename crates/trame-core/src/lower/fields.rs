@@ -570,7 +570,10 @@ pub(super) fn sort(what: &What) -> Option<&'static str> {
 
 /// What a choice of types reads when that is not an integer: a float where
 /// all are numbers and one is a float, a string where all are strings in one
-/// encoding, and a structure otherwise, which may be of several types.
+/// encoding, and a structure otherwise, which may be of several types. No
+/// `.ksy` says strings in two encodings: neither a case nor the field of a
+/// choice may say an encoding, so all of them have that of the type that
+/// reads them.
 fn shared(choice: &Switch<What>) -> Option<&'static str> {
     let all = |is: &dyn Fn(&What) -> bool| choice.cases.iter().all(|(_, what)| is(what));
     let first = match choice.cases.first() {
