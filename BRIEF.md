@@ -4379,18 +4379,32 @@ Raised by the decision on what parsing gives (5.9):
       bytes stand;
     - Kaitai builds a list before it asks anything of it: every value of
       it is made, and one that cannot be is no match;
-    - a parameter that declares no type is bytes or a string when a field
-      hands it that, and a number otherwise;
+    - a parameter that declares no type takes bytes, as the guide of
+      Kaitai says: a description that hands it a number or a string is an
+      error, told as it is read. A library of the model that was not read
+      from a description may hand it a string or a number;
     - a key of `xor` of no byte is no match;
     - the cases of a choice are looked at in the order they are written;
     - an instance that asks where the stream stands is worked out once,
-      where it is first asked for, as Kaitai does.
+      where it is first asked for, as Kaitai does. One whose `if` did not
+      hold has no value yet, and is asked again;
+    - an order against a constant that the encoding of a field cannot
+      write is answered, in UTF-8; `==` with it is false.
+
+    **Known to be wrong**: when what first asks is a structure below with
+    no bytes of its own, which has read something already (`x: {type: c}`,
+    `k: {value: _io.pos}`, and in `c` a field `{size: _parent.k}` after
+    another), `k` is where that structure starts and not where the stream
+    then stands. It was so of numbers before this point. To correct.
 
     **Refused, by name**: an instance that is a list, or one of two arrays
-    or structures, and that asks where the stream stands; a radix that is
-    worked out; bytes or a string handed to a function given to the
-    library, unless the description writes them. The last two are read by
-    Kaitai, and come next.
+    or structures, and that asks where the stream stands; a list with an
+    item that is worked out, compared with bytes (`[n, 3] == b`); an
+    element of an array that a type is handed, where something is read;
+    more than 32 values kept in one type; a radix that is worked out;
+    bytes or a string handed to a function given to the library, unless
+    the description writes them. Kaitai reads all of these; the last two
+    come next.
 
 ## 15. References
 
