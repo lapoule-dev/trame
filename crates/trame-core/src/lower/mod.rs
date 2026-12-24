@@ -727,6 +727,8 @@ struct Lowerer<'a> {
     nodes: Vec<Node<'a>>,
     /// The root type of each description.
     roots: Vec<usize>,
+    /// The descriptions that the first one brings in: each knows them all.
+    loaded: Vec<usize>,
     /// The same as it is read from inside its description, when it is.
     inside: Vec<Option<usize>>,
     /// The type that `_parent` is in each type, when it is of one type.
@@ -884,6 +886,7 @@ impl<'a> Lowerer<'a> {
             nodes,
             roots,
             opaque,
+            loaded: library.loaded(),
             inside: Vec::new(),
             above: Vec::new(),
             readers: Vec::new(),

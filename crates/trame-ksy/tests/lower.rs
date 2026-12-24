@@ -2173,8 +2173,7 @@ enums:
         twice
     );
 
-    // What a description does not import is not found, and neither is what
-    // only its imports import.
+    // What nothing imports is not found.
     let alone = lower(&library(&[main], &[&[]])).unwrap_err();
     let named = |at: &str, construct: &str| Unsupported {
         at: at.into(),
@@ -2187,8 +2186,11 @@ enums:
     ];
     assert_eq!(alone, expected);
     let user = "meta:\n  id: user\n  imports:\n    - main\nseq:\n  - id: x\n    type: other\n  - id: y\n    type: main\n";
-    let chain = lower(&library(&[user, main, other], &[&[1], &[2], &[]])).unwrap_err();
-    assert_eq!(chain, [named("user/x", "type/not found")]);
+    // What only its imports import is.
+    let chain = lower(&library(&[user, main, other], &[&[1], &[2], &[]])).unwrap();
+    assert_eq!(chain.plan.fields[..2], ["user/x", "user/y"]);
+    let input = b"\0\x01\0\x01\0\x02ccc\x03\0gg";
+    assert!(read(&chain.plan, input).starts_with("13: user/x 0..2, other/n 0..2, user/y 2..13"));
     // A library that says less than it holds finds less, and does not fail.
     let short = lower(&library(&[main, other], &[])).unwrap_err();
     assert_eq!(short, expected);

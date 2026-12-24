@@ -1142,3 +1142,54 @@ fn where_a_stream_stands_is_worked_out_once_however_deep_it_is_asked() {
         );
     }
 }
+
+/// A description names one that only another imports, and the first one,
+/// that nothing imports: it is then given its parameters by who reads it,
+/// not from outside.
+#[test]
+fn a_description_reads_any_that_is_loaded() {
+    let sources = [
+        "meta: {id: main}
+params: [{id: n, type: u1}]
+seq: [{id: a, size: n}, {id: b, type: other, if: n > 1}]
+instances: {twice: {value: n * 2}, kind: {value: 'third::kind::known.to_i'}}
+",
+        "meta: {id: other}
+seq: [{id: m, type: main(1)}, {id: c, type: third}]
+instances: {of_main: {value: m.twice}, same: {value: 'c.k == third::kind::known'}}
+",
+        "meta: {id: third}
+seq: [{id: k, type: u1, enum: kind}, {id: d, type: other, if: k == kind::again}]
+enums: {kind: {1: known, 2: again}}
+",
+    ];
+    let library = Library {
+        roots: sources.map(|source| import(source).unwrap()).to_vec(),
+        // The first imports the second, which imports the third.
+        imports: vec![vec![1], vec![2], vec![]],
+    };
+    let params = [("n".to_string(), "3".into())];
+    let read = |input: &[u8]| {
+        let of = |engine| {
+            let parser = Parser::with_params(&library, &params, engine).unwrap();
+            parser.data(input).unwrap().expect("no match")
+        };
+        let [one, other] = [Engine::Reference, Engine::Compiled].map(of);
+        assert_eq!(one, other);
+        assert_eq!(one.uncomputed, []);
+        one.json
+    };
+    let main = |byte: &str| format!(r#"{{"a":"{byte}","twice":2,"kind":1}}"#);
+    let last = |byte: &str| {
+        let main = main(byte);
+        format!(
+            r#"{{"m":{main},"c":{{"k":{{"name":"known","value":1}}}},"of_main":2,"same":true}}"#
+        )
+    };
+    let first = |b: &str| format!(r#"{{"a":"030405","b":{b},"twice":6,"kind":1}}"#);
+    assert_eq!(read(&[3, 4, 5, 6, 1]), first(&last("06")));
+    let (main, inner) = (main("06"), last("07"));
+    let c = format!(r#"{{"k":{{"name":"again","value":2}},"d":{inner}}}"#);
+    let again = format!(r#"{{"m":{main},"c":{c},"of_main":2,"same":false}}"#);
+    assert_eq!(read(&[3, 4, 5, 6, 2, 7, 1]), first(&again));
+}

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use trame_core::computed::Known;
 use trame_core::json::found;
 use trame_core::lower::lower;
-use trame_core::model::Library;
+use trame_core::model::tree::Tree;
+use trame_core::model::{Attr, Library, What};
 use trame_core::plan::run;
 use trame_ksy::check::{Refused, check_alone, check_from};
 use trame_ksy::import::import;
@@ -464,6 +465,117 @@ fn a_description_may_be_named_by_a_word_of_yaml() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// A name is looked for among those a description imports, then among all
+/// that were read with it, whichever imports them: types, enums, and the
+/// description that is read first.
+#[test]
+fn a_name_is_looked_for_among_all_that_is_loaded() {
+    let files = [
+        (
+            "main",
+            "meta: {id: main, imports: [dir, near]}
+seq: [{id: d, type: dir}, {id: f, type: far}, {id: e, type: u1, enum: 'far::kind'}]
+",
+        ),
+        (
+            "dir",
+            "meta: {id: dir, imports: [far, one]}
+seq: [{id: n, type: near}, {id: t, type: twin}]
+types: {part: {seq: [{id: b, type: main, if: false}]}}
+",
+        ),
+        ("near", "meta: {id: near}\nseq: [{id: t, type: twin}]\n"),
+        (
+            "far",
+            "meta: {id: far, imports: [two]}
+seq: [{id: p, type: 'dir::part'}, {id: t, type: twin}]
+enums: {kind: {1: known}}
+",
+        ),
+        // Two descriptions of one name: the one that is imported, or the
+        // first that was read.
+        ("one", "meta: {id: twin}\nseq: [{id: first, size: 0}]\n"),
+        ("two", "meta: {id: twin}\nseq: [{id: second, size: 0}]\n"),
+        (
+            "lost",
+            "meta: {id: lost, imports: [near]}\nseq: [{id: a, type: far}]\n",
+        ),
+        (
+            "same",
+            "meta: {id: same, imports: [near, one], ks-opaque-types: true}
+seq: [{id: n, type: near}, {id: o, type: out}]
+",
+        ),
+    ];
+    let dir = directory("loaded", &files);
+    let from = |name: &str| dir.join(format!("{name}.ksy"));
+    let library = load(&from("main"), &dir).unwrap();
+    // What each imports is what it says.
+    let imports = [vec![1, 2], vec![3, 4], vec![], vec![5], vec![], vec![]];
+    assert_eq!(library.imports, imports);
+    check_from(&from("main"), &[&dir]).unwrap();
+    let lowered = lower(&library).unwrap();
+    let fields = lowered.plan.fields;
+    let read = |at: &str| fields.iter().any(|field| field == at);
+    assert!(
+        read("dir/t") && read("near/t") && read("far/t"),
+        "{fields:?}"
+    );
+    assert!(read("twin/first") && read("twin/second"), "{fields:?}");
+    assert!(read("far/p") && read("main/e"), "{fields:?}");
+    // One that nothing brings in is not known.
+    match check_from(&from("lost"), &[&dir]) {
+        Err(refused) => {
+            let said = refused.to_string();
+            assert!(said.contains("no type has the name `far`"), "{said}");
+        }
+        Ok(_) => panic!("`far` is not read"),
+    }
+    // Nor is what nothing defines taken for one of them.
+    let library = load(&from("same"), &dir).unwrap();
+    assert_eq!(Tree::new(&library).not_defined(), [["out"]]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A library may say what fewer descriptions import than it holds.
+#[test]
+fn a_description_with_no_list_of_imports_knows_the_others() {
+    let sources = [
+        "meta: {id: main}\nseq: [{id: a, type: other}]\n",
+        "meta: {id: other}\nseq: [{id: b, type: third}]\n",
+        "meta: {id: third}\nseq: [{id: c, type: other, if: false}]\n",
+    ];
+    let roots = sources.map(|source| import(source).unwrap()).to_vec();
+    let imports = vec![vec![1, 2]];
+    let library = Library { roots, imports };
+    let fields = lower(&library).unwrap().plan.fields;
+    assert_eq!(fields[..3], ["main/a", "other/b", "third/c"]);
+}
+
+/// A composite stands alone, and names nothing of what is read with it.
+#[test]
+fn a_composite_does_not_know_what_is_loaded() {
+    let sources = [
+        "meta: {id: main}\nseq: [{id: a, type: other}]\n",
+        "meta: {id: other}\nseq: [{id: b, type: u1}]\n",
+        "meta: {id: held}\nseq: [{id: c, type: other}]\n",
+    ];
+    let [main, other, held] = sources.map(|source| import(source).unwrap());
+    let roots = vec![main, other];
+    let imports = vec![vec![1], vec![]];
+    let mut library = Library { roots, imports };
+    let hash = library.define(held);
+    let of_it = What::Composite {
+        hash,
+        args: Vec::new(),
+        types: Vec::new(),
+    };
+    library.roots[0].seq.push(Attr::new(of_it));
+    let refused = lower(&library).unwrap_err();
+    let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
+    assert_eq!(refused, ["held/c: type/not found"]);
 }
 
 /// A structure that cannot ask for what is looked for is not gone through:
