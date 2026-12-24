@@ -27,6 +27,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | A parser compiled from a description is a secondary product: a library, then a command | 1, 5.9 |
 | Code is compiled piece by piece: a part already compiled is reused | 5.8 |
 | Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
+| To be studied: functions prepared on the fly, transcribed into Cranelift and compiled at run time (2026-12-24) | 5.8 |
 | Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
 | The command writes to standard output only: writing a file is the shell's work | 5.9 |
 | Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |

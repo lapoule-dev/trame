@@ -390,6 +390,31 @@ They are not walked node by node with name lookups either.
 
 Both directions are covered: parse and serialize.
 
+**To be studied**, asked by the maintainer (2026-12-24): how functions
+prepared on the fly can be transcribed into Cranelift and compiled at run
+time. Today a function in Rust, a `process` or an opaque type, is compiled
+before trame runs: generated code calls it by its address and knows nothing
+of what it does. It is not part of a compiled unit, nor kept, nor sent to
+another machine. Code that is already compiled cannot be turned back into
+CLIF, so such a function has to come in a form that is read. Three are
+known; the order is a proposal to confirm:
+
+1. **As a node of the grammar.** A function on bytes, written with what a
+   plan has and what it lacks for this: a loop on bytes, a state, a table, a
+   stream that is written. It then has all that a unit has: the reference
+   executor beside the compiled code, a hash, a place in the cache, a run
+   that ends. The search can make one and change it, such as a checksum or
+   a way to decode, and the same form can serve to write files back.
+2. **As WebAssembly**, for a function that a person writes in Rust or
+   another language: compiled to it, read, and translated to CLIF. The crate
+   that did this alone, `cranelift-wasm`, ends at version 0.111 where the
+   rest of Cranelift is at 0.139 (crates.io, 2026-12-24); it went on inside
+   Wasmtime. The choice is between that dependency and a reader of our own
+   for a part of WebAssembly.
+3. **As CLIF**, which `cranelift-reader` reads. It is the shortest way and
+   the least safe: nothing says that what it does with memory is right, and
+   no other engine checks it. It would be for trame's own use.
+
 ### 5.9 A parser compiled from a description
 
 Sections 5.2 and 5.8 together give something usable before any inference:
