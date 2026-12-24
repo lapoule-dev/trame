@@ -115,7 +115,7 @@ impl<'a> Lowerer<'a> {
         scope.stream = away.as_ref().and_then(|away| away.stream.clone());
         scope.ahead = away.as_ref().is_none_or(|away| away.in_line);
         let mut count = match &attr.repeat {
-            Some(Repeat::Times(count)) => self.num(scope, count),
+            Some(Repeat::Times(count)) => self.times_asked(scope, count),
             _ => num(0),
         };
         scope.flush(&mut ops);

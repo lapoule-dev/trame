@@ -500,9 +500,9 @@ fn every_engine_reads_the_spectrum_that_two_floats_count() {
     // One float less is no file of the format, and one more is not read.
     assert_eq!(read(3.0, 9.0, 4), None);
     assert_eq!(read(3.0, 9.0, 6).map(|(whole, _)| whole), Some(false));
-    // No spectrum at all, and fewer than none.
+    // No spectrum at all, and fewer than none, which is none.
     assert_eq!(read(3.0, 4.0, 0).map(|(whole, _)| whole), Some(true));
-    assert_eq!(read(3.0, 3.0, 0), None);
+    assert_eq!(read(3.0, 3.0, 0).map(|(whole, _)| whole), Some(true));
     // Pixel numbers that are no integers.
     assert_eq!(read(3.0, f32::NAN, 5), None);
     assert_eq!(read(f32::NEG_INFINITY, 9.0, 5), None);
