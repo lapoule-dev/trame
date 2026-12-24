@@ -86,9 +86,9 @@ fn fields_up_to_a_terminator_that_is_left_are_repeated() {
         read(&three, b"ab,d"),
         r#"{"z":["61622c","2c","2c"],"rest":"2c64"}"#
     );
-    // Kaitai repeats it for ever: no end is reached, so there is no match.
+    // Kaitai repeats it for ever: no end is reached.
     let all = seq(&format!("  - {{id: z, {keys}, repeat: eos}}\n"), "");
-    assert_eq!(read(&all, b"ab,"), "no match");
+    assert_eq!(read(&all, b"ab,"), "more than 262192 steps");
 }
 
 #[test]
@@ -431,8 +431,7 @@ fn bits_left_by_one_structure_are_read_by_the_next() {
 
 #[test]
 fn structures_that_share_bytes_are_repeated() {
-    // Until one of them says so: each takes a byte at least, or where it
-    // stops in its byte is not known and it is refused by name.
+    // Until one of them says so.
     let fields =
         "  - {id: a, type: b4}\n  - {id: l, type: h, repeat: until, repeat-until: _.x == 0}\n";
     let types = "types: {h: {seq: [{id: x, type: b4}, {id: y, type: b8}]}}\n";
@@ -441,10 +440,10 @@ fn structures_that_share_bytes_are_repeated() {
         r#"{"a":1,"l":[{"x":2,"y":52},{"x":0,"y":18}]}"#
     );
     let short = types.replace(", {id: y, type: b8}", "");
-    let data = read(&seq(fields, &short), &[0x12, 0x30]);
-    let refused =
-        "bits/that end inside a byte of a repeated structure that may take less than a byte";
-    assert!(data.contains(refused), "{data}");
+    assert_eq!(
+        read(&seq(fields, &short), &[0x12, 0x30]),
+        r#"{"a":1,"l":[{"x":2},{"x":3},{"x":0}]}"#
+    );
     // Where the stream stands after them, and between two of them, is past
     // the byte that is begun.
     let of = |keys: &str, types: &str| {

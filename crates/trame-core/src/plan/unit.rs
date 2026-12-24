@@ -357,6 +357,11 @@ impl Writing {
                 self.same(*rule, numbers);
                 self.count(*into);
             }
+            Op::While { more, body } => {
+                self.tag(28);
+                self.num(more);
+                self.op(body);
+            }
         }
     }
 

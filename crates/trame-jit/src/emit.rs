@@ -76,7 +76,7 @@ pub(crate) const LAYOUT: u32 = 9;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 11;
+pub(crate) const CODE: u32 = 12;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -726,6 +726,22 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.op(body, limit, fail, inside);
                 let next = self.b.ins().iadd_imm_s(so_far, 1);
                 self.b.def_var(done, next);
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(after);
+            }
+            Op::While { more, body } => {
+                let (head, round, after) = (
+                    self.b.create_block(),
+                    self.b.create_block(),
+                    self.b.create_block(),
+                );
+                self.b.ins().jump(head, &[]);
+                self.b.switch_to_block(head);
+                let more = self.num(more, limit);
+                self.b.ins().brif(more, round, &[], after, &[]);
+                self.b.switch_to_block(round);
+                self.step();
+                self.op(body, limit, fail, inside);
                 self.b.ins().jump(head, &[]);
                 self.b.switch_to_block(after);
             }

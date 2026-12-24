@@ -262,8 +262,8 @@
 //!   it. A result that no such number has a part in is a number with a
 //!   sign: the product of two of four bytes compares as negative from
 //!   `2^63` on.
-//! - Every round of a repetition takes at least one byte: a repeated
-//!   element that is empty fails.
+//! - Rounds without end are an error, where Kaitai goes on for ever: an
+//!   element that is empty, and leaves the condition that ends them as it is.
 //! - A division or a remainder by zero is no match, as Kaitai stops there
 //!   with an error: only where Kaitai works it out, so not in the side of a
 //!   `?:`, an `and` or an `or` that it leaves alone. In a value that a
@@ -289,9 +289,6 @@
 //! - A value handed to a structure, or given back by one, is worked out
 //!   whether it is used or not. Where it names an instance that was left
 //!   out, it is whoever uses it that is not there.
-//! - Structures repeated until a condition holds, which may start or end
-//!   inside a byte, are refused where one may take less than a byte: a
-//!   round of a plan must move forward.
 //! - Once a byte that bit fields left unfinished is passed, a plan does
 //!   not know that bits were left. Kaitai does until the next read, and
 //!   says until then that its stream is not at its end. A structure, an

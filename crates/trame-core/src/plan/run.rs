@@ -766,6 +766,7 @@ impl<W: Watch> Machine<'_, W> {
             Op::Tried { ways, past } => self.tried::<S, F>(ways, past, slots, inside),
             Op::Many { min, body } => self.many::<S, F>(*min, body, slots, inside),
             Op::Times { count, body } => self.times::<S, F>(count, body, slots, inside),
+            Op::While { more, body } => self.as_long_as::<S, F>(more, body, slots, inside),
             Op::Sub { len, body } => self.sub::<S, F>(len, body, slots, inside),
             Op::Switch { on, cases, default } => {
                 self.switch::<S, F>(on, cases, default.as_deref(), slots, inside)
@@ -989,6 +990,22 @@ impl<W: Watch> Machine<'_, W> {
         let rounds = self.rounds::<S, F>(count, body, slots, at)?;
         let mut pos = at.pos;
         for _ in 0..rounds {
+            self.step(1)?;
+            pos = self.op::<S, F>(body, slots, at.moved(pos))?;
+        }
+        Ok(pos)
+    }
+
+    #[inline(never)]
+    fn as_long_as<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        more: &Num,
+        body: &Op,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let mut pos = at.pos;
+        while self.num::<S, F>(more, slots, at.moved(pos)) != 0 {
             self.step(1)?;
             pos = self.op::<S, F>(body, slots, at.moved(pos))?;
         }

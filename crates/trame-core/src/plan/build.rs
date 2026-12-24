@@ -70,6 +70,14 @@ pub fn times(count: impl Into<Num>, body: Op) -> Op {
     }
 }
 
+/// The body as long as `more` is not 0.
+pub fn as_long_as(more: impl Into<Num>, body: Op) -> Op {
+    Op::While {
+        more: more.into(),
+        body: Box::new(body),
+    }
+}
+
 pub fn lit(bytes: &[u8]) -> Op {
     Op::Lit(bytes.to_vec())
 }

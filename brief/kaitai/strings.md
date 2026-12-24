@@ -154,13 +154,6 @@ two are not one list yet.
   joined to each other; strings with `{}` inside.
 
 Raised by the worker, not changed:
-- a repetition whose round takes no byte ends (a limit of plans
-  that was there): with `terminator: 0x55, consume: false` and
-  `repeat: until`, the elements after the first are empty, and
-  on a file of the suite one element is read where Kaitai
-  expects two. Such descriptions are lowered now, so the limit
-  is met one more way; no specification that passes is
-  concerned;
 - `switch_else_only`, a choice on bytes whose only case is `_`,
   is worked out as a number (`lower/choices.rs`) and refused;
 - a method with arguments on a value reached through `_parent`
@@ -189,9 +182,11 @@ worked out (`raw[n]`) is looked at once the place is known.
 values inside, a number written as text. What is made of constants
 alone is a constant.
 
-**Rounds that end on an element of no byte.** The last element of a
-`repeat: until` may take no byte. A plan does not keep the fields of
-such a round, so the element is read once more after the rounds.
+**Rounds that take no byte.** An element of a `repeat: until` or of a
+`repeat: eos` may take no byte, a string that ends before a byte that is not
+taken for one. It is an element, and the rounds go on as long as there are
+more (`Op::While`), as in Kaitai. Rounds without end are an error, where
+Kaitai goes on for ever.
 
 **Refused by name**: strings in two encodings; an order in UTF-16 and
 Shift_JIS, where bytes do not say the order of characters; decoded

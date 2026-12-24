@@ -138,7 +138,9 @@ impl Plan {
             Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) | Op::Also(body) => {
                 self.op(rule, body, depth + 1, reach)
             }
-            Op::Times { count: value, body } | Op::Sub { len: value, body } => {
+            Op::Times { count: value, body }
+            | Op::While { more: value, body }
+            | Op::Sub { len: value, body } => {
                 num(value)?;
                 self.op(rule, body, depth + 1, reach)
             }

@@ -295,6 +295,31 @@ fn what_cannot_match_without_moving_is_known_from_the_plan() {
 }
 
 #[test]
+fn rounds_go_on_as_long_as_a_number_is_not_zero() {
+    let digits = || seq([keep(Prim::U8, 0), field(A, skip(slot(0) - i64::from(b'0')))]);
+    let until_none = |body: Op| one(seq([set(0, 1), as_long_as(slot(0), body)]));
+    let ends = |input: &[u8]| {
+        let round = seq([digits(), set(0, slot(0).is_not(i64::from(b'0')))]);
+        stop(&until_none(round), input)
+    };
+    // The last one takes no byte of its own, and is a round all the same.
+    assert_eq!(ends(b"1a1b0"), Some(5));
+    assert_eq!(ends(b"0"), Some(1));
+    // A round that fails fails them all.
+    assert_eq!(ends(b"1a2"), None);
+    // None: the number is looked at first.
+    assert_eq!(stop(&one(as_long_as(0, fail())), b"a"), Some(0));
+    // The number is worked out where the round starts.
+    let all = |body: Op| one(as_long_as(Num::Left, field(A, body)));
+    assert_eq!(spans(&all(skip(1)), b"ab"), [(A, 0, 1), (A, 1, 2)]);
+    assert_eq!(stop(&all(skip(2)), b"abc"), None);
+    // One that never ends is an error, and its rounds are steps.
+    let without_end = run(&all(seq([])), b"a");
+    assert!(matches!(without_end, Err(Error::TooManySteps { .. })));
+    assert_eq!(steps(&all(skip(1)), b"abc"), 4);
+}
+
+#[test]
 fn counted_repetitions_come_in_the_order_they_are_written() {
     let round = |index: i64, body: Op| times(1, seq([skip(index), body]));
     let nothing = || seq([]);

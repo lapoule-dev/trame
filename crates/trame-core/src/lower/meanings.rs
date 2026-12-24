@@ -169,7 +169,7 @@ impl Known<'_> {
                     held.or(&self.held(default));
                 }
             }
-            Op::Many { body, .. } | Op::Times { body, .. } => {
+            Op::Many { body, .. } | Op::Times { body, .. } | Op::While { body, .. } => {
                 held = self.held(body);
                 held.often();
             }

@@ -113,6 +113,7 @@ fn may_pass(op: &Op) -> bool {
         Op::Call { .. }
         | Op::Many { .. }
         | Op::Times { .. }
+    | Op::While { .. }
         | Op::Run { .. }
         | Op::Decode { .. }
         | Op::Make { .. }

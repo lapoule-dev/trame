@@ -210,6 +210,7 @@ fn flat(op: &mut Op) {
 fn moved(op: &mut Op, first: usize) {
     match op {
         Op::Times { count: num, .. }
+        | Op::While { more: num, .. }
         | Op::Skip(num)
         | Op::Sub { len: num, .. }
         | Op::Switch { on: num, .. }
@@ -474,6 +475,7 @@ impl Look {
             | Op::Prim { .. }
             | Op::Skip(_)
             | Op::Times { .. }
+            | Op::While { .. }
             | Op::Also(_)
             | Op::At { .. }
             | Op::Decode { .. }
@@ -571,8 +573,8 @@ fn by_byte(items: &[Op], all: &[Start], at: usize) -> Option<Op> {
 mod tests {
     use super::*;
     use crate::plan::build::{
-        ahead, call_into, check, decimal, decode, end, field, lit, make, many, not, num, seq, slot,
-        sub,
+        ahead, as_long_as, call_into, check, decimal, decode, end, field, lit, make, many, not,
+        num, seq, slot, sub,
     };
     use crate::plan::{Decoder, Error, Plan, run_bounded};
 
@@ -646,7 +648,7 @@ mod tests {
             6 => {
                 let body = some_op(rng, rules, deep - 1);
                 let count = num(rng.below(3) as i64);
-                match rng.below(6) {
+                match rng.below(7) {
                     0 => ahead(body),
                     1 => not(body),
                     2 => Op::Many {
@@ -657,7 +659,8 @@ mod tests {
                         count,
                         body: Box::new(body),
                     },
-                    4 => Op::Sub {
+                    4 => as_long_as(slot(rng.below(SLOTS)), body),
+                    5 => Op::Sub {
                         len: count,
                         body: Box::new(body),
                     },
@@ -761,7 +764,7 @@ mod tests {
         }
         assert_eq!(
             (matched, not, fewer, switches),
-            (163_480, 196_140, 920, 309)
+            (165_718, 194_114, 933, 256)
         );
     }
 

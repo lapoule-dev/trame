@@ -895,7 +895,7 @@ mod tests {
 
     #[test]
     fn each_reason_is_told_from_a_description() {
-        let cases: [(&str, &[u8], &[&str]); 9] = [
+        let cases: [(&str, &[u8], &[&str]); 8] = [
             (
                 "seq:\n  - id: magic\n    contents: AB\n",
                 b"AC",
@@ -916,15 +916,6 @@ mod tests {
                  enums:\n  e:\n    1: one\n",
                 b"\x09",
                 &["at byte 1, after a: 9 is not one of the values allowed"],
-            ),
-            (
-                "seq:\n  - id: all\n    type: nothing\n    repeat: eos\n\
-                 types:\n  nothing:\n    seq: []\n",
-                b"x",
-                &[
-                    "at byte 0, in all: a repetition does not move: an element takes no byte",
-                    "or at byte 0, in all: 1 byte left where the end should be",
-                ],
             ),
             // An instance that the sequence asks for.
             (

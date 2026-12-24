@@ -298,14 +298,17 @@ fn refused(source: &str) -> Vec<String> {
 }
 
 /// The data a description finds in these bytes, what it computes included,
-/// and what of that could not be worked out.
+/// and what of that could not be worked out; or why the run gave up.
 fn told(source: &str, input: &[u8]) -> Option<(String, Vec<String>)> {
     let library = alone(source);
     let lowered = lowered(source);
     assert_eq!(lowered.unread, Vec::<String>::new(), "{source}");
     let most = plan::most_steps(input.len());
     let (found, _, _) = plan::run_with(&lowered.plan, input, most, &functions());
-    let parsed = found.unwrap_or_else(|error| panic!("{error}\n{source}"))?;
+    let parsed = match found {
+        Ok(parsed) => parsed?,
+        Err(error) => return Some((error.to_string(), Vec::new())),
+    };
     let Some(known) = Known::of(&library, &lowered) else {
         return Some((json(&lowered, &parsed, input).unwrap(), Vec::new()));
     };
@@ -609,7 +612,7 @@ instances:
 fn a_type_that_takes_nothing_is_not_repeated_for_ever() {
     let source = described("seq:\n  - {id: a, type: none, repeat: eos}\n");
     assert_eq!(data(&source, &[]), r#"{"a":[]}"#);
-    assert_eq!(data(&source, &[1]), "no match");
+    assert_eq!(data(&source, &[1]), "more than 262160 steps");
     let source = described("seq:\n  - {id: a, type: none, repeat: expr, repeat-expr: 3}\n");
     assert_eq!(data(&source, &[]), r#"{"a":[null,null,null]}"#);
     // One that takes what is left ends it.
