@@ -214,6 +214,11 @@ fn saying_what_is_read_is_no_level_of_depth() {
         depth(open(0, [sum.clone()], end())),
         depth(check(sum.clone()))
     );
+    // And so do those of what is read.
+    assert_eq!(
+        depth(open(0, [slot(0)], check(sum.clone()))),
+        depth(check(sum.clone()))
+    );
     assert_eq!(
         depth(seq([again(0, [sum.clone()], 0)])),
         1 + depth(check(sum))
