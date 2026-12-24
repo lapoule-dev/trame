@@ -476,7 +476,10 @@ impl Lowerer<'_> {
             Pick::At(index) => match self.constant(scope.ty, index) {
                 Some(at) => usize::try_from(at).ok(),
                 // Each number, counted only at the place that is asked for.
-                None if rest.is_empty() => return self.written_out(scope, items, index),
+                // A condition or a value of an enum as a number is itself.
+                None if matches!(rest, [] | ["to_i"]) => {
+                    return self.written_out(scope, items, index);
+                }
                 None if rest == [HIGH] => {
                     let high = |item: &Expr| Expr::Member(Box::new(item.clone()), HIGH.into());
                     let items: Vec<Expr> = items.iter().map(high).collect();

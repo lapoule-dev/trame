@@ -657,8 +657,6 @@ fn every_number_of_a_list_is_worked_out_whatever_is_asked() {
 
 #[test]
 fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
-    const PLACE: &str = "expr/element of a list at a place that is not a constant, \
-                         asked for more than its number";
     for (value, construct) in [
         // A list is no number, whatever it is seen as.
         ("list", "expr/array"),
@@ -689,10 +687,6 @@ fn what_a_list_cannot_be_asked_yet_is_refused_by_name() {
         ("seen.length", "expr/cast to an array"),
         ("[1, 1000].foo", "expr/method: foo"),
         ("list.size.foo", "expr/method: foo"),
-        // An element at a place that is read, asked for more than the
-        // number it is.
-        ("both[n].v", PLACE),
-        ("list[n].to_i", PLACE),
     ] {
         let found = refused_of_lists(value);
         assert_eq!(found, [format!("t/x: {construct}")], "{value}");

@@ -2019,6 +2019,43 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#""zy""#),
     },
+    Whole {
+        name: "expr/element of a list written out",
+        seq: r#"  - {id: z, type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of an array",
+        seq: r#"  - {id: z, type: u1, if: "w[0][1] == 300"}"#,
+        types: "",
+        instances: r#"  w: {value: "[[n, 300], [n, 400]]"}"#,
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/element of a list at a place that is not a constant, asked for more than its number",
+        seq: r#"  - {id: x, type: sub}
+  - {id: z, type: u1, if: "[sb, x][n - 1].q == 122"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "121"),
+    },
+    Whole {
+        name: "expr/method: to_i",
+        seq: r#"  - {id: z, type: u1, if: "[d, s][0].to_i(16) == 4660"}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "expr/a float where an integer is wanted",
+        seq: r#"  - {id: x, type: p}
+  - {id: z, type: u1, if: "[x, x][0].a > 1.5"}"#,
+        types: "  p: {seq: [{id: a, type: f4}]}",
+        instances: "",
+        given: ("z", "122"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2163,28 +2200,6 @@ const LEFT: &[Whole] = &[
     },
     // An element of a list that a value of the description holds.
     Whole {
-        name: "expr/element of a list written out",
-        seq: r#"  - {id: z, type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/element of an array",
-        seq: r#"  - {id: z, type: u1, if: "w[0][1] == 300"}"#,
-        types: "",
-        instances: r#"  w: {value: "[[n, 300], [n, 400]]"}"#,
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/element of a list at a place that is not a constant, asked for more than its number",
-        seq: r#"  - {id: x, type: sub}
-  - {id: z, type: u1, if: "[sb, x][n - 1].q == 122"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "121"),
-    },
-    Whole {
         name: "expr/element of a parameter",
         seq: "  - {id: z, type: pa(arr)}",
         types: r#"  pa: {params: [{id: p, type: "u1[]"}], seq: [{id: v, type: u1, if: "p[_root.n] == 1"}]}"#,
@@ -2206,21 +2221,6 @@ const LEFT: &[Whole] = &[
         types: r#"  p: {seq: [{id: a, type: u1}], instances: {l: {value: "[a, 300]"}}}"#,
         instances: "",
         given: ("z", "121"),
-    },
-    Whole {
-        name: "expr/method: to_i",
-        seq: r#"  - {id: z, type: u1, if: "[d, s][0].to_i(16) == 4660"}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
-        name: "expr/a float where an integer is wanted",
-        seq: r#"  - {id: x, type: p}
-  - {id: z, type: u1, if: "[x, x][0].a > 1.5"}"#,
-        types: "  p: {seq: [{id: a, type: f4}]}",
-        instances: "",
-        given: ("z", "122"),
     },
     // An array asked while its elements are read, or elements read again.
     Whole {
@@ -2734,8 +2734,7 @@ const LEFT: &[Whole] = &[
         name: "instance/with no position, after one that is not read",
         seq: "  - {id: z, type: u1}",
         types: "",
-        instances: r#"  v: {type: u1, if: "[[n, 300], [n, 400]][0][1] == 300"}
-  w: {type: u1}"#,
+        instances: "  v: {size: 1, process: same(sb)}\n  w: {type: u1}",
         given: ("w", "120"),
     },
     Whole {
@@ -2849,14 +2848,9 @@ const GAPS: &[&str] = &[
     "read: bits/that end inside a byte of a repeated structure that may take less than a byte",
     "read: bits/element read again from a place that a value decides",
     // An element of a list that a value of the description holds.
-    "read: expr/element of a list written out",
-    "read: expr/element of an array",
-    "read: expr/element of a list at a place that is not a constant, asked for more than its number",
     "read: expr/element of a parameter",
     "read: expr/element of an array that an element of an array does not read",
     "read: expr/element of an array that another structure does not read, at a place that is not a constant",
-    "read: expr/method: to_i",
-    "read: expr/a float where an integer is wanted",
     // An array asked while its elements are read, or elements read again.
     "read: expr/element of the array it is in, other than the one before it",
     "read: expr/element read again inside itself",

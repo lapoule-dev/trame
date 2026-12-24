@@ -601,6 +601,9 @@ impl Lowerer<'_> {
             self.refuse(scope, WHOLE_MOVES);
             return nowhere();
         }
+        if let Some(place) = self.place_of_item(scope, expr, Self::place_of) {
+            return place;
+        }
         if let Some((place, from)) = self.read_place(scope, expr) {
             let Some(from) = from else {
                 return place;

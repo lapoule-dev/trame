@@ -470,6 +470,9 @@ impl Lowerer<'_> {
                 nowhere()
             });
         }
+        if let Some(place) = self.place_of_item(scope, expr, stands) {
+            return place;
+        }
         if let Some(place) = self.item_stands(scope, expr, of) {
             return place;
         }

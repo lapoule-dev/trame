@@ -332,6 +332,7 @@ mod given;
 mod holders;
 mod index_of;
 mod instances;
+mod items;
 mod keys;
 mod later;
 mod left_out;

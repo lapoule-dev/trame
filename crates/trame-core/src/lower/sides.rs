@@ -49,7 +49,7 @@ impl Lowerer<'_> {
         if says_where(start) || says_where(value) || cond.is_some_and(says_where) {
             return Some(self.bad(scope, WHOLE_MOVES));
         }
-        let written = put(whole, value);
+        let written = put(whole, bottom(whole), value);
         Some(self.expanded(scope, name, &written, cond))
     }
 
@@ -110,15 +110,19 @@ pub(super) fn bottom(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// The same chain, started from something else.
-fn put(expr: &Expr, start: &Expr) -> Expr {
-    let again = |base: &Expr| Box::new(put(base, start));
+/// The same chain, with something else in the place of `of`, which is what
+/// it starts from or a part of it.
+pub(super) fn put(expr: &Expr, of: &Expr, instead: &Expr) -> Expr {
+    if std::ptr::eq(expr, of) {
+        return instead.clone();
+    }
+    let again = |base: &Expr| Box::new(put(base, of, instead));
     match expr {
         Expr::Member(base, name) => Expr::Member(again(base), name.clone()),
         Expr::Index(base, index) => Expr::Index(again(base), index.clone()),
         Expr::Cast(base, written) => Expr::Cast(again(base), written.clone()),
         Expr::Call(base, name, args) => Expr::Call(again(base), name.clone(), args.clone()),
-        _ => start.clone(),
+        _ => instead.clone(),
     }
 }
 
@@ -130,6 +134,7 @@ pub(super) fn spread(expr: &Expr) -> Option<Expr> {
     let Expr::Ternary(cond, one, other) = bottom(expr) else {
         return None;
     };
-    let [one, other] = [one, other].map(|side| Box::new(put(expr, side)));
+    let start = bottom(expr);
+    let [one, other] = [one, other].map(|side| Box::new(put(expr, start, side)));
     Some(Expr::Ternary(cond.clone(), one, other))
 }

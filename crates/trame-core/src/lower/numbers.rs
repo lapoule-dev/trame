@@ -87,6 +87,11 @@ impl Lowerer<'_> {
         if let (Expr::Index(..) | Expr::Call(..), Some(either)) = (expr, spread(expr)) {
             return self.num(scope, &either);
         }
+        if let Expr::Index(..) | Expr::Call(..) = expr
+            && let Some(value) = self.of_item(scope, expr, Self::num)
+        {
+            return value;
+        }
         match expr {
             Expr::Int(value) => match word(*value) {
                 Some(value) => num(value),
@@ -332,6 +337,9 @@ impl Lowerer<'_> {
         base: &Expr,
         name: &str,
     ) -> Num {
+        if let Some(value) = self.of_item(scope, whole, Self::num) {
+            return value;
+        }
         if name == HIGH
             && let Some(high) = self.high(scope, base)
         {
