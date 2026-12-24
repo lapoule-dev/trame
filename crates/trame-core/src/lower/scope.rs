@@ -6,13 +6,13 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::expr::Expr;
 use crate::plan::build::{case, check, choice, set, slot, switch_or};
-use crate::plan::{Num, Op};
+use crate::plan::{Num, NumOp, Op};
 use crate::prim::Order;
 
 use super::arrays::Again;
 use super::bits::Bits;
 use super::instances::Away;
-use super::numbers::reads_left;
+use super::numbers::{reads_here, reads_left};
 use super::values::Known;
 use super::{Asked, Key};
 
@@ -150,8 +150,12 @@ pub(super) struct Scope {
     /// Slots borrowed for the attribute being written and given back before
     /// its end. What was written before still fills them: only what is
     /// filled and read from now on may use them, so not a slot that is
-    /// filled first ([`Scope::borrow_for_long`]).
+    /// filled before something already written
+    /// ([`Scope::borrow_for_long`]).
     pub(super) given_back: Vec<usize>,
+    /// How many of those, the first ones, nothing used since the value
+    /// being handed began to be written.
+    pub(super) rested: usize,
     /// The slot that says where each array starts, and the number of its
     /// elements, by its place.
     pub(super) places: HashMap<usize, usize>,
@@ -159,6 +163,9 @@ pub(super) struct Scope {
     /// Whether the element being written is read: what follows is written
     /// after it.
     pub(super) added: bool,
+    /// How many elements are read again so far for the one that nothing
+    /// else is read again for, itself included.
+    pub(super) within: usize,
     /// The element being read again.
     pub(super) again: Option<Again>,
     /// While its reading is written with the names of the structure that
@@ -232,8 +239,10 @@ impl Scope {
 
     /// A slot for the attribute being written alone.
     pub(super) fn borrow(&mut self) -> usize {
-        let free = self.given_back.pop().or_else(|| self.spare.pop());
-        let slot = free.unwrap_or_else(|| self.take());
+        let free = self.given_back.pop();
+        self.rested = self.rested.min(self.given_back.len());
+        let slot = free.or_else(|| self.spare.pop());
+        let slot = slot.unwrap_or_else(|| self.take());
         self.busy.push(slot);
         slot
     }
@@ -257,6 +266,30 @@ impl Scope {
         known.truncate(made);
         self.give_back(busy, &[]);
         self.made = known;
+    }
+
+    /// The same for slots that [`Scope::only`] left alone, among these
+    /// numbers.
+    pub(super) fn give_back_these(&mut self, slots: impl Iterator<Item = Num>) {
+        for kept in slots {
+            let is = |slot: &usize| kept == Num::Slot(*slot);
+            if let Some(at) = self.lasting.iter().position(is) {
+                self.given_back.push(self.lasting.swap_remove(at));
+            }
+        }
+    }
+
+    /// The slot that says that the value being worked out is there. It is
+    /// filled before anything that is written for the value: so it is none
+    /// that something written for it has used already.
+    fn borrow_for_doubt(&mut self) -> usize {
+        let Some(at) = self.rested.checked_sub(1) else {
+            return self.borrow_for_long();
+        };
+        self.rested = at;
+        let slot = self.given_back.remove(at);
+        self.lasting.push(slot);
+        slot
     }
 
     /// The same for a slot that [`Scope::only`] must leave alone: one that
@@ -314,11 +347,34 @@ impl Scope {
         }
     }
 
+    /// Whether a value is there, as a number, when that is all that the
+    /// operations written for the value say: `sure` is the slot that they
+    /// say it in, which is then of no use. Nothing for a number that depends
+    /// on where it is worked out.
+    ///
+    /// The operations fill no other slot: what the number names was filled
+    /// before the value was asked for, and stays as it was for whatever is
+    /// written with the value.
+    pub(super) fn said_at_once(&mut self, sure: usize, ops: &[Op]) -> Option<Num> {
+        let mut said: Vec<Num> = Vec::new();
+        for op in ops {
+            let there = asked_by(op, sure)?;
+            if !said.contains(&there) {
+                said.push(there);
+            }
+        }
+        if said.len() > SAID || said.iter().any(reads_here) {
+            return None;
+        }
+        self.give_back_these([slot(sure)].into_iter());
+        said.into_iter().reduce(|all, one| all & one)
+    }
+
     /// Runs `then` when `there`, and is no match otherwise. For a value that
     /// may not be used, it only says that something is not there.
     pub(super) fn demand(&mut self, there: Num, then: Vec<Op>) {
         if let Some(sure) = self.doubt {
-            let sure = sure.unwrap_or_else(|| self.borrow_for_long());
+            let sure = sure.unwrap_or_else(|| self.borrow_for_doubt());
             self.doubt = Some(Some(sure));
             let missing = set(sure, 0);
             let either = switch_or(there, [case(0, missing)], Op::Seq(then));
@@ -336,7 +392,7 @@ impl Scope {
             self.before.push(op);
             return;
         };
-        let sure = sure.unwrap_or_else(|| self.borrow_for_long());
+        let sure = sure.unwrap_or_else(|| self.borrow_for_doubt());
         self.doubt = Some(Some(sure));
         let missing = [set(sure, 0)].into_iter().chain(otherwise);
         self.before.push(choice([op, Op::Seq(missing.collect())]));
@@ -366,4 +422,24 @@ impl Scope {
         before.push(set(kept, value));
         slot(kept)
     }
+}
+
+/// How many conditions say at once whether a value is there. More are
+/// worked out one after the other.
+const SAID: usize = 4;
+
+/// The condition under which an operation leaves a slot as it is, when the
+/// operation does nothing else: what [`Scope::demand`] writes for a value
+/// that may not be used, where there is nothing to read.
+fn asked_by(op: &Op, sure: usize) -> Option<Num> {
+    let Op::Switch { on, cases, default } = op else {
+        return None;
+    };
+    let [one] = &cases[..] else { return None };
+    let missing = (one.lo, one.hi) == (0, 0) && one.body == set(sure, 0);
+    let nothing = matches!(default.as_deref(), Some(Op::Seq(rest)) if rest.is_empty());
+    (missing && nothing).then(|| match on {
+        Num::Bin(NumOp::Eq | NumOp::Ne | NumOp::Lt | NumOp::Le, ..) => on.clone(),
+        on => on.clone().is_not(0),
+    })
 }

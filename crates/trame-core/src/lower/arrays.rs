@@ -29,6 +29,19 @@ use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::{Asked, Lowerer, unsupported};
 
+/// How many elements may be read again to read one again, itself included.
+///
+/// What an element is asked for may ask for others, and where it is may be
+/// said by others: each is written where it is asked for, and a structure
+/// that takes two elements of an array whose elements take two of another
+/// reads twice as many at each step. The slots of the numbers of those
+/// inside are used again, so the bound on what a rule keeps
+/// ([`MAX_KEPT`]) does not stop them. This one lets through what that one
+/// would if each had a slot of its own.
+pub const MAX_AGAIN: usize = 32;
+
+const _: () = assert!(MAX_AGAIN >= MAX_KEPT);
+
 /// An array that an expression names.
 #[derive(Clone)]
 pub(super) struct Array {
@@ -422,8 +435,17 @@ impl<'a> Lowerer<'a> {
     ) -> Num {
         let named = self.array_as(&array);
         let index = pick.index(&named);
+        // Refused as soon as it is one too many: nothing more is worth
+        // writing.
+        let around = scope.within;
+        if around >= MAX_AGAIN {
+            let construct = format!("expr/more than {MAX_AGAIN} elements read again for one");
+            return self.bad(scope, construct);
+        }
+        scope.within += 1;
         // The constants the value may be are those of the value alone.
         let among = std::mem::take(&mut scope.among);
+        let since = scope.busy.len();
         let place = self.num(scope, &named_in(Some(named.clone()), PLACE));
         let count = self.num(scope, &named_in(Some(named), "size"));
         let mut index = self.num(scope, &index);
@@ -437,6 +459,13 @@ impl<'a> Lowerer<'a> {
             true => num(0),
             false => self.fetch(scope, array, [place, count, index], (member, size), &among),
         };
+        // Where the element is and which one it is are only for reading it:
+        // a rule has few slots.
+        scope.give_back(since, &[&value]);
+        // What was read for this one is counted for the one around it.
+        if around == 0 {
+            scope.within = 0;
+        }
         scope.among = among;
         value
     }
@@ -774,6 +803,7 @@ impl<'a> Lowerer<'a> {
         mut again: Again,
         stream: Option<Num>,
     ) -> (Vec<Op>, Option<usize>, bool) {
+        let (within, since) = (scope.within, scope.busy.len());
         loop {
             let (ops, round, mut written) =
                 self.element_written(scope, attr, again, stream.clone());
@@ -782,6 +812,8 @@ impl<'a> Lowerer<'a> {
             }
             written.called.clear();
             again = written;
+            scope.within = within;
+            scope.give_back(since, &[]);
         }
     }
 

@@ -1236,7 +1236,8 @@ fn choices_in_the_place_of_a_choice_are_written_so_many_times_at_most() {
     assert_eq!(holds(fields, "", &cond, &[3, 9, 9, 0, 1]), Some(false));
     let why = refused(&asking(fields, "", &format!("{} == 1", nested(30))));
     assert!(
-        why.iter().any(|why| why.contains("work/more than")),
+        why.iter()
+            .any(|why| why.contains("expr/more than 32 elements read again for one")),
         "{why:?}"
     );
 }

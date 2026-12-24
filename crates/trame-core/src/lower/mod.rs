@@ -372,6 +372,7 @@ mod work;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+pub use arrays::MAX_AGAIN;
 pub(crate) use bytes::{cut, ender_width};
 pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};

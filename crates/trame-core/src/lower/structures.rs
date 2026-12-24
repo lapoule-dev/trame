@@ -64,17 +64,43 @@ impl Lowerer<'_> {
         // it.
         if attr.extent.is_some() || decodes(attr) {
             let key = self.key(callee, scope.order, None);
-            let (before, call) = self.call(scope, attr, key, args);
-            return self.fitted(scope, attr, id, before, call);
+            return self.around_a_call(scope, attr, (key, args), |own, scope, before, call| {
+                own.fitted(scope, attr, id, before, call)
+            });
         }
         let mut each = Vec::new();
         for way in self.ways_in(scope, callee) {
             let key = self.key(callee, scope.order, way.entered);
-            let (mut ops, call) = self.call(scope, attr, key, args);
-            ops.extend(self.crossed_by(scope, callee, (id, call), way));
+            let write = |own: &mut Self, scope: &mut Scope, mut ops: Vec<Op>, call| {
+                ops.extend(own.crossed_by(scope, callee, (id, call), way));
+                ops
+            };
+            let ops = self.around_a_call(scope, attr, (key, args), write);
             each.push((way.count, ops));
         }
         scope.by_count(each)
+    }
+
+    /// A call to a rule of a type, as `write` writes it with what comes
+    /// before it. The numbers that it is handed are only for this call: what
+    /// is written next may use their slots.
+    fn around_a_call(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        (key, args): (Key, &[Expr]),
+        write: impl FnOnce(&mut Self, &mut Scope, Vec<Op>, Op) -> Vec<Op>,
+    ) -> Vec<Op> {
+        // Another type of a choice may be handed the same values: each
+        // works them out.
+        let handed = std::mem::take(&mut scope.handed);
+        let since = scope.busy.len();
+        let (before, call) = self.call(scope, attr, key, args);
+        let ops = write(self, scope, before, call);
+        let sure = std::mem::replace(&mut scope.handed, handed);
+        scope.give_back(since, &[]);
+        scope.give_back_these(sure.into_iter().map(|one| one.sure));
+        ops
     }
 
     /// A call to a rule of a type, and what comes before it.
@@ -87,9 +113,6 @@ impl Lowerer<'_> {
             let reader = self.index[&scope.key];
             self.again.insert((reader, rule, home.at.clone()));
         }
-        // Another type of a choice may be handed the same values: each
-        // works them out.
-        let handed = std::mem::take(&mut scope.handed);
         let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
@@ -145,7 +168,6 @@ impl Lowerer<'_> {
         } else {
             scope.first(first);
         }
-        scope.handed = handed;
         let into = self.kept_here(scope, callee);
         (before, call_into(rule, given, into))
     }
@@ -290,6 +312,7 @@ impl Lowerer<'_> {
         let (value, sure) = known.unwrap_or_else(|| {
             let outer_ops = std::mem::take(&mut scope.before);
             let outer = scope.doubt.replace(None);
+            let rested = std::mem::replace(&mut scope.rested, scope.given_back.len());
             let around = self.looking();
             let written = self.written(expr);
             let value = self.handed_out(scope, written);
@@ -297,6 +320,7 @@ impl Lowerer<'_> {
             let beside = self.beside_it(scope, expr);
             let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
+            scope.rested = scope.rested.min(rested);
             let ops = std::mem::replace(&mut scope.before, outer_ops);
             let (value, sure) = match (late, sure) {
                 // Not known yet, and asked for later: what was written
@@ -307,9 +331,14 @@ impl Lowerer<'_> {
                 }
                 (false, Some(kept)) => {
                     self.changed |= self.doubtful.insert((ty, key.to_string()));
-                    scope.before.push(set(kept, 1));
-                    scope.before.extend(ops);
-                    (value, slot(kept))
+                    match scope.said_at_once(kept, &ops) {
+                        Some(there) => (value, there),
+                        None => {
+                            scope.before.push(set(kept, 1));
+                            scope.before.extend(ops);
+                            (value, slot(kept))
+                        }
+                    }
                 }
                 (false, None) => {
                     scope.before.extend(ops);
