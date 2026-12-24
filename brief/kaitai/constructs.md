@@ -30,7 +30,7 @@ in it (point 82).
 | an array asked while it is read, or a field asked for before it is read | 3 | Kaitai keeps the value of the first time, and a plan would have to write it down when it is asked |
 | where a stream stands | 7 | asked of another structure, or in what is read elsewhere |
 | bits | 1 | an instance that another structure of the stream asks for inside a byte |
-| a list or a structure that is handed | 4 | an element at a place that only the type handed it reads; a structure that is read later |
+| a list or a structure that is handed | 3 | an element of a parameter for which a list that is computed is handed too; a structure that is read later |
 
 `grep -l '^# missing' crates/trame-cli/tests/constructs/*` names them.
 

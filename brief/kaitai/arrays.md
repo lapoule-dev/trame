@@ -152,5 +152,10 @@ As built in `lower/far_lists.rs` and `lower/float_lists.rs`, to confirm.
   leaves them integers. An integer past 53 bits compared with a float is taken
   as the nearest float; Python compares them exactly.
 - Bytes that are no text are equal to no string; Python stops there.
-- An array read as many times as a field says, at a place that only the type
-  which is handed it reads, is refused by name.
+- An element at a place that only the type which is handed the array reads, of
+  an array whose length no description says, is found in what is written down of
+  its elements as they are read (`lower/handed_arrays.rs`). Every array that is
+  handed for the parameter writes down the same. They must be of one type;
+  beside a list that an expression makes, the element is refused by name.
+- An element of a choice whose cases are all of one type is asked for its lists
+  as one of that type.
