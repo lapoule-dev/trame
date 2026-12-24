@@ -4,9 +4,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use trame_cli::{Engine, Error, Parser};
+use trame_testing::command;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -34,8 +34,6 @@ const SIGNED: &str = "{\"one\":{\"value\":-1}}\n";
 /// that `unsigned` and `signed` both have, and `empty` does not; `own` has
 /// the same description as `formats`, and what it asks for.
 fn directory(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trame-cli-dirs-{}-{test}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
     let (unsigned, signed, bits) = (byte("u1"), byte("s1"), byte("b8"));
     let files: [(&str, &[u8]); 8] = [
         ("formats/first.ksy", FIRST.as_bytes()),
@@ -47,27 +45,12 @@ fn directory(test: &str) -> PathBuf {
         ("file.bin", &[0xff]),
         ("not-a-directory", &[]),
     ];
-    for (name, content) in files {
-        let path = dir.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    dir
+    command::directory(test, &files)
 }
 
 /// The exit code, standard output and standard error of a run in `dir`.
 fn run(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let output = Command::new(TRAME)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+    command::run(TRAME, dir, args)
 }
 
 /// What a run prints when all went well.

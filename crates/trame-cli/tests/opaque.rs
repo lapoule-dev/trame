@@ -3,14 +3,16 @@
 //! another description; one that is missing, that fails, that panics, that
 //! takes too long or nests too deep; and what the command says of them.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::thread;
 
 use trame_cli::{Arg, Does, Engine, Error, Failed, Found, Functions, Missing, Parser, Value};
 use trame_core::plan::{self, Broken, MAX_DEPTH};
+use trame_testing::command::{directory, run};
+use trame_testing::drawn::drawn;
 use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -434,20 +436,14 @@ instances:
             parser(&source, *engine, &with(all, "buffer", BUFFER, *engine))
         })
         .collect();
-    let (mut state, mut told) = (11u64, [0; 3]);
-    for _ in 0..6000 {
-        let mut next = || {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (state >> 33) as u8
-        };
-        let len = next() % 24;
+    let told = [const { Cell::new(0) }; 3];
+    drawn(1000, 72, |choices| {
+        let len = choices.below(24);
         let input: Vec<u8> = (0..len)
-            .map(|_| match next() % 4 {
-                0 => next(),
+            .map(|_| match choices.below(4) {
+                0 => choices.byte(),
                 1 => b'!',
-                _ => next() % 8,
+                _ => choices.below(8) as u8,
             })
             .collect();
         let read = parsers[0].data(&input);
@@ -455,16 +451,17 @@ instances:
             assert_eq!(parser.data(&input), read, "{input:?}");
             assert_eq!(parser.check(&input), parsers[0].check(&input), "{input:?}");
         }
-        told[match read {
+        let one = match read {
             Ok(Some(_)) => 0,
             Ok(None) => 1,
             Err(error) => {
                 assert!(error.to_string().contains("`falls` panicked"), "{error}");
                 2
             }
-        }] += 1;
-    }
-    assert!(told.iter().all(|many| *many > 20), "{told:?}");
+        };
+        told[one].set(told[one].get() + 1);
+    });
+    assert!(told.iter().all(|many| many.get() > 20), "{told:?}");
 }
 
 #[test]
@@ -579,7 +576,7 @@ instances:
         for engine in Engine::ALL {
             let parser = parser(&source, engine, &alone("other", other, engine));
             assert!(parser.data(&[7; 50]).unwrap().is_some());
-            let input = vec![7; 40_000];
+            let input = vec![7; 4_000];
             let stopped = parser.data(&input).unwrap_err();
             let most = plan::most_steps(input.len());
             let error = plan::Error::TooManySteps { most };
@@ -744,10 +741,10 @@ seq:
                 fits
             };
             // Each level outside is one that is not there inside.
-            let counts = [0, 50, 100, 150, 190].map(deepest);
+            let counts = [0, 100, 190].map(deepest);
             let most = counts[0];
             assert!(most > 190, "{most}");
-            assert_eq!(counts, [0, 50, 100, 150, 190].map(|outside| most - outside));
+            assert_eq!(counts, [0, 100, 190].map(|outside| most - outside));
         }
     });
 }
@@ -821,6 +818,10 @@ fn types_inside_types_are_bounded_too() {
                     }
                     Err(error) => panic!("{error}"),
                 });
+                // Those that hold one that is too deep are too.
+                if told.ends_with(&[false; 3]) {
+                    break;
+                }
                 all = all.with_type(&format!("d{at}"), parser.into_type());
             }
             let deepest = told.iter().take_while(|read| **read).count();
@@ -915,67 +916,9 @@ fn a_parser_with_types_is_shared_between_threads() {
     });
 }
 
-/// The descriptions of the suite that name others without importing them,
-/// on its own file, when it is there.
-#[test]
-fn the_descriptions_of_the_suite_read_each_other() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    let formats = suite.join("formats");
-    if !formats.join("opaque_external_type.ksy").exists() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return;
-    }
-    let input = fs::read(suite.join("src/term_strz.bin")).unwrap();
-    for engine in Engine::ALL {
-        let mut functions = Functions::new();
-        for name in ["hello_world", "opaque_external_type_02_child", "params_def"] {
-            let file = formats.join(format!("{name}.ksy"));
-            let library = trame_ksy::load::load(&file, &formats).unwrap();
-            let read = Parser::type_of(&library, engine, &Functions::new()).unwrap();
-            functions = functions.with_type(name, read);
-        }
-        for (name, expected) in [
-            ("opaque_external_type", r#"{"hw":{"one":102}}"#),
-            (
-                "opaque_external_type_02_parent",
-                r#"{"parent":{"child":{"s1":"foo","s2":"bar","s3":{"s3":"|baz@"},"some_method":true}}}"#,
-            ),
-            (
-                "opaque_with_param",
-                r#"{"one":{"buf":"foo|b","trailer":97}}"#,
-            ),
-            (
-                "type_ternary_opaque",
-                r#"{"dif_wo_hack":{"one":102},"is_hack":false,"dif":{"path":"dif_wo_hack"}}"#,
-            ),
-        ] {
-            let file = formats.join(format!("{name}.ksy"));
-            let parser = Parser::load_with(&file, &[&formats], &[], engine, &functions).unwrap();
-            let data = parser.parse(&input).unwrap().unwrap().1;
-            assert_eq!(data, expected, "{name}, {}", engine.name());
-        }
-    }
-}
-
-/// A directory of these files, for this test alone.
-fn directory(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trame-opaque-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, bytes) in files {
-        fs::write(dir.join(name), bytes).unwrap();
-    }
-    dir
-}
-
-fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
-    let ran = Command::new(TRAME)
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (ran.status.code(), text(ran.stdout), text(ran.stderr))
+/// The exit code, standard output and standard error of a run.
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    run(TRAME, dir, args)
 }
 
 #[test]

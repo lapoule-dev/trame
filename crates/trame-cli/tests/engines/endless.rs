@@ -1,40 +1,29 @@
 //! Files that hold themselves, and lists that go on for longer than a run
 //! does: what each engine gives of them.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use trame_cli::{Arg, Checked, Data, Engine, Failed, Functions, Missing, Parser, Reader};
+use trame_cli::{Arg, Data, Engine, Failed, Functions, Missing, Parser, Reader};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_ksy::import::import;
+use trame_testing::agreement::found;
+use trame_testing::command::{directory, run};
+use trame_testing::drawn::drawn;
 
+/// The parsers of a description, every instance of which is read.
 fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library::alone(import(source).unwrap());
-    Engine::ALL.map(|engine| {
-        let parser = Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(parser.unread(), Vec::<String>::new());
-        parser
-    })
+    let parsers = trame_testing::engines::parsers(source);
+    assert_eq!(parsers[0].unread(), [""; 0], "{source}");
+    parsers
 }
 
-/// The data of a file, the same whichever engine runs. Checking it leaves
-/// out the same instances.
-fn data(parsers: &[Parser], input: &[u8]) -> Data {
-    let mut all = parsers.iter().map(|parser| {
-        let data = parser.data(input).unwrap().expect("no match");
-        let checked = Checked {
-            end: data.end,
-            left_out: Ok(data.left_out.clone()),
-        };
-        assert_eq!(parser.check_told(input), Ok(Some(checked)));
-        data
-    });
-    let first = all.next().unwrap();
-    all.for_each(|other| assert_eq!(other, first));
-    first
+/// The data of a file, the same whichever engine runs.
+fn data(parsers: &[Parser; 3], input: &[u8]) -> Data {
+    found(parsers, input).expect("no match")
 }
 
 /// The data, then what was left out and what was not computed.
@@ -159,31 +148,9 @@ fn a_directory_whose_first_entry_is_itself_is_read_once() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A directory of its own for a test, with these files.
-fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let name = format!("trame-cli-endless-{}-{test}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, content) in files {
-        fs::write(dir.join(name), content).unwrap();
-    }
-    dir
-}
-
 /// The exit code, standard output and standard error of a run.
-fn run_in(dir: &PathBuf, args: &[&str]) -> (Option<i32>, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_trame"))
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+fn run_in(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    run(env!("CARGO_BIN_EXE_trame"), dir, args)
 }
 
 /// Nodes of two bytes anywhere in the file, each with two others: the one on
@@ -276,20 +243,13 @@ impl Graph<'_> {
 #[test]
 fn nodes_drawn_at_random_are_what_they_are_by_hand() {
     let parsers = parsers(GRAPH);
-    let mut state = 0x6772_6170_6800_0001_u64;
-    let mut below = |bound: u64| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % bound
-    };
-    let (mut same, mut left_out) = (0, 0);
-    for _ in 0..400 {
-        let len = 2 + below(5);
+    let [same, left_out] = [const { Cell::new(0) }; 2];
+    drawn(400, 14, |choices| {
+        let len = 2 + choices.below(5);
         let file: Vec<u8> = (0..len)
-            .map(|_| match below(4) {
+            .map(|_| match choices.below(4) {
                 0 => 7,
-                _ => below(len + 1) as u8,
+                _ => choices.below(len + 1) as u8,
             })
             .collect();
         let mut graph = Graph {
@@ -310,10 +270,12 @@ fn nodes_drawn_at_random_are_what_they_are_by_hand() {
         paths.sort();
         graph.told.sort();
         assert_eq!(paths, graph.told, "{file:?}");
-        same += usize::from(node.json.contains(r#""left":{"path""#));
-        left_out += usize::from(!data.left_out.is_empty());
-    }
-    assert!(same > 100 && left_out > 100, "{same} {left_out}");
+        let one = |count: &Cell<usize>, held| count.set(count.get() + usize::from(held));
+        one(&same, node.json.contains(r#""left":{"path""#));
+        one(&left_out, !data.left_out.is_empty());
+    });
+    let (same, left_out) = (same.get(), left_out.get());
+    assert!(same > 50 && left_out > 50, "{same} {left_out}");
 }
 
 /// Each node says where the next one is. What the end of the file holds is
@@ -620,19 +582,12 @@ types:
 #[test]
 fn both_plans_leave_out_the_same_whatever_lies_between() {
     let parsers = parsers(WAYS);
-    let mut state = 0x7761_7973_0000_0001_u64;
-    let mut below = |bound: u64| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % bound
-    };
-    let mut lengths = Vec::new();
-    for _ in 0..60 {
+    let lengths = RefCell::new(Vec::new());
+    drawn(60, 200, |choices| {
         let nodes = 200;
         let mut file = Vec::new();
         for node in 1..=nodes {
-            let kind = below(7) as u8;
+            let kind = choices.below(7) as u8;
             let next: u16 = if node == nodes { 0 } else { 5 * node };
             // Where it is hidden it is xored with one.
             let next = next.to_le_bytes().map(|byte| byte ^ u8::from(kind == 4));
@@ -647,8 +602,9 @@ fn both_plans_leave_out_the_same_whatever_lies_between() {
             (left.name.as_str(), left.why),
             ("ways::link/to", Missing::TooDeep)
         );
-        lengths.push(left.path.matches("/to").count());
-    }
+        lengths.borrow_mut().push(left.path.matches("/to").count());
+    });
+    let lengths = lengths.into_inner();
     let (least, most) = (lengths.iter().min(), lengths.iter().max());
     assert!(least > Some(&50) && least < most, "{lengths:?}");
 

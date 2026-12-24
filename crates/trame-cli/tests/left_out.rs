@@ -1,42 +1,21 @@
 //! Instances left out of a file: what the library gives and what the
 //! `trame` command says, whichever engine ran.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use trame_cli::{Checked, Data, Engine, LeftOut, Missing};
 use trame_core::plan;
+use trame_testing::command::{directory, run};
 use trame_testing::engines::parser;
 use trame_testing::files::sample;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
-/// A directory of its own for a test, with these files.
-fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let name = format!("trame-cli-left-out-{}-{test}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, content) in files {
-        fs::write(dir.join(name), content).unwrap();
-    }
-    dir
-}
-
 /// The exit code, standard output and standard error of a run.
-fn run_in(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let output = Command::new(TRAME)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    run(TRAME, dir, args)
 }
 
 /// Boxes that each say where a byte is, which must be at most 9; one more

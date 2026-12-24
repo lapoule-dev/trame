@@ -2,8 +2,8 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+use trame_testing::command::{self, directory};
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -18,31 +18,9 @@ fn sample(name: &str) -> String {
     format!("{data}/{name}")
 }
 
-/// A directory of its own for a test, with these files.
-fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trame-cli-{}-{test}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    for (name, content) in files {
-        let path = dir.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    dir
-}
-
 /// The exit code, standard output and standard error of a run.
-fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
-    let output = Command::new(TRAME)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    command::run(TRAME, dir, args)
 }
 
 fn run(args: &[&str]) -> (Option<i32>, String, String) {

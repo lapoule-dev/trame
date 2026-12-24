@@ -1,12 +1,9 @@
 //! A repetition that is asked for fewer elements than none: it has none, as
 //! in every language of Kaitai. What each file holds is what the compiler of
-//! Kaitai gives for it in Python, and both engines find it.
+//! Kaitai gives for it in Python, and every engine finds it.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-const ENGINES: [Engine; 2] = [Engine::Reference, Engine::Compiled];
+use trame_testing::agreement::{hex, json};
+use trame_testing::engines::parsers;
 
 /// A count that is read with a sign, one worked out from it, and the count of
 /// what is read at a place.
@@ -41,15 +38,6 @@ seq:
   - {id: y, type: b5}
   - {id: rest, size-eos: true}
 ";
-
-/// What a file given in hexadecimal holds, or nothing when it is no match.
-fn read(source: &str, engine: Engine, hex: &str) -> Option<String> {
-    let library = Library::alone(import(source).unwrap());
-    let parser = Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"));
-    let digits = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
-    let input: Vec<u8> = (0..hex.len()).step_by(2).map(digits).collect();
-    parser.parse(&input).unwrap().map(|(_, data)| data)
-}
 
 #[test]
 fn fewer_elements_than_none_are_none() {
@@ -99,10 +87,8 @@ fn fewer_elements_than_none_are_none() {
             Some(r#"{"n":1,"x":[5],"y":10,"rest":"bb"}"#),
         ),
     ];
-    for (source, hex, wanted) in cases {
-        for engine in ENGINES {
-            let found = read(source, engine, hex);
-            assert_eq!(found.as_deref(), wanted, "{engine:?} {hex}\n{source}");
-        }
+    for (source, digits, wanted) in cases {
+        let found = json(&parsers(source), &hex(digits));
+        assert_eq!(found.as_deref(), wanted, "{digits}\n{source}");
     }
 }
