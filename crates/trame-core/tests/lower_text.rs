@@ -17,6 +17,7 @@ use trame_core::model::{
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::Prim;
+use trame_testing::model::{lowered, named, refused, sized};
 
 // Structures.
 
@@ -36,13 +37,6 @@ fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
 
 fn plain(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn named(id: &str, what: What) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..Attr::new(what)
-    }
 }
 
 fn user(name: &str, args: &[&str]) -> What {
@@ -105,18 +99,6 @@ fn when(cond: &str, attr: Attr) -> Attr {
     }
 }
 
-fn sized(attr: Attr, size: &str) -> Attr {
-    let extent = Extent::Sized {
-        size: Size::Bytes(parse(size).unwrap()),
-        terminator: None,
-        pad_right: None,
-    };
-    Attr {
-        extent: Some(extent),
-        ..attr
-    }
-}
-
 const DIGIT: ByteSet = ByteSet::span(b'0', b'9');
 const LETTER: ByteSet = ByteSet::span(b'a', b'z');
 
@@ -126,18 +108,6 @@ fn holding(seq: Vec<Attr>, types: Vec<Type>) -> Library {
         types,
         ..ty("t", &[], seq)
     })
-}
-
-fn lowered(library: &Library) -> Lowered {
-    lower(library).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}")
-    })
-}
-
-fn refused(library: &Library) -> Vec<String> {
-    let all = lower(library).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
 }
 
 /// Where a plan stops in an input, and the fields it finds there.

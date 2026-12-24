@@ -8,46 +8,14 @@
 //! written for this file.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_testing::engines::{agreed, parsers};
+use trame_testing::files::kaitai;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL
-        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// The data of these bytes, which every engine gives: nothing when they do
-/// not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
-}
-
-/// Kaitai's own suite, when its submodule is there.
-fn kaitai() -> Option<PathBuf> {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("formats").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return None;
-    }
-    Some(suite)
-}
 
 /// The data of a file of the suite read with one of its descriptions,
 /// which every engine gives.

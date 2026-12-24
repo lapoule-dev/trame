@@ -16,13 +16,7 @@ use trame_core::model::{Instance, InstanceBody, Library};
 use trame_core::plan;
 use trame_ksy::import::import;
 use trame_ksy::load::load_from;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
+use trame_testing::lowering::library;
 
 fn values(given: &[(&str, &str)]) -> Vec<(String, Value)> {
     let one = |&(name, value): &(&str, &str)| (name.to_string(), Value::from(value));

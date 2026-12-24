@@ -2,44 +2,10 @@
 //! strings in an order, a float. The plans are run on bytes by the
 //! reference engine.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::Lowered;
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// What a description finds in these bytes: the data, then each instance
-/// left out; `no match` when they are not what it says.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(&lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
-}
+use trame_testing::inputs::words;
+use trame_testing::lowering::{lowered, read, refused};
 
 /// A description whose first type is `t`, with a number and a counted
 /// string as types.
@@ -238,22 +204,6 @@ fn matches(lowered: &Lowered, input: &[u8]) -> bool {
 fn written(bytes: &[u8]) -> String {
     let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
     format!("[{}]", bytes.join(", "))
-}
-
-/// Every string of bytes over these, up to a length, the short ones first.
-fn words(letters: &[u8], longest: usize) -> Vec<Vec<u8>> {
-    let mut all = vec![Vec::new()];
-    let mut from = 0;
-    for _ in 0..longest {
-        let until = all.len();
-        for at in from..until {
-            for letter in letters {
-                all.push([&all[at][..], &[*letter]].concat());
-            }
-        }
-        from = until;
-    }
-    all
 }
 
 #[test]

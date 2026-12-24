@@ -9,3 +9,6 @@ repository.workspace = true
 [dependencies]
 saphyr-parser = "0.4"
 trame-core = { path = "../trame-core" }
+
+[dev-dependencies]
+trame-testing = { path = "../trame-testing", features = ["ksy"] }

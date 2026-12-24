@@ -2,45 +2,10 @@
 //! descriptions is read wrongly, or refused, or no longer refused, when one
 //! rule is broken.
 
-use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{MAX_KEPT, lower};
 use trame_core::plan::{self, Plan};
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(&[source], &[&[]])) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// Where a plan stops in these bytes and the fields it finds, as
-/// `end: field start..end, ...`; `no match` when it does not match.
-fn read(plan: &Plan, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    let spans: Vec<String> = spans.collect();
-    format!("{}: {}", parsed.end, spans.join(", "))
-}
+use trame_testing::inputs::long;
+use trame_testing::lowering::{libraries, lowered, refused, spans};
 
 /// How many bytes each field of this name takes, in the order they are
 /// found. Nothing when the input does not match.
@@ -65,11 +30,6 @@ fn showing(fields: &str, value: &str, types: &str) -> String {
         "meta:\n  id: t\n  endian: le\nseq:\n{fields}  - id: x\n    size: '{value}'\n  \
          - id: rest\n    size-eos: true\n{types}"
     )
-}
-
-/// These bytes, then enough of them for a number to be shown.
-fn long(bytes: &[u8]) -> Vec<u8> {
-    [bytes, &[0; 64]].concat()
 }
 
 #[test]
@@ -105,10 +65,13 @@ fn a_byte_order_that_is_computed_is_one_operation_deeper_and_no_more() {
     let expected =
         format!("{end}: t/order 0..1, t/body 1..{end}, t::body/n 1..3, t::body/x 3..{end}");
     let rest = vec![b'x'; chosen];
-    assert_eq!(read(&plan, &[&b"\x01\x01\0"[..], &rest].concat()), expected);
-    assert_eq!(read(&plan, &[&b"\0\0\x01"[..], &rest].concat()), expected);
     assert_eq!(
-        read(&plan, &[&b"\x01\0\x01"[..], &rest].concat()),
+        spans(&plan, &[&b"\x01\x01\0"[..], &rest].concat()),
+        expected
+    );
+    assert_eq!(spans(&plan, &[&b"\0\0\x01"[..], &rest].concat()), expected);
+    assert_eq!(
+        spans(&plan, &[&b"\x01\0\x01"[..], &rest].concat()),
         "no match"
     );
 }
@@ -124,7 +87,7 @@ fn an_instance_that_names_its_own_stream_is_read_as_one_that_names_none() {
     };
     let plain = lowered(&of(""));
     assert_eq!(plain.unread, [""; 0]);
-    assert_eq!(read(&plain.plan, b"\x02abcdef"), "1: t/n 0..1, t/far 2..6");
+    assert_eq!(spans(&plain.plan, b"\x02abcdef"), "1: t/n 0..1, t/far 2..6");
     // The stream of the first type is that of `_root` too.
     for io in ["    io: _io\n", "    io: _root._io\n"] {
         assert_eq!(lowered(&of(io)), plain, "{io}");
@@ -140,7 +103,7 @@ fn an_instance_that_names_its_own_stream_is_read_as_one_that_names_none() {
     };
     let input = long(b"\x02a\x03");
     for io in ["", "    io: _io\n", "    io: _root._io\n"] {
-        let found = read(&lowered(&named(io)).plan, &input);
+        let found = spans(&lowered(&named(io)).plan, &input);
         let expected = "67: t/n 0..1, t/far 2..66, t::byte/v 2..3, t/x 1..4, t/rest 4..67";
         assert_eq!(found, expected, "{io}");
     }
@@ -159,7 +122,7 @@ fn an_array_of_a_number_of_elements_that_is_written_out_keeps_no_count() {
     let plan = lowered(&showing(&format!("{arrays}{sizes}"), "a16.size + 1", "")).plan;
     assert_eq!(plan.rules[0].slots, 0);
     // 34 bytes of arrays, 17 sizes of two bytes each, and then three.
-    let found = read(&plan, &[7; 34 + 34 + 3 + 5]);
+    let found = spans(&plan, &[7; 34 + 34 + 3 + 5]);
     assert!(found.starts_with("76: t/a0 0..2, t/a0 0..1, "), "{found}");
     for span in ["t/s0 34..36", "t/s16 66..68", "t/x 68..71", "t/rest 71..76"] {
         assert!(found.contains(span), "{span} {found}");
@@ -234,12 +197,12 @@ types:
     );
     let plan = lowered(&source(&both)).plan;
     assert_eq!(
-        read(&plan, b"\x01\x02\x01abc"),
+        spans(&plan, b"\x01\x02\x01abc"),
         "6: t/a 0..2, t/a 0..1, t/a 1..2, t/which 2..3, t/y 3..6, t::one/z 3..6, \
          t::one/z 3..4, t::one/z 4..6"
     );
     assert_eq!(
-        read(&plan, b"\x01\x02\x02abc"),
+        spans(&plan, b"\x01\x02\x02abc"),
         "6: t/a 0..2, t/a 0..1, t/a 1..2, t/which 2..3, t/y 3..6, t::two/z 3..6, \
          t::two/z 3..5, t::two/z 5..6"
     );
@@ -302,7 +265,7 @@ types:
         repeat-expr: 2
 ";
     assert_eq!(
-        read(&lowered(source).plan, b"\x01\x02\x01abcde"),
+        spans(&lowered(source).plan, b"\x01\x02\x01abcde"),
         "8: t/a 0..2, t/a 0..1, t/a 1..2, t/mid 2..8, t::mid/k 2..3, t::mid/low 3..8, \
          t::low/z 3..8, t::low/z 3..5, t::low/z 5..8"
     );
@@ -370,11 +333,11 @@ types:
         repeat: expr
         repeat-expr: 2
 ";
-    let both = library(&[main, other], &[&[1], &[]]);
+    let both = libraries(&[main, other], &[&[1], &[]]);
     let plan = lower(&both).unwrap().plan;
     // The items of `t` are 9 and 8, those of `other` 3 and 2.
     let input = long(b"\x01\x09\0\x08\0\x03\x02abcde");
-    let found = read(&plan, &input);
+    let found = spans(&plan, &input);
     for span in [
         "t/o 5..12",
         "other/items 5..7, other/items 5..6, other/items 6..7",
@@ -407,7 +370,7 @@ fn an_array_of_a_type_that_takes_parameters_is_an_array_like_another() {
     let plan = lowered(&showing(fields, "g.a[n] + g.a.size", types)).plan;
     // 6 + 7 + 3 + 1 bytes for `z`, and 6 + 3 for `x`.
     let input = long(&[&b"\x01\x05\x06\x07"[..], &[b'z'; 17]].concat());
-    let found = read(&plan, &input);
+    let found = spans(&plan, &input);
     assert!(found.contains("t::given/z 4..21, t/x 21..30"), "{found}");
 }
 
@@ -531,7 +494,7 @@ fn an_element_read_again_from_elsewhere_names_what_its_own_structure_has() {
         let below = sizes(&plan, &input, "t::below/z");
         assert_eq!(below, expected.map(|size| vec![size]), "{n}");
     }
-    let found = read(
+    let found = spans(
         &plan,
         &[&[1, 9][..], b"\x03\x01-\x02-\x00", &[0; 80]].concat(),
     );
@@ -791,7 +754,7 @@ fn an_element_written_out_in_an_element_written_out_is_handed_by_each_type_above
     let fields = "  - id: one\n    type: one\n  - id: two\n    type: two\n";
     let plan = lowered(&showing(fields, "1", types)).plan;
     let input = long(b"\x09\x09\x02\x09ab\x09\0\x09\0\x03\0\x09\0abc");
-    let found = read(&plan, &input);
+    let found = spans(&plan, &input);
     for span in ["t::shared/z 4..6", "t::shared/z 14..17", "t/x 17..18"] {
         assert!(found.contains(span), "{span} {found}");
     }
@@ -978,7 +941,7 @@ types:
         .replace("_parent._parent.a", "_parent.a");
     let plan = lowered(&after).plan;
     assert_eq!(
-        read(&plan, b"\x09\x02\x09ab"),
+        spans(&plan, b"\x09\x02\x09ab"),
         "5: t/a 0..3, t/a 0..1, t::part/v 0..1, t/a 1..2, t::part/v 1..2, t/a 2..3, \
          t::part/v 2..3, t/last 3..5, t::inner/w 3..5"
     );

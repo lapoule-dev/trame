@@ -11,18 +11,7 @@ use trame_core::plan::build::{
 };
 use trame_core::plan::{self, Op};
 use trame_core::prim::Prim;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
-}
+use trame_testing::lowering::{library, lowered, refused};
 
 /// What stands in the way of the plan of a library, as `at: construct`.
 fn refusals(library: &Library) -> Vec<String> {
@@ -30,10 +19,6 @@ fn refusals(library: &Library) -> Vec<String> {
         Ok(_) => vec!["lowered".into()],
         Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
     }
-}
-
-fn refused(source: &str) -> Vec<String> {
-    refusals(&library(source))
 }
 
 /// Where a plan stops in these bytes, the fields it finds as `field

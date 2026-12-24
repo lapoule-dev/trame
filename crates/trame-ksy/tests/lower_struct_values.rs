@@ -2,45 +2,8 @@
 //! where the stream of a structure stands once the structure is read. The
 //! plans are run on bytes by the reference engine.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_KEPT, MAX_NAMES, Unsupported, lower};
-use trame_core::model::Library;
-use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("{source}\nrefused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// What a description finds in these bytes, once nothing of it is left
-/// unread: the data, then each instance left out; `no match` when the
-/// bytes do not match.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(&lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
-}
+use trame_core::lower::{MAX_KEPT, MAX_NAMES, lower};
+use trame_testing::lowering::{library, lowered, read, refused};
 
 /// A head, and a body that is handed it: the body is as the head says.
 const HANDED: &str = "

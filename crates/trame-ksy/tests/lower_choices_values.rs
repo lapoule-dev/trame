@@ -5,11 +5,12 @@
 //! bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, MAX_COPIES, MAX_PASSES, Unsupported, lower};
+use trame_core::lower::{MAX_COPIES, MAX_PASSES, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_core::typing;
 use trame_ksy::import::import;
+use trame_testing::lowering::{library, lowered, read};
 
 /// A byte that chooses, and the types that are chosen.
 const HEAD: &str = "
@@ -28,17 +29,6 @@ types:
     instances: {b: {value: a * k}}
 ";
 
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("{source}\nrefused: {refused:?}"))
-}
-
 /// What reads `seq` after the byte that chooses.
 fn description(seq: &str, types: &str) -> String {
     format!("{HEAD}{seq}{TYPES}{types}")
@@ -48,16 +38,6 @@ fn refused(seq: &str) -> Vec<String> {
     match lower(&library(&description(seq, ""))) {
         Ok(_) => vec!["lowered".into()],
         Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// The data of these bytes, or `no match`.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new(), "{source}");
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(&lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
     }
 }
 

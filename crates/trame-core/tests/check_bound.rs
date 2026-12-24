@@ -9,7 +9,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use trame_core::expr::{Expr, parse};
 use trame_core::model::check::{Fault, Step, Taken, Wrong, faults, faults_bounded};
 use trame_core::model::deps::Place;
 use trame_core::model::hash::Hashes;
@@ -20,20 +19,9 @@ use trame_core::model::{
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
+use trame_testing::model::{expr, literal, named, ty};
 
 // Structures.
-
-fn e(text: &str) -> Expr {
-    parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
-    }
-}
 
 fn with(types: Vec<Type>, root: Type) -> Type {
     Type { types, ..root }
@@ -48,10 +36,6 @@ fn user(name: &str) -> Attr {
         path: vec![name.into()],
         args: Vec::new(),
     })
-}
-
-fn lit(bytes: &str) -> Attr {
-    attr(What::Magic(bytes.as_bytes().to_vec()))
 }
 
 /// As many `a` as there are, none included.
@@ -77,7 +61,7 @@ fn not(held: Attr) -> Attr {
 
 fn when(cond: &str, attr: Attr) -> Attr {
     Attr {
-        cond: Some(e(cond)),
+        cond: Some(expr(cond)),
         ..attr
     }
 }
@@ -95,7 +79,7 @@ fn to_end(attr: Attr) -> Attr {
 /// named: the first is a fault when the type never moves forward, the second
 /// when it always reads.
 fn shown(names: &[&str]) -> Vec<Attr> {
-    let two = |name: &&str| [to_end(user(name)), choice(vec![user(name), lit("z")])];
+    let two = |name: &&str| [to_end(user(name)), choice(vec![user(name), literal("z")])];
     names.iter().flat_map(two).collect()
 }
 
@@ -154,8 +138,8 @@ impl Last {
     fn seq(self, first: &str) -> Vec<Attr> {
         let first = user(first);
         vec![match self {
-            Last::Both => choice(vec![when("true", ahead(first)), lit("")]),
-            Last::Always => choice(vec![when("true", first), lit("")]),
+            Last::Both => choice(vec![when("true", ahead(first)), literal("")]),
+            Last::Always => choice(vec![when("true", first), literal("")]),
             Last::Still => ahead(first),
             Last::Neither => first,
         }]
@@ -219,31 +203,38 @@ fn showing(first: &str, types: Vec<Type>) -> Type {
 #[test]
 fn what_a_type_does_is_what_its_sequence_does() {
     let switch = attr(What::Switch(Switch {
-        on: e("1"),
-        cases: vec![(Some(e("1")), lit("").what), (None, ahead(lit("a")).what)],
+        on: expr("1"),
+        cases: vec![
+            (Some(expr("1")), literal("").what),
+            (None, ahead(literal("a")).what),
+        ],
     }));
     // The sequence of a type, whether it always reads, whether it never
     // moves forward.
     let table = vec![
         (vec![], true, true),
-        (vec![lit("")], true, true),
-        (vec![lit("a")], false, false),
+        (vec![literal("")], true, true),
+        (vec![literal("a")], false, false),
         (vec![some_a()], true, false),
-        (vec![ahead(lit("a"))], false, true),
-        (vec![not(lit("a"))], false, true),
+        (vec![ahead(literal("a"))], false, true),
+        (vec![not(literal("a"))], false, true),
         // Two alternatives that always read: either is enough.
-        (vec![choice(vec![lit(""), lit("")])], true, true),
-        (vec![choice(vec![lit("a"), some_a()])], true, false),
+        (vec![choice(vec![literal(""), literal("")])], true, true),
+        (vec![choice(vec![literal("a"), some_a()])], true, false),
         (
-            vec![choice(vec![not(lit("a")), ahead(lit("a"))])],
+            vec![choice(vec![not(literal("a")), ahead(literal("a"))])],
             false,
             true,
         ),
         (vec![choice(vec![])], false, true),
         // Every field counts.
-        (vec![lit(""), lit("a")], false, false),
-        (vec![lit(""), some_a(), lit("")], true, false),
-        (vec![lit(""), not(lit("a")), lit("")], false, true),
+        (vec![literal(""), literal("a")], false, false),
+        (vec![literal(""), some_a(), literal("")], true, false),
+        (
+            vec![literal(""), not(literal("a")), literal("")],
+            false,
+            true,
+        ),
         // A switch is not known to read; it stays where every case does.
         (vec![switch], false, true),
     ];
@@ -285,7 +276,7 @@ fn what_a_type_does_is_what_its_sequence_does() {
     // one, however many things say that the type it reads always reads.
     let then_a_byte = |at: usize, seq: Vec<Attr>| {
         let inner = format!("inner{at}");
-        let reader = ty(names[at], vec![user(&inner), lit("a")]);
+        let reader = ty(names[at], vec![user(&inner), literal("a")]);
         vec![reader, ty(&inner, seq)]
     };
     let nothing = vec![(false, false); table.len()];
@@ -299,7 +290,7 @@ fn types_that_always_read_and_read_each_other_are_each_found_once() {
     // told that `t1` does: nothing more is found from that, and the check
     // ends with no fault of its own.
     for count in [2, 3, 9] {
-        let first = ty("t0", vec![choice(vec![user("t1"), lit("")])]);
+        let first = ty("t0", vec![choice(vec![user("t1"), literal("")])]);
         let rest = (1..count).map(|at| ty(&name(at), vec![user(&name((at + 1) % count))]));
         let types: Vec<Type> = std::iter::once(first).chain(rest).collect();
         for (order, types) in orders(types).into_iter().enumerate() {
@@ -342,7 +333,7 @@ fn a_type_that_reads_every_type_of_a_ring_knows_what_they_all_do() {
         // One type of the ring that moves, and the type that reads them all
         // moves.
         let mut types = comb(count);
-        types[0].seq.push(lit("a"));
+        types[0].seq.push(literal("a"));
         assert_eq!(all(showing("all", types)), [], "{count}");
     }
 }
@@ -448,9 +439,9 @@ fn the_fault_names_a_type_that_was_being_looked_at() {
     // Nothing is found of a type that reads a byte, so the only type looked
     // at is the empty one, wherever it stands.
     for at in 0..4 {
-        let mut types: Vec<Type> = (0..4).map(|at| ty(&name(at), vec![lit("a")])).collect();
+        let mut types: Vec<Type> = (0..4).map(|at| ty(&name(at), vec![literal("a")])).collect();
         types[at].seq.clear();
-        let library = Library::alone(with(types, ty("r", vec![lit("a")])));
+        let library = Library::alone(with(types, ty("r", vec![literal("a")])));
         let tree = Tree::new(&library);
         assert_eq!(faults(&tree), []);
         let gave_up = [Fault {
@@ -471,7 +462,7 @@ fn the_fault_names_a_type_that_was_being_looked_at() {
 #[test]
 fn a_library_that_needs_no_step_is_checked_with_none() {
     assert_eq!(faults_bounded(&Tree::new(&Library::default()), 0), []);
-    let moving = with(vec![ty("a", vec![lit("a")])], ty("r", vec![user("a")]));
+    let moving = with(vec![ty("a", vec![literal("a")])], ty("r", vec![user("a")]));
     assert_eq!(steps(moving), 0);
 }
 
@@ -513,13 +504,6 @@ fn the_steps_grow_with_the_library_and_not_with_the_order() {
 
 // The parent of the root.
 
-fn named(id: &str, attr: Attr) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..attr
-    }
-}
-
 fn sized(size: Size, what: What) -> Attr {
     let extent = Extent::Sized {
         size,
@@ -534,19 +518,19 @@ fn sized(size: Size, what: What) -> Attr {
 
 /// Four bytes under a name.
 fn bytes(id: &str) -> Attr {
-    named(id, sized(Size::Bytes(e("4")), What::Bytes))
+    named(id, sized(Size::Bytes(expr("4")), What::Bytes))
 }
 
 /// Bytes under the name `data`, as many as an expression says: no name of
 /// it is looked up.
 fn data(size: &str) -> Attr {
-    named("data", sized(Size::Bytes(e(size)), What::Bytes))
+    named("data", sized(Size::Bytes(expr(size)), What::Bytes))
 }
 
 fn region(first: &str, last: &str) -> Region {
     Region {
-        first: e(first),
-        last: e(last),
+        first: expr(first),
+        last: expr(last),
     }
 }
 
@@ -565,7 +549,7 @@ fn checksum(first: &str, last: &str) -> Quantity {
 fn n(quantity: Quantity, value: Option<&str>) -> Attr {
     let mut relation = Relation::is(quantity);
     if let Some(value) = value {
-        relation.value = e(value);
+        relation.value = expr(value);
     }
     let number = What::Number(Number::Exact(Prim::from_name("u4le").unwrap()));
     Attr {
@@ -580,23 +564,23 @@ const MEASURED: &[Step] = &[Step::Relation, Step::Measured(0)];
 /// one are looked up, and where a fault of it is said in its first field:
 /// what is measured, the value of a relation, the element picked of what is
 /// measured, and what a layer is told.
-fn written(expr: &str) -> Vec<(Vec<Attr>, &'static [Step])> {
-    let value = format!("{expr} + _[0]");
-    let element = format!("list[{expr}]");
+fn written(text: &str) -> Vec<(Vec<Attr>, &'static [Step])> {
+    let value = format!("{text} + _[0]");
+    let element = format!("list[{text}]");
     let list = Attr {
-        repeat: Some(Repeat::Times(e("2"))),
+        repeat: Some(Repeat::Times(expr("2"))),
         ..bytes("list")
     };
     let setting = Setting {
         knob: Knob::Effort,
-        value: Some(e(expr)),
+        value: Some(expr(text)),
     };
     let under = Attr {
         layers: vec![Layer::new(Codec::Zlib, Level::Exact(vec![setting]))],
         ..sized(Size::ToEnd, What::Bytes)
     };
     vec![
-        (vec![n(len(expr, expr), None)], MEASURED),
+        (vec![n(len(text, text), None)], MEASURED),
         (
             vec![n(len("own", "own"), Some(&value)), bytes("own")],
             &[Step::Relation],
@@ -700,7 +684,7 @@ fn a_use_of_the_first_type_that_sets_its_parent_is_not_followed() {
     for (seq, inside) in written("_root._parent.data") {
         let mut library = around("data", true, other(true, seq));
         assert_eq!(found(&library), []);
-        library.roots[0].seq[1].parent = Some(e("_root"));
+        library.roots[0].seq[1].parent = Some(expr("_root"));
         assert_eq!(found(&library), one(2, inside, Wrong::NotFollowed));
     }
 }

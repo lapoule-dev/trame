@@ -16,8 +16,9 @@ use std::{panic, thread};
 
 use trame_core::lower::{Lowered, MAX_TRY, MAX_WORK, Unsupported, lower_counted};
 use trame_core::model::Library;
-use trame_core::plan::{self, Plan};
+use trame_core::plan::Plan;
 use trame_ksy::import::import;
+use trame_testing::lowering::spans;
 
 /// How long a lowering may take before it is said not to end: several
 /// times what the one that takes all its steps takes on a busy machine.
@@ -57,20 +58,6 @@ fn steps(source: &str) -> usize {
     lower_in_time(source).1
 }
 
-/// Where a plan stops in these bytes and the fields it finds, as
-/// `end: field start..end, ...`; `no match` when it does not match.
-fn read(plan: &Plan, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    let spans: Vec<String> = spans.collect();
-    format!("{}: {}", parsed.end, spans.join(", "))
-}
-
 /// One type that reads a byte `n`, then as many bytes as this expression
 /// says.
 fn sized(size: &str) -> String {
@@ -85,10 +72,10 @@ fn reads(plan: &Plan, size: impl Fn(usize) -> usize, what: &str) {
         let mut input = vec![b'x'; end + 1];
         input[0] = n as u8;
         let expected = format!("{end}: t/n 0..1, t/x 1..{end}");
-        assert_eq!(read(plan, &input), expected, "{what}: {n}");
-        assert_eq!(read(plan, &input[..end]), expected, "{what}: {n}");
+        assert_eq!(spans(plan, &input), expected, "{what}: {n}");
+        assert_eq!(spans(plan, &input[..end]), expected, "{what}: {n}");
         if end > 1 {
-            assert_eq!(read(plan, &input[..end - 1]), "no match", "{what}: {n}");
+            assert_eq!(spans(plan, &input[..end - 1]), "no match", "{what}: {n}");
         }
     }
 }
@@ -229,8 +216,8 @@ fn a_condition_that_is_neither_0_nor_1_is_one_number_however_it_is_written() {
     for n in 0..=255 {
         let mut input = vec![b'x'; 2048];
         input[0] = n;
-        assert_eq!(read(&heavy, &input), read(&light, &input), "{n}");
-        lengths.push(read(&heavy, &input));
+        assert_eq!(spans(&heavy, &input), spans(&light, &input), "{n}");
+        lengths.push(spans(&heavy, &input));
     }
     lengths.dedup();
     assert_eq!(lengths.len(), 256);
@@ -332,7 +319,7 @@ fn an_instance_past_the_bound_is_left_unread_for_it() {
     // of one try, and the next try starts again from all of it.
     let lowered = lowered(&placed(1, 12, DIVIDED));
     assert_eq!(unread(&lowered), [format!("t/at0: t/at0: {}", one_try())]);
-    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
+    assert_eq!(spans(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
 }
 
 #[test]
@@ -351,7 +338,7 @@ fn instances_past_the_bound_end_on_the_bound_of_the_lowering() {
     assert_eq!(alone + untried, count, "{unread:?}");
     assert!(alone > 0 && untried > 0, "{unread:?}");
     assert_eq!(steps, MAX_WORK);
-    assert_eq!(read(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
+    assert_eq!(spans(&lowered.plan, b"\x02xx"), "1: t/n 0..1");
 }
 
 #[test]
@@ -359,17 +346,17 @@ fn a_chain_of_values_within_the_bound_is_lowered() {
     // Four values, each the next five times over, are 625 times the field.
     let plan = lowered(&chain(4, FIVE)).plan;
     let none = [&[0][..], &[b'x'; 4]].concat();
-    assert_eq!(read(&plan, &none), "1: t/n 0..1, t/x 1..1");
+    assert_eq!(spans(&plan, &none), "1: t/n 0..1, t/x 1..1");
     let input = [&[1][..], &[b'x'; 625]].concat();
-    assert_eq!(read(&plan, &input), "626: t/n 0..1, t/x 1..626");
-    assert_eq!(read(&plan, &input[..625]), "no match");
+    assert_eq!(spans(&plan, &input), "626: t/n 0..1, t/x 1..626");
+    assert_eq!(spans(&plan, &input[..625]), "no match");
     // Values that are written out at each place: 2 where the field is
     // not zero, and nothing to read where it is.
     let plan = lowered(&chain(4, DIVIDED)).plan;
     for n in 1..=255 {
-        assert_eq!(read(&plan, &[n, 0, 0]), "3: t/n 0..1, t/x 1..3", "{n}");
+        assert_eq!(spans(&plan, &[n, 0, 0]), "3: t/n 0..1, t/x 1..3", "{n}");
     }
-    assert_eq!(read(&plan, &[0, 0, 0]), "no match");
+    assert_eq!(spans(&plan, &[0, 0, 0]), "no match");
 }
 
 /// The steps of lowering one type that reads a byte `n`, then as many
@@ -552,8 +539,8 @@ fn a_chain_of_values_is_lowered_whatever_its_length() {
     // Twelve values, each the next five times over, are 5^12 times the
     // field: nothing where it is 0, and more than any file elsewhere.
     let plan = lowered(&chain(12, FIVE)).plan;
-    assert_eq!(read(&plan, &[0, 9]), "1: t/n 0..1, t/x 1..1");
-    assert_eq!(read(&plan, &[1, 9]), "no match");
+    assert_eq!(spans(&plan, &[0, 9]), "1: t/n 0..1, t/x 1..1");
+    assert_eq!(spans(&plan, &[1, 9]), "no match");
     assert_eq!(refused(&chain(13, FIVE)), DEEP);
 }
 
@@ -618,39 +605,39 @@ fn a_value_that_is_kept_is_the_same_wherever_it_is_named() {
     let two = with_heavy("  - id: x\n    size: w\n  - id: y\n    size: w\n", "");
     assert_eq!(slots(&two), 2);
     let plan = lowered(&two).plan;
-    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1, t/x 1..1, t/y 1..1");
+    assert_eq!(spans(&plan, &file(0)), "1: t/n 0..1, t/x 1..1, t/y 1..1");
     assert_eq!(
-        read(&plan, &file(1)),
+        spans(&plan, &file(1)),
         "131: t/n 0..1, t/x 1..66, t/y 66..131"
     );
     assert_eq!(
-        read(&plan, &file(7)),
+        spans(&plan, &file(7)),
         "391: t/n 0..1, t/x 1..196, t/y 196..391"
     );
-    assert_eq!(read(&plan, &file(7)[..390]), "no match");
+    assert_eq!(spans(&plan, &file(7)[..390]), "no match");
     // The first field that names it is not read: the next one finds it.
     let absent = "  - id: x\n    size: w\n    if: n > 200\n  - id: y\n    size: w\n";
     let plan = lowered(&with_heavy(absent, "")).plan;
-    assert_eq!(read(&plan, &file(1)), "66: t/n 0..1, t/y 1..66");
+    assert_eq!(spans(&plan, &file(1)), "66: t/n 0..1, t/y 1..66");
     assert_eq!(
-        read(&plan, &file(201)),
+        spans(&plan, &file(201)),
         "131: t/n 0..1, t/x 1..66, t/y 66..131"
     );
     // A condition, a number of elements and a length name it.
     let all = "    size: w - 64\n    if: w == 65\n    repeat: expr\n    repeat-expr: w - 63\n";
     let plan = lowered(&with_heavy(&format!("  - id: x\n{all}"), "")).plan;
-    assert_eq!(read(&plan, &file(2)), "1: t/n 0..1");
+    assert_eq!(spans(&plan, &file(2)), "1: t/n 0..1");
     let twice = "3: t/n 0..1, t/x 1..3, t/x 1..2, t/x 2..3";
-    assert_eq!(read(&plan, &file(1)), twice);
+    assert_eq!(spans(&plan, &file(1)), twice);
     // An instance read at a position names it first, and another after.
     let placed = "  at:\n    pos: w - 64\n    size: w\n  next:\n    pos: 1\n    size: w\n";
     let plan = lowered(&with_heavy("", placed)).plan;
     assert_eq!(
-        read(&plan, &file(1)),
+        spans(&plan, &file(1)),
         "1: t/n 0..1, t/at 1..66, t/next 1..66"
     );
     assert_eq!(
-        read(&plan, &file(3)),
+        spans(&plan, &file(3)),
         "1: t/n 0..1, t/at 131..326, t/next 1..196"
     );
 }
@@ -662,24 +649,24 @@ fn a_value_is_written_out_where_keeping_it_would_be_another_number() {
     let own = format!("  own:\n    value: '{}'\n", sum("(x & 3)", 65));
     let checked = "  - id: x\n    type: u1\n    valid:\n      expr: own == 130\n";
     let plan = lowered(&with_heavy(checked, &own)).plan;
-    assert_eq!(read(&plan, &[0, 2]), "2: t/n 0..1, t/x 1..2");
-    assert_eq!(read(&plan, &[2, 6]), "2: t/n 0..1, t/x 1..2");
-    assert_eq!(read(&plan, &[2, 1]), "no match");
+    assert_eq!(spans(&plan, &[0, 2]), "2: t/n 0..1, t/x 1..2");
+    assert_eq!(spans(&plan, &[2, 6]), "2: t/n 0..1, t/x 1..2");
+    assert_eq!(spans(&plan, &[2, 1]), "no match");
     // A value that depends on where the stream is, named where an
     // instance is read: it is worked out there, not before.
     let here = format!("  p:\n    value: '{}'\n", sum("(_io.pos & 3)", 65));
     let placed = format!("{here}  at:\n    pos: 6\n    size: p\n");
     let plan = lowered(&with_heavy("", &placed)).plan;
-    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1, t/at 6..136");
+    assert_eq!(spans(&plan, &file(0)), "1: t/n 0..1, t/at 6..136");
     // A value that divides by what may be zero is worked out only where
     // it is used: a file in which the field is not read matches.
     let divided = format!("  d:\n    value: '{}'\n", sum("(6 / n)", 65));
     let used = "  - id: x\n    size: d\n    if: n != 0\n";
     let plan = lowered(&with_heavy(used, &divided)).plan;
-    assert_eq!(read(&plan, &file(0)), "1: t/n 0..1");
-    assert_eq!(read(&plan, &file(1)), "391: t/n 0..1, t/x 1..391");
-    assert_eq!(read(&plan, &file(4)), "66: t/n 0..1, t/x 1..66");
-    assert_eq!(read(&plan, &file(7)), "1: t/n 0..1, t/x 1..1");
+    assert_eq!(spans(&plan, &file(0)), "1: t/n 0..1");
+    assert_eq!(spans(&plan, &file(1)), "391: t/n 0..1, t/x 1..391");
+    assert_eq!(spans(&plan, &file(4)), "66: t/n 0..1, t/x 1..66");
+    assert_eq!(spans(&plan, &file(7)), "1: t/n 0..1, t/x 1..1");
 }
 
 #[test]
@@ -694,18 +681,18 @@ fn a_value_given_back_to_what_reads_the_structure_is_the_same() {
     for n in 0..=255usize {
         let end = 1 + 65 * (n & 3);
         let input = file(n as u8);
-        let found = read(&plan, &input);
+        let found = spans(&plan, &input);
         assert!(found.starts_with(&format!("{end}: ")), "{n}: {found}");
         assert!(found.ends_with(&format!("t/x 1..{end}")), "{n}: {found}");
         if end > 1 {
-            assert_eq!(read(&plan, &input[..end - 1]), "no match", "{n}");
+            assert_eq!(spans(&plan, &input[..end - 1]), "no match", "{n}");
         }
     }
 }
 
 /// What a plan reads of a file of these first bytes, and many more.
 fn read_of(plan: &Plan, first: &[u8]) -> String {
-    read(plan, &[first, &[b'x'; 800]].concat())
+    spans(plan, &[first, &[b'x'; 800]].concat())
 }
 
 #[test]

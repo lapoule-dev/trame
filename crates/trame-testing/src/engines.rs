@@ -1,0 +1,44 @@
+//! A description read by every engine at once.
+
+use trame_cli::{Engine, Parser};
+
+use crate::lowering::library;
+
+/// A parser of a description.
+pub fn parser(source: &str, engine: Engine) -> Parser {
+    Parser::new(&library(source), engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
+}
+
+/// A parser of a description for each engine.
+pub fn parsers(source: &str) -> [Parser; 3] {
+    let library = library(source);
+    Engine::ALL.map(|engine| {
+        Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
+    })
+}
+
+/// The data that every engine reads, the same. Nothing for no match.
+pub fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
+    let [first, others @ ..] = parsers
+        .each_ref()
+        .map(|parser| parser.parse(input).unwrap());
+    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
+        assert_eq!(*other, first, "{engine:?} on {input:02x?}");
+    }
+    first.map(|(_, data)| data)
+}
+
+/// The data of these bytes, the same by every engine, or why there is none.
+#[track_caller]
+pub fn read(source: &str, input: &[u8]) -> String {
+    let library = library(source);
+    let [first, others @ ..] = Engine::ALL.map(|engine| {
+        let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
+        let data = parser.data(input).map_err(|error| error.to_string())?;
+        data.map(|data| data.json).ok_or("no match".to_string())
+    });
+    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
+        assert_eq!(*other, first, "{engine:?}\n{source}");
+    }
+    first.unwrap_or_else(|why| why)
+}

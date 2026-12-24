@@ -3,27 +3,8 @@
 //! gives was worked out by hand from the bytes.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap_or_else(|error| panic!("{error}\n{source}")))
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}\n{source}")
-    })
-}
-
-/// What a description says that no plan holds, by name.
-fn refused(source: &str) -> Vec<String> {
-    let all = lower(&library(source)).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
-}
+use trame_testing::lowering::{lowered, refused};
 
 /// The data of an input that a description matches. Nothing when it does
 /// not.

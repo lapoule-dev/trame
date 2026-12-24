@@ -5,12 +5,12 @@
 //! What an expression is is seen in the data as a field `same`, of no byte,
 //! that is read only when a condition holds.
 
-use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_PIECES, lower};
 use trame_core::model::{Library, Repeat};
 use trame_core::plan::{self, Op};
 use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
+use trame_testing::lowering::{data_of, lowered};
 
 /// A description that means something. What is refused is not held to it:
 /// a library that says more than Kaitai takes may be lowered.
@@ -27,18 +27,6 @@ fn refused(source: &str) -> String {
             let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
             refused.join(", ")
         }
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
-}
-
-/// The data a plan finds in these bytes, or `no match`.
-fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
     }
 }
 

@@ -8,8 +8,8 @@ use std::thread;
 use trame_core::expr::parse as expr;
 use trame_core::hash::Hash;
 use trame_core::model::store::{Error, ErrorKind, MAX_TYPE_ARG_DEPTH, Nesting, parse, to_bytes};
-use trame_core::model::{Attr, Library, Number, Type, What};
-use trame_core::prim::Prim;
+use trame_core::model::{Attr, Library, Type, What};
+use trame_testing::model::number;
 
 // Structures.
 
@@ -37,10 +37,6 @@ fn given(types: Vec<What>) -> What {
 /// `depth` uses, each given the next, around this.
 fn nest(depth: usize, last: What) -> What {
     (0..depth).fold(last, |what, _| given(vec![what]))
-}
-
-fn number(name: &str) -> What {
-    What::Number(Number::Exact(Prim::from_name(name).unwrap()))
 }
 
 /// More than the bound is deep.

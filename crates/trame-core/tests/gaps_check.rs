@@ -6,7 +6,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use trame_core::expr::{Expr, parse};
 use trame_core::model::check::{Fault, Step, Wrong, faults};
 use trame_core::model::deps::Place;
 use trame_core::model::tree::Tree;
@@ -14,20 +13,9 @@ use trame_core::model::{
     Attr, Extent, Library, Number, Quantity, Region, Relation, Repeat, Size, Text, Type, What,
 };
 use trame_core::prim::Prim;
+use trame_testing::model::{expr, literal, named, ty};
 
 // Structures.
-
-fn e(text: &str) -> Expr {
-    parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
-    }
-}
 
 fn with(types: Vec<Type>, root: Type) -> Type {
     Type { types, ..root }
@@ -35,13 +23,6 @@ fn with(types: Vec<Type>, root: Type) -> Type {
 
 fn attr(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn named(id: &str, attr: Attr) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..attr
-    }
 }
 
 fn u4() -> Attr {
@@ -52,7 +33,7 @@ fn u4() -> Attr {
 /// Four bytes.
 fn bytes(id: &str) -> Attr {
     let extent = Extent::Sized {
-        size: Size::Bytes(e("4")),
+        size: Size::Bytes(expr("4")),
         terminator: None,
         pad_right: None,
     };
@@ -69,10 +50,6 @@ fn user(name: &str) -> Attr {
     })
 }
 
-fn lit(bytes: &str) -> Attr {
-    attr(What::Magic(bytes.as_bytes().to_vec()))
-}
-
 fn choice(alternatives: Vec<Attr>) -> Attr {
     attr(What::Text(Text::Choice(alternatives)))
 }
@@ -85,13 +62,13 @@ fn repeated(repeat: Repeat, attr: Attr) -> Attr {
 }
 
 fn twice(attr: Attr) -> Attr {
-    repeated(Repeat::Times(e("2")), attr)
+    repeated(Repeat::Times(expr("2")), attr)
 }
 
 fn len(first: &str, last: &str) -> Quantity {
     Quantity::Len(Region {
-        first: e(first),
-        last: e(last),
+        first: expr(first),
+        last: expr(last),
     })
 }
 
@@ -106,7 +83,7 @@ fn n(quantity: Quantity) -> Attr {
 /// The field `n`, a number of this value, from the length of `data`.
 fn n_worth(value: &str) -> Attr {
     let relation = Relation {
-        value: e(value),
+        value: expr(value),
         ..Relation::is(len("data", "data"))
     };
     Attr {
@@ -140,13 +117,13 @@ const MEASURED: &[Step] = &[Step::Relation, Step::Measured(0)];
 #[test]
 fn an_element_of_an_element_is_not_followed() {
     let of = |quantity| all(ty("t", vec![n(quantity), twice(bytes("data"))]));
-    assert_eq!(of(Quantity::Offset(e("data[0]"))), []);
+    assert_eq!(of(Quantity::Offset(expr("data[0]"))), []);
     assert_eq!(of(len("data[0]", "data[1]")), []);
     // A second index picks nothing a type names: it is not taken for the
     // first, nor dropped.
     let not_followed = only(0, MEASURED, Wrong::NotFollowed);
-    assert_eq!(of(Quantity::Offset(e("data[0][1]"))), not_followed);
-    assert_eq!(of(Quantity::Count(e("data[0][1]"))), not_followed);
+    assert_eq!(of(Quantity::Offset(expr("data[0][1]"))), not_followed);
+    assert_eq!(of(Quantity::Count(expr("data[0][1]"))), not_followed);
     assert_eq!(of(len("data[0][1]", "data[1]")), not_followed);
     assert_eq!(of(len("data[0]", "data[1][0]")), not_followed);
 }
@@ -218,10 +195,10 @@ fn types_that_read_each_other_are_read_until_nothing_more_is_found() {
     // two is known of it only once the other is read: it is read again.
     let a = || {
         let maybe = Attr {
-            cond: Some(e("true")),
+            cond: Some(expr("true")),
             ..user("b")
         };
-        ty("a", vec![choice(vec![maybe, lit("")])])
+        ty("a", vec![choice(vec![maybe, literal("")])])
     };
     let b = || {
         let held = Box::new(user("a").what);
@@ -233,12 +210,12 @@ fn types_that_read_each_other_are_read_until_nothing_more_is_found() {
             let to_end = repeated(Repeat::ToEnd, user(name));
             assert_eq!(of(to_end), only(0, &[], Wrong::NeverMoves), "{name}");
             let never_reached = only(0, &[Step::Alternative(1)], Wrong::NeverReached);
-            let before = choice(vec![user(name), lit("z")]);
+            let before = choice(vec![user(name), literal("z")]);
             assert_eq!(of(before), never_reached, "{name}");
             // So many times is so many times, and an alternative after one
             // that requires a byte is reached.
             assert_eq!(of(twice(user(name))), [], "{name}");
-            assert_eq!(of(choice(vec![lit("z"), user(name)])), [], "{name}");
+            assert_eq!(of(choice(vec![literal("z"), user(name)])), [], "{name}");
         }
     }
 }

@@ -9,25 +9,13 @@ use std::sync::Arc;
 use trame_core::contents::Shown;
 use trame_core::found::Found;
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Unsupported, lower};
 use trame_core::plan::{self, Arg, Functions};
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    }
-}
+use trame_testing::lowering::{library, lowered};
 
 /// A description whose first type is `t`, little-endian.
 fn described(rest: &str) -> String {
     format!("meta: {{id: t, endian: le, encoding: ASCII, ks-opaque-types: true}}\n{rest}")
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
 }
 
 /// The names of what is refused, each once.

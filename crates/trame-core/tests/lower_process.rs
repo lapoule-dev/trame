@@ -10,10 +10,11 @@ use trame_core::hash::Hash;
 use trame_core::json::json;
 use trame_core::lower::lower;
 use trame_core::model::{
-    Attr, Endian, Extent, Library, Number, Param, Process, Repeat, Size, Switch, Text, Type, What,
+    Attr, Endian, Library, Number, Param, Process, Repeat, Switch, Text, Type, What,
 };
 use trame_core::plan::{self, ByteSet};
 use trame_core::prim::{Kind, Order, Prim};
+use trame_testing::model::{named, refused, sized};
 
 fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
     let param = |id: &&str| Param {
@@ -30,13 +31,6 @@ fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
     }
 }
 
-fn named(id: &str, what: What) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..Attr::new(what)
-    }
-}
-
 /// An unsigned number of so many bytes, in the byte order of its type.
 fn number(bytes: usize) -> What {
     match bytes {
@@ -45,18 +39,6 @@ fn number(bytes: usize) -> What {
             kind: Kind::Unsigned,
             bytes,
         }),
-    }
-}
-
-fn sized(attr: Attr, size: &str) -> Attr {
-    let extent = Extent::Sized {
-        size: Size::Bytes(parse(size).unwrap()),
-        terminator: None,
-        pad_right: None,
-    };
-    Attr {
-        extent: Some(extent),
-        ..attr
     }
 }
 
@@ -107,11 +89,6 @@ fn using<const N: usize>(composites: [Type; N], root: impl Fn([Hash; N]) -> Type
     let hashes = composites.map(|composite| library.define(composite));
     library.roots[0] = root(hashes);
     library
-}
-
-fn refused(library: &Library) -> Vec<String> {
-    let all = lower(library).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
 }
 
 /// The data that the plan of a structure finds in an input, when it

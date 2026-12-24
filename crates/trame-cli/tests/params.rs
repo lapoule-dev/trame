@@ -12,7 +12,7 @@ use std::process::Command;
 
 use trame_cli::{Engine, Error, Misfit, Parser, Unfit, Value};
 use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -79,13 +79,6 @@ const DATA: &str = concat!(
     r#"{"magic_read":"cafe","body":"616263","only":7,"by_kind":258,"named":"a=b","is_word":8,"#,
     r#""float":0.1,"next":{"x":"78797a"}}"#
 );
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
 
 fn named(name: &str, value: impl Into<Value>) -> (String, Value) {
     (name.to_string(), value.into())

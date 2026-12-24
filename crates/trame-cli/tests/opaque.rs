@@ -10,18 +10,10 @@ use std::process::Command;
 use std::thread;
 
 use trame_cli::{Arg, Does, Engine, Error, Failed, Found, Functions, Missing, Parser, Value};
-use trame_core::model::Library;
 use trame_core::plan::{self, Broken, MAX_DEPTH};
-use trame_ksy::import::import;
+use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    }
-}
 
 /// A description of this name that may name types which it does not define.
 fn open(id: &str, rest: &str) -> String {

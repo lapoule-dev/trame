@@ -4,10 +4,10 @@
 use trame_core::expr::parse;
 use trame_core::hash::Hash;
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Attr, Endian, Library, Number, Switch, Text, Type, What};
 use trame_core::plan::{self, ByteSet};
 use trame_core::prim::{Order, Prim};
+use trame_testing::model::{lowered, named, refused, user};
 
 fn ty(id: &str, seq: Vec<Attr>) -> Type {
     Type {
@@ -18,22 +18,8 @@ fn ty(id: &str, seq: Vec<Attr>) -> Type {
     }
 }
 
-fn named(id: &str, what: What) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..Attr::new(what)
-    }
-}
-
 fn byte() -> What {
     What::Number(Number::Exact(Prim::U8))
-}
-
-fn user(name: &str) -> What {
-    What::User {
-        path: vec![name.into()],
-        args: Vec::new(),
-    }
 }
 
 /// A library whose first description is made with the hash of a
@@ -43,18 +29,6 @@ fn using(composite: Type, root: impl Fn(Hash) -> Type) -> Library {
     let hash = library.define(composite);
     library.roots[0] = root(hash);
     library
-}
-
-fn lowered(library: &Library) -> Lowered {
-    lower(library).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}")
-    })
-}
-
-fn refused(library: &Library) -> Vec<String> {
-    let all = lower(library).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
 }
 
 /// The data that the plan of a structure finds in an input, when it

@@ -6,15 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use trame_cli::{Arg, Engine, Found, Functions, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    }
-}
+use trame_testing::lowering::library;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

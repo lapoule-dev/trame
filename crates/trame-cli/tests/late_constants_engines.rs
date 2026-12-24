@@ -2,31 +2,7 @@
 //! read by every engine: the compiled engine gives the data the reference
 //! engine gives, on the same bytes, and that data is what the bytes hold.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL
-        .map(|engine| Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// The data of these bytes, which every engine gives: nothing when they do
-/// not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers
-        .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first.map(|(_, data)| data)
-}
+use trame_testing::engines::{agreed, parsers};
 
 /// A structure that is read first, and whose two instances are three
 /// bytes from the start of the input when the bytes and the string that a

@@ -21,24 +21,10 @@ use trame_core::model::{
 };
 use trame_core::plan::{ByteSet, Functions, most_steps, run, run_with};
 use trame_core::prim::Prim;
-
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
-    }
-}
+use trame_testing::model::{named, refused, ty, user};
 
 fn plain(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn named(id: &str, attr: Attr) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..attr
-    }
 }
 
 fn means(what: What, meaning: Meaning) -> Attr {
@@ -52,13 +38,6 @@ fn many(attr: Attr) -> Attr {
     Attr {
         repeat: Some(Repeat::Many { min: 0 }),
         ..attr
-    }
-}
-
-fn user(name: &str) -> What {
-    What::User {
-        path: vec![name.into()],
-        args: Vec::new(),
     }
 }
 
@@ -165,13 +144,6 @@ impl Syntax {
             other => panic!("{other:?}: {}", String::from_utf8_lossy(input)),
         }
     }
-}
-
-/// What the lowering refuses.
-#[track_caller]
-fn refused(library: &Library) -> Vec<String> {
-    let all = lower(library).expect_err("it is written");
-    all.iter().map(|one| one.to_string()).collect()
 }
 
 // What a piece is worth.

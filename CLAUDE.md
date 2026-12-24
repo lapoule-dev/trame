@@ -127,6 +127,9 @@ working, run the tests that the change concerns and print no more than that:
 
 ### Tests
 
+- What a test needs to say a description, read it by every engine or name
+  what is refused is in `trame-testing`: look there before writing a helper,
+  and add there what a second file needs.
 - A behaviour comes with its test. Break the behaviour once and watch the
   test fail; say in the PR which behaviours were checked this way.
 - For the two engines, `cargo-mutants` does the breaking: the files of
@@ -290,6 +293,8 @@ crates/
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
                 next to other parsers, the table of the README
+  trame-testing what the tests share: a description, its plan or what is
+                refused of it, its data by every engine, the samples
   xtask         the commands of the repository: `cargo xtask`
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the

@@ -3,30 +3,15 @@
 
 use trame_core::json::{Unwritten, json};
 use trame_core::lower::{Given, Lowered, MAX_KEPT, Reading, Value, lower, lower_given};
-use trame_core::model::Library;
 use trame_core::plan::{self, Op, Parsed};
 use trame_ksy::coverage::lowering;
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
+use trame_testing::lowering::{libraries, lowered};
 
 fn lowered_with(sources: &[&str], imports: &[&[usize]]) -> Lowered {
-    let lowered =
-        lower(&library(sources, imports)).unwrap_or_else(|refused| panic!("refused: {refused:?}"));
+    let lowered = lower(&libraries(sources, imports))
+        .unwrap_or_else(|refused| panic!("refused: {refused:?}"));
     assert_eq!(lowered.unread, Vec::<String>::new());
     lowered
-}
-
-fn lowered(source: &str) -> Lowered {
-    lowered_with(&[source], &[&[]])
 }
 
 fn fields(lowered: &Lowered, input: &[u8]) -> Parsed {
@@ -153,7 +138,7 @@ params: [{id: p, type: u1}]
 seq: [{id: a, type: u1}]
 instances: {again: {pos: 0, type: t(3)}}
 ";
-    let library = library(&[&described(source)], &[&[]]);
+    let library = libraries(&[&described(source)], &[&[]]);
     let given = Given::of(&library, &[("p".to_string(), Value::from("3"))]).unwrap();
     let lowered = lower_given(&given).unwrap();
     assert_eq!(lowered.unread, Vec::<String>::new());

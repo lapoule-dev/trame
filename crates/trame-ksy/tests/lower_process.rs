@@ -7,11 +7,11 @@
 use trame_core::expr::Expr;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::{Library, Process};
+use trame_core::model::Process;
 use trame_core::plan::build::{decode, field, keep, prim as number, set, skip, slot, sub};
 use trame_core::plan::{self, Codec, Decoder, Num, Op};
 use trame_core::prim::Prim;
-use trame_ksy::import::import;
+use trame_testing::lowering::{described, library, lowered, refused};
 
 /// 13 bytes of text, and their hexadecimal digits.
 const TEXT: &[u8] = b"warp and weft";
@@ -50,24 +50,6 @@ const BOMB: &[u8] = b"\x78\xda\xab\xb8\xf5\xf6\x8e\xa1\xde\x52\x46\x89\xb6\x8b\x
     \x51\x3f\x6e\x31\x9d\x8b\xf7\xf3\xaf\xe3\xbf\x9f\xf3\xf7\xd9\x75\x83\x9f\x2c\x49\
     \x69\x9b\xee\x03\x00\xd7\x44\x3b\x3e";
 
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
 /// The fields a plan finds in these bytes, in the order they are read, as
 /// `field start..end, ...`; `no match` when it does not match.
 fn spans(lowered: &Lowered, input: &[u8]) -> String {
@@ -90,11 +72,6 @@ fn data(source: &str, input: &[u8]) -> String {
         Some(parsed) => json(&lowered, &parsed, input).unwrap(),
         None => "no match".into(),
     }
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
 }
 
 /// A description of one field of bytes, `buf`, with these keys.

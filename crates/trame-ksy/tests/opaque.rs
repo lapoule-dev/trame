@@ -8,23 +8,14 @@ use std::sync::Arc;
 use trame_core::computed::Known;
 use trame_core::found::Found;
 use trame_core::json::{Unwritten, json, with_computed};
-use trame_core::lower::{Lowered, Reading, Unsupported, lower};
+use trame_core::lower::{Reading, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::model::hash::Hashes;
 use trame_core::model::store::{parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::plan::{self, Functions, MAX_ARGS, Span};
 use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap_or_else(|error| panic!("{error}\n{source}")))
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
+use trame_testing::lowering::{libraries, lowered};
 
 /// A description whose first type is `t`, little-endian, that may name types
 /// which nothing defines.
@@ -33,7 +24,7 @@ fn described(rest: &str) -> String {
 }
 
 fn alone(source: &str) -> Library {
-    library(&[source], &[&[]])
+    libraries(&[source], &[&[]])
 }
 
 /// Names of types in every place that has one, some defined.
@@ -133,7 +124,7 @@ fn a_tree_has_a_type_for_each_name_that_nothing_defines() {
 fn a_description_says_it_for_itself_alone() {
     let without = "meta: {id: u}\nseq:\n  - {id: a, type: hello, if: false}\n";
     let with = described("seq:\n  - {id: a, type: hello}\n  - {id: b, type: u}\n");
-    let both = library(&[&with, without], &[&[1], &[]]);
+    let both = libraries(&[&with, without], &[&[1], &[]]);
     let tree = Tree::with_opaque(&both);
     let hello = ["hello".to_string()];
     assert_eq!(tree.nodes().len(), 3);
@@ -159,7 +150,7 @@ types:
 fn an_imported_type_comes_before_one_that_nothing_defines() {
     let hello = "meta: {id: hello}\nseq:\n  - {id: one, type: u1}\n";
     let source = described("seq:\n  - {id: a, type: hello}\n");
-    let both = library(&[&source, hello], &[&[1], &[]]);
+    let both = libraries(&[&source, hello], &[&[1], &[]]);
     let tree = Tree::with_opaque(&both);
     assert_eq!(tree.nodes().len(), 2);
     assert_eq!(tree.find_type(0, &["hello".into()]), Some(1));
@@ -293,10 +284,6 @@ fn functions() -> Functions {
         .with("twice", |_| {
             Ok(Box::new(|bytes: &[u8]| Ok([bytes, bytes].concat())))
         })
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&alone(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}\n{source}"))
 }
 
 fn refused(source: &str) -> Vec<String> {
@@ -720,7 +707,7 @@ fn a_type_that_is_not_defined_is_refused_unless_the_description_says() {
     };
     for says in [true, false] {
         let first = source("t", says, ", {id: b, type: other}");
-        let library = library(&[&first, &source("other", !says, "")], &[&[1], &[]]);
+        let library = libraries(&[&first, &source("other", !says, "")], &[&[1], &[]]);
         let refused = lower(&library).expect_err("one of them does not say it");
         let refused: Vec<String> = refused.iter().map(Unsupported::to_string).collect();
         let place = if says { "other/a" } else { "t/a" };

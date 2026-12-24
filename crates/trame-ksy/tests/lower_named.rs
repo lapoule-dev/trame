@@ -3,18 +3,8 @@
 //! lowering leave out, found by breaking the code.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn lowered(source: &str) -> Lowered {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![vec![]],
-    };
-    lower(&library).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
+use trame_testing::lowering::lowered;
 
 /// The data a description finds in these bytes, once nothing is left
 /// unread.

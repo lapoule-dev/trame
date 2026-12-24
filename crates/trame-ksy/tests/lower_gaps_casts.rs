@@ -3,28 +3,9 @@
 //! refused as something else, when one rule is broken.
 
 use trame_core::expr::MAX_DEPTH;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
 use trame_core::plan::{self, Plan};
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![vec![]],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("{source}\nrefused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
+use trame_testing::inputs::long;
+use trame_testing::lowering::{lowered, refused};
 
 fn size(span: &plan::Span) -> u64 {
     span.end - span.start
@@ -46,11 +27,6 @@ fn showing(fields: &str, value: &str, rest: &str) -> String {
         "meta:\n  id: t\n  endian: le\nseq:\n{fields}  - id: x\n    size: '{value}'\n  \
          - id: rest\n    size-eos: true\n{rest}"
     )
-}
-
-/// These bytes, then enough of them for a number to be shown.
-fn long(bytes: &[u8]) -> Vec<u8> {
-    [bytes, &[0; 64]].concat()
 }
 
 /// A field with a choice of types, by the byte before it.

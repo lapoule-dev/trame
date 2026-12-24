@@ -1,26 +1,8 @@
 //! An element of a list written out, lowered and read.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap())
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}")
-    })
-}
-
-fn refused(source: &str) -> Vec<String> {
-    let all = lower(&library(source)).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
-}
+use trame_testing::lowering::{lowered, refused};
 
 /// The data of an input that a description matches whole, with what was
 /// left out of it; or that it does not match.
@@ -176,5 +158,5 @@ fn what_a_list_cannot_give_is_refused_by_name() {
     // What is asked of an element of a list is not read, but for the
     // number it is written as text.
     let source = table("[1, n]").replace("[kind]", "[kind].to_x");
-    assert!(!refused(&source).is_empty());
+    assert_ne!(refused(&source), ["lowered"]);
 }

@@ -7,23 +7,11 @@
 use trame_core::expr::{BinOp, Env, EvalError, Expr, UnOp, Value, eval};
 use trame_core::json::json;
 use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
+use trame_testing::lowering::{library, lowered};
 
 /// The first number that 64 bits do not hold with a sign.
 const HALF: i128 = 1 << 63;
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap_or_else(|error| panic!("{error:?}\n{source}")))
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}\n{source}")
-    })
-}
 
 /// How many bytes of an input a description takes: nothing when it does
 /// not match.

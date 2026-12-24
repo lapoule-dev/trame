@@ -5,42 +5,9 @@
 //! nested more than thirty-two deep, are lowered and read on bytes. The
 //! bounds there are remain refusals, by name.
 
-use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
-use trame_core::model::Library;
-use trame_core::plan::{self, LEVEL_SLOTS, MAX_NESTING, Plan, SHALLOW};
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![vec![]],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// Where a plan stops in these bytes and the fields it finds, as
-/// `end: field start..end, ...`; `no match` when it does not match.
-fn read(plan: &Plan, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    let spans: Vec<String> = spans.collect();
-    format!("{}: {}", parsed.end, spans.join(", "))
-}
+use trame_core::lower::MAX_KEPT;
+use trame_core::plan::{self, LEVEL_SLOTS, MAX_NESTING, SHALLOW};
+use trame_testing::lowering::{lowered, refused, spans};
 
 /// The numbers of slots tried: on both sides of what a plan once allowed
 /// and of each level that slots count for, up to the bound.
@@ -84,16 +51,16 @@ fn a_type_keeps_as_many_values_as_its_fields_ask_for() {
         // sixteen values more.
         assert_eq!(plan.rules[0].levels(), (count - 1) / LEVEL_SLOTS);
         let (input, expected) = kept(count);
-        assert_eq!(read(&plan, &input), expected, "{count}");
+        assert_eq!(spans(&plan, &input), expected, "{count}");
         // Each length is its own: one that is longer moves what follows,
         // and the bytes run out.
         for at in [0, count / 2, count - 1] {
             let mut longer = input.clone();
             longer[at] += 1;
-            assert_eq!(read(&plan, &longer), "no match", "{count}: {at}");
+            assert_eq!(spans(&plan, &longer), "no match", "{count}: {at}");
             longer.push(b'x');
-            assert_ne!(read(&plan, &longer), "no match", "{count}: {at}");
-            assert_ne!(read(&plan, &longer), expected, "{count}: {at}");
+            assert_ne!(spans(&plan, &longer), "no match", "{count}: {at}");
+            assert_ne!(spans(&plan, &longer), expected, "{count}: {at}");
         }
     }
     // One more than a rule may keep is refused, by name.
@@ -166,12 +133,12 @@ fn a_type_gives_back_as_many_values_as_its_callers_ask_for() {
         assert_eq!(slots, [0, count / 2, count - count / 2, 1], "{count}");
         for (first, second) in [(0, 0), (1, 2), (2, 0), (200, 100)] {
             let (input, expected) = given(count, first, second);
-            assert_eq!(read(&plan, &input), expected, "{count}: {first} {second}");
+            assert_eq!(spans(&plan, &input), expected, "{count}: {first} {second}");
             // The values are those of the header just read: with those of
             // the other one, the bodies end elsewhere.
             let (other, _) = given(count, second, first);
             if other.len() != input.len() {
-                assert_ne!(read(&plan, &other), expected, "{count}");
+                assert_ne!(spans(&plan, &other), expected, "{count}");
             }
         }
     }
@@ -242,20 +209,20 @@ fn numbers_nest_as_deep_as_values_defined_by_one_another_ask_for() {
     ];
     for number in numbers {
         let (input, expected) = grouped(number, 1 << 14);
-        assert_eq!(read(&plan, &input), expected, "{number:02x?}");
+        assert_eq!(spans(&plan, &input), expected, "{number:02x?}");
         // With one byte fewer than the number says, nothing matches.
         let (short, expected) = grouped(number, 0);
         let end: usize = expected.split(':').next().unwrap().parse().unwrap();
         if end > number.len() {
             let mut short = [short, vec![b'x'; end - number.len() - 1]].concat();
-            assert_eq!(read(&plan, &short), "no match", "{number:02x?}");
+            assert_eq!(spans(&plan, &short), "no match", "{number:02x?}");
             short.push(b'x');
-            assert_eq!(read(&plan, &short), expected, "{number:02x?}");
+            assert_eq!(spans(&plan, &short), expected, "{number:02x?}");
         }
     }
     // The tenth byte is the last, whatever its high bit says.
     let (input, _) = grouped(&[0x80; 10], 4);
-    assert!(read(&plan, &input).starts_with("10: "));
+    assert!(spans(&plan, &input).starts_with("10: "));
 }
 
 #[test]

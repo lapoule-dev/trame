@@ -10,10 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use trame_cli::{Checked, Engine, Failed, LeftOut, Missing, Parser};
-use trame_core::model::Library;
+use trame_cli::{Checked, Engine, Failed, LeftOut, Missing};
 use trame_core::plan;
-use trame_ksy::import::import;
+use trame_testing::engines::parser;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -286,14 +285,6 @@ fn a_few_bytes_that_stand_for_a_gibibyte_are_an_error_for_that_file_only() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
-}
-
-fn parser(source: &str, engine: Engine) -> Parser {
-    let library = Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    };
-    Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
 }
 
 /// Boxes of two bytes that are xored, each saying where a byte of its own

@@ -16,10 +16,7 @@ use trame_core::prim::Prim;
 use trame_ksy::import::import;
 use trame_ksy::scan::Census;
 use trame_ksy::{deps, stored};
-
-fn library(source: &str) -> Library {
-    Library::alone(import(source).unwrap_or_else(|error| panic!("{error}")))
-}
+use trame_testing::lowering::library;
 
 /// The expression of a computed instance of a type.
 fn value<'a>(ty: &'a Type, id: &str) -> &'a Expr {

@@ -16,6 +16,7 @@ use trame_core::model::{
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
+use trame_testing::model::refused;
 
 fn expr(text: &str) -> Expr {
     e(text).unwrap_or_else(|error| panic!("{text}: {error}"))
@@ -100,12 +101,6 @@ fn unknown_tag(what: &'static str, one: &Library, other: &Library) {
     bytes[at] = 99;
     let kind = ErrorKind::Tag { what, tag: 99 };
     assert_eq!(parse(&bytes), Err(Error { at, kind }));
-}
-
-/// What the lowering refuses, `type/field: construct`.
-fn refused(library: &Library) -> Vec<String> {
-    let all = lower(library).expect_err("refused");
-    all.iter().map(|one| one.to_string()).collect()
 }
 
 /// The checks that hold of every library, on these.

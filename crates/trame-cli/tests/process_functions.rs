@@ -10,18 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use trame_cli::{Arg, Engine, Error, Failed, Functions, Parser, Value};
-use trame_core::model::Library;
 use trame_core::plan::{self, Broken};
-use trame_ksy::import::import;
+use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
 
 fn parser(source: &str, engine: Engine, functions: &Functions) -> Parser {
     Parser::new_with(&library(source), &[], engine, functions)

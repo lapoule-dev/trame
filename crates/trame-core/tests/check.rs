@@ -4,7 +4,7 @@
 
 use std::thread;
 
-use trame_core::expr::{BinOp, Expr, MAX_DEPTH, UnOp, parse};
+use trame_core::expr::{BinOp, Expr, MAX_DEPTH, UnOp};
 use trame_core::hash::Hash;
 use trame_core::model::check::{Fault, Step, Taken, Wrong, faults};
 use trame_core::model::deps::Place;
@@ -16,21 +16,10 @@ use trame_core::model::{
     Size, Switch, Terminator, Text, Type, Valid, What, known,
 };
 use trame_core::plan::ByteSet;
-use trame_core::prim::{Kind, Order, Prim};
+use trame_core::prim::{Kind, Order};
+use trame_testing::model::{expr, literal, named, number, ty, user};
 
 // Structures.
-
-fn e(text: &str) -> Expr {
-    parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        seq,
-        ..Type::default()
-    }
-}
 
 fn with(types: Vec<Type>, root: Type) -> Type {
     Type { types, ..root }
@@ -38,17 +27,6 @@ fn with(types: Vec<Type>, root: Type) -> Type {
 
 fn attr(what: What) -> Attr {
     Attr::new(what)
-}
-
-fn named(id: &str, attr: Attr) -> Attr {
-    Attr {
-        id: Some(id.into()),
-        ..attr
-    }
-}
-
-fn number(name: &str) -> What {
-    What::Number(Number::Exact(Prim::from_name(name).unwrap()))
 }
 
 fn u4() -> Attr {
@@ -65,7 +43,7 @@ fn extent(size: Size) -> Option<Extent> {
 
 fn sized(size: &str, what: What) -> Attr {
     Attr {
-        extent: extent(Size::Bytes(e(size))),
+        extent: extent(Size::Bytes(expr(size))),
         ..attr(what)
     }
 }
@@ -81,13 +59,6 @@ fn bytes(id: &str) -> Attr {
     named(id, sized("4", What::Bytes))
 }
 
-fn user(name: &str) -> What {
-    What::User {
-        path: vec![name.into()],
-        args: Vec::new(),
-    }
-}
-
 fn repeated(repeat: Repeat, attr: Attr) -> Attr {
     Attr {
         repeat: Some(repeat),
@@ -96,19 +67,19 @@ fn repeated(repeat: Repeat, attr: Attr) -> Attr {
 }
 
 fn twice(attr: Attr) -> Attr {
-    repeated(Repeat::Times(e("2")), attr)
+    repeated(Repeat::Times(expr("2")), attr)
 }
 
 fn when(cond: &str, attr: Attr) -> Attr {
     Attr {
-        cond: Some(e(cond)),
+        cond: Some(expr(cond)),
         ..attr
     }
 }
 
 fn value(id: &str, text: &str) -> Instance {
     let body = InstanceBody::Value {
-        value: e(text),
+        value: expr(text),
         enum_name: None,
         cond: None,
         evidence: None,
@@ -122,7 +93,7 @@ fn value(id: &str, text: &str) -> Instance {
 fn read(id: &str, io: Option<&str>, attr: Attr) -> Instance {
     let body = InstanceBody::Read {
         pos: None,
-        io: io.map(e),
+        io: io.map(expr),
         attr: Box::new(attr),
     };
     Instance {
@@ -141,8 +112,8 @@ fn param(id: &str) -> Param {
 
 fn span(first: &str, last: &str) -> Region {
     Region {
-        first: e(first),
-        last: e(last),
+        first: expr(first),
+        last: expr(last),
     }
 }
 
@@ -172,7 +143,7 @@ fn related(attr: Attr, relation: Relation) -> Attr {
 /// The field `n`, a number of this value, from the length of `data`.
 fn n_worth(value: &str) -> Attr {
     let relation = Relation {
-        value: e(value),
+        value: expr(value),
         ..Relation::is(len("data", "data"))
     };
     named("n", related(u4(), relation))
@@ -187,10 +158,6 @@ fn run(set: ByteSet, min: u64, max: Option<u64>) -> Attr {
 }
 
 const A: ByteSet = ByteSet::of(b"a");
-
-fn lit(bytes: &str) -> Attr {
-    attr(What::Magic(bytes.as_bytes().to_vec()))
-}
 
 fn choice(alternatives: Vec<Attr>) -> Attr {
     text(Text::Choice(alternatives))
@@ -221,7 +188,7 @@ fn layered(attr: Attr, layers: &[(Codec, Level)]) -> Attr {
 fn exact(settings: &[(Knob, Option<&str>)]) -> Level {
     let setting = |&(knob, value): &(Knob, Option<&str>)| Setting {
         knob,
-        value: value.map(e),
+        value: value.map(expr),
     };
     Level::Exact(settings.iter().map(setting).collect())
 }
@@ -295,8 +262,8 @@ fn what_is_measured_names_a_field_that_is_there() {
     // Each kind of quantity is looked at.
     for quantity in [
         checksum("nil", "nil"),
-        Quantity::Count(e("nil")),
-        Quantity::Offset(e("nil")),
+        Quantity::Count(expr("nil")),
+        Quantity::Offset(expr("nil")),
     ] {
         wrong(vec![n(quantity)], MEASURED, no_field("nil"));
     }
@@ -337,7 +304,7 @@ fn a_field_is_followed_through_the_types_that_are_read() {
 #[test]
 fn a_form_that_is_not_followed_is_said() {
     let of = |field: &str| {
-        let quantity = Quantity::Offset(e(field));
+        let quantity = Quantity::Offset(expr(field));
         let seq = vec![n(quantity), named("part", attr(user("part")))];
         with(vec![ty("part", vec![bytes("a")])], ty("t", seq))
     };
@@ -356,7 +323,7 @@ fn a_form_that_is_not_followed_is_said() {
     }
     // What a switch or a text holds has no one type.
     let switch = What::Switch(Switch {
-        on: e("1"),
+        on: expr("1"),
         cases: vec![(None, user("part"))],
     });
     for held in [attr(switch), choice(vec![named("a", bytes("a"))])] {
@@ -372,7 +339,7 @@ fn the_types_around_are_all_looked_at() {
     let of = |quantity, b_has: &str, b_reads: bool, set: Option<&str>| {
         let head = || named("head", attr(user("head")));
         let first = Attr {
-            parent: set.map(e),
+            parent: set.map(expr),
             ..head()
         };
         let a = ty("a", vec![first, bytes("data")]);
@@ -405,7 +372,7 @@ fn the_types_around_are_all_looked_at() {
         )
     };
     right(set(None));
-    is(set(Some(e("_root"))), Wrong::NotFollowed);
+    is(set(Some(expr("_root"))), Wrong::NotFollowed);
     // Two types outwards, and one too many.
     let root_field = |id: &str, name: &str| {
         let head = ty("head", vec![n(len(name, name))]);
@@ -476,7 +443,7 @@ fn what_is_measured_stands_in_the_file() {
 
 #[test]
 fn only_a_repeated_field_is_counted() {
-    let count = |name: &str| n(Quantity::Count(e(name)));
+    let count = |name: &str| n(Quantity::Count(expr(name)));
     let one = || Wrong::NotRepeated("data".into());
     fine(vec![count("data"), twice(bytes("data"))]);
     wrong(vec![count("data"), bytes("data")], MEASURED, one());
@@ -487,7 +454,7 @@ fn only_a_repeated_field_is_counted() {
 
 #[test]
 fn the_index_is_that_of_a_repeated_field() {
-    let offset = || n(Quantity::Offset(e("data[_index]")));
+    let offset = || n(Quantity::Offset(expr("data[_index]")));
     fine(vec![twice(offset()), twice(bytes("data"))]);
     let seq = vec![offset(), twice(bytes("data"))];
     wrong(seq, MEASURED, Wrong::NoIndex);
@@ -500,7 +467,7 @@ fn the_index_is_that_of_a_repeated_field() {
         ..ahead(choice(vec![offset()]))
     };
     let data = || twice(bytes("data"));
-    fine(vec![held(Some(Repeat::Times(e("2")))), data()]);
+    fine(vec![held(Some(Repeat::Times(expr("2")))), data()]);
     let inside = [Step::Held, Step::Alternative(0), Step::Relation];
     let inside = [&inside[..], &[Step::Measured(0)]].concat();
     wrong(vec![held(None), data()], &inside, Wrong::NoIndex);
@@ -525,8 +492,8 @@ fn a_value_uses_what_is_measured() {
         wrong(is(value), VALUE, Wrong::Underscore);
     }
     let mut two = Relation::is(len("data", "data"));
-    two.of.push(Quantity::Offset(e("data")));
-    two.value = e("_[0] + _[1]");
+    two.of.push(Quantity::Offset(expr("data")));
+    two.value = expr("_[0] + _[1]");
     fine(vec![related(u4(), two), bytes("data")]);
 }
 
@@ -564,7 +531,7 @@ fn a_relation_gives_a_whole_number() {
     let default = |kind| What::Number(Number::Default { kind, bytes: 4 });
     let cases = |cases: Vec<What>| {
         What::Switch(Switch {
-            on: e("1"),
+            on: expr("1"),
             cases: cases.into_iter().map(|case| (None, case)).collect(),
         })
     };
@@ -683,11 +650,11 @@ fn a_region_is_whole_bytes() {
     fine(seq(len("d", "d")));
     wrong(seq(len("a", "a")), MEASURED, Wrong::MidByte);
     wrong(seq(len("b", "b")), MEASURED, Wrong::MidByte);
-    fine(seq(Quantity::Offset(e("c"))));
-    wrong(seq(Quantity::Offset(e("b"))), MEASURED, Wrong::MidByte);
+    fine(seq(Quantity::Offset(expr("c"))));
+    wrong(seq(Quantity::Offset(expr("b"))), MEASURED, Wrong::MidByte);
     // How many bits come before is not known.
     for unknown in [when("n > 1", bits("a", 4)), twice(bits("a", 4))] {
-        fine(vec![n(Quantity::Offset(e("b"))), unknown, bits("b", 4)]);
+        fine(vec![n(Quantity::Offset(expr("b"))), unknown, bits("b", 4)]);
     }
 }
 
@@ -820,8 +787,8 @@ fn an_opaque_region_has_an_end() {
     wrong(vec![opaque()], &[], Wrong::NoExtent);
     // In a case it goes as far as the field.
     let switch = What::Switch(Switch {
-        on: e("1"),
-        cases: vec![(Some(e("1")), number("u1")), (None, What::Opaque)],
+        on: expr("1"),
+        cases: vec![(Some(expr("1")), number("u1")), (None, What::Opaque)],
     });
     fine(vec![sized("4", switch.clone())]);
     wrong(vec![attr(switch)], &[Step::Case(1)], Wrong::NoExtent);
@@ -865,13 +832,13 @@ fn a_run_can_be_as_long_as_it_must() {
     wrong(vec![run(A, 3, Some(2))], &[], Wrong::RunBounds);
     fine(vec![run(ByteSet::EMPTY, 0, None)]);
     wrong(vec![run(ByteSet::EMPTY, 1, None)], &[], Wrong::NeverReads);
-    wrong(vec![not(lit(""))], &[], Wrong::NeverReads);
-    fine(vec![not(lit("a"))]);
+    wrong(vec![not(literal(""))], &[], Wrong::NeverReads);
+    fine(vec![not(literal("a"))]);
 }
 
 #[test]
 fn a_choice_has_an_alternative() {
-    fine(vec![choice(vec![lit("a")])]);
+    fine(vec![choice(vec![literal("a")])]);
     wrong(vec![choice(vec![])], &[], Wrong::NoAlternative);
 }
 
@@ -882,14 +849,14 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
             ty("empty", vec![]),
             ty(
                 "spaces",
-                vec![run(A, 0, None), choice(vec![lit("#"), lit("")])],
+                vec![run(A, 0, None), choice(vec![literal("#"), literal("")])],
             ),
-            ty("some", vec![run(A, 0, None), lit("#")]),
+            ty("some", vec![run(A, 0, None), literal("#")]),
             // Each reads the other or nothing.
             ty("odd", vec![attr(user("even"))]),
             ty(
                 "even",
-                vec![choice(vec![when("true", attr(user("odd"))), lit("")])],
+                vec![choice(vec![when("true", attr(user("odd"))), literal("")])],
             ),
             // Neither is known to end.
             ty("round", vec![attr(user("about"))]),
@@ -897,7 +864,7 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
         ]
     };
     let before = |one: Attr| {
-        let seq = vec![choice(vec![one, lit("z")])];
+        let seq = vec![choice(vec![one, literal("z")])];
         with(types(), ty("t", seq))
     };
     let end = |terminator| {
@@ -908,12 +875,12 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
         })
     };
     for one in [
-        lit(""),
+        literal(""),
         run(A, 0, None),
         ahead(run(A, 0, None)),
-        choice(vec![lit("b"), lit("")]),
-        many(lit("a")),
-        repeated(Repeat::Times(e("0")), lit("a")),
+        choice(vec![literal("b"), literal("")]),
+        many(literal("a")),
+        repeated(Repeat::Times(expr("0")), literal("a")),
         to_end(What::Bytes),
         to_end(What::Opaque),
         attr(user("empty")),
@@ -926,16 +893,16 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
     }
     let valid = Some(Valid::default());
     for one in [
-        lit("a"),
+        literal("a"),
         run(A, 1, None),
-        ahead(lit("a")),
-        not(lit("a")),
-        choice(vec![lit("b"), when("true", lit(""))]),
-        when("true", lit("")),
-        repeated(Repeat::Many { min: 1 }, lit("a")),
-        repeated(Repeat::ToEnd, lit("a")),
-        repeated(Repeat::Until(e("true")), lit("a")),
-        twice(lit("")),
+        ahead(literal("a")),
+        not(literal("a")),
+        choice(vec![literal("b"), when("true", literal(""))]),
+        when("true", literal("")),
+        repeated(Repeat::Many { min: 1 }, literal("a")),
+        repeated(Repeat::ToEnd, literal("a")),
+        repeated(Repeat::Until(expr("true")), literal("a")),
+        twice(literal("")),
         sized("0", What::Bytes),
         Attr {
             extent: end(Some(Terminator::new(0))),
@@ -947,7 +914,10 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
             process: Some(Process::Zlib),
             ..to_end(What::Bytes)
         },
-        Attr { valid, ..lit("") },
+        Attr {
+            valid,
+            ..literal("")
+        },
         attr(user("some")),
         attr(user("round")),
         attr(user("nil")),
@@ -960,23 +930,26 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
 #[test]
 fn an_alternative_one_before_it_reads_for_is_never_reached() {
     let never = |before: Attr, one: Attr| {
-        let seq = vec![choice(vec![before, lit("z"), one])];
+        let seq = vec![choice(vec![before, literal("z"), one])];
         wrong(seq, &[Step::Alternative(2)], Wrong::NeverReached);
     };
-    never(lit("t"), lit("true"));
-    never(lit("t"), when("true", lit("true")));
+    never(literal("t"), literal("true"));
+    never(literal("t"), when("true", literal("true")));
     never(run(A, 1, None), run(A, 1, None));
     never(named("a", u4()), named("b", u4()));
     for (before, one) in [
-        (lit("true"), lit("t")),
-        (when("true", lit("t")), lit("true")),
+        (literal("true"), literal("t")),
+        (when("true", literal("t")), literal("true")),
         (when("true", u4()), u4()),
         (run(A, 1, None), run(A, 2, None)),
         (attr(number("u1")), u4()),
-        (repeated(Repeat::Many { min: 1 }, lit("t")), lit("true")),
-        (lit("t"), to_end(What::Bytes)),
+        (
+            repeated(Repeat::Many { min: 1 }, literal("t")),
+            literal("true"),
+        ),
+        (literal("t"), to_end(What::Bytes)),
         (sized("1", What::Bytes), sized("2", What::Bytes)),
-        (n(Quantity::Offset(e("_root"))), u4()),
+        (n(Quantity::Offset(expr("_root"))), u4()),
     ] {
         let found = all(ty("t", vec![choice(vec![before, one])]));
         let never = |one: &Fault| one.wrong == Wrong::NeverReached;
@@ -988,26 +961,26 @@ fn an_alternative_one_before_it_reads_for_is_never_reached() {
 fn what_is_repeated_moves_forward() {
     let of = |one: Attr| {
         let types = vec![
-            ty("empty", vec![lit(""), ahead(lit("a"))]),
-            ty("some", vec![lit(""), lit("a")]),
+            ty("empty", vec![literal(""), ahead(literal("a"))]),
+            ty("some", vec![literal(""), literal("a")]),
         ];
         with(types, ty("t", vec![one]))
     };
     let still = What::Switch(Switch {
-        on: e("1"),
+        on: expr("1"),
         cases: vec![(None, user("empty"))],
     });
     let moving = What::Switch(Switch {
-        on: e("1"),
-        cases: vec![(Some(e("1")), user("empty")), (None, user("some"))],
+        on: expr("1"),
+        cases: vec![(Some(expr("1")), user("empty")), (None, user("some"))],
     });
     for one in [
-        lit(""),
-        ahead(lit("a")),
-        not(lit("a")),
+        literal(""),
+        ahead(literal("a")),
+        not(literal("a")),
         run(ByteSet::EMPTY, 0, None),
         run(A, 0, Some(0)),
-        choice(vec![not(lit("a")), lit("")]),
+        choice(vec![not(literal("a")), literal("")]),
         attr(user("empty")),
         attr(still),
         sized("0", What::Bytes),
@@ -1020,9 +993,9 @@ fn what_is_repeated_moves_forward() {
         right(of(twice(one)));
     }
     for one in [
-        lit("a"),
+        literal("a"),
         run(A, 0, None),
-        choice(vec![lit("a"), lit("")]),
+        choice(vec![literal("a"), literal("")]),
         attr(user("some")),
         attr(user("nil")),
         attr(moving),
@@ -1192,8 +1165,8 @@ fn a_syntax_gives_a_tree_where_no_bytes_are_read() {
     let json = [(Codec::Json, Level::Tree)];
     let switch = |name| {
         What::Switch(Switch {
-            on: e("1"),
-            cases: vec![(Some(e("1")), user("tree")), (None, user(name))],
+            on: expr("1"),
+            cases: vec![(Some(expr("1")), user("tree")), (None, user(name))],
         })
     };
     right(of(user("tree"), &json));
@@ -1223,7 +1196,7 @@ fn using(composite: Type, args: usize) -> Library {
         ..ty("t", vec![u4()])
     });
     let hash = library.define(composite);
-    let args = vec![e("1"); args];
+    let args = vec![expr("1"); args];
     let types = Vec::new();
     library.roots[0].seq = vec![attr(What::Composite { hash, args, types })];
     library
@@ -1394,7 +1367,7 @@ fn a_confidence_is_no_more_than_certain() {
         data.layers[0].evidence = at(4);
         let alternative = Attr {
             evidence: at(5),
-            ..lit("a")
+            ..literal("a")
         };
         let InstanceBody::Value { value, .. } = value("v", "1").body else {
             unreachable!()
@@ -1457,12 +1430,12 @@ fn faults_come_in_the_order_of_the_model() {
         repeat: Some(Repeat::ToEnd),
         evidence: certain,
         relation: Some(Relation {
-            of: vec![len("nil", "nil"), Quantity::Count(e("nul"))],
-            value: e("_"),
+            of: vec![len("nil", "nil"), Quantity::Count(expr("nul"))],
+            value: expr("_"),
             evidence: certain,
         }),
         ..layered(
-            choice(vec![lit(""), run(A, 2, Some(1)), choice(vec![])]),
+            choice(vec![literal(""), run(A, 2, Some(1)), choice(vec![])]),
             &[
                 (Codec::Hex, Level::Tree),
                 (BASE64, exact(&[(Knob::Upper, Some("nil"))])),
@@ -1560,7 +1533,7 @@ fn text_too_deep_is_a_fault_and_not_a_crash() {
 fn a_switch_in_a_case_of_a_switch_is_too_deep() {
     let switch = |case| {
         What::Switch(Switch {
-            on: e("1"),
+            on: expr("1"),
             cases: vec![(None, case)],
         })
     };
@@ -1609,11 +1582,11 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
         name: "p".into(),
         args: vec![past()],
     };
-    let field = || e("data");
+    let field = || expr("data");
     let args = vec![past()];
     let path = vec!["t".to_string()];
     let hash = Hash::of(b"none");
-    let deep = Expr::Binary(BinOp::Add, Box::new(e("1")), Box::new(nested(20_000)));
+    let deep = Expr::Binary(BinOp::Add, Box::new(expr("1")), Box::new(nested(20_000)));
     let ends = |first, last| Region { first, last };
     for one in [
         Attr {
@@ -1684,7 +1657,7 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
             cases: vec![],
         })),
         attr(What::Switch(Switch {
-            on: e("1"),
+            on: expr("1"),
             cases: vec![(Some(past()), number("u1"))],
         })),
     ] {
@@ -1696,7 +1669,7 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
         let cases = vec![(Some(key), Order::Big)];
         Some(Endian::Switch(Switch { on, cases }))
     };
-    for endian in [endian(past(), e("1")), endian(e("1"), past())] {
+    for endian in [endian(past(), expr("1")), endian(expr("1"), past())] {
         let root = Type {
             endian,
             ..ty("t", vec![])
@@ -1711,7 +1684,7 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
             evidence: None,
         },
         InstanceBody::Value {
-            value: e("1"),
+            value: expr("1"),
             enum_name: None,
             cond: Some(past()),
             evidence: None,
@@ -1743,7 +1716,7 @@ fn a_long_chain_of_types_is_checked_without_recursion() {
     let types = (0..LONG).map(|at| {
         let next = match at + 1 < LONG {
             true => attr(user(&format!("t{}", at + 1))),
-            false => lit(""),
+            false => literal(""),
         };
         ty(&format!("t{at}"), vec![next])
     });

@@ -3,29 +3,9 @@
 //! from inside what they read: lowered to plans, and the plans run on
 //! bytes by the reference engine.
 
-use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{Lowered, Unsupported};
 use trame_core::plan;
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
+use trame_testing::lowering::{described, found, lowered, read, refused};
 
 /// The instances a description leaves unread, each with what was refused
 /// of it, as `type/instance <- at: construct; at: construct`.
@@ -40,34 +20,9 @@ fn unread(source: &str) -> Vec<String> {
     both.map(told).collect()
 }
 
-/// What a plan finds in these bytes: the data, then each instance left
-/// out as `path (type/instance): why`; `no match` when it does not match.
-fn found(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
-}
-
-/// The same for a description, once nothing is left unread.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    found(&lowered, input)
-}
-
 /// What a description finds, with what it left out.
 fn found_in(source: &str, input: &[u8]) -> String {
     found(&lowered(source), input)
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
 }
 
 /// One byte, two structures of two bytes, one of three. What `part` has

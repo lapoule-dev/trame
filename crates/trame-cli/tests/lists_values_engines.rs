@@ -4,17 +4,7 @@
 //! expression is, on files of every kind.
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-/// The parsers of a description, one for each engine.
-fn parsers(source: &str) -> [Parser; 3] {
-    let library =
-        Library::alone(import(source).unwrap_or_else(|error| panic!("{error}\n{source}")));
-    Engine::ALL.map(|engine| {
-        Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}\n{source}"))
-    })
-}
+use trame_testing::engines::parsers;
 
 /// The data of these bytes, which every engine gives with the same
 /// fields. Nothing when they do not match.

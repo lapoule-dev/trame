@@ -2,28 +2,11 @@
 //! and the plans run on bytes by the reference engine.
 
 use trame_core::expr::{Expr, MAX_DEPTH};
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::{InstanceBody, Library, What};
+use trame_core::lower::lower;
+use trame_core::model::{InstanceBody, What};
 use trame_core::plan::{self, Plan};
-use trame_ksy::import::import;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![vec![]],
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("{source}\nrefused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
+use trame_testing::inputs::long;
+use trame_testing::lowering::{library, lowered, refused};
 
 /// How many bytes each field `t/x` takes, which is how the descriptions here
 /// show numbers. Nothing when the input does not match.
@@ -47,11 +30,6 @@ fn showing(fields: &str, value: &str, rest: &str) -> String {
         "meta:\n  id: t\n  endian: le\nseq:\n{fields}  - id: x\n    size: '{value}'\n  \
          - id: rest\n    size-eos: true\n{rest}"
     )
-}
-
-/// These bytes, then enough of them for a number to be shown.
-fn long(bytes: &[u8]) -> Vec<u8> {
-    [bytes, &[0; 64]].concat()
 }
 
 // Numbers.

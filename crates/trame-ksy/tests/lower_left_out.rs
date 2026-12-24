@@ -3,56 +3,9 @@
 //! on bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{LeftOut, Lowered, MAX_KEPT, Missing, Reading, Unsupported, lower};
-use trame_core::model::Library;
+use trame_core::lower::{LeftOut, Lowered, MAX_KEPT, Missing, Reading};
 use trame_core::plan::{self, Parsed, Reason, Span};
-use trame_ksy::import::import;
-
-fn library(sources: &[&str], imports: &[&[usize]]) -> Library {
-    Library {
-        roots: sources
-            .iter()
-            .map(|source| import(source).unwrap())
-            .collect(),
-        imports: imports.iter().map(|of| of.to_vec()).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(&[source], &[&[]])).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(&[source], &[&[]])) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
-
-/// What a plan finds in these bytes: the data, then each instance left
-/// out as `path (type/instance): why`; `no match` when it does not match.
-fn found(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let mut out = json(lowered, &parsed, input).unwrap();
-    for left in lowered.left_out(&parsed) {
-        out.push_str(&format!("; {left}"));
-    }
-    out
-}
-
-/// The same for a description, once nothing is left unread.
-fn read(source: &str, input: &[u8]) -> String {
-    let lowered = lowered(source);
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    found(&lowered, input)
-}
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: ASCII\n{rest}")
-}
+use trame_testing::lowering::{described, found, lowered, read, refused};
 
 /// One byte that says where, and an instance read there.
 fn at_a(instance: &str) -> String {

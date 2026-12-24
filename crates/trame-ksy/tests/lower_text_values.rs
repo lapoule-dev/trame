@@ -7,39 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_KEPT, lower};
-use trame_core::model::Library;
 use trame_core::plan;
-use trame_ksy::import::import;
 use trame_ksy::load::load;
-
-fn library(source: &str) -> Library {
-    Library {
-        roots: vec![import(source).unwrap()],
-        imports: vec![Vec::new()],
-    }
-}
-
-/// What is refused of a description, or `lowered`.
-fn refused(source: &str) -> Vec<String> {
-    match lower(&library(source)) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(ToString::to_string).collect(),
-    }
-}
-
-fn lowered(source: &str) -> Lowered {
-    lower(&library(source)).unwrap_or_else(|refused| panic!("refused: {refused:?}"))
-}
-
-/// The data a plan finds in these bytes, or `no match`.
-fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
-    }
-}
+use trame_testing::lowering::{data_of, described_in, lowered, refused};
 
 /// The fields a plan finds in these bytes, as `field start..end, ...`, or
 /// `no match`.
@@ -52,12 +23,6 @@ fn spans(lowered: &Lowered, input: &[u8]) -> String {
         format!("{name} {}..{}", span.start, span.end)
     });
     spans.collect::<Vec<_>>().join(", ")
-}
-
-/// A description whose first type is `t`, little-endian, with strings in
-/// an encoding.
-fn described_in(encoding: &str, rest: &str) -> String {
-    format!("meta:\n  id: t\n  endian: le\n  encoding: {encoding}\n{rest}")
 }
 
 fn described(rest: &str) -> String {

@@ -925,6 +925,7 @@ dependencies = [
  "trame-core",
  "trame-jit",
  "trame-ksy",
+ "trame-testing",
 ]
 
 [[package]]
@@ -950,6 +951,7 @@ dependencies = [
  "encoding_rs",
  "serde_json",
  "trame-codec",
+ "trame-testing",
 ]
 
 [[package]]
@@ -974,6 +976,7 @@ dependencies = [
  "simd-json",
  "trame-codec",
  "trame-core",
+ "trame-testing",
 ]
 
 [[package]]
@@ -982,6 +985,16 @@ version = "0.0.0"
 dependencies = [
  "saphyr-parser",
  "trame-core",
+ "trame-testing",
+]
+
+[[package]]
+name = "trame-testing"
+version = "0.0.0"
+dependencies = [
+ "trame-cli",
+ "trame-core",
+ "trame-ksy",
 ]
 
 [[package]]
