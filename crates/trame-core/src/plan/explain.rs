@@ -28,12 +28,13 @@
 //!   anything met elsewhere, however far that was.
 //! - The body of an [`Op::Decode`](super::Op::Decode) reads in a stream of
 //!   its own, and is told as that of an `Op::At` is. Bytes that cannot be
-//!   decoded are a failure where they start. [`Stopped::stream`] is the
-//!   stream the run stopped in.
+//!   decoded are a failure where they start, and bytes that cannot be made
+//!   ([`Op::Make`](super::Op::Make)) one where the operation stands.
+//!   [`Stopped::stream`] is the stream the run stopped in.
 
 use super::function::Functions;
 use super::run::{Bounds, Error, Parsed, Watch, run_watched};
-use super::{ByteSet, Plan, Stream, Undecoded};
+use super::{ByteSet, Plan, Stream, Undecoded, Unmade};
 
 /// The most failures told for one place.
 pub const TRIES: usize = 8;
@@ -83,6 +84,8 @@ pub enum Reason {
     Excluded,
     /// Bytes that could not be decoded.
     Undecoded(Undecoded),
+    /// Bytes that could not be made.
+    Unmade(Unmade),
 }
 
 /// One way the run could not go on.
@@ -98,11 +101,10 @@ pub struct Try {
 /// Where a run stopped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stopped {
-    /// The position: an address, in the input or in a stream that the run
-    /// decoded.
+    /// The position: an address, in the input or in a stream of the run.
     pub at: usize,
     /// The stream that address is in, when it is not in the input: it
-    /// says where it starts and which bytes it was decoded from.
+    /// says where it starts and which bytes it was decoded from, if any.
     pub stream: Option<Stream>,
     /// What could not go on there, each once, in the order met: at least
     /// one, at most [`TRIES`].

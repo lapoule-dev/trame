@@ -74,6 +74,7 @@ impl Op {
             | Op::Also(_)
             | Op::At { .. }
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -120,6 +121,7 @@ impl Op {
             | Op::Skip(_)
             | Op::Call { .. }
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => {}
         }

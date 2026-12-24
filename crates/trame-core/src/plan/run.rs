@@ -7,7 +7,8 @@ use super::explain::{Reason, Step as Named};
 use super::function::{Broken, Functions};
 use super::stream::{How, Over, Stream, Streams, bytes_at, most_decoded, stream_at};
 use super::{
-    Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, PlanError, Rule,
+    Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Make, Num, Op, Plan, PlanError,
+    Rule,
 };
 use std::fmt;
 
@@ -69,7 +70,8 @@ pub struct Parsed {
     pub end: usize,
     /// The fields, in the order of a walk from the root.
     pub spans: Vec<Span>,
-    /// The streams the run decoded, in the order of their addresses.
+    /// The streams the run decoded or made, in the order of their
+    /// addresses.
     pub streams: Vec<Stream>,
 }
 
@@ -117,11 +119,14 @@ impl Parsed {
 
     /// Where in the input the field at this place of [`Parsed::spans`]
     /// ends. A field found in decoded bytes ends where the bytes they were
-    /// decoded from end.
+    /// decoded from end. One found in bytes that were made ends nowhere in
+    /// the input: what is given is its end among those, past the input.
     pub fn end_of(&self, index: usize) -> u64 {
         let mut end = self.spans[index].end;
         // A stream is decoded from bytes that come before it.
-        while let Some(stream) = stream_at(&self.streams, end) {
+        while let Some(stream) = stream_at(&self.streams, end)
+            && !stream.is_made()
+        {
             end = stream.read.end;
         }
         end
@@ -498,7 +503,7 @@ struct Machine<'a, W> {
 //
 // Each is compiled twice, by `S`: for what is read in the input, where
 // nothing asks which stream is being read, and for what is read in a
-// stream that was decoded. A plan that decodes nothing runs the first
+// stream of the run. A plan that decodes nothing runs the first
 // alone: the bytes it reads are those of the input, as they always were.
 //
 // And twice again, by `F`: for a rule whose slots are few and on the stack,
@@ -882,11 +887,42 @@ impl<W: Watch> Machine<'_, W> {
         match decoded {
             Ok(Ok(index)) => Ok(index),
             Ok(Err(why)) => self.fail(at.pos, || Reason::Undecoded(why)),
-            Err(Over::Steps) => Err(Stop::TooLong),
-            Err(Over::Bytes) => Err(Stop::TooMuch),
-            Err(Over::Function(broken)) => {
+            Err(over) => Err(self.over(over)),
+        }
+    }
+
+    /// Makes a new stream, and keeps in two slots where it starts and how
+    /// long it is. Out of line: the other leaves hold nothing of this.
+    #[inline(never)]
+    fn make<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        make: &Make,
+        [pos, len]: [usize; 2],
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let (parts, turns) = make.worked_out(|value| self.num::<S, F>(value, slots, at));
+        let made = (self.streams).make(self.input, &parts, &turns, &mut self.left);
+        let index = match made {
+            Ok(Ok(index)) => index,
+            Ok(Err(why)) => return self.fail(at.pos, || Reason::Unmade(why)),
+            Err(over) => return Err(self.over(over)),
+        };
+        let stream = self.streams.get(index);
+        slots[pos] = stream.start as i64;
+        slots[len] = stream.bytes.len() as i64;
+        self.work.bytes += stream.bytes.len() as u64;
+        Ok(at.pos)
+    }
+
+    /// The run is abandoned where a stream was to be.
+    fn over(&mut self, over: Over) -> Stop {
+        match over {
+            Over::Steps => Stop::TooLong,
+            Over::Bytes => Stop::TooMuch,
+            Over::Function(broken) => {
                 self.broken = Some(broken);
-                Err(Stop::Broken)
+                Stop::Broken
             }
         }
     }
@@ -1097,6 +1133,7 @@ impl<W: Watch> Machine<'_, W> {
                 slots[*slot] = self.num::<S, F>(value, slots, at);
                 Ok(pos)
             }
+            Op::Make { make, pos: to, len } => self.make::<S, F>(make, [*to, *len], slots, at),
             Op::Check(value) => match self.num::<S, F>(value, slots, at) {
                 0 => self.fail(pos, || Reason::Check),
                 _ => Ok(pos),

@@ -10,7 +10,7 @@
 use std::fmt::{self, Write};
 
 use trame_core::lower::{Lowered, Reading};
-use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded};
+use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unmade};
 
 /// The most bytes of a constant that are written out.
 const SHOWN: usize = 16;
@@ -18,12 +18,15 @@ const SHOWN: usize = 16;
 /// Why a file is not what the description says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Why {
-    /// The furthest byte reached: of the file, or of the bytes that
-    /// `decoded` says.
+    /// The furthest byte reached: of the file, of the bytes that `decoded`
+    /// says, or of bytes that were made.
     pub at: usize,
     /// When the run stopped in bytes that it decoded: where the bytes they
     /// were decoded from start and end.
     pub decoded: Option<(u64, u64)>,
+    /// Whether the run stopped in bytes that it made, which were decoded
+    /// from none.
+    pub made: bool,
     /// What could not go on there: at least one.
     pub tries: Vec<Tried>,
 }
@@ -41,13 +44,16 @@ pub struct Tried {
 
 impl Why {
     pub(crate) fn new(lowered: &Lowered, stopped: &Stopped, input: &[u8]) -> Why {
-        // A run that stopped in bytes it decoded is told in those bytes:
-        // places count from the first of them.
+        // A run that stopped in bytes it decoded or made is told in those
+        // bytes: places count from the first of them.
         let read = match &stopped.stream {
             Some(stream) => Read {
                 bytes: &stream.bytes,
                 start: stream.start as usize,
-                name: "the decoded bytes",
+                name: match stream.is_made() {
+                    true => "the bytes made",
+                    false => "the decoded bytes",
+                },
             },
             None => Read {
                 bytes: input,
@@ -68,10 +74,12 @@ impl Why {
                 reason: words(lowered, &one.why, at, &read),
             }
         };
-        let decoded = stopped.stream.as_ref();
+        let stream = stopped.stream.as_ref();
+        let decoded = stream.filter(|stream| !stream.is_made());
         Why {
             at,
             decoded: decoded.map(|stream| (stream.read.start, stream.read.end)),
+            made: stream.is_some_and(|stream| stream.is_made()),
             tries: stopped.tries.iter().map(tried).collect(),
         }
     }
@@ -84,6 +92,9 @@ impl Why {
             write!(line, "at byte {}", self.at).unwrap();
             if let Some((start, end)) = self.decoded {
                 write!(line, " of what the bytes {start} to {end} decode to").unwrap();
+            }
+            if self.made {
+                line.push_str(" of bytes that were made");
             }
             if !one.field.is_empty() {
                 write!(line, ", in {}", one.field).unwrap();
@@ -149,7 +160,7 @@ fn set(set: ByteSet) -> String {
     }
 }
 
-/// The bytes a run stopped in: the file, or bytes that it decoded.
+/// The bytes a run stopped in: the file, or bytes that it decoded or made.
 struct Read<'a> {
     bytes: &'a [u8],
     /// The address of the first of them.
@@ -219,15 +230,35 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         Reason::Undecoded(Undecoded::Function { name, why }) => {
             format!("the function `{name}` does not decode what follows: {why}")
         }
+        // A piece may stand in any bytes of the run: its place is told as
+        // the run knows it.
+        Reason::Unmade(Unmade::Piece { pos, len }) => {
+            format!("bytes cannot be made: no {len} bytes stand at the address {pos}")
+        }
+        Reason::Unmade(Unmade::Byte(value)) => {
+            format!("bytes cannot be made: {value} is not a byte")
+        }
+        Reason::Unmade(Unmade::NotText(encoding)) => {
+            let name = encoding.name();
+            format!("a text cannot be made: the bytes are not text in {name}")
+        }
+        Reason::Unmade(Unmade::NotWritten(encoding)) => {
+            let name = encoding.name();
+            format!("a text cannot be made: it is not written in {name}, or not in one way")
+        }
+        Reason::Unmade(Unmade::NoPart { from, to }) => {
+            format!("a text cannot be made: no characters {from} to {to} in the one it is part of")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trame_core::encoding::Encoding;
     use trame_core::lower::Field;
     use trame_core::plan::build::*;
-    use trame_core::plan::{Codec, Decoder, Num, Plan, Rule, run_explained};
+    use trame_core::plan::{Codec, Decoder, Num, Plan, Rule, Stream, Try, run_explained};
 
     #[test]
     fn every_reason_is_said_in_words() {
@@ -362,6 +393,31 @@ mod tests {
                 "the function `nested.custom_fx` does not decode what follows: \
                  an odd count of bytes",
             ),
+            (
+                Reason::Unmade(Unmade::Piece { pos: -1, len: 3 }),
+                0,
+                "bytes cannot be made: no 3 bytes stand at the address -1",
+            ),
+            (
+                Reason::Unmade(Unmade::Byte(256)),
+                0,
+                "bytes cannot be made: 256 is not a byte",
+            ),
+            (
+                Reason::Unmade(Unmade::NotText(Encoding::Utf16Le)),
+                0,
+                "a text cannot be made: the bytes are not text in UTF-16LE",
+            ),
+            (
+                Reason::Unmade(Unmade::NotWritten(Encoding::Ascii)),
+                0,
+                "a text cannot be made: it is not written in ASCII, or not in one way",
+            ),
+            (
+                Reason::Unmade(Unmade::NoPart { from: 2, to: 9 }),
+                0,
+                "a text cannot be made: no characters 2 to 9 in the one it is part of",
+            ),
         ];
         for (why, at, words) in cases {
             assert_eq!(said(why, at), words);
@@ -461,6 +517,45 @@ mod tests {
             told(&far),
             "at byte 0 of what the bytes 1 to 5 decode to: something is read up to byte 5, \
              past the end of the decoded bytes at byte 4"
+        );
+    }
+
+    /// Bytes that were made were decoded from none, and are not said to be.
+    #[test]
+    fn a_stop_in_bytes_that_were_made_is_told_in_those_bytes() {
+        let stopped = Stopped {
+            at: 12,
+            stream: Some(Stream {
+                start: 10,
+                bytes: b"warp".to_vec(),
+                read: 10..10,
+            }),
+            tries: vec![Try {
+                fields: Vec::new(),
+                after: None,
+                why: Reason::Outside {
+                    pos: 12,
+                    end: 19,
+                    field: None,
+                },
+            }],
+        };
+        let lowered = Lowered {
+            plan: Plan {
+                rules: Vec::new(),
+                fields: Vec::new(),
+            },
+            fields: Vec::new(),
+            enums: Vec::new(),
+            unread: Vec::new(),
+            why_unread: Vec::new(),
+        };
+        let why = Why::new(&lowered, &stopped, b".WARP.");
+        assert_eq!((why.at, why.decoded, why.made), (2, None, true));
+        assert_eq!(
+            why.to_string(),
+            "at byte 2 of bytes that were made: something is read up to byte 9, \
+             past the end of the bytes made at byte 4"
         );
     }
 }

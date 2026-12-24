@@ -1,10 +1,12 @@
-//! Streams: bytes that a run decoded, and the one place that decodes them.
+//! Streams: bytes that a run decoded or made, and the one place that does
+//! either.
 //!
-//! Both engines decode here, so that they give the same bytes, take the
-//! same steps and give up at the same point. The rules are stated in the
-//! module above.
+//! Both engines come here, so that they give the same bytes, take the same
+//! steps and give up at the same point. The rules are stated in the module
+//! above.
 
 use super::function::{Arg, Broken, Functions, Given};
+use super::make::{DIGITS, Part, Turn, Unmade, decimal};
 use super::{Num, RUN_STEP};
 use std::ops::Range;
 pub use trame_codec::Codec;
@@ -82,14 +84,25 @@ pub enum How<'a> {
     },
 }
 
-/// Bytes that a run decoded.
+/// Bytes that a run decoded, or made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
     /// The address of its first byte.
     pub start: u64,
     pub bytes: Vec<u8>,
-    /// The addresses of the bytes it was decoded from.
+    /// The addresses of the bytes it was decoded from. One that was made
+    /// was decoded from none, and has the empty range that stands at its
+    /// own start: see [`Stream::is_made`].
     pub read: Range<u64>,
+}
+
+impl Stream {
+    /// Whether its bytes were made ([`Op::Make`](super::Op::Make)): then
+    /// they were decoded from no bytes, not even from an empty view.
+    pub fn is_made(&self) -> bool {
+        // What a stream is decoded from comes before it.
+        self.read.start == self.start
+    }
 }
 
 /// Why bytes could not be decoded.
@@ -105,7 +118,7 @@ pub enum Undecoded {
     Function { name: String, why: String },
 }
 
-/// What ends a run where it decodes.
+/// What ends a run where it decodes, or where it makes bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Over {
     /// No step is left: all were taken.
@@ -117,7 +130,7 @@ pub enum Over {
 }
 
 /// The bytes from the address `start` to the address `end` of a run over
-/// `input` that decoded `streams`; nothing when they are not bytes of one
+/// `input` that has these streams; nothing when they are not bytes of one
 /// of them.
 pub fn bytes_at<'a>(
     input: &'a [u8],
@@ -172,8 +185,8 @@ impl Streams {
         &self.list[index]
     }
 
-    /// The streams, in the order they were decoded, which is that of their
-    /// addresses.
+    /// The streams, in the order the run came to them, which is that of
+    /// their addresses.
     pub fn into_list(self) -> Vec<Stream> {
         self.list
     }
@@ -192,18 +205,7 @@ impl Streams {
         // An engine asks for the view it is in, which is bytes of the run.
         let raw = bytes_at(input, &self.list, pos, limit).unwrap_or_default();
         take(left, 1 + raw.len() as u64 / RUN_STEP)?;
-        let room = self.most - self.held;
-        // What the steps left pay for: a step for each `RUN_STEP` whole
-        // bytes, and what is left of them for nothing.
-        let paid = left.saturating_mul(RUN_STEP).saturating_add(RUN_STEP - 1);
-        // A stream that fits neither ends the run for the bound met first.
-        let over = |left: &mut u64| match paid < room {
-            true => {
-                *left = 0;
-                Over::Steps
-            }
-            false => Over::Bytes,
-        };
+        let (room, paid) = (self.most - self.held, paid(*left));
         let bytes = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
         let mut out = Vec::new();
         let key = match how {
@@ -223,7 +225,9 @@ impl Streams {
                             take(left, given / RUN_STEP)?;
                             return Ok(Err(Undecoded::Codec(error)));
                         }
-                        Err(_) if most < given || given == room => return Err(over(left)),
+                        Err(_) if most < given || given == room => {
+                            return Err(over(room, paid, left));
+                        }
                         Err(_) => given = room.min(given.saturating_mul(RUN_STEP)),
                     }
                 };
@@ -243,9 +247,7 @@ impl Streams {
                     }
                 };
                 // How much it gives is known once it gave it.
-                if given.len() as u64 > room.min(paid) {
-                    return Err(over(left));
-                }
+                self.fits(given.len(), left)?;
                 return Ok(Ok(self.keep(given, pos..limit, left)));
             }
             How::Rotate(_) => &[][..],
@@ -261,9 +263,7 @@ impl Streams {
             }
         };
         // A byte out for each byte in.
-        if raw.len() as u64 > room.min(paid) {
-            return Err(over(left));
-        }
+        self.fits(raw.len(), left)?;
         match how {
             How::Rotate(by) => {
                 let by = by.rem_euclid(8) as u32;
@@ -280,10 +280,101 @@ impl Streams {
         Ok(Ok(self.keep(out, pos..limit, left)))
     }
 
+    /// Makes a new stream of these parts, joined, and of what these turns
+    /// make of the whole, and gives its place in the list. What that costs
+    /// is taken from `left`, as [`Streams::decode`] does.
+    pub fn make(
+        &mut self,
+        input: &[u8],
+        parts: &[Part<'_>],
+        turns: &[Turn],
+        left: &mut u64,
+    ) -> Result<Result<usize, Unmade>, Over> {
+        take(left, 1)?;
+        let mut made = Vec::new();
+        let joined = self.join(input, parts, &mut made, left)?;
+        // What was joined is paid for, whether all of it was there or not.
+        *left -= made.len() as u64 / RUN_STEP;
+        if let Err(why) = joined {
+            return Ok(Err(why));
+        }
+        for turn in turns {
+            made = match turn.of(&made) {
+                Ok(turned) => turned,
+                Err(why) => return Ok(Err(why)),
+            };
+            self.fits(made.len(), left)?;
+            *left -= made.len() as u64 / RUN_STEP;
+        }
+        let start = self.next;
+        Ok(Ok(self.add(made, start..start)))
+    }
+
+    /// Adds the bytes of each part to `made`, as long as they fit and the
+    /// parts are bytes. How many they are is known before they are copied.
+    fn join(
+        &self,
+        input: &[u8],
+        parts: &[Part<'_>],
+        made: &mut Vec<u8>,
+        left: &mut u64,
+    ) -> Result<Result<(), Unmade>, Over> {
+        for part in parts {
+            let mut digits = [0; DIGITS];
+            let bytes = match self.part(input, *part, &mut digits) {
+                Ok(bytes) => bytes,
+                Err(why) => return Ok(Err(why)),
+            };
+            self.fits(made.len() + bytes.len(), left)?;
+            made.extend_from_slice(bytes);
+        }
+        Ok(Ok(()))
+    }
+
+    /// The bytes of a part, those of a number being written in `digits`.
+    fn part<'a>(
+        &'a self,
+        input: &'a [u8],
+        part: Part<'a>,
+        digits: &'a mut [u8; DIGITS],
+    ) -> Result<&'a [u8], Unmade> {
+        match part {
+            Part::Const(bytes) => Ok(bytes),
+            Part::At { pos, len } => {
+                // A number below zero is an address past every stream, and
+                // no bytes end before they start: both are nowhere.
+                let end = pos.wrapping_add(len);
+                let bytes = bytes_at(input, &self.list, pos as u64, end as u64);
+                bytes.ok_or(Unmade::Piece { pos, len })
+            }
+            Part::Byte(value) => {
+                digits[0] = u8::try_from(value).map_err(|_| Unmade::Byte(value))?;
+                Ok(&digits[..1])
+            }
+            Part::Decimal { value, signed } => Ok(decimal(value, signed, digits)),
+        }
+    }
+
+    /// Whether so many bytes fit in what the streams may still hold and in
+    /// what the steps left pay for: the run ends when they do not.
+    fn fits(&self, len: usize, left: &mut u64) -> Result<(), Over> {
+        let (room, paid) = (self.most - self.held, paid(*left));
+        match len as u64 <= room.min(paid) {
+            true => Ok(()),
+            false => Err(over(room, paid, left)),
+        }
+    }
+
     /// Keeps a stream that was decoded, takes the steps of what was
     /// written, which were left, and gives its place in the list.
     fn keep(&mut self, bytes: Vec<u8>, read: Range<u64>, left: &mut u64) -> usize {
         *left -= bytes.len() as u64 / RUN_STEP;
+        self.add(bytes, read)
+    }
+
+    /// Adds a stream, for which there is room, and gives its place in the
+    /// list.
+    fn add(&mut self, bytes: Vec<u8>, read: Range<u64>) -> usize {
         self.held += bytes.len() as u64;
         let start = self.next;
         self.next = start + bytes.len() as u64 + 1;
@@ -299,6 +390,24 @@ fn first_room(raw: usize) -> u64 {
     (raw as u64)
         .saturating_add(RUN_STEP)
         .saturating_mul(RUN_STEP)
+}
+
+/// How many bytes the steps left pay for: a step for each [`RUN_STEP`]
+/// whole bytes, and what is left of them for nothing.
+fn paid(left: u64) -> u64 {
+    left.saturating_mul(RUN_STEP).saturating_add(RUN_STEP - 1)
+}
+
+/// A stream that fits neither in the room there is nor in what is paid for
+/// ends the run for the bound it met first.
+fn over(room: u64, paid: u64, left: &mut u64) -> Over {
+    match paid < room {
+        true => {
+            *left = 0;
+            Over::Steps
+        }
+        false => Over::Bytes,
+    }
 }
 
 /// Takes `count` steps, or all there are when there are fewer, and then

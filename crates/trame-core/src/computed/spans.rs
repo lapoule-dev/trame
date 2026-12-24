@@ -83,12 +83,13 @@ impl<'r> Spans<'r> {
         crate::plan::bytes_at(self.input, &self.parsed.streams, start, end)
     }
 
-    /// The addresses of the bytes that those of a field were decoded from.
+    /// The addresses of the bytes that those of a field were decoded from:
+    /// nothing for bytes that were made, which were decoded from none.
     pub(super) fn decoded_from(&self, at: At) -> Option<Range<u64>> {
         let start = self.range(at).start;
         let mut streams = self.parsed.streams.iter().rev();
         let found = streams.find(|stream| stream.start <= start)?;
-        Some(found.read.clone())
+        (!found.is_made()).then(|| found.read.clone())
     }
 
     /// The fields that a structure or an array holds itself.
@@ -245,5 +246,48 @@ impl Source for Spans<'_> {
 
     fn spans(&self) -> Option<&Spans<'_>> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Library, Type};
+    use crate::plan::{Plan, Stream};
+
+    /// A field of bytes that were made says of no bytes that they were
+    /// decoded from them, and one of the input neither.
+    #[test]
+    fn made_bytes_were_decoded_from_none() {
+        let lowered = Lowered {
+            plan: Plan {
+                rules: Vec::new(),
+                fields: Vec::new(),
+            },
+            fields: Vec::new(),
+            enums: Vec::new(),
+            unread: Vec::new(),
+            why_unread: Vec::new(),
+        };
+        let stream = |start: u64, read| Stream {
+            start,
+            bytes: b"warp".to_vec(),
+            read,
+        };
+        let span = |start: u64| Span {
+            start,
+            end: start + 1,
+            field: 0,
+            inside: 0,
+        };
+        let parsed = Parsed {
+            end: 5,
+            spans: [1, 7, 12].map(span).to_vec(),
+            streams: vec![stream(6, 6..6), stream(11, 2..4)],
+        };
+        let known = Arc::new(Known::alone(&Library::alone(Type::default())));
+        let spans = Spans::new(&lowered, &parsed, b"abcde", known);
+        let from = [1, 2, 3].map(|at| spans.decoded_from(at));
+        assert_eq!(from, [None, None, Some(2..4)]);
     }
 }

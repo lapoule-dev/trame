@@ -644,6 +644,7 @@ fn calls(
         | Op::Prim { .. }
         | Op::Skip(_)
         | Op::Let { .. }
+        | Op::Make { .. }
         | Op::Check(_)
         | Op::End => {}
     }

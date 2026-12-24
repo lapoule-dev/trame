@@ -306,7 +306,7 @@ fn the_name_of_an_entry_covers_the_unit_and_all_that_made_the_code() {
 #[test]
 fn what_generated_code_reads_changes_with_its_version() {
     use crate::emit::Context;
-    let ever: [(u32, &[usize]); 6] = [
+    let ever: [(u32, &[usize]); 7] = [
         (
             1,
             &[
@@ -363,6 +363,15 @@ fn what_generated_code_reads_changes_with_its_version() {
                 0, 1, 5, 7, 11, 16, 20, 21, // a record
             ],
         ),
+        // What makes bytes, at the same place.
+        (
+            7,
+            &[
+                0, 8, 16, 24, 88, 32, 40, 48, 56, 64, 72, 80, 2136, // the context
+                0, 8, 16, 20, 24, // a span
+                0, 1, 5, 7, 11, 16, 20, 21, // a record
+            ],
+        ),
     ];
     let now = [
         offset_of!(Context, input),
@@ -376,6 +385,7 @@ fn what_generated_code_reads_changes_with_its_version() {
         offset_of!(Context, decode),
         offset_of!(Context, host),
         offset_of!(Context, remainder),
+        offset_of!(Context, make),
         size_of::<Context>(),
         offset_of!(Span, start),
         offset_of!(Span, end),
@@ -419,8 +429,8 @@ fn the_code_of_a_unit_changes_with_its_version() {
     assert_eq!(
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
-            7,
-            "90e1d371e1cf3dc1d756961be5a7e4161e935605921d03b75d0fae11ab0de838"
+            8,
+            "69661a145faeb476feef3ec5638b7b322c0040c47f2b7b926999d68cd56c3336"
         )
     );
 }

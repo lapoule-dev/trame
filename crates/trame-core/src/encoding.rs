@@ -175,6 +175,17 @@ impl Encoding {
         }
     }
 
+    /// Every encoding.
+    pub fn all() -> impl Iterator<Item = Encoding> {
+        names::all()
+    }
+
+    /// The first of its names. It is what stands for the encoding in keys
+    /// and in stored code, so it does not change.
+    pub fn name(self) -> &'static str {
+        names::first(self)
+    }
+
     /// The text that these bytes are, or nothing when they are not text in
     /// this encoding.
     pub fn decode(self, bytes: &[u8]) -> Option<String> {

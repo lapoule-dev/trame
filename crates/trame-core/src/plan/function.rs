@@ -323,6 +323,7 @@ impl Op {
             | Op::Skip(_)
             | Op::Call { .. }
             | Op::Let { .. }
+            | Op::Make { .. }
             | Op::Check(_)
             | Op::End => {}
         }

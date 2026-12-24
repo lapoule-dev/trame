@@ -20,11 +20,11 @@ const FLOAT: u8 = 2;
 const STR: u8 = 3;
 const BYTES: u8 = 4;
 
-fn count(out: &mut Vec<u8>, count: usize) {
+pub(crate) fn count(out: &mut Vec<u8>, count: usize) {
     out.extend_from_slice(&(count as u64).to_le_bytes());
 }
 
-fn chunk(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, bytes: &[u8]) {
     count(out, bytes.len());
     out.extend_from_slice(bytes);
 }
@@ -57,18 +57,18 @@ pub(crate) fn written(name: &str, args: &[Given]) -> Vec<u8> {
     out
 }
 
-fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
     let (taken, after) = rest.split_at_checked(len)?;
     *rest = after;
     Some(taken)
 }
 
-fn take_count(rest: &mut &[u8]) -> Option<usize> {
+pub(crate) fn take_count(rest: &mut &[u8]) -> Option<usize> {
     let count = u64::from_le_bytes(take(rest, 8)?.try_into().ok()?);
     usize::try_from(count).ok()
 }
 
-fn take_chunk<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn take_chunk<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let len = take_count(rest)?;
     take(rest, len)
 }

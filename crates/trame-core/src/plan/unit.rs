@@ -11,7 +11,7 @@
 //! The key of a unit is the hash of a fixed writing of it, below. Changing
 //! that writing changes every key: caches then start again from nothing.
 
-use super::{ByteSet, Decoder, Given, Num, NumOp, Op, Rule};
+use super::{ByteSet, Change, Decoder, Given, Make, Num, NumOp, Op, Piece, Rule};
 use crate::hash::Hash;
 use std::collections::HashMap;
 
@@ -267,6 +267,54 @@ impl Writing {
                     }
                 }
                 self.op(body);
+            }
+            Op::Make { make, pos, len } => {
+                self.tag(23);
+                self.make(make);
+                self.count(*pos);
+                self.count(*len);
+            }
+        }
+    }
+
+    fn make(&mut self, make: &Make) {
+        self.count(make.pieces.len());
+        for piece in &make.pieces {
+            match piece {
+                Piece::Const(bytes) => {
+                    self.tag(0);
+                    self.bytes(bytes);
+                }
+                Piece::At { pos, len } => {
+                    self.tag(1);
+                    self.num(pos);
+                    self.num(len);
+                }
+                Piece::Byte(value) => {
+                    self.tag(2);
+                    self.num(value);
+                }
+                Piece::Decimal { value, signed } => {
+                    self.tag(if *signed { 3 } else { 4 });
+                    self.num(value);
+                }
+            }
+        }
+        self.count(make.changes.len());
+        for change in &make.changes {
+            match change {
+                // An encoding is its name, which does not change.
+                Change::Encoding { from, to } => {
+                    self.tag(0);
+                    self.bytes(from.name().as_bytes());
+                    self.bytes(to.name().as_bytes());
+                }
+                Change::Reversed => self.tag(1),
+                Change::Between { from, to } => {
+                    self.tag(2);
+                    self.num(from);
+                    self.num(to);
+                }
             }
         }
     }
