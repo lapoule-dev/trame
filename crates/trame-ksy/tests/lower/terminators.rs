@@ -3,59 +3,32 @@
 //! by what a plan compares with a constant: both are asked on the same
 //! bytes.
 
-use trame_core::json::json;
-use trame_core::lower::{Cut, Ender, Lowered, Reading};
-use trame_core::plan;
-use trame_testing::inputs::words;
-use trame_testing::lowering::{described, lowered};
+use std::cell::Cell;
 
-/// The data a plan finds in these bytes.
-fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    assert_eq!(lowered.unread, Vec::<String>::new());
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
+use trame_core::lower::{Cut, Ender, Reading};
+use trame_testing::drawn::drawn;
+use trame_testing::lowering::{found, holds, lowered, places, reads};
+
+/// The value of bytes as Kaitai's test suite shows it: up to the first
+/// terminator, or without the padding when there is no terminator. The
+/// terminator is a byte, or a zero of `width` bytes at a place that is a
+/// number of times its width. Such a zero is never taken off as padding:
+/// it is what ends the string.
+pub(crate) fn value_of(
+    bytes: &[u8],
+    pad: Option<u8>,
+    ender: Option<(u8, bool)>,
+    width: usize,
+) -> Vec<u8> {
+    if let Some((ender, included)) = ender {
+        let mut units = bytes.chunks_exact(width);
+        if let Some(at) = units.position(|unit| unit.iter().all(|byte| *byte == ender)) {
+            return bytes[..(at + usize::from(included)) * width].to_vec();
+        }
     }
-}
-
-/// The fields a plan finds in these bytes, in the order they are read, as
-/// `field start..end, ...`; `no match` when it does not match.
-fn spans(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
-    };
-    let spans = parsed.spans.iter().map(|span| {
-        let name = &lowered.plan.fields[span.field as usize];
-        format!("{name} {}..{}", span.start, span.end)
-    });
-    spans.collect::<Vec<_>>().join(", ")
-}
-
-/// The data a description finds in these bytes.
-fn data(source: &str, input: &[u8]) -> String {
-    data_of(&lowered(source), input)
-}
-
-/// A field `x` with these keys, then a field `same` that is read only when
-/// `x` is this constant.
-fn compared(keys: &str, constant: &str) -> String {
-    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
-    described(&format!(
-        "seq:\n  - id: x\n{keys}  - id: same\n    size: 0\n    if: 'x == {constant}'\n"
-    ))
-}
-
-/// What `x` is in these bytes as the data gives it, and whether the plan
-/// finds it equal to the constant.
-fn value(keys: &str, input: &[u8], constant: &str) -> (String, bool) {
-    let data = data(&compared(keys, constant), input);
-    let rest = data
-        .strip_prefix("{\"x\":")
-        .unwrap_or_else(|| panic!("{keys}: {data}"));
-    match rest.strip_suffix(",\"same\":\"\"}") {
-        Some(value) => (value.to_string(), true),
-        None => (rest.strip_suffix('}').unwrap().to_string(), false),
-    }
+    let pad = pad.filter(|pad| width == 1 || *pad != 0);
+    let padding = bytes.iter().rev().take_while(|byte| Some(**byte) == pad);
+    bytes[..bytes.len() - padding.count()].to_vec()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -63,91 +36,140 @@ fn hex(bytes: &[u8]) -> String {
     format!("\"{digits}\"")
 }
 
-/// A list of bytes as an expression writes it.
-fn list(bytes: &[u8]) -> String {
-    format!("{bytes:?}")
+/// A string in UTF-16, the low byte first, as the data gives it, and as an
+/// expression writes it: whole code units over these bytes are always text.
+fn utf_16(bytes: &[u8]) -> (String, String) {
+    let units = bytes.chunks_exact(2);
+    let units: Vec<u16> = units
+        .map(|unit| unit[0] as u16 | (unit[1] as u16) << 8)
+        .collect();
+    let written = units.iter().map(|unit| format!("\\u{unit:04x}")).collect();
+    if bytes.len() % 2 == 1 {
+        let raw = format!("{{\"encoding\":\"UTF-16LE\",\"bytes\":{}}}", hex(bytes));
+        return (raw, written);
+    }
+    let text = String::from_utf16(&units).unwrap().replace('\0', "\\u0000");
+    (format!("\"{text}\""), written)
+}
+
+#[test]
+fn counted_bytes_are_cut_at_their_terminator_then_at_their_padding() {
+    let (cut, same) = (Cell::new(0), Cell::new(0));
+    drawn(700, 40, |c| {
+        let wide = c.one_in(2);
+        let letters: &[u8] = if wide { &[0x61, 0, 0x2b] } else { b"a. " };
+        let input: Vec<u8> = (0..c.below(7)).map(|_| c.pick(letters)).collect();
+        let pad = c.pick(&[None, Some(letters[1]), Some(letters[2])]);
+        let kept = c.one_in(2);
+        // A wide string always has its zero, bytes may have no terminator.
+        let ender = (wide || c.one_in(2)).then_some((letters[1], kept));
+        let width = if wide { 2 } else { 1 };
+        let value = value_of(&input, pad, ender, width);
+        // The value, or what is close to it.
+        let mut constant = value.clone();
+        match c.below(3) {
+            0 => {}
+            1 => constant = input.clone(),
+            _ => constant.extend(&letters[..width]),
+        }
+        let is_same = constant == value;
+        let mut keys = String::new();
+        if let Some(pad) = pad {
+            keys += &format!(", pad-right: {pad}");
+        }
+        let include = format!("include: {kept}");
+        let (x, written) = if wide {
+            keys += &format!(", type: strz, encoding: UTF-16LE, {include}");
+            let (x, _) = utf_16(&value);
+            (x, format!("\"{}\"", utf_16(&constant).1))
+        } else {
+            if let Some((ender, _)) = ender {
+                keys += &format!(", terminator: {ender}, {include}");
+            }
+            (hex(&value), format!("{constant:?}"))
+        };
+        // No bytes are compared with an empty list, which is not taken as
+        // bytes, and no text of a string ends inside a character.
+        if constant.len() % width == 1 || !wide && constant.is_empty() {
+            return;
+        }
+        let compared = format!("{{id: same, size: 0, if: 'x == {written}'}}");
+        let mut seq = format!("{{id: n, type: u1}}, {{id: x, size: n{keys}}}, {compared}");
+        let mut expected = format!("{{\"n\":{},\"x\":{x}", input.len());
+        if is_same {
+            expected += ",\"same\":\"\"";
+        }
+        let mut bytes = [&[input.len() as u8], &input[..]].concat();
+        let mut instances = String::new();
+        if !wide {
+            // A structure in counted bytes, and one up to the terminator
+            // read from the same place, are cut as bytes are.
+            seq += &format!(", {{id: s, type: run, size: n{keys}}}");
+            expected += &format!(",\"s\":{{\"all\":{x}}}");
+            bytes.extend(&input);
+            if let Some((ender, _)) = ender {
+                instances = format!(
+                    "instances: {{again: {{pos: 0, io: whole._io, type: run, \
+                     terminator: {ender}, {include}, eos-error: false}}}}, "
+                );
+                seq += ", {id: whole, type: run, size: n}";
+                let unpadded = value_of(&input, None, Some((ender, kept)), 1);
+                expected += &format!(",\"whole\":{{\"all\":{}}}", hex(&input));
+                expected += &format!(",\"again\":{{\"all\":{}}}", hex(&unpadded));
+                bytes.extend(&input);
+            }
+        }
+        expected.push('}');
+        let source = format!(
+            "{{meta: {{id: t}}, seq: [{seq}], {instances}\
+             types: {{run: {{seq: [{{id: all, size-eos: true}}]}}}}}}"
+        );
+        assert_eq!(
+            found(&lowered(&source), &bytes),
+            expected,
+            "{source} {bytes:?}"
+        );
+        cut.set(cut.get() + usize::from(value.len() < input.len()));
+        same.set(same.get() + usize::from(is_same));
+    });
+    assert!(cut.get() > 100 && same.get() > 100, "{cut:?} {same:?}");
 }
 
 #[test]
 fn the_terminator_is_looked_for_before_the_padding() {
-    // Each line: the keys of six bytes, the bytes, their value.
-    let cases: [(&str, &[u8], &[u8]); 16] = [
-        // Padding alone is taken off the end, and only there.
-        ("pad-right: 0x2e", b"ab....", b"ab"),
-        ("pad-right: 0x2e", b"a.b...", b"a.b"),
-        ("pad-right: 0x2e", b"......", b""),
-        // A terminator alone ends the value at its first place.
-        ("terminator: 0x2e", b"ab.c.d", b"ab"),
-        ("terminator: 0x2e\ninclude: true", b"ab.c.d", b"ab."),
-        ("terminator: 0x2e", b"abcdef", b"abcdef"),
-        // The same byte for both. The terminator is found among all the
-        // bytes, the padding included: when it is part of the value, the
-        // value ends with it.
-        ("terminator: 0x2e\npad-right: 0x2e", b"ab....", b"ab"),
-        (
-            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
-            b"ab....",
-            b"ab.",
-        ),
-        (
-            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
-            b"......",
-            b".",
-        ),
-        (
-            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
-            b"a.b...",
-            b"a.",
-        ),
-        (
-            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
-            b"abcdef",
-            b"abcdef",
-        ),
-        // Different bytes. Padding before the terminator stays, and what
-        // follows the terminator is not looked at.
-        ("terminator: 0x3b\npad-right: 0x2e", b"ab..;.", b"ab.."),
-        (
-            "terminator: 0x3b\ninclude: true\npad-right: 0x2e",
-            b"ab..;.",
-            b"ab..;",
-        ),
-        ("terminator: 0x3b\npad-right: 0x2e", b"ab;c..", b"ab"),
-        // No terminator: the padding is taken off.
-        ("terminator: 0x3b\npad-right: 0x2e", b"ab....", b"ab"),
-        (
-            "terminator: 0x3b\ninclude: true\npad-right: 0x2e",
-            b"ab.c..",
-            b"ab.c",
-        ),
-    ];
-    for (keys, input, expected) in cases {
-        // Bytes, and the same bytes as a string: the data and the plan
-        // give one value.
-        let bytes = format!("size: 6\n{keys}");
-        let other = [expected, b"."].concat();
-        // An empty list is not taken as bytes: no bytes are compared with it.
-        if !expected.is_empty() {
-            let found = value(&bytes, input, &list(expected));
-            assert_eq!(found, (hex(expected), true), "{keys} {input:?}");
-        }
-        // And it is no other constant.
-        let found = value(&bytes, input, &list(&other));
-        assert_eq!(found, (hex(expected), false), "{keys} {input:?}");
-        // Nor what it starts with.
-        if let [start @ .., _] = expected
-            && !start.is_empty()
-        {
-            let found = value(&bytes, input, &list(start));
-            assert_eq!(found, (hex(expected), false), "{keys} {input:?}");
-        }
-        let text = String::from_utf8(expected.to_vec()).unwrap();
-        let string = format!("type: str\n{bytes}");
-        let found = value(&string, input, &format!("\"{text}\""));
-        assert_eq!(found, (format!("\"{text}\""), true), "{keys} {input:?}");
-        let found = value(&string, input, &format!("\"{text}.\""));
-        assert_eq!(found, (format!("\"{text}\""), false), "{keys} {input:?}");
-    }
+    let bytes = "
+        # Padding alone is taken off the end, and only there.
+        pad-right: 0x2e => 'a.b...' => {'x':'a.b'}
+        => '......' => {'x':''}
+        # A terminator alone ends the value at its first place.
+        terminator: 0x2e => 'ab.c.d' => {'x':'ab'}
+        => 'abcdef' => {'x':'abcdef'}
+        terminator: 0x2e, include: true => 'ab.c.d' => {'x':'ab.'}
+        # The same byte for both. The terminator is found among all the bytes, the padding included.
+        terminator: 0x2e, include: true, pad-right: 0x2e => 'ab....' => {'x':'ab.'}
+        => '......' => {'x':'.'}
+        # Padding before the terminator stays, and what follows the terminator is not looked at.
+        terminator: 0x3b, pad-right: 0x2e => 'ab..;.' => {'x':'ab..'}
+        => 'ab;c..' => {'x':'ab'}
+        => 'ab.c..' => {'x':'ab.c'}
+    ";
+    // As a string, then as the bytes of a structure.
+    let expected = |value: &dyn Fn(&str) -> String| {
+        let line = |line: &str| match line.split_once("{'x':'") {
+            Some((cells, read)) => format!("{cells}{}", value(read.trim_end_matches("'}"))),
+            None => line.to_string(),
+        };
+        bytes.lines().map(line).collect::<Vec<_>>().join("\n")
+    };
+    reads(
+        "{meta: {id: t}, seq: [{id: x, type: str, encoding: ASCII, size: 6, $}]}",
+        &expected(&|read| format!("{{\"x\":\"{read}\"}}")),
+    );
+    // The field is the bytes counted, whatever their value is.
+    places(
+        "{meta: {id: t}, seq: [{id: x, type: run, size: 6, $}], types: {run: {seq: [{id: all, size-eos: true}]}}}",
+        &expected(&|read| format!("6: t/x 0..6, t::run/all 0..{}", read.len())),
+    );
 }
 
 #[test]
@@ -155,907 +177,380 @@ fn what_follows_the_bytes_counted_does_not_depend_on_the_terminator() {
     // In counted bytes a terminator is always passed over, and a stream
     // that ends before one is no error: `consume` and `eos-error` change
     // neither the value nor where the next field starts.
-    let cut = |keys: &str| {
-        let source = described(&format!(
-            "seq:\n  - id: x\n    size: 4\n    terminator: 0x2e\n    pad-right: 0x20\n{keys}  - id: next\n    type: u1\n"
-        ));
-        let lowered = lowered(&source);
-        let found = [b"a.b ", b"ab  ", b"abcd", b"...."].map(|input: &[u8; 4]| {
-            let input = [&input[..], &[7]].concat();
-            data_of(&lowered, &input)
-        });
-        (lowered.fields[0].reading.clone(), found)
-    };
-    let plain = cut("");
-    let expected = Reading::Bytes(Cut {
-        pad: Some(0x20),
-        terminator: Some(Ender {
-            byte: 0x2e,
-            width: 1,
-            included: false,
-        }),
-    });
-    assert_eq!(plain.0, expected);
-    let values = ["61", "6162", "61626364", ""];
-    assert_eq!(
-        plain.1,
-        values.map(|value| format!("{{\"x\":\"{value}\",\"next\":7}}"))
-    );
+    let source = "{meta: {id: t}, seq: [{id: x, size: 4, terminator: 0x2e, pad-right: 0x20$}, {id: next, type: u1}]}";
     for keys in [
-        "    consume: false\n",
-        "    eos-error: false\n",
-        "    consume: false\n    eos-error: false\n",
+        "",
+        ", consume: false",
+        ", eos-error: false",
+        ", consume: false, eos-error: false",
     ] {
-        assert_eq!(cut(keys), plain, "{keys}");
+        reads(
+            &source.replace('$', keys),
+            r#"
+            'a.b ' 07 => {"x":"61","next":7}
+            'ab  ' 07 => {"x":"6162","next":7}
+            'abcd' 07 => {"x":"61626364","next":7}
+            '....' 07 => {"x":"","next":7}
+            "#,
+        );
+        let expected = cut(Some(0x20), ender(0x2e, 1, false));
+        let lowered = lowered(&source.replace('$', keys));
+        assert_eq!(lowered.fields[0].reading, Reading::Bytes(expected));
     }
-    let kept = cut("    include: true\n    consume: false\n    eos-error: false\n");
-    let values = ["612e", "6162", "61626364", "2e"];
-    assert_eq!(
-        kept.1,
-        values.map(|value| format!("{{\"x\":\"{value}\",\"next\":7}}"))
+    reads(
+        &source.replace('$', ", include: true, consume: false, eos-error: false"),
+        r#"
+        'a.b ' 07 => {"x":"612e","next":7}
+        '....' 07 => {"x":"2e","next":7}
+        "#,
     );
 }
 
-/// The value of bytes as Kaitai's test suite shows it: up to the first
-/// terminator, or without the padding when there is no terminator.
-fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8> {
-    if let Some((ender, included)) = ender
-        && let Some(at) = bytes.iter().position(|byte| *byte == ender)
-    {
-        return bytes[..at + usize::from(included)].to_vec();
-    }
-    let padding = bytes.iter().rev().take_while(|byte| Some(**byte) == pad);
-    bytes[..bytes.len() - padding.count()].to_vec()
+fn cut(pad: Option<u8>, terminator: Option<Ender>) -> Cut {
+    Cut { pad, terminator }
 }
 
-#[test]
-fn the_data_and_the_plan_give_one_value_whatever_the_bytes() {
-    let letters = *b"a. ";
-    let constants = words(&letters, 3)[1..].to_vec();
-    let inputs = words(&letters, 4);
-    assert_eq!((constants.len(), inputs.len()), (39, 121));
-    for pad in [None, Some(b'.'), Some(b' ')] {
-        for ender in [None, Some((b'.', false)), Some((b'.', true))] {
-            // `x`, then a structure whose one field is named after the
-            // constant that `x` is.
-            let mut source =
-                described("seq:\n  - id: len\n    type: u1\n  - id: x\n    size: len\n");
-            if let Some(pad) = pad {
-                source.push_str(&format!("    pad-right: {pad}\n"));
-            }
-            if let Some((ender, include)) = ender {
-                source.push_str(&format!(
-                    "    terminator: {ender}\n    include: {include}\n"
-                ));
-            }
-            source.push_str("  - id: is\n    type:\n      switch-on: x\n      cases:\n");
-            for (at, constant) in constants.iter().enumerate() {
-                source.push_str(&format!("        '{constant:?}': c{at}\n"));
-            }
-            source.push_str("types:\n");
-            for at in 0..constants.len() {
-                source.push_str(&format!(
-                    "  c{at}:\n    seq:\n      - id: c{at}\n        size: 0\n"
-                ));
-            }
-            let lowered = lowered(&source);
-            for input in &inputs {
-                let value = value_of(input, pad, ender);
-                let mut expected = format!("{{\"len\":{},\"x\":{}", input.len(), hex(&value));
-                if let Some(at) = constants.iter().position(|constant| *constant == value) {
-                    expected.push_str(&format!(",\"is\":{{\"c{at}\":\"\"}}"));
-                }
-                expected.push('}');
-                let bytes = [&[input.len() as u8], &input[..], b"rest"].concat();
-                let found = data_of(&lowered, &bytes);
-                assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
-            }
-        }
-    }
+fn ender(byte: u8, width: usize, included: bool) -> Option<Ender> {
+    let width = width.try_into().unwrap();
+    Some(Ender {
+        byte,
+        width,
+        included,
+    })
 }
 
-/// Text in UTF-16, the low byte of each code unit first.
-fn utf16(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
-
-/// A string `s` with these keys, then what is left of the stream.
-fn ended(keys: &str) -> String {
-    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
-    described(&format!(
-        "seq:\n  - id: s\n{keys}  - id: rest\n    size-eos: true\n"
-    ))
-}
+/// A field `s`, then what is left of the stream.
+const ENDED: &str = "
+meta: {id: t}
+seq: [{id: s, $}, {id: rest, size-eos: true}]
+types:
+  # Takes all of its stream, two bytes of it, or says what its stream is.
+  run: {seq: [{id: all, size-eos: true}]}
+  pair: {seq: [{id: a, type: u1}, {id: b, type: u1}]}
+  framed:
+    seq:
+      - {id: len, type: u1}
+      - {id: body, size: _io.size - 2}
+      - {id: at, size: 0, if: _io.pos == len}
+      - {id: last, type: u1}
+    instances: {first: {pos: 0, type: u1}}
+";
 
 #[test]
 fn a_string_in_utf_16_ends_at_a_zero_of_two_bytes_at_an_even_place() {
     // "a", U+0200, "b": the high byte of "a" and the low byte of U+0200
-    // are two zero bytes side by side, at an odd place.
-    let text = utf16("a\u{200}b");
-    assert_eq!(text, [0x61, 0, 0, 2, 0x62, 0]);
-    let input = [&text[..], &[0, 0, 0x63, 0]].concat();
-    let strz = "type: strz\nencoding: UTF-16LE";
-    let source = ended(strz);
-    let found = lowered(&source);
-    // The field is the value: the terminator comes after it, and is
-    // passed over whole.
-    assert_eq!(spans(&found, &input), "t/s 0..6, t/rest 8..10");
-    assert_eq!(data_of(&found, &input), r#"{"s":"aȀb","rest":"6300"}"#);
-    // The terminator written out is one byte: the first that is zero.
-    let written = ended("type: str\nterminator: 0\nencoding: utf-16le");
-    let expected = r#"{"s":{"encoding":"utf-16le","bytes":"61"},"rest":"0002620000006300"}"#;
-    assert_eq!(data(&written, &input), expected);
-    // Left for the next field, or part of the value.
-    let left = ended(&format!("{strz}\nconsume: false"));
-    assert_eq!(spans(&lowered(&left), &input), "t/s 0..6, t/rest 6..10");
-    assert_eq!(data(&left, &input), r#"{"s":"aȀb","rest":"00006300"}"#);
-    let kept = ended(&format!("{strz}\ninclude: true"));
-    assert_eq!(spans(&lowered(&kept), &input), "t/s 0..8, t/rest 8..10");
-    assert_eq!(data(&kept, &input), r#"{"s":"aȀb\u0000","rest":"6300"}"#);
-    // An empty string is its terminator alone.
-    assert_eq!(data(&source, &[0, 0, 7]), r#"{"s":"","rest":"07"}"#);
-
-    // No zero of two bytes at an even place: the stream ends first, which
-    // is an error unless the description says otherwise.
-    let unended: [&[u8]; 4] = [&text, &text[..5], &[0x61, 0, 0], &[]];
-    for input in unended {
-        assert_eq!(data(&source, input), "no match", "{input:?}");
-        assert_eq!(data(&left, input), "no match", "{input:?}");
-        assert_eq!(data(&kept, input), "no match", "{input:?}");
-    }
-    let open = ended(&format!("{strz}\neos-error: false"));
-    assert_eq!(data(&open, &input), r#"{"s":"aȀb","rest":"6300"}"#);
-    assert_eq!(data(&open, &text), r#"{"s":"aȀb","rest":""}"#);
-    assert_eq!(data(&open, &[]), r#"{"s":"","rest":""}"#);
-    // A stream that ends inside a code unit: the value is all of it, which
-    // is not text.
-    let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}"#;
-    assert_eq!(data(&open, &text[..5]), odd);
-    assert_eq!(spans(&lowered(&open), &text[..5]), "t/s 0..5, t/rest 5..5");
-    let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"610000"},"rest":""}"#;
-    assert_eq!(data(&open, &[0x61, 0, 0]), odd);
-    for keys in ["consume: false", "include: true"] {
-        let open = ended(&format!("{strz}\neos-error: false\n{keys}"));
-        assert_eq!(data(&open, &text), r#"{"s":"aȀb","rest":""}"#, "{keys}");
-        let odd = r#"{"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}"#;
-        assert_eq!(data(&open, &text[..5]), odd, "{keys}");
-    }
-    let open = ended(&format!("{strz}\neos-error: false\nconsume: false"));
-    assert_eq!(data(&open, &input), r#"{"s":"aȀb","rest":"00006300"}"#);
-    let open = ended(&format!("{strz}\neos-error: false\ninclude: true"));
-    assert_eq!(data(&open, &input), r#"{"s":"aȀb\u0000","rest":"6300"}"#);
-
-    // The high byte first: the zero bytes of U+0200 and of "b" are side by
-    // side at an odd place.
-    let big = [0, 0x61, 2, 0, 0, 0x62, 0, 0, 0, 0x63];
-    let source = ended("type: strz\nencoding: UTF-16BE");
-    assert_eq!(data(&source, &big), r#"{"s":"aȀb","rest":"0063"}"#);
+    // are two zero bytes side by side, at an odd place. The field is the
+    // value: the terminator comes after it, and is passed over whole.
+    places(
+        ENDED,
+        "
+        type: strz, encoding: UTF-16LE => 6100 0002 6200 0000 6300 => 10: t/s 0..6, t/rest 8..10
+        type: strz, encoding: UTF-16LE, consume: false => 6100 0002 6200 0000 6300 => 10: t/s 0..6, t/rest 6..10
+        type: strz, encoding: UTF-16LE, include: true => 6100 0002 6200 0000 6300 => 10: t/s 0..8, t/rest 8..10
+        type: strz, encoding: UTF-16LE, include: true, consume: false => 6100 0002 0000 07 => 7: t/s 0..6, t/rest 4..7
+        ",
+    );
+    reads(
+        ENDED,
+        r#"
+        type: strz, encoding: UTF-16LE => 6100 0002 6200 0000 6300 => {"s":"aȀb","rest":"6300"}
+        # An empty string is its terminator alone.
+        => 0000 07 => {"s":"","rest":"07"}
+        # No zero of two bytes at an even place: the stream ends first, which is an error unless the description says otherwise.
+        => 6100 0002 6200 => no match
+        => 6100 0002 62 => no match
+        => 610000 => no match
+        => => no match
+        type: strz, encoding: UTF-16LE, consume: false => 6100 0002 6200 0000 6300 => {"s":"aȀb","rest":"00006300"}
+        => 6100 0002 6200 => no match
+        => => no match
+        type: strz, encoding: UTF-16LE, include: true => 6100 0002 6200 0000 6300 => {"s":"aȀb\u0000","rest":"6300"}
+        => 6100 0002 6200 => no match
+        type: strz, encoding: UTF-16LE, eos-error: false => 6100 0002 6200 0000 6300 => {"s":"aȀb","rest":"6300"}
+        => 6100 0002 6200 => {"s":"aȀb","rest":""}
+        => => {"s":"","rest":""}
+        # A stream that ends inside a code unit: the value is all of it, which is not text.
+        => 6100 0002 62 => {"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}
+        => 610000 => {"s":{"encoding":"UTF-16LE","bytes":"610000"},"rest":""}
+        type: strz, encoding: UTF-16LE, eos-error: false, consume: false => 6100 0002 6200 => {"s":"aȀb","rest":""}
+        => 6100 0002 62 => {"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}
+        => 6100 0002 6200 0000 6300 => {"s":"aȀb","rest":"00006300"}
+        type: strz, encoding: UTF-16LE, eos-error: false, include: true => 6100 0002 6200 => {"s":"aȀb","rest":""}
+        => 6100 0002 62 => {"s":{"encoding":"UTF-16LE","bytes":"6100000262"},"rest":""}
+        => 6100 0002 6200 0000 6300 => {"s":"aȀb\u0000","rest":"6300"}
+        # The high byte first: the zero bytes of U+0200 and of "b" are side by side at an odd place.
+        type: strz, encoding: UTF-16BE => 0061 0200 0062 0000 0063 => {"s":"aȀb","rest":"0063"}
+        "#,
+    );
 }
 
 #[test]
 fn only_the_zero_of_a_wide_string_is_wide() {
-    // Four bytes in UTF-32: "a", then U+10000, whose two low bytes are
-    // zero.
-    let input = [0x61, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7];
-    let source = ended("type: strz\nencoding: UTF-32LE");
-    let expected = "{\"s\":\"a\u{10000}\",\"rest\":\"07\"}";
-    assert_eq!(data(&source, &input), expected);
-    assert_eq!(data(&source, &input[..11]), "no match");
-    let source = ended("type: strz\nencoding: UTF-32BE\ninclude: true");
-    let input = [0, 0, 0, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 7];
-    let expected = "{\"s\":\"a\u{10000}\\u0000\",\"rest\":\"07\"}";
-    assert_eq!(data(&source, &input), expected);
-
-    // A terminator that is not zero is one byte, wherever it stands.
-    let line = ended("type: str\nterminator: 0x0a\nencoding: UTF-16LE");
-    let input = [0x61, 0, 0x0a, 0, 0x62, 0];
-    assert_eq!(data(&line, &input), r#"{"s":"a","rest":"006200"}"#);
-    let input = [0x61, 0x0a, 0x0a, 0];
-    let expected = r#"{"s":{"encoding":"UTF-16LE","bytes":"61"},"rest":"0a00"}"#;
-    assert_eq!(data(&line, &input), expected);
-    // A zero ends bytes, and a string in an encoding of single bytes,
-    // wherever it stands.
-    let input = [0x61, 0, 0, 2];
-    assert_eq!(
-        data(&ended("terminator: 0"), &input),
-        r#"{"s":"61","rest":"0002"}"#
+    reads(
+        ENDED,
+        "
+        # Four bytes in UTF-32: `a`, then U+10000, whose two low bytes are zero.
+        type: strz, encoding: UTF-32LE => 61000000 00000100 00000000 07 => {\"s\":\"a\u{10000}\",\"rest\":\"07\"}
+        => 61000000 00000100 000000 => no match
+        type: strz, encoding: UTF-32BE, include: true => 00000061 00010000 00000000 07
+            => {\"s\":\"a\u{10000}\\u0000\",\"rest\":\"07\"}
+        ",
     );
-    for encoding in ["ASCII", "UTF-8", "ISO-8859-1", "UTF-16"] {
-        let source = ended(&format!("type: strz\nencoding: {encoding}"));
-        let found = data(&source, &input);
-        assert!(found.ends_with(r#","rest":"0002"}"#), "{encoding}: {found}");
-    }
+    reads(
+        ENDED,
+        r#"
+        # A terminator that is written out is one byte, wherever it stands.
+        type: str, terminator: 0, encoding: utf-16le => 6100 0002 => {"s":{"encoding":"utf-16le","bytes":"61"},"rest":"0002"}
+        type: str, terminator: 0x0a, encoding: UTF-16LE => 6100 0a00 6200 => {"s":"a","rest":"006200"}
+        => 610a 0a00 => {"s":{"encoding":"UTF-16LE","bytes":"61"},"rest":"0a00"}
+        # A zero ends bytes, and a string in an encoding of single bytes, wherever it stands.
+        terminator: 0 => 6100 0002 => {"s":"61","rest":"0002"}
+        type: strz, encoding: ASCII => 6100 0002 => {"s":"a","rest":"0002"}
+        type: strz, encoding: UTF-8 => 6100 0002 => {"s":"a","rest":"0002"}
+        type: strz, encoding: ISO-8859-1 => 6100 0002 => {"s":"a","rest":"0002"}
+        type: strz, encoding: UTF-16 => 6100 0002 => {"s":{"encoding":"UTF-16","bytes":"61"},"rest":"0002"}
+        "#,
+    );
     // The encoding of the type is that of a string that names none.
-    let source = "meta:\n  id: t\n  encoding: UTF-16LE\nseq:\n  - id: s\n    type: strz\n  \
-        - id: rest\n    size-eos: true\n";
-    let input = [0x61, 0, 0, 2, 0, 0, 7];
-    assert_eq!(data(source, &input), r#"{"s":"aȀ","rest":"07"}"#);
-    // What a field of a wide string is, for the data.
-    let wide = |keys: &str| {
-        let source = ended(&format!("type: strz\nsize: 4\n{keys}"));
-        match &lowered(&source).fields[0].reading {
-            Reading::Text { cut, .. } => *cut,
-            other => panic!("{other:?}"),
-        }
-    };
-    let ender = |width, included| {
-        Some(Ender {
-            byte: 0,
-            width,
-            included,
-        })
-    };
-    let cut = |pad, terminator| Cut { pad, terminator };
-    assert_eq!(wide("encoding: ASCII"), cut(None, ender(1, false)));
-    assert_eq!(wide("encoding: utf-16be"), cut(None, ender(2, false)));
-    assert_eq!(
-        wide("encoding: UTF-32LE\ninclude: true\npad-right: 0x2b"),
-        cut(Some(0x2b), ender(4, true))
+    reads(
+        "{meta: {id: t, encoding: UTF-16LE}, seq: [{id: s, type: strz}, {id: rest, size-eos: true}]}",
+        r#"6100 0002 0000 07 => {"s":"aȀ","rest":"07"}"#,
     );
-    let other = Some(Ender {
-        byte: 0x0a,
-        width: 1,
-        included: false,
-    });
-    let source = ended("type: str\nsize: 4\nterminator: 0x0a\nencoding: UTF-16LE");
-    let expected = Reading::Text {
-        encoding: Some("UTF-16LE".into()),
-        cut: cut(None, other),
-    };
-    assert_eq!(lowered(&source).fields[0].reading, expected);
-}
-
-#[test]
-fn a_wide_string_in_counted_bytes_is_cut_at_its_zero_then_at_its_padding() {
-    let sized =
-        |size: usize, keys: &str| format!("type: strz\nencoding: UTF-16LE\nsize: {size}\n{keys}");
-    // Each line: the keys, the bytes, the value as the data gives it, a
-    // constant, and whether the value is that constant.
-    let raw = |hex: &str| format!("{{\"encoding\":\"UTF-16LE\",\"bytes\":\"{hex}\"}}");
-    let text = |text: &str| format!("\"{text}\"");
-    let cases: [(String, &[u8], String, &str, bool); 12] = [
-        // The zero at an odd place is none: the one at 6 ends the value.
+    // What a field of a wide string is, for the data.
+    for (keys, expected) in [
+        ("type: strz, encoding: ASCII", cut(None, ender(0, 1, false))),
         (
-            sized(10, ""),
-            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
-            text("cȀd"),
-            "cȀd",
-            true,
+            "type: strz, encoding: utf-16be",
+            cut(None, ender(0, 2, false)),
         ),
         (
-            sized(10, "include: true"),
-            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
-            text("cȀd\\u0000"),
-            "cȀd\\u0000",
-            true,
+            "type: strz, encoding: UTF-32LE, include: true, pad-right: 0x2b",
+            cut(Some(0x2b), ender(0, 4, true)),
         ),
         (
-            sized(10, "include: true"),
-            &[0x63, 0, 0, 2, 0x64, 0, 0, 0, 0xc0, 0xd8],
-            text("cȀd\\u0000"),
-            "cȀd",
-            false,
+            "type: str, terminator: 0x0a, encoding: UTF-16LE",
+            cut(None, ender(0x0a, 1, false)),
         ),
-        // No zero in nine bytes: the padding is taken off.
-        (
-            sized(9, "pad-right: 0x2b"),
-            &[0x65, 0, 0, 2, 0x66, 0, 0x2b, 0x2b, 0x2b],
-            text("eȀf"),
-            "eȀf",
-            true,
-        ),
-        // A zero before the padding: the padding is not looked at.
-        (
-            sized(8, "pad-right: 0x2b"),
-            &[0x65, 0, 0x2b, 0, 0, 0, 0x2b, 0x2b],
-            text("e+"),
-            "e+",
-            true,
-        ),
-        (
-            sized(8, "pad-right: 0x2b"),
-            &[0x65, 0, 0x2b, 0x2b, 0, 0, 0x2b, 0x2b],
-            text("e\u{2b2b}"),
-            "e",
-            false,
-        ),
-        // Padding of zeros: two of them at an even place are a terminator.
-        (
-            sized(4, "pad-right: 0"),
-            &[0x61, 0, 0, 0],
-            text("a"),
-            "a",
-            true,
-        ),
-        (
-            sized(6, "pad-right: 0"),
-            &[0x61, 0, 0, 0, 0, 0],
-            text("a"),
-            "a",
-            true,
-        ),
-        (
-            sized(6, "pad-right: 0\ninclude: true"),
-            &[0x61, 0, 0, 0, 0, 0],
-            text("a\\u0000"),
-            "a\\u0000",
-            true,
-        ),
-        // One of them is none, and is not taken off as padding: it may be
-        // the zero byte of the last character.
-        (
-            sized(3, "pad-right: 0"),
-            &[0x61, 0, 0],
-            raw("610000"),
-            "a",
-            false,
-        ),
-        (sized(2, "pad-right: 0"), &[0x61, 0], text("a"), "a", true),
-        (
-            sized(3, "pad-right: 0"),
-            &[0x61, 0x61, 0],
-            raw("616100"),
-            "\u{6161}",
-            false,
-        ),
-    ];
-    for (keys, input, expected, constant, same) in cases {
-        let found = value(&keys, input, &format!("\"{constant}\""));
-        assert_eq!(found, (expected, same), "{keys} {input:?}");
-    }
-}
-
-/// The value of a string whose terminator is a zero of `width` bytes, as
-/// Kaitai's test suite shows it. Zeros are not taken off as padding: they
-/// are what ends the string.
-fn wide_value_of(bytes: &[u8], pad: Option<u8>, included: bool, width: usize) -> Vec<u8> {
-    let mut at = 0;
-    while at + width <= bytes.len() {
-        if bytes[at..at + width].iter().all(|byte| *byte == 0) {
-            return bytes[..at + usize::from(included) * width].to_vec();
-        }
-        at += width;
-    }
-    let pad = pad.filter(|pad| *pad != 0);
-    let padding = bytes.iter().rev().take_while(|byte| Some(**byte) == pad);
-    bytes[..bytes.len() - padding.count()].to_vec()
-}
-
-#[test]
-fn the_data_and_the_plan_give_one_value_of_a_wide_string_whatever_the_bytes() {
-    let letters = [0x61, 0, 0x2b];
-    // Every string of one or two code units over these bytes.
-    let units = words(&letters, 2)[4..].to_vec();
-    let mut constants = units.clone();
-    for first in &units {
-        constants.extend(units.iter().map(|next| [&first[..], &next[..]].concat()));
-    }
-    let inputs = words(&letters, 6);
-    assert_eq!((constants.len(), inputs.len()), (90, 1093));
-    let escaped = |bytes: &[u8]| -> String {
-        let (units, _) = bytes.as_chunks::<2>();
-        let unit = |unit: &[u8; 2]| format!("\\u{:04x}", u16::from_le_bytes(*unit));
-        units.iter().map(unit).collect()
-    };
-    for pad in [None, Some(0x2b), Some(0)] {
-        for included in [false, true] {
-            let mut source = described(
-                "seq:\n  - id: len\n    type: u1\n  - id: x\n    type: strz\n    encoding: UTF-16LE\n    size: len\n",
-            );
-            if let Some(pad) = pad {
-                source.push_str(&format!("    pad-right: {pad}\n"));
-            }
-            source.push_str(&format!("    include: {included}\n"));
-            source.push_str("  - id: is\n    type:\n      switch-on: x\n      cases:\n");
-            for (at, constant) in constants.iter().enumerate() {
-                source.push_str(&format!("        '\"{}\"': c{at}\n", escaped(constant)));
-            }
-            source.push_str("types:\n");
-            for at in 0..constants.len() {
-                source.push_str(&format!(
-                    "  c{at}:\n    seq:\n      - id: c{at}\n        size: 0\n"
-                ));
-            }
-            let lowered = lowered(&source);
-            for input in &inputs {
-                let value = wide_value_of(input, pad, included, 2);
-                // Whole code units over these bytes are always text.
-                let x = match value.len() % 2 {
-                    0 => {
-                        let (units, _) = value.as_chunks::<2>();
-                        let text: String =
-                            char::decode_utf16(units.iter().map(|unit| u16::from_le_bytes(*unit)))
-                                .map(|c| match c.unwrap() {
-                                    '\0' => "\\u0000".to_string(),
-                                    c => c.to_string(),
-                                })
-                                .collect();
-                        format!("\"{text}\"")
-                    }
-                    _ => format!("{{\"encoding\":\"UTF-16LE\",\"bytes\":{}}}", hex(&value)),
-                };
-                let mut expected = format!("{{\"len\":{},\"x\":{x}", input.len());
-                if let Some(at) = constants.iter().position(|constant| *constant == value) {
-                    expected.push_str(&format!(",\"is\":{{\"c{at}\":\"\"}}"));
-                }
-                expected.push('}');
-                let bytes = [&[input.len() as u8], &input[..], b"rest"].concat();
-                let found = data_of(&lowered, &bytes);
-                assert_eq!(found, expected, "{input:?} {pad:?} {included}");
-            }
-        }
+    ] {
+        let lowered = lowered(&ENDED.replace('$', &format!("size: 4, {keys}")));
+        let Reading::Text { cut, .. } = &lowered.fields[0].reading else {
+            panic!("{:?}", lowered.fields[0]);
+        };
+        assert_eq!(*cut, expected, "{keys}");
     }
 }
 
 #[test]
 fn a_wide_string_up_to_its_zero_is_compared_with_a_constant() {
-    let is = |keys: &str, constant: &str, input: &[u8]| {
-        let keys = format!("type: strz\n{keys}");
-        value(&keys, input, &format!("\"{constant}\"")).1
-    };
-    let little = [0x61, 0, 0, 2, 0, 0, 0x62, 0];
-    assert!(is("encoding: UTF-16LE", "aȀ", &little));
-    assert!(!is("encoding: UTF-16LE", "a", &little));
-    assert!(!is("encoding: UTF-16LE", "aȀb", &little));
-    assert!(!is("encoding: UTF-16LE", "aȀ\\u0000", &little));
-    assert!(is(
-        "encoding: UTF-16LE\ninclude: true",
-        "aȀ\\u0000",
-        &little
-    ));
-    assert!(!is("encoding: UTF-16LE\ninclude: true", "aȀ", &little));
-    assert!(is("encoding: UTF-16LE\nconsume: false", "aȀ", &little));
-    let big = [0, 0x61, 2, 0, 0, 0, 0, 0x62];
-    assert!(is("encoding: UTF-16BE", "aȀ", &big));
-    assert!(!is("encoding: UTF-16BE", "aȀ", &little));
-    // To the end of a stream that has no zero.
-    let open = "encoding: UTF-16LE\neos-error: false";
-    assert!(is(open, "aȀ", &little[..4]));
-    assert!(!is(open, "aȀ", &little[..5]));
-    assert!(is(open, "aȀ", &little));
-    assert!(is(open, "", &[]));
-}
-
-/// The types the structures below are of: `run` takes all of its stream,
-/// `pair` two bytes of it, and `framed` says what its stream is.
-const TYPES: &str = "
-types:
-  run:
-    seq:
-      - id: all
-        size-eos: true
-  pair:
-    seq:
-      - id: a
-        type: u1
-      - id: b
-        type: u1
-  framed:
-    seq:
-      - id: len
-        type: u1
-      - id: body
-        size: _io.size - 2
-      - id: at
-        size: 0
-        if: _io.pos == len
-      - id: last
-        type: u1
-    instances:
-      first:
-        pos: 0
-        type: u1
-";
-
-/// A structure `s` with these keys, then what is left of the stream.
-fn held(keys: &str) -> String {
-    let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
-    described(&format!(
-        "seq:\n  - id: s\n{keys}  - id: rest\n    size-eos: true{TYPES}"
-    ))
+    holds(
+        "{meta: {id: t}, seq: [{id: x, type: strz, $'}]}",
+        r#"
+        encoding: UTF-16LE}, {id: same, size: 0, if: 'x == "aȀ" => 6100 0002 0000 6200 => true
+        encoding: UTF-16LE}, {id: same, size: 0, if: 'x == "a" => 6100 0002 0000 6200 => false
+        encoding: UTF-16LE}, {id: same, size: 0, if: 'x == "aȀb" => 6100 0002 0000 6200 => false
+        encoding: UTF-16LE}, {id: same, size: 0, if: 'x == "aȀ\u0000" => 6100 0002 0000 6200 => false
+        encoding: UTF-16LE, include: true}, {id: same, size: 0, if: 'x == "aȀ\u0000" => 6100 0002 0000 6200 => true
+        encoding: UTF-16LE, include: true}, {id: same, size: 0, if: 'x == "aȀ" => 6100 0002 0000 6200 => false
+        encoding: UTF-16LE, consume: false}, {id: same, size: 0, if: 'x == "aȀ" => 6100 0002 0000 6200 => true
+        encoding: UTF-16BE}, {id: same, size: 0, if: 'x == "aȀ" => 0061 0200 0000 0062 => true
+        => 6100 0002 0000 6200 => false
+        # To the end of a stream that has no zero.
+        encoding: UTF-16LE, eos-error: false}, {id: same, size: 0, if: 'x == "aȀ" => 6100 0002 => true
+        => 6100 0002 00 => false
+        => 6100 0002 0000 6200 => true
+        encoding: UTF-16LE, eos-error: false}, {id: same, size: 0, if: 'x == "" => => true
+        "#,
+    );
 }
 
 #[test]
 fn a_structure_is_read_up_to_a_terminator() {
-    let source = described(&format!(
-        "
+    let source = "
+meta: {id: t}
 seq:
-  - id: first
-    type: run
-    terminator: 0x2c
-  - id: second
-    type: run
-    terminator: 0x3b
-    consume: false
-  - id: mark
-    type: u1
-  - id: third
-    type: run
-    terminator: 0x2e
-    include: true
-  - id: rest
-    size-eos: true{TYPES}"
-    ));
-    let found = lowered(&source);
+  - {id: a, type: run, terminator: 0x2c}
+  - {id: b, type: run, terminator: 0x3b, consume: false}
+  - {id: mark, type: u1}
+  - {id: c, type: run, terminator: 0x2e, include: true}
+  - {id: rest, size-eos: true}
+types: {run: {seq: [{id: all, size-eos: true}]}}
+";
     // The field is the stream of the structure: the bytes before the
     // terminator, and the terminator when it is part of them.
-    let expected = "t/first 0..2, t::run/all 0..2, t/second 3..5, t::run/all 3..5, \
-        t/mark 5..6, t/third 6..9, t::run/all 6..9, t/rest 9..11";
-    assert_eq!(spans(&found, b"ab,cd;ef.gh"), expected);
-    let expected = concat!(
-        r#"{"first":{"all":"6162"},"second":{"all":"6364"},"mark":59,"#,
-        r#""third":{"all":"65662e"},"rest":"6768"}"#
+    places(
+        source,
+        "
+        'ab,cd;ef.gh' => 11: t/a 0..2, t::run/all 0..2, t/b 3..5, t::run/all 3..5, t/mark 5..6,
+            t/c 6..9, t::run/all 6..9, t/rest 9..11
+        ",
     );
-    assert_eq!(data_of(&found, b"ab,cd;ef.gh"), expected);
-    // A terminator at once: the structure has no bytes.
-    let expected = concat!(
-        r#"{"first":{"all":""},"second":{"all":""},"mark":59,"#,
-        r#""third":{"all":"2e"},"rest":""}"#
+    reads(
+        source,
+        r#"
+        # A terminator at once: the structure has no bytes.
+        ',;.' => {"a":{"all":""},"b":{"all":""},"mark":59,"c":{"all":"2e"},"rest":""}
+        # Only the first terminator counts, and each field has its own.
+        ';.,,;;,..' => {"a":{"all":"3b2e"},"b":{"all":"2c"},"mark":59,"c":{"all":"3b2c2e"},"rest":"2e"}
+        # A stream that ends before a terminator is an error.
+        'ab' => no match
+        'ab,cd' => no match
+        'ab,cd;' => no match
+        'ab,cd;ef' => no match
+        "#,
     );
-    assert_eq!(data_of(&found, b",;."), expected);
-    // Only the first terminator counts, and each field has its own.
-    let expected = concat!(
-        r#"{"first":{"all":"3b2e"},"second":{"all":"2c"},"mark":59,"#,
-        r#""third":{"all":"3b2c2e"},"rest":"2e"}"#
+    // Unless the description says otherwise.
+    reads(
+        ENDED,
+        r#"
+        type: run, terminator: 0x2c, eos-error: false => 'ab,cd' => {"s":{"all":"6162"},"rest":"6364"}
+        => 'ab' => {"s":{"all":"6162"},"rest":""}
+        => => {"s":{"all":""},"rest":""}
+        type: run, terminator: 0x2c, eos-error: false, consume: false => 'ab,cd' => {"s":{"all":"6162"},"rest":"2c6364"}
+        => 'ab' => {"s":{"all":"6162"},"rest":""}
+        => => {"s":{"all":""},"rest":""}
+        type: run, terminator: 0x2c, eos-error: false, include: true => 'ab,cd' => {"s":{"all":"61622c"},"rest":"6364"}
+        => 'ab' => {"s":{"all":"6162"},"rest":""}
+        => => {"s":{"all":""},"rest":""}
+        "#,
     );
-    assert_eq!(data_of(&found, b";.,,;;,.."), expected);
-    // A stream that ends before a terminator is an error.
-    let short: [&[u8]; 5] = [b"", b"ab", b"ab,cd", b"ab,cd;", b"ab,cd;ef"];
-    for input in short {
-        assert_eq!(data_of(&found, input), "no match", "{input:?}");
-    }
-}
-
-#[test]
-fn a_structure_up_to_a_terminator_may_end_with_its_stream() {
-    let open = "type: run\nterminator: 0x2c\neos-error: false";
-    let cases = [
-        // The keys, then the data of `ab,cd`, of `ab` and of nothing.
-        (
-            "",
-            r#"{"s":{"all":"6162"},"rest":"6364"}"#,
-            r#"{"s":{"all":"6162"},"rest":""}"#,
-            r#"{"s":{"all":""},"rest":""}"#,
-        ),
-        (
-            "\nconsume: false",
-            r#"{"s":{"all":"6162"},"rest":"2c6364"}"#,
-            r#"{"s":{"all":"6162"},"rest":""}"#,
-            r#"{"s":{"all":""},"rest":""}"#,
-        ),
-        (
-            "\ninclude: true",
-            r#"{"s":{"all":"61622c"},"rest":"6364"}"#,
-            r#"{"s":{"all":"6162"},"rest":""}"#,
-            r#"{"s":{"all":""},"rest":""}"#,
-        ),
-    ];
-    for (keys, ended, unended, empty) in cases {
-        let source = held(&format!("{open}{keys}"));
-        assert_eq!(data(&source, b"ab,cd"), ended, "{keys}");
-        assert_eq!(data(&source, b"ab"), unended, "{keys}");
-        assert_eq!(data(&source, b""), empty, "{keys}");
-        // Without `eos-error: false` the same stream is an error.
-        let source = held(&format!("type: run\nterminator: 0x2c{keys}"));
-        assert_eq!(data(&source, b"ab,cd"), ended, "{keys}");
-        assert_eq!(data(&source, b"ab"), "no match", "{keys}");
-    }
 }
 
 #[test]
 fn the_bytes_before_a_terminator_are_the_stream_of_the_structure() {
-    // A structure need not fill them, and must fit in them.
-    let pair = held("type: pair\nterminator: 0x2c");
-    let found = lowered(&pair);
-    let expected = "t/s 0..3, t::pair/a 0..1, t::pair/b 1..2, t/rest 4..5";
-    assert_eq!(spans(&found, b"abc,7"), expected);
-    assert_eq!(
-        data_of(&found, b"abc,7"),
-        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    reads(
+        ENDED,
+        r#"
+        # A structure need not fill them, and must fit in them.
+        type: pair, terminator: 0x2c => 'abc,7' => {"s":{"a":97,"b":98},"rest":"37"}
+        => 'ab,7' => {"s":{"a":97,"b":98},"rest":"37"}
+        => 'a,7' => no match
+        => ',ab7' => no match
+        # The terminator is looked for before the structure is read: a byte of it that is the terminator ends it.
+        => 'a,b,7' => no match
+        # With the terminator, the structure has one byte more.
+        type: pair, terminator: 0x2c, include: true => 'a,7' => {"s":{"a":97,"b":44},"rest":"37"}
+        # Its size, its positions and its end are those of these bytes, also after two others.
+        type: framed, terminator: 0x2c => 04 'abc!,7' => {"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"rest":"37"}
+        size: 2}, {id: s2, type: framed, terminator: 0x2c => 'xx' 04 'abc!,7'
+            => {"s":"7878","s2":{"len":4,"body":"616263","at":"","last":33,"first":4},"rest":"37"}
+        # A value of the structure is known after it.
+        type: pair, terminator: 0x2c}, {id: next, size: s.a - 0x30}, {id: is, size: 0, if: s.b == 0x62 => '2b,xyz'
+            => {"s":{"a":50,"b":98},"next":"7879","is":"","rest":"7a"}
+        "#,
     );
-    assert_eq!(
-        data_of(&found, b"ab,7"),
-        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
-    );
-    assert_eq!(data_of(&found, b"a,7"), "no match");
-    assert_eq!(data_of(&found, b",ab7"), "no match");
-    // The terminator is looked for before the structure is read: a byte
-    // of the structure that is the terminator ends it.
-    assert_eq!(data_of(&found, b"a,b,7"), "no match");
-    // With the terminator, the structure has one byte more.
-    let kept = held("type: pair\nterminator: 0x2c\ninclude: true");
-    assert_eq!(data(&kept, b"a,7"), r#"{"s":{"a":97,"b":44},"rest":"37"}"#);
-
-    // Its size, its positions and its end are those of these bytes.
-    let framed = held("type: framed\nterminator: 0x2c");
-    let found = lowered(&framed);
-    let input = b"\x04abc!,7";
-    let expected = "t/s 0..5, t::framed/len 0..1, t::framed/body 1..4, t::framed/at 4..4, \
-        t::framed/last 4..5, t::framed/first 0..1, t/rest 6..7";
-    assert_eq!(spans(&found, input), expected);
-    let expected = concat!(
-        r#"{"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"#,
-        r#""rest":"37"}"#
-    );
-    assert_eq!(data_of(&found, input), expected);
-    // The same structure after two other bytes: nothing of it changes.
-    let later = described(&format!(
-        "seq:\n  - id: skipped\n    size: 2\n  - id: s\n    type: framed\n    terminator: 0x2c{TYPES}"
-    ));
-    let expected =
-        r#"{"skipped":"7878","s":{"len":4,"body":"616263","at":"","last":33,"first":4}}"#;
-    assert_eq!(data(&later, b"xx\x04abc!,7"), expected);
-    // A value of the structure is known after it.
-    let sized = described(&format!(
-        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2c\n  - id: next\n    size: s.a - 0x30\n  - id: is\n    size: 0\n    if: s.b == 0x62{TYPES}"
-    ));
-    assert_eq!(
-        data(&sized, b"2b,xyz"),
-        r#"{"s":{"a":50,"b":98},"next":"7879","is":""}"#
+    places(
+        ENDED,
+        "
+        type: framed, terminator: 0x2c => 04 'abc!,7' => 7: t/s 0..5, t::framed/len 0..1,
+            t::framed/body 1..4, t::framed/at 4..4, t::framed/last 4..5, t::framed/first 0..1, t/rest 6..7
+        ",
     );
 }
 
 #[test]
 fn structures_up_to_a_terminator_are_repeated() {
-    // To the end of the stream, each with its terminator.
-    let all = described(&format!(
-        "seq:\n  - id: s\n    type: run\n    terminator: 0x2e\n    include: true\n    repeat: eos{TYPES}"
-    ));
-    let found = lowered(&all);
-    let expected = "t/s 0..7, t/s 0..3, t::run/all 0..3, t/s 3..4, t::run/all 3..4, \
-        t/s 4..7, t::run/all 4..7";
-    assert_eq!(spans(&found, b"ab..cd."), expected);
-    let expected = r#"{"s":[{"all":"61622e"},{"all":"2e"},{"all":"63642e"}]}"#;
-    assert_eq!(data_of(&found, b"ab..cd."), expected);
-    assert_eq!(data_of(&found, b"ab..cd"), "no match");
-    // A number of times, the terminator passed over.
-    let twice = described(&format!(
-        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2e\n    repeat: expr\n    repeat-expr: 2\n  - id: rest\n    size-eos: true{TYPES}"
-    ));
-    let expected = r#"{"s":[{"a":97,"b":98},{"a":99,"b":100}],"rest":"65"}"#;
-    assert_eq!(data(&twice, b"ab.cdx.e"), expected);
-    // Until a value of the structure.
-    let until = described(&format!(
-        "seq:\n  - id: s\n    type: pair\n    terminator: 0x2e\n    repeat: until\n    repeat-until: _.a == 0x63\n  - id: rest\n    size-eos: true{TYPES}"
-    ));
-    assert_eq!(data(&until, b"ab.cdx.e"), expected);
-    // One of several types, each up to the terminator.
-    let either = described(&format!(
-        "seq:\n  - id: kind\n    type: u1\n  - id: s\n    terminator: 0x2e\n    type:\n      switch-on: kind\n      cases:\n        1: pair\n        2: run\n  - id: rest\n    size-eos: true{TYPES}"
-    ));
-    assert_eq!(
-        data(&either, b"\x01abc.d"),
-        r#"{"kind":1,"s":{"a":97,"b":98},"rest":"64"}"#
+    places(
+        ENDED,
+        "
+        type: run, terminator: 0x2e, include: true, repeat: eos => 'ab..cd.' => 7: t/s 0..7, t/s 0..3,
+            t::run/all 0..3, t/s 3..4, t::run/all 3..4, t/s 4..7, t::run/all 4..7, t/rest 7..7
+        => 'ab..cd' => no match
+        ",
     );
-    assert_eq!(
-        data(&either, b"\x02abc.d"),
-        r#"{"kind":2,"s":{"all":"616263"},"rest":"64"}"#
-    );
-    // No type for the number: nothing is read, where a size would be.
-    assert_eq!(
-        data(&either, b"\x03abc.d"),
-        r#"{"kind":3,"rest":"6162632e64"}"#
+    reads(
+        ENDED,
+        r#"
+        type: pair, terminator: 0x2e, repeat: expr, repeat-expr: 2 => 'ab.cdx.e' => {"s":[{"a":97,"b":98},{"a":99,"b":100}],"rest":"65"}
+        type: pair, terminator: 0x2e, repeat: until, repeat-until: _.a == 0x63 => 'ab.cdx.e' => {"s":[{"a":97,"b":98},{"a":99,"b":100}],"rest":"65"}
+        # One of several types, each up to the terminator.
+        type: u1}, {id: k, terminator: 0x2e, type: {switch-on: s, cases: {1: pair, 2: run}} => 01 'abc.d' => {"s":1,"k":{"a":97,"b":98},"rest":"64"}
+        => 02 'abc.d' => {"s":2,"k":{"all":"616263"},"rest":"64"}
+        # No type for the number: nothing is read, where a size would be.
+        => 03 'abc.d' => {"s":3,"rest":"6162632e64"}
+        "#,
     );
 }
 
 #[test]
 fn a_structure_in_counted_bytes_is_read_in_their_value() {
-    // The cases of bytes: the keys of six bytes, the bytes, their value.
-    let cases: [(&str, &[u8], &[u8]); 12] = [
-        ("pad-right: 0x2e", b"ab....", b"ab"),
-        ("pad-right: 0x2e", b"a.b...", b"a.b"),
-        ("pad-right: 0x2e", b"......", b""),
-        ("pad-right: 0x2e", b"abcdef", b"abcdef"),
-        ("terminator: 0x2e", b"ab.c.d", b"ab"),
-        ("terminator: 0x2e\ninclude: true", b"ab.c.d", b"ab."),
-        ("terminator: 0x2e", b"abcdef", b"abcdef"),
-        ("terminator: 0x2e\npad-right: 0x2e", b"ab....", b"ab"),
-        (
-            "terminator: 0x2e\ninclude: true\npad-right: 0x2e",
-            b"ab....",
-            b"ab.",
-        ),
-        ("terminator: 0x3b\npad-right: 0x2e", b"ab..;.", b"ab.."),
-        (
-            "terminator: 0x3b\ninclude: true\npad-right: 0x2e",
-            b"ab..;.",
-            b"ab..;",
-        ),
-        ("terminator: 0x3b\npad-right: 0x2e", b"ab.c..", b"ab.c"),
-    ];
-    for (keys, input, expected) in cases {
-        let source = held(&format!("type: run\nsize: 6\n{keys}"));
-        let found = lowered(&source);
-        let input = [input, &b"7"[..]].concat();
-        // The field is the bytes counted, whatever their value is.
-        let spans = spans(&found, &input);
-        let end = expected.len();
-        let fields = format!("t/s 0..6, t::run/all 0..{end}, t/rest 6..7");
-        assert_eq!(spans, fields, "{keys} {input:?}");
-        let data = format!("{{\"s\":{{\"all\":{}}},\"rest\":\"37\"}}", hex(expected));
-        assert_eq!(data_of(&found, &input), data, "{keys} {input:?}");
-    }
-    // Fewer bytes than counted, and a structure that does not fit in the
-    // value.
-    let source = held("type: run\nsize: 6\npad-right: 0x2e");
-    assert_eq!(data(&source, b"ab..."), "no match");
-    let pair = held("type: pair\nsize: 6\npad-right: 0x2e");
-    assert_eq!(
-        data(&pair, b"ab....7"),
-        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
+    reads(
+        ENDED,
+        r#"
+        # Fewer bytes than counted, and a structure that does not fit in the value.
+        type: run, size: 6, pad-right: 0x2e => 'ab...' => no match
+        type: pair, size: 6, pad-right: 0x2e => 'ab....7' => {"s":{"a":97,"b":98},"rest":"37"}
+        => 'abc...7' => {"s":{"a":97,"b":98},"rest":"37"}
+        => 'a.....7' => no match
+        type: pair, size: 6, terminator: 0x2e => 'ab.cde7' => {"s":{"a":97,"b":98},"rest":"37"}
+        => 'a.bcde7' => no match
+        # Its stream is the value: its size is not that of the bytes counted.
+        type: framed, size: 8, terminator: 0x3b, pad-right: 0x2e => 04 'abc!...7' => {"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"rest":"37"}
+        => 04 'abc!;..7' => {"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"rest":"37"}
+        # To the end of the stream, and of a size that is read.
+        type: u1}, {id: r, type: run, size: s, pad-right: 0x2e}, {id: t, type: run, size-eos: true, terminator: 0x3b => 03 'a..b;c'
+            => {"s":3,"r":{"all":"61"},"t":{"all":"62"},"rest":""}
+        "#,
     );
-    assert_eq!(
-        data(&pair, b"abc...7"),
-        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
-    );
-    assert_eq!(data(&pair, b"a.....7"), "no match");
-    let pair = held("type: pair\nsize: 6\nterminator: 0x2e");
-    assert_eq!(
-        data(&pair, b"ab.cde7"),
-        r#"{"s":{"a":97,"b":98},"rest":"37"}"#
-    );
-    assert_eq!(data(&pair, b"a.bcde7"), "no match");
-    // Its stream is the value: its size is not that of the bytes counted.
-    let framed = held("type: framed\nsize: 8\nterminator: 0x3b\npad-right: 0x2e");
-    let expected = concat!(
-        r#"{"s":{"len":4,"body":"616263","at":"","last":33,"first":4},"#,
-        r#""rest":"37"}"#
-    );
-    assert_eq!(data(&framed, b"\x04abc!...7"), expected);
-    assert_eq!(data(&framed, b"\x04abc!;..7"), expected);
-    // To the end of the stream, and of a size that is read.
-    let to_end = described(&format!(
-        "seq:\n  - id: len\n    type: u1\n  - id: s\n    type: run\n    size: len\n    pad-right: 0x2e\n  - id: t\n    type: run\n    size-eos: true\n    terminator: 0x3b{TYPES}"
-    ));
-    assert_eq!(
-        data(&to_end, b"\x03a..b;c"),
-        r#"{"len":3,"s":{"all":"61"},"t":{"all":"62"}}"#
-    );
-}
-
-#[test]
-fn a_structure_and_bytes_are_cut_alike_whatever_the_bytes() {
-    let letters = *b"a. ";
-    let inputs = words(&letters, 5);
-    assert_eq!(inputs.len(), 364);
-    for pad in [None, Some(b'.'), Some(b' ')] {
-        for ender in [None, Some((b'.', false)), Some((b'.', true))] {
-            let mut keys = String::from("    size: len\n");
-            if let Some(pad) = pad {
-                keys.push_str(&format!("    pad-right: {pad}\n"));
-            }
-            if let Some((ender, include)) = ender {
-                keys.push_str(&format!(
-                    "    terminator: {ender}\n    include: {include}\n"
-                ));
-            }
-            // A structure in counted bytes, and one up to the terminator
-            // read from the same place.
-            let mut source = described(&format!(
-                "seq:\n  - id: len\n    type: u1\n  - id: s\n    type: run\n{keys}"
-            ));
-            if let Some((ender, include)) = ender {
-                source.push_str(&format!(
-                    "instances:\n  again:\n    pos: 1\n    type: run\n    terminator: {ender}\n    include: {include}\n    eos-error: false\n"
-                ));
-            }
-            source.push_str(TYPES.trim_start_matches('\n'));
-            let lowered = lowered(&source);
-            for input in &inputs {
-                let value = value_of(input, pad, ender);
-                let mut expected = format!(
-                    "{{\"len\":{},\"s\":{{\"all\":{}}}",
-                    input.len(),
-                    hex(&value)
-                );
-                if ender.is_some() {
-                    let unpadded = value_of(input, None, ender);
-                    expected.push_str(&format!(",\"again\":{{\"all\":{}}}", hex(&unpadded)));
-                }
-                expected.push('}');
-                let bytes = [&[input.len() as u8], &input[..]].concat();
-                let found = data_of(&lowered, &bytes);
-                assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
-            }
-        }
-    }
 }
 
 #[test]
 fn a_terminator_kept_and_not_consumed_is_read_again() {
     // What a `terminator` of zero ends has it, and what follows starts at
-    // it: bytes, a structure, and a string, whose zero may be wide.
-    for (keys, value) in [
-        ("", "\"6100\""),
-        ("type: run\n", "{\"all\":\"6100\"}"),
-        ("type: strz\n", "\"a\\u0000\""),
-    ] {
-        let source = ended(&format!(
-            "{keys}terminator: 0\ninclude: true\nconsume: false"
-        )) + TYPES;
-        let found = lowered(&source);
-        let expected = format!("{{\"s\":{value},\"rest\":\"0062\"}}");
-        assert_eq!(data_of(&found, &[0x61, 0, 0x62]), expected, "{keys}");
-        let read = spans(&found, &[0x61, 0, 0x62]);
-        assert!(read.starts_with("t/s 0..2"), "{keys}: {read}");
-        assert!(read.ends_with("t/rest 1..3"), "{keys}: {read}");
-        assert_eq!(data_of(&found, &[0x61, 0x62]), "no match", "{keys}");
-    }
-    let wide = ended("type: strz\nencoding: UTF-16LE\ninclude: true\nconsume: false");
-    let input = [0x61, 0, 0, 2, 0, 0, 7];
-    assert_eq!(spans(&lowered(&wide), &input), "t/s 0..6, t/rest 4..7");
+    // it: bytes, a structure, and a string.
+    reads(
+        ENDED,
+        r#"
+        terminator: 0, include: true, consume: false => 'a' 00 'b' => {"s":"6100","rest":"0062"}
+        => 'ab' => no match
+        type: run, terminator: 0, include: true, consume: false => 'a' 00 'b' => {"s":{"all":"6100"},"rest":"0062"}
+        => 'ab' => no match
+        type: strz, encoding: ASCII, terminator: 0, include: true, consume: false => 'a' 00 'b' => {"s":"a\u0000","rest":"0062"}
+        => 'ab' => no match
+        "#,
+    );
 }
 
 #[test]
 fn the_stream_of_a_cut_structure_is_its_value_for_the_structure_above() {
     // The size of the stream of `s`, and an instance read in it.
-    let above = |keys: &str| {
-        let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
-        described(&format!(
-            "seq:\n  - id: s\n    type: run\n{keys}  - id: n\n    size: s._io.size\n\
-             instances:\n  far:\n    io: s._io\n    pos: 1\n    size-eos: true{TYPES}"
-        ))
-    };
-    let input = b"abc...xyzuvw";
-    let cases = [
-        (
-            "size: 6\npad-right: 0x2e",
-            "t/s 0..6, t::run/all 0..3, t/n 6..9, t/far 1..3",
-            r#"{"s":{"all":"616263"},"n":"78797a","far":"6263"}"#,
-        ),
-        (
-            "size: 6\nterminator: 0x2e\ninclude: true",
-            "t/s 0..6, t::run/all 0..4, t/n 6..10, t/far 1..4",
-            r#"{"s":{"all":"6162632e"},"n":"78797a75","far":"62632e"}"#,
-        ),
-        (
-            "terminator: 0x2e",
-            "t/s 0..3, t::run/all 0..3, t/n 4..7, t/far 1..3",
-            r#"{"s":{"all":"616263"},"n":"2e2e78","far":"6263"}"#,
-        ),
-        (
-            "terminator: 0x2e\ninclude: true",
-            "t/s 0..4, t::run/all 0..4, t/n 4..8, t/far 1..4",
-            r#"{"s":{"all":"6162632e"},"n":"2e2e7879","far":"62632e"}"#,
-        ),
-    ];
-    for (keys, fields, expected) in cases {
-        let found = lowered(&above(keys));
-        assert_eq!(spans(&found, input), fields, "{keys}");
-        assert_eq!(data_of(&found, input), expected, "{keys}");
-    }
+    let source = "
+meta: {id: t}
+seq: [{id: s, type: run, $}, {id: n, size: s._io.size}]
+instances: {far: {io: s._io, pos: 1, size-eos: true}}
+types: {run: {seq: [{id: all, size-eos: true}]}}
+";
+    places(
+        source,
+        "
+        size: 6, pad-right: 0x2e => 'abc...xyzuvw' => 9: t/s 0..6, t::run/all 0..3, t/n 6..9, t/far 1..3
+        size: 6, terminator: 0x2e, include: true => 'abc...xyzuvw' => 10: t/s 0..6, t::run/all 0..4, t/n 6..10, t/far 1..4
+        terminator: 0x2e => 'abc...xyzuvw' => 7: t/s 0..3, t::run/all 0..3, t/n 4..7, t/far 1..3
+        terminator: 0x2e, include: true => 'abc...xyzuvw' => 8: t/s 0..4, t::run/all 0..4, t/n 4..8, t/far 1..4
+        ",
+    );
 }
 
 #[test]
 fn what_a_cut_structure_holds_is_compared_with_a_constant() {
     // The bytes of the structure go to the end of its stream: where that
     // is decides what they are compared with.
-    let source = |keys: &str, constant: &str| {
-        let keys: String = keys.lines().map(|key| format!("    {key}\n")).collect();
-        described(&format!(
-            "seq:\n  - id: s\n    type: run\n{keys}  - id: same\n    size: 0\n    \
-             if: 's.all == {constant}'{TYPES}"
-        ))
-    };
-    let same = |keys: &str, constant: &[u8], input: &[u8]| {
-        let found = data(&source(keys, &list(constant)), input);
-        assert_ne!(found, "no match", "{keys}");
-        found.contains(r#""same":"""#)
-    };
-    let padded = "size: 6\npad-right: 0x2e";
-    assert!(same(padded, b"ab", b"ab...."));
-    assert!(!same(padded, b"ab....", b"ab...."));
-    assert!(!same(padded, b"ab", b"ab...c"));
-    assert!(same(padded, b"ab...c", b"ab...c"));
-    let ended = "size: 6\nterminator: 0x2e";
-    assert!(same(ended, b"ab", b"ab.c.d"));
-    assert!(!same(ended, b"ab.", b"ab.c.d"));
-    assert!(same(&format!("{ended}\ninclude: true"), b"ab.", b"ab.c.d"));
-    let both = "size: 6\nterminator: 0x2e\ninclude: true\npad-right: 0x2e";
-    assert!(same(both, b"ab.", b"ab...."));
-    assert!(!same(both, b"ab", b"ab...."));
-    let open = "terminator: 0x2e";
-    assert!(same(open, b"ab", b"ab.c.d"));
-    assert!(!same(open, b"ab.c", b"ab.c.d"));
-    assert!(same(&format!("{open}\ninclude: true"), b"ab.", b"ab.c.d"));
+    holds(
+        "
+meta: {id: t}
+seq: [{id: s, type: run, $}, {id: same, size: 0, if: 's.all == [97, 98]'}, {id: rest, size-eos: true}]
+types: {run: {seq: [{id: all, size-eos: true}]}}
+",
+        "
+        size: 6, pad-right: 0x2e => 'ab....' => true
+        => 'ab...c' => false
+        size: 6 => 'ab....' => false
+        size: 6, terminator: 0x2e => 'ab.c.d' => true
+        size: 6, terminator: 0x2e, include: true => 'ab.c.d' => false
+        size: 6, terminator: 0x2e, include: true, pad-right: 0x2e => 'ab....' => false
+        size: 6, terminator: 0x62, include: true, pad-right: 0x2e => 'ab....' => true
+        terminator: 0x2e => 'ab.c.d' => true
+        terminator: 0x2e, include: true => 'ab.c.d' => false
+        terminator: 0x62, include: true => 'ab.c.d' => true
+        ",
+    );
 }

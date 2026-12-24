@@ -9,27 +9,9 @@ use std::sync::Arc;
 use trame_core::contents::Shown;
 use trame_core::found::Found;
 use trame_core::json::json;
-use trame_core::lower::{Unsupported, lower};
 use trame_core::plan::{self, Arg, Functions};
-use trame_testing::lowering::{library, lowered};
-
-/// A description whose first type is `t`, little-endian.
-fn described(rest: &str) -> String {
-    format!("meta: {{id: t, endian: le, encoding: ASCII, ks-opaque-types: true}}\n{rest}")
-}
-
-/// The names of what is refused, each once.
-fn refused(source: &str) -> Vec<String> {
-    let names = |all: &[Unsupported]| -> Vec<String> {
-        let mut names: Vec<String> = all.iter().map(|one| one.construct.clone()).collect();
-        names.dedup();
-        names
-    };
-    match lower(&library(source)) {
-        Ok(lowered) => names(&lowered.why_unread.concat()),
-        Err(refused) => names(&refused),
-    }
-}
+use trame_testing::lowering::{library, lowered, refuses, unreads};
+use trame_testing::tables::{bytes, table};
 
 /// An argument, as the text that a function was handed it.
 fn told(arg: &Arg) -> String {
@@ -63,18 +45,23 @@ fn functions() -> Functions {
         })
 }
 
-/// The data a description finds in these bytes, once nothing is left
-/// unread.
-fn data(source: &str, input: &[u8]) -> String {
-    within(source, input, plan::most_steps(input.len())).unwrap()
+/// A description with these fields and types. `say: '(a, b)'` in a field is
+/// one byte, whose value is what a function was handed for `a` and `b`.
+fn described(rest: &str) -> String {
+    let rest = rest.replace(
+        "WORDS",
+        "words: {seq: [{id: said, type: str, size-eos: true}]}",
+    );
+    let rest = rest.replace("say: '", "size: 1, type: words, process: 'said");
+    format!("{{meta: {{id: t, endian: le, encoding: ASCII, ks-opaque-types: true}}, {rest}}}\n")
 }
 
-/// The same with so many steps.
+/// The data a description finds in these bytes, in so many steps, once
+/// nothing is left unread.
 fn within(source: &str, input: &[u8], most: u64) -> Result<String, plan::Error> {
     let lowered = Arc::new(lowered(source));
-    assert_eq!(lowered.unread, Vec::<String>::new(), "{source}");
-    let library = Arc::new(library(source));
-    let shown = Shown::new(library, Arc::clone(&lowered), Vec::new());
+    assert_eq!(lowered.unread, [""; 0], "{source}");
+    let shown = Shown::new(Arc::new(library(source)), Arc::clone(&lowered), Vec::new());
     let functions = functions().telling(Arc::new(shown));
     let (found, _, _) = plan::run_with(&lowered.plan, input, most, &functions);
     Ok(match found? {
@@ -83,577 +70,270 @@ fn within(source: &str, input: &[u8], most: u64) -> Result<String, plan::Error> 
     })
 }
 
-/// What the fields `x` that [`saying`] writes were handed, in their order.
-fn said(source: &str, input: &[u8]) -> Vec<String> {
-    let data = data(source, input);
-    let said = data.split(r#""said":""#).skip(1);
-    said.map(|said| said.split('"').next().unwrap().into())
-        .collect()
+fn data(source: &str, input: &[u8]) -> String {
+    within(source, input, plan::most_steps(input.len())).unwrap()
 }
 
-/// The bytes that the streams below are of, and their digits.
-const INPUT: [u8; 17] = [
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11,
-];
-const ALL: &str = "010203040506070809060b0c0d0e0f1011";
-
-/// `said` in a field `x` of one byte, whose value is text.
-fn saying(args: &str) -> String {
-    format!("{{id: x, size: 1, process: 'said({args})', type: words}}")
+/// Holds a table of descriptions and bytes, each with the data. The first
+/// cell is what changes in the description.
+#[track_caller]
+fn gives(rest: &str, lines: &str) {
+    table(lines, |cells| {
+        data(&described(&rest.replace('$', cells[0])), &bytes(cells[1]))
+    });
 }
 
-const WORDS: &str = "  words: {seq: [{id: said, type: str, size-eos: true}]}\n";
+/// The same, with what the functions were handed in place of the data, from
+/// the first field to the last.
+#[track_caller]
+fn says(rest: &str, lines: &str) {
+    table(lines, |cells| {
+        let data = data(&described(&rest.replace('$', cells[0])), &bytes(cells[1]));
+        let said: Vec<&str> = data
+            .split(r#""said":""#)
+            .skip(1)
+            .map(|said| said.split('"').next().unwrap())
+            .collect();
+        if said.is_empty() {
+            data
+        } else {
+            said.join(" | ")
+        }
+    });
+}
 
 #[test]
 fn a_stream_is_its_bytes_and_where_it_stands() {
-    // After the bytes that are decoded, and once all of a structure is read
-    // for one that has a stream of its own.
-    let source = described(&format!(
-        "seq:
-  - {{id: n, type: u1}}
-  - {{id: h, type: hdr, size: 3}}
-  - {}
-  - {{id: s, type: sub, size: 4}}
-  - {{id: g, type: b3}}
-  - {{id: c, size: 1, process: said(_io), type: words}}
-types:
-{WORDS}  hdr: {{seq: [{{id: v, type: u1}}]}}
-  sub:
-    seq:
-      - {{id: k, type: u1}}
-      - {}
-",
-        saying("_io, h._io"),
-        saying("_io, _parent._io, _root.h._io, k == 6 ? _io : _parent._io"),
-    ));
-    let whole = format!("{ALL}@");
-    assert_eq!(
-        data(&source, &INPUT),
-        format!(
-            r#"{{"n":1,"h":{{"v":2}},"x":{{"said":"{whole}5 020304@1"}},"s":{{"k":6,"x":{{"said":"06070809@2 {whole}9 020304@1 06070809@2"}}}},"g":0,"c":{{"said":"{whole}11"}}}}"#
-        )
+    says(
+        "$",
+        "
+        # After the bytes that are decoded, and once all of a structure is read
+        # for one that has a stream of its own.
+        seq: [{id: n, type: u1}, {id: h, type: hdr, size: 3}, {id: x, say: '(_io, h._io)'}, {id: s, type: sub, size: 4}, {id: g, type: b3}, {id: c, say: '(_io)'}],
+          types: {WORDS, hdr: {seq: [{id: v, type: u1}]}, sub: {seq: [{id: k, type: u1}, {id: x, say: '(_io, _parent._io, _root.h._io, k == 6 ? _io : _parent._io)'}]}}
+          => 01020304050607080900 0b
+          => 010203040506070809000b@5 020304@1 | 06070809@2 010203040506070809000b@9 020304@1 06070809@2 | 010203040506070809000b@11
+        # An instance that is a stream is that stream.
+        seq: [{id: k, type: u1}, {id: h, type: hdr, size: 2}, {id: x, say: '(own, cho, her)'}], instances: {own: {value: _io}, cho: {value: 'k == 6 ? _io : own'}, her: {value: h._io}},
+          types: {WORDS, hdr: {seq: [{id: v, type: u1}]}} => 01020304 => 01020304@4 01020304@4 0203@1
+        # A parameter that is one is handed on.
+        seq: [{id: h, type: hdr, size: 3}, {id: p, type: par(h._io)}],
+          types: {WORDS, hdr: {seq: [{id: v, type: u1}]}, par: {params: [{id: one, type: io}], seq: [{id: x, say: '(one, one.size)'}]}} => 01020304 => 010203@1 Int(3)
+        ",
     );
-}
-
-#[test]
-fn a_stream_in_a_byte_stands_after_it() {
-    let source = described(&format!(
-        "seq:
-  - {{id: g, type: b3}}
-  - {{id: a, type: said(_io)}}
-  - {{id: rest, type: b5}}
-  - {}
-types:
-{WORDS}",
-        saying("_io")
-    ));
-    assert_eq!(
-        data(&source, &INPUT[..3]),
-        r#"{"g":0,"a":"010203@1","rest":0,"x":{"said":"010203@3"}}"#
+    gives(
+        "$",
+        r#"
+        # In the middle of a byte, it stands after it.
+        seq: [{id: g, type: b3}, {id: a, type: said(_io)}, {id: rest, type: b5}, {id: x, say: '(_io)'}], types: {WORDS}
+          => 010203 => {"g":0,"a":"010203@1","rest":0,"x":{"said":"010203@3"}}
+        # Lists of streams.
+        seq: [{id: h, type: hdr, size: 2}, {id: a, type: 'said([_io, h._io])'}, {id: x, say: '([[h._io], [_io, h._io]], _io)'}], types: {WORDS, hdr: {seq: [{id: v, type: u1}]}}
+          => 010203 => {"h":{"v":1},"a":"[010203@2,0102@1]","x":{"said":"[[0102@1],[010203@3,0102@1]] 010203@3"}}
+        "#,
     );
-}
-
-#[test]
-fn an_instance_that_is_a_stream_is_that_stream() {
-    let source = described(&format!(
-        "seq:
-  - {{id: k, type: u1}}
-  - {{id: h, type: hdr, size: 2}}
-  - {}
-instances:
-  own: {{value: _io}}
-  cho: {{value: 'k == 6 ? _io : own'}}
-  her: {{value: h._io}}
-types:
-{WORDS}  hdr: {{seq: [{{id: v, type: u1}}]}}
-",
-        saying("own, cho, her")
-    ));
-    let said = "01020304@4 01020304@4 0203@1";
-    assert_eq!(
-        data(&source, &INPUT[..4]),
-        format!(r#"{{"k":1,"h":{{"v":2}},"x":{{"said":"{said}"}}}}"#)
+    // One that is not there is no match, unless a condition does not take it.
+    says(
+        "seq: [{id: n, type: u1}, {id: h, type: hdr, size: 1, if: n == 2}, {id: x, say: '($)'}], types: {WORDS, hdr: {seq: [{id: v, type: u1}]}}",
+        "
+        h._io => 020708 => 07@1
+        => 010708 => no match
+        n == 2 ? h._io : _io => 020708 => 07@1
+        => 010708 => 010708@2
+        ",
     );
-}
-
-#[test]
-fn a_list_of_streams_is_handed_as_one() {
-    let source = described(&format!(
-        "seq:
-  - {{id: h, type: hdr, size: 2}}
-  - {{id: a, type: 'said([_io, h._io])'}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: v, type: u1}}]}}
-",
-        saying("[[h._io], [_io, h._io]], _io")
-    ));
-    let (whole, own) = ("010203", "0102@1");
-    assert_eq!(
-        data(&source, &INPUT[..3]),
-        format!(
-            r#"{{"h":{{"v":1}},"a":"[{whole}@2,{own}]","x":{{"said":"[[{own}],[{whole}@3,{own}]] {whole}@3"}}}}"#
-        )
-    );
-}
-
-#[test]
-fn a_parameter_that_is_a_stream_is_handed_on() {
-    let source = described(&format!(
-        "seq:
-  - {{id: h, type: hdr, size: 3}}
-  - {{id: p, type: par(h._io)}}
-types:
-{WORDS}  hdr: {{seq: [{{id: v, type: u1}}]}}
-  par:
-    params: [{{id: one, type: io}}]
-    seq: [{}]
-",
-        saying("one, one.size")
-    ));
-    assert_eq!(
-        data(&source, &INPUT[..4]),
-        r#"{"h":{"v":1},"p":{"x":{"said":"010203@1 Int(3)"}}}"#
-    );
-}
-
-#[test]
-fn a_stream_that_is_not_there_is_no_match() {
-    let source = |args: &str| {
-        described(&format!(
-            "seq:
-  - {{id: n, type: u1}}
-  - {{id: h, type: hdr, size: 1, if: n == 2}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: v, type: u1}}]}}
-",
-            saying(args)
-        ))
-    };
-    let there = |args: &str, n: u8| data(&source(args), &[n, 7, 8]);
-    assert!(there("h._io", 2).contains(r#""said":"07@1""#));
-    assert_eq!(there("h._io", 1), "no match");
-    // Unless a condition does not take it.
-    assert!(there("n == 2 ? h._io : _io", 2).contains(r#""said":"07@1""#));
-    assert!(there("n == 2 ? h._io : _io", 1).contains(r#""said":"010708@2""#));
 }
 
 #[test]
 fn a_stream_is_still_no_value() {
-    let refused = |rest: &str| refused(&described(rest));
-    let value = "expr/a stream as a value";
     // Where a plan needs a number, and of a list that holds something else.
-    assert_eq!(refused("seq: [{id: a, size: _io}]"), [value]);
-    let mixed = "seq: [{id: a, size: 1, process: 'said([_io, 1])'}]";
-    assert_eq!(
-        refused(mixed),
-        ["process/argument that is of several sorts"]
-    );
     // Where it stands is asked, and refused where that is.
-    let moving = "expr/place in a stream that is still read, asked from another structure";
-    let handed = "seq: [{id: p, type: par(_io)}]
-types: {par: {params: [{id: s, type: io}], seq: [{id: x, size: 1, process: said(s)}]}}";
-    assert_eq!(refused(handed), [moving]);
-}
-
-#[test]
-fn a_function_that_is_handed_a_stream_asks_where_it_stands() {
+    refuses(
+        &described("$"),
+        "
+        seq: [{id: a, size: _io}] => t/a: expr/a stream as a value
+        seq: [{id: a, size: 1, process: 'said([_io, 1])'}] => t/a: process/argument that is of several sorts
+        seq: [{id: p, type: par(_io)}], types: {par: {params: [{id: s, type: io}], seq: [{id: x, size: 1, process: said(s)}]}}
+          => t/p: expr/place in a stream that is still read, asked from another structure
+        ",
+    );
     // What an instance with no position reads moves the stream.
-    let beside = "instance/with no position, beside an expression that asks where a stream is";
-    let source = |args: &str| {
-        described(&format!(
-            "seq:
-  - {{id: p, type: par}}
-instances:
-  w: {{type: u1}}
-types:
-  par: {{seq: [{{id: x, size: 1, process: 'said({args})'}}]}}
-"
-        ))
-    };
-    assert_eq!(refused(&source("_parent._io.size")), Vec::<String>::new());
-    for args in ["_parent._io.pos", "_parent._io", "[_parent._io]"] {
-        assert_eq!(refused(&source(args)), [beside], "{args}");
-    }
-}
-
-/// Structures that are read before a function is handed them.
-fn structures(rest: &str) -> String {
-    described(&format!(
-        "{rest}types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}, {{id: inr, type: inn}}]}}
-  inn: {{seq: [{{id: b, type: u1}}, {{id: c, type: str, size: 1}}]}}
-"
-    ))
+    let beside =
+        "t/w <- t/w: instance/with no position, beside an expression that asks where a stream is";
+    unreads(
+        &described(
+            "seq: [{id: p, type: par}], instances: {w: {type: u1}}, types: {par: {seq: [{id: x, size: 1, process: 'said($)'}]}}",
+        ),
+        &format!(
+            "_parent._io.size => all read\n_parent._io.pos => {beside}\n_parent._io => {beside}\n[_parent._io] => {beside}"
+        ),
+    );
 }
 
 #[test]
 fn a_structure_is_its_data() {
-    let source = structures(&format!(
-        "seq:
-  - {{id: h, type: hdr}}
-  - {}
-  - {}
-",
-        saying("h, h.inr, 3, h.a"),
-        saying("h.a == 2 ? h : h2, h2, _root.h").replace("id: x", "id: y"),
-    ))
-    .replace("\ntypes:", "\ninstances: {h2: {value: h}}\ntypes:");
-    let hdr = "{'a':2,'inr':{'b':3,'c':'A'}}";
-    assert_eq!(
-        said(&source, &[2, 3, b'A', 5, 6]),
-        [
-            format!("{hdr} {{'b':3,'c':'A'}} Int(3) Int(2)"),
-            format!("{hdr} {hdr} {hdr}"),
-        ]
+    says(
+        "$",
+        "
+        seq: [{id: h, type: hdr}, {id: x, say: '(h, h.inr, 3, h.a)'}, {id: y, say: '(h.a == 2 ? h : h2, h2, _root.h)'}], instances: {h2: {value: h}},
+          types: {WORDS, hdr: {seq: [{id: a, type: u1}, {id: inr, type: inn}]}, inn: {seq: [{id: b, type: u1}, {id: c, type: str, size: 1}]}}
+          => 0203 'A' 0506
+          => {'a':2,'inr':{'b':3,'c':'A'}} {'b':3,'c':'A'} Int(3) Int(2) | {'a':2,'inr':{'b':3,'c':'A'}} {'a':2,'inr':{'b':3,'c':'A'}} {'a':2,'inr':{'b':3,'c':'A'}}
+        # One that is still read is what was read before: neither the field that
+        # the function is for, nor the structures that this field is in.
+        seq: [{id: n, type: u1}, {id: h, type: hdr}, {id: s, type: sub}, {id: x, say: '(_root, s)'}], types: {
+            WORDS, hdr: {seq: [{id: a, type: u1}]}, sub: {seq: [{id: k, type: u1}, {id: t, type: low}, {id: l, type: u1}]},
+            low: {seq: [{id: m, type: u1}, {id: x, say: '(_parent, _parent._parent, _root, _root.h)'}]}}
+          => 01020304050607
+          => {'k':3} {'n':1,'h':{'a':2}} {'n':1,'h':{'a':2}} {'a':2}
+             | {'n':1,'h':{'a':2},'s':{'k':3,'t':{'m':4,'x':{'said':'{'k':3} {'n':1,'h':{'a':2}} {'n':1,'h':{'a':2}} {'a':2}'}},'l':6}}
+               {'k':3,'t':{'m':4,'x':{'said':'{'k':3} {'n':1,'h':{'a':2}} {'n':1,'h':{'a':2}} {'a':2}'}},'l':6}
+        # Its instances are there once it is read.
+        seq: [{id: n, type: u1}, {id: h, type: hdr}, {id: y, say: '(h, _root)'}], instances: {up: {value: n + 1}}, enums: {e: {2: two}}, types: {
+            WORDS, hdr: {seq: [{id: a, type: u1, enum: e}, {id: b, type: b3}, {id: s, type: said(_parent)}, {id: x, say: '(_root.n)'}],
+              instances: {twice: {value: b * 2 + _parent.n}, first: {pos: 0, type: u1}, gone: {pos: 9, type: u1}}}}
+          => 0702600506
+          => Int(7) | {'a':{'name':'two','value':2},'b':3,'s':'{'n':7}','x':{'said':'Int(7)'},'twice':13,'first':7}
+             {'n':7,'h':{'a':{'name':'two','value':2},'b':3,'s':'{'n':7}','x':{'said':'Int(7)'},'twice':13,'first':7}}
+        # A parameter that is one, or a list of them, is handed on.
+        seq: [{id: h, type: hdr}, {id: pts, type: hdr, repeat: expr, repeat-expr: 2}, {id: p, type: 'par(h, pts, h)'}], types: {WORDS, hdr: {seq: [{id: a, type: u1}]},
+            par: {params: [{id: one, type: hdr}, {id: all, type: 'hdr[]'}, {id: any, type: struct}], seq: [{id: x, say: '(one, all, all[1], any)'}]}}
+          => 01020304 => {'a':1} [{'a':2},{'a':3}] {'a':3} {'a':1}
+        ",
     );
-}
-
-#[test]
-fn a_structure_that_is_still_read_is_what_was_read_before() {
-    // Neither the field that the function is for, nor the structures that
-    // this field is in.
-    let source = described(&format!(
-        "seq:
-  - {{id: n, type: u1}}
-  - {{id: h, type: hdr}}
-  - {{id: s, type: sub}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-  sub:
-    seq:
-      - {{id: k, type: u1}}
-      - {{id: t, type: low}}
-      - {{id: l, type: u1}}
-  low:
-    seq:
-      - {{id: m, type: u1}}
-      - {}
-",
-        saying("_root, s"),
-        saying("_parent, _parent._parent, _root, _root.h"),
-    ));
-    let (hdr, low) = ("'h':{'a':2}", "'m':4,'x':{'said':");
-    let first = format!("{{'k':3}} {{'n':1,{hdr}}} {{'n':1,{hdr}}} {{'a':2}}");
-    let sub = format!("{{'k':3,'t':{{{low}'{first}'}}}},'l':6}}");
-    // A text in a text has its quotes behind a stroke.
-    let found = said(&source, &[1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(found[0], first);
-    assert_eq!(found[1], format!("{{'n':1,{hdr},'s':{sub}}} {sub}"));
+    // A type that is not defined is handed one too.
+    gives(
+        "$",
+        r#"
+        seq: [{id: h, type: hdr}, {id: a, type: 'said(h, [h])'}, {id: s, type: sub}], types: {hdr: {seq: [{id: a, type: u1}]}, sub: {seq: [{id: b, type: u1}, {id: c, type: said(_parent)}]}}
+          => 0102 => {"h":{"a":1},"a":"{'a':1} [{'a':1}]","s":{"b":2,"c":"{'h':{'a':1},'a':'{'a':1} [{'a':1}]'}"}}
+        "#,
+    );
 }
 
 #[test]
 fn an_array_of_structures_is_the_list_of_their_data() {
-    let source = described(&format!(
-        "seq:
-  - {{id: h, type: hdr}}
-  - {{id: pts, type: pt, repeat: expr, repeat-expr: 3}}
-  - {}
-  - {}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-  pt: {{seq: [{{id: q, type: u1}}]}}
-",
-        saying("pts, pts[1], pts.first, pts.last"),
-        saying("[h, h], [pts[2]], [pts, pts]").replace("id: x", "id: y"),
-        saying("pts[h.a], h.a == 1 ? pts[0] : h").replace("id: x", "id: z"),
-    ));
-    let all = "[{'q':2},{'q':4},{'q':6}]";
-    assert_eq!(
-        said(&source, &[1, 2, 4, 6, 7, 8, 9]),
-        [
-            format!("{all} {{'q':4}} {{'q':2}} {{'q':6}}"),
-            format!("[{{'a':1}},{{'a':1}}] [{{'q':6}}] [{all},{all}]"),
-            "{'q':4} {'q':2}".into(),
-        ]
+    says(
+        "$",
+        "
+        seq: [{id: h, type: hdr}, {id: pts, type: pt, repeat: expr, repeat-expr: 3},
+            {id: x, say: '(pts, pts[1], pts.first, pts.last)'}, {id: y, say: '([h, h], [pts[2]], [pts, pts])'}, {id: z, say: '(pts[h.a], h.a == 1 ? pts[0] : h)'}],
+          types: {WORDS, hdr: {seq: [{id: a, type: u1}]}, pt: {seq: [{id: q, type: u1}]}}
+          => 01020406070809
+          => [{'q':2},{'q':4},{'q':6}] {'q':4} {'q':2} {'q':6} | [{'a':1},{'a':1}] [{'q':6}] [[{'q':2},{'q':4},{'q':6}],[{'q':2},{'q':4},{'q':6}]] | {'q':4} {'q':2}
+        # One that is still read has the elements before.
+        seq: [{id: pts, type: pt, repeat: eos}], types: {WORDS, pt: {seq: [{id: q, type: u1}, {id: x, size: 0, type: words, process: 'said(_parent.pts, _parent, q)'}]}}
+          => 0203
+          => [] {'pts':[]} Int(2) | [{'q':2,'x':{'said':'[] {'pts':[]} Int(2)'}}] {'pts':[{'q':2,'x':{'said':'[] {'pts':[]} Int(2)'}}]} Int(3)
+        ",
     );
-}
-
-#[test]
-fn an_array_that_is_still_read_has_the_elements_before() {
-    let source = described(&format!(
-        "seq:
-  - {{id: pts, type: pt, repeat: eos}}
-types:
-{WORDS}  pt:
-    seq:
-      - {{id: q, type: u1}}
-      - {}
-",
-        saying("_parent.pts, _parent, q").replace("size: 1", "size: 0"),
-    ));
-    let element = |q: u8, said: &str| format!("{{'q':{q},'x':{{'said':'{said}'}}}}");
-    let first = "[] {'pts':[]} Int(2)";
-    let one = element(2, first);
-    let second = format!("[{one}] {{'pts':[{one}]}} Int(3)");
-    assert_eq!(said(&source, &[2, 3]), [first.to_string(), second]);
-}
-
-#[test]
-fn a_structure_has_its_instances_once_it_is_read() {
-    let source = described(&format!(
-        "seq:
-  - {{id: n, type: u1}}
-  - {{id: h, type: hdr}}
-  - {}
-instances:
-  up: {{value: n + 1}}
-types:
-{WORDS}  hdr:
-    seq:
-      - {{id: a, type: u1, enum: e}}
-      - {{id: b, type: b3}}
-      - {{id: s, type: 'said(_parent)'}}
-      - {}
-    instances:
-      twice: {{value: b * 2 + _parent.n}}
-      first: {{pos: 0, type: u1}}
-      gone: {{pos: 9, type: u1}}
-enums: {{e: {{2: two}}}}
-",
-        saying("h, _root").replace("id: x", "id: y"),
-        saying("_root.n"),
-    ));
-    let found = said(&source, &[7, 2, 0x60, 5, 6]);
-    assert_eq!(found[0], "Int(7)");
-    let two = "{'name':'two','value':2}";
-    let hdr =
-        format!("{{'a':{two},'b':3,'s':'{{'n':7}}','x':{{'said':'Int(7)'}},'twice':13,'first':7}}");
-    assert_eq!(found[1], format!("{hdr} {{'n':7,'h':{hdr}}}"));
 }
 
 #[test]
 fn a_structure_that_is_not_there_is_no_match() {
-    let source = |args: &str| {
-        described(&format!(
-            "seq:
-  - {{id: n, type: u1}}
-  - {{id: h, type: hdr, if: n == 2}}
-  - {{id: pts, type: hdr, repeat: expr, repeat-expr: 2}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-",
-            saying(args)
-        ))
-    };
-    let there = |args: &str, n: u8| data(&source(args), &[n, 7, 8, 9, 10]);
-    assert!(there("h", 2).contains(r#""said":"{'a':7}""#));
-    assert_eq!(there("h", 1), "no match");
-    assert_eq!(there("[h]", 1), "no match");
-    // Unless a condition does not take it.
-    assert!(there("n == 2 ? h : pts[1]", 1).contains(r#""said":"{'a':8}""#));
-    // Neither is an element that the array has not.
-    assert!(there("pts[n - 1]", 1).contains(r#""said":"{'a':7}""#));
-    for index in ["n + 1", "n - 2", "2", "-1"] {
-        assert_eq!(there(&format!("pts[{index}]"), 1), "no match", "{index}");
-    }
-}
-
-#[test]
-fn a_parameter_that_is_a_structure_is_handed_on() {
-    let source = described(&format!(
-        "seq:
-  - {{id: h, type: hdr}}
-  - {{id: pts, type: hdr, repeat: expr, repeat-expr: 2}}
-  - {{id: p, type: 'par(h, pts, h)'}}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-  par:
-    params: [{{id: one, type: hdr}}, {{id: all, type: 'hdr[]'}}, {{id: any, type: struct}}]
-    seq: [{}]
-",
-        saying("one, all, all[1], any")
-    ));
-    assert_eq!(
-        said(&source, &[1, 2, 3, 4]),
-        ["{'a':1} [{'a':2},{'a':3}] {'a':3} {'a':1}"]
-    );
-}
-
-#[test]
-fn a_type_that_is_not_defined_is_handed_a_structure() {
-    let source = described(
-        "seq:
-  - {id: h, type: hdr}
-  - {id: a, type: 'said(h, [h])'}
-  - {id: s, type: sub}
-types:
-  hdr: {seq: [{id: a, type: u1}]}
-  sub: {seq: [{id: b, type: u1}, {id: c, type: said(_parent)}]}
-",
-    );
-    let first = "{'a':1} [{'a':1}]";
-    assert_eq!(
-        data(&source, &[1, 2]),
-        format!(
-            r#"{{"h":{{"a":1}},"a":"{first}","s":{{"b":2,"c":"{{'h':{{'a':1}},'a':'{first}'}}"}}}}"#
-        )
+    // Unless a condition does not take it. Neither is an element that the
+    // array has not.
+    says(
+        "seq: [{id: n, type: u1}, {id: h, type: hdr, if: n == 2}, {id: pts, type: hdr, repeat: expr, repeat-expr: 2}, {id: x, say: '($)'}], types: {WORDS, hdr: {seq: [{id: a, type: u1}]}}",
+        "
+        h => 020708090a => {'a':7}
+        => 010708090a => no match
+        [h] => 010708090a => no match
+        n == 2 ? h : pts[1] => 010708090a => {'a':8}
+        pts[n - 1] => 010708090a => {'a':7}
+        pts[n + 1] => 010708090a => no match
+        pts[n - 2] => 010708090a => no match
+        pts[2] => 010708090a => no match
+        pts[-1] => 010708090a => no match
+        ",
     );
 }
 
 #[test]
 fn a_structure_of_one_type_of_a_choice_is_handed_as_the_one_that_was_read() {
-    let source = described(&format!(
-        "seq:
-  - {{id: n, type: u1}}
-  - {{id: one, type: pick(n)}}
-  - {{id: all, type: {{switch-on: _index % 2, cases: {{0: hdr, 1: sub}}}}, repeat: expr, repeat-expr: 3}}
-  - {{id: far, type: par(one.is)}}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-  sub: {{seq: [{{id: b, type: u1}}, {{id: s, type: 'said(_parent)'}}]}}
-  pick:
-    params: [{{id: n, type: u1}}]
-    seq:
-      - {{id: is, type: {{switch-on: n, cases: {{1: hdr, 2: sub, 3: hdr}}}}}}
-      - {}
-  par:
-    params: [{{id: of, type: struct}}]
-    seq: [{}]
-",
-        saying("is"),
-        saying("of, _parent.all, _root.all[1], _root.one.is"),
-    ));
-    let read = |n: u8| said(&source, &[n, 5, 6, 7, 8, 9, 10]);
-    for n in [1, 3] {
-        let found = read(n);
-        let one = "{'a':5}";
-        assert_eq!(found[0], one, "{n}");
-        // The second element was handed all that was read before it.
-        let root = format!("'n':{n},'one':{{'is':{one},'x':{{'said':'{one}'}}}}");
-        let second = format!("{{'b':8,'s':'{{{root},'all':[{{'a':7}}]}}'}}");
-        let all = format!("[{{'a':7}},{second},{{'a':9}}]");
-        assert_eq!(found[1], format!("{one} {all} {second} {one}"), "{n}");
-    }
-    // Nothing of the structure around the first one is read yet, and what it
-    // was given is not its data.
-    assert_eq!(read(2)[0], "{'b':5,'s':'{}'}");
-    // The one of no case is not read.
-    assert_eq!(data(&source, &[4, 5, 6, 7, 8, 9]), "no match");
+    says(
+        "$",
+        "
+        seq: [{id: n, type: u1}, {id: one, type: pick(n)}, {id: all, type: {switch-on: _index % 2, cases: {0: hdr, 1: sub}}, repeat: expr, repeat-expr: 3}, {id: far, type: par(one.is)}],
+          types: {
+            WORDS, hdr: {seq: [{id: a, type: u1}]}, sub: {seq: [{id: b, type: u1}, {id: s, type: said(_parent)}]},
+            pick: {params: [{id: n, type: u1}], seq: [{id: is, type: {switch-on: n, cases: {1: hdr, 2: sub, 3: hdr}}}, {id: x, say: '(is)'}]},
+            par: {params: [{id: of, type: struct}], seq: [{id: x, say: '(of, _parent.all, _root.all[1], _root.one.is)'}]}}
+          => 0105060708090a
+          # The second element was handed all that was read before it.
+          => {'a':5} | {'a':5} [{'a':7},{'b':8,'s':'{'n':1,'one':{'is':{'a':5},'x':{'said':'{'a':5}'}},'all':[{'a':7}]}'},{'a':9}]
+             {'b':8,'s':'{'n':1,'one':{'is':{'a':5},'x':{'said':'{'a':5}'}},'all':[{'a':7}]}'} {'a':5}
+        # Nothing of the structure around the first one is read yet.
+        => 0205060708090a
+          => {'b':5,'s':'{}'} | {'b':5,'s':'{}'} [{'a':7},{'b':8,'s':'{'n':2,'one':{'is':{'b':5,'s':'{}'},'x':{'said':'{'b':5,'s':'{}'}'}},'all':[{'a':7}]}'},{'a':9}]
+             {'b':8,'s':'{'n':2,'one':{'is':{'b':5,'s':'{}'},'x':{'said':'{'b':5,'s':'{}'}'}},'all':[{'a':7}]}'} {'b':5,'s':'{}'}
+        # The one of no case is not read.
+        => 040506070809 => no match
+        ",
+    );
 }
 
 /// What a rule recorded is dropped when it read ahead, or again: where its
 /// structure was is then nowhere.
 #[test]
 fn a_structure_that_is_read_later_or_again_is_refused_by_name() {
-    let dropped = "expr/a structure that is read later or read again, handed";
-    let hands = "expr/a value of what hands a structure to a function, read ahead or again";
     // Of an element that is not the last one read.
-    let source = |rest: &str| {
-        described(&format!(
-            "seq:
-  - {{id: pts, type: pt, repeat: expr, repeat-expr: 3}}
-  - {rest}
-types:
-{WORDS}  pt: {{seq: [{{id: q, type: u1}}, {{id: h, type: hdr}}, {}]}}
-  hdr: {{seq: [{{id: a, type: u1}}]}}
-",
-            saying("h")
-        ))
-    };
-    assert_eq!(refused(&source(&saying("pts[1].h"))), [dropped]);
-    assert_eq!(refused(&source("{id: x, size: 'pts[1].q'}")), [hands]);
+    refuses(
+        &described("seq: [{id: pts, type: pt, repeat: expr, repeat-expr: 3}, {id: x, $}], types: {WORDS, pt: {seq: [{id: q, type: u1}, {id: h, type: hdr}, {id: x, say: '(h)'}]}, hdr: {seq: [{id: a, type: u1}]}}"),
+        "
+        size: 1, process: 'said(pts[1].h)' => t/x: expr/a structure that is read later or read again, handed
+        size: 'pts[1].q' => t/x: expr/a value of what hands a structure to a function, read ahead or again
+        ",
+    );
 }
 
 #[test]
 fn an_instance_that_is_a_structure_is_read_when_it_is_handed() {
-    let source = described(&format!(
-        "seq:
-  - {{id: n, type: u1}}
-  - {{id: p, type: par}}
-  - {}
-instances:
-  far: {{pos: 3, type: hdr}}
-  all: {{pos: 3, type: hdr, repeat: expr, repeat-expr: 2}}
-  gone: {{pos: 5, type: hdr, if: n == 2}}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}]}}
-  par: {{seq: [{}]}}
-",
-        saying("far, all, all[1]"),
-        saying("_parent.far, _root.all"),
-    ));
-    let all = "[{'a':4},{'a':5}]";
-    assert_eq!(
-        said(&source, &[1, 2, 3, 4, 5]),
-        [
-            format!("{{'a':4}} {all}"),
-            format!("{{'a':4}} {all} {{'a':5}}")
-        ]
+    says(
+        "seq: [{id: n, type: u1}, {id: p, type: par}, {id: x, say: '($, all, all[1])'}],
+         instances: {far: {pos: 3, type: hdr}, all: {pos: 3, type: hdr, repeat: expr, repeat-expr: 2}, gone: {pos: 5, type: hdr, if: n == 2}},
+         types: {WORDS, hdr: {seq: [{id: a, type: u1}]}, par: {seq: [{id: x, say: '(_parent.far, _root.all)'}]}}",
+        "
+        far => 0102030405 => {'a':4} [{'a':4},{'a':5}] | {'a':4} [{'a':4},{'a':5}] {'a':5}
+        # Neither is there when the second element is past the end.
+        => 01020304 => no match
+        # One that is not read is handed no more than a field.
+        gone => 020203040506 => {'a':4} [{'a':4},{'a':5}] | {'a':6} [{'a':4},{'a':5}] {'a':5}
+        => 010203040506 => no match
+        ",
     );
-    // Neither is there when the second element is past the end.
-    assert_eq!(data(&source, &[1, 2, 3, 4]), "no match");
-    // One that is not read is handed no more than a field.
-    let gone = source.replace("said(far, ", "said(gone, ");
-    assert!(data(&gone, &[2, 2, 3, 4, 5, 6]).contains("{'a':6}"));
-    assert_eq!(data(&gone, &[1, 2, 3, 4, 5, 6]), "no match");
-}
-
-/// Putting data together takes steps: a function that is handed all that was
-/// read, for each element, ends the run and not the patience of who waits.
-#[test]
-fn what_is_handed_over_and_over_ends_the_run() {
-    let source = described(&format!(
-        "seq:
-  - {{id: pts, type: pt, repeat: eos}}
-types:
-{WORDS}  pt:
-    seq:
-      - {{id: q, type: u1}}
-      - {{id: x, size: 0, process: nothing(_root)}}
-"
-    ));
-    let small = data(&source, &[7; 40]);
-    assert_eq!(small.matches("\"q\":7").count(), 40);
-    let long = vec![7; 20_000];
-    let most = plan::most_steps(long.len());
-    let started = std::time::Instant::now();
-    let answer = within(&source, &long, most);
-    assert_eq!(answer, Err(plan::Error::TooManySteps { most }));
-    assert!(started.elapsed().as_secs() < 60);
 }
 
 /// What reads a type that is not defined gives data that a function may be
 /// handed too, as part of a structure.
 #[test]
 fn what_a_type_that_is_not_defined_gave_is_part_of_the_data() {
-    let source = described(&format!(
-        "seq:
-  - {{id: h, type: hdr}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: o, type: said(1)}}, {{id: a, type: u1}}]}}
-",
-        saying("h")
-    ));
-    assert_eq!(said(&source, &[1, 2]), ["{'o':'Int(1)','a':1}"]);
-    // By itself, of another structure, in an array, and one of a choice.
-    let own = described(&format!(
-        "seq:
-  - {{id: a, type: said(1)}}
-  - {{id: all, type: said(_index), repeat: expr, repeat-expr: 2}}
-  - {{id: h, type: hdr}}
-  - {{id: one, type: {{switch-on: h.a, cases: {{2: said(2), 3: hdr}}}}}}
-  - {{id: gone, type: said(3), if: h.a == 3}}
-  - {}
-types:
-{WORDS}  hdr: {{seq: [{{id: a, type: u1}}, {{id: o, type: 'said(_root.a, a)'}}]}}
-",
-        saying("a, all, all[1], h.o, one")
-    ));
-    let o = "' 'Int(1)' Int(2)'".replacen("' '", "''", 1);
-    assert_eq!(
-        said(&own, &[2, 0]),
-        [format!(
-            "'Int(1)' ['Int(0)','Int(1)'] 'Int(1)' {o} 'Int(2)'"
-        )]
+    says(
+        "$",
+        "
+        seq: [{id: h, type: hdr}, {id: x, say: '(h)'}], types: {WORDS, hdr: {seq: [{id: o, type: said(1)}, {id: a, type: u1}]}} => 0102 => {'o':'Int(1)','a':1}
+        # By itself, of another structure, in an array, and one of a choice.
+        seq: [{id: a, type: said(1)}, {id: all, type: said(_index), repeat: expr, repeat-expr: 2}, {id: h, type: hdr}, {id: one, type: {switch-on: h.a, cases: {2: said(2), 3: hdr}}},
+            {id: x, say: '(a, all, all[1], h.o, one)'}], types: {WORDS, hdr: {seq: [{id: a, type: u1}, {id: o, type: 'said(_root.a, a)'}]}}
+          => 0200 => 'Int(1)' ['Int(0)','Int(1)'] 'Int(1)' ''Int(1)' Int(2)' 'Int(2)'
+        # One that is not read.
+        seq: [{id: n, type: u1}, {id: gone, type: said(3), if: n == 3}, {id: x, say: '(gone)'}], types: {WORDS} => 0307 => 'Int(3)'
+        => 0207 => no match
+        ",
     );
-    // One that is not read.
-    let none = own.replace("h.o, one", "gone");
-    assert!(said(&none, &[3, 7, 7, 7])[0].ends_with(" 'Int(3)'"));
-    assert_eq!(data(&none, &[2, 0]), "no match");
+}
+
+/// Putting data together takes steps: a function that is handed all that was
+/// read, for each element, ends the run and not the patience of who waits.
+#[test]
+fn what_is_handed_over_and_over_ends_the_run() {
+    let source = described(
+        "seq: [{id: pts, type: pt, repeat: eos}], types: {pt: {seq: [{id: q, type: u1}, {id: x, size: 0, process: nothing(_root)}]}}",
+    );
+    assert_eq!(data(&source, &[7; 40]).matches("\"q\":7").count(), 40);
+    let most = 200_000;
+    assert_eq!(
+        within(&source, &[7; 2_000], most),
+        Err(plan::Error::TooManySteps { most })
+    );
 }

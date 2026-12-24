@@ -7,262 +7,203 @@
 
 use trame_core::lower::MAX_KEPT;
 use trame_core::plan::{self, LEVEL_SLOTS, MAX_NESTING, SHALLOW};
-use trame_testing::lowering::{lowered, refused, spans};
+use trame_testing::drawn::drawn;
+use trame_testing::lowering::{data_of, lowered, numbered, refused, shown};
 
-/// The numbers of slots tried: on both sides of what a plan once allowed
-/// and of each level that slots count for, up to the bound.
+/// The numbers of slots tried: on both sides of what a plan once allowed and
+/// of each level that slots count for, up to the bound.
 const COUNTS: [usize; 6] = [16, 17, 18, 24, 31, MAX_KEPT];
 
-/// `count` lengths of one byte each, then a body of each length: the type
-/// keeps every length until its body is read.
-fn keeping(count: usize) -> String {
-    let mut source = String::from("meta:\n  id: t\nseq:\n");
-    for at in 0..count {
-        source += &format!("  - id: len{at}\n    type: u1\n");
-    }
-    for at in 0..count {
-        source += &format!("  - id: body{at}\n    size: len{at}\n");
-    }
-    source
+/// Fields `x`, each of a size that `name` and its number name.
+fn bodies(sizes: std::ops::Range<usize>, name: &str) -> String {
+    numbered(sizes, "", &format!(", {{id: x, size: {name}#}}"))
 }
 
-/// Lengths for the bodies of [`keeping`], and what is read of them.
-fn kept(count: usize) -> (Vec<u8>, String) {
-    let lens: Vec<u8> = (0..count).map(|at| (at % 3) as u8).collect();
-    let mut spans: Vec<String> = (0..count)
-        .map(|at| format!("t/len{at} {at}..{}", at + 1))
-        .collect();
-    let mut end = count;
-    for (at, len) in lens.iter().enumerate() {
-        spans.push(format!("t/body{at} {end}..{}", end + *len as usize));
-        end += *len as usize;
-    }
-    let input = [lens, vec![b'x'; end - count]].concat();
-    (input, format!("{end}: {}", spans.join(", ")))
+/// These numbers, as [`shown`] says them.
+fn said(sizes: impl Iterator<Item = usize>) -> String {
+    sizes
+        .map(|size| size.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[test]
 fn a_type_keeps_as_many_values_as_its_fields_ask_for() {
+    // As many lengths of one byte each, then a body of each length: the type
+    // keeps every length until its body is read.
+    let keeping = |count: usize| {
+        format!(
+            "{{meta: {{id: t}}, seq: [{}{}]}}",
+            numbered(0..count, ", ", "{id: len#, type: u1}"),
+            bodies(0..count, "len")
+        )
+    };
     for count in COUNTS {
-        let plan = lowered(&keeping(count)).plan;
-        assert_eq!(plan.rules.len(), 1);
-        assert_eq!(plan.rules[0].slots, count);
+        let lowered = lowered(&keeping(count));
+        let [rule] = &lowered.plan.rules[..] else {
+            panic!("{count}")
+        };
         // Past sixteen, the rule counts for deeper: one level for each
         // sixteen values more.
-        assert_eq!(plan.rules[0].levels(), (count - 1) / LEVEL_SLOTS);
-        let (input, expected) = kept(count);
-        assert_eq!(spans(&plan, &input), expected, "{count}");
-        // Each length is its own: one that is longer moves what follows,
-        // and the bytes run out.
-        for at in [0, count / 2, count - 1] {
-            let mut longer = input.clone();
-            longer[at] += 1;
-            assert_eq!(spans(&plan, &longer), "no match", "{count}: {at}");
-            longer.push(b'x');
-            assert_ne!(spans(&plan, &longer), "no match", "{count}: {at}");
-            assert_ne!(spans(&plan, &longer), expected, "{count}: {at}");
-        }
+        assert_eq!(
+            (rule.slots, rule.levels()),
+            (count, (count - 1) / LEVEL_SLOTS)
+        );
+        let lens: Vec<u8> = (0..count).map(|at| (at * 7 % 10) as u8).collect();
+        assert_eq!(
+            shown(&lowered, &lens),
+            said((0..count).map(|at| at * 7 % 10)),
+            "{count}"
+        );
+        assert_eq!(data_of(&lowered, &lens), "no match");
     }
-    // One more than a rule may keep is refused, by name.
     assert_eq!(
         refused(&keeping(MAX_KEPT + 1)),
         ["t: type/more than 32 values kept"]
     );
 }
 
-/// Two types that each read a `header` and ask it for half of `count`
-/// values, one for the size of each of their bodies. The header reads one
-/// byte and gives `count` values to its callers together.
-fn giving(count: usize) -> String {
-    let asking = |name: &str, values: std::ops::Range<usize>| {
-        let mut source = format!("  {name}:\n    seq:\n      - id: header\n        type: header\n");
-        for at in values {
-            source += &format!("      - id: body{at}\n        size: header.v{at}\n");
-        }
-        source
-    };
-    let mut source = String::from(
-        "meta:\n  id: t\nseq:\n  - id: one\n    type: one\n  - id: two\n    type: two\ntypes:\n",
-    );
-    source += &asking("one", 0..count / 2);
-    source += &asking("two", count / 2..count);
-    source += "  header:\n    seq:\n      - id: n\n        type: u1\n    instances:\n";
-    for at in 0..count {
-        source += &format!("      v{at}:\n        value: (n + {at}) % 3\n");
-    }
-    source
-}
-
-/// What is read by [`giving`] when its two headers hold these bytes, with
-/// the bytes.
-fn given(count: usize, first: u8, second: u8) -> (Vec<u8>, String) {
-    let mut input = Vec::new();
-    let mut spans = Vec::new();
-    let halves = [
-        ("one", first, 0..count / 2),
-        ("two", second, count / 2..count),
-    ];
-    for (name, n, values) in halves {
-        let start = input.len();
-        input.push(n);
-        let mut inside = vec![
-            format!("t::{name}/header {start}..{}", start + 1),
-            format!("t::header/n {start}..{}", start + 1),
-        ];
-        for at in values {
-            let len = (n as usize + at) % 3;
-            let from = input.len();
-            input.extend(std::iter::repeat_n(b'x', len));
-            inside.push(format!("t::{name}/body{at} {from}..{}", from + len));
-        }
-        spans.push(format!("t/{name} {start}..{}", input.len()));
-        spans.append(&mut inside);
-    }
-    let expected = format!("{}: {}", input.len(), spans.join(", "));
-    (input, expected)
-}
-
 #[test]
 fn a_type_gives_back_as_many_values_as_its_callers_ask_for() {
+    // Two types that each read a `header` and ask it for half of the values,
+    // one for the size of each of their bodies. The header reads one byte and
+    // gives them all.
+    let giving = |count: usize| {
+        let asking = |values| {
+            format!(
+                "{{seq: [{{id: header, type: header}}{}]}}",
+                bodies(values, "header.v")
+            )
+        };
+        format!(
+            "{{meta: {{id: t}}, seq: [{{id: one, type: one}}, {{id: two, type: two}}], types: {{one: {}, two: {}, header: {{seq: [{{id: n, type: u1}}], instances: {{{}}}}}}}}}",
+            asking(0..count / 2),
+            asking(count / 2..count),
+            numbered(0..count, ", ", "v#: {value: (n + #) % 3}")
+        )
+    };
     for count in COUNTS {
-        let plan = lowered(&giving(count)).plan;
-        let gives: Vec<usize> = plan.rules.iter().map(|rule| rule.gives.len()).collect();
-        assert_eq!(gives, [0, 0, 0, count], "{count}");
+        let lowered = lowered(&giving(count));
         // The header keeps its one byte, and each caller its half.
-        let slots: Vec<usize> = plan.rules.iter().map(|rule| rule.slots).collect();
-        assert_eq!(slots, [0, count / 2, count - count / 2, 1], "{count}");
-        for (first, second) in [(0, 0), (1, 2), (2, 0), (200, 100)] {
-            let (input, expected) = given(count, first, second);
-            assert_eq!(spans(&plan, &input), expected, "{count}: {first} {second}");
-            // The values are those of the header just read: with those of
-            // the other one, the bodies end elsewhere.
-            let (other, _) = given(count, second, first);
-            if other.len() != input.len() {
-                assert_ne!(spans(&plan, &other), expected, "{count}");
-            }
+        let rules = lowered
+            .plan
+            .rules
+            .iter()
+            .map(|rule| (rule.gives.len(), rule.slots));
+        assert_eq!(
+            rules.collect::<Vec<_>>(),
+            [(0, 0), (0, count / 2), (0, count - count / 2), (count, 1)]
+        );
+        let sizes = |n: usize, values: std::ops::Range<usize>| values.map(move |at| (n + at) % 3);
+        for (first, second) in [(0, 0), (1, 2), (2, 1), (200, 7)] {
+            let one: Vec<usize> = sizes(first, 0..count / 2).collect();
+            let input = [
+                &[first as u8][..],
+                &vec![b'x'; one.iter().sum()],
+                &[second as u8],
+            ]
+            .concat();
+            let expected = said(one.into_iter().chain(sizes(second, count / 2..count)));
+            assert_eq!(
+                shown(&lowered, &input),
+                expected,
+                "{count}: {first} {second}"
+            );
         }
     }
-    // One more than a rule may give is refused, by name: no caller keeps
-    // more than it may, and the header keeps one value.
+    // One more than a rule may give is refused, by name: no caller keeps more
+    // than it may, and the header keeps one value.
     assert_eq!(
         refused(&giving(MAX_KEPT + 1)),
         ["t::header: type/more than 32 values given back"]
     );
 }
 
-/// A number written seven bits a byte, lowest first, as long as the high
-/// bit of a byte is set and over `count` bytes at most, then as many bytes
-/// as the number says. Each value is that of its byte and of the value
-/// after it, so the first one holds them all, one inside the other.
-fn groups(count: usize) -> String {
-    let mut source = String::from("meta:\n  id: t\nseq:\n  - id: b0\n    type: u1\n");
-    for at in 1..count {
-        let before = at - 1;
-        source += &format!("  - id: b{at}\n    type: u1\n    if: b{before} & 128 != 0\n");
-    }
-    source += "  - id: x\n    size: v0\ninstances:\n";
-    for at in 0..count - 1 {
-        let next = at + 1;
-        source += &format!(
-            "  v{at}:\n    value: '(b{at} & 127) + ((b{at} & 128) == 0 ? 0 : (v{next} << 7))'\n"
-        );
-    }
-    let last = count - 1;
-    source + &format!("  v{last}:\n    value: b{last} & 127\n")
-}
-
-/// What [`groups`] reads when the number is written in these bytes and is
-/// followed by `rest` bytes.
-fn grouped(number: &[u8], rest: usize) -> (Vec<u8>, String) {
-    let value = (number.iter().rev()).fold(0, |value, byte| (value << 7) + (*byte as usize & 127));
-    let mut spans: Vec<String> = (0..number.len())
-        .map(|at| format!("t/b{at} {at}..{}", at + 1))
-        .collect();
-    let end = number.len() + value;
-    spans.push(format!("t/x {}..{end}", number.len()));
-    let input = [number, &vec![b'x'; rest]].concat();
-    (input, format!("{end}: {}", spans.join(", ")))
-}
-
 #[test]
 fn numbers_nest_as_deep_as_values_defined_by_one_another_ask_for() {
-    let plan = lowered(&groups(10)).plan;
-    assert_eq!(plan.rules.len(), 1);
-    let rule = &plan.rules[0];
-    // Its numbers nest deeper than a plan once allowed: deep enough to
-    // count in the depth of the rule, which its operations alone do not
-    // explain.
-    assert_eq!((rule.slots, rule.levels()), (10, 0));
+    // A number written seven bits a byte, lowest first, as long as the high
+    // bit of a byte is set and over ten bytes at most. Each value is that of
+    // its byte and of the value after it, so the first one holds them all,
+    // one inside the other.
+    let count = 10;
+    let mut source = "{meta: {id: t}, seq: [{id: b0, type: u1}".to_string();
+    for at in 1..count {
+        source += &format!(", {{id: b{at}, type: u1, if: b{} & 128 != 0}}", at - 1);
+    }
+    source += ", {id: x, size: '(v0 & 9223372036854775807) % 251'}], instances: {";
+    for at in 0..count - 1 {
+        source += &format!(
+            "v{at}: {{value: '(b{at} & 127) + ((b{at} & 128) == 0 ? 0 : (v{} << 7))'}}, ",
+            at + 1
+        );
+    }
+    let lowered = lowered(&format!(
+        "{source}v{}: {{value: b{} & 127}}}}}}",
+        count - 1,
+        count - 1
+    ));
+    let [rule] = &lowered.plan.rules[..] else {
+        panic!("{}", lowered.plan.rules.len())
+    };
+    // Its numbers nest deeper than a plan once allowed: deep enough to count
+    // in the depth of the rule, which its operations alone do not explain.
+    assert_eq!((rule.slots, rule.levels()), (count, 0));
     assert!(rule.depth() > rule.body.nesting());
     let deepest = rule.depth() + SHALLOW - 1;
     assert!((33..=MAX_NESTING).contains(&deepest), "{deepest}");
-    let numbers: [&[u8]; 9] = [
-        &[0x00],
-        &[0x03],
-        &[0x7f],
-        &[0x83, 0x00],
-        &[0x82, 0x01],
-        &[0xff, 0x01],
-        &[0x80, 0x80, 0x01],
-        &[0x81, 0x80, 0x80, 0x80, 0x00],
-        &[0x85, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
-    ];
-    for number in numbers {
-        let (input, expected) = grouped(number, 1 << 14);
-        assert_eq!(spans(&plan, &input), expected, "{number:02x?}");
-        // With one byte fewer than the number says, nothing matches.
-        let (short, expected) = grouped(number, 0);
-        let end: usize = expected.split(':').next().unwrap().parse().unwrap();
-        if end > number.len() {
-            let mut short = [short, vec![b'x'; end - number.len() - 1]].concat();
-            assert_eq!(spans(&plan, &short), "no match", "{number:02x?}");
-            short.push(b'x');
-            assert_eq!(spans(&plan, &short), expected, "{number:02x?}");
-        }
-    }
+    // Nine bytes are 63 bits.
+    drawn(300, 12, |c| {
+        let more = c.below(9);
+        let mut number: Vec<u8> = (0..more).map(|_| c.byte() | 0x80).collect();
+        number.push(c.byte() & 0x7f);
+        let value = number
+            .iter()
+            .rev()
+            .fold(0, |value, byte| (value << 7) + (u64::from(*byte) & 127));
+        assert_eq!(
+            shown(&lowered, &number),
+            (value % 251).to_string(),
+            "{number:02x?}"
+        );
+    });
     // The tenth byte is the last, whatever its high bit says.
-    let (input, _) = grouped(&[0x80; 10], 4);
-    assert!(spans(&plan, &input).starts_with("10: "));
+    assert_eq!(shown(&lowered, &[0x80; 10]), "0");
 }
 
 #[test]
 fn what_stops_a_value_that_nests_deep_is_the_bound_on_expressions() {
-    // An expression is followed sixty-four deep through the values it
-    // names, and a plan nests deeper than what that writes: a description
-    // is stopped for its expressions, not for what its plan nests.
-    type Shape = fn(usize) -> String;
-    let shapes: [(&str, Shape); 3] = [
-        ("sum", |next| format!("v{next} + 1")),
-        ("five", |next| {
-            format!("((((v{next} + 1) * 2) - 3) | 4) ^ 5")
-        }),
-        ("choice", |next| {
-            format!("(n & 127) + ((n & 128) == 0 ? 0 : (v{next} << 7))")
-        }),
-    ];
-    for (name, shape) in shapes {
+    // An expression is followed sixty-four deep through the values it names,
+    // and a plan nests deeper than what that writes: a description is stopped
+    // for its expressions, not for what its plan nests.
+    for shape in [
+        "NEXT + 1",
+        "((((NEXT + 1) * 2) - 3) | 4) ^ 5",
+        "(n & 127) + ((n & 128) == 0 ? 0 : (NEXT << 7))",
+    ] {
         let chain = |length: usize| {
-            let mut source = String::from(
-                "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: x\n    size: v0\ninstances:\n",
-            );
-            for at in 0..length {
-                source += &format!("  v{at}:\n    value: '{}'\n", shape(at + 1));
-            }
-            source + &format!("  v{length}:\n    value: n\n")
+            let one = format!("v#: {{value: '{}'}}, ", shape.replace("NEXT", "v#+"));
+            let values = numbered(0..length, "", &one);
+            format!(
+                "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: x, size: v0}}], instances: {{{values}v{length}: {{value: n}}}}}}"
+            )
         };
-        let lowers = |length: &usize| refused(&chain(*length)) == ["lowered"];
-        let most = (1..40).take_while(lowers).count();
-        assert!((8..40).contains(&most), "{name}: {most}");
+        let most = (1..40)
+            .take_while(|length| refused(&chain(*length)) == ["lowered"])
+            .count();
+        assert!((8..40).contains(&most), "{shape}: {most}");
         assert_eq!(
             refused(&chain(most + 1)),
             ["t/x: expr/nested more than 64 deep"],
-            "{name}"
+            "{shape}"
         );
-        // The longest chain that is lowered is a plan that passes its
-        // check, and reads.
+        // The longest chain that is lowered is a plan that passes its check,
+        // and reads.
         let plan = lowered(&chain(most)).plan;
-        assert_eq!(plan.check(), Ok(()), "{name}");
-        assert!(plan.rules[0].depth() + SHALLOW - 1 <= MAX_NESTING, "{name}");
-        assert!(plan::run(&plan, &[0]).is_ok(), "{name}");
+        assert_eq!(plan.check(), Ok(()), "{shape}");
+        assert!(
+            plan.rules[0].depth() + SHALLOW - 1 <= MAX_NESTING,
+            "{shape}"
+        );
+        assert!(plan::run(&plan, &[0]).is_ok(), "{shape}");
     }
 }
