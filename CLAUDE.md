@@ -1,8 +1,10 @@
 # trame — working notes
 
-`BRIEF.md` is the specification and holds every decision: read it first. This
-file says how work is done in this repository and keeps an index of the
-decisions taken since the brief was first written.
+`BRIEF.md` is the specification and holds every decision. Read the sections
+your task is about, found by the index below; never read section 14 whole, it
+is four fifths of the file: search it for a point or a word. This file says
+how work is done in this repository and keeps an index of the decisions taken
+since the brief was first written.
 
 ## Decisions
 
@@ -45,6 +47,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
 | The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
 | The pass over the optimised engine aims at a batch of files of one format, extracted as fast as can be (2026-12-24) | 11.3 |
+| Before what follows, the repository is refactored, in the order of point 113: less repetition, more productive for an agent, fewer tokens (2026-12-24) | 11.3, 14 |
 | `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |

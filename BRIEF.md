@@ -883,7 +883,12 @@ Decisions of the maintainer (2026-12-24):
   MP3, base64, JPEG or Avro: to extract them as fast as can be;
 - once the optimised cores are ready for reading, the way back is done:
   writing the files again, as fast as can be. Writing comes before
-  discovery.
+  discovery;
+- before writing, the question is asked of how to improve the repository:
+  refactored to repeat itself less, and so that what follows is more
+  productive, for an agent in particular. The order of section 14, point
+  113, is accepted, these refactorings are done before what follows, and
+  the number of tokens is optimised too.
 
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
@@ -4755,6 +4760,60 @@ Raised by the decision on what parsing gives (5.9):
 
     More lenient than Kaitai: a condition between lists of different types
     is read, and the explicit tags of YAML are passed over.
+113. **The repository before writing (11.3, 13).** For the step that the
+    maintainer asks for before files are written back: what stands in the
+    way today, and what is done about it. The order below is accepted by
+    the maintainer (2026-12-24), who adds that the refactorings come before
+    what follows, and that the number of tokens is to be optimised too.
+
+    What is seen, on this commit:
+    - the tests have more lines than the code: 98,699 in `crates/*/tests`,
+      85,451 in `crates/*/src` (`find ... -name '*.rs' | xargs cat |
+      wc -l`), in 156 programs that are each linked
+      (`ls crates/*/tests/*.rs | wc -l`);
+    - they write the same helpers again: `fn refused` is in 43 places,
+      `fn library` in 39, `fn read` in 34
+      (`grep -rhE '^(pub )?fn refused\(' crates/*/tests | wc -l`);
+    - `trame-cli/tests/constructs.rs` holds every construct and the list of
+      those that are missing: each branch that adds one meets the others
+      there;
+    - this section is 3,900 lines of a brief of 4,900: what is decided,
+      what was built and what is open are read together, by whoever starts.
+      It is 230 kB of the 290 kB of the brief, which `CLAUDE.md` asked to
+      read first (`wc -c BRIEF.md`);
+    - nothing runs the checks but whoever works: there is no `.github`;
+    - what serves to integrate is not in the repository: the tests run side
+      by side, the checks commit by commit, the comparison with Kaitai's
+      compiler, the measures of coverage. It is lost with the machine.
+
+    In this order:
+    1. a crate for the tests alone, with one way to say a description, the
+       bytes and what is expected, by both engines; then fewer and larger
+       test programs, by theme;
+    2. the constructs as one small file each, the missing ones included, so
+       that a branch adds a file and touches no list;
+    3. the tools of integration in the repository, as commands with a name
+       (`cargo xtask`): check, measure, compare with Kaitai, break;
+    4. the checks run by GitHub for each pull request;
+    5. what is settled moves from this section to the ones it is about, or
+       to a page for each part of the engine; here stays what is open;
+    6. in the code, what is written twice: the lowering of numbers, floats,
+       strings and lists, which follow the same expressions, and the data
+       worked out apart from the plan. It is the largest and the least
+       sure: to be looked at before it is promised, with writing in mind,
+       which needs the same walk the other way.
+
+    For an agent, what counts is what it must read before it starts, what
+    it must run to know that it is right, and what it shares with another
+    one at work: 5 shortens the first, 1, 3 and 4 the second, 2 the third.
+    All three are tokens. To judge the step, they are measured before and
+    after, in bytes, which anyone can count again: the documents read at
+    the start, the file opened to add one construct, and what the checks
+    print when all is well.
+
+    To confirm: the lots of Kaitai that are being written are finished and
+    integrated first, since moving files under them would cost more than it
+    saves; what touches none of their files starts at once.
 
 ## 15. References
 
