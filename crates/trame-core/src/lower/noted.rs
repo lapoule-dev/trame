@@ -67,6 +67,7 @@ use super::refusals::{NOT_YET, STANDS};
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
 use super::strings::Measure;
+use super::unsigned::{high_beside, is_high};
 use super::{Asked, Lowerer, Unsupported, unsupported};
 
 /// The member of an array that is written down that says where the record of
@@ -401,8 +402,17 @@ impl Lowerer<'_> {
         let value = scope.borrow();
         // What is asked of the element, and the slot that takes it.
         let mut asked = Vec::new();
-        let (mut sure, mut kind) = (None, None);
+        let (mut sure, mut kind, mut high) = (None, None, None);
         match (&member, size) {
+            // The high bits of a number are said by which type was read.
+            (Some(member), _) if is_high(member) => {
+                self.changed |= self.told_apart.insert((array.owner, array.field));
+                let element = self.name_at(array.owner, array.field).to_string();
+                self.changed |= self.kept.insert((array.owner, element));
+                let kept = scope.borrow();
+                asked.extend([(Note::Number, value), (Note::Kind, kept)]);
+                high = Some(kept);
+            }
             (Some(member), _) => {
                 let of = self.asked_of(array.owner, array.field, member);
                 let of = of.expect("a type that was looked for");
@@ -463,6 +473,10 @@ impl Lowerer<'_> {
         }
         if let Some(sure) = sure {
             scope.demand(slot(sure), Vec::new());
+        }
+        if let Some(kind) = high {
+            let high = high_beside(&slot(value), slot(kind));
+            scope.before.push(set(value, high));
         }
         scope.give_back(since, &[&slot(value)]);
         scope.among = among;

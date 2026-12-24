@@ -316,6 +316,16 @@ impl Lowerer<'_> {
         if scope.index.is_none() {
             return;
         }
+        match self.skips(scope.ty, scope.place()) {
+            true => self.kept_where_added(scope, ops, |lowerer, scope, ops| {
+                lowerer.kept_of_one(scope, value, ops);
+            }),
+            false => self.kept_of_one(scope, value, ops),
+        }
+    }
+
+    /// The same of an element that is one of its array.
+    fn kept_of_one(&mut self, scope: &mut Scope, value: Option<usize>, ops: &mut Vec<Op>) {
         self.chained_as_read(scope, value, ops);
         self.noted_as_read(scope, value, ops);
         match (value, scope.which.get(&scope.place())) {
