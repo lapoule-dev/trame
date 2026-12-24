@@ -35,6 +35,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
 | A `process` written outside the description is accepted in Rust (2026-12-23) | 14, point 84 |
 | Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
+| Pull requests to Kaitai once all is finished and the judge is built and tested, without annotation of Claude (2026-12-24) | 11.4 |
 | How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
 | What Kaitai implements and uses is implemented, documented or not (2026-12-23) | 5.2 |
 | An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | 14, point 84 |

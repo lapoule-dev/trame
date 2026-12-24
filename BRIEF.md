@@ -867,6 +867,17 @@ and the tags of an MP3 file. A description of its frames and one of the
 container of Avro are to be written; the records of an Avro file are
 described by the schema in its header, so what reads them is made from it.
 
+### 11.4 What is given back to Kaitai
+
+Decision of the maintainer (2026-12-24): once this whole programme is
+finished, and the judge built and tested, with real descriptions of Kaitai
+for instance, time is taken for a few pull requests to Kaitai. They carry no
+annotation of Claude: the maintainer says that it matters.
+
+The faults found so far, how to see each again and what is known upstream
+are in `reports/2026-12-24-kaitai-faults.md`. A fault found later is added
+there. Nothing is sent before.
+
 ## 12. Learned proposer (M10, not before)
 
 Only if M5 and M6 are conclusive, and the benchmark holds at least 200
@@ -4592,9 +4603,10 @@ Raised by the decision on what parsing gives (5.9):
     bytes.
     - Of the 92, 85 give the value that is written there. One more is
       compiled for Nim and Perl alone. Six are refused by the compiler for
-      every language (`to_b`, which it types and does not implement, and
-      lists that are not constant compared with bytes): they are not left
-      to do, and leave the list with the work on their theme.
+      every language (`to_b`, which its check of expressions lacks though
+      Python and Java have it, and lists that are not constant compared
+      with bytes): they are not left to do, and leave the list with the
+      work on their theme.
     - Of the 809 cases that trame reads already (what functions are
       handed is not among them), 750 give the same. For the 59 others:
       trame writes otherwise an enum, a structure that is named twice and
