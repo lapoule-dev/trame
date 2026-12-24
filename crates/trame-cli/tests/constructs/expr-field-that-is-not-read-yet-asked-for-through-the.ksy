@@ -1,6 +1,5 @@
 # expr/field that is not read yet (asked for through the last element)
 # gives z: 119
-# missing
 seq:
   - {id: x, type: p, repeat: expr, repeat-expr: 2}
   - {id: m, type: u1}

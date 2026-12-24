@@ -35,36 +35,35 @@ use super::{Lowerer, Rewritten, Source};
 /// The library with its expressions written more simply. Nothing when none
 /// is written another way.
 pub(super) fn simpler(source: Source) -> Option<Rewritten> {
-    let simpler = |known: &Lowerer, ty, expr: &mut Expr| known.simpler(ty, expr, MAX_DEPTH);
-    rewritten(source, may_be_simpler, of_what_is_read, simpler)
+    rewritten(source, may_be_simpler, |known, ty, one| {
+        let mut any = of_what_is_read(one);
+        each(one, &mut |expr| {
+            if may_be_simpler(expr) {
+                any |= known.simpler(ty, expr, MAX_DEPTH);
+            }
+        });
+        any
+    })
 }
 
 /// The library with expressions written another way: `may` says of one
-/// whether it is worth a look, and `write` writes one of this type, once
-/// `whole` has written those of the type. Both say whether they did. Nothing
-/// when none is.
+/// whether it is worth a look, and `write` writes those of a type, which is
+/// this one of the lowering, and says whether it wrote one. Nothing when none
+/// is.
 pub(super) fn rewritten(
     source: Source,
     may: impl Fn(&Expr) -> bool,
-    whole: impl Fn(&mut Type) -> bool,
-    mut write: impl FnMut(&Lowerer, usize, &mut Expr) -> bool,
+    mut write: impl FnMut(&Lowerer, usize, &mut Type) -> bool,
 ) -> Option<Rewritten> {
     let mut exprs = to_copy(source)?.into_iter().flat_map(|(_, exprs)| exprs);
-    if !exprs.any(&may) {
+    if !exprs.any(may) {
         return None;
     }
+    let known = Lowerer::new(source);
     let mut written = Rewritten::of(source);
     let mut any = false;
-    let mut looked: Option<Lowerer> = None;
     written.each_type(&mut |ty, one| {
-        any |= whole(one);
-        each(one, &mut |expr| {
-            if may(expr) {
-                let known = looked.get_or_insert_with(|| Lowerer::new(source));
-                let ty = ty.or(known.inside[0]).unwrap_or(0);
-                any |= write(known, ty, expr);
-            }
-        });
+        any |= write(&known, ty.or(known.inside[0]).unwrap_or(0), one);
     });
     any.then_some(written)
 }

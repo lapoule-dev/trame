@@ -190,7 +190,12 @@ pub(super) fn read(ty: &Type) -> Vec<(&What, bool)> {
         InstanceBody::Value { .. } => None,
     });
     let fields = ty.seq.iter().chain(placed);
-    let mut left: Vec<(&What, bool)> = fields.map(|attr: &Attr| (&attr.what, false)).collect();
+    held(fields.map(|attr: &Attr| &attr.what))
+}
+
+/// The same of what these fields read.
+pub(super) fn held<'w>(fields: impl IntoIterator<Item = &'w What>) -> Vec<(&'w What, bool)> {
+    let mut left: Vec<(&What, bool)> = fields.into_iter().map(|what| (what, false)).collect();
     let mut found = Vec::new();
     while let Some((what, in_text)) = left.pop() {
         match what {

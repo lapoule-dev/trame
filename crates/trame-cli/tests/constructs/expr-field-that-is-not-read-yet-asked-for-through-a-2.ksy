@@ -1,6 +1,5 @@
 # expr/field that is not read yet (asked for through a structure, under a condition)
 # gives z: 120
-# missing
 seq:
   - {id: x, type: p}
   - {id: m, type: u1}

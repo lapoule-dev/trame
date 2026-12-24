@@ -441,26 +441,31 @@ fn held(constant: &Expr) -> expr::Value {
 /// of text, of a layer, of a relation or of a composite is left as it is,
 /// and finds the computed instance.
 pub(super) fn each(ty: &mut Type, on: &mut dyn FnMut(&mut Expr)) {
+    each_placed(ty, &mut |_, expr| on(expr));
+}
+
+/// The same, each with the place of the field that writes it: nothing for
+/// what an instance or the type itself does.
+pub(super) fn each_placed(ty: &mut Type, on: &mut dyn FnMut(Option<usize>, &mut Expr)) {
+    let own = &mut |expr: &mut Expr| on(None, expr);
     if let Some(Endian::Switch(choice)) = &mut ty.endian {
-        on(&mut choice.on);
-        choice
-            .cases
-            .iter_mut()
-            .filter_map(|(key, _)| key.as_mut())
-            .for_each(&mut *on);
+        own(&mut choice.on);
+        let keys = choice.cases.iter_mut();
+        keys.filter_map(|(key, _)| key.as_mut()).for_each(&mut *own);
     }
-    for attr in &mut ty.seq {
-        each_of(attr, on);
+    for (place, attr) in ty.seq.iter_mut().enumerate() {
+        each_of(attr, &mut |expr| on(Some(place), expr));
     }
+    let own = &mut |expr: &mut Expr| on(None, expr);
     for instance in &mut ty.instances {
         match &mut instance.body {
             InstanceBody::Value { value, cond, .. } => {
-                on(value);
-                cond.iter_mut().for_each(&mut *on);
+                own(value);
+                cond.iter_mut().for_each(&mut *own);
             }
             InstanceBody::Read { pos, io, attr } => {
-                pos.iter_mut().chain(io).for_each(&mut *on);
-                each_of(attr, on);
+                pos.iter_mut().chain(io).for_each(&mut *own);
+                each_of(attr, own);
             }
         }
     }
