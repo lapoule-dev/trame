@@ -4285,6 +4285,20 @@ Raised by the decision on what parsing gives (5.9):
     **Measured by the worker**, for this point and the two before: all 1405
     asserts of the suite hold, where 1402 did, and 316 specifications pass,
     where 315 did; the report on the corpus is the same.
+101. **What a file holds, in memory (5.9).** As built, to confirm. The
+    library gives the values themselves (`Parser::values`), and the JSON
+    of `trame parse` is what they print: one walk makes both, and what a
+    type read by a function found is there too. Text and bytes are
+    borrowed from the file, or from what its bytes decode to, wherever
+    nothing had to change.
+    - A name that comes twice in a structure or a map is there twice, and
+      a look by name gives the last.
+    - A whole number is there whatever its size, a float of four bytes is
+      told from one of eight, and a structure that stands elsewhere is
+      its path.
+    - What holding a found value takes is counted before it is made, at
+      most: a small file that says the same bytes many times is stopped
+      before they are written.
 
 ## 15. References
 

@@ -282,8 +282,10 @@ crates/
                 units (a rule as its code sees it, and its key), plans
                 written by hand for known layouts and syntaxes
     hash        content hashes
-    json        the data of a file as JSON, from the fields any engine
-                found and what the lowering says each field is
+    contents    the values of a file in memory, from the fields any engine
+                found and what the lowering says each field is: the one
+                walk that the data and what a function found come from
+    json        what the data is, and its writing as JSON
     found       the value that what reads a type found: made in Rust, kept
                 as bytes, written in the data as any other
     computed    what a description computes from the fields that were

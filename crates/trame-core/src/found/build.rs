@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Found, tag};
+use super::{Event, Found, Item, Kind, tag};
 
 /// Writes one value, a part at a time. What holds others is opened, filled
 /// and closed; in a structure each value comes after its name.
@@ -28,6 +28,21 @@ fn count(out: &mut Vec<u8>, mut value: u128) {
         }
         out.push(low | 0x80);
     }
+}
+
+/// How many bytes [`count`] writes.
+fn counted(value: u128) -> usize {
+    (u128::BITS - value.leading_zeros()).div_ceil(7).max(1) as usize
+}
+
+/// How many bytes a whole number takes.
+pub(crate) fn size_of_int(value: i128) -> usize {
+    1 + counted(unsigned(value))
+}
+
+/// How many bytes text or bytes take that are so long.
+pub(crate) fn size_of_chunk(len: usize) -> usize {
+    1 + counted(len as u128) + len
 }
 
 /// A number with a sign as one without: those near 0 stay small.
@@ -138,9 +153,35 @@ impl Builder {
         }
     }
 
-    /// How many bytes were written so far.
-    pub fn size(&self) -> usize {
-        self.names.len() + self.value.len()
+    /// A value that was found, as it is.
+    pub fn found(&mut self, item: Item) {
+        for event in item.events() {
+            let kind = match event {
+                Event::Key(name) => {
+                    self.key(name);
+                    continue;
+                }
+                Event::Close => {
+                    self.close();
+                    continue;
+                }
+                Event::Value(kind) => kind,
+            };
+            match kind {
+                Kind::Null => self.null(),
+                Kind::Bool(value) => self.bool(value),
+                Kind::Int(value) => self.int(value),
+                Kind::Named { name, value } => self.named(name, value),
+                Kind::Float(value) => self.float(value),
+                Kind::Single(value) => self.single(value),
+                Kind::Text(text) => self.text(text),
+                Kind::Bytes(bytes) => self.bytes(bytes),
+                Kind::Undecoded { encoding, bytes } => self.undecoded(encoding, bytes),
+                Kind::Path(path) => self.path(path),
+                Kind::List(_) => self.list(),
+                Kind::Structure(_) => self.structure(),
+            }
+        }
     }
 
     pub fn finish(self) -> Found {
