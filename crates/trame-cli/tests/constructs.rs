@@ -2158,6 +2158,13 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "122"),
     },
+    Whole {
+        name: "expr/an array of integers handed as one of floats",
+        seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
+        types: "",
+        instances: "",
+        given: ("z", r#""7a""#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2779,13 +2786,6 @@ const LEFT: &[Whole] = &[
     // The bytes are decoded, then compared.
     // Among the types of a choice, a string is read as it stands.
     Whole {
-        name: "expr/an array of integers handed as one of floats",
-        seq: r#"  - {id: z, size: 1, process: "same(n == 2 ? arr : flts)"}"#,
-        types: "",
-        instances: "",
-        given: ("z", r#""7a""#),
-    },
-    Whole {
         name: "process/argument that is a structure",
         seq: "  - {id: z, size: 1, process: same(sb)}",
         types: "",
@@ -2911,7 +2911,6 @@ const GAPS: &[&str] = &[
     // What is decoded, and what a function is handed. Kaitai hands a structure
     // and a stream as the objects they are; what a function written in Rust would
     // be handed is still to be decided, and `same` does not look.
-    "read: expr/an array of integers handed as one of floats",
     "read: process/argument that is a structure",
     "read: process/argument that is an array of structures",
     "read: expr/a stream as a value",

@@ -31,7 +31,7 @@ use crate::encoding::Encoding;
 use crate::expr::{self, Expr};
 use crate::model::{Attr, InstanceBody, Number, Repeat, Type, ValueType, What};
 use crate::plan::build::{num, record, set, slot};
-use crate::plan::{Each, Held, MAX_LISTS, Num, Op};
+use crate::plan::{Each, Held, MAX_LISTS, Num, NumOp, Op};
 
 use super::Lowerer;
 use super::arrays::{Array, Pick, Stage};
@@ -39,19 +39,24 @@ use super::cases::once;
 use super::casts::Cast;
 use super::compared::MAX_PIECES;
 use super::fields::sort;
-use super::floats::Nature;
+use super::floats::{Nature, worked};
 use super::functions::LEVELS;
 use super::names::Found;
+use super::once::either;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::{computed, under};
 use super::strings::Measure;
+use super::unsigned::{read_unsigned, signs_apart};
 use super::values::{Place, Sort, nowhere, read_in};
 
 /// The member of what a function is handed that says where it is: for a
 /// list, one that only the rule which has it knows. No description can
 /// write it.
 pub(super) const HANDED: &str = "where it is handed";
+/// The same of a list of integers that stands beside one of floats: each is
+/// handed as the nearest float.
+pub(super) const AS_FLOATS: &str = "where it is handed as floats";
 
 /// How many expressions are looked at to say what one is, the items of
 /// lists and what computed instances stand for included.
@@ -65,10 +70,6 @@ const EMPTY: &str = "an empty list";
 const SEVERAL: &str = "of several sorts";
 const STRUCTURE: &str = "a structure";
 const STRUCTURES: &str = "an array of structures";
-
-/// An array of integers that stands beside one of floats: its records are
-/// made as it is read.
-const AS_FLOATS: &str = "expr/an array of integers handed as one of floats";
 
 /// What may still be looked at to say what an expression is.
 struct Looks {
@@ -88,9 +89,10 @@ impl Looks {
 }
 
 /// The name under which a rule keeps where the chain of the array at a
-/// place is. No field has such a name.
-fn kept_as(place: usize) -> String {
-    format!("{place} handed")
+/// place is, or that of the floats nearest to its integers. No field has
+/// such a name.
+fn kept_as(place: usize, floats: bool) -> String {
+    format!("{place} handed{}", if floats { " as floats" } else { "" })
 }
 
 /// An integer.
@@ -476,16 +478,14 @@ impl Lowerer<'_> {
         if let Some(place) = self.item_stands(scope, expr, of) {
             return place;
         }
-        if self.held_as(scope.ty, expr) != Ok(of) {
-            self.refuse(scope, AS_FLOATS);
-            return nowhere();
-        }
+        let floats = self.held_as(scope.ty, expr) != Ok(of);
         let size = Expr::Member(Box::new(expr.clone()), "size".into());
         if let Some(Found::Array(array @ Array { of: None, .. })) = self.find(scope, expr) {
-            let start = self.chain_kept(scope, &array);
+            let start = self.chain_kept(scope, &array, floats);
             return (start, self.num(scope, &size));
         }
-        let start = self.num(scope, &Expr::Member(Box::new(expr.clone()), HANDED.into()));
+        let start = if floats { AS_FLOATS } else { HANDED };
+        let start = self.num(scope, &Expr::Member(Box::new(expr.clone()), start.into()));
         let start = once(scope, start);
         // One that is not there has no size, which is no fault until it is
         // handed.
@@ -633,10 +633,15 @@ impl Lowerer<'_> {
         scope.demand(there, Vec::new());
     }
 
-    /// Where what a member [`HANDED`] is asked of is, when it is the rule
-    /// being written that has it: what it computes, or an array that it
-    /// reads.
-    pub(super) fn stands_here(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Num> {
+    /// Where what a member [`HANDED`] or [`AS_FLOATS`] is asked of is, when
+    /// it is the rule being written that has it: what it computes, or an
+    /// array that it reads.
+    pub(super) fn stands_here(
+        &mut self,
+        scope: &mut Scope,
+        expr: &Expr,
+        name: &str,
+    ) -> Option<Num> {
         let here = match expr {
             Expr::Name(name) if self.computed_as(scope, name).is_some() => true,
             Expr::Ternary(..) => true,
@@ -647,7 +652,12 @@ impl Lowerer<'_> {
             }
         };
         here.then(|| match self.held_as(scope.ty, expr) {
-            Ok(of) => self.placed_as(scope, expr, of).0,
+            Ok(mut of) => {
+                if name == AS_FLOATS {
+                    of.each = Each::Float;
+                }
+                self.placed_as(scope, expr, of).0
+            }
             Err(is) => self.bad(scope, format!("expr/{is} handed")),
         })
     }
@@ -676,7 +686,7 @@ impl Lowerer<'_> {
 
     /// Where the chain of an array of this type is. Asking for it is what
     /// makes the array make it, the next time everything is written.
-    fn chain_kept(&mut self, scope: &mut Scope, array: &Array) -> Num {
+    fn chain_kept(&mut self, scope: &mut Scope, array: &Array, floats: bool) -> Num {
         let attr = self.attr_at(array.owner, array.field);
         // A round that fails has made what a round that counts would.
         if let Some(Repeat::Many { .. }) = attr.repeat {
@@ -710,7 +720,7 @@ impl Lowerer<'_> {
             self.changed |= self.kept.insert((scope.ty, element));
         }
         // The slot is known before the array fills it: an element may ask.
-        let kept_as = kept_as(array.field);
+        let kept_as = kept_as(array.field, floats);
         let last = scope.hold(Some(&kept_as));
         self.changed |= self.kept.insert((scope.ty, kept_as));
         slot(last)
@@ -718,8 +728,8 @@ impl Lowerer<'_> {
 
     /// Whether the array being read makes a chain of its elements, and the
     /// slot that says where that is.
-    fn chain_here(&self, scope: &mut Scope) -> Option<usize> {
-        let kept_as = kept_as(scope.place());
+    fn chain_here(&self, scope: &mut Scope, floats: bool) -> Option<usize> {
+        let kept_as = kept_as(scope.place(), floats);
         let asked = self.kept.contains(&(scope.ty, kept_as.clone()));
         asked.then(|| scope.hold(Some(&kept_as)))
     }
@@ -727,7 +737,26 @@ impl Lowerer<'_> {
     /// What says that the array to be read is there, before its first
     /// element: a chain of none.
     pub(super) fn chain_started(&mut self, scope: &mut Scope, ops: &mut Vec<Op>) {
-        ops.extend(self.chain_here(scope).map(|last| set(last, 1)));
+        for floats in [false, true] {
+            ops.extend(self.chain_here(scope, floats).map(|last| set(last, 1)));
+        }
+    }
+
+    /// The float that is nearest to the integer that was just read into a
+    /// slot.
+    fn nearest_read(&mut self, scope: &mut Scope, value: usize) -> Num {
+        let place = scope.place();
+        let what = &self.attr_at(scope.ty, place).what;
+        let float = |with| worked(with, slot(value), num(0));
+        if signs_apart(what) {
+            self.changed |= self.told_apart.insert((scope.ty, place));
+            let unsigned = slot(scope.kind(place));
+            return either(unsigned, float(NumOp::FromUnsigned), float(NumOp::FromInt));
+        }
+        float(match read_unsigned(what) {
+            true => NumOp::FromUnsigned,
+            false => NumOp::FromInt,
+        })
     }
 
     /// What adds the element that was just read to the chain of its array,
@@ -738,7 +767,12 @@ impl Lowerer<'_> {
         value: Option<usize>,
         ops: &mut Vec<Op>,
     ) {
-        let Some(last) = self.chain_here(scope) else {
+        if let (Some(value), Some(last)) = (value, self.chain_here(scope, true)) {
+            let float = self.nearest_read(scope, value);
+            let size = scope.borrow();
+            ops.push(record(last, (float, num(0)), size));
+        }
+        let Some(last) = self.chain_here(scope, false) else {
             return;
         };
         let outer = std::mem::take(&mut scope.before);
