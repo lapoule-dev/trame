@@ -29,6 +29,12 @@ pub struct Spans<'r> {
     elements: RefCell<Places<At, Rc<Elements>>>,
 }
 
+/// The place of the structure that an instance is, from the bytes that say
+/// it ([`Reading::Same`]).
+pub(crate) fn same(bytes: &[u8]) -> Option<At> {
+    Some(At::from_le_bytes(bytes.try_into().ok()?))
+}
+
 enum Elements {
     /// So many, none of which holds a field: they follow one another.
     Leaves(usize),
@@ -170,6 +176,11 @@ impl Source for Spans<'_> {
                 Some(field) if field.instance == instance && field.name == name => {
                     return match field.reading {
                         Reading::LeftOut(_) => invalid(format!("`{name}`, which was left out")),
+                        // It is the structure that it stands for.
+                        Reading::Same => match self.field_bytes(at).and_then(same) {
+                            Some(same) => Ok(Some(same)),
+                            None => unsupported("field that is not one of a run"),
+                        },
                         _ => Ok(Some(at)),
                     };
                 }

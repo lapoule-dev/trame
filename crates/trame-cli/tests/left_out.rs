@@ -476,17 +476,27 @@ fn list(nodes: u16) -> Vec<u8> {
 }
 
 #[test]
-fn a_list_through_instances_is_read_as_deep_as_it_was() {
+fn a_list_through_instances_is_read_as_deep_as_a_run_goes() {
     // Each node is read inside the one before, as deep as the bound on
-    // depth lets it: six operations a node when checking, seven with the
-    // fields of the data. What tries an instance adds none.
+    // depth lets it: seven operations a node. The next one is then left
+    // out, and checking says the same as reading does.
     for engine in [Engine::Reference, Engine::Compiled] {
         let parser = parser(LIST, engine);
-        assert_eq!(parser.check_told(&list(165)), Ok(Some(told(2, Vec::new()))));
-        assert_eq!(parser.check(&list(180)), Err(plan::Error::TooDeep));
         let data = parser.data(&list(140)).unwrap().expect("no match");
         assert_eq!(data.left_out, Vec::new());
         assert_eq!(data.json.matches("next").count(), 141);
+        for nodes in [165, 180, 2000] {
+            let data = parser.data(&list(nodes)).unwrap().expect("no match");
+            assert_eq!(data.json.matches("next").count(), 145);
+            let next = LeftOut {
+                path: ["then"; 145].join("/"),
+                name: "list/then".into(),
+                why: Missing::TooDeep,
+            };
+            assert_eq!(data.left_out, [next]);
+            let checked = parser.check_told(&list(nodes));
+            assert_eq!(checked, Ok(Some(told(2, data.left_out))));
+        }
         // A list that leaves the file is told at the node where it does.
         let mut cut = list(3);
         cut.truncate(6);
@@ -504,8 +514,10 @@ fn a_list_through_instances_is_read_as_deep_as_it_was() {
     }
 }
 
-/// A list whose nodes are each in a structure of their own: one more field
-/// that may hold an instance left out, on the way from a node to the next.
+/// A list whose nodes follow one another, each in a structure of its own: a
+/// field that may hold an instance left out, on the way from a node to the
+/// next, and that the file cannot do without. The last one is 0, or 1 when
+/// it has an instance that is not there.
 const BOXED: &str = "
 meta:
   id: boxed
@@ -518,11 +530,14 @@ types:
     seq:
       - id: next
         type: u2
-    instances:
-      then:
-        pos: next
+      - id: then
         type: boxed
-        if: next != 0
+        if: next > 1
+    instances:
+      far:
+        pos: 60000
+        type: u1
+        if: next == 1
 ";
 
 #[test]
@@ -542,10 +557,11 @@ fn a_file_too_deep_for_what_says_where_is_checked_all_the_same() {
         }
         // At that length the file matches, and what was left out of it is
         // not told: the engine gave up on the plan that would.
+        let end = |nodes: u16| 2 * (usize::from(nodes) + 1);
         let checked = parser.check_told(&list(reads)).unwrap().expect("no match");
         assert_eq!(
             (checked.end, checked.left_out),
-            (2, Err(plan::Error::TooDeep)),
+            (end(reads), Err(plan::Error::TooDeep)),
             "{engine:?}"
         );
         assert_eq!(
@@ -553,13 +569,13 @@ fn a_file_too_deep_for_what_says_where_is_checked_all_the_same() {
             Err(plan::Error::TooDeep)
         );
         // A shorter one is told.
+        let mut half = list(reads / 2);
         assert_eq!(
-            parser.check_told(&list(reads / 2)),
-            Ok(Some(told(2, Vec::new())))
+            parser.check_told(&half),
+            Ok(Some(told(end(reads / 2), Vec::new())))
         );
-        let mut cut = list(reads / 2);
-        cut.truncate(cut.len() - 3);
-        let checked = parser.check_told(&cut).unwrap().expect("no match");
+        half[2 * usize::from(reads / 2)] = 1;
+        let checked = parser.check_told(&half).unwrap().expect("no match");
         assert_eq!(checked.left_out.map(|left| left.len()), Ok(1), "{engine:?}");
     }
     // The command says so, and that the file is what is described.
@@ -576,7 +592,9 @@ fn a_file_too_deep_for_what_says_where_is_checked_all_the_same() {
         let args = ["check", "--engine", engine, "boxed.ksy", "deep.bin"];
         let (code, out, err) = run_in(&dir, &args);
         assert_eq!(code, Some(0), "{engine}: {err}");
-        assert!(out.starts_with("deep.bin: ok, 2 of "), "{engine}: {out}");
+        let len = 2 * (nodes + 1);
+        let ok = format!("deep.bin: ok, {len} of {len} bytes");
+        assert!(out.starts_with(&ok), "{engine}: {out}");
         let line = "trame: deep.bin: what was left out is not told: ";
         let lines: Vec<&str> = err.lines().collect();
         assert_eq!(lines.len(), 1, "{engine}: {err}");

@@ -1009,9 +1009,9 @@ instances:
     );
     assert_eq!(data(&asked, &other), "no match");
 
-    // A run that gives up gives up: a few bytes that stand for too much
-    // are an error for the file, not an instance that it is without.
-    let layers = lowered(&described(
+    // A few bytes that stand for too much are left out as well, and for
+    // that. They are an error for a file that needs them.
+    let source = described(
         "
 seq:
   - id: len
@@ -1035,12 +1035,23 @@ types:
         size-eos: true
         process: zlib
 ",
-    ));
+    );
+    let layers = lowered(&source);
     assert_eq!(layers.unread, Vec::<String>::new());
     let bomb = file(BOMB);
+    assert_eq!(
+        told(&layers, &bomb),
+        format!(
+            r#"{{"len":{}}}; packed (t/packed): reading it takes too many steps"#,
+            BOMB.len()
+        )
+    );
+    let asked = "instances:\n  packed:\n    pos: 1\n";
+    assert!(source.contains(asked));
+    let needed = lowered(&source.replace(asked, "  - id: packed\n"));
     let most = (1 << 18) + 16 * bomb.len() as u64;
     assert_eq!(
-        plan::run(&layers.plan, &bomb),
+        plan::run(&needed.plan, &bomb),
         Err(plan::Error::TooManySteps { most })
     );
     // The same layers around a few bytes are read, and left out whole

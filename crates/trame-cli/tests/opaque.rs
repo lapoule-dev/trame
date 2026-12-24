@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use trame_cli::{Arg, Does, Engine, Error, Failed, Found, Functions, Parser, Value};
+use trame_cli::{Arg, Does, Engine, Error, Failed, Found, Functions, Missing, Parser, Value};
 use trame_core::model::Library;
 use trame_core::plan::{self, Broken, MAX_DEPTH};
 use trame_ksy::import::import;
@@ -666,8 +666,21 @@ types:
   row: {seq: [{id: a, type: u1}], instances: {b: {pos: 0, type: bytes}}}
 ",
     );
-    assert!(!stops(&source, &[("bytes", bytes)], &[1; 300]));
-    assert!(stops(&source, &[("bytes", bytes)], &[1; 450]));
+    // Past that, those that are not there are not looked for any more.
+    let whys = |rows: usize| {
+        let told = Engine::ALL.map(|engine| {
+            let parser = parser(&source, engine, &alone("bytes", bytes, engine));
+            let data = parser.data(&vec![1; rows]).unwrap().unwrap();
+            assert_eq!(data.left_out.len(), rows);
+            let why = |why: Missing| data.left_out.iter().filter(|one| one.why == why).count();
+            [why(Missing::NoMatch), why(Missing::TooLong)]
+        });
+        assert!(told.iter().all(|other| *other == told[0]), "{told:?}");
+        told[0]
+    };
+    assert_eq!(whys(300), [300, 0]);
+    let [read, not] = whys(450);
+    assert!(read > 250 && not > 0 && read + not == 450, "{read} {not}");
 }
 
 /// Does this with the stack of a thread as it comes.

@@ -994,10 +994,9 @@ impl Program {
             // numbers the code has just written in `given`: `MAX_SLOTS` at
             // most in a checked plan. They put nothing in the context but
             // how much is being read and the steps left, which are part of
-            // no address. It writes spans
-            // only below
-            // `span_cap`, the capacity of `spans` at most, and what a rule
-            // gives back only in `given`, at the index of each number: a
+            // no address. It writes spans only below `span_cap`, the
+            // capacity of `spans` at most, and what a rule gives back only
+            // in `given`, at the index of each number: a
             // checked rule gives `MAX_SLOTS` at most. `given` starts with
             // nothing written. Generated code reads there, after a call that
             // matched and before any other, one number for each place the
@@ -1019,9 +1018,10 @@ impl Program {
             // code, which reads no byte with them but as said of `Op::At`.
             // The steps left are a number of the context, read and written
             // there alone, and so are the steps of what is tried and whether
-            // something is: they are part of no address. How deep the run is where it starts, `MAX_DEPTH`
-            // at most, is compared with that bound before each rule runs,
-            // the first included, and is part of no address. Of its record it reads the words `link` filled
+            // something is: they are part of no address. How deep the run
+            // is where it starts, `MAX_DEPTH` at most, is compared with
+            // that bound before each rule runs, the first included, and is
+            // part of no address. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
             // it reads only at a place `emit` put the 256 bytes of a set,
             // plus a byte, all inside them, and hands to `decode` and `make`

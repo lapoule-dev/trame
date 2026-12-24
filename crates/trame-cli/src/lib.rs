@@ -613,7 +613,8 @@ impl Parser {
     /// description none of whose instances may be left out records
     /// nothing, however many fields a file has. It runs a plan that is
     /// less deep than the one that records every field: at the bound on
-    /// depth, a file may be checked and not parsed.
+    /// depth, a file may be checked and not parsed. What is left out for a
+    /// bound of the run is the same for both.
     ///
     /// A field is one level of nesting. Where the engine gives up on the
     /// plan that keeps those few, the file is checked by the plan that
@@ -1152,7 +1153,7 @@ types:
     }
 
     #[test]
-    fn a_list_that_points_back_at_itself_is_an_error_and_not_a_hang() {
+    fn a_list_that_points_back_at_itself_is_read_once() {
         // Each node says where the next one is, and 0 ends the list.
         let source = "
 meta:
@@ -1175,10 +1176,15 @@ types:
             let parser = parser(source, engine);
             assert!(parser.unread().is_empty());
             // A node that is its own next, and two that are each other's.
-            for input in [&[1, 1][..], &[1, 2, 1]] {
-                let gave_up = Err(Failed::Run(plan::Error::TooDeep));
-                assert_eq!(parser.parse(input), gave_up, "{engine:?}");
-                assert_eq!(parser.check(input), Err(plan::Error::TooDeep));
+            let itself = r#"{"node":{"next":1,"then":{"next":1,"then":{"path":"node/then"}}}}"#;
+            let two = concat!(
+                r#"{"node":{"next":1,"then":{"next":2,"then":{"next":1,"#,
+                r#""then":{"path":"node/then"}}}}}"#
+            );
+            for (input, expected) in [(&[1, 1][..], itself), (&[1, 2, 1], two)] {
+                let data = parser.parse(input).unwrap();
+                assert_eq!(data, Some((1, expected.to_string())), "{engine:?}");
+                assert_eq!(parser.check(input), Ok(Some(1)));
             }
             let expected = r#"{"node":{"next":2,"then":{"next":1,"then":{"next":0}}}}"#;
             let data = parser.parse(&[2, 0, 1]).unwrap();

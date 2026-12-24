@@ -39,6 +39,11 @@
 //! instance is left out too, and a field of the sequence is no match. A
 //! rule keeps whether an instance was read only where something asks.
 //!
+//! One that nothing the file needs asks for is left out too where reading it
+//! passes a bound of the run: it nests too deep, takes too many steps or
+//! decodes too much (see `endless`). A file is an error for a bound only
+//! when what it needs passes it.
+//!
 //! An instance that cannot be written as a plan is left out of every file
 //! when no expression needs it, and [`Lowered::unread`] lists it. Which
 //! ones can is found by trying: the plan is written with none but those
@@ -297,11 +302,13 @@
 //!   stream then forgets the byte it had not finished. A plan reads the
 //!   instance before the field that names it: where a byte may be
 //!   unfinished there, the description is refused.
-//! - Structures that instances put inside one another without end, as a
-//!   list whose last element points back at its first, go as deep as an
-//!   engine goes, which is an error: an instance that reads itself is not
-//!   one that cannot be read, and is not left out.
+//! - A structure that an instance puts inside itself, as a list whose last
+//!   element points back at its first, is read once: the instance is the
+//!   structure that is being read ([`Reading::Same`]), found by its type,
+//!   its place, its size and what it is handed (see `again`). Kaitai reads
+//!   it again each time it is asked for, and finds the same.
 
+mod again;
 mod array_values;
 mod arrays;
 mod bits;
@@ -316,6 +323,7 @@ mod composites;
 mod constants;
 mod divisions;
 mod elements;
+mod endless;
 mod fields;
 mod float_lists;
 mod floats;
@@ -471,6 +479,13 @@ pub enum Reading {
     /// inside it are the pieces of a text that stand for something else,
     /// or the values of a list or of a map.
     Means(Meaning),
+    /// An instance that would read a structure that is being read around it:
+    /// it is that structure, and reads nothing. Its bytes were made and are
+    /// the number of the structure, on four bytes, the lowest first: the
+    /// place of its field among those of the run, from 1 on, or 0 for the
+    /// first structure. In the data it is the way to that structure, as a
+    /// computed instance that names one is.
+    Same,
     /// No bytes: the mark that an instance read at a position was left
     /// out of this file, and why. It holds nothing and is not in the data.
     LeftOut(Missing),
@@ -489,6 +504,18 @@ pub enum Missing {
     /// length past the end, a structure that does not match, or a length
     /// that could not be worked out.
     NoMatch,
+    /// Reading it goes deeper than a run does
+    /// ([`MAX_DEPTH`](crate::plan::MAX_DEPTH)).
+    TooDeep,
+    /// Reading it takes more steps than there are for all that is tried in
+    /// the file, or came after what took them.
+    TooLong,
+    /// Reading it decodes or makes more bytes than there is room for, for
+    /// all that is tried in the file.
+    TooMuch,
+    /// What reads a type that the description does not define gave up: it
+    /// met a bound of its own.
+    GaveUp,
 }
 
 /// What is taken off the end of the bytes of a field to get its value. The
@@ -953,6 +980,9 @@ impl<'a> Lowerer<'a> {
             });
         }
         self.tell_between();
+        if !self.changed {
+            self.tell_those_found();
+        }
         !self.changed
     }
 
@@ -963,6 +993,8 @@ impl<'a> Lowerer<'a> {
         if self.refused.is_empty() {
             self.settle_text();
             self.gathered = self.gather();
+            self.ask_what_is_read();
+            self.leave_past_bounds();
             if self.refused.is_empty() && !self.is_stopped() {
                 self.tighten();
             }

@@ -42,6 +42,10 @@
 //! trame: FILE: left out: entries/2/body (archive::entry/body): its position is not in its stream
 //! ```
 //!
+//! So is one that nests too deep, takes too many steps or decodes too much
+//! for a run. An instance that would read the structure it is in is that
+//! structure: the data has the way to it, `{"path":"entries/2"}`.
+//!
 //! `parse` prints what the description computes too, among the other
 //! instances. One that cannot be worked out is not in the data, and
 //! standard error says which, where it would be and why:

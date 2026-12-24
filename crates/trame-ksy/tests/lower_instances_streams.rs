@@ -825,16 +825,11 @@ types:
     );
     assert_eq!(read(&source, &[3, 0, 0, 0]), r#"{"n":3,"each":[{},{},{}]}"#);
     assert_eq!(read(&source, &[0, 0, 0, 0]), r#"{"n":0,"each":[]}"#);
-    // No byte says there cannot be four thousand million of them: the
-    // engine gives up, it neither goes on nor crashes.
-    let found = lowered(&source);
-    let gave_up = plan::run(&found.plan, &[0xff; 4]);
-    assert!(
-        matches!(
-            gave_up,
-            Err(plan::Error::TooManySteps { .. } | plan::Error::TooManyFields)
-        ),
-        "{gave_up:?}"
+    // No byte says there cannot be four thousand million of them: they are
+    // left out, the engine neither goes on nor crashes.
+    assert_eq!(
+        read(&source, &[0xff; 4]),
+        r#"{"n":4294967295}; each (t/each): reading it takes too many steps"#
     );
 }
 
