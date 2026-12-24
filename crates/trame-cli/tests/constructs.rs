@@ -578,6 +578,7 @@ const CONDITIONS: &[&str] = &[
     r#"strs[n-1].to_b("UTF-8")[0] == 99"#,
     r#"strs.last + strs.first == "cAAb""#,
     "[s, d].max == s",
+    "[n == 2 ? arr : [n, 300], arr].size == 2",
     "[b, [5]].min == [5]",
     "(n == 2 ? b : [1]).max == 9",
     "b[n-1] == 3",

@@ -35,6 +35,7 @@ use crate::plan::{Each, Held, MAX_LISTS, Num, Op};
 
 use super::Lowerer;
 use super::arrays::{Array, Pick, Stage};
+use super::cases::once;
 use super::compared::MAX_PIECES;
 use super::fields::sort;
 use super::floats::Nature;
@@ -449,12 +450,18 @@ impl Lowerer<'_> {
             self.refuse(scope, AS_FLOATS);
             return nowhere();
         }
-        let start = match self.find(scope, expr) {
-            Some(Found::Array(array @ Array { of: None, .. })) => self.chain_kept(scope, &array),
-            _ => self.num(scope, &Expr::Member(Box::new(expr.clone()), HANDED.into())),
-        };
         let size = Expr::Member(Box::new(expr.clone()), "size".into());
-        (start, self.num(scope, &size))
+        if let Some(Found::Array(array @ Array { of: None, .. })) = self.find(scope, expr) {
+            let start = self.chain_kept(scope, &array);
+            return (start, self.num(scope, &size));
+        }
+        let start = self.num(scope, &Expr::Member(Box::new(expr.clone()), HANDED.into()));
+        let start = once(scope, start);
+        // One that is not there has no size, which is no fault until it is
+        // handed.
+        let there = start.clone().is_not(0);
+        let size = self.only_when(scope, &there, |own, scope| own.num(scope, &size));
+        (start, once(scope, size))
     }
 
     /// Where an item of a list of lists is. Nothing for anything else.
@@ -485,6 +492,79 @@ impl Lowerer<'_> {
         };
         self.build(scope, &items, Some(at));
         Some(self.placed_as(scope, item, of))
+    }
+
+    /// Whether an item of a list is itself a list, an array or a structure.
+    pub(super) fn holds_others(&mut self, scope: &Scope, item: &Expr) -> bool {
+        if let Expr::Array(_) = item {
+            return true;
+        }
+        let mut looks = Looks {
+            left: LOOKS,
+            levels: LEVELS,
+        };
+        let held = self.looked_as(scope.ty, item, &mut looks);
+        self.spend(&scope.at, LOOKS - looks.left);
+        match held {
+            Ok(held) => held.lists > 0,
+            Err(is) => matches!(is, STRUCTURE | STRUCTURES | DEEP),
+        }
+    }
+
+    /// Whether what holds others is an element of a list, or computed by
+    /// another structure: not a name of this one, nor what is read.
+    fn is_made(&mut self, ty: usize, list: &Expr) -> bool {
+        match list {
+            Expr::Index(..) => true,
+            Expr::Member(of, name) => (self.structure_named(ty, of))
+                .is_none_or(|of| computed(self.nodes[of].ty, name).is_some()),
+            _ => false,
+        }
+    }
+
+    /// Works out what an item of a list needs that holds others
+    /// ([`holds_others`](Self::holds_others)), as Kaitai does where it is
+    /// named: the items of a list, only on the side that a condition
+    /// chooses, and nothing of one whose `if` does not hold. What is read
+    /// has nothing to be worked out.
+    pub(super) fn built_inside(&mut self, scope: &mut Scope, list: &Expr) {
+        let built = |own: &mut Self, scope: &mut Scope, list: &Expr| {
+            own.built_inside(scope, list);
+            nowhere()
+        };
+        if !self.spend(&scope.at, 1) {
+            return;
+        }
+        if scope.depth >= expr::MAX_DEPTH {
+            let construct = format!("expr/nested more than {} deep", expr::MAX_DEPTH);
+            self.refuse(scope, construct);
+            return;
+        }
+        if scope.home.is_some() {
+            self.carried_home(scope, list, built);
+            return;
+        }
+        scope.depth += 1;
+        let since = scope.busy.len();
+        match list {
+            Expr::Ternary(cond, then, other) => {
+                self.place_either(scope, cond, [then, other], built);
+            }
+            Expr::Name(name) if self.computed_as(scope, name).is_some() => {
+                self.place_named(scope, name, built);
+            }
+            _ if let Some(items) = self.listed(scope, list) => self.build(scope, &items, None),
+            // Of another structure, or an element of a list of lists.
+            _ if self.is_made(scope.ty, list) => {
+                if let Ok(of) = self.held_as(scope.ty, list) {
+                    self.placed_as(scope, list, of);
+                }
+            }
+            _ => {}
+        }
+        // The slots of one item are free for the next: a rule has few.
+        scope.give_back(since, &[]);
+        scope.depth -= 1;
     }
 
     /// Where what a member [`HANDED`] is asked of is, when it is the rule
