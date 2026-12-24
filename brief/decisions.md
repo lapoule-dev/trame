@@ -1,0 +1,50 @@
+# Decisions
+
+Every decision of the maintainer since the brief was first written, and the
+section or the point that holds it. They were taken on 2026-12-22 when the row
+gives no other date.
+
+| Decision | Brief |
+|---|---|
+| Licence: MIT | 13 |
+| Kaitai: its grammar, and `trame-ksy` as the only place for `.ksy` | 3, 5.2, 10 |
+| Text is in scope: YAML, JSON, C source, a Kaitai description | 1, 5.5 |
+| Layers are nodes of the grammar, syntaxes included | 5.3, 5.6 |
+| Composite nodes above the base grammar | 5.3, 5.7 |
+| Every traversal can be parallelised, optimised and distributed | 8.4 |
+| Corpus partitioned by file type, in a store outside git | 9 |
+| Only the possible is proposed | 8.0 |
+| Room for a search in the style of AlphaGo, to be refined | 12.1, M11 |
+| Layer round trip at three levels: exact, lossless tree, frozen | 5.6 |
+| Search and genetics reuse sub-structures, layers and composites | 5.7, 8.3 |
+| The engine compiles every construct to machine code with Cranelift | 5.8, 13 |
+| Compiled programs travel as Cranelift IR for a start; the compilation cache is shared | 5.8 |
+| A parser compiled from a description is a secondary product: a library, then a command | 1, 5.9 |
+| Code is compiled piece by piece: a part already compiled is reused | 5.8 |
+| Compiled code is the default; the reference executor runs first only when that is the shorter way, by a rule like a JVM's | 5.8 |
+| To be studied: functions prepared on the fly, transcribed into Cranelift and compiled at run time (2026-12-24) | 5.8 |
+| Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
+| The command writes to standard output only: writing a file is the shell's work | 5.9 |
+| Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
+| Writing files back comes once the optimised cores are ready for reading, as fast as can be, and before discovery (2026-12-24; on 2026-12-23 it was put off) | 11.1, 11.3 |
+| The judge is the most important part: its design is worked out with the maintainer before it is started (2026-12-24) | 6 |
+| Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
+| A `process` written outside the description is accepted in Rust (2026-12-23) | point 84 |
+| Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
+| Pull requests to Kaitai once all is finished and the judge is built and tested, without annotation of Claude (2026-12-24) | 11.4 |
+| How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
+| What Kaitai implements and uses is implemented, documented or not (2026-12-23) | 5.2 |
+| An opaque type is given as a function in Rust, as a `process` is (2026-12-23) | point 84 |
+| A function in Rust is handed a structure as its data, as in the JSON, an array of them as their list, a stream as its bytes and the current position (2026-12-24) | point 106 |
+| A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
+| The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
+| The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
+| The pass over the optimised engine aims at a batch of files of one format, extracted as fast as can be (2026-12-24) | 11.3 |
+| Before what follows, the repository is refactored, in the order of point 113: less repetition, more productive for an agent, fewer tokens (2026-12-24) | 11.3, point 113 |
+| `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | `CLAUDE.md`, Tests |
+| An instance that cannot be read is left out and told: the file matches | 5.2 |
+| A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
+| A composite takes types as parameters, in the model before the engines read composites | 5.7 |
+| Kaitai's gallery and test suite are git submodules, pinned: nothing of them is copied | 5.2 |
+| Every definition of those two repositories is read and lowered: the gate of step 2 | 5.2, 11.1 |
+| The target for the brief is a tree, by subject (2026-12-24) | `BRIEF.md` |
