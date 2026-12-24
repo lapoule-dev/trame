@@ -77,3 +77,21 @@ still read several to a round.
 - **Corrected on the way**: in a choice that starts inside a byte, the types
   written after one that starts with a whole byte were read from the wrong
   place.
+
+## The byte that a stream forgets for an instance
+
+As built in `lower/forgets.rs`, to confirm. Kaitai keeps the bits left of a
+byte with the stream. It goes to where an instance is when an expression first
+names it, then back, and those bits are lost: what follows starts at the next
+byte. A plan reads the instance before the field that names it, so a slot says
+whether something asked for it, and the byte is passed where that happens for
+the first time, and only where it is reached.
+
+- Followed: what a field of a sequence asks of the instances of its own type,
+  in its `if`, its count and what it chooses a type by, then in its `valid` and
+  its `repeat-until`. The last two gave a wrong value before.
+- Refused by name: an instance that another structure may have asked for, one
+  that something before the byte may have, one in another stream, and one asked
+  in what a type is handed, or beside `_io.eof`, while a byte is begun. The
+  first of these gave a wrong value before; the name may cover more than it
+  needs to.
