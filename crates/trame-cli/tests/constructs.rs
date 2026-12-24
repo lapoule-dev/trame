@@ -1983,6 +1983,28 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("true", r#"{"false":122}"#),
     },
+    Whole {
+        name: "choice of an integer or a float",
+        seq: "  - {id: z, type: u1, if: either / 3 == 0.5}\n",
+        types: "",
+        instances: "  either: {pos: 8, type: {switch-on: n, cases: {1: u1, 2: f4}}}\n",
+        given: ("z", "122"),
+    },
+    Whole {
+        name: "half of an integer that may be a float",
+        seq: "",
+        types: "",
+        instances: "  either: {pos: 6, type: {switch-on: n, cases: {1: f4, 2: u1}}}
+  half: {value: either / 2}\n",
+        given: ("half", "0.5"),
+    },
+    Whole {
+        name: "integer in a list of floats that is handed",
+        seq: "  - {id: z, type: 'lf([n, 0.5])'}\n",
+        types: "  lf: {params: [{id: l, type: 'f8[]'}], seq: [{id: a, type: u1, if: 'l[0] / 4 == 0.5'}]}\n",
+        instances: "",
+        given: ("z", r#"{"a":122}"#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2835,7 +2857,6 @@ const GAPS: &[&str] = &[
     // What a choice of types reads is of one sort where its types are.
     "read: expr/field of a choice of types",
     "read: size of a choice of one type",
-    "read: expr/a structure as a value (a choice of floats)",
     "read: expr/a structure compared with a string",
     "read: expr/a string compared with no constant",
     "read: expr/order of a string",

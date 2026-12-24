@@ -1759,7 +1759,7 @@ fn what_is_not_done_with_a_float_is_refused_by_name() {
     ] {
         assert_eq!(stops(size), [format!("t/body: {construct}")], "{size}");
     }
-    // A choice between types one of which is a float is still no value.
+    // A choice between a float and what is no number is still no value.
     let source = "
 meta:
   id: t
@@ -1772,7 +1772,7 @@ seq:
       switch-on: n
       cases:
         0: f4
-        1: u4
+        1: b1
   - id: body
     size: 'x > 1 ? 1 : 0'
 ";

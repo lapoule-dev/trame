@@ -27,8 +27,9 @@
 //! such a field cannot be worked out.
 //!
 //! An integer is a float where Kaitai has the type of one: when the other
-//! side of its `?:` is a float, and in a parameter that is one. Halves are
-//! then kept: `(c ? 3 : 2.5) / 2` is 1.5 whatever `c` is.
+//! side of its `?:` is a float, in a parameter that is one, and in a field
+//! that chooses between numbers one of which is a float. Halves are then
+//! kept: `(c ? 3 : 2.5) / 2` is 1.5 whatever `c` is.
 //!
 //! # How far it goes
 //!
@@ -55,7 +56,7 @@ use std::sync::Arc;
 
 use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
 use crate::found::Found;
-use crate::lower::Sizes;
+use crate::lower::{Sizes, reads_float};
 use crate::model::tree::Tree;
 use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What};
 
@@ -852,6 +853,11 @@ impl<'a, S: Source> Values<'a, S> {
         let Some(value) = self.source.value(at, what)? else {
             return Ok(handle(LEAF, at));
         };
+        if let Value::Int(whole) = value
+            && reads_float(&held.attr.what)
+        {
+            return Ok(Value::Float(whole as f64));
+        }
         let value = self.of_enum(held.attr.enum_name.as_ref(), from, value)?;
         // Where the source gives names, it gives the one of the enum.
         let number = match &value {

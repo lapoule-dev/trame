@@ -484,6 +484,7 @@ impl<'a, S: Source> Values<'a, S> {
         for (nth, attr) in ty.seq.iter().enumerate() {
             let asked = asked_by(attr);
             let (each, passed) = (may_ask(&asked.each), may_ask(&asked.passed));
+            let (size, keys) = (may_ask(asked.size.as_slice()), may_ask(&asked.keys));
             let read = may_ask(&asked.read);
             let cond = may_ask(asked.cond.as_slice());
             let count = may_ask(asked.count.as_slice());
@@ -512,7 +513,8 @@ impl<'a, S: Source> Values<'a, S> {
             let count = attr.repeat.as_ref().map(|_| self.source.count(found));
             // One by one when what is said of each may ask, and otherwise
             // the last alone.
-            let nobody = each.is_empty() && passed.is_empty() && read.is_empty();
+            let nobody = [&size, &each, &keys, &passed, &read];
+            let nobody = nobody.iter().all(|asking| asking.is_empty());
             let first = match (count, nobody && !inside) {
                 (Some(count), true) => count.saturating_sub(1),
                 _ => 0,
@@ -537,6 +539,13 @@ impl<'a, S: Source> Values<'a, S> {
                 let Some(element) = element else {
                     return Err(asked_when("pos"));
                 };
+                // A number that a choice takes has no use for the bytes of
+                // its field.
+                let reading = spans.field(element).map(|field| &field.reading);
+                let number = reading.is_some_and(is_number);
+                if !number && self.any_asks(&size, look, place(index, stand))? {
+                    return Ok(Walked::Asked(stand));
+                }
                 // Every field starts where the one before it ended.
                 let goes_on = stand.bits_left && self.goes_on(spans, element, held)?;
                 let after = stand.at - u64::from(goes_on);
@@ -550,6 +559,9 @@ impl<'a, S: Source> Values<'a, S> {
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
                 };
+                if !number && self.any_asks(&keys, look, place(index, stand))? {
+                    return Ok(Walked::Asked(stand));
+                }
                 if self.any_asks(&passed, look, place(index, stand))? {
                     return Ok(Walked::Asked(stand));
                 }

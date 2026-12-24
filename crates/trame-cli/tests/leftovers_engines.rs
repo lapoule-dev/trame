@@ -1193,3 +1193,159 @@ enums: {kind: {1: known, 2: again}}
     let again = format!(r#"{{"m":{main},"c":{c},"of_main":2,"same":false}}"#);
     assert_eq!(read(&[3, 4, 5, 6, 2, 7, 1]), first(&again));
 }
+
+/// A number among the cases of a choice has no use for the size and the
+/// `process` of its field: it asks for neither, and what they name is asked
+/// for later, or by a later element.
+#[test]
+fn a_number_that_a_choice_takes_asks_for_no_size_and_no_key() {
+    let keys = "instances: {x: {value: _io.pos}}
+types: {i: {seq: [{id: c, type: u1}]}}
+";
+    let of = |keys: &str| format!("id: b, type: {{switch-on: a, cases: {{0: u1, 1: i}}}}, {keys}");
+    let given = |first: u8, choice: &str| {
+        let fields = [
+            "id: a, type: u1",
+            choice,
+            "id: q, size: 1",
+            "id: z, size: x",
+        ];
+        let mut input = places(12);
+        input[0] = first;
+        read(&with(&fields, keys), &input)
+    };
+    let sized = of("size: x");
+    let number = r#"{"a":0,"b":1,"q":"02","z":"030405","x":3}"#;
+    assert_eq!(given(0, &sized), number);
+    let structure = r#"{"a":1,"b":{"c":1},"q":"02","z":"03","x":1}"#;
+    assert_eq!(given(1, &sized), structure);
+    assert_eq!(
+        given(2, &sized),
+        r#"{"a":2,"b":"01","q":"02","z":"03","x":1}"#
+    );
+    let keyed = of("size: 1, process: xor(x)");
+    assert_eq!(given(0, &keyed), number);
+    let structure = r#"{"a":1,"b":{"c":3},"q":"02","z":"0304","x":2}"#;
+    assert_eq!(given(1, &keyed), structure);
+    // The first is a number, and the second asks.
+    let many = |keys: &str| {
+        let on = "'_index == 0 ? 0 : 2'";
+        let more = "repeat: expr, repeat-expr: 2";
+        format!("id: b, type: {{switch-on: {on}, cases: {{0: u1, 1: i}}}}, {keys}, {more}")
+    };
+    let later = r#"{"a":0,"b":[1,"0203"],"q":"04","z":"0506","x":2}"#;
+    assert_eq!(given(0, &many("size: x")), later);
+    let later = r#"{"a":0,"b":[1,"01"],"q":"03","z":"040506","x":3}"#;
+    assert_eq!(given(0, &many("size: 1, process: xor(x)")), later);
+}
+
+/// A field that chooses between numbers is a float when one of them is, as
+/// a `?:` is: whatever it takes, its half is a half.
+#[test]
+fn a_choice_between_numbers_is_a_float_where_one_is() {
+    let of = |keys: &str, first: u8, bytes: &[u8]| {
+        let cases = "{0: u1, 1: f4, 2: f8, 3: s8, 4: u8, 5: b12, 6: s1}";
+        let field = format!("id: f, type: {{switch-on: k, cases: {cases}}}{keys}");
+        let fields = [
+            "id: k, type: u1",
+            &field,
+            "id: z, size: 'f < -1e18 ? 1 : f == 2.5 ? 2 : f > 1.8e19 ? 3 : f == 291 ? 4 : f.to_i'",
+        ];
+        let keys = "instances: {half: {value: f / 2}, below: {value: 0 - f}}\n";
+        let mut input = vec![first];
+        input.extend(bytes);
+        input.extend([9; 5]);
+        read(&with(&fields, keys), &input)
+    };
+    let given = |k: u8, f: &str, z: usize, rest: &str| {
+        let z = "09".repeat(z);
+        format!(r#"{{"k":{k},"f":{f},"z":"{z}",{rest}}}"#)
+    };
+    let five = given(0, "5", 5, r#""half":2.5,"below":-5"#);
+    assert_eq!(of("", 0, &[5]), five);
+    let half = r#""half":1.25,"below":-2.5"#;
+    let (narrow, wide) = (2.5_f32.to_le_bytes(), 2.5_f64.to_le_bytes());
+    assert_eq!(of("", 1, &narrow), given(1, "2.5", 2, half));
+    assert_eq!(of("", 2, &wide), given(2, "2.5", 2, half));
+    let least = i64::MIN.to_le_bytes();
+    let rest = r#""half":-4611686018427388000,"below":9223372036854776000"#;
+    assert_eq!(of("", 3, &least), given(3, "-9223372036854775808", 1, rest));
+    let rest = r#""half":9223372036854776000,"below":-18446744073709552000"#;
+    assert_eq!(
+        of("", 4, &[255; 8]),
+        given(4, "18446744073709551615", 3, rest)
+    );
+    let rest = r#""half":145.5,"below":-291"#;
+    assert_eq!(of("", 5, &[0x12, 0x30]), given(5, "291", 4, rest));
+    let rest = r#""half":0.5,"below":-1"#;
+    assert_eq!(of("", 6, &[1]), given(6, "1", 1, rest));
+
+    // What `valid` says of it is said of the float.
+    for (valid, held) in [
+        (", valid: 2.5", [true, false, false]),
+        (", valid: {min: 2, max: 2.75}", [true, true, false]),
+        (", valid: {any-of: [1, 2, 2.5]}", [true, true, false]),
+        (", valid: {expr: _ / 2 > 1.125}", [true, false, true]),
+    ] {
+        for (value, held) in [2.5, 2.0, 3.0].into_iter().zip(held) {
+            let mut read = vec![
+                of(valid, 1, &(value as f32).to_le_bytes()),
+                of(valid, 2, &f64::to_le_bytes(value)),
+            ];
+            if value != 2.5 {
+                read.push(of(valid, 0, &[value as u8]));
+            }
+            let is = |data: &String| (data != "no match") == held;
+            assert!(read.iter().all(is), "{valid}, {value}: {read:?}");
+        }
+    }
+}
+
+/// So is each element of an array of them, and each is handed as one.
+#[test]
+fn an_array_of_choices_between_numbers_is_one_of_floats() {
+    let element = "{switch-on: _index % 3, cases: {0: u1, 1: f4, _: f8}}";
+    let fields = [
+        "id: k, type: u1",
+        &format!("id: f, type: {element}, repeat: until, repeat-until: _ / 2 == 0.5"),
+        "id: a, size: 'f[k].to_i + f[0].to_i'",
+        "id: b, size: '(f.max * 2).to_i'",
+        "id: c, size: '(f.min * 4).to_i'",
+        "id: d, size: 1, if: 'f[0] / 2 == 1.5 and f.last < 1.5'",
+        "id: e, type: t(f)",
+    ];
+    let mut input = vec![2, 3];
+    input.extend(1.5_f32.to_le_bytes());
+    input.extend(0.5_f64.to_le_bytes());
+    input.push(1);
+    input.extend(0..21);
+    let data = read(&with(&fields, HANDED_FLOATS), &input);
+    let expected = concat!(
+        r#"{"k":2,"f":[3,1.5,0.5,1],"a":"000102","b":"030405060708","c":"090a","d":"0b","#,
+        r#""e":{"h":"0c0d0e","i":"0f","j":"1011","m":"121314"}}"#
+    );
+    assert_eq!(data, expected);
+}
+
+/// A type that is handed a list of floats, and what it takes of it.
+const HANDED_FLOATS: &str = "types: {t: {params: [{id: l, type: 'f8[]'}], seq: [\
+     {id: h, size: '(l[1] * 2).to_i'}, \
+     {id: i, size: '(l.min * 2).to_i'}, \
+     {id: j, size: '((l.first + l.last) / 4 * 2).to_i'}, \
+     {id: m, size: '(l[0] / 2 * 2).to_i'}]}}\n";
+
+/// A list is of floats when one of its elements is one: an integer beside
+/// it is handed as a float, by whatever name it is asked for.
+#[test]
+fn an_integer_among_floats_is_handed_as_one() {
+    let input: Vec<u8> = [3].into_iter().chain(1..=30).collect();
+    for list in ["[k, 1.5, 3]", "[3, k / 2.0, k]", "[k, k * 0.5, 3.0]"] {
+        let fields = ["id: k, type: u1", &format!("id: g, type: 't({list})'")];
+        let expected = r#"{"k":3,"g":{"h":"010203","i":"040506","j":"070809","m":"0a0b0c"}}"#;
+        assert_eq!(
+            read(&with(&fields, HANDED_FLOATS), &input),
+            expected,
+            "{list}"
+        );
+    }
+}

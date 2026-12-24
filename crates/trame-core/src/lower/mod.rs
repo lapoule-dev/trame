@@ -379,6 +379,7 @@ pub(crate) use bytes::{cut, ender_width};
 pub use compared::MAX_PIECES;
 pub use composites::{MAX_GIVEN_DEPTH, MAX_USES};
 pub use constants::MAX_WRITINGS;
+pub(crate) use floats::reads_float;
 pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use meanings::Gathered;
