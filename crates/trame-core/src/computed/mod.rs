@@ -297,6 +297,8 @@ enum Stop {
     First(Item),
     /// What is looked for was asked for ([`Values::position`]).
     Asked(Item),
+    /// It may have been, by an instance that is read: that does not show.
+    Hidden(Item),
 }
 
 /// The types that a field may read, each with what reads it.
@@ -509,6 +511,10 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let mut begun = None;
         let known = match self.items.borrow().get(&item) {
+            // What it asked for then is not seen again.
+            Some(State::Done(_)) if level > 0 && self.hides(item) => {
+                return Err(EvalError::TooDeep);
+            }
             Some(State::Done(value)) => Some(value.clone()),
             Some(State::Begun(before)) if *before < level => {
                 begun = Some(*before);
@@ -546,6 +552,31 @@ impl<'a, S: Source> Values<'a, S> {
             stop => stop,
         }));
         Err(EvalError::TooDeep)
+    }
+
+    /// Whether an item may have asked, through an instance that is read, for
+    /// what is looked for. What is being worked out is then left.
+    fn hides(&self, item: Item) -> bool {
+        let Item::Value(at, index) = item else {
+            return false;
+        };
+        self.may_hide(&self.ty(self.structure(at).ty).instances[index].id)
+    }
+
+    /// The same of what has a name.
+    fn may_hide(&self, name: &str) -> bool {
+        let looked_for = self.looked_for.borrow();
+        let by = looked_for.iter().find(|item| {
+            let &&Item::Value(at, index) = item else {
+                return false;
+            };
+            let naming = self.naming(&self.ty(self.structure(at).ty).instances[index].id);
+            naming.get(name).is_some_and(|through| *through)
+        });
+        if let Some(&by) = by {
+            self.stop.set(Some(Stop::Hidden(by)));
+        }
+        by.is_some()
     }
 
     /// A value to be kept: an array is handed out from its place, and so is
@@ -623,7 +654,7 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     /// The names of the instances that may ask for one of this name, and
-    /// whether each is one that is read.
+    /// whether each is one that is read or may ask through one that is.
     fn naming(&self, name: &'a str) -> Rc<HashMap<&'a str, bool>> {
         let naming = self.naming.get_or_init(|| names::naming(&self.tree));
         let mut known = self.may_ask.borrow_mut();
@@ -797,6 +828,9 @@ impl<'a, S: Source> Values<'a, S> {
         let after = self.ty(ty).seq.len();
         let instance = place.checked_sub(after);
         let name = names::name_of(self.ty(ty), place);
+        if instance.is_some() && self.may_hide(&name) {
+            return Err(EvalError::TooDeep);
+        }
         let Some(found) = self.source.member(at, &name, instance)? else {
             return Ok(Value::Obj(NOTHING));
         };

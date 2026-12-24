@@ -1440,3 +1440,47 @@ types: {i: {seq: [{id: s, type: str, size: 2}]}}
     let wanted = r#"{"a":0,"b":["AB","C"],"c":"04","k":1,"m":"C"}"#;
     assert_eq!(read(&description, b"\0AB\0C\0\x04"), wanted);
 }
+
+/// An instance that is read goes to its own place, and what it asks for
+/// there first is kept from there: the data does not give what the next name
+/// of the same expression would have had.
+#[test]
+fn what_an_instance_that_is_read_asks_for_first_is_not_told_from_elsewhere() {
+    let far = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: k < 7}}";
+    let through = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: n < 7}}, \
+                   n: {value: k + 0}, m: {value: l}, l: {value: far}";
+    let first = "m: {value: far}, k: {value: _io.pos}, \
+                 far: {pos: 5, type: u1, valid: {expr: k < 7}}";
+    let alone = "k: {value: _io.pos}, far: {pos: 5, type: u1, valid: {expr: _ < 7}}";
+    for (cond, instances, wanted) in [
+        ("far == 5 and k == 6", far, r#"{"a":0,"b":1,"c":2,"far":5}"#),
+        (
+            "m == 5 and k == 6",
+            through,
+            r#"{"a":0,"b":1,"c":2,"far":5,"m":5,"l":5}"#,
+        ),
+        // Though the data has worked `m` out before.
+        (
+            "m == 5 and k == 6",
+            first,
+            r#"{"a":0,"b":1,"c":2,"m":5,"far":5}"#,
+        ),
+        // Asked for before, it is told: so it is where nothing hides it.
+        (
+            "k == 1 and far == 5",
+            far,
+            r#"{"a":0,"b":1,"c":2,"k":1,"far":5}"#,
+        ),
+        (
+            "far == 5 and k == 1",
+            alone,
+            r#"{"a":0,"b":1,"c":2,"k":1,"far":5}"#,
+        ),
+    ] {
+        let second = format!("id: b, type: u1, if: '{cond}'");
+        let fields = ["id: a, type: u1", second.as_str(), "id: c, type: u1"];
+        let description = with(&fields, &format!("instances: {{{instances}}}\n"));
+        let found = read(&description, b"\x00\x01\x02\x03\x04\x05\x06\x07\x08");
+        assert_eq!(found, wanted, "{cond} {instances}");
+    }
+}

@@ -630,6 +630,9 @@ impl<'a, S: Source> Values<'a, S> {
             self.looked_for.borrow_mut().pop();
             match self.stop.take() {
                 Some(Stop::Asked(asked)) if asked == look.item => return Ok(true),
+                Some(Stop::Hidden(hidden)) if hidden == look.item => {
+                    return Err(asked_when("pos"));
+                }
                 Some(stop) => {
                     self.stop.set(Some(stop));
                     return Err(EvalError::TooDeep);
