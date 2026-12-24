@@ -554,6 +554,30 @@ fn instances_that_one_field_asks_for_are_read_in_the_order_it_asks() {
 }
 
 #[test]
+fn an_instance_of_no_byte_is_read_as_many_times_as_is_said() {
+    let instances = "instances:
+  three: {size: 0, repeat: until, repeat-until: _index == 2}
+  kinds: {type: empty, repeat: until, repeat-until: _index == n}
+  none: {size: 0, repeat: eos}
+types: {empty: {instances: {zero: {value: 0}}}}
+";
+    assert_eq!(
+        read(
+            &seq("  - {id: n, type: u1}\n  - {id: x, size: n}\n", instances),
+            &[1, 9]
+        ),
+        r#"{"n":1,"x":"09","three":["","",""],"kinds":[{"zero":0},{"zero":0}],"none":[]}"#
+    );
+    // A field may ask how many there are.
+    let fields = "  - {id: n, type: u1}\n  - {id: x, size: three.size - 3 + n}\n";
+    let three = "instances: {three: {size: 0, repeat: until, repeat-until: _index == 2}}\n";
+    assert_eq!(
+        read(&seq(fields, three), &[1, 9]),
+        r#"{"n":1,"x":"09","three":["","",""]}"#
+    );
+}
+
+#[test]
 fn an_instance_with_no_position_passes_part_of_a_byte() {
     // After the sequence, and each after the other.
     let instances = "instances: {w: {type: u1}, x: {type: b3}, y: {type: u1}}\n";

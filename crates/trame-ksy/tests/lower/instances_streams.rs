@@ -350,6 +350,14 @@ types:
         ffffffff => {"n":4294967295}; each (t/each): reading it takes too many steps
         "#,
     );
+    // So is what has no end: to the end of a stream that is not at its end.
+    reads(
+        &described("seq: [{id: n, type: u1}]\ninstances: {each: {size: 0, repeat: eos}}\n"),
+        r#"
+        03 => {"n":3,"each":[]}
+        0300 => {"n":3}; each (t/each): reading it takes too many steps
+        "#,
+    );
 }
 
 #[test]
@@ -374,6 +382,7 @@ types:
             size: 0 => all read
             type: empty => all read
             type: empty, repeat: expr, repeat-expr: n => all read
+            type: empty, repeat: until, repeat-until: _index == n => all read
             io: _root._io, type: empty => all read
             # A structure in no bytes: what it reads is not there, wherever.
             size: 0, type: one => all read
@@ -390,11 +399,10 @@ types:
             type: u1, repeat: eos => {takes}
             io: _root._io, type: u1 => {there}
             io: _root._io, type: one => {there}
-            # What takes none, as many times as the place says, or as a plan
-            # cannot count.
-            size: 0, repeat: eos => {there}, repeated to the end of its stream
-            type: empty, repeat: eos => {there}, repeated to the end of its stream
-            type: empty, repeat: until, repeat-until: _index == n => {there}, repeated until a condition
+            # What takes none is there as many times as the place says: none at
+            # the end, and there is no end to it before.
+            size: 0, repeat: eos => {takes}
+            type: empty, repeat: eos => {takes}
             "
         ),
     );
@@ -408,11 +416,7 @@ types:
             "t::part/far: instance/with no position, asked for by a field that may not ask",
         ),
         ("n == 1 and far == [1] ? 1 : 0", "size: 0", "lowered"),
-        (
-            "far.size",
-            "size: 0, repeat: eos",
-            "t::part/far: instance/with no position, repeated to the end of its stream",
-        ),
+        ("far.size", "size: 0, repeat: eos", "lowered"),
     ] {
         let source = source
             .replace("MORE", &format!(", {{id: x, size: '{size}'}}"))

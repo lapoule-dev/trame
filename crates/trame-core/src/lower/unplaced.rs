@@ -46,10 +46,9 @@
 //! stays refused under the name it had: what else moves that stream by then
 //! is not looked for.
 //!
-//! One that takes no byte and is repeated to the end of its stream, or until
-//! a condition holds, is refused by a name of its own: how many times it is
-//! there depends on the place, or cannot be counted by a plan, in which a
-//! repetition that is not counted must move forward.
+//! One that takes no byte and is repeated to the end of its stream is as one
+//! that takes some: none is there at the end, and there is no end to it
+//! before.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -68,10 +67,6 @@ use super::scope::Scope;
 use super::{Lowerer, Node};
 
 const TAKES: &str = "instance/with no position";
-
-const TO_THE_END: &str = "instance/with no position, repeated to the end of its stream";
-
-const UNTIL: &str = "instance/with no position, repeated until a condition";
 
 const SHARED: &str = "instance/with no position, in a stream that is not that of its structure";
 
@@ -502,9 +497,9 @@ impl<'a> Lowerer<'a> {
         };
         match attr.repeat {
             _ if !nothing => Some(TAKES),
-            None | Some(Repeat::Times(_)) => None,
-            Some(Repeat::Until(_)) => Some(UNTIL),
-            Some(Repeat::ToEnd | Repeat::Many { .. }) => Some(TO_THE_END),
+            None | Some(Repeat::Times(_) | Repeat::Until(_)) => None,
+            // None is there at the end, and there is no end to it before.
+            Some(Repeat::ToEnd | Repeat::Many { .. }) => Some(TAKES),
         }
     }
 
