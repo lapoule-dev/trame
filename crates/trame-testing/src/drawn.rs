@@ -36,6 +36,11 @@ pub struct Choices {
 }
 
 impl Choices {
+    /// These, for what is to be the same whatever is asked of [`drawn`].
+    pub fn of(list: Vec<u32>) -> Choices {
+        Choices { list, at: 0 }
+    }
+
     /// A number below this one, which is not 0.
     pub fn below(&mut self, bound: usize) -> usize {
         let one = self.list.get(self.at).copied().unwrap_or(0);
@@ -78,7 +83,7 @@ impl Choices {
 #[track_caller]
 pub fn drawn(cases: u32, choices: usize, property: impl Fn(&mut Choices)) {
     held(cases, vec(any::<u32>(), 0..=choices), |list| {
-        property(&mut Choices { list, at: 0 });
+        property(&mut Choices::of(list));
     });
 }
 
