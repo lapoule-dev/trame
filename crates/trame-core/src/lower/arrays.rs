@@ -2,7 +2,9 @@
 //!
 //! A plan has no memory for the elements of an array. One that an expression
 //! names is found in the slots that a repetition has just filled, or is read
-//! again from its bytes, from the place where the array starts.
+//! again from its bytes, from the place where the array starts: at once
+//! when every element takes as many bytes, and after those before it
+//! otherwise.
 
 use std::collections::BTreeSet;
 
@@ -26,6 +28,19 @@ use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::{Asked, Lowerer, unsupported};
+
+/// How many elements may be read again to read one again, itself included.
+///
+/// What an element is asked for may ask for others, and where it is may be
+/// said by others: each is written where it is asked for, and a structure
+/// that takes two elements of an array whose elements take two of another
+/// reads twice as many at each step. The slots of the numbers of those
+/// inside are used again, so the bound on what a rule keeps
+/// ([`MAX_KEPT`]) does not stop them. This one lets through what that one
+/// would if each had a slot of its own.
+pub const MAX_AGAIN: usize = 32;
+
+const _: () = assert!(MAX_AGAIN >= MAX_KEPT);
 
 /// An array that an expression names.
 #[derive(Clone)]
@@ -146,11 +161,12 @@ impl<'a> Lowerer<'a> {
         with: impl FnOnce(&mut Self, &mut Scope, &Expr) -> T,
     ) -> Option<T> {
         let (of, mut frame) = scope.home.take().expect("an element read again");
+        let owner = scope.ty;
+        scope.swap(&mut frame);
         let written = match &of {
             None => Some(expr.clone()),
-            Some(of) => self.rebased(scope.ty, of, expr),
+            Some(of) => self.rebased(scope, owner, of, expr),
         };
-        scope.swap(&mut frame);
         // It runs where the element is, not before the field being written.
         let ahead = std::mem::replace(&mut scope.ahead, false);
         let value = match written {
@@ -419,8 +435,17 @@ impl<'a> Lowerer<'a> {
     ) -> Num {
         let named = self.array_as(&array);
         let index = pick.index(&named);
+        // Refused as soon as it is one too many: nothing more is worth
+        // writing.
+        let around = scope.within;
+        if around >= MAX_AGAIN {
+            let construct = format!("expr/more than {MAX_AGAIN} elements read again for one");
+            return self.bad(scope, construct);
+        }
+        scope.within += 1;
         // The constants the value may be are those of the value alone.
         let among = std::mem::take(&mut scope.among);
+        let since = scope.busy.len();
         let place = self.num(scope, &named_in(Some(named.clone()), PLACE));
         let count = self.num(scope, &named_in(Some(named), "size"));
         let mut index = self.num(scope, &index);
@@ -434,6 +459,13 @@ impl<'a> Lowerer<'a> {
             true => num(0),
             false => self.fetch(scope, array, [place, count, index], (member, size), &among),
         };
+        // Where the element is and which one it is are only for reading it:
+        // a rule has few slots.
+        scope.give_back(since, &[&value]);
+        // What was read for this one is counted for the one around it.
+        if around == 0 {
+            scope.within = 0;
+        }
         scope.among = among;
         value
     }
@@ -590,11 +622,7 @@ impl<'a> Lowerer<'a> {
         }
         for value in wanted {
             self.hand_on(scope, callee, &value);
-            let gives = self.gives.entry(callee).or_default();
-            if !gives.contains(&value) {
-                gives.push(value);
-                self.changed = true;
-            }
+            self.gives_again(callee, &value);
         }
     }
 
@@ -655,7 +683,7 @@ impl<'a> Lowerer<'a> {
             InstanceBody::Value { .. } => None,
         });
         let io = match (io, &array.of) {
-            (Some(io), Some(of)) => match self.rebased(array.owner, of, io) {
+            (Some(io), Some(of)) => match self.rebased(scope, array.owner, of, io) {
                 Some(io) => Some(io),
                 None => return self.bad(scope, UNNAMED),
             },
@@ -665,6 +693,10 @@ impl<'a> Lowerer<'a> {
             .as_ref()
             .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
         let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
+        let steady = match chained {
+            true => None,
+            false => steady(&one, round),
+        };
         one.extend(widened(&attr.what, number));
         // Bytes that are written have nothing to work out as they are read.
         if let (Some([start, size]), What::Magic(fixed)) = (held, &attr.what) {
@@ -679,10 +711,17 @@ impl<'a> Lowerer<'a> {
         let bits = self.bits_taken(array.owner, &single);
         let size = bits.filter(|bits| bits % 8 == 0 && !chained);
         let size = size.and_then(|bits| i64::try_from(bits / 8).ok());
+        // Such a field is a stream of its own: nothing in it can tell where
+        // the one around it ends.
+        let apart = size.is_none() && steady.is_some();
+        let size = size.map(num).or(steady);
         // An element is read again up to where its stream ends. A number of
         // a known size does not ask where that is.
-        let end = match (&array.of, number.or(held.map(|[start, _]| start)), size) {
-            (_, Some(_), Some(size)) => place.clone() + index.clone() * size + size,
+        let number = number.or(held.map(|[start, _]| start));
+        let end = match (&array.of, number, &size) {
+            (_, number, Some(size)) if apart || number.is_some() => {
+                place.clone() + index.clone() * size.clone() + size.clone()
+            }
             _ if io.is_some() => self.num(scope, &named_in(io, END)),
             (None, ..) => self.num(scope, &of_io(None, END)),
             (Some(of), ..) => self.num(scope, &of_io(Some(of.clone()), END)),
@@ -749,10 +788,10 @@ impl<'a> Lowerer<'a> {
     /// What reads one element again, the slot that counts the elements when
     /// it is needed, and whether an element depends on the one before it.
     ///
-    /// A type may be written before another of the same choice asks it for
-    /// more of the element before: the element is then written again, now
-    /// that this is known. Each time adds a value to those asked, which are
-    /// values that the types give back.
+    /// A type may be written before another of the same choice, or a value
+    /// of its own, asks it for more of the element before: it is then
+    /// written again, now that this is known. Each time adds a value to
+    /// those asked, which are values that the types give back.
     fn element_again(
         &mut self,
         scope: &mut Scope,
@@ -760,6 +799,7 @@ impl<'a> Lowerer<'a> {
         mut again: Again,
         stream: Option<Num>,
     ) -> (Vec<Op>, Option<usize>, bool) {
+        let (within, since) = (scope.within, scope.busy.len());
         loop {
             let (ops, round, mut written) =
                 self.element_written(scope, attr, again, stream.clone());
@@ -768,6 +808,8 @@ impl<'a> Lowerer<'a> {
             }
             written.called.clear();
             again = written;
+            scope.within = within;
+            scope.give_back(since, &[]);
         }
     }
 
@@ -838,6 +880,29 @@ impl<'a> Lowerer<'a> {
         }
         self.again.clear();
     }
+}
+
+/// The size of every element of an array, when what reads one is only a
+/// field of counted bytes, and nothing in the count changes from one element
+/// to the next: `round` is the slot that counts them. The field takes that
+/// many bytes, whatever is read in them.
+fn steady(one: &[Op], round: Option<usize>) -> Option<Num> {
+    let [Op::Field { body, .. }] = one else {
+        return None;
+    };
+    let Op::Sub { len, .. } = &**body else {
+        return None;
+    };
+    let mut left = vec![len];
+    while let Some(part) = left.pop() {
+        match part {
+            Num::Pos | Num::Left | Num::Peek(_) => return None,
+            Num::Slot(kept) if Some(*kept) == round => return None,
+            Num::Const(_) | Num::Slot(_) => {}
+            Num::Bin(_, a, b) => left.extend([&**a, &**b]),
+        }
+    }
+    Some(len.clone())
 }
 
 /// Whether an index is that of the element before the one being read.

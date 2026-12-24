@@ -17,12 +17,21 @@
 //!   that is not read yet stays refused, as Kaitai has nothing there;
 //! - only in instances that nothing names where sequences are read: the
 //!   value is what it is once the structure that hands it is read to its
-//!   end.
+//!   end;
+//! - of these, in instances named by a value that is asked only of an
+//!   element read again: whoever reads the element again hands it the
+//!   value as it is there. Where the rule is read for good, the value is
+//!   as those above.
 //!
 //! An instance is of the first kind as soon as anything that counts where
 //! sequences are read names it: a field, a value that the rule gives
-//! back, an instance that is itself of the first kind. What it is handed
-//! on to counts as the rule that takes it uses it.
+//! back there, an instance that is itself of the first kind. What it is
+//! handed on to counts as the rule that takes it uses it.
+//!
+//! What a rule has no use for, it is not handed. An element read again
+//! for one value is handed only what that value needs, and leaves unread
+//! the instances that need the rest. A rule that is read for good is not
+//! handed what only an element read again uses.
 //!
 //! A rule may use one value both ways. That is the same value, but for
 //! what changes while the structure that hands it is read: how many
@@ -34,8 +43,10 @@
 //! structure is given back, and the run that counts hands it on. In the
 //! run ahead the value is not there, so the instances that need it are
 //! left out there, and nothing else differs: what is read where sequences
-//! are read asks for none of it. Whether a run is the one ahead is one
-//! more value the rule is handed. A rule that is read ahead, or read
+//! are read asks for none of it. What a rule is read for, for good, ahead
+//! or again for an element, is one more value it is handed. One that is
+//! told this is handed the values of the last two kinds only where it is
+//! read for good, or again. A rule that is read ahead, or read
 //! again for an element, reads nothing ahead itself: what it would learn
 //! is used by nothing that such a run keeps.
 //!
@@ -47,31 +58,43 @@
 //! asks for it. Where that rule is the one of the element, or one that
 //! the element calls, reading it again would read again the one it asks
 //! for, and so on to the end of the array. Reading again, as reading
-//! ahead, is for the values a rule gives back, and those are of the first
-//! kind: so a rule that is told it is read for its values alone leaves
-//! the instances of the second kind unread, the ones that ask for another
-//! element among them. The types between the element and whoever asks for
-//! it are told so, each by one more value. An element that would still be
-//! read again without end stays refused: it is asked for where sequences
-//! are read.
+//! ahead, is for the values a rule gives back, and none of those is of the
+//! second kind: so a rule that is told it is read for its values alone
+//! leaves the instances of the second kind unread, the ones that ask for
+//! another element among them. The types between the element and whoever
+//! asks for it are told so, each by one more value. An element that would
+//! still be read again without end stays refused: a value asked of it needs
+//! another one.
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::expr::Expr;
 use crate::model::{Extent, InstanceBody, Repeat, Size, What};
 use crate::plan::build::{ahead, call_into, case, num, set, slot, switch_or};
 use crate::plan::{Case, Num, Op};
 
+use super::compared::{BEGIN, BYTES};
 use super::fields::nothing;
-use super::paths::there;
+use super::paths::{THERE, there};
 use super::refusals::LATER_INSIDE;
 use super::scope::Scope;
 use super::{Key, Lowerer, unsupported};
 
 /// What a rule is handed to know that it is read for the values it gives
-/// back alone, ahead or again: 0 where it is read for good.
+/// back alone: [`FOR_GOOD`], [`AHEAD`] or [`AGAIN`].
 pub(super) const FOR_VALUES: &str = "whether it is read for its values alone";
+
+/// What [`FOR_VALUES`] is for a rule that is read for good.
+const FOR_GOOD: i64 = 0;
+
+/// The same for a rule that is read ahead, by itself or by a rule around
+/// it that is: for what whoever calls it keeps of it.
+pub(super) const AHEAD: i64 = 1;
+
+/// The same for the rule of an element that is read again: for what whoever
+/// asks for the element wants of it.
+const AGAIN: i64 = 2;
 
 /// The member of a value that says that it is asked for as it is once the
 /// structure that hands it is read to its end. No description can write
@@ -82,12 +105,39 @@ pub(super) const IN_THE_END: &str = "what it is in the end";
 /// know whether the value can be worked out yet.
 const WAITS: usize = 16;
 
+/// When a value has to be known. The later of two is the greater.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum When {
+    /// Where the sequence of the rule that asks for it is read.
+    Now,
+    /// Where the rule is that of an element read again. Read for good, it
+    /// has the value as one of the last kind.
+    Again,
+    /// Once the structure that hands it is read to its end.
+    Later,
+}
+
+/// A value that a type gives back, as the type writes it, whether it is
+/// there being the same one. So are the two numbers of bytes or of a string:
+/// they are worked out together, and what one needs is learnt with the
+/// other. Nothing for any that it gives back.
+type Wanted = Option<String>;
+
+fn wanted(mut value: &Expr) -> Wanted {
+    while let Expr::Member(of, name) = value
+        && matches!(name.as_str(), THERE | BEGIN | BYTES)
+    {
+        value = of;
+    }
+    Some(value.to_string())
+}
+
 /// A value being handed.
 pub(super) struct Handing {
     /// What was being written when handing it started.
     reading: Option<usize>,
-    /// Whether whoever takes the value uses it where its sequence is read.
-    eagerly: bool,
+    /// When whoever takes the value uses it.
+    when: When,
     /// The type that takes it, and the value as that type writes it.
     to: (usize, String),
 }
@@ -103,6 +153,17 @@ pub(super) struct Later {
     /// The instances that something names where sequences are read, as
     /// the type and the number of the instance in it.
     observed: BTreeSet<(usize, usize)>,
+    /// The values that a type gives back where it is read for good: any
+    /// other is asked of an element read again alone.
+    given: BTreeSet<(usize, String)>,
+    /// What a type asks of outside where it is read for good: any other
+    /// value is of use to an element read again alone.
+    used: BTreeSet<(usize, String)>,
+    /// What a type asks of outside for what an element read again gives
+    /// back, and the instances that such a value names: each with the
+    /// values that it is for.
+    eager_again: BTreeMap<(usize, String), BTreeSet<Wanted>>,
+    observed_again: BTreeMap<(usize, usize), BTreeSet<Wanted>>,
     /// What a type asks for where its sequence is read and is handed as it
     /// is so far, by a structure that is still reading it: as the type and
     /// the value it writes.
@@ -114,6 +175,9 @@ pub(super) struct Later {
     told: BTreeSet<usize>,
 
     // While a value is handed.
+    /// The value being given back, when it is asked of an element read
+    /// again alone.
+    giving_again: Wanted,
     handing: Option<Handing>,
     /// Whether the value needs what is not known yet.
     hit: bool,
@@ -134,27 +198,54 @@ impl Later {
 }
 
 impl Lowerer<'_> {
-    /// Whether what is being written counts where the sequence of the
-    /// rule is read: a file in which it cannot be read, or in which it is
-    /// not there, would not match.
+    /// When what is being written has to be known.
     ///
-    /// It does not in an instance that is tried and that nothing names
-    /// from where it counts, nor in a value handed to a rule that does
-    /// not use it where its own sequence is read.
-    fn now(&self, scope: &Scope) -> bool {
+    /// Where the sequence of the rule is read, for what counts there: a
+    /// file in which it cannot be read, or in which it is not there, would
+    /// not match. That is not so in an instance that is tried and that
+    /// nothing names from where it counts, nor in a value handed to a rule
+    /// that does not use it where its own sequence is read.
+    fn when(&self, scope: &Scope) -> When {
         let after = self.nodes[scope.ty].ty.seq.len();
         let instance = scope.reading.and_then(|place| place.checked_sub(after));
-        let counts = match instance {
-            Some(index) => !scope.leaving || self.later.observed.contains(&(scope.ty, index)),
-            None => true,
+        let written = match instance {
+            Some(index) => {
+                let one = (scope.ty, index);
+                match scope.leaving {
+                    false => When::Now,
+                    true if self.later.observed.contains(&one) => When::Now,
+                    true if self.later.observed_again.contains_key(&one) => When::Again,
+                    true => When::Later,
+                }
+            }
+            None if self.later.giving_again.is_some() => When::Again,
+            None => When::Now,
         };
         // A value is handed from the place that was being written when
         // handing it started: an instance reached for it is another.
-        let handed = match &self.later.handing {
-            Some(handing) if handing.reading == scope.reading => handing.eagerly,
-            _ => true,
+        match &self.later.handing {
+            Some(handing) if handing.reading == scope.reading => written.max(handing.when),
+            _ => written,
+        }
+    }
+
+    /// The values given back that what is being written is for, where that
+    /// is for an element read again.
+    fn wanted_for(&self, scope: &Scope) -> BTreeSet<Wanted> {
+        let after = self.nodes[scope.ty].ty.seq.len();
+        let instance = scope.reading.map(|place| place.checked_sub(after));
+        let known = match instance {
+            None => return BTreeSet::from([self.later.giving_again.clone()]),
+            Some(instance) => instance.filter(|_| scope.leaving),
         };
-        counts && handed
+        let known = known.and_then(|index| self.later.observed_again.get(&(scope.ty, index)));
+        known.cloned().unwrap_or_else(|| BTreeSet::from([None]))
+    }
+
+    /// Whether what is being written has to be known where the sequence of
+    /// the rule is read.
+    fn now(&self, scope: &Scope) -> bool {
+        self.when(scope) == When::Now
     }
 
     /// Says that the rule being written asks for a value of outside, and
@@ -163,35 +254,88 @@ impl Lowerer<'_> {
     /// changes while it is read is asked for as it is in the end.
     pub(super) fn asks(&mut self, scope: &Scope, value: Expr) -> Expr {
         let asked = (scope.ty, value.to_string());
-        if self.now(scope) {
-            self.changed |= self.later.eager.insert(asked);
-            return value;
+        let varies = self.later.varies.contains(&asked);
+        let value = match self.when(scope) {
+            When::Now => {
+                self.changed |= self.later.eager.insert(asked);
+                return value;
+            }
+            _ if varies => Expr::Member(Box::new(value), IN_THE_END.into()),
+            _ => value,
+        };
+        let asked = (scope.ty, value.to_string());
+        if self.when(scope) == When::Again {
+            let wanted = self.wanted_for(scope);
+            let known = self.later.eager_again.entry(asked.clone()).or_default();
+            let before = known.len();
+            known.extend(wanted);
+            self.changed |= known.len() > before;
         }
-        match self.later.varies.contains(&asked) {
-            true => Expr::Member(Box::new(value), IN_THE_END.into()),
-            false => value,
+        // An instance is read for good, whatever else names it.
+        if scope.reading.is_some() || self.later.giving_again.is_none() {
+            self.changed |= self.later.used.insert(asked);
         }
+        value
     }
 
     /// Says that an expression names an instance. Where that counts, so
     /// does all that the instance asks for.
     pub(super) fn names_instance(&mut self, scope: &Scope, index: usize) {
-        if self.now(scope) && self.later.observed.insert((scope.ty, index)) {
+        let named = (scope.ty, index);
+        match self.when(scope) {
+            When::Now => self.changed |= self.later.observed.insert(named),
+            When::Again => {
+                let wanted = self.wanted_for(scope);
+                let known = self.later.observed_again.entry(named).or_default();
+                let before = known.len();
+                known.extend(wanted);
+                self.changed |= known.len() > before;
+            }
+            When::Later => {}
+        }
+    }
+
+    /// Has a type give a value back where it is read for good. Asking is
+    /// what makes it do so, the next time everything is written.
+    pub(super) fn gives_back(&mut self, ty: usize, value: &Expr) {
+        self.gives_again(ty, value);
+        self.changed |= self.later.given.insert((ty, value.to_string()));
+    }
+
+    /// The same for a value that is asked of an element read again.
+    pub(super) fn gives_again(&mut self, ty: usize, value: &Expr) {
+        let gives = self.gives.entry(ty).or_default();
+        if !gives.contains(value) {
+            gives.push(value.clone());
             self.changed = true;
         }
+    }
+
+    /// A value that the rule being written gives back, worked out where the
+    /// rule ends.
+    pub(super) fn giving(&mut self, scope: &mut Scope, value: &Expr) -> Num {
+        let ty = scope.ty;
+        let for_good = self.later.given.contains(&(ty, value.to_string()));
+        self.later.giving_again = wanted(value).filter(|_| !for_good);
+        let worked_out = self.handed(scope, ty, value, value);
+        self.later.giving_again = None;
+        worked_out
     }
 
     /// Starts handing a type a value it asks for, and says how values
     /// were handed until then, for [`Lowerer::handed_on`].
     pub(super) fn handing(&mut self, scope: &Scope, callee: usize, need: &Expr) -> Option<Handing> {
         let to = (callee, need.to_string());
-        let eagerly = self.now(scope) && self.later.eager.contains(&to);
+        let taken = match () {
+            () if self.later.eager.contains(&to) => When::Now,
+            // This is where the element is read again.
+            () if scope.home.is_some() => When::Now,
+            () if self.later.eager_again.contains_key(&to) => When::Again,
+            () => When::Later,
+        };
+        let when = self.when(scope).max(taken);
         let reading = scope.reading;
-        self.later.handing.replace(Handing {
-            reading,
-            eagerly,
-            to,
-        })
+        self.later.handing.replace(Handing { reading, when, to })
     }
 
     pub(super) fn handed_on(&mut self, before: Option<Handing>) {
@@ -359,7 +503,7 @@ impl Lowerer<'_> {
         // The run ahead works the value out as this rule asks for it: it
         // is told the constants that the value is compared with here.
         self.hand_on(scope, ty, value);
-        let mut sure = alone.is(0);
+        let mut sure = alone.is(FOR_GOOD);
         if self.doubtful.contains(&(ty, value.to_string())) {
             sure = sure & slot(self.late_slot(scope, &there(value.clone())));
         }
@@ -369,11 +513,7 @@ impl Lowerer<'_> {
     /// The slot of a value that the rule gives back to itself. Asking is
     /// what makes the rule give it, the next time everything is written.
     fn late_slot(&mut self, scope: &mut Scope, value: &Expr) -> usize {
-        let gives = self.gives.entry(scope.key.0).or_default();
-        if !gives.contains(value) {
-            gives.push(value.clone());
-            self.changed = true;
-        }
+        self.gives_back(scope.key.0, value);
         let at = (scope.key, value.to_string());
         match self.later.slots.get(&at) {
             Some(&kept) => kept,
@@ -395,26 +535,58 @@ impl Lowerer<'_> {
 
     /// What a rule hands to one that is told whether it is read for its
     /// values alone: that it is where the rule reads an element again, or
-    /// is itself read that way, so that nothing is read ahead twice.
+    /// is itself read for its values, so that nothing is read ahead twice.
+    /// Of what is inside an element read again only what the element keeps
+    /// is of use, as it is when it is read ahead.
     pub(super) fn for_values(&self, scope: &Scope) -> Num {
-        match scope.home {
-            Some(_) => num(1),
-            None => self.told_slot(scope.key).map_or(num(0), slot),
+        match (&scope.home, self.told_slot(scope.key)) {
+            (Some(_), _) => num(AGAIN),
+            (None, Some(told)) => handed_on(told),
+            (None, None) => num(FOR_GOOD),
         }
     }
 
-    /// Whether a rule uses a value it asks for where that counts. An
-    /// element that is read again is read for what it gives back, which
-    /// counts: what it asks for otherwise, it is not handed.
-    pub(super) fn uses_now(&self, callee: usize, need: &Expr) -> bool {
+    /// Whether a rule uses a value it asks for where its sequence is read.
+    fn uses_now(&self, callee: usize, need: &Expr) -> bool {
         self.later.eager.contains(&(callee, need.to_string()))
+    }
+
+    /// Whether the rule of an element that is read again uses a value it
+    /// asks for: there, or for what is wanted of the element. What it asks
+    /// for otherwise, it is not handed.
+    pub(super) fn uses_again(&self, scope: &Scope, callee: usize, need: &Expr) -> bool {
+        let asked = (callee, need.to_string());
+        if self.later.eager.contains(&asked) {
+            return true;
+        }
+        let Some(uses) = self.later.eager_again.get(&asked) else {
+            return false;
+        };
+        let members = scope.again.iter().flat_map(|again| &again.members);
+        let mut members = members.filter(|((ty, _), _)| *ty == callee);
+        uses.contains(&None) || members.any(|((_, value), _)| uses.contains(&wanted(value)))
+    }
+
+    /// Whether a rule that is read for good uses a value it asks for.
+    pub(super) fn uses_for_good(&self, callee: usize, need: &Expr) -> bool {
+        let asked = (callee, need.to_string());
+        self.later.eager.contains(&asked) || self.later.used.contains(&asked)
+    }
+
+    /// The slot that says that a value is of no use where it is handed, when
+    /// one does: the rule that hands it is told when it is read for its
+    /// values alone, and the rule that takes it uses it only where it is
+    /// read for good.
+    pub(super) fn idle(&self, scope: &Scope, callee: usize, need: &Expr) -> Option<usize> {
+        let alone = self.told_slot(scope.key).filter(|_| scope.home.is_none())?;
+        (!is_told(need) && !self.uses_now(callee, need)).then_some(alone)
     }
 
     /// What the first type is handed for each value it asks for: where
     /// its stream starts, and that it is read for good.
     pub(super) fn first_handed(&self, key: Key) -> Vec<Num> {
         let handed = |need: &Expr| match is_told(need) {
-            true => num(0),
+            true => num(FOR_GOOD),
             false => Num::Pos,
         };
         let needs = self.needs.get(&key);
@@ -423,19 +595,23 @@ impl Lowerer<'_> {
 
     /// What tries the instance being written, in a rule that may be read
     /// for its values alone: nothing then, when nothing that counts names
-    /// the instance. `flag` is the slot that says whether it was read.
+    /// the instance, and nothing ahead when it is named for an element read
+    /// again alone. `flag` is the slot that says whether it was read.
     pub(super) fn tried(&mut self, scope: &mut Scope, flag: Option<usize>, tried: Op) -> Op {
         let told = self.later.told.contains(&scope.key.0) || self.told_slot(scope.key).is_some();
-        if !told || self.now(scope) || scope.ty != scope.key.0 {
+        let when = self.when(scope);
+        if !told || when == When::Now || scope.ty != scope.key.0 {
             return tried;
         }
-        match self.need(scope, Expr::Name(FOR_VALUES.into())) {
-            Num::Slot(alone) => {
-                let unread = flag.map(|flag| set(flag, 0)).into_iter().collect();
-                switch_or(slot(alone), [case(0, tried)], Op::Seq(unread))
-            }
-            // Asked for in this pass: everything is written again.
-            _ => tried,
+        // Asked for in this pass: everything is written again.
+        let Num::Slot(alone) = self.need(scope, Expr::Name(FOR_VALUES.into())) else {
+            return tried;
+        };
+        let unread = flag.map(|flag| set(flag, 0)).into_iter().collect();
+        let unread = Op::Seq(unread);
+        match when {
+            When::Again => switch_or(slot(alone), [case(AHEAD, unread)], tried),
+            _ => switch_or(slot(alone), [case(FOR_GOOD, tried)], unread),
         }
     }
 
@@ -459,7 +635,7 @@ impl Lowerer<'_> {
             return body;
         };
         let given = |at: usize| match at == alone {
-            true => num(1),
+            true => num(AHEAD),
             false => slot(at),
         };
         let args: Vec<Num> = (0..params).map(given).collect();
@@ -467,7 +643,7 @@ impl Lowerer<'_> {
         self.later.owners.push((rule, key.0));
         let first = ahead(call_into(rule, args, into));
         Op::Seq(vec![
-            switch_or(slot(alone), [case(0, first)], nothing()),
+            switch_or(slot(alone), [case(FOR_GOOD, first)], nothing()),
             body,
         ])
     }
@@ -480,7 +656,7 @@ impl Lowerer<'_> {
             let (mut seen, mut todo) = (BTreeSet::new(), vec![owner]);
             let mut inside = false;
             while let Some(rule) = todo.pop() {
-                let found = self.calls(rule, false, &told);
+                let found = self.calls(rule, FOR_GOOD, &told);
                 // The run ahead is the one call of itself that is counted.
                 let own = usize::from(rule == owner);
                 let itself = |call: &&Call| call.rule == owner;
@@ -505,13 +681,13 @@ impl Lowerer<'_> {
         told
     }
 
-    /// The rules that a rule calls when it is read for good, or for its
-    /// values alone.
-    fn calls(&self, rule: usize, alone: bool, told: &[Option<usize>]) -> Vec<Call> {
+    /// The rules that a rule calls when it is read for this: for good, ahead
+    /// or again.
+    fn calls(&self, rule: usize, read_for: i64, told: &[Option<usize>]) -> Vec<Call> {
         let mut found = Vec::new();
         if let Some(written) = &self.rules[rule] {
-            let own = told[rule].filter(|_| alone);
-            calls(&written.body, told[rule], own, told, &mut found);
+            let told_at = told[rule].map(|slot| (slot, read_for));
+            calls(&written.body, told_at, told, &mut found);
         }
         found
     }
@@ -521,24 +697,28 @@ impl Lowerer<'_> {
     /// written.
     ///
     /// A rule that is read for its values alone reads less, and so calls
-    /// less: what is followed is each rule with the way it is read. The
-    /// rules of a plan are that many twice at most, which is where this
-    /// ends.
+    /// less: what is followed is each rule with what it is read for. The
+    /// rules of a plan are that many three times at most, which is where
+    /// this ends.
     pub(super) fn endless(&self) -> Vec<(usize, usize, String)> {
         let told = self.told_slots();
         let mut endless = Vec::new();
         for (reader, element, at) in &self.again {
-            let start = (*element, told[*element].is_some());
+            let read_for = told[*element].map_or(FOR_GOOD, |_| AGAIN);
+            let start = (*element, read_for);
             let (mut seen, mut todo) = (BTreeSet::from([start]), vec![start]);
-            while let Some((rule, alone)) = todo.pop() {
-                let found = self.calls(rule, alone, &told);
-                let new = found.into_iter().map(|call| (call.rule, call.alone));
+            while let Some((rule, read_for)) = todo.pop() {
+                let found = self.calls(rule, read_for, &told);
+                let new = found.into_iter().map(|call| (call.rule, call.read_for));
                 todo.extend(new.filter(|called| seen.insert(*called)));
             }
             // Read for its values alone, it may leave the element unread.
             let again = |call: &Call| call.rule == *element && call.again;
-            let still = || self.calls(*reader, true, &told).iter().any(again);
-            if seen.contains(&(*reader, false)) || (seen.contains(&(*reader, true)) && still()) {
+            let still = |read_for: &i64| {
+                let reader = (*reader, *read_for);
+                seen.contains(&reader) && self.calls(reader.0, reader.1, &told).iter().any(again)
+            };
+            if [FOR_GOOD, AHEAD, AGAIN].iter().any(still) {
                 endless.push((*reader, *element, at.clone()));
             }
         }
@@ -554,7 +734,7 @@ impl Lowerer<'_> {
             let (mut seen, mut todo) = (BTreeSet::from([from]), vec![from]);
             while let Some(rule) = todo.pop() {
                 let new = self
-                    .calls(rule, false, &told)
+                    .calls(rule, FOR_GOOD, &told)
                     .into_iter()
                     .map(|call| call.rule);
                 todo.extend(new.filter(|called| seen.insert(*called)));
@@ -587,11 +767,11 @@ impl Lowerer<'_> {
 /// A call that a rule makes.
 struct Call {
     rule: usize,
-    /// Whether the rule is called to be read for its values alone.
-    alone: bool,
-    /// Whether it is so called whatever the rule that calls it is read
-    /// for: an element that is read again, or the run ahead. A rule that
-    /// is not told cannot say, and is taken to be.
+    /// What the rule is called to be read for.
+    read_for: i64,
+    /// Whether it is called to be read for its values alone whatever the
+    /// rule that calls it is read for: an element that is read again, or the
+    /// run ahead. A rule that is not told cannot say, and is taken to be.
     again: bool,
 }
 
@@ -599,18 +779,11 @@ pub(super) fn is_told(need: &Expr) -> bool {
     matches!(need, Expr::Name(name) if name == FOR_VALUES)
 }
 
-/// Adds the calls that an operation makes. `slot` tells its rule that it
-/// is read for its values alone, and `own` is that slot where the rule is
-/// read so: what runs only where it is 0 is then passed over. `told` is
-/// the same slot for each rule.
-fn calls(
-    op: &Op,
-    slot: Option<usize>,
-    own: Option<usize>,
-    told: &[Option<usize>],
-    found: &mut Vec<Call>,
-) {
-    let mut inside = |op: &Op| calls(op, slot, own, told, found);
+/// Adds the calls that an operation makes. `own` is the slot that tells its
+/// rule what it is read for, and what that is: what runs only where it is
+/// something else is passed over. `told` is the same slot for each rule.
+fn calls(op: &Op, own: Option<(usize, i64)>, told: &[Option<usize>], found: &mut Vec<Call>) {
+    let mut inside = |op: &Op| calls(op, own, told, found);
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter().for_each(inside),
         Op::Tried { ways, past } => ways.iter().chain(&past[..]).for_each(inside),
@@ -625,27 +798,33 @@ fn calls(
         | Op::Not(body)
         | Op::Also(body) => inside(body),
         Op::Switch { on, cases, default } => {
-            // Read for its values alone, the rule passes over what it
-            // does only where it is read for good.
-            let alone = own.is_some_and(|own| *on == Num::Slot(own));
-            let passed = |case: &&Case| alone && (case.lo, case.hi) == (0, 0);
-            let run = cases.iter().filter(|case| !passed(case));
-            run.for_each(|case| inside(&case.body));
-            default.iter().for_each(|body| inside(body));
+            let known = own.filter(|(slot, _)| *on == Num::Slot(*slot));
+            let run = |case: &&Case| known.is_none_or(|(_, is)| (case.lo..=case.hi).contains(&is));
+            let mut chosen = cases.iter().filter(run).peekable();
+            if known.is_none() || chosen.peek().is_none() {
+                default.iter().for_each(|body| inside(body));
+            }
+            chosen.for_each(|case| inside(&case.body));
         }
         Op::Call { rule, args, .. } => {
             let handed = told[*rule].and_then(|at| args.get(at));
-            let (alone, again) = match handed {
+            let (read_for, again) = match (handed, own) {
                 // It is not told: it is read whole, and may be an element
                 // read again.
-                None => (false, true),
-                Some(Num::Const(0)) => (false, false),
-                Some(Num::Const(_)) => (true, true),
-                Some(Num::Slot(kept)) if Some(*kept) == slot => (own.is_some(), false),
-                Some(_) => (false, true),
+                (None, _) => (FOR_GOOD, true),
+                (Some(Num::Const(said)), _) => (*said, *said != FOR_GOOD),
+                // Its own, handed on.
+                (Some(said), Some((slot, is))) if *said == handed_on(slot) => {
+                    (if is == FOR_GOOD { FOR_GOOD } else { AHEAD }, false)
+                }
+                (Some(_), _) => (FOR_GOOD, true),
             };
             let rule = *rule;
-            found.push(Call { rule, alone, again });
+            found.push(Call {
+                rule,
+                read_for,
+                again,
+            });
         }
         Op::Lit(_)
         | Op::Byte(_)
@@ -658,4 +837,11 @@ fn calls(
         | Op::Check(_)
         | Op::End => {}
     }
+}
+
+/// What a rule that this slot tells what it is read for hands to one it
+/// calls: that it is read for its values alone, whichever way, is that the
+/// other is read ahead.
+fn handed_on(told: usize) -> Num {
+    slot(told).is_not(FOR_GOOD)
 }

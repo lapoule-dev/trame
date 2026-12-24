@@ -43,8 +43,7 @@ use super::{Lowerer, Unsupported, unsupported};
 /// again ends in about half a second, and in a few seconds where the
 /// compiler was not asked for speed, which is where the tests of the bound
 /// run. Of the descriptions of Kaitai's gallery, the one that takes the
-/// most, `executable/elf` with its 29 tries, takes less than a tenth of
-/// it.
+/// most, `image/png`, takes less than a fiftieth of it.
 pub const MAX_WORK: usize = 1 << 22;
 
 /// Steps one try may take: one writing of the plan until its values
