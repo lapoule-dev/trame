@@ -133,6 +133,12 @@ working, run the tests that the change concerns and print no more than that:
 - What a test needs to say a description, read it by every engine or name
   what is refused is in `trame-testing`: look there before writing a helper,
   and add there what a second file needs.
+- What holds of every input is a property, held for inputs drawn at random
+  (`trame_testing::drawn`, `trame_testing::descriptions`): a failure is made
+  as small as it can be, `TRAME_SEED=7 TRAME_CASES=20` looks further. An
+  example is for a value that something else says, Kaitai or a
+  specification, and for a bug that was found. Not two tests for the same
+  thing: look for the property first.
 - A behaviour comes with its test. Break the behaviour once and watch the
   test fail; say in the PR which behaviours were checked this way.
 - For the two engines, `cargo-mutants` does the breaking: the files of

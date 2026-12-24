@@ -72,7 +72,10 @@ In this order:
    by theme. The crate is `trame-testing`: 232 helpers that were written
    again in 84 files are gone, those that did the same and no other: one that
    holds more, or less, than the shared one stays where it is. 110 test files
-   are gathered in 5 programs, so that 78 are linked where there were 183;
+   are gathered in 5 programs, so that 78 are linked where there were 183. Then the tests themselves
+   (decision of the maintainer, 2026-12-24): those that say the same thing
+   twice go, and what holds of every input is a property, held for inputs
+   drawn at random;
 2. the constructs as one small file each, the missing ones included, so that a
    branch adds a file and touches no list;
 3. the tools of integration in the repository, as commands with a name

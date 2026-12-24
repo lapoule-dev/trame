@@ -50,3 +50,4 @@ gives no other date.
 | Every definition of those two repositories is read and lowered: the gate of step 2 | 5.2, 11.1 |
 | The target for the brief is a tree, by subject (2026-12-24) | `BRIEF.md` |
 | GitHub runs the checks on `main` alone (2026-12-24) | point 113 |
+| The tests are refactored too: no duplicates, and properties held for inputs drawn at random (2026-12-24) | point 113 |
