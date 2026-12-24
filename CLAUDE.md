@@ -30,7 +30,9 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | Parsing gives the data itself as JSON, the same whichever engine ran; checking only is a command of its own | 5.9 |
 | The command writes to standard output only: writing a file is the shell's work | 5.9 |
 | Two phases: the representation and its engines are finished first, discovery comes second | 11.1 |
-| Writing files back comes later, after discovery (2026-12-23) | 11.1 |
+| Writing files back comes once the optimised cores are ready for reading, as fast as can be, and before discovery (2026-12-24; on 2026-12-23 it was put off) | 11.1, 11.3 |
+| The judge is the most important part: its design is worked out with the maintainer before it is started (2026-12-24) | 6 |
+| Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
 | A `process` written outside the description is accepted in Rust (2026-12-23) | 14, point 84 |
 | Once all of Kaitai is implemented, a demonstration: a selective reader of Parquet (2026-12-23) | 11.2 |
 | How a construct behaves is read from the documentation of Kaitai, its tests, then its code: read, not ported (2026-12-23) | 5.2 |
@@ -40,6 +42,7 @@ row here. They were taken on 2026-12-22 when the row gives no other date.
 | A text in JSON or YAML gives the data itself (2026-12-23) | 5.9 |
 | The benchmark of the README gives the actual values, without writing JSON (2026-12-23) | 5.9 |
 | The reading of Kaitai is finished first, with the benchmark on the values; then a pass over the optimised engine and its native kernels (2026-12-23) | 11.3 |
+| The pass over the optimised engine aims at a batch of files of one format, extracted as fast as can be (2026-12-24) | 11.3 |
 | `cargo-mutants` runs once every ten PRs, on the two engines only (2026-12-23) | this file, Tests |
 | An instance that cannot be read is left out and told: the file matches | 5.2 |
 | A codec is trame's own when measured faster, a proven crate otherwise, behind one interface | 5.6 |
