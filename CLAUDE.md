@@ -277,12 +277,15 @@ crates/
                 run may take before it gives up, the bytes a run
                 decodes into streams of their own and the one place
                 that decodes them for both engines (`stream`), the
-                functions a plan names and a program gives (`function`),
+                functions a plan names and a program gives, those that
+                decode (`function`) and those that read a type (`reader`),
                 units (a rule as its code sees it, and its key), plans
                 written by hand for known layouts and syntaxes
     hash        content hashes
     json        the data of a file as JSON, from the fields any engine
                 found and what the lowering says each field is
+    found       the value that what reads a type found: made in Rust, kept
+                as bytes, written in the data as any other
     computed    what a description computes from the fields that were
                 found (`value`), for the data and for the judge
     typing      what each value of a library is, and all that is wrong
@@ -305,7 +308,9 @@ crates/
                 values and the functions it is given, plan, engine, data;
                 where and why a file does not match; the instances left
                 out of a file, which checking keeps the fields of:
-                `marks`) and the `trame` command: `parse`, `check`
+                `marks`; a parser as what reads a type of another
+                description: `types`) and the `trame` command: `parse`,
+                `check`
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
