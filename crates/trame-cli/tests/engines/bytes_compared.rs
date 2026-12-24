@@ -268,12 +268,16 @@ fn the_engines_find_which_constant_a_made_string_is() {
     // Two strings and a byte, and a field of no byte for each thing that
     // is said of what is made of them.
     type Said = (&'static str, fn(&str, &str, u8) -> bool);
-    let said: [Said; 8] = [
+    let said: [Said; 12] = [
         (r#"a + b == "ab""#, |a, b, _| format!("{a}{b}") == "ab"),
         (r#"a + b != "ba""#, |a, b, _| format!("{a}{b}") != "ba"),
         (r#"(a + b).reverse == "abb""#, |a, b, _| {
             format!("{a}{b}") == "bba"
         }),
+        (r#""a" + b == "ab""#, |_, b, _| b == "b"),
+        (r#""b" + b == "ab""#, |_, _, _| false),
+        (r#"b + "a" == "ba""#, |_, b, _| b == "b"),
+        (r#"b + "b" == "ba""#, |_, _, _| false),
         (r#"a + b + a == "aba""#, |a, b, _| {
             format!("{a}{b}{a}") == "aba"
         }),
