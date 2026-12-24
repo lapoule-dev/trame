@@ -1,6 +1,7 @@
 //! Elements of an array asked for while the array is read, which are written
-//! down as they are read: every engine gives the same data, and the data is
-//! what Kaitai gives of these descriptions.
+//! down as they are read, and values asked for through the structures around
+//! them: every engine gives the same data, and the data is what Kaitai gives
+//! of these descriptions.
 
 use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
@@ -374,4 +375,71 @@ types:
         let error = error.to_string();
         assert!(error.contains("bytes decoded"), "{error}");
     }
+}
+
+#[test]
+fn a_first_type_read_inside_itself_has_a_parent_there() {
+    // What it asks of it goes from `p`, whatever it is. The outermost
+    // structure has none, and does not ask.
+    let of = |asks: &str| {
+        format!(
+            r#"seq:
+  - {{id: n, type: u1}}
+  - {{id: x, type: p, if: n == 122}}
+  - {{id: g, type: u1, if: '{asks}'}}
+types:
+  p: {{seq: [{{id: s, type: str, size: 2}}, {{id: l, type: u1, repeat: expr, repeat-expr: 2}}, {{id: i, type: t}}]}}"#
+        )
+    };
+    let input = b"zyxwz\x01\x02\x03";
+    let given = r#"{"n":122,"x":{"s":"yx","l":[119,122],"i":{"n":1,"g":2}},"g":3}"#;
+    let without = r#"{"n":122,"x":{"s":"yx","l":[119,122],"i":{"n":1}},"g":2}"#;
+    for (asks, data) in [
+        (r#"_parent.as<p>.s == "yx""#, given),
+        (r#"_parent.as<p>.s == "xy""#, without),
+        ("_parent.as<p>.l[1] == 122", given),
+        (
+            "_parent.as<p>.l.size == 2 and _parent.as<p>.l.last > n",
+            given,
+        ),
+        ("_parent._parent.as<t>.n == 122", given),
+    ] {
+        let source = of(&format!("n == 122 or {asks}"));
+        assert_eq!(read(&source, input).as_deref(), Some(data), "{asks}");
+        // Where the outermost asks too, there is nothing to ask.
+        assert_eq!(read(&of(asks), input), None, "{asks}");
+        assert_eq!(
+            read(&of(&format!("n == 1 and {asks}")), b"\x05\x06").as_deref(),
+            Some(r#"{"n":5}"#)
+        );
+    }
+}
+
+#[test]
+fn an_element_of_the_first_type_asks_the_first_type_that_holds_it() {
+    gives(&[(
+        "seq:
+  - {id: n, type: u1}
+  - {id: x, type: t, repeat: expr, repeat-expr: 'n == 122 ? 2 : 0'}
+  - {id: g, type: u1, if: n == 122 or _parent.as<t>.n == 122}
+  - {id: h, size: 0, if: n != 122 and _parent.as<t>.x.size > 0}",
+        INPUT,
+        r#"{"n":122,"x":[{"n":121,"x":[],"g":120},{"n":119,"x":[],"g":122,"h":""}],"g":121}"#,
+    )]);
+}
+
+#[test]
+fn what_an_instance_asks_of_no_parent_is_left_out_of_the_outermost_alone() {
+    gives(&[(
+        "seq:
+  - {id: n, type: u1}
+  - {id: x, type: p, if: n == 122}
+  - {id: g, type: u1}
+instances:
+  w: {pos: _parent.as<p>.k - 119, type: u1}
+types:
+  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
+        b"zx\x01\x05\x06",
+        r#"{"n":122,"x":{"k":120,"i":{"n":1,"g":5,"w":120}},"g":6}"#,
+    )]);
 }

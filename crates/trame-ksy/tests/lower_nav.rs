@@ -237,11 +237,9 @@ fn the_parent_of_a_node_is_the_node_that_holds_it() {
     // are.
     let seen = source("_parent.as<t>.len");
     assert_eq!(read(&seen, &[2, 7, b'a', b'b']), expected);
-    // In the sequence the first structure would ask for it too.
-    assert_eq!(
-        refused(&list("_parent.len")),
-        ["t/body: expr/_parent of a root"]
-    );
+    // In the sequence the first structure asks for it too, and has none.
+    let input = [2, 7, b'a', b'b', b'c', b'd'];
+    assert_eq!(read(&list("_parent.len"), &input), "no match");
 }
 
 #[test]

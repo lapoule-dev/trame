@@ -516,6 +516,12 @@ impl Lowerer<'_> {
         }
         match (anchor(whole), self.nodes[scope.ty].parent) {
             ("_root", None) => self.num(scope, &strip(whole)),
+            // Read again inside itself, the type has one there, and the
+            // outermost structure alone has none.
+            ("_parent", None) if self.inner(scope.ty) != scope.ty => {
+                scope.demand(num(0), Vec::new());
+                num(0)
+            }
             ("_parent", None) => self.bad(scope, "expr/_parent of a root"),
             _ => self.need(scope, whole.clone()),
         }

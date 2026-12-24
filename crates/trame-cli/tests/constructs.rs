@@ -2264,6 +2264,15 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", "119"),
     },
+    Whole {
+        name: "expr/_parent of a root (the first type inside itself)",
+        seq: r"  - {id: x, type: p, if: n == 2}
+  - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
+  - {id: z, type: u1, if: n == 2}",
+        types: "  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
+        instances: "",
+        given: ("z", "119"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2438,15 +2447,6 @@ const LEFT: &[Whole] = &[
         types: "  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.m}}}",
         instances: "",
         given: ("z", "120"),
-    },
-    Whole {
-        name: "expr/_parent of a root (the first type inside itself)",
-        seq: r"  - {id: x, type: p, if: n == 2}
-  - {id: g, type: u1, if: n == 2 or _parent.as<p>.k == 122}
-  - {id: z, type: u1, if: n == 2}",
-        types: "  p: {seq: [{id: k, type: u1}, {id: i, type: t}]}",
-        instances: "",
-        given: ("z", "119"),
     },
     Whole {
         name: "expr/array that is still being read, for a value worked out when it is asked for",
@@ -2880,7 +2880,6 @@ const GAPS: &[&str] = &[
     // An array asked while its elements are read, or elements read again.
     "read: expr/field that is read later, in a structure inside itself",
     "read: expr/field that is not read yet (asked for through a structure, once it is read)",
-    "read: expr/_parent of a root (the first type inside itself)",
     "read: expr/array that is still being read, for a value worked out when it is asked for",
     "read: expr/element asked for what depends on where its stream stands when it is asked for",
     // What a choice of types reads is of one sort where its types are.
