@@ -625,11 +625,12 @@ impl<'a> Lowerer<'a> {
         known[&first]
     }
 
-    /// Whether a field may start inside a byte, in a type that starts at a
-    /// whole one.
-    pub(super) fn starts_inside(&self, ty: usize, field: usize) -> bool {
+    /// Whether the fields before one may leave a byte begun, in a type that
+    /// starts at a whole one: the field goes on from it, or passes it.
+    pub(super) fn begun_before(&self, ty: usize, field: usize) -> bool {
         let stands = self.stands(ty, None);
-        stands.get(field).is_some_and(|bits| bits.before.inside())
+        let last = field.checked_sub(1).and_then(|last| stands.get(last));
+        last.is_some_and(|bits| bits.after.inside())
     }
 
     /// Whether the sequence of a type may end inside a byte.

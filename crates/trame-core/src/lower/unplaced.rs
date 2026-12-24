@@ -754,7 +754,7 @@ impl<'a> Lowerer<'a> {
         // The bits left where the field starts, and those that the
         // instance leaves: both start with whole bytes, or nothing is said.
         let entered = asks.shared.contains_key(&ty) && self.has_bits() && !self.starts_whole(ty);
-        let left = entered || self.starts_inside(ty, field);
+        let left = entered || self.begun_before(ty, field);
         let next = this
             .seq
             .get(field)

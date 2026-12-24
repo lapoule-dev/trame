@@ -713,6 +713,17 @@ fn an_instance_with_no_position_passes_part_of_a_byte() {
         ),
         r#"{"n":1,"s":"0506","m":7,"w":2}"#
     );
+    // Where bits would go from a field to the instance, or from it to the
+    // next field, it is refused by name.
+    let refused = "instance/with no position, before or after part of a byte";
+    for (n, w) in [("b3", "u1"), ("u1", "b3"), ("b3", "b3")] {
+        let fields = format!("  - {{id: n, type: {n}}}\n  - {{id: m, type: b5, if: w > 0}}\n");
+        let instances = format!("instances: {{w: {{type: {w}}}}}\n");
+        let data = read(&seq(&fields, &instances), &[1; 5]);
+        assert!(data.contains(refused), "{n}, {w}: {data}");
+    }
+    let data = read(&seq(fields, &bits), &[0b0010_1011, 5, 6, 0x70]);
+    assert!(data.contains(refused), "{data}");
 }
 
 /// A file that is read whole has the instances of what a field holds before
