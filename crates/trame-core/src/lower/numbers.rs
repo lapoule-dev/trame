@@ -235,6 +235,9 @@ impl Lowerer<'_> {
             };
         }
         let a = self.num(scope, a);
+        if let BinOp::Shl | BinOp::Shr = op {
+            return self.shift(scope, op, a, b);
+        }
         // The right side is only worked out when the left leaves it open.
         let open = match op {
             BinOp::And => Some(a.clone()),
@@ -252,8 +255,6 @@ impl Lowerer<'_> {
             BinOp::Add => a + b,
             BinOp::Sub => a - b,
             BinOp::Mul => a * b,
-            BinOp::Shl => a << b,
-            BinOp::Shr => a >> b,
             // Conditions are 0 or 1, so these are the logic too.
             BinOp::BitAnd | BinOp::And => a & b,
             BinOp::BitOr | BinOp::Or => a | b,
@@ -264,7 +265,9 @@ impl Lowerer<'_> {
             BinOp::Le => a.at_most(b),
             BinOp::Gt => a.above(b),
             BinOp::Ge => a.at_least(b),
-            BinOp::Div | BinOp::Rem => unreachable!("written above"),
+            BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => {
+                unreachable!("written above")
+            }
         }
     }
 

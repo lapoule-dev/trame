@@ -69,6 +69,7 @@ use super::once::either;
 use super::reached::known_as;
 use super::refusals::{EITHER, EITHER_THERE};
 use super::scope::{It, Scope};
+use super::shifts::{shifted_left, shifted_right};
 use super::{Lowerer, Reading};
 
 /// The member of a number that is what it has above its 64 low bits, as 64
@@ -78,7 +79,7 @@ pub(super) const HIGH: &str = "its high bits";
 /// All the numbers an expression may be: from the first to the second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Span {
-    lo: i128,
+    pub(super) lo: i128,
     hi: i128,
     /// Whether a number of eight bytes without a sign has a part in it.
     /// Where none has, both ends are numbers that 64 bits hold with a
@@ -99,10 +100,12 @@ impl Span {
     pub(super) const COUNT: Span = Span::new(0, HALF - 1);
     pub(super) const CONDITION: Span = Span::new(0, 1);
     pub(super) const BYTE: Span = Span::new(0, 255);
+    /// By how much a plan shifts a number.
+    pub(super) const SHIFT: Span = Span::new(0, 63);
     /// Whatever 128 bits hold: nothing is known.
     pub(super) const ANY: Span = Span::new(i128::MIN, i128::MAX);
 
-    const fn new(lo: i128, hi: i128) -> Span {
+    pub(super) const fn new(lo: i128, hi: i128) -> Span {
         let wide = lo < -HALF || HALF <= hi;
         Span { lo, hi, wide }
     }
@@ -138,7 +141,7 @@ impl Span {
         self.within(Span::SIGNED)
     }
 
-    fn unsigned(self) -> bool {
+    pub(super) fn unsigned(self) -> bool {
         self.within(Span::UNSIGNED)
     }
 
@@ -207,15 +210,14 @@ impl Span {
             }
             found
         };
-        // A shift is by the low six bits of a number.
-        let by = match b.within(Span::new(0, 63)) {
-            true => [b.lo, b.hi],
-            false => [0, 63],
-        };
+        // A shift is by no number below zero, and one to the right by 127
+        // leaves the sign alone.
+        let by = [b.lo, b.hi].map(|end| end.clamp(0, 127));
         match op {
             BinOp::Add => span(a.lo.checked_add(b.lo), a.hi.checked_add(b.hi)),
             BinOp::Sub => span(a.lo.checked_sub(b.hi), a.hi.checked_sub(b.lo)),
             BinOp::Mul => ends(&[b.lo, b.hi], &i128::checked_mul),
+            BinOp::Shl if b.hi > Span::SHIFT.hi => None,
             BinOp::Shl => ends(&by, &|a, by| a.checked_mul(1 << by)),
             BinOp::Shr => ends(&by, &|a, by| Some(a >> by)),
             BinOp::Div => {
@@ -269,14 +271,14 @@ pub(super) struct Unsigned {
 
 /// A number worked out in full: its 64 low bits, which are what the plan
 /// keeps of it, and the 64 above them.
-struct Wide {
-    low: Num,
-    high: Num,
-    span: Span,
+pub(super) struct Wide {
+    pub(super) low: Num,
+    pub(super) high: Num,
+    pub(super) span: Span,
 }
 
 /// How a number of 64 bits is told from what the plan keeps of it.
-fn high_of(low: &Num, span: Span) -> Num {
+pub(super) fn high_of(low: &Num, span: Span) -> Num {
     match span.lo >= 0 {
         true => num(0),
         false => worked(NumOp::Shr, low.clone(), num(63)),
@@ -334,7 +336,7 @@ fn and(a: Num, b: Num) -> Num {
 }
 
 /// One condition or the other.
-fn or(a: Num, b: Num) -> Num {
+pub(super) fn or(a: Num, b: Num) -> Num {
     match (a, b) {
         (Num::Const(0), other) | (other, Num::Const(0)) => other,
         (Num::Const(_), _) | (_, Num::Const(_)) => num(1),
@@ -361,7 +363,7 @@ fn turned(value: Num, negative: &Num) -> Num {
 /// kept in a slot when it is more than a few numbers, and when it divides.
 /// Kaitai stops at a division by zero whatever the comparison would make
 /// of the number, and the sign of the other one may be all that tells.
-fn light(scope: &mut Scope, value: Num) -> Num {
+pub(super) fn light(scope: &mut Scope, value: Num) -> Num {
     let few = |value: &Num| matches!(value, Num::Const(_) | Num::Slot(_) | Num::Pos);
     let light = match &value {
         Num::Bin(_, a, b) => few(a) && few(b) && !divides(&value),
@@ -385,7 +387,7 @@ fn kept(scope: &mut Scope, value: Num) -> Num {
 
 impl Wide {
     /// The same number, each half of it light enough to be written again.
-    fn light(self, scope: &mut Scope) -> Wide {
+    pub(super) fn light(self, scope: &mut Scope) -> Wide {
         let low = light(scope, self.low);
         let high = match self.span.signed() || self.span.unsigned() {
             true => high_of(&low, self.span),
@@ -402,7 +404,7 @@ impl Wide {
 /// How two numbers compare, 1 or 0. Each is written where it is needed,
 /// so neither is more than a slot or a few numbers when one may be
 /// negative and the other `2^63` and more.
-fn compared(op: BinOp, a: &Wide, b: &Wide) -> Num {
+pub(super) fn compared(op: BinOp, a: &Wide, b: &Wide) -> Num {
     let of = |with: NumOp, a: &Num, b: &Num| worked(with, a.clone(), b.clone());
     let not_negative = |one: &Wide| worked(NumOp::Le, num(0), one.low.clone());
     let both = |held: Span| a.span.within(held) && b.span.within(held);
@@ -637,7 +639,7 @@ impl Lowerer<'_> {
     }
 
     /// An expression worked out in full.
-    fn full(&mut self, scope: &mut Scope, expr: &Expr) -> Wide {
+    pub(super) fn full(&mut self, scope: &mut Scope, expr: &Expr) -> Wide {
         let span = self.span(scope, expr);
         if span.signed() || span.unsigned() {
             let low = self.num(scope, expr);
@@ -963,15 +965,7 @@ impl Lowerer<'_> {
                 }
                 (worked(NumOp::Mul, a.low, b.low), high)
             }
-            BinOp::Shl => {
-                // A shift by 64 less the count, in two steps: a shift is
-                // by less than 64.
-                let rest = worked(NumOp::Xor, b.low.clone(), num(63));
-                let out = worked(NumOp::UShr, a.low.clone(), num(1));
-                let out = worked(NumOp::UShr, out, rest);
-                let high = worked(NumOp::Shl, a.high, b.low.clone());
-                (worked(NumOp::Shl, a.low, b.low), high | out)
-            }
+            BinOp::Shl => shifted_left(scope, a, b),
             _ => {
                 let with = match op {
                     BinOp::BitAnd => NumOp::And,
@@ -1008,12 +1002,12 @@ impl Lowerer<'_> {
             }
             (BinOp::Div, Some(by)) => {
                 let a = self.full(scope, a);
-                return self.shifted(scope, a, num(by.trailing_zeros().into()), span);
+                return shifted_right(scope, a, written(by.trailing_zeros().into()), span);
             }
             (BinOp::Shr, _) => {
                 let a = self.full(scope, a);
-                let by = self.num(scope, b);
-                return self.shifted(scope, a, by, span);
+                let by = self.full(scope, b);
+                return shifted_right(scope, a, by, span);
             }
             _ => {}
         }
@@ -1070,33 +1064,6 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A number shifted to the right, by the low six bits of `by`.
-    fn shifted(&mut self, scope: &mut Scope, value: Wide, by: Num, span: Span) -> Wide {
-        if value.span.signed() || value.span.unsigned() {
-            let with = match value.span.unsigned() {
-                true => NumOp::UShr,
-                false => NumOp::Shr,
-            };
-            let low = worked(with, value.low, by);
-            let low = match span.lo >= 0 {
-                true => low,
-                false => light(scope, low),
-            };
-            let high = high_of(&low, span);
-            return Wide { low, high, span };
-        }
-        let value = value.light(scope);
-        let by = light(scope, by);
-        let rest = worked(NumOp::Xor, by.clone(), num(63));
-        let down = worked(NumOp::Shl, value.high.clone(), num(1));
-        let down = worked(NumOp::Shl, down, rest);
-        Wide {
-            low: worked(NumOp::UShr, value.low, by.clone()) | down,
-            high: worked(NumOp::Shr, value.high, by),
-            span,
-        }
-    }
-
     /// An operation that looks at the whole of its numbers, when one of
     /// them may be held without a sign alone. Nothing for any other, which
     /// is written as it always was.
@@ -1116,7 +1083,7 @@ impl Lowerer<'_> {
             return None;
         }
         let (of_a, of_b) = (self.span(scope, a), self.span(scope, b));
-        // By how much a number is shifted is in its low bits.
+        // A number with a sign is shifted as one, whatever the count is.
         if of_a.signed() && (of_b.signed() || op == BinOp::Shr) {
             return None;
         }
@@ -1431,7 +1398,7 @@ impl Span {
 }
 
 /// A number that a description writes.
-fn written(value: i128) -> Wide {
+pub(super) fn written(value: i128) -> Wide {
     Wide {
         low: num(value as i64),
         high: num((value >> 64) as i64),
