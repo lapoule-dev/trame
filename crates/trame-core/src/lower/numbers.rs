@@ -352,7 +352,10 @@ impl Lowerer<'_> {
                     if let Some(which) = self.which_made(scope, base) {
                         return which;
                     }
+                    // Which constant an element that is always the same is
+                    // is kept as the array is read.
                     if self.made_here(scope, base)
+                        && !self.at_written_place(scope, base)
                         && let Some(which) = self.which_there(scope, base)
                     {
                         return which;

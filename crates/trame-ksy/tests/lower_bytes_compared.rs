@@ -495,11 +495,18 @@ fn values_that_other_structures_hold_are_compared() {
     assert!(!data(b"\x00AA\x00BBabcdab").contains("\"same\""));
     assert!(!data(b"\x00AA\x00BBabcdcd").contains("\"after\""));
     assert!(data(b"\x00AA\x00BBabcdce").contains("\"after\""));
-    // Of another element than the last, bytes are not compared yet.
-    let first = last_of.replace("x > list.last", "x > list.first");
-    assert_eq!(refused(&first), "t/after: expr/element that is bytes");
-    let second = last_of.replace("x > list.last", "x == list[1]");
-    assert_eq!(refused(&second), "t/after: expr/element that is bytes");
+    // Any other element is read again.
+    let first = lowered(&last_of.replace("x > list.last", "x > list.first"));
+    let second = lowered(&last_of.replace("x > list.last", "x == list[1]"));
+    for (x, after_first, is_second) in [
+        ("ab", false, false),
+        ("cd", true, true),
+        ("ac", true, false),
+    ] {
+        let input = [b"\x00AA\x00BBabcd", x.as_bytes()].concat();
+        let found = [&first, &second].map(|lowered| data_of(lowered, &input).contains("after"));
+        assert_eq!(found, [after_first, is_second], "{x}");
+    }
 }
 
 #[test]
@@ -1617,23 +1624,42 @@ fn a_byte_at_a_place_is_refused_where_nothing_has_it() {
         );
         refused(&described(&rest))
     };
-    // A string has no element, and an array of bytes is asked only for
-    // its last.
+    // A string has no element.
     assert_eq!(
         of("type: str\nsize: 4", "raw[n] == 0x63"),
         "t/same: expr/element of a string"
     );
-    let twice = "size: 2\nrepeat: expr\nrepeat-expr: 2";
-    for (cond, expected) in [
-        ("raw[1][n] == 0x63", "t/same: expr/element that is bytes"),
-        ("raw[n][1] == 0x63", "t/same: expr/element of an array"),
-    ] {
-        assert_eq!(of(twice, cond), expected, "{cond}");
-    }
+    // Nor has a number, and an element of an array of numbers.
+    assert_eq!(
+        of("type: u1", "raw[n] == 1"),
+        "t/same: expr/element of an array"
+    );
+    assert_eq!(
+        of("type: u1\nrepeat: expr\nrepeat-expr: 2", "raw[1][n] == 1"),
+        "t/same: expr/element of an array"
+    );
 }
 
 #[test]
 fn a_byte_at_a_place_is_looked_at_wherever_the_bytes_are() {
+    // In an element of an array, at a place of either that is read.
+    let of_two = |cond: &str| {
+        described(&format!(
+            "seq:\n  - id: n\n    type: u1\n  - id: raw\n    size: 2\n    repeat: expr\n    \
+             repeat-expr: 2\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+        ))
+    };
+    for (cond, expected) in [
+        ("raw[1][n] == 0x64", Some(true)),
+        ("raw[n][1] == 0x64", Some(true)),
+        ("raw[n][n] == 0x64", Some(true)),
+        ("raw[n - 1][n] == 0x64", Some(false)),
+        ("raw[n][n + 1] == 0x64", None),
+        ("raw[n + 1][n] == 0x64", None),
+    ] {
+        let found = holds_in(&lowered(&of_two(cond)), b"\x01abcd");
+        assert_eq!(found, expected, "{cond}");
+    }
     // In bytes of another structure.
     let rest = "seq:\n  - id: n\n    type: u1\n  - id: rec\n    type: rec\n  - id: same\n    size: 0\n    if: rec.raw[n] == 0x63\ntypes:\n  rec:\n    seq:\n      - id: raw\n        size: 4\n";
     let rec = lowered(&described(rest));

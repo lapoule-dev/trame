@@ -159,9 +159,17 @@ impl Lowerer<'_> {
         let one = |sort: Sort| Sort::Many(Box::new(sort));
         match expr {
             Expr::Str(_) | Expr::Interp(_) => Sort::Text,
-            Expr::Array(items) => match (Fixed::of(expr), items.first()) {
+            Expr::Array(items) => match (Fixed::of(expr), items.split_first()) {
                 (Some(_), _) => Sort::Bytes,
-                (None, Some(item)) => one(self.sort_in(ty, it, item, left)),
+                (None, Some((first, others))) => {
+                    let first = self.sort_in(ty, it, first, left);
+                    let mut alike = |item| self.sort_in(ty, it, item, left) == first;
+                    let texts = matches!(first, Sort::Bytes | Sort::Text);
+                    match !texts || others.iter().all(&mut alike) {
+                        true => one(first),
+                        false => one(Sort::Other),
+                    }
+                }
                 (None, None) => Sort::Other,
             },
             // Only strings are joined.
@@ -174,9 +182,14 @@ impl Lowerer<'_> {
                 Sort::Other => self.sort_in(ty, it, other, left),
                 sort => sort,
             },
-            Expr::Cast(_, written) => match self.cast(ty, written) {
+            Expr::Cast(base, written) => match self.cast(ty, written) {
                 Cast::Type(of) => Sort::Structure(of),
-                _ => Sort::Other,
+                // What it is already: a cast makes nothing of another.
+                _ => match (self.sort_in(ty, it, base, left), written.as_str()) {
+                    (Sort::Text, "str") => Sort::Text,
+                    (Sort::Bytes, "bytes") => Sort::Bytes,
+                    _ => Sort::Other,
+                },
             },
             Expr::Name(name) => match (name.as_str(), it) {
                 ("_", Some(place)) => self.sort_read(ty, self.attr_at(ty, place), true),
@@ -281,7 +294,9 @@ impl Lowerer<'_> {
             }
             Expr::Member(base, _) => {
                 matches!(self.sort_here(scope, base), Sort::Text | Sort::Other)
+                    || self.element_here(scope, expr)
             }
+            Expr::Index(..) => self.element_here(scope, expr),
             Expr::Str(_)
             | Expr::Interp(_)
             | Expr::Array(_)
@@ -326,12 +341,15 @@ impl Lowerer<'_> {
         args: &[Expr],
     ) -> Option<Num> {
         let sort = self.is_value(scope, base)?;
-        if !self.made_here(scope, base) || self.of_a_float(scope, base) {
+        // An element of an array is asked no method that is given arguments.
+        let here =
+            self.made_here(scope, base) || (!args.is_empty() && self.in_an_element(scope, base));
+        if !here || self.of_a_float(scope, base) {
             return None;
         }
-        // One that is named, or chosen, is asked as what it stands for.
+        // One that is named is asked as what it stands for.
         let place_asked = matches!(name, BEGIN | BYTES);
-        if !place_asked && matches!(base, Expr::Name(_) | Expr::Ternary(..)) {
+        if !place_asked && matches!(base, Expr::Name(_)) {
             return None;
         }
         let asked = match self.what_asks(scope, sort == Sort::Bytes, name, args)? {
@@ -371,8 +389,15 @@ impl Lowerer<'_> {
     /// anything else: whoever has the bytes says what is at a place that
     /// is written.
     pub(super) fn byte_made(&mut self, scope: &mut Scope, base: &Expr, at: &Expr) -> Option<Num> {
-        if self.is_value(scope, base)? != Sort::Bytes
-            || (matches!(at, Expr::Int(_)) && !self.made_here(scope, base))
+        // The last element is asked it where its array is read.
+        let last = |base: &Expr| matches!(base, Expr::Member(_, name) if name == "last");
+        let here = |this: &Self| {
+            !(last(base) && this.at_written_place(scope, base))
+                && (this.made_here(scope, base)
+                    || this.of_a_list(scope, base)
+                    || this.in_an_element(scope, base))
+        };
+        if self.is_value(scope, base)? != Sort::Bytes || (matches!(at, Expr::Int(_)) && !here(self))
         {
             return None;
         }
@@ -579,10 +604,13 @@ impl Lowerer<'_> {
         (start, size)
     }
 
-    /// Where what a field reads is, and the encoding to read it in where it
-    /// is not UTF-8 as it stands. Nothing for what no field reads.
+    /// Where what a field reads is, or an element of an array, and the
+    /// encoding to read it in where it is not UTF-8 as it stands. Nothing
+    /// for what no field reads.
     fn read_place(&mut self, scope: &mut Scope, expr: &Expr) -> Option<(Place, Option<Encoding>)> {
-        let (ty, attr) = self.read_here(scope, expr)?;
+        let Some((ty, attr)) = self.read_here(scope, expr) else {
+            return self.element_place(scope, expr);
+        };
         let from = match &attr.what {
             What::Magic(fixed) => {
                 let written = Recipe::of(Piece::Const(fixed.clone()));
@@ -803,6 +831,23 @@ impl Lowerer<'_> {
         (slot(start), slot(size))
     }
 
+    /// Where a string is in UTF-8, or nowhere when it is no text in its
+    /// encoding: for one that nobody may ask for.
+    pub(super) fn in_utf8_or_nowhere(
+        &mut self,
+        scope: &mut Scope,
+        place: Place,
+        from: Encoding,
+    ) -> Place {
+        let (start, size) = (scope.borrow(), scope.borrow());
+        let recipe = Recipe::at(place).changed(recoded(from, Encoding::Utf8));
+        let made = make(recipe.pieces, recipe.changes, start, size);
+        let there = set(start, slot(start) + 1);
+        let none = seq([set(start, 0), set(size, 0)]);
+        scope.before.push(choice([seq([made, there]), none]));
+        (slot(start), slot(size))
+    }
+
     /// Refuses a construct where a value was to be made.
     fn none(&mut self, scope: &Scope, construct: impl Into<String>) -> Recipe {
         self.refuse(scope, construct);
@@ -811,7 +856,7 @@ impl Lowerer<'_> {
 }
 
 /// A value that is nowhere.
-fn nowhere() -> Place {
+pub(super) fn nowhere() -> Place {
     (num(0), num(0))
 }
 

@@ -250,6 +250,15 @@ impl Scope {
         }
     }
 
+    /// The same for all the slots borrowed since there were `busy` of them:
+    /// of the values that are made, the `made` first ones are still known.
+    pub(super) fn give_back_all(&mut self, (busy, made): (usize, usize)) {
+        let mut known = std::mem::take(&mut self.made);
+        known.truncate(made);
+        self.give_back(busy, &[]);
+        self.made = known;
+    }
+
     /// The same for a slot that [`Scope::only`] must leave alone: one that
     /// lasts from one round to the next, or that says whether an element is
     /// there.

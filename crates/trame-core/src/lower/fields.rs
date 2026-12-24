@@ -428,7 +428,11 @@ impl<'a> Lowerer<'a> {
         // stream they are.
         let mut before = Vec::new();
         scope.flush(&mut before);
-        let mut read = self.recognised_decoded(scope, attr);
+        let mut read = match scope.again {
+            None => self.recognised_decoded(scope, attr),
+            // It was looked at when it was first read.
+            Some(_) => Vec::new(),
+        };
         read.push(self.counted_bytes(scope, Num::Left, &Cut::default()));
         let read = match read.len() {
             1 => read.remove(0),

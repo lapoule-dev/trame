@@ -32,6 +32,7 @@ use super::constants::Fixed;
 use super::names::Found;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
+use super::values::Sort;
 
 /// Through how many expressions inside one another a condition is looked
 /// for, computed instances and members included. It is more than the
@@ -84,12 +85,15 @@ impl Lowerer<'_> {
                 let then = self.not_handed(scope, then);
                 then.or_else(|| self.not_handed(scope, other))
             }
-            _ => match (self.text_held(scope, arg), self.find(scope, arg)) {
+            _ => match (self.text_held(scope, arg), self.is_value(scope, arg)) {
                 (Some("bytes"), _) => Some("bytes of the file"),
                 (Some(_), _) => Some("a string of the file"),
-                (None, Some(Found::Array(_))) => Some("an array"),
-                (None, Some(_)) => Some("a structure"),
-                (None, None) => None,
+                (None, Some(Sort::Bytes)) => Some("bytes that are worked out"),
+                (None, Some(_)) => Some("a string that is worked out"),
+                (None, None) => match self.find(scope, arg)? {
+                    Found::Array(_) => Some("an array"),
+                    _ => Some("a structure"),
+                },
             },
         }
     }
