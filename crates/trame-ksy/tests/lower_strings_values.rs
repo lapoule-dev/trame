@@ -1198,6 +1198,34 @@ fn an_element_that_is_read_again_does_not_change_what_the_last_is() {
 }
 
 #[test]
+fn an_instance_is_made_once_whatever_it_is_asked() {
+    let source = |cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: s\n    type: strz\n  - id: same\n    \
+             size: 0\n    if: '{cond}'\ninstances:\n  v:\n    \
+             value: s.substring(0, n) + \"y\"\n"
+        )
+    };
+    // The part of the string, and the string that is made with it.
+    for (cond, expected) in [
+        ("v == s", true),
+        ("v == v", true),
+        ("v != s or v.length == 2", false),
+        ("v == s and v.length == 3", true),
+        ("v < s or v.substring(n, 3) == \"y\"", true),
+    ] {
+        assert_eq!(
+            same(&source(cond), b"\x02aby\0").0,
+            Some(expected),
+            "{cond}"
+        );
+        let made = makes(&lowered(&source(cond)));
+        let part = usize::from(cond.contains("substring"));
+        assert_eq!(made, 2 + part, "{cond}");
+    }
+}
+
+#[test]
 fn a_cast_to_what_a_value_is_changes_nothing() {
     let source = |ty: &str, cond: &str| {
         format!(
