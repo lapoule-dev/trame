@@ -96,6 +96,10 @@ impl Lowerer<'_> {
             self.refuse(scope, construct);
             return;
         }
+        if named {
+            // A structure that was handed it did not say where it was read.
+            self.asked_again(scope, index);
+        }
         if !self.spend(&scope.at, 1) {
             return;
         }

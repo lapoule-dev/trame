@@ -26,13 +26,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::expr::Expr;
-use crate::model::{Instance, InstanceBody};
+use crate::model::{Instance, InstanceBody, What};
 use crate::plan::{Num, Op};
 
 use super::arrays::Array;
 use super::process::decodes;
 use super::scope::Scope;
 use super::unplaced::{Said, said};
+use super::values::Sort;
 use super::{Asked, Key, Lowerer, Node};
 
 /// What is refused of an instance that another structure asks for.
@@ -409,6 +410,37 @@ impl Lowerer<'_> {
         let attr = self.attr_at(owner, field);
         let shared = attr.extent.is_none() && !decodes(attr);
         shared && self.wandering.late.contains(&(*callee, value.to_string()))
+    }
+
+    /// Asks for an argument that names a structure of one type among others:
+    /// nothing says here where it was read, so what asks for it from another
+    /// field is refused. Gives whether the argument is one.
+    pub(super) fn asks_unseen(&mut self, scope: &mut Scope, arg: &Expr) -> bool {
+        let (ty, name) = match arg {
+            Expr::Name(name) => (scope.ty, name),
+            Expr::Member(of, name) => match self.sort_here(scope, of) {
+                Sort::Structure(ty) => (ty, name),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let seq = &self.nodes[ty].ty.seq;
+        let field = seq.iter().position(|attr| attr.id.as_ref() == Some(name));
+        let Some(field) = field.or_else(|| self.instance_at(ty, name)) else {
+            return false;
+        };
+        let read_there = field.checked_sub(seq.len());
+        if !matches!(self.attr_at(ty, field).what, What::Switch(_)) {
+            return false;
+        }
+        if let Some(index) = read_there.filter(|index| self.wanders(ty, *index)) {
+            match arg {
+                Expr::Name(_) if scope.done.contains(&index) => {}
+                Expr::Name(_) => self.asked_perhaps(scope, index),
+                _ => self.refuse(scope, ELSEWHERE),
+            }
+        }
+        true
     }
 
     /// Works out what a type gives back, where its sequence ends, and keeps

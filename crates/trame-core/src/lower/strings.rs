@@ -493,8 +493,13 @@ impl Lowerer<'_> {
         }
         let which = match (refused, pairs.is_empty()) {
             (Some(construct), _) => self.bad(scope, construct),
-            // It is never any of them: what it is made of is not asked.
-            (None, true) => num(0),
+            // It is never any of them: what it is made of is not asked, but
+            // for what is kept from where it is first asked for.
+            (None, true) if !self.may_wander(of) => num(0),
+            (None, true) => {
+                self.which(scope, of, BTreeSet::new());
+                num(0)
+            }
             (None, false) => self.which(scope, of, pairs.iter().map(|(of, _)| *of).collect()),
         };
         scope.among = among;

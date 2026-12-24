@@ -236,6 +236,43 @@ fn a_string_that_may_not_be_made_yet_is_refused_from_below() {
     assert_eq!(refused(&with(&fields, given)), [at("y"), at("z")]);
 }
 
+/// An argument that is a structure of one type among others gives nothing
+/// that says where it was read: whoever asks for it next is refused.
+#[test]
+fn a_choice_that_is_an_argument_is_not_known_to_be_read() {
+    let keys = |argument: &str| {
+        format!(
+            "instances: {{r: {{pos: _io.pos, type: {{switch-on: a, cases: {{0: g, _: h}}}}}}}}
+types:
+  g: {{seq: [{{id: v, type: u1}}]}}
+  h: {{seq: [{{id: v, type: u1}}]}}
+  d: {{params: [{{id: p, type: struct}}], seq: [{{id: b, type: u1}}]}}
+  e: {{seq: [{{id: x, type: d({argument})}}]}}
+"
+        )
+    };
+    let [a, z] = ["id: a, type: u1", "id: z, size: r.as<g>.v"];
+    let own = [a, "id: x, type: d(r)", z];
+    let unsettled = [format!("t/z: {UNSETTLED}")];
+    assert_eq!(refused(&with(&own, &keys("_parent.r"))), unsettled);
+    assert_eq!(refused(&with(&own[..2], &keys("_parent.r"))), [""; 0]);
+    // Asked for before, it is where it was.
+    let before = [a, "id: y, size: r.as<g>.v", own[1], z];
+    assert_eq!(refused(&with(&before, &keys("_parent.r"))), [""; 0]);
+    let below = [a, "id: x, type: e", z];
+    let elsewhere = [format!("t::e/x: {ELSEWHERE}")];
+    assert_eq!(refused(&with(&below, &keys("_parent.r"))), elsewhere);
+    // Another of that name may depend on where the stream is, and not it.
+    let keys = keys("_parent.r").replace("r: {pos: _io.pos", "r: {pos: 3");
+    let other = "    instances: {r: {pos: _io.pos, type: u1}}\n";
+    let keys = keys.replace(
+        "  g: {",
+        &format!("  o:\n    seq: [{{id: b, size: r}}]\n{other}  g: {{"),
+    );
+    let below = [a, "id: x, type: e", z, "id: o, type: o"];
+    assert_eq!(refused(&with(&below, &keys)), [""; 0]);
+}
+
 /// Of two types that a field chooses from, one asks at once and the other
 /// once it read something.
 #[test]

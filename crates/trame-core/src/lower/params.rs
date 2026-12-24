@@ -67,7 +67,8 @@ use crate::plan::build::num;
 
 use super::arrays::Array;
 use super::casts::seen;
-use super::paths::{WHICH, anchor, chain, members, of_io};
+use super::compared::BEGIN;
+use super::paths::{START, WHICH, anchor, chain, members, named_in, of_io};
 use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
@@ -137,9 +138,52 @@ impl Lowerer<'_> {
         (callee, param): (usize, &Param),
         arg: &Expr,
     ) -> Num {
-        match self.is_whole(callee, param) {
-            true => num(0),
-            false => self.argued(scope, param, arg),
+        if !self.is_whole(callee, param) {
+            return self.argued(scope, param, arg);
+        }
+        match param.ty {
+            Some(ValueType::Io) if self.may_wander(arg) => {
+                self.num(scope, &named_in(Some(arg.clone()), START));
+            }
+            // What the type asks of it is then that.
+            _ if self.may_wander(arg) && self.bytes_or_string(scope, arg) => {
+                let of = |value: Expr| named_in(Some(value), BEGIN);
+                let key = of(Expr::Name(param.id.clone()));
+                self.handed(scope, callee, &key, &of(arg.clone()));
+            }
+            _ => self.asked_whole(scope, arg),
+        }
+        num(0)
+    }
+
+    /// Asks for an argument that is handed whole and that depends on where
+    /// the stream is: Kaitai works it out when it makes the structure,
+    /// whether that uses it or not. What nothing uses is written all the
+    /// same, and of a list each of its elements is.
+    fn asked_whole(&mut self, scope: &mut Scope, arg: &Expr) {
+        if !self.may_wander(arg) || !self.spend(&scope.at, 1) {
+            return;
+        }
+        match (self.sort_here(scope, arg), self.listed(scope, arg)) {
+            (Sort::Text | Sort::Bytes, _) => {
+                self.place_of(scope, arg);
+            }
+            (_, Some(items)) => {
+                for item in &items {
+                    self.asked_whole(scope, item);
+                }
+            }
+            (Sort::Structure(_), None) => {
+                self.num(scope, &of_io(Some(arg.clone()), START));
+            }
+            (Sort::Many(_), None) => {
+                self.num(scope, &named_in(Some(arg.clone()), "size"));
+            }
+            (Sort::Other, None) => {
+                if !self.asks_unseen(scope, arg) {
+                    self.handed_out(scope, arg);
+                }
+            }
         }
     }
 

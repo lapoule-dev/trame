@@ -239,6 +239,130 @@ types:
     );
 }
 
+/// A string is made to be compared, even with what it can never be.
+#[test]
+fn what_is_compared_is_asked_for_though_it_can_be_no_such_string() {
+    let keys = "instances: {w: {value: _io.pos}, s: {value: '\"b\" + w.to_s'}}\n";
+    for asked in [
+        "s == \"a2\"",
+        "s.reverse == \"x\"",
+        "s + \"a\" == \"b\"",
+        "\"a\" + s == \"b\"",
+        "s + s == \"a\"",
+        "s + s + \"a\" == \"b\"",
+        "f\"{s}a\" == \"b\"",
+        "w.to_s == \"x\"",
+    ] {
+        let first = format!("id: a, size: '{asked} ? 1 : 2'");
+        let description = with(&[&first, "id: z, size: w + 1"], keys);
+        let wanted = r#"{"a":"0001","z":"02","w":0,"s":"b0"}"#;
+        assert_eq!(read(&description, &places(12)), wanted, "{asked}");
+    }
+}
+
+/// Kaitai works the arguments of a type out when it makes the structure,
+/// whether that uses them or not: here only the last field shows it.
+#[test]
+fn an_argument_is_asked_for_whether_the_type_uses_it_or_not() {
+    let types = |of: &str, uses: &str| {
+        format!(
+            "instances:
+  w: {{value: _io.pos}}
+  l: {{value: '[w, 9]'}}
+  t: {{value: w.to_s}}
+  r: {{pos: _io.pos, type: g}}
+  ra: {{pos: _io.pos, type: g, repeat: expr, repeat-expr: 2}}
+  rb: {{pos: _io.pos, size: 2}}
+  n: {{pos: _io.pos, type: u1}}
+types:
+  g: {{seq: [{{id: v, type: u1}}]}}
+  d: {{params: [{{id: p, type: {of}}}], seq: [{{id: b, type: u1}}{uses}]}}
+"
+        )
+    };
+    // What is handed, by the structure that has it and by one below it,
+    // what the type may ask of it, and what shows where it was asked for.
+    for (own, below, of, uses, shows) in [
+        ("[w, 1]", "[_parent.w, 1]", "'u1[]'", "p[0]", "w"),
+        ("l", "_parent.l", "'u1[]'", "p[0]", "w"),
+        ("[t, l[1].to_s]", "[_parent.t]", "'str[]'", "p[0].to_i", "w"),
+        ("t", "_parent.t", "str", "p.to_i", "w"),
+        (
+            "[w].as<bytes>",
+            "[_parent.w].as<bytes>",
+            "bytes",
+            "p[0]",
+            "w",
+        ),
+        ("[n]", "[_parent.n]", "'u1[]'", "p[0]", "n"),
+        ("r", "_parent.r", "g", "p.v", "r.v"),
+        ("ra", "_parent.ra", "'g[]'", "p[0].v", "ra[0].v"),
+        ("rb", "_parent.rb", "bytes", "p[0]", "rb[0]"),
+        ("r._io", "_parent.r._io", "io", "p.size - 11", "r.v"),
+    ] {
+        let used = format!(", {{id: q, size: '{uses}'}}");
+        let last = format!("id: z, size: '{shows}'");
+        for (uses, x, z) in [
+            ("", r#"{"b":1}"#, "02"),
+            (&used, r#"{"b":1,"q":"02"}"#, "03"),
+        ] {
+            let keys = types(of, uses);
+            let held = format!("{keys}  e: {{seq: [{{id: x, type: 'd({below})'}}]}}\n");
+            for (keys, field, x) in [
+                (keys, format!("id: x, type: 'd({own})'"), x.to_string()),
+                (held, "id: x, type: e".to_string(), format!("{{\"x\":{x}}}")),
+            ] {
+                let description = with(&["id: a, type: u1", &field, &last], &keys);
+                let data = read(&description, &places(12));
+                let wanted = format!(r#"{{"a":0,"x":{x},"z":"{z}""#);
+                assert!(data.starts_with(&wanted), "{data}\n{description}");
+            }
+        }
+    }
+}
+
+/// One that cannot be made is no match where the type uses it, whichever
+/// of its uses comes first.
+#[test]
+fn an_argument_that_cannot_be_made_where_it_is_asked_for_is_not_there() {
+    let keys = |uses: &str| {
+        format!(
+            "instances: {{t: {{value: '_io.pos.to_s.substring(0, 2)'}}}}
+types: {{d: {{params: [{{id: p, type: str}}], seq: [{{id: q, size: '{uses}'}}]}}}}
+"
+        )
+    };
+    let after = |count: u8, uses: &str| {
+        let first = format!("id: a, size: {count}");
+        read(
+            &with(&[&first, "id: x, type: d(t)"], &keys(uses)),
+            &places(14),
+        )
+    };
+    for uses in [
+        "p.length",
+        "p.length + p.to_i - 10",
+        "p.reverse.length",
+        "p == \"x\" ? 1 : 2",
+    ] {
+        assert_eq!(after(1, uses), "no match", "{uses}");
+        let wanted = r#"{"a":"00010203040506070809","x":{"q":"0a0b"},"t":"10"}"#;
+        assert_eq!(after(10, uses), wanted, "{uses}");
+    }
+    // Nor is it what the element before was handed.
+    let each = |least: u8| {
+        let part = format!("(t + \\\"ab\\\").substring(0, {least} + _index)");
+        let x = format!("id: x, type: \"d({part})\", repeat: expr, repeat-expr: 2");
+        let keys = keys("p.length").replace("'_io.pos.to_s.substring(0, 2)'", "_io.pos.to_s");
+        read(&with(&["id: a, type: u1", &x], &keys), &places(12))
+    };
+    assert_eq!(
+        each(2),
+        r#"{"a":0,"x":[{"q":"0102"},{"q":"030405"}],"t":"1"}"#
+    );
+    assert_eq!(each(3), "no match");
+}
+
 /// `_io` is the stream of the type in every key of an instance that is read
 /// in another one: it stands at 4 once `x` is read.
 #[test]

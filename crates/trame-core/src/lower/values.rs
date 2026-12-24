@@ -60,7 +60,7 @@ use super::later::IN_THE_END;
 use super::once::either;
 use super::paths::WHICH;
 use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
-use super::scope::{It, Scope};
+use super::scope::{Handed, It, Scope};
 use super::strings::{ALIASES, Asked, Named, worked_out};
 
 /// The member of a string that is the same string in UTF-8. No description
@@ -528,6 +528,9 @@ impl Lowerer<'_> {
         if let Some(known) = scope.made.iter().find(known) {
             return known.place.clone();
         }
+        if let Some(place) = self.just_handed(scope, expr) {
+            return place;
+        }
         if !self.spend(&scope.at, 1) {
             return nowhere();
         }
@@ -549,6 +552,34 @@ impl Lowerer<'_> {
             scope.made.push(Known { value, last, place });
         }
         place
+    }
+
+    /// Where a value is that depends on where the stream is, when the
+    /// structure being read was handed it: it is made once for all that this
+    /// is handed.
+    fn just_handed(&mut self, scope: &mut Scope, expr: &Expr) -> Option<Place> {
+        if scope.handed.is_empty() || !self.may_wander(expr) {
+            return None;
+        }
+        if !self.spend(&scope.at, scope.handed.len()) {
+            return None;
+        }
+        let around = Some(scope.wanders.around());
+        let (always, when) = (scope.alone.is_none(), self.when(scope));
+        let part = |asked: &str| {
+            let asked = member(expr, asked);
+            let is = |known: &&Handed| {
+                let soon = known.when <= when && (known.always || !always);
+                known.around == around && soon && known.value == asked
+            };
+            let known = scope.handed.iter().find(is)?;
+            Some((known.number.clone(), known.sure.clone()))
+        };
+        let ((start, sure), (size, _)) = (part(BEGIN)?, part(BYTES)?);
+        if sure != num(1) {
+            scope.demand(sure, Vec::new());
+        }
+        Some((start, size))
     }
 
     fn placed(&mut self, scope: &mut Scope, mut expr: &Expr) -> Place {
