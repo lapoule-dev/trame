@@ -192,7 +192,10 @@ impl<'a> Lowerer<'a> {
             },
             _ => false,
         };
-        let named = matches!(expr, Expr::Name(_) | Expr::Member(..) | Expr::Index(..));
+        let named = matches!(
+            expr,
+            Expr::Name(_) | Expr::Member(..) | Expr::Index(..) | Expr::Ternary(..)
+        );
         made || (named && self.is_value(scope, expr) == Some(Sort::Text))
     }
 

@@ -479,7 +479,10 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
             "process/argument that is bytes or a string",
         ),
         // One that is chosen elsewhere than in the argument.
-        ("chosen", "expr/string"),
+        (
+            "chosen",
+            "process/argument that is a string that is worked out",
+        ),
         ("missing", "expr/name not found"),
     ] {
         let computed = "instances:\n  chosen: {value: 'f.on ? \"a\" : \"b\"'}\n";

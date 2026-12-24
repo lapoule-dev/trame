@@ -1,11 +1,11 @@
 //! Where a byte is in bytes: `b.index_of(3)`.
 //!
-//! What is kept of bytes that are read is where they start and how many
-//! they are, as for a comparison (`compared`). The byte is looked for
-//! where the expression is written, by a loop along the bytes that stops
-//! at the first one that is the number asked for: one step of the run for
-//! each byte it passes, and a slot that is given back after. Nothing is
-//! kept for it where the bytes are read.
+//! What is known of bytes, read or made, is where they start and how many
+//! they are ([`values`](super::values)). The byte is looked for where the
+//! expression is written, by a loop along the bytes that stops at the
+//! first one that is the number asked for: one step of the run for each
+//! byte it passes, and a slot that is given back after. Nothing is kept
+//! for it where the bytes are read.
 //!
 //! Bytes that a description writes, or makes of a list (`[n, 3]`), have
 //! their items compared with the number one by one. A list is bytes for
@@ -25,16 +25,15 @@ use crate::plan::build::{at, case, check, many, num, peek, seq, set, skip, slot,
 
 use super::Lowerer;
 use super::cases::once;
-use super::compared::{BEGIN, BYTES};
 use super::floats::Nature;
 use super::scope::Scope;
 use super::strings::{ALIASES, Named};
 use super::unsigned::Span;
+use super::values::Sort;
 
 impl Lowerer<'_> {
-    /// The place of the first byte that is a number, in bytes that are
-    /// read, here or in a structure that is named, or that are made of a
-    /// list. Nothing for what is not bytes.
+    /// The place of the first byte that is a number, in any bytes. Nothing
+    /// for what is not bytes.
     pub(super) fn index_of(
         &mut self,
         scope: &mut Scope,
@@ -44,16 +43,14 @@ impl Lowerer<'_> {
         if let Some(items) = self.list_of_bytes(scope, bytes) {
             return Some(self.index_among(scope, &items, wanted));
         }
-        if self.text_held(scope, bytes) != Some("bytes") {
+        if self.is_value(scope, bytes)? != Sort::Bytes {
             return None;
         }
-        let asked = |name: &str| Expr::Member(Box::new(bytes.clone()), name.into());
-        let size = self.num(scope, &asked(BYTES));
         if let Some(fixed) = self.bytes_written(scope, bytes) {
             let items: Vec<Expr> = fixed.iter().map(|item| Expr::Int((*item).into())).collect();
             return Some(self.index_among(scope, &items, wanted));
         }
-        let start = self.num(scope, &asked(BEGIN));
+        let (start, size) = self.place_of(scope, bytes);
         scope.demand(start.clone().is_not(0), Vec::new());
         let wanted = self.num(scope, wanted);
         let wanted = once(scope, wanted);
@@ -137,7 +134,7 @@ impl Lowerer<'_> {
             }
             _ => return false,
         };
-        self.text_held(scope, of) == Some("bytes")
+        self.is_value(scope, of) == Some(Sort::Bytes)
     }
 
     /// The place of a number among the items of a list, each of which is worked out.

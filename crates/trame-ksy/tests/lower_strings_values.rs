@@ -1169,3 +1169,163 @@ fn a_choice_has_as_many_cases_as_it_has() {
         assert!(data.ends_with(&expected), "{case} {data}");
     }
 }
+
+#[test]
+fn an_element_that_is_read_again_does_not_change_what_the_last_is() {
+    for (keys, key) in [
+        ("    size: 2\n", 0),
+        ("    size: 2\n    process: xor(3)\n", 3),
+    ] {
+        let source = |cond: &str| {
+            format!(
+                "{HEAD}seq:\n  - id: n\n    type: u1\n  - id: a\n{keys}    repeat: expr\n    \
+                 repeat-expr: 3\n  - id: same\n    size: 0\n    if: '{cond}'\n"
+            )
+        };
+        let read = |n: u8| {
+            let bytes = b"abcdef".iter().map(|byte| byte ^ key);
+            [n].into_iter().chain(bytes).collect::<Vec<u8>>()
+        };
+        for (cond, expected) in [
+            ("a[n].length == 2 and a.last == [0x65, 0x66]", true),
+            ("a[n] > a[n - 1] and a.last == [0x61, 0x62]", false),
+            ("a[n].first == 0x63 and a.last.first == 0x65", true),
+        ] {
+            let found = same(&source(cond), &read(1)).0;
+            assert_eq!(found, Some(expected), "{cond} {keys}");
+        }
+    }
+}
+
+#[test]
+fn a_cast_to_what_a_value_is_changes_nothing() {
+    let source = |ty: &str, cond: &str| {
+        format!(
+            "{HEAD}seq:\n  - id: s\n    type: strz\n  - id: b\n    size: 2\n  - id: x\n    \
+             type: one(s, b, s + \"!\")\ntypes:\n  one:\n    params:\n      - id: p\n        \
+             type: {ty}\n      - id: q\n      - id: r\n        type: str\n    seq:\n      \
+             - id: same\n        size: 0\n        if: '{cond}'\n"
+        )
+    };
+    let plan = |ty: &str, cond: &str| lowered(&source(ty, cond)).plan;
+    let cast = |cond: &str| {
+        let plain = cond.replace(".as<str>", "").replace(".as<bytes>", "");
+        assert_eq!(plan("str", cond), plan("str", &plain), "{cond}");
+        refused(&source(
+            "str",
+            &cond
+                .replace("as<str>", "as<bytes!>")
+                .replace("as<bytes>", "as<str>")
+                .replace("as<bytes!>", "as<bytes>"),
+        ))
+    };
+    for cond in [
+        "p.as<str> == \"ab\"",
+        "(p + r).as<str>.length == 5",
+        "q.as<bytes>.length == 2",
+        "q.as<bytes>.to_s(\"ASCII\").as<str> == r",
+        "(p.length == 1 ? p : r).as<str>.reverse == p",
+    ] {
+        // Any other is refused.
+        assert!(cast(cond).contains("expr/cast to "), "{cond}");
+    }
+    // A parameter that may be anything is asked nothing but by a cast to
+    // what it is handed.
+    let any = plan("any", "p.as<str> == \"ab\" and p.as<str>.length == 2");
+    assert_eq!(any, plan("str", "p == \"ab\" and p.length == 2"));
+    // So through as many types as it is handed on.
+    let on = |[p, q]: [&str; 2], [text, bytes]: [&str; 2]| {
+        lowered(&format!(
+            "{HEAD}seq:\n  - {{id: s, type: strz}}\n  - {{id: b, size: 2}}\n  \
+             - {{id: x, type: 'one(s, b)'}}\ntypes:\n  \
+             one:\n    params: [{{id: p, type: {p}}}, {{id: q, type: {q}}}]\n    \
+             seq: [{{id: y, type: 'two(p{text}, q{bytes})'}}]\n  \
+             two:\n    params: [{{id: p, type: {p}}}, {{id: q, type: {q}}}]\n    \
+             seq: [{{id: same, size: 0, if: 'p{text} == \"ab\" and q{bytes}[0] == 1'}}]\n"
+        ))
+        .plan
+    };
+    let any = on(["any", "any"], [".as<str>", ".as<bytes>"]);
+    assert_eq!(any, on(["str", "bytes"], ["", ""]));
+}
+
+#[test]
+fn any_bytes_are_asked_where_a_byte_is() {
+    let source = |of: &str, wanted: &str| {
+        format!(
+            "{HEAD}seq:\n  - {{id: n, type: u1}}\n  - {{id: s, type: strz}}\n  \
+             - {{id: b, size: 3}}\n  - {{id: run, size: 2, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: x, type: 'one({of})'}}\n  \
+             - {{id: same, size: 0, if: '({of}).index_of(98) == {wanted}'}}\n\
+             instances:\n  v: {{value: 's.substring(1, n).to_b(\"ASCII\")'}}\n  \
+             w: {{value: b, if: n < 9}}\n\
+             types:\n  one:\n    params: [{{id: p, type: bytes}}]\n    \
+             seq: [{{id: there, size: 0, if: 'p.index_of(98) == {wanted}'}}]\n"
+        )
+    };
+    let found = |of: &str, wanted: &str, n: u8| {
+        let source = source(of, wanted);
+        let input = [&[n][..], b"xab\0cdbabbb"].concat();
+        let data = data_of(&lowered(&source), &input);
+        let (here, there) = (data.contains("\"same\""), data.contains("\"there\""));
+        assert_eq!(here, there, "{of}");
+        (data != "no match").then_some(here)
+    };
+    for (of, n, place) in [
+        ("s.to_b(\"ASCII\")", 0, 2),
+        ("s.reverse.to_b(\"UTF-8\")", 0, 0),
+        ("v", 3, 1),
+        ("v", 2, -1),
+        ("w", 3, 2),
+        ("n == 1 ? b : v", 1, 2),
+        ("n == 1 ? b : v", 3, 1),
+        ("run[n]", 0, 1),
+        ("run[n]", 1, 0),
+        ("run.last", 0, 0),
+        ("[b, s.to_b(\"ASCII\")][n]", 0, 2),
+    ] {
+        assert_eq!(found(of, &place.to_string(), n), Some(true), "{of} {n}");
+        assert_eq!(found(of, "7", n), Some(false), "{of} {n}");
+    }
+    // Of what is not there, nothing is asked.
+    assert_eq!(found("w", "2", 9), None);
+    assert_eq!(found("run[n]", "2", 2), None);
+    assert_eq!(found("v", "1", 4), None);
+    // The bytes of any bytes are those of a list that is bytes.
+    let source = source("s.to_b(\"ASCII\")", "2").replace(
+        "'(s.to_b(\"ASCII\")).index_of(98)",
+        "'[v[0], v.last, v.max].index_of(98)",
+    );
+    assert_eq!(same(&source, b"\x03xab\0cdbabbb").0, Some(false));
+    assert_eq!(
+        same(&source.replace("== 2'", "== 1'"), b"\x03xab\0cdbabbb").0,
+        Some(true)
+    );
+}
+
+#[test]
+fn no_function_is_handed_what_a_plan_makes() {
+    let source = |field: &str, arg: &str| {
+        let field = field.replace("()", &format!("({arg})"));
+        let head = HEAD.replace("  id: t\n", "  id: t\n  ks-opaque-types: true\n");
+        format!(
+            "{head}seq:\n  - {{id: n, type: u1}}\n  - {{id: s, type: strz}}\n  \
+             - {{id: x, {field}}}\n"
+        )
+    };
+    for (field, group) in [
+        ("size: 2, process: 'mine()'", "process"),
+        ("type: 'other()'", "type"),
+    ] {
+        for (arg, is) in [
+            ("s", "a string of the file"),
+            ("s + \"a\"", "a string that is worked out"),
+            ("n.to_s", "a string that is worked out"),
+            ("s.to_b(\"ASCII\")", "bytes that are worked out"),
+            ("n == 1 ? \"a\" : s.reverse", "a string that is worked out"),
+        ] {
+            let wanted = format!("t/x: {group}/argument that is {is}");
+            assert_eq!(refused(&source(field, arg)), wanted, "{arg}");
+        }
+    }
+}

@@ -948,7 +948,7 @@ impl Lowerer<'_> {
 
 /// Whether a value is named through an element at a place that is not
 /// written.
-fn at_a_place_read(expr: &Expr) -> bool {
+pub(super) fn at_a_place_read(expr: &Expr) -> bool {
     match expr {
         Expr::Index(base, index) => !matches!(**index, Expr::Int(_)) || at_a_place_read(base),
         Expr::Member(base, _) | Expr::Call(base, ..) => at_a_place_read(base),
