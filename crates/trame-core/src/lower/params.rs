@@ -182,12 +182,6 @@ impl Lowerer<'_> {
         let names = chain(asked).filter(|_| moves(asked))?;
         let stream = names.iter().position(|name| *name == "_io")?;
         let (above, own) = names.split_at(stream);
-        if above
-            .iter()
-            .any(|name| !matches!(*name, "_parent" | "_root"))
-        {
-            return None;
-        }
         match self.is_in_stream_of(scope, above) {
             Some(true) => Some(self.num(scope, &members(own))),
             Some(false) => None,

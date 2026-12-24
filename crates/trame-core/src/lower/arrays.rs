@@ -504,8 +504,7 @@ impl<'a> Lowerer<'a> {
                 self.changed |= self.kept.insert((scope.ty, name.to_string()));
                 scope.held.get(name).map_or(num(0), |held| slot(*held))
             }
-            // Whose stream it is was looked at, when it is one.
-            _ => self.given_as(scope, array.field, members(rest)),
+            _ => self.given(scope, array.field, rest),
         };
         let count = self.part(scope, array.field, "size");
         scope.demand(count.above(0), Vec::new());
