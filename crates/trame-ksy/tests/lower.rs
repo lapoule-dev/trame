@@ -2985,11 +2985,6 @@ seq:
             "none for a string that is compared",
         ),
         ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
-        (
-            "str\n    size: 3\n    encoding: UTF-8",
-            "\u{fffd}",
-            "cannot write a constant",
-        ),
         // A name that is not known, whatever ends the string.
         ("strz\n    encoding: UTF-7", "a", "UTF-7"),
         (

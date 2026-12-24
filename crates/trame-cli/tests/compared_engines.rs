@@ -587,3 +587,29 @@ fn contents_are_decoded_and_a_string_of_a_choice_is_not() {
         assert_eq!(z(field), value, "{field}");
     }
 }
+
+/// A constant with a character that an encoding cannot write is a string
+/// that no bytes are in it, and the character that stands for what is no
+/// text is one like the others.
+#[test]
+fn a_constant_that_an_encoding_cannot_write_is_compared() {
+    hold(
+        "  wide: {pos: 4, size: 2, type: str, encoding: UTF-16LE}
+  many: {pos: 0, size: 2, type: str, encoding: SJIS}
+  written: {value: '[0xef, 0xbf, 0xbd].as<bytes>.to_s(\"UTF-8\")'}
+",
+        &[
+            ("b.to_s(\"ASCII\") != \"\u{fffd}\"", "true", "true"),
+            ("b.to_s(\"ASCII\") < \"\u{fffd}\"", "true", "true"),
+            ("s == \"\u{fffd}\"", "false", "false"),
+            ("s < \"\u{fffd}\"", "true", "true"),
+            ("[s, \"\u{fffd}\"].min", "\"AbcA\"", "\"AbcA\""),
+            ("[\"\u{fffd}\", s][n - 1]", "\"AbcA\"", "\"AbcA\""),
+            ("wide == \"\u{fffd}\"", "false", "false"),
+            ("wide < \"\u{fffd}\"", "true", "true"),
+            ("many != \"\u{fffd}\"", "true", "true"),
+            ("many < \"\u{e9}\"", "true", "true"),
+            ("written == \"\u{fffd}\"", "true", "true"),
+        ],
+    );
+}

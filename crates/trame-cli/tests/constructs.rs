@@ -2151,6 +2151,13 @@ const WHOLES: &[Whole] = &[
         instances: "",
         given: ("z", r#""z""#),
     },
+    Whole {
+        name: "encoding/cannot write a constant",
+        seq: r#"  - {id: z, type: u1, if: 'b.to_s("ASCII") != "\ufffd"'}"#,
+        types: "",
+        instances: "",
+        given: ("z", "122"),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.
@@ -2571,13 +2578,6 @@ const LEFT: &[Whole] = &[
     },
     // Values compared.
     Whole {
-        name: "encoding/cannot write a constant",
-        seq: r#"  - {id: z, type: u1, if: 'b.to_s("ASCII") != "\ufffd"'}"#,
-        types: "",
-        instances: "",
-        given: ("z", "122"),
-    },
-    Whole {
         name: "expr/array: max of numbers some with a sign and some without",
         seq: r"  - {id: x, type: {switch-on: n, cases: {2: u8, 3: s8}}, repeat: expr, repeat-expr: 2}
   - {id: z, type: u1, if: x.max > 5}",
@@ -2879,7 +2879,6 @@ const GAPS: &[&str] = &[
     "read: expr/member of a parameter",
     "read: expr/a structure as a value (given as anything)",
     // Values compared.
-    "read: encoding/cannot write a constant",
     "read: expr/array: max of numbers some with a sign and some without",
     "read: expr/number with a sign or without, where which it is is not kept",
     // Where a stream is, when that is asked.
