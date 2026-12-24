@@ -508,6 +508,9 @@ impl<'a, S: Source> Values<'a, S> {
             let read = may_ask(&asked.read);
             let cond = may_ask(asked.cond.as_slice());
             let count = may_ask(asked.count.as_slice());
+            // Once a type of a choice is handed its arguments, one of them
+            // may have asked first.
+            let chosen_with = !may_ask(&asked.after).is_empty();
             if self.any_asks(&cond, look, place(None, stand))? {
                 return Ok(Walked::Asked(stand));
             }
@@ -543,6 +546,9 @@ impl<'a, S: Source> Values<'a, S> {
                 self.spend(1)?;
                 let index = count.map(|_| nth_of_all);
                 if self.any_asks(&each, look, place(index, stand))? {
+                    if chosen_with && nth_of_all > 0 {
+                        return Err(asked_when("pos"));
+                    }
                     return Ok(Walked::Asked(stand));
                 }
                 let element = match index {
@@ -600,11 +606,15 @@ impl<'a, S: Source> Values<'a, S> {
                     }
                 }
                 if self.any_asks(&read, look, place(index, stand))? {
+                    // Of one that is given bytes, both are asked past them.
+                    if chosen_with && attr.extent.is_none() {
+                        return Err(asked_when("pos"));
+                    }
                     return Ok(Walked::Asked(stand));
                 }
             }
             // From here on, it may have been asked for in the middle.
-            if !may_ask(&asked.after).is_empty() {
+            if chosen_with {
                 return Err(asked_when("pos"));
             }
         }

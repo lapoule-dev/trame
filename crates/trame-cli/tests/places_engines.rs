@@ -300,6 +300,48 @@ types: {i: {params: [{id: p, type: 's4[]'}], seq: [{id: q, type: u1}, {id: r, si
     ]);
 }
 
+/// What a type of a choice is handed is asked for when it is chosen. Where
+/// something later asks as well, the data does not say that this was first.
+#[test]
+fn what_a_choice_hands_is_asked_for_before_what_is_read_ends_it() {
+    let choice = |on: &str, rest: &str| {
+        format!(
+            "meta: {{id: t, encoding: ASCII}}\nseq:\n  - {{id: a, type: u1}}\n  \
+             - {{id: f, type: {{switch-on: '{on}', cases: {{1: i(s), _: i(s)}}}}, {rest}}}\n\
+             instances: {{w: {{value: _io.pos}}, s: {{value: w.to_s}}}}\n\
+             types: {{i: {{params: [{{id: p, type: str}}], seq: [{{id: b, size: 2}}]}}}}\n"
+        )
+    };
+    let until = "repeat: until, repeat-until: 's.to_i < 9'";
+    let (short, both) = (r#"[{"b":"0203"}]"#, r#"[{"b":"0203"},{"b":"0405"}]"#);
+    for (on, rest, wanted) in [
+        ("a", until, format!(r#"{{"a":1,"f":{short}}}"#)),
+        // Past the bytes that it is given, both are asked at one place.
+        (
+            "a",
+            &format!("size: 2, {until}"),
+            format!(r#"{{"a":1,"f":{short},"w":3,"s":"3"}}"#),
+        ),
+        (
+            "_index > 0 ? s.to_i : 1",
+            "repeat: expr, repeat-expr: 2",
+            format!(r#"{{"a":1,"f":{both}}}"#),
+        ),
+        // What says which type it is comes first.
+        (
+            "s.to_i",
+            "repeat: expr, repeat-expr: 2",
+            format!(r#"{{"a":1,"f":{both},"w":1,"s":"1"}}"#),
+        ),
+    ] {
+        assert_eq!(
+            read(&choice(on, rest), &[1, 2, 3, 4, 5]),
+            wanted,
+            "{on} {rest}"
+        );
+    }
+}
+
 /// Kaitai asks again for an instance whose `if` said no. Where the data
 /// cannot tell what it is in the end, it says so and gives nothing.
 #[test]
