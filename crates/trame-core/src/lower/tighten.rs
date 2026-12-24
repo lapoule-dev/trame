@@ -855,6 +855,51 @@ mod tests {
         }
     }
 
+    /// Its slots start again each time it is read, it is given what it is
+    /// called with, and what it gives is given.
+    #[test]
+    fn what_a_rule_keeps_is_its_own_where_it_is_written() {
+        // Counts the bytes in a slot of the first rule, which another slot
+        // of its own would count wrong were it the same one, or kept.
+        let count = seq([
+            many(call_into(1, [slot(0)], [Some(0)])),
+            check(slot(0).is(3)),
+        ]);
+        let one = seq([
+            check(slot(1).is(0)),
+            lit(b"a"),
+            set(1, 7),
+            set(0, slot(0) + 1),
+        ]);
+        let plan = Plan {
+            rules: vec![
+                Rule {
+                    name: "count".into(),
+                    params: 0,
+                    slots: 1,
+                    body: count,
+                    gives: Vec::new(),
+                },
+                Rule {
+                    name: "one".into(),
+                    params: 1,
+                    slots: 2,
+                    body: one,
+                    gives: vec![slot(0)],
+                },
+            ],
+            fields: Vec::new(),
+        };
+        let again = all_tightened(&plan);
+        assert_eq!((plan.rules.len(), again.rules.len()), (2, 1));
+        for (input, reads) in [("aa", false), ("aaa", true), ("aaaa", false)] {
+            for plan in [&plan, &again] {
+                let read = run_bounded(plan, input.as_bytes(), 1000).0.unwrap();
+                assert_eq!(read.is_some(), reads, "{input}");
+            }
+        }
+    }
+
     #[test]
     fn what_is_written_again_has_a_bound() {
         let call = |rule| call_into(rule, [], []);
@@ -870,6 +915,13 @@ mod tests {
         let wide = [seq([call(1), call(2), call(3)]), wide(0), wide(1), wide(2)];
         let wide = plan_of(wide.into_iter().chain((0..2700).map(|_| lit(b"a"))));
         assert_eq!(all_tightened(&wide).rules.len(), 1546);
+        // One rule that reads 500 others once, and would hold all of them.
+        let one = Op::Seq((1..=500).map(call).collect());
+        let three = || seq([lit(b"a"), lit(b"b"), lit(b"c")]);
+        let one = plan_of([one].into_iter().chain((0..500).map(|_| three())));
+        let again = all_tightened(&one);
+        assert_eq!(again.rules.len(), 327);
+        assert!(size(&again.rules[0].body) <= LARGE);
         // A line of rules, longer than a rule may nest.
         let long = (1..5000).map(|next| seq([lit(b"a"), call(next)]));
         let long = plan_of(long.chain([end()]));

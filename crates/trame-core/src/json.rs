@@ -257,6 +257,10 @@ mod tests {
             written(&lowered, &spans, &[1, 2, 3, 4, 5]).unwrap(),
             expected
         );
+        // Not even when it is the field that the elements are.
+        let spans = [(2, 0, 2, 2), (3, 0, 1, 0), (3, 1, 2, 0), (3, 2, 3, 0)];
+        let expected = r#"{"items":[1,2],"items":3}"#;
+        assert_eq!(written(&lowered, &spans, &[1, 2, 3]).unwrap(), expected);
         // Empty fields at one place: where each is does not say what holds
         // it, the count does.
         let spans = [

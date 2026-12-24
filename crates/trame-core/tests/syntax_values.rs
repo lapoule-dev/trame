@@ -16,8 +16,8 @@ use trame_core::json::found;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::store::{ErrorKind, parse as read_back, to_bytes};
 use trame_core::model::{
-    Attr, Constant, Instance, InstanceBody, Library, Meaning, Number, Param, Repeat, Text, Type,
-    What, known,
+    Attr, Constant, Extent, Instance, InstanceBody, Library, Meaning, Number, Param, Process,
+    Repeat, Size, Text, Type, What, known,
 };
 use trame_core::plan::{ByteSet, Functions, most_steps, run, run_with};
 use trame_core::prim::Prim;
@@ -387,6 +387,83 @@ fn a_name_that_may_come_several_times_is_a_list() {
     );
     // Where there is none, there is no list.
     assert_eq!(words.of(":0"), r#"{"some":{"count":0}}"#);
+    // Two that follow each other, with nothing that repeats.
+    let one = || plain(user("one"));
+    let library = holding(
+        vec![one(), plain(lit(",")), one()],
+        vec![ty("one", vec![named("word", plain(some(LETTERS)))])],
+    );
+    assert_eq!(Syntax::new(&library).of("a,b"), r#"{"word":["a","b"]}"#);
+}
+
+#[test]
+fn elements_of_several_sorts_are_each_what_they_are() {
+    let either = one_of(vec![
+        means(some(DIGITS), DECIMAL),
+        means(some(LETTERS), Meaning::Text),
+        means(lit("-"), Meaning::Is(Constant::Null)),
+    ]);
+    let library = holding(vec![many(named("one", plain(either)))], Vec::new());
+    assert_eq!(
+        Syntax::new(&library).of("1a2--bc34"),
+        r#"{"one":[1,"a",2,null,null,"bc",34]}"#
+    );
+}
+
+/// [`Syntax::read`] holds each against the steps it takes.
+#[test]
+fn what_holding_a_list_takes_is_counted() {
+    // Elements that follow each other, bytes then numbers of a text.
+    let bytes = Attr {
+        repeat: Some(Repeat::ToEnd),
+        ..named("one", plain(What::Number(Number::Exact(Prim::U8))))
+    };
+    let bytes = Syntax::new(&holding(vec![bytes], Vec::new()));
+    assert_eq!(bytes.of(&"!".repeat(1000)).matches("33").count(), 1000);
+    let numbers = Syntax::new(&numbers(Meaning::List));
+    assert_eq!(numbers.of(&"7,".repeat(1000)).matches('7').count(), 1000);
+    // The list of a name that may come several times, whose one element
+    // holds such a list and nothing else.
+    let one = vec![plain(lit("(")), many(plain(user("next"))), plain(lit(")"))];
+    let next = ty("next", vec![named("one", plain(user("one")))]);
+    let one = Syntax::new(&holding(one.clone(), vec![ty("one", one), next]));
+    let deep = 60;
+    let written = "(".repeat(deep) + &")".repeat(deep);
+    assert_eq!(one.of(&written).matches("\"one\":[").count(), deep - 1);
+}
+
+#[test]
+fn a_piece_inside_a_meaning_has_no_name() {
+    // What is chosen has the name of the choice, but what it is made of.
+    let escaped = one_of(vec![means(lit("\\n"), string("\n")), plain(some(LETTERS))]);
+    let choice = one_of(vec![
+        means(escaped, Meaning::Text),
+        means(some(DIGITS), DECIMAL),
+    ]);
+    let library = holding(vec![named("one", plain(choice))], Vec::new());
+    let read = Syntax::new(&library);
+    let all = ["\\n", "ab", "12"].map(|text| read.of(text));
+    assert_eq!(all, [r#"{"one":"\n"}"#, r#"{"one":"ab"}"#, r#"{"one":12}"#]);
+}
+
+/// Two words, the first of them in three bytes that are xored with 0x20.
+#[test]
+fn a_text_in_other_bytes_is_read_there() {
+    let hidden = Attr {
+        extent: Some(Extent::Sized {
+            size: Size::Bytes(parse("3").unwrap()),
+            terminator: None,
+            pad_right: None,
+        }),
+        process: Some(Process::Xor(parse("0x20").unwrap())),
+        ..named("hidden", plain(user("word")))
+    };
+    let library = holding(
+        vec![hidden, named("shown", plain(user("word")))],
+        vec![ty("word", vec![means(some(LETTERS), Meaning::Text)])],
+    );
+    let read = Syntax::new(&library);
+    assert_eq!(read.of("ABCdef"), r#"{"hidden":"abc","shown":"def"}"#);
 }
 
 #[test]
@@ -967,10 +1044,56 @@ fn strings_of_json_are_those_of_serde_json() {
         alike.add(&json, &[b"\"", &text[..], b"\""].concat());
     }
     assert_eq!((alike.read, alike.refused), (8_490, 21_510));
+    // The first and the last character that take two halves.
+    let (first, last) = ('\u{10000}', '\u{10ffff}');
+    assert_eq!(
+        json.of(r#"["\ud800\udc00\uDBFF\uDFFF"]"#),
+        format!("[\"{first}{last}\"]")
+    );
     let half = "half a character of UTF-16 alone";
+    assert_eq!(json.why(br#"["\ud800\ue000"]"#), half);
+    assert_eq!(json.why(br#"["\ud800\udbff"]"#), half);
     assert_eq!(json.why(br#"["\ud83d"]"#), half);
     assert_eq!(json.why(br#"{"\ude00":1}"#), half);
     assert_eq!(json.why(b"[\"\xc3\"]"), "text that is not UTF-8");
+}
+
+/// What an engine gives always holds together. Fields that do not are not
+/// taken for data, whatever is missing.
+#[test]
+fn fields_that_are_not_those_of_the_text_are_refused() {
+    let json = json();
+    let text = br#"{"a":1,"b":[true,"c\n"]}"#;
+    let fields = run(&json.0.plan, text).unwrap().unwrap();
+    let mut said = Vec::new();
+    for out in 0..fields.spans.len() {
+        let mut fields = fields.clone();
+        let gone = 1 + fields.spans[out].inside;
+        for (at, span) in fields.spans.iter_mut().enumerate().take(out) {
+            if out <= at + span.inside as usize {
+                span.inside -= gone;
+            }
+        }
+        fields.spans.drain(out..out + gone as usize);
+        said.push(match contents(&json.0, &fields, text) {
+            Ok(data) => format!("{data:?}"),
+            Err(why) => why.to_string(),
+        });
+    }
+    let pair = "field 7: a key without its value";
+    assert_eq!(
+        said,
+        [
+            "field 0: not one value",
+            pair,
+            pair,
+            pair,
+            "field 4: a key without its value",
+            r#"{"a":1,"b":["c\n"]}"#,
+            r#"{"a":1,"b":[true]}"#,
+            r#"{"a":1,"b":[true,"c\\n"]}"#,
+        ]
+    );
 }
 
 #[test]
