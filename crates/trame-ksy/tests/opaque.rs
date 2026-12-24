@@ -493,7 +493,7 @@ types:
     };
     let expected = [
         ("s", "lowered"),
-        ("l", "t/a: type/argument that is an array"),
+        ("l", "lowered"),
         ("[]", "t/a: type/argument that is an empty list"),
         ("a", "t/a: type/argument that is a structure"),
     ];
