@@ -1,183 +1,185 @@
-//! What holds for any input, over random ones from fixed seeds.
+//! What holds for any input.
 
 mod common;
 #[path = "../benches/own/mod.rs"]
 mod own;
 
-use base64::Engine;
-use common::{Rng, decoded, encoded};
-use trame_codec::{Codec, Settings};
+use std::cell::Cell;
 
-fn settings(rng: &mut Rng, codec: Codec) -> Settings<'static> {
+use base64::Engine;
+use common::{bytes, decoded, encoded};
+use trame_codec::{Codec, Settings, Wrong};
+use trame_testing::drawn::{Choices, drawn};
+
+fn settings(c: &mut Choices, codec: Codec) -> Settings<'static> {
     let mut settings = Settings::default();
     match codec {
         Codec::Base64 | Codec::Base64Url | Codec::Hex => {
-            settings.line_width = Some([0, 1, 3, 4, 64, 76, 101][rng.below(7)]);
-            settings.line_end = Some([&b"\n"[..], b"\r\n", b"\r", b"\n\n"][rng.below(4)]);
+            settings.line_width = Some(c.pick(&[0, 1, 3, 4, 64, 76, 101]));
+            settings.line_end = Some(c.pick(&[&b"\n"[..], b"\r\n", b"\r", b"\n\n"]));
             match codec {
-                Codec::Hex => settings.upper = Some(rng.below(2) == 0),
-                _ => settings.padding = Some(rng.below(2) == 0),
+                Codec::Hex => settings.upper = Some(c.one_in(2)),
+                _ => settings.padding = Some(c.one_in(2)),
             }
         }
         Codec::Zlib | Codec::Gzip | Codec::Deflate => {
-            settings.effort = Some(rng.below(10) as i32);
-            settings.window = Some(9 + rng.below(7) as i32);
-            settings.memory = Some(1 + rng.below(9) as i32);
-            settings.strategy = Some(rng.below(5) as i32);
+            settings.effort = Some(c.below(10) as i32);
+            settings.window = Some(15 - c.below(7) as i32);
+            settings.memory = Some(1 + c.below(9) as i32);
+            settings.strategy = Some(c.below(5) as i32);
         }
         Codec::Lz4 | Codec::Zstd => {}
     }
     settings
 }
 
+/// What a stream says is read back, with the room it takes and no less, and
+/// a stream that is cut anywhere is not whole.
 #[test]
 fn decoding_what_was_encoded_gives_the_input_back() {
-    let mut rng = Rng(0x7765_6674);
-    for codec in Codec::ALL {
-        for round in 0..150 {
-            let input =
-                rng.bytes([40, 1000, 200_000][usize::from(round > 60) + usize::from(round > 140)]);
-            let settings = settings(&mut rng, codec);
-            let text = encoded(codec, &input, &settings);
-            let back = decoded(codec, &text, input.len());
-            assert!(back == Ok((text.len(), input)), "{codec:?} {settings:?}");
+    let packed = Cell::new(0);
+    drawn(400, 60, |c| {
+        let codec = c.pick(&Codec::ALL);
+        let settings = settings(c, codec);
+        let most = c.pick(&[40, 1000, 200_000]);
+        let input = bytes(c, most);
+        let text = encoded(codec, &input, &settings);
+        let what = || format!("{codec:?} {settings:?} on {} bytes: {input:?}", input.len());
+        let back = decoded(codec, &text, input.len());
+        assert!(back == Ok((text.len(), input.clone())), "{}", what());
+        if !input.is_empty() {
+            let less = decoded(codec, &text, input.len() - 1).unwrap_err();
+            assert_eq!(less.wrong, Wrong::TooMuch, "{}", what());
         }
-    }
+        let text_alone = matches!(codec, Codec::Base64 | Codec::Base64Url | Codec::Hex);
+        if !text_alone {
+            let cut = c.below(text.len());
+            let less = decoded(codec, &text[..cut], input.len()).unwrap_err();
+            assert_eq!((less.wrong, less.at), (Wrong::Truncated, cut), "{}", what());
+        }
+        packed.set(packed.get() + usize::from(text.len() < input.len()));
+    });
+    assert!(packed.get() > 50, "{packed:?} are shorter once encoded");
 }
 
 #[test]
 fn lines_have_the_width_asked() {
-    let mut rng = Rng(0x6c69_6e65);
-    for _ in 0..300 {
-        let input = rng.bytes(300);
-        for codec in [Codec::Base64, Codec::Hex] {
-            let settings = settings(&mut rng, codec);
-            let (width, end) = (settings.line_width.unwrap(), settings.line_end.unwrap());
-            let one = Settings {
-                line_width: None,
-                ..settings
-            };
-            let one = encoded(codec, &input, &one);
-            let lines: Vec<&[u8]> = match width {
-                0 => vec![&one],
-                width => one.chunks(width).collect(),
-            };
-            assert_eq!(encoded(codec, &input, &settings), lines.join(end));
-        }
-    }
+    drawn(300, 40, |c| {
+        let codec = c.pick(&[Codec::Base64, Codec::Hex]);
+        let settings = settings(c, codec);
+        let input = bytes(c, 300);
+        let (width, end) = (settings.line_width.unwrap(), settings.line_end.unwrap());
+        let one = Settings {
+            line_width: None,
+            ..settings
+        };
+        let one = encoded(codec, &input, &one);
+        let lines: Vec<&[u8]> = match width {
+            0 => vec![&one],
+            width => one.chunks(width).collect(),
+        };
+        let text = encoded(codec, &input, &settings);
+        assert_eq!(text, lines.join(end), "{settings:?} on {input:?}");
+    });
 }
 
 /// Three implementations of base64 and three of hex, the one kept and those
-/// it was measured against, say the same of the same input.
+/// it was measured against, say the same of the same input. With a digit
+/// replaced by any other byte they refuse the same texts, wherever the
+/// vectors start and stop.
 #[test]
-fn what_was_measured_gives_the_same_bytes() {
+fn what_was_measured_gives_the_same_bytes_and_refuses_the_same_texts() {
     use base64_simd::{STANDARD, URL_SAFE};
     use hex_simd::AsciiCase;
-    let mut rng = Rng(0x6f77_6e00);
     let general = [
         base64::engine::general_purpose::STANDARD,
         base64::engine::general_purpose::URL_SAFE,
     ];
-    for _ in 0..500 {
-        let input = rng.bytes(700);
-        for (url, codec) in [Codec::Base64, Codec::Base64Url].into_iter().enumerate() {
-            let text = encoded(codec, &input, &Settings::default());
-            let mut own = Vec::new();
-            own::base64_encode(&input, url == 1, &mut own);
-            assert_eq!(own, text);
-            assert_eq!(general[url].encode(&input).as_bytes(), text);
-            let simd = &[STANDARD, URL_SAFE][url];
-            assert_eq!(simd.encode_to_string(&input).as_bytes(), text);
-            let mut back = Vec::new();
-            own::base64_decode(&text, url == 1, &mut back).unwrap();
-            assert_eq!(back, input);
-        }
-        for upper in [false, true] {
-            let settings = Settings {
-                upper: Some(upper),
-                ..Settings::default()
-            };
-            let text = encoded(Codec::Hex, &input, &settings);
-            let mut own = Vec::new();
-            own::hex_encode(&input, upper, &mut own);
-            assert_eq!(own, text);
-            let case = if upper {
-                AsciiCase::Upper
-            } else {
-                AsciiCase::Lower
-            };
-            assert_eq!(hex_simd::encode_to_string(&input, case).as_bytes(), text);
-            let mut back = Vec::new();
-            own::hex_decode(&text, &mut back).unwrap();
-            assert_eq!(back, input);
-        }
-    }
-}
-
-/// A digit replaced by any other byte: the crate kept and trame's own
-/// refuse the same texts, wherever the vectors start and stop.
-#[test]
-fn what_was_measured_refuses_the_same_texts() {
-    let mut rng = Rng(0x6261_6400);
-    for _ in 0..4000 {
-        let input = rng.bytes(200);
-        for codec in [Codec::Base64, Codec::Base64Url, Codec::Hex] {
-            let mut text = encoded(codec, &input, &Settings::default());
-            if text.is_empty() {
-                continue;
+    let refused = Cell::new(0);
+    drawn(500, 40, |c| {
+        let input = bytes(c, 700);
+        let codec = c.pick(&[Codec::Base64, Codec::Base64Url, Codec::Hex]);
+        let url = codec == Codec::Base64Url;
+        let mut settings = Settings::default();
+        let (mut own, other, third) = match codec {
+            Codec::Hex => {
+                let upper = c.one_in(2);
+                settings.upper = Some(upper);
+                let mut own = Vec::new();
+                own::hex_encode(&input, upper, &mut own);
+                let case = [AsciiCase::Lower, AsciiCase::Upper][usize::from(upper)];
+                (own, None, hex_simd::encode_to_string(&input, case))
             }
-            let at = rng.below(text.len());
-            // Line breaks are stepped over before the digits are read.
-            text[at] = rng.next() as u8;
-            if b"\r\n".contains(&text[at]) {
-                continue;
+            _ => {
+                let mut own = Vec::new();
+                own::base64_encode(&input, url, &mut own);
+                let general = general[usize::from(url)].encode(&input);
+                let simd = &[STANDARD, URL_SAFE][usize::from(url)];
+                (own, Some(general), simd.encode_to_string(&input))
             }
-            let mut back = Vec::new();
-            let own = match codec {
-                Codec::Hex => own::hex_decode(&text, &mut back),
-                _ => own::base64_decode(&text, codec == Codec::Base64Url, &mut back),
+        };
+        let mut text = encoded(codec, &input, &settings);
+        assert_eq!(own, text, "{input:?}");
+        assert_eq!(third.as_bytes(), text, "{input:?}");
+        assert!(other.is_none_or(|other| other.as_bytes() == text));
+        // As it was written, then with one byte changed.
+        for changed in [false, true] {
+            if changed && !text.is_empty() {
+                let at = c.below(text.len());
+                text[at] = c.byte();
+                // Line breaks are stepped over before the digits are read.
+                if b"\r\n".contains(&text[at]) {
+                    return;
+                }
+            }
+            own.clear();
+            let read = match codec {
+                Codec::Hex => own::hex_decode(&text, &mut own),
+                _ => own::base64_decode(&text, url, &mut own),
             };
+            let read = read.map(|()| own.clone());
             let kept = decoded(codec, &text, 1000).ok().map(|(_, bytes)| bytes);
-            assert_eq!(
-                own.map(|()| back),
-                kept,
-                "{}",
-                String::from_utf8_lossy(&text)
-            );
+            assert_eq!(read, kept, "{}", String::from_utf8_lossy(&text));
+            assert!(changed || kept == Some(input.clone()), "{input:?}");
+            refused.set(refused.get() + usize::from(kept.is_none()));
         }
-    }
+    });
+    assert!(refused.get() > 100, "{refused:?}");
 }
 
 /// Any text at all, close to base64: what is refused has a reason and a
 /// place, and nothing crashes.
 #[test]
 fn any_text_is_read_or_refused() {
-    let mut rng = Rng(0x7465_7874);
-    for _ in 0..20_000 {
-        let len = rng.below(12);
-        let text: Vec<u8> = (0..len).map(|_| b"AAAb7===\n+-!"[rng.below(12)]).collect();
-        for codec in [Codec::Base64, Codec::Base64Url, Codec::Hex] {
-            for max in [0, 3, 100] {
-                if let Err(error) = decoded(codec, &text, max) {
-                    assert!(error.at <= len, "{text:?} {error:?}");
-                }
+    let (read, refused) = (Cell::new(0), Cell::new(0));
+    drawn(2000, 16, |c| {
+        let codec = c.pick(&[Codec::Base64, Codec::Base64Url, Codec::Hex]);
+        let max = c.pick(&[100, 3, 0]);
+        let len = c.below(12);
+        let text: Vec<u8> = (0..len).map(|_| c.pick(b"Ab7=\n+-!")).collect();
+        match decoded(codec, &text, max) {
+            Ok(_) => read.set(read.get() + 1),
+            Err(error) => {
+                assert!(error.at <= len, "{text:?} {error:?}");
+                refused.set(refused.get() + 1);
             }
         }
-    }
+    });
+    let (read, refused) = (read.get(), refused.get());
+    assert!(read > 200 && refused > 200, "{read} {refused}");
 }
 
 /// `miniz_oxide` shares no code with the crate kept.
 #[test]
 fn another_inflater_reads_the_same() {
-    let mut rng = Rng(0x696e_666c);
-    for _ in 0..100 {
-        let input = rng.bytes(5000);
-        let settings = settings(&mut rng, Codec::Deflate);
+    drawn(200, 40, |c| {
+        let settings = settings(c, Codec::Deflate);
+        let input = bytes(c, 5000);
         let text = encoded(Codec::Deflate, &input, &settings);
-        let other = miniz_oxide::inflate::decompress_to_vec(&text).unwrap();
-        assert!(other == input, "{settings:?}");
-        let text = miniz_oxide::deflate::compress_to_vec_zlib(&input, rng.below(11) as u8);
+        let other = miniz_oxide::inflate::decompress_to_vec(&text).ok();
+        assert_eq!(other.as_ref(), Some(&input), "{settings:?}");
+        let text = miniz_oxide::deflate::compress_to_vec_zlib(&input, c.below(11) as u8);
         let back = decoded(Codec::Zlib, &text, input.len());
-        assert!(back == Ok((text.len(), input)));
-    }
+        assert!(back == Ok((text.len(), input.clone())), "{input:?}");
+    });
 }
