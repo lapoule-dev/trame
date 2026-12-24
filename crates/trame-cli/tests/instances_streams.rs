@@ -7,9 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use trame_cli::{Engine, Failed, Parser};
+use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
-use trame_core::plan;
 use trame_ksy::import::import;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -365,7 +364,7 @@ fn every_engine_reads_what_has_no_position_and_what_another_stream_holds() {
 }
 
 #[test]
-fn every_engine_gives_up_on_a_count_of_nothing_that_no_byte_bounds() {
+fn every_engine_leaves_out_a_count_of_nothing_that_no_byte_bounds() {
     let source = "
 meta:
   id: t
@@ -389,18 +388,12 @@ types:
         agreed(&parsers, &[2, 0, 0, 0]).as_deref(),
         Some(r#"{"n":2,"each":[{"zero":0},{"zero":0}]}"#)
     );
-    // Four thousand million structures in four bytes: an error, under
-    // every engine, and no crash.
+    // Four thousand million structures in four bytes: they are left out,
+    // under every engine, and the file is read.
     for (parser, engine) in parsers.iter().zip(Engine::ALL) {
-        let gave_up = parser.parse(&[0xff; 4]);
-        assert!(
-            matches!(
-                gave_up,
-                Err(Failed::Run(
-                    plan::Error::TooManySteps { .. } | plan::Error::TooManyFields
-                ))
-            ),
-            "{engine:?}: {gave_up:?}"
-        );
+        let data = parser.data(&[0xff; 4]).unwrap().expect("no match");
+        assert_eq!(data.json, r#"{"n":4294967295}"#, "{engine:?}");
+        let left: Vec<String> = data.left_out.iter().map(ToString::to_string).collect();
+        assert_eq!(left, ["each (t/each): reading it takes too many steps"]);
     }
 }

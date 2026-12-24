@@ -430,9 +430,11 @@ trame: file.bin: left out: packed (t/packed): the bytes at its position do not m
 whole.bin: ok, 5 of 22 bytes, the last field read is boxes/1/far, which ends at byte 5
 file.bin: ok, 5 of 22 bytes, the last field read is boxes/1/ofs, which ends at byte 5
 ";
-    // A run that gives up while it decodes what nothing asks for gives up:
-    // 2^18 steps and 16 for each of the 226 bytes, whichever engine runs.
-    let gave_up = "trame: bomb.bin: more than 265760 steps\n";
+    // What nothing asks for is left out where decoding it would take more
+    // steps than there are, whichever engine runs.
+    let bomb = "\
+trame: bomb.bin: left out: packed (t/packed): reading it takes too many steps
+";
     let tried = r#"{"len":0,"packed":{"inner":{"zeros":"77617270"}}}"#;
     for engine in ENGINES {
         let args = ["--engine", engine, "boxed.ksy", "whole.bin", "file.bin"];
@@ -446,15 +448,17 @@ file.bin: ok, 5 of 22 bytes, the last field read is boxes/1/ofs, which ends at b
 
         let args = ["--engine", engine, "tried.ksy", "bomb.bin", "small.bin"];
         let (code, out, err) = run_in(&dir, &[&["parse"], &args[..]].concat());
-        assert_eq!(code, Some(1), "{engine}");
-        assert_eq!(out, format!("null\n{tried}\n"), "{engine}");
-        assert_eq!(err, gave_up, "{engine}");
+        assert_eq!(code, Some(0), "{engine}");
+        assert_eq!(out, format!("{{\"len\":0}}\n{tried}\n"), "{engine}");
+        assert_eq!(err, bomb, "{engine}");
         let (code, out, err) = run_in(&dir, &[&["check"], &args[..]].concat());
-        assert_eq!(code, Some(1), "{engine}");
-        let last = "the last field read is len, which ends at byte 1";
-        let expected = format!("bomb.bin: no\nsmall.bin: ok, 1 of 30 bytes, {last}\n");
-        assert_eq!(out, expected, "{engine}");
-        assert_eq!(err, gave_up, "{engine}");
+        assert_eq!(code, Some(0), "{engine}");
+        let ok = |file: &str, size: usize| {
+            let last = "the last field read is len, which ends at byte 1";
+            format!("{file}: ok, 1 of {size} bytes, {last}\n")
+        };
+        assert_eq!(out, ok("bomb.bin", 226) + &ok("small.bin", 30), "{engine}");
+        assert_eq!(err, bomb, "{engine}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

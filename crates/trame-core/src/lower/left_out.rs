@@ -26,6 +26,10 @@ impl fmt::Display for Missing {
             Missing::Unplaced => "its position cannot be worked out",
             Missing::Outside => "its position is not in its stream",
             Missing::NoMatch => "the bytes at its position do not match",
+            Missing::TooDeep => "it is nested too deep",
+            Missing::TooLong => "reading it takes too many steps",
+            Missing::TooMuch => "reading it decodes too many bytes",
+            Missing::GaveUp => "what reads its type gave up",
         })
     }
 }

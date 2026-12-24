@@ -613,7 +613,8 @@ impl Parser {
     /// description none of whose instances may be left out records
     /// nothing, however many fields a file has. It runs a plan that is
     /// less deep than the one that records every field: at the bound on
-    /// depth, a file may be checked and not parsed.
+    /// depth, a file may be checked and not parsed. What is left out for a
+    /// bound of the run is the same for both.
     ///
     /// A field is one level of nesting. Where the engine gives up on the
     /// plan that keeps those few, the file is checked by the plan that

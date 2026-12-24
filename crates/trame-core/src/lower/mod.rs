@@ -39,6 +39,11 @@
 //! instance is left out too, and a field of the sequence is no match. A
 //! rule keeps whether an instance was read only where something asks.
 //!
+//! One that nothing the file needs asks for is left out too where reading it
+//! passes a bound of the run: it nests too deep, takes too many steps or
+//! decodes too much (see `endless`). A file is an error for a bound only
+//! when what it needs passes it.
+//!
 //! An instance that cannot be written as a plan is left out of every file
 //! when no expression needs it, and [`Lowered::unread`] lists it. Which
 //! ones can is found by trying: the plan is written with none but those
@@ -318,6 +323,7 @@ mod composites;
 mod constants;
 mod divisions;
 mod elements;
+mod endless;
 mod fields;
 mod float_lists;
 mod floats;
@@ -498,6 +504,18 @@ pub enum Missing {
     /// length past the end, a structure that does not match, or a length
     /// that could not be worked out.
     NoMatch,
+    /// Reading it goes deeper than a run does
+    /// ([`MAX_DEPTH`](crate::plan::MAX_DEPTH)).
+    TooDeep,
+    /// Reading it takes more steps than there are for all that is tried in
+    /// the file, or came after what took them.
+    TooLong,
+    /// Reading it decodes or makes more bytes than there is room for, for
+    /// all that is tried in the file.
+    TooMuch,
+    /// What reads a type that the description does not define gave up: it
+    /// met a bound of its own.
+    GaveUp,
 }
 
 /// What is taken off the end of the bytes of a field to get its value. The
@@ -976,6 +994,7 @@ impl<'a> Lowerer<'a> {
             self.settle_text();
             self.gathered = self.gather();
             self.ask_what_is_read();
+            self.leave_past_bounds();
             if self.refused.is_empty() && !self.is_stopped() {
                 self.tighten();
             }
