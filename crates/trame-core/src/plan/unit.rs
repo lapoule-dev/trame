@@ -67,7 +67,9 @@ impl Op {
             | Op::Not(body)
             | Op::Also(body)
             | Op::At { body, .. }
+            | Op::Open { body, .. }
             | Op::Field { body, .. } => body.has_streams(),
+            Op::Tried { ways, past } => ways.iter().chain(&past[..]).any(Op::has_streams),
             Op::Switch { cases, default, .. } => {
                 let default = default.as_deref().is_some_and(Op::has_streams);
                 default || cases.iter().any(|case| case.body.has_streams())
@@ -81,6 +83,7 @@ impl Op {
             | Op::Skip(_)
             | Op::Call { .. }
             | Op::Let { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -360,7 +363,39 @@ impl Writing {
                 self.count(*pos);
                 self.count(*len);
             }
+            Op::Tried { ways, past } => {
+                self.tag(25);
+                self.ops(ways);
+                self.ops(&past[..]);
+            }
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => {
+                self.tag(26);
+                self.same(*rule, numbers);
+                self.op(body);
+            }
+            Op::Again {
+                rule,
+                numbers,
+                into,
+            } => {
+                self.tag(27);
+                self.same(*rule, numbers);
+                self.count(*into);
+            }
         }
+    }
+
+    /// What is being read, or asked for: its rule is numbered as one that is
+    /// called.
+    fn same(&mut self, rule: usize, numbers: &[Num]) {
+        let number = self.calls.number(rule);
+        self.count(number);
+        self.count(numbers.len());
+        numbers.iter().for_each(|number| self.num(number));
     }
 
     fn make(&mut self, make: &Make) {
@@ -650,10 +685,53 @@ mod tests {
         bodies
     }
 
+    /// Bodies that go on past a bound: the same ways, then the same things
+    /// past the same bounds, then one more here or there.
+    fn bodies_that_try() -> Vec<Op> {
+        let past = |at: usize, op: Op| {
+            let mut past = [end(), end(), end(), end()];
+            past[at] = op;
+            past
+        };
+        vec![
+            tried([], past(0, end())),
+            tried([end()], past(0, end())),
+            tried([end(), end()], past(0, end())),
+            tried([seq([])], past(0, end())),
+            tried([end()], past(0, seq([]))),
+            tried([end()], past(1, seq([]))),
+            tried([end()], past(2, seq([]))),
+            tried([end()], past(3, seq([]))),
+        ]
+    }
+
+    /// Bodies that say what they read, or ask for it. Each names the rules
+    /// it does by a number of its own, as a call does.
+    fn bodies_that_come_back() -> Vec<Op> {
+        vec![
+            open(0, [], end()),
+            open(0, [], seq([])),
+            open(0, [num(1)], end()),
+            open(0, [num(2)], end()),
+            open(0, [num(1), num(1)], end()),
+            again(0, [], 0),
+            again(0, [], 1),
+            again(0, [num(1)], 0),
+            again(0, [num(2)], 0),
+            again(0, [num(1), num(1)], 0),
+            seq([again(0, [], 0), again(0, [], 0)]),
+            seq([again(0, [], 0), again(1, [], 0)]),
+            seq([call(0, []), again(1, [], 0)]),
+            open(0, [], seq([again(0, [], 0)])),
+            open(0, [], seq([again(1, [], 0)])),
+        ]
+    }
+
     #[test]
     fn rules_that_differ_have_different_keys() {
-        let mut rules: Vec<Rule> = different_bodies()
-            .into_iter()
+        let mut rules: Vec<Rule> = (different_bodies().into_iter())
+            .chain(bodies_that_try())
+            .chain(bodies_that_come_back())
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
@@ -744,6 +822,32 @@ mod tests {
         assert_eq!(
             rule(0, 0, divided).unit().key.to_string(),
             "8ccb4f8708c166b9c54f3b5c8e6c0e7ccb6b6fa8c7ec13bbcae602ed6cca538d"
+        );
+        // With `Op::Tried`.
+        assert_eq!(
+            rule(0, 0, seq(bodies_that_try())).unit().key.to_string(),
+            "c41074598969f25d451feed87f5db36ccf738b6b0206663edbaf61362852ebbb"
+        );
+        // With `Op::Open` and `Op::Again`: of these, a rule has the first
+        // around all of it.
+        let mut bodies = bodies_that_come_back();
+        let around = bodies.remove(4);
+        let inside = bodies.into_iter().map(|op| match op {
+            Op::Open { body, .. } => *body,
+            op => op,
+        });
+        let Op::Open {
+            rule: read,
+            numbers,
+            ..
+        } = around
+        else {
+            unreachable!("it says what it reads");
+        };
+        let whole = open(read, numbers, seq(inside.collect::<Vec<Op>>()));
+        assert_eq!(
+            rule(0, 0, whole).unit().key.to_string(),
+            "c3de4fa6606a61fed68a97334d6811b939f5dbe725f79b8d98e3aed89100f769"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

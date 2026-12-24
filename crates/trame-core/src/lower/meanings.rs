@@ -156,6 +156,10 @@ impl Known<'_> {
                 held = Held::default();
                 items.iter().for_each(|item| held.or(&self.held(item)));
             }
+            Op::Tried { ways, past } => {
+                held = Held::default();
+                (ways.iter().chain(&past[..])).for_each(|item| held.or(&self.held(item)));
+            }
             Op::Switch { cases, default, .. } => {
                 held = Held::default();
                 cases
@@ -170,6 +174,7 @@ impl Known<'_> {
                 held.often();
             }
             Op::Sub { body, .. }
+            | Op::Open { body, .. }
             | Op::Also(body)
             | Op::At { body, .. }
             | Op::Decode { body, .. } => {
@@ -208,6 +213,7 @@ impl Known<'_> {
             | Op::Skip(_)
             | Op::Make { .. }
             | Op::Let { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => {}
         }

@@ -80,6 +80,7 @@ impl Keeps<'_> {
             Op::Field { field, body } => self.is_mark(*field) || self.holds(body),
             Op::Call { rule, .. } => self.holds.get(*rule).copied().unwrap_or(false),
             Op::Seq(items) | Op::Choice(items) => any(items),
+            Op::Tried { ways, past } => any(ways) || any(&past[..]),
             Op::Many { body, .. }
             | Op::Times { body, .. }
             | Op::Sub { body, .. }
@@ -87,6 +88,7 @@ impl Keeps<'_> {
             | Op::Not(body)
             | Op::Also(body)
             | Op::At { body, .. }
+            | Op::Open { body, .. }
             | Op::Decode { body, .. } => self.holds(body),
             Op::Switch { cases, default, .. } => {
                 cases.iter().any(|case| self.holds(&case.body))
@@ -99,6 +101,7 @@ impl Keeps<'_> {
             | Op::Skip(_)
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -123,6 +126,10 @@ impl Keeps<'_> {
             }
             Op::Seq(items) => Op::Seq(all(items)),
             Op::Choice(items) => Op::Choice(all(items)),
+            Op::Tried { ways, past } => Op::Tried {
+                ways: all(ways),
+                past: Box::new(past.each_ref().map(|item| self.kept(item, numbered))),
+            },
             Op::Many { min, body } => Op::Many {
                 min: *min,
                 body: boxed(body),
@@ -167,6 +174,15 @@ impl Keeps<'_> {
                 decoder: decoder.clone(),
                 body: boxed(body),
             },
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => Op::Open {
+                rule: *rule,
+                numbers: numbers.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)
@@ -177,6 +193,7 @@ impl Keeps<'_> {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => op.clone(),
         }
@@ -187,11 +204,17 @@ impl Keeps<'_> {
 fn still(op: &Op) -> bool {
     match op {
         Op::Seq(items) | Op::Choice(items) => items.iter().all(still),
+        Op::Tried { ways, past } => ways.iter().chain(&past[..]).all(still),
         Op::Switch { cases, default, .. } => {
             cases.iter().all(|case| still(&case.body)) && default.as_deref().is_none_or(still)
         }
-        Op::Field { body, .. } => still(body),
-        Op::At { .. } | Op::Ahead(_) | Op::Let { .. } | Op::Make { .. } | Op::Check(_) => true,
+        Op::Field { body, .. } | Op::Open { body, .. } => still(body),
+        Op::At { .. }
+        | Op::Ahead(_)
+        | Op::Let { .. }
+        | Op::Make { .. }
+        | Op::Again { .. }
+        | Op::Check(_) => true,
         // Whatever may move, and what is not looked into.
         Op::Lit(_)
         | Op::Byte(_)

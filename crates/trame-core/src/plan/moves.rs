@@ -51,6 +51,9 @@ impl Op {
             // None goes back, so one that moves is enough.
             Op::Seq(items) => items.iter().any(|item| item.moves(rules)),
             Op::Choice(items) => items.iter().all(|item| item.moves(rules)),
+            Op::Tried { ways, past } => {
+                (ways.iter().chain(&past[..])).all(|item| item.moves(rules))
+            }
             // A round that does not move is not one.
             Op::Many { min, .. } => *min > 0,
             Op::Times { count, body } => positive(count) && body.moves(rules),
@@ -64,7 +67,7 @@ impl Op {
                 default && cases.iter().all(|case| case.body.moves(rules))
             }
             Op::Call { rule, .. } => rules[*rule],
-            Op::Field { body, .. } => body.moves(rules),
+            Op::Field { body, .. } | Op::Open { body, .. } => body.moves(rules),
             // One that never matches: `build::fail`.
             Op::Check(Num::Const(0)) => true,
             // It moves by what is left of the view, which may be nothing.
@@ -75,6 +78,7 @@ impl Op {
             | Op::At { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => false,
         }
@@ -100,6 +104,9 @@ impl Op {
             Op::Seq(items) | Op::Choice(items) => {
                 items.iter().for_each(|item| item.add_counted(found));
             }
+            Op::Tried { ways, past } => {
+                (ways.iter().chain(&past[..])).for_each(|item| item.add_counted(found));
+            }
             Op::Switch { cases, default, .. } => {
                 cases.iter().for_each(|case| case.body.add_counted(found));
                 default.iter().for_each(|body| body.add_counted(found));
@@ -109,6 +116,7 @@ impl Op {
             | Op::At { body, .. }
             | Op::Decode { body, .. }
             | Op::Field { body, .. }
+            | Op::Open { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
             | Op::Also(body) => body.add_counted(found),
@@ -122,6 +130,7 @@ impl Op {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => {}
         }

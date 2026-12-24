@@ -558,6 +558,8 @@ fn moved(op: &Op, to: &dyn Fn(usize) -> usize, hand: bool) -> Op {
             value: value(set),
         },
         Op::Make { .. } => unreachable!("no plan moved makes bytes"),
+        Op::Tried { .. } => unreachable!("no plan moved goes past a bound"),
+        Op::Open { .. } | Op::Again { .. } => unreachable!("nor says what it reads"),
         Op::Skip(len) => Op::Skip(value(len)),
         Op::Check(holds) => Op::Check(value(holds)),
         Op::Lit(_) | Op::Byte(_) | Op::Run { .. } | Op::End => op.clone(),

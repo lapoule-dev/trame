@@ -6,10 +6,11 @@
 use super::explain::{Reason, Step as Named};
 use super::function::{Broken, Functions};
 use super::reader::Left;
+use super::same::{Opened, Same};
 use super::stream::{How, Over, Stream, Streams, Typed, bytes_at, most_decoded, stream_at};
 use super::{
-    Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Make, Num, Op, Plan, PlanError,
-    Rule,
+    Bound, Case, Decoder, LEVEL_SLOTS, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Make, Num, Op, Plan,
+    PlanError, Rule,
 };
 use std::fmt;
 
@@ -283,6 +284,7 @@ impl Ready {
     ) -> Ran<W> {
         let bounds = Bounds {
             steps: left.steps,
+            inside: true,
             functions,
             depth: MAX_DEPTH.saturating_sub(left.levels),
             ..Bounds::usual(input)
@@ -304,6 +306,9 @@ pub(super) struct Bounds<'a> {
     /// How deep it is where it starts: inside another run, as deep as that
     /// one is.
     pub depth: usize,
+    /// Whether it is inside another run: what it tries then has no steps of
+    /// its own.
+    pub inside: bool,
     pub functions: &'a Functions,
 }
 
@@ -316,6 +321,7 @@ impl Bounds<'_> {
             steps: most_steps(input.len()),
             decoded: most_decoded(input.len()),
             depth: 0,
+            inside: false,
             functions: &NONE,
         }
     }
@@ -367,6 +373,9 @@ fn run_ready<W: Watch>(
         spans: Vec::new(),
         room: bounds.fields,
         left: bounds.steps,
+        apart: bounds.steps,
+        trying: bounds.inside,
+        opened: Opened::default(),
         depths,
         moves: None,
         given: vec![0; most_given.unwrap_or(0)],
@@ -411,7 +420,9 @@ fn run_ready<W: Watch>(
     Ran {
         answer,
         work: machine.work,
-        steps: bounds.steps - machine.left,
+        // Those of what was tried, and the others: a run that ends inside an
+        // `Op::Tried` has turned from the ones to the others.
+        steps: (bounds.steps - machine.left) + (bounds.steps - machine.apart),
         watch: machine.watch,
         streams,
     }
@@ -467,7 +478,8 @@ impl Watch for Plain {
 enum Stop {
     /// It does not match here: a choice may try something else.
     Fail,
-    /// The whole run is abandoned.
+    /// The whole run is abandoned, as for each that follows, unless what
+    /// came to it is tried and it is a [`Bound`].
     TooDeep,
     /// The whole run is abandoned: no room for one more field.
     TooMany,
@@ -478,6 +490,24 @@ enum Stop {
     /// The whole run is abandoned: a function ended it, as
     /// [`Machine::broken`] says.
     Broken,
+}
+
+impl Stop {
+    /// The bound of the run that was to be passed, of those that an
+    /// [`Op::Tried`] goes on past. `broken` is the function that ended the
+    /// run, if one did.
+    fn bound(&self, broken: Option<&Broken>) -> Option<Bound> {
+        match self {
+            Stop::TooDeep => Some(Bound::Depth),
+            Stop::TooLong => Some(Bound::Steps),
+            Stop::TooMuch => Some(Bound::Decoded),
+            Stop::Broken => match broken {
+                Some(Broken::GaveUp { .. }) => Some(Bound::Reader),
+                _ => None,
+            },
+            Stop::Fail | Stop::TooMany => None,
+        }
+    }
 }
 
 type Step = Result<usize, Stop>;
@@ -564,8 +594,15 @@ struct Machine<'a, W> {
     spans: Vec<Span>,
     /// How many spans the run may record.
     room: usize,
-    /// How many steps the run may still take.
+    /// How many steps the run may still take where it is.
     left: u64,
+    /// How many it may take elsewhere: in what is tried, or while that is
+    /// tried in what is not.
+    apart: u64,
+    /// Whether it is in an [`Op::Tried`], or in a run inside another.
+    trying: bool,
+    /// What is being read by the rules that say so.
+    opened: Opened,
     /// How deep each rule goes: [`Rule::depth`](super::Rule::depth).
     depths: &'a [usize],
     /// Which rules cannot match without moving, once it was asked.
@@ -614,7 +651,24 @@ impl<W: Watch> Machine<'_, W> {
             limit,
             depth: depth + slots.levels() + 1,
         };
-        let end = self.op::<S, F>(&rule.body, slots, at)?;
+        // One that says what it reads says so here, for as long as its body
+        // runs: that is no level of depth, so it has no frame of its own.
+        let body = match &rule.body {
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => {
+                self.open::<S, F>((*rule, numbers), slots, at);
+                body
+            }
+            body => body,
+        };
+        let step = self.op::<S, F>(body, slots, at);
+        if let Op::Open { .. } = rule.body {
+            self.opened.close();
+        }
+        let end = step?;
         self.give::<S, F>(&rule.gives, slots, at.moved(end));
         Ok(end)
     }
@@ -660,6 +714,7 @@ impl<W: Watch> Machine<'_, W> {
         match op {
             Op::Seq(items) => self.seq::<S, F>(items, slots, inside),
             Op::Choice(alternatives) => self.choice::<S, F>(alternatives, slots, inside),
+            Op::Tried { ways, past } => self.tried::<S, F>(ways, past, slots, inside),
             Op::Many { min, body } => self.many::<S, F>(*min, body, slots, inside),
             Op::Times { count, body } => self.times::<S, F>(count, body, slots, inside),
             Op::Sub { len, body } => self.sub::<S, F>(len, body, slots, inside),
@@ -719,6 +774,106 @@ impl<W: Watch> Machine<'_, W> {
             self.watch.fail(at.pos, || Reason::Check);
         }
         Err(Stop::Fail)
+    }
+
+    /// As [`Machine::choice`], until one of the ways passes a bound of the
+    /// run: the operation for it is then run in place of them.
+    #[inline(never)]
+    fn tried<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        ways: &[Op],
+        past: &[Op; 4],
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let (mark, seen) = (self.spans.len(), self.watch.mark());
+        let outermost = !self.trying;
+        if outermost {
+            self.turn(true);
+        }
+        if ways.is_empty() {
+            self.watch.fail(at.pos, || Reason::Check);
+        }
+        let (mut step, mut left) = (Err(Stop::Fail), ways.iter());
+        while matches!(step, Err(Stop::Fail))
+            && let Some(op) = left.next()
+        {
+            step = self.op::<S, F>(op, slots, at);
+            // Of what stopped here, nothing stays but the slots.
+            if let Err(stop) = &step {
+                let bound = stop.bound(self.broken.as_ref());
+                self.spans.truncate(mark);
+                self.watch.back(seen);
+                if let Some(bound) = bound {
+                    step = self.op::<S, F>(bound.of(past), slots, at);
+                    break;
+                }
+            }
+        }
+        if outermost {
+            self.turn(false);
+        }
+        step
+    }
+
+    /// Turns to the steps and to the room for streams of what is tried, or
+    /// back to those of what is not.
+    fn turn(&mut self, trying: bool) {
+        std::mem::swap(&mut self.left, &mut self.apart);
+        self.streams.turn(trying);
+        self.trying = trying;
+    }
+
+    /// What `rule` does here with these numbers is being read from here on.
+    #[inline(never)]
+    fn open<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        same: (usize, &[Num]),
+        slots: &F,
+        at: Place,
+    ) {
+        let fields = self.spans.len() as u64;
+        self.with_same::<S, F, _>(same, slots, at, |machine, same| {
+            machine.opened.open(same, fields);
+        });
+    }
+
+    /// One that finds nothing is no reason why a file does not match: what
+    /// is read in its place says so.
+    #[inline(never)]
+    fn again<const S: bool, F: Slots + ?Sized>(
+        &mut self,
+        same: (usize, &[Num]),
+        into: usize,
+        slots: &mut F,
+        at: Place,
+    ) -> Step {
+        let find = |machine: &mut Self, same: Same<'_>| machine.opened.find(same);
+        let (steps, found) = self.with_same::<S, F, _>(same, slots, at, find);
+        self.step(steps)?;
+        slots[into] = found.ok_or(Stop::Fail)? as i64;
+        Ok(at.pos)
+    }
+
+    /// What `rule` reads here with these numbers. Out of line, as
+    /// [`Machine::give`] is.
+    #[inline(never)]
+    fn with_same<const S: bool, F: Slots + ?Sized, T>(
+        &mut self,
+        (rule, numbers): (usize, &[Num]),
+        slots: &F,
+        at: Place,
+        then: impl FnOnce(&mut Self, Same<'_>) -> T,
+    ) -> T {
+        let num = |number: &Num| self.num::<S, F>(number, slots, at);
+        let numbers: Vec<i64> = numbers.iter().map(num).collect();
+        let same = Same {
+            rule: rule as u64,
+            pos: at.pos as u64,
+            limit: at.limit as u64,
+            numbers: &numbers,
+        };
+        then(self, same)
     }
 
     #[inline(never)]
@@ -1280,6 +1435,11 @@ impl<W: Watch> Machine<'_, W> {
                 Ok(pos)
             }
             Op::Make { make, pos: to, len } => self.make::<S, F>(make, [*to, *len], slots, at),
+            Op::Again {
+                rule,
+                numbers,
+                into,
+            } => self.again::<S, F>((*rule, numbers), *into, slots, at),
             Op::Check(value) => match self.num::<S, F>(value, slots, at) {
                 0 => self.fail(pos, || Reason::Check),
                 _ => Ok(pos),

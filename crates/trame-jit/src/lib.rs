@@ -59,8 +59,9 @@ use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
 use trame_core::plan::{
-    Broken, Codec, Error, Functions, How, Left, MAX_DEPTH, MAX_FIELDS, NumOp, Op, Over, Parsed,
-    Plan, PlanError, Rule, Span, Stream, Streams, Typed, Unit, most_decoded, most_steps,
+    Broken, Codec, Error, Functions, How, Left, MAX_DEPTH, MAX_FIELDS, NumOp, Op, Opened, Over,
+    Parsed, Plan, PlanError, Rule, Same, Span, Stream, Streams, Typed, Unit, most_decoded,
+    most_steps,
 };
 
 /// Why a plan could not be compiled.
@@ -490,15 +491,17 @@ impl Units {
 
 type Entry = unsafe extern "C" fn(*mut Context, *const u64, i64, i64, i64) -> i64;
 
-/// What a run decodes and makes bytes with: its input, its streams and the
-/// functions it was given. Generated code hands its address on to [`decode`]
-/// and to [`make`], and reads nothing of it.
+/// What a run decodes and makes bytes with: its input, its streams, the
+/// functions it was given and what is being read. Generated code hands its
+/// address on to [`decode`] and to [`make`], and reads nothing of it.
 struct Host<'a> {
     input: &'a [u8],
     streams: Streams,
     functions: &'a Functions,
     /// The function that ended the run, and how.
     broken: Option<Broken>,
+    /// What is being read, the first so many of it that the context says.
+    opened: Opened,
 }
 
 impl Host<'_> {
@@ -509,8 +512,12 @@ impl Host<'_> {
             Over::Steps => emit::TOO_LONG,
             Over::Bytes => emit::TOO_MUCH,
             Over::Function(broken) => {
+                let gave_up = matches!(broken, Broken::GaveUp { .. });
                 self.broken = Some(broken);
-                emit::BROKEN
+                match gave_up {
+                    true => emit::GAVE_UP,
+                    false => emit::BROKEN,
+                }
             }
         }
     }
@@ -576,6 +583,31 @@ unsafe extern "C" fn decode(
             None => emit::FAIL,
         };
     }
+    if kind == decoding::OPEN || kind == decoding::AGAIN {
+        let given = context.given.as_ptr().cast::<i64>();
+        host.opened.keep(context.opened as usize);
+        let same = Same {
+            rule: a as u64,
+            pos: pos as u64,
+            limit: limit as u64,
+            // SAFETY: for these kinds generated code wrote that many numbers
+            // at the start of `given`, just before this call: `Emit::same`. A
+            // checked plan has no more of them than there are places, and
+            // nothing writes there before this function returns.
+            numbers: unsafe { std::slice::from_raw_parts(given, b as usize) },
+        };
+        if kind == decoding::OPEN {
+            host.opened.open(same, context.span_len);
+            context.opened += 1;
+            return 0;
+        }
+        let (steps, found) = host.opened.find(same);
+        if context.steps < steps {
+            return emit::TOO_LONG;
+        }
+        context.steps -= steps;
+        return found.map_or(emit::FAIL, |spans| spans as i64);
+    }
     let (named, args, asked);
     let given = context.given.as_mut_ptr().cast::<i64>();
     // SAFETY: generated code writes a number at each place that is asked for
@@ -639,6 +671,7 @@ unsafe extern "C" fn decode(
         },
     };
     let (pos, limit) = (pos as u64, limit as u64);
+    host.streams.turn(context.trying != 0);
     let decoded = (host.streams).decode(host.input, how, pos, limit, &mut context.steps);
     match decoded {
         Ok(Ok(index)) => {
@@ -686,6 +719,7 @@ unsafe extern "C" fn make(context: *mut Context, address: i64, len: i64) -> i64 
         // `written` is what `make::written` wrote: there is no other.
         return emit::FAIL;
     };
+    host.streams.turn(context.trying != 0);
     match (host.streams).make(host.input, &parts, &turns, &mut context.steps) {
         Ok(Ok(index)) => {
             let stream = host.streams.get(index);
@@ -837,7 +871,7 @@ impl Program {
         };
         let depth = MAX_DEPTH.saturating_sub(left.levels);
         let (mut spans, mut streams) = (Vec::new(), Vec::new());
-        let (end, steps) = self.run_from(depth, input, &mut spans, &mut streams, bounds);
+        let (end, steps) = self.run_from(Some(depth), input, &mut spans, &mut streams, bounds);
         left.steps -= steps;
         let parsed = |end| Parsed {
             end,
@@ -855,13 +889,15 @@ impl Program {
         streams: &mut Vec<Stream>,
         bounds: Bounds,
     ) -> (Result<Option<usize>, Error>, u64) {
-        self.run_from(0, input, spans, streams, bounds)
+        self.run_from(None, input, spans, streams, bounds)
     }
 
-    /// The same, `depth` levels deep already: [`MAX_DEPTH`] at most.
+    /// The same, inside another run when it says how deep that one is:
+    /// [`MAX_DEPTH`] levels at most. What it tries then has no steps of its
+    /// own.
     fn run_from(
         &self,
-        depth: usize,
+        inside: Option<usize>,
         input: &[u8],
         spans: &mut Vec<Span>,
         streams: &mut Vec<Stream>,
@@ -885,6 +921,7 @@ impl Program {
                 streams: Streams::new(input.len(), bounds.decoded),
                 functions: &self.functions,
                 broken: None,
+                opened: Opened::default(),
             };
             let mut context = Context {
                 input: input.as_ptr(),
@@ -901,6 +938,9 @@ impl Program {
                 remainder,
                 make,
                 given: MaybeUninit::uninit(),
+                apart: steps,
+                trying: inside.is_some().into(),
+                opened: 0,
             };
             // SAFETY: the code of every rule was generated by `emit` from a
             // checked plan, or is the text `ir` printed for the same unit,
@@ -944,7 +984,17 @@ impl Program {
             // whether it matched or not. The body of an `Op::At` that goes
             // to another stream runs between two addresses of that one, and
             // the same three words are put back after it. Code that returns
-            // a result that ends the run reads nothing more. It writes spans
+            // a result that ends the run reads nothing more, unless an
+            // `Op::Tried` that it is in stops that result: this one keeps
+            // the three words, the number of spans and that of what is being
+            // read from before what it tries, in its own frame, and puts them
+            // back before it runs anything else. `Op::Open` and `Op::Again`
+            // call `decode` too, with the address of the record of a rule of
+            // this program, which is only compared there, and how many
+            // numbers the code has just written in `given`: `MAX_SLOTS` at
+            // most in a checked plan. They put nothing in the context but
+            // how much is being read and the steps left, which are part of
+            // no address. It writes spans
             // only below
             // `span_cap`, the capacity of `spans` at most, and what a rule
             // gives back only in `given`, at the index of each number: a
@@ -968,7 +1018,8 @@ impl Program {
             // same as before. Its start and its length are numbers to the
             // code, which reads no byte with them but as said of `Op::At`.
             // The steps left are a number of the context, read and written
-            // there alone. How deep the run is where it starts, `MAX_DEPTH`
+            // there alone, and so are the steps of what is tried and whether
+            // something is: they are part of no address. How deep the run is where it starts, `MAX_DEPTH`
             // at most, is compared with that bound before each rule runs,
             // the first included, and is part of no address. Of its record it reads the words `link` filled
             // for its unit and no other: the address of its tables, which
@@ -988,7 +1039,7 @@ impl Program {
                     self.records.as_ptr(),
                     0,
                     input.len() as i64,
-                    depth as i64,
+                    inside.unwrap_or(0) as i64,
                 )
             };
             let answer = match end {
@@ -1009,7 +1060,7 @@ impl Program {
                 }),
                 emit::FAIL => Ok(None),
                 // `decode` says which function it was where it gives this.
-                emit::BROKEN => host
+                emit::BROKEN | emit::GAVE_UP => host
                     .broken
                     .map_or(Ok(None), |broken| Err(Error::Function(broken))),
                 end => {
@@ -1021,7 +1072,8 @@ impl Program {
                     Ok(Some(end as usize))
                 }
             };
-            return (answer, steps - context.steps);
+            // Those of what was tried and the others, whichever is which.
+            return (answer, (steps - context.steps) + (steps - context.apart));
         }
     }
 }

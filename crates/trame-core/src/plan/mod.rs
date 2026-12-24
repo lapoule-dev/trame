@@ -132,10 +132,44 @@
 //!   first: its steps when they pay for less than the streams may hold.
 //! - Streams nest as operations do: a stream decoded inside another is one
 //!   more operation deep, so [`MAX_DEPTH`] bounds them.
+//! - **[`Op::Tried`] goes on past a bound of the run.** It is a choice, and
+//!   it stands around what a file can do without. Where one of its ways
+//!   would pass a bound ([`Bound`]), all that this way did is put back as
+//!   when it fails, and the operation there is for that bound is run in
+//!   place of the ways. The innermost one around what was refused does: a
+//!   call that would go too deep is given up where the least is lost.
+//!   Nothing else catches a bound: past any other operation it ends the
+//!   run.
+//! - **What is tried has steps of its own**, as many as the run was given
+//!   for the rest, and may decode as much as the rest may: an `Op::Tried`
+//!   turns from the ones to the others for what is in it, and those inside
+//!   another share what that one has. So what is tried takes nothing from
+//!   what is not, however much it asks for, and a run takes at most twice
+//!   what it was given. Once there is no step left for what is tried, each
+//!   thing tried that asks for one is given up for that. A run inside
+//!   another ([`Ready::run_inside`]) has one count for all it does: that of
+//!   what asked for it.
+//! - **What is being read may be asked for again.** A rule whose body is an
+//!   [`Op::Open`] says what it reads for as long as it reads it, and an
+//!   [`Op::Again`] says whether the same is being read around it. It is the
+//!   same when the rule is the same, it starts at the same address in a view
+//!   that ends at the same address, and the numbers that go with it are
+//!   equal: an address is of one stream, so the bytes are the same ones and
+//!   are read the same way. What is found is said by how many fields had
+//!   been found when it started, which tells it from all the others. So a
+//!   plan can stop where what it reads comes back on itself, where it would
+//!   go on to the depth of a run.
+//! - A run keeps a list of what is being read, one entry for each `Op::Open`
+//!   that it is in. That is fewer than the rules being run, so
+//!   [`MAX_DEPTH`] bounds it. An `Op::Again` goes through it from the
+//!   innermost out: it takes one step, and one for each [`RUN_STEP`] entries
+//!   it looks at. An `Op::Open` takes none and is no level of depth. A plan
+//!   that has neither keeps no list and does nothing for it.
 //!
 //! Where an input does not match, [`run_explained`] says how far the
 //! reference engine went and what stopped it there.
 
+mod bound;
 pub mod build;
 mod check;
 mod explain;
@@ -145,11 +179,13 @@ mod make;
 mod moves;
 mod reader;
 mod run;
+mod same;
 mod stream;
 #[cfg(test)]
 mod tests;
 mod unit;
 
+pub use bound::Bound;
 pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{Arg, Broken, Called, Function, Functions, Given, MAX_ARGS, one_of};
@@ -159,6 +195,7 @@ pub use run::{
     Error, MAX_FIELDS, Parsed, RUN_STEP, Ready, Span, Work, most_steps, run, run_bounded,
     run_counted, run_with,
 };
+pub use same::{Opened, Same};
 pub(crate) use stream::stream_at;
 pub use stream::{
     Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Typed, Undecoded, bytes_at,
@@ -361,6 +398,28 @@ pub enum Op {
     Check(Num),
     /// The end of the view.
     End,
+    /// The first of these ways that matches, as [`Op::Choice`], and where
+    /// one of them would pass a bound of the run, the operation that
+    /// `past` has for that bound in place of them all ([`Bound::of`]). What
+    /// is in it has steps and room for decoded bytes of its own.
+    Tried { ways: Vec<Op>, past: Box<[Op; 4]> },
+    /// The body, which reads what `rule` does where it stands with these
+    /// numbers: an [`Op::Again`] in it finds that this is being read. It is
+    /// the whole body of a rule, and nowhere else. `rule` is that rule, or
+    /// another one that reads the same.
+    Open {
+        rule: usize,
+        numbers: Vec<Num>,
+        body: Box<Op>,
+    },
+    /// Matches, and does not move, when what `rule` would read here with
+    /// these numbers is being read: how many fields had been found when that
+    /// started goes to the slot `into`. Fails when it is not.
+    Again {
+        rule: usize,
+        numbers: Vec<Num>,
+        into: usize,
+    },
 }
 
 impl Op {
@@ -369,12 +428,17 @@ impl Op {
     /// Call it on checked plans only: it recurses as deep as the answer.
     pub fn nesting(&self) -> usize {
         let deepest = |items: &[Op]| items.iter().map(Op::nesting).max().unwrap_or(0);
+        if let Op::Open { body, .. } = self {
+            // Nothing is held for it but an entry of a list.
+            return body.nesting();
+        }
         1 + match self {
             Op::Seq(items) | Op::Choice(items) => deepest(items),
             Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => body.nesting(),
             Op::Ahead(body) | Op::Not(body) | Op::Also(body) => body.nesting(),
             Op::Field { body, .. } | Op::At { body, .. } => body.nesting(),
             Op::Decode { body, .. } => body.nesting(),
+            Op::Tried { ways, past } => deepest(ways).max(deepest(&past[..])),
             Op::Switch { cases, default, .. } => {
                 let of_cases = cases
                     .iter()
@@ -415,7 +479,12 @@ impl Op {
                 let default = default.as_deref().map_or(0, inside);
                 num(on).max(deepest(of_cases)).max(default)
             }
+            Op::Tried { ways, past } => deepest(ways.iter().chain(&past[..]).map(inside).max()),
             Op::Call { args, .. } => deepest(args.iter().map(num).max()),
+            Op::Again { numbers, .. } => deepest(numbers.iter().map(num).max()),
+            Op::Open { numbers, body, .. } => {
+                deepest(numbers.iter().map(num).max()).max(body.numbers(depth))
+            }
             Op::Let { value, .. } | Op::Skip(value) | Op::Check(value) => num(value),
             Op::Make { make, .. } => deepest(make.nums().map(num).max()),
             // Named one by one: an operation added later that holds a
@@ -502,6 +571,19 @@ impl Op {
                 decoder: decoder.clone(),
                 body: boxed(body),
             },
+            Op::Tried { ways, past } => Op::Tried {
+                ways: all(ways),
+                past: Box::new(past.each_ref().map(Op::bare)),
+            },
+            Op::Open {
+                rule,
+                numbers,
+                body,
+            } => Op::Open {
+                rule: *rule,
+                numbers: numbers.clone(),
+                body: boxed(body),
+            },
             // Named one by one: an operation added later that holds others
             // must say here what it becomes.
             Op::Lit(_)
@@ -512,6 +594,7 @@ impl Op {
             | Op::Call { .. }
             | Op::Let { .. }
             | Op::Make { .. }
+            | Op::Again { .. }
             | Op::Check(_)
             | Op::End => self.clone(),
         }

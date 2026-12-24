@@ -67,7 +67,20 @@ impl Plan {
                 return error(index, "more parameters than slots".into());
             }
             let reach = Reach::default();
-            if let Err(what) = self.op(rule, &rule.body, 1, &reach) {
+            let body = match &rule.body {
+                Op::Open {
+                    rule: read,
+                    numbers,
+                    body,
+                } => {
+                    if let Err(what) = self.same(rule, (*read, numbers), 2, &reach) {
+                        return error(index, what);
+                    }
+                    body
+                }
+                body => body,
+            };
+            if let Err(what) = self.op(rule, body, 1, &reach) {
                 return error(index, what);
             }
             if rule.gives.len() > MAX_SLOTS {
@@ -86,6 +99,26 @@ impl Plan {
         Ok(depths)
     }
 
+    /// Checks what an [`Op::Open`] or an [`Op::Again`] says is read, whose
+    /// numbers stand so deep. They are handed as the arguments of a rule
+    /// are.
+    fn same(
+        &self,
+        rule: &Rule,
+        (read, numbers): (usize, &[Num]),
+        depth: usize,
+        reach: &Reach,
+    ) -> Result<(), String> {
+        if read >= self.rules.len() {
+            return Err(format!("what rule {read} of {} reads", self.rules.len()));
+        }
+        if numbers.len() > MAX_SLOTS {
+            let count = numbers.len();
+            return Err(format!("read with {count} numbers, at most {MAX_SLOTS}"));
+        }
+        (numbers.iter()).try_for_each(|value| num(rule, value, depth, reach))
+    }
+
     fn op(&self, rule: &Rule, op: &Op, depth: usize, reach: &Reach) -> Result<(), String> {
         if depth > MAX_NESTING {
             return Err(format!("nested more than {MAX_NESTING} deep"));
@@ -99,6 +132,8 @@ impl Plan {
         match op {
             Op::Seq(items) | Op::Choice(items) => items
                 .iter()
+                .try_for_each(|item| self.op(rule, item, depth + 1, reach)),
+            Op::Tried { ways, past } => (ways.iter().chain(&past[..]))
                 .try_for_each(|item| self.op(rule, item, depth + 1, reach)),
             Op::Many { body, .. } | Op::Ahead(body) | Op::Not(body) | Op::Also(body) => {
                 self.op(rule, body, depth + 1, reach)
@@ -177,6 +212,15 @@ impl Plan {
                 slot(*len)?;
                 make.nums().try_for_each(num)
             }
+            Op::Again {
+                rule: read,
+                numbers,
+                into,
+            } => {
+                slot(*into)?;
+                self.same(rule, (*read, numbers), depth + 1, reach)
+            }
+            Op::Open { .. } => Err("what is read is said inside a rule".into()),
         }
     }
 }
