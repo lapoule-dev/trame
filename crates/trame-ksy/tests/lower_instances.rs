@@ -4,7 +4,7 @@
 use trame_core::json::json;
 use trame_core::lower::{Lowered, MAX_KEPT, Unsupported, lower};
 use trame_core::model::Library;
-use trame_core::plan::build::{ahead, at, call, field, prim as number, slot};
+use trame_core::plan::build::{ahead, at, call, check, field, prim as number, seq, slot};
 use trame_core::plan::{self, Num, Op};
 use trame_core::prim::Prim;
 use trame_ksy::import::import;
@@ -94,7 +94,8 @@ instances:
     // What is read there, or else which of the two is wrong: the place is
     // in the stream and the bytes are not those, or it is not.
     let tried = |pos: Num, first: u32, read: Op| {
-        let there = ahead(at(pos.clone(), end(), nothing()));
+        let within = check(pos.clone().at_most(end()));
+        let there = ahead(seq([within, at(pos.clone(), end(), nothing())]));
         let ways = vec![
             at(pos, end(), read),
             Op::Seq(vec![there, field(first + 1, nothing())]),
@@ -456,11 +457,11 @@ types:
     );
     // It ends with them too, and there is nothing before its start:
     // nothing asks for these, and the structure is without them. At the
-    // end of the stream no byte is left to read, and no byte is all that
-    // is left.
+    // end of the stream and past it no byte is left to read, and no byte is
+    // all that is left.
     let cases = [
         (3, r#"{"at":3,"left":""}"#),
-        (4, r#"{"at":4}"#),
+        (4, r#"{"at":4,"left":""}"#),
         (-1, r#"{"at":-1}"#),
         (-2, r#"{"at":-2}"#),
     ];

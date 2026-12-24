@@ -371,8 +371,9 @@ pub enum Op {
     /// Matches where the body matches somewhere else: from `pos`, in a view
     /// that ends at `end`, both addresses of one stream of the run, whether
     /// or not it is the one being read. Does not move, and keeps the fields
-    /// the body found. Fails unless `pos <= end` and both are in that
-    /// stream, its end included.
+    /// the body found. Past `end` nothing is left, as at `end`: a body that
+    /// reads nothing matches there. Fails unless both are in that stream
+    /// then, its end included.
     At { pos: Num, end: Num, body: Box<Op> },
     /// The bytes left in the view, decoded, are a stream of their own, and
     /// the body must match exactly that stream: it is its view. Moves to
