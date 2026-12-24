@@ -334,6 +334,7 @@ mod floats;
 mod forgets;
 mod functions;
 mod given;
+mod handed_arrays;
 mod holders;
 mod index_of;
 mod instances;

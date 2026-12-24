@@ -23,8 +23,8 @@
 //!   known when every field that hands a list says it.
 //!
 //! What no description says is how many elements an array has that is read to
-//! the end of a stream or as many times as a field says: one of them, at a
-//! place that only the type which is handed the array reads, is refused.
+//! the end of a stream or as many times as a field says: the type which is
+//! handed it goes through what is written down of it (`handed_arrays`).
 
 use crate::expr::Expr;
 use crate::model::{Attr, Repeat, What};
@@ -345,7 +345,7 @@ impl Lowerer<'_> {
                 _ => return None,
             };
             if let Some(pick) = pick
-                && let Some(Found::Array(array)) = self.find(scope, of)
+                && let Some(array) = self.array_of(scope, of, &pick)
             {
                 break (array, pick);
             }

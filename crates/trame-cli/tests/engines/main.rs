@@ -22,6 +22,7 @@ mod floats;
 mod found;
 mod functions;
 mod handed_again;
+mod handed_arrays;
 mod handed_trees;
 mod late_constants;
 mod leftovers;

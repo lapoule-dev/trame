@@ -217,7 +217,13 @@ impl<'a> Lowerer<'a> {
         let field = ty.seq.iter().position(is);
         if let Some(field) = field.or_else(|| self.instance_at(owner, name)) {
             if self.attr_at(owner, field).repeat.is_some() {
-                return Some(Found::Array(Array { owner, field, of }));
+                let handed = None;
+                return Some(Found::Array(Array {
+                    owner,
+                    field,
+                    of,
+                    handed,
+                }));
             }
             return self.held(owner, field, named_in(of, name));
         }

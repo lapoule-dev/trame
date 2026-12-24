@@ -6,7 +6,8 @@
 //! that one again, and so on; one that starts inside a byte, at a place that
 //! those before it decide; one that is handed what the rule that asks for it
 //! has no name for; one that hands a structure to a function, or of which one
-//! is handed (`lists_handed`). The array is then written down: once an
+//! is handed (`lists_handed`); one of an array that a type is handed, at a
+//! place that only that type works out (`handed_arrays`). The array is then written down: once an
 //! element is read, a record of what elements are asked for is made
 //! ([`Op::Make`]), and an element that is asked for is found in the records.
 //! Nothing of the array is read again.
@@ -228,21 +229,30 @@ impl Lowerer<'_> {
 
     /// Whether the elements of an array are written down.
     pub(super) fn is_noted(&self, array: &Array) -> bool {
-        self.noted.arrays.contains(&(array.owner, array.field))
+        let mut all = array.all().into_iter();
+        all.all(|one| self.noted.arrays.contains(&one))
     }
 
     /// The place in a record of what is written down of each element. Asking
     /// is what has it written down, the next time everything is written.
     fn note(&mut self, array: &Array, note: Note) -> usize {
-        let notes = (self.noted.notes)
-            .entry((array.owner, array.field))
-            .or_default();
-        if let Some(place) = notes.iter().position(|known| *known == note) {
+        let all = array.all();
+        let notes = &mut self.noted.notes;
+        for one in &all {
+            notes.entry(*one).or_default();
+        }
+        let has = |one: &(usize, usize), place: usize| notes[one].get(place) == Some(&note);
+        let count = all.iter().map(|one| notes[one].len()).max().unwrap_or(0);
+        if let Some(place) = (0..count).find(|place| all.iter().all(|one| has(one, *place))) {
             return place;
         }
-        notes.push(note);
+        // Several arrays write it at the same place: after what any has.
+        for one in all {
+            let notes = notes.entry(one).or_default();
+            notes.resize(count + 1, note.clone());
+        }
         self.changed = true;
-        notes.len() - 1
+        count
     }
 
     /// Where the last record is of an array of this type that is written
@@ -373,6 +383,25 @@ impl Lowerer<'_> {
         scope.before = outer;
     }
 
+    /// Has the field of an array say which type it read. Says whether that is
+    /// new.
+    fn tell_apart(&mut self, array: &Array) -> bool {
+        let told = self.told_apart.len();
+        self.told_apart.extend(array.all());
+        self.told_apart.len() > told
+    }
+
+    /// Has the field of an array keep the number that it read. Says whether
+    /// that is new.
+    fn keep_numbers(&mut self, array: &Array) -> bool {
+        let kept = self.kept.len();
+        for (owner, field) in array.all() {
+            let element = self.name_at(owner, field).to_string();
+            self.kept.insert((owner, element));
+        }
+        self.kept.len() > kept
+    }
+
     /// An element of an array that is written down, and what is asked of it,
     /// as [`Lowerer::again_at`] reads one again.
     pub(super) fn in_notes(
@@ -407,9 +436,8 @@ impl Lowerer<'_> {
         match (&member, size) {
             // The high bits of a number are said by which type was read.
             (Some(member), _) if is_high(member) => {
-                self.changed |= self.told_apart.insert((array.owner, array.field));
-                let element = self.name_at(array.owner, array.field).to_string();
-                self.changed |= self.kept.insert((array.owner, element));
+                self.changed |= self.tell_apart(array);
+                self.changed |= self.keep_numbers(array);
                 let kept = scope.borrow();
                 asked.extend([(Note::Number, value), (Note::Kind, kept)]);
                 high = Some(kept);
@@ -431,7 +459,7 @@ impl Lowerer<'_> {
                 let code = seen(anchor(member));
                 let code = code.and_then(|ty| self.code(array.owner, array.field, ty));
                 if let Some(code) = code {
-                    self.changed |= self.told_apart.insert((array.owner, array.field));
+                    self.changed |= self.tell_apart(array);
                     let kept = scope.borrow();
                     asked.push((Note::Kind, kept));
                     kind = Some((kept, code));
@@ -443,8 +471,7 @@ impl Lowerer<'_> {
             }
             (None, None) => {
                 // The number of an element is what its field keeps.
-                let element = self.name_at(array.owner, array.field).to_string();
-                self.changed |= self.kept.insert((array.owner, element));
+                self.changed |= self.keep_numbers(array);
                 asked.push((Note::Number, value));
             }
         }

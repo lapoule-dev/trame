@@ -29,8 +29,9 @@
 //! - an array is its size and those of its elements that are named by a
 //!   place that is known where it is handed (`blocks[1]`, `blocks.last`,
 //!   `blocks[_root.kind]`), and at any other place when the description
-//!   says how many elements there are (`far_lists`); of a list written out,
-//!   an element is the one written there;
+//!   says how many elements there are (`far_lists`) or the array is one that
+//!   is read (`handed_arrays`); of a list written out, an element is the one
+//!   written there;
 //! - bytes and a string are where they are and how many bytes they are
 //!   (`values`), what is asked of them, and which constant they are; what
 //!   the argument makes is made where it is handed;
