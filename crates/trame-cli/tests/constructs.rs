@@ -941,6 +941,73 @@ const WHOLES: &[Whole] = &[
         given: ("w", "120"),
     },
     Whole {
+        name: "instance io from inside processed to the root and back",
+        seq: "  - {id: z, type: inn, size: 2, process: xor(1)}",
+        types: "  inn: {instances: {out: {io: _root._io, pos: 4, type: far}}}
+  far: {seq: [{id: a, type: u1}], instances: {w: {io: _parent._io, pos: a - 4, type: u1}}}
+",
+        instances: "",
+        given: ("out", r#"{"a":5,"w":120}"#),
+    },
+    Whole {
+        name: "instance io through two levels of process",
+        seq: "  - {id: z, type: lev, size: 4, process: xor(1)}",
+        types: "  lev: {seq: [{id: a, type: u1}, {id: m, type: sub, size: 2, process: xor(2)}]}
+",
+        instances: "  w: {io: z.m._io, pos: 1, type: u1}",
+        given: ("w", "123"),
+    },
+    Whole {
+        name: "instance io of processed element by a computed index",
+        seq: "  - {id: z, type: sub, size: 2, process: xor(1), repeat: expr, repeat-expr: 2}",
+        types: "",
+        instances: r#"  w: {io: "z[n - 1]._io", pos: 1, type: u1}"#,
+        given: ("w", "118"),
+    },
+    Whole {
+        name: "param io of processed",
+        seq: "  - {id: z, type: sub, size: 2, process: xor(1)}
+  - {id: k, type: far(z._io)}",
+        types: "  far: {params: [{id: st, type: io}], instances: {w: {io: st, pos: 1, type: u1}}}
+",
+        instances: "",
+        given: ("k", r#"{"w":120}"#),
+    },
+    Whole {
+        name: "size and pos of the io of processed in a condition",
+        seq: "  - {id: z, type: sub, size: 3, process: xor(1)}
+  - {id: w, type: u1, if: z._io.size == 3 and z._io.pos == 1}",
+        types: "",
+        instances: "",
+        given: ("w", "119"),
+    },
+    Whole {
+        name: "size of the io of processed element in a condition",
+        seq:
+            "  - {id: z, type: sub, size: n + _index, process: xor(1), repeat: expr, repeat-expr: 2}
+  - {id: w, type: u1, if: 'z[n - 1]._io.size == 3'}",
+        types: "",
+        instances: "",
+        given: ("w", "121"),
+    },
+    Whole {
+        name: "processed bytes compared with bytes",
+        seq: "  - {id: z, size: 4, process: xor(0)}
+  - {id: v, size: 4}
+  - {id: w, type: u1, if: z == v}",
+        types: "",
+        instances: "",
+        given: ("w", "122"),
+    },
+    Whole {
+        name: "processed bytes measured in a condition",
+        seq: "  - {id: z, size: 4, process: xor(1)}
+  - {id: w, type: u1, if: 'z.size == 4 and z[n] == 0x79 and z.max == 0x7b'}",
+        types: "",
+        instances: "",
+        given: ("w", "122"),
+    },
+    Whole {
         name: "instance io of element",
         seq: "  - {id: z, type: sub, size: 2, repeat: expr, repeat-expr: 2}",
         types: "",
@@ -1606,7 +1673,6 @@ const GAPS: &[&str] = &[
     "read: param array bytes",
     "read: process xor list computed",
     "read: process xor ternary",
-    "read: instance io of processed",
     "read: instance no pos",
     "read: zero-copy",
     "read: value string used",

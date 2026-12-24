@@ -8,10 +8,16 @@
 //! in one plan or in two, and a rule that is already compiled is not
 //! compiled again.
 //!
+//! One thing of its plan is part of a unit: whether the plan has other
+//! streams than the input ([`Op::Decode`], [`Op::Make`]), for a rule that
+//! holds an [`Op::At`]. Where there is one stream, the code of a place looks
+//! for no other; where there may be more, it does. Those are two codes, so they are two units,
+//! written with two tags. A rule without a place is the same unit in both.
+//!
 //! The key of a unit is the hash of a fixed writing of it, below. Changing
 //! that writing changes every key: caches then start again from nothing.
 
-use super::{ByteSet, Change, Decoder, Given, Make, Num, NumOp, Op, Piece, Rule};
+use super::{ByteSet, Change, Decoder, Given, Make, Num, NumOp, Op, Piece, Plan, Rule};
 use crate::hash::Hash;
 use std::collections::HashMap;
 
@@ -27,14 +33,76 @@ pub struct Unit {
     /// How many bytes the writing of the unit takes: how much there is to
     /// compile.
     pub size: usize,
+    /// Whether an [`Op::At`] of the rule may go to another stream than the
+    /// one being read: the rule holds one, and its plan has some. It is part
+    /// of the key.
+    pub crosses: bool,
+}
+
+impl Plan {
+    /// Each rule as the unit it is in this plan, in the order of the rules.
+    ///
+    /// Call it on checked plans only: it recurses as deep as rules nest.
+    pub fn units(&self) -> Vec<Unit> {
+        let streams = self.rules.iter().any(|rule| rule.body.has_streams());
+        let units = self.rules.iter().map(|rule| rule.written(streams));
+        units.collect()
+    }
+}
+
+impl Op {
+    /// Whether this operation adds a stream to the run, by decoding or by
+    /// making bytes, or one that it holds does. What the rules it calls do
+    /// is not looked at.
+    ///
+    /// Call it on checked plans only: it recurses as deep as it nests.
+    fn has_streams(&self) -> bool {
+        match self {
+            Op::Decode { .. } | Op::Make { .. } => true,
+            Op::Seq(items) | Op::Choice(items) => items.iter().any(Op::has_streams),
+            Op::Many { body, .. }
+            | Op::Times { body, .. }
+            | Op::Sub { body, .. }
+            | Op::Ahead(body)
+            | Op::Not(body)
+            | Op::Also(body)
+            | Op::At { body, .. }
+            | Op::Field { body, .. } => body.has_streams(),
+            Op::Switch { cases, default, .. } => {
+                let default = default.as_deref().is_some_and(Op::has_streams);
+                default || cases.iter().any(|case| case.body.has_streams())
+            }
+            // Named one by one: an operation added later that holds others
+            // must say so here.
+            Op::Lit(_)
+            | Op::Byte(_)
+            | Op::Run { .. }
+            | Op::Prim { .. }
+            | Op::Skip(_)
+            | Op::Call { .. }
+            | Op::Let { .. }
+            | Op::Check(_)
+            | Op::End => false,
+        }
+    }
 }
 
 impl Rule {
-    /// This rule as a unit.
+    /// This rule as a unit of a plan that reads its input alone. What it is
+    /// in its own plan is for the plan to say: [`Plan::units`].
     ///
     /// Call it on checked plans only: it recurses as deep as the rule nests.
     pub fn unit(&self) -> Unit {
-        let mut writing = Writing::default();
+        self.written(false)
+    }
+
+    /// This rule as a unit of a plan that has other streams than the input,
+    /// or has none.
+    fn written(&self, streams: bool) -> Unit {
+        let mut writing = Writing {
+            streams,
+            ..Writing::default()
+        };
         writing.bytes(b"trame unit 1\n");
         writing.count(self.params);
         writing.count(self.slots);
@@ -51,6 +119,7 @@ impl Rule {
             calls: writing.calls.in_order,
             fields: writing.fields.in_order,
             size: writing.out.len(),
+            crosses: writing.crosses,
         }
     }
 }
@@ -87,6 +156,10 @@ struct Writing {
     out: Vec<u8>,
     calls: Numbered<usize>,
     fields: Numbered<u32>,
+    /// Whether the plan has other streams than the input, and whether that
+    /// made a difference.
+    streams: bool,
+    crosses: bool,
 }
 
 impl Writing {
@@ -228,7 +301,8 @@ impl Writing {
                 self.op(body);
             }
             Op::At { pos, end, body } => {
-                self.tag(21);
+                self.tag(if self.streams { 24 } else { 21 });
+                self.crosses |= self.streams;
                 self.num(pos);
                 self.num(end);
                 self.op(body);

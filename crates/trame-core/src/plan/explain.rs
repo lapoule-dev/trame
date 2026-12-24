@@ -8,8 +8,9 @@
 //! - An operation that cannot go on by itself is a failure: a leaf that
 //!   does not match, a switch with no case, a length that does not fit, a
 //!   repetition with no count that does not move, a
-//!   [`Op::Sub`](super::Op::Sub) that is not used up, a position outside the
-//!   input. An operation that fails because one it holds failed adds nothing.
+//!   [`Op::Sub`](super::Op::Sub) that is not used up, a position that is in
+//!   no stream. An operation that fails because one it holds failed adds
+//!   nothing.
 //! - Failures that were caught count too: of all those met, the ones at the
 //!   furthest position are kept, as an ordered-choice parser does. The
 //!   position is where the failing operation stands, except for a run of
@@ -35,6 +36,7 @@
 use super::function::Functions;
 use super::run::{Bounds, Error, Parsed, Watch, run_watched};
 use super::{ByteSet, Plan, Stream, Undecoded, Unmade};
+use std::ops::Range;
 
 /// The most failures told for one place.
 pub const TRIES: usize = 8;
@@ -70,12 +72,24 @@ pub enum Reason {
     NoCase(i64),
     /// A repetition with no count whose body matched without moving.
     Stuck,
-    /// Something read at a position that is not in the input: from `pos`,
-    /// in a view that ends at `end`. `field` is the first field that would
-    /// have been read there, when the operation says one.
+    /// Something read at a position that is not in the stream being read:
+    /// from `pos`, in a view that ends at `end`, which are not in any other
+    /// stream of the run either. `field` is the first field that would have
+    /// been read there, when the operation says one.
     Outside {
         pos: i64,
         end: i64,
+        field: Option<u32>,
+    },
+    /// The same where the view would end in another stream of the run than
+    /// the one being read: `stream` is its addresses, from its first byte
+    /// to its end, and `pos` is not one of them, or comes after `end`.
+    /// `made` says whether its bytes were made ([`Stream::is_made`]).
+    OutsideAnother {
+        pos: i64,
+        end: i64,
+        stream: Range<u64>,
+        made: bool,
         field: Option<u32>,
     },
     /// So many bytes are left where the view should end.

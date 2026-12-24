@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trame_bench::read::{NotRun, Parsers};
-use trame_bench::suite::{Engines, Outcome, Row, Verdict, read, read_from};
+use trame_bench::suite::{Engines, Outcome, Row, read, read_from};
 
 /// A suite with one description, `t`, in a directory of its own, removed at
 /// the end.
@@ -135,20 +135,16 @@ fn the_specifications_of_the_suite_that_call_functions_are_judged() {
         ("process_custom", 3),
         ("process_custom_no_args", 1),
         ("process_term_struct", 3),
+        // Instances that are read in the streams of decoded structures,
+        // from outside them: with functions, and in the same description
+        // with `xor` and with `rol` and `ror`.
+        ("process_repeat_usertype_dynarg_custom", 5),
+        ("process_repeat_usertype_dynarg_xor", 5),
+        ("process_repeat_usertype_dynarg_rotate", 11),
     ] {
         let row = row(name);
         assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
         assert_eq!(row.asserts.len(), asserts, "{name}");
-    }
-    // The two instances that read across streams stay unread, as in the
-    // same description with `xor`.
-    let custom = row("process_repeat_usertype_dynarg_custom");
-    let xor = row("process_repeat_usertype_dynarg_xor");
-    for row in [custom, xor] {
-        assert_eq!(row.outcome, Outcome::NotJudged, "{row:?}");
-        let holds = |one: &&_| matches!(one, Verdict::Holds);
-        let held = row.asserts.iter().map(|one| &one.verdict).filter(holds);
-        assert_eq!(held.count(), 3, "{row:?}");
-        assert_eq!(row.unread.len(), 2, "{row:?}");
+        assert_eq!(row.unread, [""; 0], "{name}");
     }
 }

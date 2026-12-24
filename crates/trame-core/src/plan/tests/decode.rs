@@ -293,7 +293,8 @@ fn places_in_a_stream_are_addresses_of_that_stream() {
     assert_eq!(stop(&told, b"abCDEF"), Some(6));
     assert_eq!(stop(&caller, b"abCDEF"), Some(6));
     // A place of the input is not one of the stream, and a place of the
-    // stream is not one of the input: `Op::At` reads the stream it is in.
+    // stream is not one of the input: `Op::At` reads the one that both of
+    // its addresses are of.
     let from_inside =
         |pos: i64, end: i64| one(seq([lit(b"ab"), decode(xor(0x20), at(pos, end, seq([])))]));
     assert_eq!(stop(&from_inside(7, 11), b"abCDEF"), None);
@@ -306,11 +307,11 @@ fn places_in_a_stream_are_addresses_of_that_stream() {
         (7, 7, true),
         (11, 11, true),
         (9, 10, true),
+        (0, 6, true),
+        (0, 0, true),
+        (6, 6, true),
         (6, 11, false),
         (7, 12, false),
-        (0, 6, false),
-        (0, 0, false),
-        (6, 6, false),
         (12, 12, false),
         (10, 9, false),
     ] {
@@ -321,7 +322,7 @@ fn places_in_a_stream_are_addresses_of_that_stream() {
         }
     }
     // Once the stream is left, the input is read again, and its places
-    // only.
+    // are what they were.
     let after = |pos: i64, end: i64| {
         one(seq([
             ahead(decode(xor(0x20), skip(Num::Left))),

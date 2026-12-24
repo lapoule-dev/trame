@@ -42,15 +42,18 @@
 //! - Decoding takes steps of the run, and what all the streams of a run
 //!   hold is bounded: a file that decodes to too much is an error.
 //!
-//! A structure read in decoded bytes knows no place outside them, and what
-//! holds it knows no place inside them. Numbers pass from one to the
-//! other. An instance that reads across (`io: _root._io`, `io: body._io`),
-//! or an element of an array that is read again across, is refused: left
-//! unread when no expression needs it, as any instance. So is what looks
-//! at bytes before they are read, when they are to be decoded first: a
-//! comparison with a constant, `valid`. So is `process` on anything but
-//! bytes and types: a composite, or the type that a use gives, is a type
-//! here.
+//! Places go in and out as numbers do. A place is an address of the run,
+//! which says its stream, and a plan reads in any stream of the run
+//! ([`Op::At`]): an instance of a structure that is read in decoded bytes
+//! may be read in the stream of what holds it (`io: _root._io`), one
+//! outside may be read in the decoded bytes (`io: body._io`), and bytes of
+//! one are compared with bytes of the other. What decoded bytes are asked,
+//! how many they are or one of them, is asked of what they decode to.
+//!
+//! What looks at bytes before they are read is refused when they are to be
+//! decoded first: a comparison with a constant, `valid`. So is `process` on
+//! anything but bytes and types: a composite, or the type that a use gives,
+//! is a type here.
 
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Instance, InstanceBody, Process, What};
@@ -58,10 +61,9 @@ use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
 use crate::plan::{Codec, Decoder, Given, MAX_ARGS, MAX_KEY, Num, Op};
 
 use super::bytes::{cut, measured, up_to};
-use super::compared::BEGIN;
 use super::constants::Fixed;
 use super::numbers::reads_here;
-use super::paths::{END, PLACE, START, anchor, chain};
+use super::paths::{anchor, chain};
 use super::scope::Scope;
 use super::{Cut, Lowerer};
 
@@ -83,14 +85,6 @@ enum Bytes {
     Counted(Num),
     Cut(Num, Num),
     Ended(Num),
-}
-
-/// Whether a value is a place in a stream, as an address of the run.
-fn place(value: &Expr) -> bool {
-    let written = value.to_string();
-    [START, END, PLACE, BEGIN]
-        .iter()
-        .any(|name| written.contains(name))
 }
 
 impl Lowerer<'_> {
@@ -142,12 +136,13 @@ impl Lowerer<'_> {
         let read = match read {
             // A structure need not fill its bytes.
             Op::Call { rule, args, into } => {
-                let call = self.call_decoded(scope, rule, args, into, &mut before);
-                Op::Seq(vec![call, skip(Num::Left)])
+                let args = self.handed_inside(scope, rule, args, &mut before);
+                Op::Seq(vec![Op::Call { rule, args, into }, skip(Num::Left)])
             }
             Op::Prim { .. } => return vec![self.no(scope, "process/on a number")],
             read => read,
         };
+        let since = scope.busy.len();
         // The bytes of the field, what passes over them, and what follows
         // the value they hold.
         let (bytes, passes, after) = match &attr.extent {
@@ -187,49 +182,39 @@ impl Lowerer<'_> {
             Bytes::Ended(value) => sub(value, inside),
         });
         before.extend(after);
+        // A key and where the bytes end are only for this: a rule has few
+        // slots.
+        scope.give_back(since, &[]);
         before
     }
 
-    /// A call that runs in decoded bytes. Where the stream of the rule
-    /// starts is found there. Anything else it is handed is worked out
-    /// before, where the bytes of the field stand.
-    fn call_decoded(
+    /// What a rule that is called in decoded bytes is handed. Where the
+    /// stream of the rule starts is found there. Anything else is worked
+    /// out before, where the bytes of the field stand: a place is then the
+    /// address that it is there.
+    fn handed_inside(
         &mut self,
         scope: &mut Scope,
         rule: usize,
         mut args: Vec<Num>,
-        into: Vec<Option<usize>>,
         before: &mut Vec<Op>,
-    ) -> Op {
+    ) -> Vec<Num> {
         let key = self.index.iter().find(|(_, index)| **index == rule);
         let Some((&key, _)) = key else {
-            return Op::Call { rule, args, into };
+            return args;
         };
         let params = self.nodes[key.0].ty.params.len();
-        let needs = self.needs.get(&key).cloned().unwrap_or_default();
+        let needs = self.needs.get(&key).map_or(&[][..], Vec::as_slice);
         for (index, arg) in args.iter_mut().enumerate() {
             let need = index.checked_sub(params).and_then(|index| needs.get(index));
-            if need.is_some_and(|need| anchor(need) == "_io") {
-                continue;
-            }
-            if need.is_some_and(place) {
-                self.refuse(
-                    scope,
-                    "process/structure that reads outside its decoded bytes",
-                );
-            }
-            if reads_here(arg) {
+            let start = need.is_some_and(|need| anchor(need) == "_io");
+            if !start && reads_here(arg) {
                 let kept = scope.borrow();
                 before.push(set(kept, arg.clone()));
                 *arg = slot(kept);
             }
         }
-        let gives = self.gives.get(&key.0).cloned().unwrap_or_default();
-        let asked = |(give, kept): (&Expr, &Option<usize>)| kept.is_some() && place(give);
-        if gives.iter().zip(&into).any(asked) {
-            self.refuse(scope, "process/decoded bytes read from outside");
-        }
-        Op::Call { rule, args, into }
+        args
     }
 
     /// How the bytes of an attribute are decoded, or nothing when that is

@@ -9,8 +9,10 @@
 //! next time everything is written.
 //!
 //! The value is what Kaitai holds: the bytes up to their terminator, or
-//! without their padding. Bytes that a description writes (`contents`, a
-//! list of bytes, a string) are asked nothing: the answer is known here.
+//! without their padding, and once decoded when they are (`process`): it is
+//! then asked of the stream that they are decoded into. Bytes that a
+//! description writes (`contents`, a list of bytes, a string) are asked
+//! nothing: the answer is known here.
 //!
 //! One byte at a place that is not a constant (`raw[n]`) is not known
 //! where the field is read. It is looked at once the place is, where the
@@ -73,7 +75,6 @@ use super::fields::sort;
 use super::names::Found;
 use super::numbers::word;
 use super::paths::{WHICH, anchor, chain, members, written};
-use super::process::decodes;
 use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
 use super::{Cut, Lowerer};
@@ -220,7 +221,7 @@ impl Lowerer<'_> {
                 Some(self.written_out(scope, &items, index))
             }
             (_, Some(at)) => match u32::try_from(at) {
-                Ok(at) => self.answer(scope, named, Asked::At(at), "element"),
+                Ok(at) => self.answer(scope, named, Asked::At(at)),
                 Err(_) => Some(missing(scope)),
             },
             (None, None) => self.byte_at(scope, named, index),
@@ -236,8 +237,8 @@ impl Lowerer<'_> {
         let Named::Read(place, of) = named else {
             return None;
         };
-        let start = self.answer(scope, Named::Read(place, of), Asked::Start, "element")?;
-        let size = self.answer(scope, Named::Read(place, of), Asked::Size, "element")?;
+        let start = self.answer(scope, Named::Read(place, of), Asked::Start)?;
+        let size = self.answer(scope, Named::Read(place, of), Asked::Size)?;
         // The place is worked out once.
         let mut at_place = self.num(scope, index);
         if !matches!(at_place, Num::Slot(_) | Num::Const(_)) {
@@ -691,13 +692,12 @@ impl Lowerer<'_> {
             },
             _ => return None,
         };
-        self.answer(scope, named, asked, name)
+        self.answer(scope, named, asked)
     }
 
     /// The answer to what is asked of bytes or of a string: known here for
-    /// what is written, kept where the field is read otherwise. `name` is
-    /// how the description asks.
-    fn answer(&mut self, scope: &mut Scope, named: Named, asked: Asked, name: &str) -> Option<Num> {
+    /// what is written, kept where the field is read otherwise.
+    fn answer(&mut self, scope: &mut Scope, named: Named, asked: Asked) -> Option<Num> {
         let (place, of) = match named {
             Named::Fixed(fixed) => return Some(self.folded(scope, &fixed, asked)),
             Named::Read(place, of) => (place, of),
@@ -708,11 +708,6 @@ impl Lowerer<'_> {
         let attr = self.attr_at(scope.ty, place);
         if let What::Magic(fixed) = &attr.what {
             return Some(self.folded(scope, &Fixed::Bytes(fixed.clone()), asked));
-        }
-        // What is asked is asked of the bytes once decoded, and those are
-        // not where the field is read.
-        if decodes(attr) {
-            return Some(self.bad(scope, format!("process/decoded bytes: {name}")));
         }
         let encoding = self.written_in(scope.ty, place);
         let (measure, none) = match asked {

@@ -182,6 +182,43 @@ fn compiled_code_goes_on_in_the_stream_it_was_reading() {
 }
 
 #[test]
+fn compiled_code_reads_the_bytes_that_it_made() {
+    // The digits of a number that the input writes as one byte, then the
+    // input again, from there. The plan decodes nothing: what it makes is
+    // the only stream besides its input.
+    let there = |body: Op| at(slot(0), slot(0) + slot(1), body);
+    let digits = seq([
+        field(0, bytes(ByteSet::span(b'0', b'9'))),
+        end(),
+        at(1, 3, field(1, lit(b"ab"))),
+    ]);
+    let body = seq([
+        make([decimal(peek(0))], [], 0, 1),
+        there(digits.clone()),
+        skip(1),
+        check(slot(1).is(3)),
+        field(2, lit(b"ab")),
+    ]);
+    let plan = Plan {
+        rules: vec![Rule {
+            name: "made".into(),
+            params: 0,
+            slots: 2,
+            body,
+            gives: Vec::new(),
+        }],
+        fields: vec!["digits".into(), "far".into(), "near".into()],
+    };
+    let parsed = same(&plan, b"\xc8ab").unwrap().expect("no match");
+    let found: Vec<(u64, u64)> = parsed.spans.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(found, [(4, 7), (1, 3), (1, 3)]);
+    assert_eq!(parsed.streams[0].bytes, b"200");
+    // Two digits are not three, and `ax` is not `ab`.
+    assert_eq!(same(&plan, b"\x63ab"), Ok(None));
+    assert_eq!(same(&plan, b"\xc8ax"), Ok(None));
+}
+
+#[test]
 fn bytes_that_cannot_be_made_do_not_match_in_compiled_code() {
     let utf8 = |to| recoded(Encoding::Utf8, to);
     let wrong: Vec<(Vec<Piece>, Vec<Change>)> = vec![

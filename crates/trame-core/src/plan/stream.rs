@@ -152,10 +152,21 @@ pub fn bytes_at<'a>(
 
 /// The stream whose bytes hold an address, its end included; nothing for
 /// an address of the input.
-pub(super) fn stream_at(streams: &[Stream], address: u64) -> Option<&Stream> {
+pub(crate) fn stream_at(streams: &[Stream], address: u64) -> Option<&Stream> {
     // Streams stand in the order of their addresses, after the input.
     let after = streams.partition_point(|stream| stream.start <= address);
     streams.get(after.checked_sub(1)?)
+}
+
+/// The bytes of the run that an address is of: all of the input, or all of
+/// a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Around<'a> {
+    /// The place of the stream in the list; nothing for the input.
+    pub stream: Option<usize>,
+    /// The address of the first of these bytes.
+    pub start: u64,
+    pub bytes: &'a [u8],
 }
 
 /// The streams of one run.
@@ -183,6 +194,29 @@ impl Streams {
 
     pub fn get(&self, index: usize) -> &Stream {
         &self.list[index]
+    }
+
+    /// The bytes that the addresses `pos` and `end` are both of, the end of
+    /// them included, of a run over `input`; nothing when they are not in
+    /// this order, or not addresses of one stream. It is where
+    /// [`Op::At`](super::Op::At) goes to read.
+    pub fn around<'a>(&'a self, input: &'a [u8], pos: i64, end: i64) -> Option<Around<'a>> {
+        let pos = u64::try_from(pos).ok()?;
+        let end = u64::try_from(end).ok().filter(|end| pos <= *end)?;
+        let after = self.list.partition_point(|stream| stream.start <= pos);
+        let around = match after.checked_sub(1) {
+            None => Around {
+                stream: None,
+                start: 0,
+                bytes: input,
+            },
+            Some(index) => Around {
+                stream: Some(index),
+                start: self.list[index].start,
+                bytes: &self.list[index].bytes,
+            },
+        };
+        (end - around.start <= around.bytes.len() as u64).then_some(around)
     }
 
     /// The streams, in the order the run came to them, which is that of

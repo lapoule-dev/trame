@@ -175,7 +175,7 @@ fn compiled_code_xors_and_rotates_as_the_reference_engine() {
 #[test]
 fn compiled_code_reads_the_stream_it_is_in_and_comes_back() {
     // Places in a stream are its addresses, and `Op::At` reads the stream
-    // it is in: the input from outside, the stream from inside.
+    // they are of, from outside as from inside.
     let whole = |pos: i64, end: i64| {
         let body = seq([at(pos, end, field(0, seq([]))), skip(Num::Left)]);
         one(
@@ -199,9 +199,10 @@ fn compiled_code_reads_the_stream_it_is_in_and_comes_back() {
             let in_stream = 7 <= pos && pos <= end && end <= 11;
             let in_input = 0 <= pos && pos <= end && end <= 6;
             let matches = |plan: &Plan| same(plan, b"abCDEF").unwrap().is_some();
-            assert_eq!(matches(&inside(pos, end)), in_stream, "{pos} {end}");
-            assert_eq!(matches(&outside(pos, end)), in_input, "{pos} {end}");
-            assert!(!matches(&whole(pos, end)), "{pos} {end}");
+            let there = in_stream || in_input;
+            for plan in [inside(pos, end), outside(pos, end), whole(pos, end)] {
+                assert_eq!(matches(&plan), there, "{pos} {end}");
+            }
         }
     }
     // The position, what is left and the byte ahead are those of the
