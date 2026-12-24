@@ -94,11 +94,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
-use trame_core::contents::{self, Filled, Malformed, Unwritten, contents, with_computed};
-use trame_core::expr;
+use trame_core::contents::{self, Filled, Malformed, Shown, Unwritten, contents, with_computed};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::{Library, Meaning};
-use trame_core::plan::{self, Parsed, Plan, Ready, Span};
+use trame_core::plan::{self, Parsed, Plan, Ready, Span, Trees};
 use trame_core::typing;
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
@@ -398,15 +397,14 @@ pub struct Checked {
 
 /// The parser of one description.
 pub struct Parser {
-    lowered: Lowered,
-    /// The description as it was given, and what each parameter of its
-    /// first type was.
-    library: Library,
-    given: Vec<expr::Value>,
+    lowered: Arc<Lowered>,
+    /// The description as it was given.
+    library: Arc<Library>,
     warnings: Vec<Fault>,
-    /// What is known of what the description computes, when it computes
-    /// something: found out for the first data that is written.
-    known: OnceLock<Option<Arc<Known>>>,
+    /// What is known of what the description computes, with what each
+    /// parameter of its first type was: it gives the data of a structure
+    /// too while a file is read, to the functions that are handed one.
+    shown: Arc<Shown>,
     /// Whether an instance may be left out of a file.
     leaves: bool,
     /// Runs the plan of the description.
@@ -523,16 +521,30 @@ impl Parser {
         if !missing.is_empty() {
             return Err(Error::NotGiven(missing));
         }
+        let given = given.values().to_vec();
+        let (library, lowered) = (Arc::new(library), Arc::new(lowered));
+        let shown = Shown::new(Arc::clone(&library), Arc::clone(&lowered), given);
+        let shown = Arc::new(shown);
+        let trees = lowered.plan.hands_trees();
+        let functions = match trees {
+            true => functions
+                .clone()
+                .telling(Arc::clone(&shown) as Arc<dyn Trees>),
+            false => functions.clone(),
+        };
         let units = Arc::new(Units::new());
-        let runner = |plan| Runner::new(plan, engine, &units, functions).map_err(Error::Compile);
+        let runner = |plan| Runner::new(plan, engine, &units, &functions).map_err(Error::Compile);
         let fields = runner(lowered.plan.clone())?;
-        let marks = runner(marks::marks(&lowered))?;
+        // A function that is handed what was read is handed all of it.
+        let marks = runner(match trees {
+            true => lowered.plan.clone(),
+            false => marks::marks(&lowered),
+        })?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
-            given: given.values().to_vec(),
             library,
             warnings,
-            known: OnceLock::new(),
+            shown,
             leaves: lowered.fields.iter().any(mark),
             lowered,
             fields,
@@ -540,7 +552,7 @@ impl Parser {
             bare: OnceLock::new(),
             engine,
             units,
-            functions: functions.clone(),
+            functions,
         })
     }
 
@@ -644,7 +656,7 @@ impl Parser {
     /// What runs the plan with no field at all, when that is not the plan
     /// that checks.
     fn bare(&self) -> Option<&Runner> {
-        if !self.leaves {
+        if !self.leaves || self.lowered.plan.hands_trees() {
             return None;
         }
         let bare = || {
@@ -725,11 +737,7 @@ impl Parser {
     /// What is known of what the description computes, when it computes
     /// something.
     fn known(&self) -> Option<&Arc<Known>> {
-        let known = || {
-            let known = Known::of(&self.library, &self.lowered)?;
-            Some(Arc::new(known.given(self.given.clone())))
-        };
-        self.known.get_or_init(known).as_ref()
+        self.shown.known()
     }
 
     /// Where a text is that is worth nothing.

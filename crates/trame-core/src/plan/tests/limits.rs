@@ -570,7 +570,7 @@ fn moved_num(value: &Num, to: &dyn Fn(usize) -> usize) -> Num {
     match value {
         Num::Slot(slot) => Num::Slot(to(*slot)),
         Num::Bin(op, a, b) => Num::Bin(*op, Box::new(moved_num(a, to)), Box::new(moved_num(b, to))),
-        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) => value.clone(),
+        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) | Num::Found => value.clone(),
     }
 }
 

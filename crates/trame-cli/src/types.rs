@@ -28,6 +28,7 @@ use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
+use trame_core::computed::STEPS_IN_ONE;
 use trame_core::found::Found;
 use trame_core::json::{Unwritten, found};
 use trame_core::lower::{Given, Misfit, Unfit, Value};
@@ -65,10 +66,6 @@ const SHARED: usize = MAX_DEPTH / 4;
 
 /// The steps that a stack of its own is counted for.
 const APART: u64 = 1 << 10;
-
-/// How many steps of what is computed are one step of a run: as many as
-/// there are for one where a file is read by itself.
-const COMPUTED: u64 = 16;
 
 /// What reads the first type of a description.
 enum Type {
@@ -262,7 +259,7 @@ fn value(param: &Param, arg: &Arg<'_>) -> Option<Value> {
         (Arg::Bytes(bytes), _) => Value::Bytes((*bytes).into()),
         (Arg::Str(text), Some(ValueType::Str)) => Value::Text((*text).into()),
         (Arg::Str(_), _) => return None,
-        (Arg::List(_) | Arg::Stream { .. }, _) => return None,
+        (Arg::List(_) | Arg::Stream { .. } | Arg::Tree(_), _) => return None,
     })
 }
 
@@ -295,11 +292,11 @@ impl Made {
     fn found(&self, parsed: &Parsed, bytes: &[u8], left: &mut Left) -> Result<Found, Unwritten> {
         let parser = &self.parser;
         let known = parser.known();
-        let computed = known.map(|known| (&parser.library, known));
-        let most = left.steps.saturating_mul(COMPUTED);
+        let computed = known.map(|known| (&*parser.library, known));
+        let most = left.steps.saturating_mul(STEPS_IN_ONE);
         let mut steps = most;
         let found = found(computed, &parser.lowered, parsed, bytes, &mut steps);
-        let taken = (most - steps).div_ceil(COMPUTED);
+        let taken = (most - steps).div_ceil(STEPS_IN_ONE);
         left.steps = left.steps.saturating_sub(taken);
         found
     }

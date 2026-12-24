@@ -5,12 +5,12 @@
 //! constant in a call of it, that name included, is written among the
 //! tables of the unit ([`written`]). The numbers are worked out by the code
 //! and left where a rule leaves what it gives back, in the order of the
-//! arguments. The host puts the two together ([`read`]) and asks for the
-//! function in those the run was given.
+//! arguments, and one number more follows them: how deep the run is there.
+//! The host puts the two together ([`read`]) and asks for the function in
+//! those the run was given.
 //!
 //! A type that is not in the plan is said so too ([`written_type`]), with the
-//! members that are asked for. One number more follows those of its
-//! arguments: how deep the run is there.
+//! members that are asked for.
 //!
 //! The writing is part of the code of a unit: a change to it raises
 //! `emit::CODE`.
@@ -108,17 +108,17 @@ pub(crate) fn written_type(name: &str, args: &[Given], asked: &[Vec<String>]) ->
     out
 }
 
-/// The name of the function and what it is handed, from what [`written`]
-/// wrote and the numbers worked out for the arguments, each asked for once,
-/// by its place and in order. Nothing when it is not what [`written`]
-/// writes.
+/// The name of the function, what it is handed and how deep the run is, from
+/// what [`written`] wrote and the numbers that were worked out, each asked
+/// for once, by its place and in order. Nothing when it is not what
+/// [`written`] writes.
 pub(crate) fn read(
     written: &[u8],
     number: impl Fn(usize) -> i64,
-) -> Option<(&str, Vec<Handed<'_>>)> {
+) -> Option<(&str, Vec<Handed<'_>>, i64)> {
     let mut rest = written;
-    let (name, args, _) = take_called(&mut rest, number)?;
-    rest.is_empty().then_some((name, args))
+    let (name, args, depth) = take_called(&mut rest, &number)?;
+    rest.is_empty().then(|| (name, args, number(depth)))
 }
 
 /// The same for what [`written_type`] wrote.

@@ -93,6 +93,10 @@ pub fn most_work(len: usize, fields: usize) -> u64 {
     FREE.saturating_add(EACH.saturating_mul(each))
 }
 
+/// How many steps of what is computed are one step of a run: as many as
+/// there are for one where a file is read by itself.
+pub const STEPS_IN_ONE: u64 = 16;
+
 const FREE: u64 = 1 << 22;
 const EACH: u64 = 256;
 

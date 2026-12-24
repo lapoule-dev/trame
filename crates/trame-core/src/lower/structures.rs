@@ -14,6 +14,7 @@ use super::casts::seen;
 use super::fields::sort;
 use super::instances::{INSIDE, moved, moves};
 use super::later::FOR_VALUES;
+use super::lists_handed::TREE;
 use super::numbers::reads_here;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
 use super::process::decodes;
@@ -412,14 +413,14 @@ impl Lowerer<'_> {
     /// expression gives it: a field of the sequence, an instance read at a
     /// position, or `_` for the element a repetition just read. A choice of
     /// types is of a known type when `next`, what is asked of it, says
-    /// which.
+    /// which, and its place is asked of any.
     pub(super) fn structure(&self, scope: &Scope, name: &str, next: &str) -> Option<usize> {
         let ty = self.nodes[scope.ty].ty;
         let attr = |place: usize| self.attr_at(scope.ty, place);
         let one = |place: usize| match &attr(place).what {
             What::User { .. } => true,
             what if self.type_of(scope.ty, what).is_some() => true,
-            what => sort(what) == Some("a structure") && seen(next).is_some(),
+            what => sort(what) == Some("a structure") && (seen(next).is_some() || next == TREE),
         };
         if name == "_" {
             let read = matches!(scope.it, It::Other("a structure"));
@@ -450,6 +451,11 @@ impl Lowerer<'_> {
 
     /// As [`Lowerer::given`], for a value as the structure writes it.
     pub(super) fn given_as(&mut self, scope: &mut Scope, field: usize, value: Expr) -> Num {
+        if let (Expr::Name(name), What::Switch(_)) = (&value, &self.attr_at(scope.ty, field).what)
+            && name == TREE
+        {
+            return self.chosen_place(scope, field);
+        }
         let cast = seen(anchor(&value));
         let Some(asked) = self.asked_of(scope.ty, field, &value) else {
             let construct = match cast {
@@ -480,7 +486,7 @@ impl Lowerer<'_> {
 
     /// The slot of a value that the structure of a field gives back, once it
     /// is known to be there.
-    fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
+    pub(super) fn kept_of(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
         let found = self.keeps_of(scope, field, asked.clone());
         if self.may_miss(&asked) {
             let (callee, value) = asked;

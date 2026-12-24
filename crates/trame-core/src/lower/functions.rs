@@ -15,10 +15,13 @@
 //!   ([`values`](super::values)). What was not read, its `if` not holding,
 //!   is no match, only where it is handed, and so is a string whose bytes
 //!   are not text;
+//! - a structure: its data, as far as it was read when the function is
+//!   called ([`Arg::Tree`](crate::plan::Arg::Tree)). One that was not read
+//!   is no match either;
 //! - a stream: its bytes and where it stands in them;
 //! - a list, written, computed or read, of numbers, conditions, floats,
-//!   bytes, strings, streams or lists: an array that is read is one, as far
-//!   as it was read ([`lists_handed`](super::lists_handed));
+//!   bytes, strings, structures, streams or lists: an array that is read is
+//!   one, as far as it was read ([`lists_handed`](super::lists_handed));
 //! - a condition: `true`, `false`, what a comparison or `and`, `or`, `not`
 //!   gives, a field of one bit that has no enum, a parameter that is a
 //!   `bool`, `_io.eof`, and what a computed instance or a member of a
@@ -27,10 +30,10 @@
 //! - an integer: anything else that a plan works out. A value of an enum is
 //!   its number, and `u8` is the 64 bits of a plan, below zero from 2^63 on.
 //!
-//! Refused by name: a structure and an array of them, of which a plan
-//! keeps no more than it is asked; and what Kaitai refuses too, as nothing
-//! says what it is: an empty list, and values of several sorts in one list
-//! or on the two sides of a condition.
+//! Refused by name: a structure that is read later than it is named, or
+//! again, and one of the types of a choice; and what Kaitai refuses too, as
+//! nothing says what it is: an empty list, and values of several sorts in one
+//! list or on the two sides of a condition.
 
 use crate::expr::{self, BinOp, Expr, UnOp};
 use crate::model::{Attr, InstanceBody, ValueType, What};
@@ -89,6 +92,7 @@ impl Lowerer<'_> {
         {
             return Some(self.written_arg(scope, &on, written));
         }
+        self.hands_trees(scope.ty, of);
         let (first, second) = self.numbers_of(scope, arg, of);
         Some(match (of.lists, of.each) {
             (0, Every::Int) => Given::Int(first),

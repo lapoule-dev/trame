@@ -26,7 +26,7 @@ use crate::expr::{EvalError, Value};
 use crate::found;
 use crate::lower::{Cut, Field, Gathered, Lowered, Reading};
 use crate::model::{Constant, Library, Meaning};
-use crate::plan::{MAX_DEPTH, Parsed, Span};
+use crate::plan::{MAX_DEPTH, Parsed, Recorded, Span};
 use crate::prim::{Kind, Order};
 
 /// What a field that is held is counted for besides its value, in bytes: no
@@ -118,6 +118,8 @@ struct Open<'a> {
     aside: Option<(usize, usize)>,
     /// The order its fields are given in, when that is not their own.
     turns: Option<Turns<'a>>,
+    /// Whether it is still being read: what it computes is not known then.
+    still: bool,
 }
 
 impl Open<'_> {
@@ -161,7 +163,7 @@ impl<'a> Turns<'a> {
         while at < fields.end {
             let field = spans.get(at).and_then(|span| {
                 let field = lowered.fields.get(span.field as usize)?;
-                Some((&*field.name, at + 1 + span.inside as usize))
+                Some((&*field.name, span.after(at, fields.end)))
             });
             let Some((name, after)) = field else {
                 return Err(Wrong::Malformed("not a field of the plan").of(at));
@@ -210,7 +212,27 @@ pub fn contents<'a>(
     parsed: &'a Parsed,
     input: &'a [u8],
 ) -> Result<Contents<'a>, Unwritten> {
-    walk(lowered, parsed, input, None, None)
+    walk(lowered, Whole(parsed.recorded()), input, None, None)
+}
+
+/// What is gone through of a run.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    /// All that a run found.
+    Whole(Recorded<'a>),
+    /// The structure at a place, in a run that goes on: [`FIRST`] is still
+    /// being read then.
+    One(Recorded<'a>, At),
+}
+
+use Part::{One, Whole};
+
+impl<'a> Part<'a> {
+    fn run(self) -> Recorded<'a> {
+        match self {
+            Whole(run) | One(run, _) => run,
+        }
+    }
 }
 
 /// The values of a file with what its description computes.
@@ -253,8 +275,9 @@ pub fn with_computed<'a>(
     input: &'a [u8],
 ) -> Result<Filled<'a>, Unwritten> {
     let steps = most_work(input.len(), parsed.spans.len());
-    let mut computing = Computing::of((library, known), lowered, parsed, input, steps);
-    let contents = walk(lowered, parsed, input, Some(&mut computing), None)?;
+    let run = parsed.recorded();
+    let mut computing = Computing::of((library, known), lowered, run, input, steps);
+    let contents = walk(lowered, Whole(run), input, Some(&mut computing), None)?;
     match computing.values.gave_up() {
         true => Err(Unwritten::TooMuch(TooMuch { steps })),
         false => Ok(Filled {
@@ -275,13 +298,37 @@ pub(crate) fn within<'a>(
     input: &'a [u8],
     steps: &mut u64,
 ) -> Result<Contents<'a>, Unwritten> {
-    let most = most_work(input.len(), parsed.spans.len()).min(*steps);
+    part(computed, lowered, Whole(parsed.recorded()), input, steps)
+}
+
+/// The data of the structure at a place, in a run that goes on, as
+/// [`within`] gives that of a file. What holds it is gone through too, when
+/// what it computes may name that: each field on the way takes a step.
+pub(crate) fn one_within<'a>(
+    computed: Option<(&'a Library, &Arc<Known>)>,
+    lowered: &'a Lowered,
+    (run, at): (Recorded<'a>, At),
+    input: &'a [u8],
+    steps: &mut u64,
+) -> Result<Contents<'a>, Unwritten> {
+    part(computed, lowered, One(run, at), input, steps)
+}
+
+fn part<'a>(
+    computed: Option<(&'a Library, &Arc<Known>)>,
+    lowered: &'a Lowered,
+    part: Part<'a>,
+    input: &'a [u8],
+    steps: &mut u64,
+) -> Result<Contents<'a>, Unwritten> {
+    let run = part.run();
+    let most = most_work(input.len(), run.spans.len()).min(*steps);
     let mut computing = computed.map(|of| Computing {
         size: |item| item.held(),
-        ..Computing::of(of, lowered, parsed, input, most)
+        ..Computing::of(of, lowered, run, input, most)
     });
     let mut room = *steps;
-    let contents = walk(lowered, parsed, input, computing.as_mut(), Some(&mut room));
+    let contents = walk(lowered, part, input, computing.as_mut(), Some(&mut room));
     let left = match &computing {
         Some(computing) if computing.values.gave_up() => None,
         Some(computing) => room.checked_sub(most - computing.values.left()),
@@ -313,29 +360,69 @@ struct Computing<'a> {
 /// is.
 fn walk<'a>(
     lowered: &'a Lowered,
-    parsed: &'a Parsed,
+    part: Part<'a>,
     input: &'a [u8],
     mut computing: Option<&mut Computing<'a>>,
     room: Option<&mut u64>,
 ) -> Result<Contents<'a>, Unwritten> {
-    let spans = &parsed.spans;
+    let parsed = part.run();
+    let spans = parsed.spans;
     let whole = room.as_deref().copied().unwrap_or(u64::MAX);
     let mut room = Room { left: room, whole };
-    let texts = Texts::new(lowered, parsed, input);
+    if let One(_, at @ 1..) = part
+        && let Some(item) = opaque_at(lowered, parsed, input, at as usize - 1)
+    {
+        return found_alone(lowered, spans, (item, at), &mut room);
+    }
+    let texts = Texts::new(lowered, part, input);
     // The bytes that the ways to structures may still take: each may be as
     // long as the structures are deep.
     let most = most_work(input.len(), spans.len());
     let mut ways = most;
+    // The first structure holds every field and is closed last. What holds
+    // another one is not given.
+    let (mut open, first) = match part {
+        Whole(_) | One(_, FIRST) => (Vec::new(), (FIRST, spans.len(), Holds::Named, None)),
+        One(_, at) => {
+            let named = computing.is_some() || names_its_way(lowered, spans, at);
+            let holding = match named {
+                true => holding(lowered, spans, at, &mut room)?,
+                false => Vec::new(),
+            };
+            let (index, malformed) = (at as usize - 1, "not a structure of the run");
+            let span = spans.get(index).filter(|span| is_structure(lowered, span));
+            let span = span.ok_or_else(|| Wrong::Malformed(malformed).of(index))?;
+            let gathered = (!lowered.gathered.is_empty()).then_some(span.field);
+            let end = span.after(index, spans.len()).min(spans.len());
+            (holding, (at, end, Holds::Named, gathered))
+        }
+    };
+    let (at, end, ..) = first;
     // A name and a value for each field.
-    let mut to = Builder::with_room(1 + 2 * spans.len());
-    // The first structure holds every field and is closed last.
-    let first = (FIRST, spans.len(), Holds::Named, None);
-    let mut open = vec![Open {
-        entered: Entered::Computes,
+    let mut to = Builder::with_room(1 + 2 * (end - at as usize));
+    let above = open.len();
+    open.push(Open {
+        entered: match at {
+            FIRST => Entered::Computes,
+            _ => Entered::No,
+        },
+        still: match part {
+            Whole(_) => false,
+            One(_, FIRST) => true,
+            One(_, at) => spans[at as usize - 1].is_open(),
+        },
         ..opened(&mut to, lowered, parsed, None, first)?
-    }];
-    let mut index = 0;
-    while let Some(holder) = open.last_mut() {
+    });
+    if let Some(computing) = &mut computing
+        && at != FIRST
+        && !open[above].still
+    {
+        computing.enter(lowered, parsed, &mut open);
+    }
+    let mut index = at as usize;
+    while open.len() > above
+        && let Some(holder) = open.last_mut()
+    {
         // What comes next in it, if something does.
         if let Some(turns) = &mut holder.turns {
             match turns.left.pop() {
@@ -370,6 +457,12 @@ fn walk<'a>(
         let Some(field) = lowered.fields.get(span.field as usize) else {
             return Err(malformed("not a field of the plan"));
         };
+        // Nothing holds what is still being read, but an array the elements
+        // that were read before. It is the last thing there is.
+        if span.is_open() && field.reading != Reading::Array {
+            index = holder.end;
+            continue;
+        }
         let found = match field.reading {
             Reading::Opaque => {
                 let item = found_in(lowered, parsed, input, index);
@@ -388,7 +481,7 @@ fn walk<'a>(
                 _ => return Err(malformed("holds fields and is not a structure")),
             }
         }
-        let end = (index + 1).saturating_add(span.inside as usize);
+        let end = span.after(index, holder.end);
         if end > holder.end.min(spans.len()) {
             return Err(malformed("holds more than what holds it"));
         }
@@ -522,13 +615,23 @@ impl Room<'_> {
             .ok_or(Unwritten::TooMuch(TooMuch { steps }))?;
         Ok(())
     }
+
+    /// Takes so much of what is counted.
+    fn spend(&mut self, count: u64) -> Result<(), Unwritten> {
+        let steps = self.whole;
+        if let Some(left) = &mut self.left {
+            let less = left.checked_sub(count);
+            **left = less.ok_or(Unwritten::TooMuch(TooMuch { steps }))?;
+        }
+        Ok(())
+    }
 }
 
 /// What was found of the type that the field at this place holds: the one
 /// field inside it says it.
 fn found_in<'a>(
     lowered: &Lowered,
-    parsed: &'a Parsed,
+    parsed: Recorded<'a>,
     input: &'a [u8],
     index: usize,
 ) -> Option<found::Item<'a>> {
@@ -536,6 +639,43 @@ fn found_in<'a>(
     let field = lowered.fields.get(inside.field as usize)?;
     let found = field.reading == Reading::Found && (of.inside, inside.inside) == (1, 0);
     found::Item::of(parsed.bytes(input, inside).filter(|_| found)?)
+}
+
+/// The same, and nothing for a field that holds something else.
+fn opaque_at<'a>(
+    lowered: &Lowered,
+    parsed: Recorded<'a>,
+    input: &'a [u8],
+    index: usize,
+) -> Option<found::Item<'a>> {
+    let field = lowered
+        .fields
+        .get(parsed.spans.get(index)?.field as usize)?;
+    let found = || found_in(lowered, parsed, input, index);
+    (field.reading == Reading::Opaque).then(found)?
+}
+
+/// What was found of a type that is not in the plan, in the field at a
+/// place, by itself.
+fn found_alone<'a>(
+    lowered: &'a Lowered,
+    spans: &[Span],
+    (item, at): (found::Item<'a>, At),
+    room: &mut Room,
+) -> Result<Contents<'a>, Unwritten> {
+    let from = match item.names_a_place() {
+        true => way(
+            lowered,
+            spans,
+            &holding(lowered, spans, at, room)?,
+            at as usize - 1,
+        ),
+        false => String::new(),
+    };
+    let mut to = Builder::with_room(1);
+    to.found(item, &from);
+    room.take(&to, 0)?;
+    Ok(to.finish())
 }
 
 /// The names that lead to the field at this place, which was just counted,
@@ -564,7 +704,7 @@ fn way(lowered: &Lowered, spans: &[Span], open: &[Open], index: usize) -> String
 fn opened<'a>(
     to: &mut Builder<'a>,
     lowered: &'a Lowered,
-    parsed: &Parsed,
+    parsed: Recorded,
     aside: Option<(usize, usize)>,
     (at, end, mut holds, gathered): (At, usize, Holds, Option<u32>),
 ) -> Result<Open<'a>, Unwritten> {
@@ -577,7 +717,7 @@ fn opened<'a>(
         }
         if !lists.is_empty() {
             let fields = at as usize..end;
-            turns = Some(Turns::new(lowered, &parsed.spans, lists, fields)?);
+            turns = Some(Turns::new(lowered, parsed.spans, lists, fields)?);
         }
     }
     Ok(Open {
@@ -595,7 +735,102 @@ fn opened<'a>(
         later: Vec::new(),
         aside,
         turns,
+        still: false,
     })
+}
+
+fn is_structure(lowered: &Lowered, span: &Span) -> bool {
+    let field = lowered.fields.get(span.field as usize);
+    field.is_some_and(|field| field.reading == Reading::Structure)
+}
+
+/// Whether something is computed in the structure at a place, as far as its
+/// fields say: nothing is by one that is still being read.
+pub(super) fn computes_within(known: &Known, lowered: &Lowered, spans: &[Span], at: At) -> bool {
+    let from = (at as usize).saturating_sub(1);
+    let end = match at {
+        FIRST => spans.len(),
+        _ => spans
+            .get(from)
+            .map_or(0, |span| span.after(from, spans.len())),
+    };
+    let all = from..end.min(spans.len());
+    all.into_iter().any(|index| {
+        let span = &spans[index];
+        // The first field that a structure has says what its type is.
+        let first = spans.get(index + 1).filter(|_| span.inside > 0);
+        is_structure(lowered, span)
+            && !span.is_open()
+            && first.is_none_or(|first| known.may_compute(first.field as usize))
+    })
+}
+
+/// Whether what is in the structure at a place may be given by the names
+/// that lead to it from the first one.
+fn names_its_way(lowered: &Lowered, spans: &[Span], at: At) -> bool {
+    let index = at as usize - 1;
+    let end = spans.get(index).map(|span| span.after(index, spans.len()));
+    let mut inside = spans[..end.unwrap_or(0).min(spans.len())]
+        .iter()
+        .skip(index);
+    inside.any(|span| {
+        let field = lowered.fields.get(span.field as usize);
+        field.is_some_and(|field| matches!(field.reading, Reading::Same | Reading::Opaque))
+    })
+}
+
+/// What holds the structure at a place, the first one first, each with how
+/// many fields it had when that one was met. None of them is given.
+fn holding<'a>(
+    lowered: &Lowered,
+    spans: &[Span],
+    at: At,
+    room: &mut Room,
+) -> Result<Vec<Open<'a>>, Unwritten> {
+    let holds_it = |at: At, end: usize, holds: Holds| Open {
+        at,
+        end,
+        holds,
+        opened: None,
+        count: 0,
+        found: 0,
+        entered: match at {
+            FIRST => Entered::Computes,
+            _ => Entered::No,
+        },
+        later: Vec::new(),
+        aside: None,
+        turns: None,
+        still: true,
+    };
+    let sought = at as usize - 1;
+    let mut holding = vec![holds_it(FIRST, spans.len(), Holds::Named)];
+    let mut index = 0;
+    while let Some(holder) = holding.last_mut() {
+        room.spend(1)?;
+        holder.found += 1;
+        let malformed = |what| Wrong::Malformed(what).of(index);
+        if index == sought {
+            break;
+        }
+        let span = spans
+            .get(index)
+            .ok_or_else(|| malformed("not a field of the run"))?;
+        let end = span.after(index, holder.end);
+        if end <= sought {
+            index = end;
+            continue;
+        }
+        let field = lowered.fields.get(span.field as usize);
+        let holds = match field.map(|field| &field.reading) {
+            Some(Reading::Structure) => Holds::Named,
+            Some(Reading::Array) => Holds::Array,
+            _ => return Err(malformed("holds fields and is not a structure")),
+        };
+        index += 1;
+        holding.push(holds_it(index as At, end, holds));
+    }
+    Ok(holding)
 }
 
 /// Closes what was opened last.
@@ -610,6 +845,7 @@ fn close<'a>(
     if let Some(computing) = computing
         && last.entered == Entered::Computes
         && last.holds == Holds::Named
+        && !last.still
     {
         computing.members(to, &mut last);
     }
@@ -642,7 +878,7 @@ fn put_aside(to: &Builder, holder: &mut Open, aside: Option<(usize, usize)>) {
 /// What reads the text of a file that is one.
 struct Texts<'a> {
     lowered: &'a Lowered,
-    parsed: &'a Parsed,
+    parsed: Recorded<'a>,
     input: &'a [u8],
     /// The whole of the input, when it is looked at once to be UTF-8 and
     /// not at each piece: a file that is all text. A piece of a stream is
@@ -653,7 +889,7 @@ struct Texts<'a> {
 const NOT_UTF8: Wrong = Wrong::NoValue("text that is not UTF-8");
 
 impl<'a> Texts<'a> {
-    fn new(lowered: &'a Lowered, parsed: &'a Parsed, input: &'a [u8]) -> Texts<'a> {
+    fn new(lowered: &'a Lowered, part: Part<'a>, input: &'a [u8]) -> Texts<'a> {
         let text = |field: &Field| {
             matches!(
                 field.reading,
@@ -661,11 +897,13 @@ impl<'a> Texts<'a> {
             )
         };
         let means = |field: &Field| matches!(field.reading, Reading::Means(Meaning::Text));
-        let all = lowered.fields.iter().all(text) && lowered.fields.iter().any(means);
+        let all = matches!(part, Whole(_))
+            && lowered.fields.iter().all(text)
+            && lowered.fields.iter().any(means);
         let whole = all.then(|| std::str::from_utf8(input).ok()).flatten();
         Texts {
             lowered,
-            parsed,
+            parsed: part.run(),
             input,
             whole,
         }
@@ -683,7 +921,7 @@ impl<'a> Texts<'a> {
     /// A text some pieces of which stand for something else, or a character
     /// alone.
     fn of_pieces(&self, to: &mut Builder<'a>, index: usize) -> Result<(), Unwritten> {
-        let spans = &self.parsed.spans;
+        let spans = self.parsed.spans;
         let whole = &spans[index];
         let malformed = |span| Wrong::Malformed("not a piece of its text").of(span);
         let meaning = |span: &Span| match &self.lowered.fields.get(span.field as usize)?.reading {
@@ -809,11 +1047,11 @@ impl<'a> Computing<'a> {
     fn of(
         (library, known): (&'a Library, &Arc<Known>),
         lowered: &'a Lowered,
-        parsed: &'a Parsed,
+        run: Recorded<'a>,
         input: &'a [u8],
         steps: u64,
     ) -> Computing<'a> {
-        let spans = Spans::new(lowered, parsed, input, Arc::clone(known));
+        let spans = Spans::of(lowered, run, input, Arc::clone(known));
         Computing {
             values: Values::new(library, Arc::clone(known), spans, &lowered.unread, steps),
             uncomputed: Vec::new(),
@@ -824,7 +1062,7 @@ impl<'a> Computing<'a> {
 
     /// Says what the structure that was just opened is, when it may compute
     /// something, and first what holds it.
-    fn enter(&mut self, lowered: &Lowered, parsed: &Parsed, open: &mut [Open]) {
+    fn enter(&mut self, lowered: &Lowered, parsed: Recorded, open: &mut [Open]) {
         let last = open.len() - 1;
         if self.values.computes_nothing(open[last].at) {
             return;

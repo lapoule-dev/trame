@@ -126,6 +126,11 @@ impl Known {
         self.computes.get(ty).copied().unwrap_or(false)
     }
 
+    /// Whether the type that has this field of the plan may have some.
+    pub(crate) fn may_compute(&self, field: usize) -> bool {
+        self.holder(field).is_none_or(|ty| self.computes(ty))
+    }
+
     /// Whether an expression names this.
     pub(super) fn names(&self, name: &str) -> bool {
         self.named.contains(name)

@@ -52,6 +52,7 @@ fn told(arg: &Arg) -> String {
             format!("[{}]", items.join(" "))
         }
         Arg::Stream { bytes, pos } => format!("{bytes:02x?} at {pos}"),
+        Arg::Tree(tree) => tree.to_json(),
     }
 }
 
@@ -445,10 +446,8 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
                   - {id: magic, contents: [1, 2]}\n  \
                   - {id: fs, type: flags, repeat: expr, repeat-expr: 2}\n";
     for (arg, construct) in [
-        ("f", "process/argument that is a structure"),
-        ("fs[0]", "process/argument that is a structure"),
-        ("fs", "process/argument that is an array of structures"),
-        ("[f, f]", "process/argument that is an array of structures"),
+        ("[f, 1]", "process/argument that is of several sorts"),
+        ("[f, fs]", "process/argument that is of several sorts"),
         ("[1, true]", "process/argument that is of several sorts"),
         ("[many, 1]", "process/argument that is of several sorts"),
         ("[f.on, \"a\"]", "process/argument that is of several sorts"),
@@ -477,10 +476,10 @@ fn what_a_plan_cannot_hand_is_refused_by_name() {
         assert_eq!(found, [format!("t/x: {construct}")], "{arg}");
     }
     // Each of those in the way is told.
-    let found = refused(&with_arguments(before, "fs, 1, f", ""));
+    let found = refused(&with_arguments(before, "[], 1, [f, 1]", ""));
     let expected = [
-        "t/x: process/argument that is a structure",
-        "t/x: process/argument that is an array of structures",
+        "t/x: process/argument that is an empty list",
+        "t/x: process/argument that is of several sorts",
     ];
     assert_eq!(found, expected);
     // More of them than a function takes.

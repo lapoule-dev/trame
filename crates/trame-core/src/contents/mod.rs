@@ -24,11 +24,13 @@ mod build;
 mod hold;
 mod mean;
 mod print;
+mod shown;
 mod walk;
 
 use std::fmt;
 
 pub use build::{Builder, Opened};
+pub use shown::Shown;
 pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};
 pub(crate) use walk::{bits, kept, within};
 

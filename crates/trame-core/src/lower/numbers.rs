@@ -13,7 +13,7 @@ use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
 use super::floats::WANTED;
 use super::instances::circular;
-use super::lists_handed::{AS_FLOATS, HANDED};
+use super::lists_handed::{AS_FLOATS, HANDED, TREE};
 use super::names::Found;
 use super::noted::NOTED;
 use super::once::either;
@@ -289,6 +289,7 @@ impl Lowerer<'_> {
                 None => self.bad(scope, "expr/_index outside a repetition"),
             },
             "_io" => self.bad(scope, "expr/a stream as a value"),
+            TREE => self.own_place(scope),
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
             _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
             "_sizeof" => {
@@ -556,7 +557,7 @@ fn counts(param: &Param) -> bool {
 /// Whether a number depends on where it is worked out.
 pub(super) fn reads_here(value: &Num) -> bool {
     match value {
-        Num::Pos | Num::Left | Num::Peek(_) => true,
+        Num::Pos | Num::Left | Num::Peek(_) | Num::Found => true,
         Num::Bin(_, a, b) => reads_here(a) || reads_here(b),
         Num::Const(_) | Num::Slot(_) => false,
     }

@@ -13,7 +13,7 @@ use crate::found::Found;
 use crate::json::{bits, kept};
 use crate::lower::{Field, Lowered, Reading};
 use crate::model::What;
-use crate::plan::{Parsed, Span, Stream, stream_at};
+use crate::plan::{Parsed, Recorded, Span, Stream, stream_at};
 use crate::prim::Kind;
 
 /// What an engine found in an input with the plan of a lowering.
@@ -22,7 +22,7 @@ use crate::prim::Kind;
 /// fields: the first structure is no field and holds them all.
 pub struct Spans<'r> {
     lowered: &'r Lowered,
-    parsed: &'r Parsed,
+    run: Recorded<'r>,
     input: &'r [u8],
     known: Arc<Known>,
     /// The elements of the arrays that were asked for some.
@@ -48,9 +48,19 @@ impl<'r> Spans<'r> {
         input: &'r [u8],
         known: Arc<Known>,
     ) -> Spans<'r> {
+        Spans::of(lowered, parsed.recorded(), input, known)
+    }
+
+    /// The same for what a run found so far.
+    pub(crate) fn of(
+        lowered: &'r Lowered,
+        run: Recorded<'r>,
+        input: &'r [u8],
+        known: Arc<Known>,
+    ) -> Spans<'r> {
         Spans {
             lowered,
-            parsed,
+            run,
             input,
             known,
             elements: RefCell::default(),
@@ -59,7 +69,7 @@ impl<'r> Spans<'r> {
 
     /// The field at a place, which is not the first structure.
     fn span(&self, at: At) -> Option<&'r Span> {
-        self.parsed.spans.get((at as usize).checked_sub(1)?)
+        self.run.spans.get((at as usize).checked_sub(1)?)
     }
 
     /// What the field at a place is.
@@ -69,11 +79,16 @@ impl<'r> Spans<'r> {
 
     /// The bytes of the field at a place.
     pub(crate) fn field_bytes(&self, at: At) -> Option<&'r [u8]> {
-        self.parsed.bytes(self.input, self.span(at)?)
+        self.run.bytes(self.input, self.span(at)?)
     }
 
     pub(crate) fn lowered(&self) -> &'r Lowered {
         self.lowered
+    }
+
+    /// Whether the field at a place is still being read.
+    pub(super) fn is_open(&self, at: At) -> bool {
+        self.span(at).is_some_and(Span::is_open)
     }
 
     /// The addresses of the field at a place, or of the input for the first
@@ -87,14 +102,14 @@ impl<'r> Spans<'r> {
 
     /// The bytes between two addresses, when they are of one stream.
     pub(super) fn between(&self, start: u64, end: u64) -> Option<&'r [u8]> {
-        crate::plan::bytes_at(self.input, &self.parsed.streams, start, end)
+        crate::plan::bytes_at(self.input, self.run.streams, start, end)
     }
 
     /// The addresses of the bytes that those of a field were decoded from:
     /// nothing for bytes that were made, which were decoded from none.
     pub(super) fn decoded_from(&self, at: At) -> Option<Range<u64>> {
         let start = self.range(at).start;
-        let mut streams = self.parsed.streams.iter().rev();
+        let mut streams = self.run.streams.iter().rev();
         let found = streams.find(|stream| stream.start <= start)?;
         (!found.is_made()).then(|| found.read.clone())
     }
@@ -102,20 +117,20 @@ impl<'r> Spans<'r> {
     /// The place of an address in the stream that `near` is of, when its
     /// own is a copy of that one ([`in_copy`]).
     pub(super) fn in_copy(&self, address: u64, near: u64) -> Option<u64> {
-        in_copy(&self.parsed.streams, address, near)
+        in_copy(self.run.streams, address, near)
     }
 
     /// The fields that a structure or an array holds itself.
     fn held_by(&self, at: At) -> impl Iterator<Item = At> {
-        let spans = &self.parsed.spans;
+        let spans = self.run.spans;
         let mut next = at as usize;
         let end = match self.span(at) {
-            Some(span) => next.saturating_add(span.inside as usize),
+            Some(span) => span.after(next - 1, spans.len()),
             None => spans.len(),
         };
         std::iter::from_fn(move || {
             let index = Some(next).filter(|index| *index < end)?;
-            next = index + 1 + spans.get(index)?.inside as usize;
+            next = spans.get(index)?.after(index, end);
             Some(index as At + 1)
         })
     }
@@ -175,6 +190,9 @@ impl Source for Spans<'_> {
             match self.field(at) {
                 Some(field) if field.instance == instance && field.name == name => {
                     return match field.reading {
+                        // An array has the elements that were read.
+                        Reading::Array => Ok(Some(at)),
+                        _ if self.is_open(at) => invalid(format!("`{name}`, which is being read")),
                         Reading::LeftOut(_) => invalid(format!("`{name}`, which was left out")),
                         // It is the structure that it stands for.
                         Reading::Same => match self.field_bytes(at).and_then(same) {

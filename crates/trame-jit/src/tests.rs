@@ -31,6 +31,7 @@ mod remainder;
 mod same;
 mod store;
 mod streams_handed;
+mod trees_handed;
 mod tried;
 mod unsigned;
 

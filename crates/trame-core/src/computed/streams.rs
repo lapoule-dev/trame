@@ -409,6 +409,9 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// The addresses of the stream of a structure that has one of its own.
     fn stream_range(&self, spans: &Spans, owner: At) -> Result<std::ops::Range<u64>, EvalError> {
+        if spans.is_open(owner) {
+            return unsupported("the size of a stream that is still read");
+        }
         let all = spans.range(owner);
         let held = self.structure(owner).held;
         let Some((extent, None)) =

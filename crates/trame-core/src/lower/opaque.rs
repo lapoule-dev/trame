@@ -34,9 +34,10 @@
 
 use crate::expr::Expr;
 use crate::model::Attr;
-use crate::plan::build::{field, skip, typed};
+use crate::plan::build::{field, set, skip, slot, typed};
 use crate::plan::{Given, MAX_ARGS, Num, Op};
 
+use super::lists_handed::TREE;
 use super::paths::{THERE, chain, there};
 use super::scope::Scope;
 use super::{Asked, Lowerer, Reading};
@@ -60,7 +61,8 @@ impl Lowerer<'_> {
     /// Whether this is a member of a type that nothing defines: it may not
     /// be there, whatever it is.
     pub(super) fn may_not_have(&self, (callee, member): &Asked) -> bool {
-        self.is_opaque(*callee) && of_there(member).is_none()
+        let place = matches!(member, Expr::Name(name) if name == TREE);
+        self.is_opaque(*callee) && of_there(member).is_none() && !place
     }
 
     /// A type that nothing defines, in the field `id`.
@@ -100,6 +102,9 @@ impl Lowerer<'_> {
             let place = gives.iter().position(|one| one == give)?;
             into[place]
         };
+        // Where its data is: the field that holds it is the last one that is
+        // recorded before it is read.
+        let place = kept(&Expr::Name(TREE.into()));
         let refused = |give: &&Expr| {
             let asked = (callee, (*give).clone());
             kept(give).and_then(|_| self.asks_outside(&asked))
@@ -113,7 +118,16 @@ impl Lowerer<'_> {
         let asked: Vec<_> = gives.iter().filter_map(both).collect();
         let found = self.field(scope, attr, Reading::Found);
         let name = self.nodes[callee].path.clone();
-        let read = typed(&name, given, asked, field(found, skip(Num::Left)));
+        let mut read = typed(&name, given, asked, field(found, skip(Num::Left)));
+        if let Some(place) = place {
+            // Nothing says so of one that is not read.
+            let here = scope.borrow();
+            read = Op::Seq(vec![
+                set(here, Num::Found + 1),
+                read,
+                set(place, slot(here)),
+            ]);
+        }
         self.fitted(scope, attr, id, before, read)
     }
 
@@ -121,7 +135,8 @@ impl Lowerer<'_> {
     pub(super) fn asks_outside(&self, asked: &Asked) -> Option<&'static str> {
         let (callee, value) = asked;
         let value = of_there(value).unwrap_or(value);
-        let by_names = !self.is_opaque(*callee) || names(value).is_some();
+        let place = matches!(value, Expr::Name(name) if name == TREE);
+        let by_names = !self.is_opaque(*callee) || names(value).is_some() || place;
         (!by_names).then_some("expr/more than members of a type that is not defined")
     }
 }

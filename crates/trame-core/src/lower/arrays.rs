@@ -718,6 +718,9 @@ impl<'a> Lowerer<'a> {
             scope.among.clear();
             let asked = self.asked_of(array.owner, array.field, member);
             let (callee, inside) = asked.expect("a type that was looked for");
+            if let Some(construct) = self.not_read_for(callee, &inside) {
+                return self.bad(scope, construct);
+            }
             if self.may_miss(&(callee, inside.clone())) {
                 let kept = scope.borrow();
                 members.push(((callee, there(inside.clone())), kept));
@@ -974,7 +977,7 @@ fn steady(one: &[Op], round: Option<usize>) -> Option<Num> {
     let mut left = vec![len];
     while let Some(part) = left.pop() {
         match part {
-            Num::Pos | Num::Left | Num::Peek(_) => return None,
+            Num::Pos | Num::Left | Num::Peek(_) | Num::Found => return None,
             Num::Slot(kept) if Some(*kept) == round => return None,
             Num::Const(_) | Num::Slot(_) => {}
             Num::Bin(_, a, b) => left.extend([&**a, &**b]),

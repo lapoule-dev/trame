@@ -61,9 +61,34 @@ pub struct Span {
     /// How many of the spans that follow are inside this one: the fields
     /// that were found while this one was read, however deep. Where a
     /// field starts and ends does not say it: an empty field at the end of
-    /// another may be inside it or after it.
+    /// another may be inside it or after it. While it is being read it is
+    /// [`Span::OPEN`].
     pub inside: u32,
 }
+
+impl Span {
+    /// What [`Span::inside`] is for a field that is still being read, whose
+    /// end is not known. No other has as much: a run records [`MAX_FIELDS`]
+    /// fields at most, those that hold others included.
+    pub const OPEN: u32 = u32::MAX;
+
+    /// Whether the field is still being read.
+    pub fn is_open(&self) -> bool {
+        self.inside == Span::OPEN
+    }
+
+    /// The place after the last field inside this one, which is at the place
+    /// `index`, when what holds it ends at `limit`. One that is still being
+    /// read holds all that was recorded since.
+    pub(crate) fn after(&self, index: usize, limit: usize) -> usize {
+        match self.is_open() {
+            true => limit,
+            false => (index + 1).saturating_add(self.inside as usize),
+        }
+    }
+}
+
+const _: () = assert!(MAX_FIELDS <= Span::OPEN as usize);
 
 /// What a plan found in an input that it matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +102,31 @@ pub struct Parsed {
     pub streams: Vec<Stream>,
 }
 
+/// What a run recorded: all of it, or what there is of it while it goes on.
+#[derive(Clone, Copy, Debug)]
+pub struct Recorded<'a> {
+    /// As [`Parsed::spans`].
+    pub spans: &'a [Span],
+    /// As [`Parsed::streams`].
+    pub streams: &'a [Stream],
+}
+
+impl<'a> Recorded<'a> {
+    /// As [`Parsed::bytes`].
+    pub fn bytes(&self, input: &'a [u8], span: &Span) -> Option<&'a [u8]> {
+        bytes_at(input, self.streams, span.start, span.end)
+    }
+}
+
 impl Parsed {
+    /// What the run recorded.
+    pub fn recorded(&self) -> Recorded<'_> {
+        Recorded {
+            spans: &self.spans,
+            streams: &self.streams,
+        }
+    }
+
     /// The bytes of a field found in `input`: those of the input, or of
     /// the stream the field is in. Nothing for a span that no run gives.
     pub fn bytes<'a>(&'a self, input: &'a [u8], span: &Span) -> Option<&'a [u8]> {
@@ -1172,6 +1221,7 @@ impl<W: Watch> Machine<'_, W> {
         at: Place,
     ) -> Step {
         let num = |value: &Num| self.num::<S, F>(value, slots, at);
+        let levels = MAX_DEPTH.saturating_sub(at.depth);
         let args: Vec<_>;
         let how = match decoder {
             Decoder::Xor(key) => How::Xor(num(key)),
@@ -1188,6 +1238,8 @@ impl<W: Watch> Machine<'_, W> {
                     functions: self.functions,
                     name,
                     args: &args,
+                    spans: &self.spans,
+                    levels,
                 }
             }
             Decoder::Type {
@@ -1201,7 +1253,8 @@ impl<W: Watch> Machine<'_, W> {
                     name,
                     args: &args,
                     asked,
-                    levels: MAX_DEPTH.saturating_sub(at.depth),
+                    spans: &self.spans,
+                    levels,
                 })
             }
         };
@@ -1375,7 +1428,7 @@ impl<W: Watch> Machine<'_, W> {
             start: at.pos as u64,
             end: at.pos as u64,
             field,
-            inside: 0,
+            inside: Span::OPEN,
         });
         self.watch.enter(field);
         let step = self.op::<S, F>(body, slots, at);
@@ -1505,6 +1558,7 @@ impl<W: Watch> Machine<'_, W> {
                 Some(byte) => i64::from(*byte),
                 None => -1,
             },
+            Num::Found => self.spans.len() as i64,
             Num::Bin(op, a, b) => op.apply(
                 self.num::<S, F>(a, slots, at),
                 self.num::<S, F>(b, slots, at),

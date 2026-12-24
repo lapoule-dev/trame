@@ -297,7 +297,7 @@ fn number(num: &mut Num, first: usize) {
             number(a, first);
             number(b, first);
         }
-        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) => {}
+        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) | Num::Found => {}
     }
 }
 

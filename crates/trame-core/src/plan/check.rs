@@ -262,7 +262,7 @@ fn handed(what: &str, name: &str, args: &[Given]) -> Result<(), String> {
             // deep as they hold one another.
             let not_held = |arg: &Given| match arg {
                 Given::Held { of, .. } => match of.lists {
-                    0 => !matches!(of.each, Each::Str | Each::Bytes | Each::Stream),
+                    0 => !matches!(of.each, Each::Str | Each::Bytes | Each::Stream | Each::Tree),
                     lists => lists > MAX_LISTS,
                 },
                 _ => false,
@@ -288,7 +288,7 @@ fn num(rule: &Rule, value: &Num, depth: usize, reach: &Reach) -> Result<(), Stri
     }
     deeper(&reach.numbers, depth);
     match value {
-        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) => Ok(()),
+        Num::Const(_) | Num::Pos | Num::Left | Num::Peek(_) | Num::Found => Ok(()),
         Num::Slot(index) if *index < rule.slots => Ok(()),
         Num::Slot(index) => Err(format!("slot {index} of {}", rule.slots)),
         Num::Bin(op, _, b) if op.takes_one() && **b != Num::Const(0) => {

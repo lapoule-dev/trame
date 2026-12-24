@@ -76,7 +76,7 @@ pub(crate) const LAYOUT: u32 = 9;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 10;
+pub(crate) const CODE: u32 = 11;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -170,11 +170,11 @@ pub(crate) mod decoding {
     /// The function that the `b` bytes at the address `a` of the memory of
     /// the process name: what `crate::function::written` wrote, which stands
     /// among the tables of the unit. The numbers it is handed are the first
-    /// of `given`, one for each argument.
+    /// of `given`, one or two for each argument, and one number more follows
+    /// them: how deep the run is.
     pub const FUNCTION: i64 = 5;
     /// As `FUNCTION`, what reads a type that is not in the plan: what
-    /// `crate::function::written_type` wrote. One number more follows those
-    /// of the arguments: how deep the run is. The address where what the
+    /// `crate::function::written_type` wrote. The address where what the
     /// type read ends is then left in the first place of `given`.
     pub const TYPE: i64 = 6;
     /// Nothing is decoded: the stream of the run that the position and the
@@ -262,7 +262,7 @@ const WIDE: i64 = 16;
 const _: () = assert!(WIDE as u64 == RUN_STEP);
 
 // The numbers that a function is handed, two for each argument at most and
-// for a type how deep the run is after them, and those that bytes are made
+// how deep the run is after them, and those that bytes are made
 // with, two for each piece and each change at most, have their places in
 // `given`.
 const _: () = assert!(2 * MAX_ARGS < MAX_SLOTS);
@@ -888,18 +888,13 @@ impl<'a, 'b> Emit<'a, 'b> {
                         (decoding::CODEC, number, zero)
                     }
                     Decoder::Function { name, args } => {
-                        let (address, len) = self.function(name, args, limit);
+                        let written = crate::function::written(name, args);
+                        let (address, len) = self.function(&written, args, inside, limit);
                         (decoding::FUNCTION, address, len)
                     }
                     Decoder::Type { name, args, asked } => {
-                        let count = self.leave_numbers(args.iter().flat_map(Given::nums), limit);
-                        let depth = self.b.ins().iadd_imm_s(self.depth, self.levels + inside);
-                        // A checked plan hands `MAX_ARGS` arguments at most,
-                        // of two numbers each at most.
-                        let place = GIVEN + 8 * count;
-                        self.b.ins().store(field(), depth, self.context, place);
                         let written = crate::function::written_type(name, args, asked);
-                        let (address, len) = self.constant(&written);
+                        let (address, len) = self.function(&written, args, inside, limit);
                         (decoding::TYPE, address, len)
                     }
                 };
@@ -957,6 +952,9 @@ impl<'a, 'b> Emit<'a, 'b> {
                 let index = self.word(record::field(self.calls.len(), self.fields[index]));
                 let index = self.b.ins().ireduce(types::I32, index);
                 self.b.ins().store(field(), index, span, SPAN_FIELD);
+                // The host may look at the span before the field ends.
+                let open = self.b.ins().iconst(types::I32, i64::from(Span::OPEN));
+                self.b.ins().store(field(), open, span, SPAN_INSIDE);
                 let more = self.b.ins().iadd_imm_s(count, 1);
                 self.b.ins().store(field(), more, self.context, SPAN_LEN);
                 self.op(body, limit, fail, inside);
@@ -1197,14 +1195,23 @@ impl<'a, 'b> Emit<'a, 'b> {
         (address, self.b.ins().iconst(I64, bytes.len() as i64))
     }
 
-    /// Leaves the numbers that a function is handed in the context, and
-    /// gives the address and the length of what names it and is constant,
-    /// among the tables of the unit.
-    fn function(&mut self, name: &str, args: &[Given], limit: Value) -> (Value, Value) {
+    /// Leaves the numbers that a function is handed in the context, then how
+    /// deep the run is, and gives the address and the length of what names it
+    /// and is constant, among the tables of the unit.
+    fn function(
+        &mut self,
+        written: &[u8],
+        args: &[Given],
+        inside: i64,
+        limit: Value,
+    ) -> (Value, Value) {
+        let count = self.leave_numbers(args.iter().flat_map(Given::nums), limit);
+        let depth = self.b.ins().iadd_imm_s(self.depth, self.levels + inside);
         // A checked plan hands `MAX_ARGS` arguments at most, of two numbers
         // each at most.
-        self.leave_numbers(args.iter().flat_map(Given::nums), limit);
-        self.constant(&crate::function::written(name, args))
+        let place = GIVEN + 8 * count;
+        self.b.ins().store(field(), depth, self.context, place);
+        self.constant(written)
     }
 
     /// The same for bytes to make.
@@ -1276,6 +1283,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             Num::Slot(slot) => self.b.use_var(self.slots[*slot]),
             Num::Pos => self.pos(),
             Num::Left => self.left(limit),
+            Num::Found => self.span_len(),
             Num::Peek(ahead) => {
                 let peeked = self.b.declare_var(I64);
                 let none = self.b.ins().iconst(I64, -1);

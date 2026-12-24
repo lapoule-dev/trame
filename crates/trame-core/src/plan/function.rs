@@ -41,13 +41,16 @@
 //! deep: one that needs much of it takes a thread of its own.
 
 use super::reader::TypeMaker;
-use super::stream::{Stream, bytes_at};
+use super::run::Recorded;
+use super::stream::bytes_at;
 use super::{Decoder, Num, Op, Plan, RUN_STEP};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+
+use crate::contents::Contents;
 
 /// The most arguments a function is handed.
 pub const MAX_ARGS: usize = 16;
@@ -91,6 +94,23 @@ pub enum Arg<'a> {
         bytes: &'a [u8],
         pos: u64,
     },
+    /// A structure, as its data: [`Contents::to_json`] of it is what the
+    /// data of the file has in its place.
+    ///
+    /// It is what was read when the function is called. A structure that was
+    /// read to its end has its instances, the computed ones too, but for
+    /// those that cannot be read or worked out, as in the data of a file. One
+    /// that is still being read (`_parent`, `_root`) has what was read of it
+    /// before: neither the field that the function is for, nor the structure
+    /// that this field is in, nor an instance that is read later. None of
+    /// its own computed instances is there, as what they name may not be
+    /// read yet. A function asks for nothing: Kaitai hands an object, and
+    /// reads an instance when it is asked of it.
+    ///
+    /// Putting it together takes steps of the run, more of them the more it
+    /// holds: a function that is handed all that was read, for each element
+    /// of a long array, ends the run.
+    Tree(Contents<'a>),
 }
 
 /// An argument of a function as a plan says it: numbers are worked out where
@@ -177,6 +197,11 @@ impl Given {
 /// first byte, how many bytes it has, and where it stands among them. The
 /// first number that says it is the address of that record, and the second
 /// is not looked at.
+///
+/// A structure is one more than its place ([`Num::Found`]), or 0 when it was
+/// not read, and then 0. An element of a list of structures may be said by
+/// the list instead: the address of a record of it, then how many elements
+/// there are from the one that is meant to that record, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     /// How many lists hold one another there: none for a string or bytes,
@@ -197,18 +222,20 @@ pub enum Each {
     Str,
     Bytes,
     Stream,
+    Tree,
 }
 
 impl Each {
     /// All of them. What is written of a plan says the place of one here: a
     /// new one goes last.
-    pub const ALL: [Each; 6] = [
+    pub const ALL: [Each; 7] = [
         Each::Int,
         Each::Bool,
         Each::Float,
         Each::Str,
         Each::Bytes,
         Each::Stream,
+        Each::Tree,
     ];
 }
 
@@ -227,106 +254,190 @@ pub enum Handed<'a> {
 /// Why something that a function was to be handed is not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unhanded {
-    /// It is not bytes of the run, or not a list that the run made.
+    /// It is not bytes of the run, nor a list that the run made, nor a
+    /// structure that it read.
     Nowhere,
     /// The bytes are not text in UTF-8.
     NotText,
+    /// The structure holds what has no value, as a text that its encoding
+    /// does not read.
+    NoValue,
+}
+
+/// A run as it is where a function is called.
+#[derive(Clone, Copy, Debug)]
+pub struct SoFar<'a> {
+    pub input: &'a [u8],
+    /// The fields and the streams there are. A field that is still being
+    /// read says so ([`Span::is_open`](super::Span::is_open)).
+    pub found: Recorded<'a>,
+    /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
+    pub levels: usize,
+}
+
+/// What gives the data of a structure while a file is read, for the
+/// functions that are handed one ([`Arg::Tree`]). A plan does not say what
+/// its fields are worth: whoever lowered it does
+/// ([`Shown`](crate::contents::Shown)).
+pub trait Trees: Send + Sync {
+    /// The data of the structure at a place ([`Num::Found`]), or why there
+    /// is none. What it takes is taken from the `steps` that are left:
+    /// nothing is given when they are too few.
+    fn tree<'a>(
+        &'a self,
+        run: SoFar<'a>,
+        at: u32,
+        steps: &mut u64,
+    ) -> Option<Result<Contents<'a>, Unhanded>>;
+}
+
+/// Why a function is not called with what it is to be handed.
+pub(super) enum Not {
+    /// No step is left.
+    Steps,
+    /// The argument at this place is not there.
+    There(usize, Unhanded),
+    /// It is a structure, and nothing was given that tells the data of one.
+    Told,
+}
+
+/// The same for one of them, whichever it is.
+enum NotOne {
+    Steps,
+    There(Unhanded),
+    Told,
+}
+
+impl From<Unhanded> for NotOne {
+    fn from(why: Unhanded) -> NotOne {
+        NotOne::There(why)
+    }
 }
 
 /// How many numbers a record is, and how many bytes they are.
 const WORDS: usize = 3;
 const RECORD: usize = WORDS * size_of::<i64>();
 
-/// What a function is handed, in a run over `input` that has these streams,
-/// or the place of the argument that is not there. A step is taken for each
-/// element of a list, and one for each [`RUN_STEP`] whole bytes of a string:
-/// nothing when there are fewer left.
+/// What a function is handed where a run calls it, or the place of the
+/// argument that is not there. A step is taken for each element of a list
+/// that is gone over, and one for each [`RUN_STEP`] whole bytes of a string;
+/// [`Trees`] says what a structure takes.
 pub(super) fn handed<'a>(
-    input: &'a [u8],
-    streams: &'a [Stream],
+    run: SoFar<'a>,
+    functions: &'a Functions,
     args: &[Handed<'a>],
     left: &mut u64,
-) -> Option<Result<Vec<Arg<'a>>, (usize, Unhanded)>> {
+) -> Result<Vec<Arg<'a>>, Not> {
+    let call = Call {
+        run,
+        trees: functions.trees.as_deref(),
+    };
     let mut found = Vec::with_capacity(args.len());
     for (place, arg) in args.iter().enumerate() {
-        let one = match arg {
-            Handed::Known(known) => Ok(known.clone()),
-            Handed::Held { of, at, len } => held(input, streams, *of, [*at, *len], left)?,
-        };
-        match one {
-            Ok(one) => found.push(one),
-            Err(why) => return Some(Err((place, why))),
-        }
+        found.push(match arg {
+            Handed::Known(known) => known.clone(),
+            Handed::Held { of, at, len } => {
+                let one = call.held(*of, [*at, *len], left);
+                one.map_err(|not| match not {
+                    NotOne::Steps => Not::Steps,
+                    NotOne::There(why) => Not::There(place, why),
+                    NotOne::Told => Not::Told,
+                })?
+            }
+        });
     }
-    Some(Ok(found))
+    Ok(found)
 }
 
-/// What stands at an address. It goes as deep as lists hold one another:
-/// [`MAX_LISTS`] for a checked plan.
-fn held<'a>(
-    input: &'a [u8],
-    streams: &'a [Stream],
-    of: Held,
-    [at, len]: [i64; 2],
-    left: &mut u64,
-) -> Option<Result<Arg<'a>, Unhanded>> {
-    // A number below zero is an address past every stream, and no bytes end
-    // before they start: both are nowhere.
-    let there =
-        |at: i64, len: i64| bytes_at(input, streams, at as u64, at.wrapping_add(len) as u64);
-    let record = |at: i64| {
-        let bytes = there(at, RECORD as i64)?;
+/// Takes steps, when there are as many left.
+fn take(left: &mut u64, steps: u64) -> Result<(), NotOne> {
+    *left = left.checked_sub(steps).ok_or(NotOne::Steps)?;
+    Ok(())
+}
+
+/// Where a function is called, as what it is handed is looked for.
+struct Call<'a> {
+    run: SoFar<'a>,
+    trees: Option<&'a dyn Trees>,
+}
+
+impl<'a> Call<'a> {
+    /// So many bytes from an address.
+    fn there(&self, at: i64, len: i64) -> Result<&'a [u8], Unhanded> {
+        // A number below zero is an address past every stream, and no bytes
+        // end before they start: both are nowhere.
+        let SoFar { input, found, .. } = self.run;
+        let end = at.wrapping_add(len) as u64;
+        bytes_at(input, found.streams, at as u64, end).ok_or(Unhanded::Nowhere)
+    }
+
+    /// The numbers of the record at an address.
+    fn record(&self, at: i64) -> Result<[i64; WORDS], Unhanded> {
+        let bytes = self.there(at, RECORD as i64)?;
         let mut words = [0; WORDS];
         for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
             *word = i64::from_le_bytes(*bytes);
         }
-        Some(words)
-    };
-    let Some(inside) = of.lists.checked_sub(1) else {
-        let one = match (of.each, there(at, len)) {
-            (Each::Int, _) => Ok(Arg::Int(at)),
-            (Each::Bool, _) => Ok(Arg::Bool(at != 0)),
-            (Each::Float, _) => Ok(Arg::Float(f64::from_bits(at as u64))),
-            (Each::Str | Each::Bytes, None) => Err(Unhanded::Nowhere),
-            (Each::Bytes, Some(bytes)) => Ok(Arg::Bytes(bytes)),
-            (Each::Stream, _) => {
-                let stream = record(at).and_then(|[start, size, pos]| {
-                    let bytes = there(start, size)?;
-                    let pos = pos as u64;
-                    Some(Arg::Stream { bytes, pos })
-                });
-                stream.ok_or(Unhanded::Nowhere)
-            }
-            (Each::Str, Some(bytes)) => {
-                *left = left.checked_sub(bytes.len() as u64 / RUN_STEP)?;
-                let text = str::from_utf8(bytes);
-                text.map(Arg::Str).map_err(|_| Unhanded::NotText)
-            }
-        };
-        return Some(one);
-    };
-    let Ok(len) = u64::try_from(len) else {
-        return Some(Err(Unhanded::Nowhere));
-    };
-    let of = Held {
-        lists: inside,
-        ..of
-    };
-    // From the last record to the first.
-    let (mut items, mut last) = (Vec::new(), at);
-    for _ in 0..len {
-        *left = left.checked_sub(1)?;
-        let Some([before, one, more]) = record(last) else {
-            return Some(Err(Unhanded::Nowhere));
-        };
-        match held(input, streams, of, [one, more], left)? {
-            Ok(item) => items.push(item),
-            Err(why) => return Some(Err(why)),
-        }
-        last = before;
+        Ok(words)
     }
-    items.reverse();
-    Some(Ok(Arg::List(items)))
+
+    /// What two numbers say. It goes as deep as lists hold one another:
+    /// [`MAX_LISTS`] for a checked plan.
+    fn held(&self, of: Held, [at, len]: [i64; 2], left: &mut u64) -> Result<Arg<'a>, NotOne> {
+        let Some(inside) = of.lists.checked_sub(1) else {
+            return Ok(match of.each {
+                Each::Int => Arg::Int(at),
+                Each::Bool => Arg::Bool(at != 0),
+                Each::Float => Arg::Float(f64::from_bits(at as u64)),
+                Each::Bytes => Arg::Bytes(self.there(at, len)?),
+                Each::Str => {
+                    let bytes = self.there(at, len)?;
+                    take(left, bytes.len() as u64 / RUN_STEP)?;
+                    Arg::Str(str::from_utf8(bytes).map_err(|_| Unhanded::NotText)?)
+                }
+                Each::Stream => {
+                    let [start, size, pos] = self.record(at)?;
+                    let bytes = self.there(start, size)?;
+                    let pos = pos as u64;
+                    Arg::Stream { bytes, pos }
+                }
+                Each::Tree => Arg::Tree(self.tree([at, len], left)?),
+            });
+        };
+        let len = u64::try_from(len).map_err(|_| Unhanded::Nowhere)?;
+        let of = Held {
+            lists: inside,
+            ..of
+        };
+        // From the last record to the first.
+        let (mut items, mut last) = (Vec::new(), at);
+        for _ in 0..len {
+            take(left, 1)?;
+            let [before, one, more] = self.record(last)?;
+            items.push(self.held(of, [one, more], left)?);
+            last = before;
+        }
+        items.reverse();
+        Ok(Arg::List(items))
+    }
+
+    fn tree(&self, [mut at, mut len]: [i64; 2], left: &mut u64) -> Result<Contents<'a>, NotOne> {
+        // An element of a list, which may be one of another. Each record
+        // that is gone over takes a step.
+        while len != 0 {
+            take(left, 1)?;
+            let [before, one, more] = self.record(at)?;
+            (at, len) = match len {
+                1 => (one, more),
+                _ => (before, len - 1),
+            };
+        }
+        let place = at.checked_sub(1).and_then(|at| u32::try_from(at).ok());
+        let place = place.ok_or(Unhanded::Nowhere)?;
+        let trees = self.trees.ok_or(NotOne::Told)?;
+        let tree = trees.tree(self.run, place, left).ok_or(NotOne::Steps)?;
+        Ok(tree?)
+    }
 }
 
 /// The place, among `count` constants, of the one that a number chooses:
@@ -347,6 +458,7 @@ type Maker = dyn Fn(&[Arg<'_>]) -> Result<Box<dyn Function>, String> + Send + Sy
 pub struct Functions {
     makers: BTreeMap<String, Arc<Maker>>,
     pub(super) types: BTreeMap<String, Arc<TypeMaker>>,
+    trees: Option<Arc<dyn Trees>>,
 }
 
 impl fmt::Debug for Functions {
@@ -363,7 +475,15 @@ impl Functions {
         Functions {
             makers: BTreeMap::new(),
             types: BTreeMap::new(),
+            trees: None,
         }
+    }
+
+    /// These, with what gives the data of the structures that they are
+    /// handed, for one plan: [`Plan::hands_trees`] says whether it takes it.
+    pub fn telling(mut self, trees: Arc<dyn Trees>) -> Functions {
+        self.trees = Some(trees);
+        self
     }
 
     /// These, and one more, by the name `process` gives it, dots included:
@@ -432,6 +552,10 @@ pub enum Broken {
     NotGiven(String),
     /// The engine was given nothing that reads the type of that name.
     TypeNotGiven(String),
+    /// The function of that name, or what reads the type of that name, is
+    /// handed a structure, and the engine was given nothing that gives the
+    /// data of one ([`Functions::telling`]).
+    NotTold(String),
     /// It panicked, saying this.
     Panicked { name: String, said: String },
     /// What reads the type of that name gave up, for this reason: it says
@@ -446,6 +570,10 @@ impl fmt::Display for Broken {
             Broken::TypeNotGiven(name) => {
                 write!(f, "nothing that reads the type `{name}` was given")
             }
+            Broken::NotTold(name) => write!(
+                f,
+                "`{name}` is handed a structure, and nothing was given that tells its data"
+            ),
             Broken::GaveUp { name, why } => {
                 write!(f, "reading the type `{name}` was given up: {why}")
             }
@@ -487,6 +615,22 @@ impl Plan {
             Decoder::Type { name, .. } => Some(name),
             _ => None,
         })
+    }
+
+    /// Whether a function, or what reads a type, is handed a structure. Such
+    /// a plan is run with all its fields, and with what gives the data that
+    /// they are ([`Functions::telling`]).
+    pub fn hands_trees(&self) -> bool {
+        fn is_tree(arg: &Given) -> bool {
+            matches!(arg, Given::Held { of, .. } if of.each == Each::Tree)
+        }
+        let handed = self.called(|decoder| match decoder {
+            Decoder::Function { name, args } | Decoder::Type { name, args, .. } => {
+                args.iter().any(is_tree).then_some(name)
+            }
+            _ => None,
+        });
+        !handed.is_empty()
     }
 
     fn called<'a>(&'a self, names: Names<'a>) -> Vec<Called<'a>> {

@@ -1,5 +1,5 @@
 //! What a function is handed that is more than a number: bytes, a string,
-//! a stream, or a list, of numbers, of those, or of other lists.
+//! a stream, a structure, or a list, of numbers, of those, or of other lists.
 //!
 //! What an expression is, Kaitai tells from the description alone, and so
 //! does this module ([`Held`]): from where the function is named, through
@@ -18,6 +18,9 @@
 //!   that is one. What says where it stands says so here (`_io.pos`), and is
 //!   refused where that is.
 //!
+//! - A structure is one whatever its type: a field, an element of an array, a
+//!   parameter, `_parent`, `_root`, and a computed instance that is one.
+//!
 //! A plan has no list. What it hands is a chain of records that it makes
 //! ([`Op::Make`]), one for each element, each saying where the one before is:
 //!
@@ -30,9 +33,26 @@
 //!   that structure, as its size is.
 //! - A stream is a record made where the function is named: where it starts,
 //!   how many bytes it has, and where it stands.
+//! - A structure is its place among the fields that the run recorded
+//!   ([`TREE`]), which only the rule that reads it knows, where it starts:
+//!   it is asked of that rule as any other value of the structure is. The
+//!   place is 0 for one that was not read. The data is put together where
+//!   the function is called ([`Trees`](crate::plan::Trees)).
+//! - An element of an array of structures is one of the chain of that array,
+//!   counted from the last: nothing reads it again.
+//!
+//! What was recorded by a rule that reads ahead is dropped once it has, and
+//! so is what an element that is read again recorded: no place that such a
+//! rule gives back is of use. A structure that is read later than it is named,
+//! and one inside an element that is not the last one read, are refused by
+//! name. So is a value that a structure which hands others would be read
+//! again for: what the function is handed then is not what it was the first
+//! time.
 //!
 //! While an array is read, a function is handed the elements that were read
 //! before: Kaitai adds each to the array as it is read.
+
+use std::collections::BTreeSet;
 
 use crate::encoding::Encoding;
 use crate::expr::{self, Expr};
@@ -48,13 +68,15 @@ use super::compared::MAX_PIECES;
 use super::fields::{named_as, sort};
 use super::floats::{Nature, worked};
 use super::functions::LEVELS;
+use super::later::IN_THE_END;
 use super::names::Found;
 use super::once::either;
-use super::paths::PAST_START;
+use super::paths::{PAST_START, THERE, chain};
 use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::{computed, under};
 use super::strings::Measure;
+use super::text::read;
 use super::unsigned::{read_unsigned, signs_apart};
 use super::values::{Place, Sort, nowhere, read_in};
 
@@ -66,6 +88,11 @@ pub(super) const HANDED: &str = "where it is handed";
 /// handed as the nearest float.
 pub(super) const AS_FLOATS: &str = "where it is handed as floats";
 
+/// The member of a structure that is one more than its place among the
+/// fields that the run recorded, or 0 when it was not read. No description
+/// can write it.
+pub(super) const TREE: &str = "what is read of it";
+
 /// How many expressions are looked at to say what one is, the items of
 /// lists and what computed instances stand for included.
 const LOOKS: usize = 1 << 14;
@@ -76,8 +103,16 @@ const DEEP: &str = "a list inside more others than a plan hands";
 const EITHER: &str = "bytes or a string";
 const EMPTY: &str = "an empty list";
 const SEVERAL: &str = "of several sorts";
-const STRUCTURE: &str = "a structure";
-const STRUCTURES: &str = "an array of structures";
+/// A list whose items are something else than what a plan hands.
+const UNSAID: &str = "a list of what is not said";
+
+/// A structure whose rule has given its place back when nothing recorded is
+/// at that place any more.
+const DROPPED: &str = "expr/a structure that is read later or read again, handed";
+
+/// What a function made of the data of another structure is asked of an
+/// element that is read again, or of a structure that reads itself ahead.
+const HANDS: &str = "expr/a value of what hands a structure to a function, read ahead or again";
 
 /// What may still be looked at to say what an expression is.
 struct Looks {
@@ -113,6 +148,12 @@ const NUMBER: Held = Held {
 const STREAM: Held = Held {
     lists: 0,
     each: Each::Stream,
+};
+
+/// A structure.
+const STRUCTURE: Held = Held {
+    lists: 0,
+    each: Each::Tree,
 };
 
 /// What one value or the other is, or the reason why they are nothing that
@@ -155,6 +196,8 @@ fn read_by<'a>(ty: &'a Type, name: &str) -> Option<&'a Attr> {
 /// nowhere has less than no element.
 fn numbers(of: Held, (start, size): Place) -> (Num, Num) {
     match of.lists {
+        // A structure is where it is.
+        0 if of.each == Each::Tree => (start, size),
         0 => (start - 1, size),
         // Every bit of a number below zero, whatever the size is.
         _ => (start.clone(), size | (num(0) - start.is(0))),
@@ -220,11 +263,11 @@ impl Lowerer<'_> {
         match self.sort_in_type(ty, expr) {
             Sort::Bytes => return one(Each::Bytes),
             Sort::Text => return one(Each::Str),
-            Sort::Structure(_) => return Err(STRUCTURE),
+            Sort::Structure(_) => return Ok(STRUCTURE),
             Sort::Many(of) => match *of {
                 Sort::Bytes => return many(Each::Bytes),
                 Sort::Text => return many(Each::Str),
-                Sort::Structure(_) => return Err(STRUCTURES),
+                Sort::Structure(_) => return many(Each::Tree),
                 Sort::Many(_) | Sort::Other => array = true,
             },
             Sort::Other => {}
@@ -235,7 +278,11 @@ impl Lowerer<'_> {
             _ => {}
         }
         if self.is_any(ty, expr) {
-            return Err(if array { STRUCTURES } else { STRUCTURE });
+            return if array {
+                many(Each::Tree)
+            } else {
+                Ok(STRUCTURE)
+            };
         }
         let condition = match array {
             true => self.condition_in(ty, expr, LEVELS),
@@ -248,6 +295,11 @@ impl Lowerer<'_> {
     /// Whether a name is that of a structure of a type that is not said, or
     /// chosen as the file is read, or of an array of those.
     fn is_any(&self, ty: usize, expr: &Expr) -> bool {
+        // What holds a type that several read, or the structure of that.
+        let above = |name: &&str| matches!(*name, "_parent" | "_root");
+        if chain(expr).is_some_and(|names| names.iter().all(above)) {
+            return true;
+        }
         let Expr::Name(name) = expr else {
             return false;
         };
@@ -280,10 +332,7 @@ impl Lowerer<'_> {
         };
         let mut all = None;
         for item in items {
-            let one = match self.looked_as(ty, item, looks) {
-                Err(STRUCTURE) => return Err(STRUCTURES),
-                one => one?,
-            };
+            let one = self.looked_as(ty, item, looks)?;
             all = Some(all.map_or(Ok(one), |all| alike(all, one))?);
         }
         if bytes {
@@ -317,9 +366,12 @@ impl Lowerer<'_> {
             Cast::Other(of) => match of.as_str() {
                 "a string" => Each::Str,
                 "bytes" => Each::Bytes,
-                _ => return Err(STRUCTURES),
+                "struct" => Each::Tree,
+                "io" => Each::Stream,
+                _ => return Err(UNSAID),
             },
-            _ => return Err(STRUCTURES),
+            Cast::Type(_) => Each::Tree,
+            _ => return Err(UNSAID),
         };
         Ok(Held { lists: 0, each })
     }
@@ -336,7 +388,6 @@ impl Lowerer<'_> {
                 lists: lists - 1,
                 each,
             }),
-            Err(STRUCTURES) => Err(STRUCTURE),
             Err(why) => Err(why),
         }
     }
@@ -514,6 +565,9 @@ impl Lowerer<'_> {
         if let Some(place) = self.item_stands(scope, expr, of) {
             return place;
         }
+        if of == STRUCTURE {
+            return self.tree_stands(scope, expr);
+        }
         let floats = self.held_as(scope.ty, expr) != Ok(of);
         let size = Expr::Member(Box::new(expr.clone()), "size".into());
         if let Some(Found::Array(array @ Array { of: None, .. })) = self.find(scope, expr) {
@@ -528,6 +582,139 @@ impl Lowerer<'_> {
         let there = start.clone().is_not(0);
         let size = self.only_when(scope, &there, |own, scope| own.num(scope, &size));
         (start, once(scope, size))
+    }
+
+    /// Where a structure is that no list written out has: its place, or the
+    /// chain of the array that it is an element of and how far it is from
+    /// the end of it.
+    fn tree_stands(&mut self, scope: &mut Scope, expr: &Expr) -> Place {
+        let first = Expr::Int(0);
+        let (array, index) = match expr {
+            // It is the same data whatever it is seen as.
+            Expr::Cast(of, _) => return self.placed_as(scope, of, STRUCTURE),
+            Expr::Index(array, index) => (array, Some(&**index)),
+            Expr::Member(array, name) if self.structure_named(scope.ty, array).is_none() => {
+                match name.as_str() {
+                    "first" => (array, Some(&first)),
+                    "last" => (array, None),
+                    _ => {
+                        return (
+                            self.bad(scope, format!("expr/array: {name} of structures")),
+                            num(0),
+                        );
+                    }
+                }
+            }
+            _ => {
+                let place = Expr::Member(Box::new(expr.clone()), TREE.into());
+                return (self.num(scope, &place), num(0));
+            }
+        };
+        let of = Held {
+            lists: 1,
+            ..STRUCTURE
+        };
+        let (last, size) = self.placed_as(scope, array, of);
+        let index = index.map(|index| self.num(scope, index));
+        let index = index.unwrap_or(size.clone() - 1);
+        let index = once(scope, index);
+        let there = num(0).at_most(index.clone()) & index.clone().below(size.clone());
+        let there = once(scope, there & last.clone().is_not(0));
+        (last * there.clone(), (size - index) * there)
+    }
+
+    /// The place of the structure that a field of this type reads, which is
+    /// of one of several types: that of the type it was read as.
+    pub(super) fn chosen_place(&mut self, scope: &mut Scope, field: usize) -> Num {
+        let What::Switch(choice) = &self.attr_at(scope.ty, field).what else {
+            unreachable!("a field of several types");
+        };
+        let types = choice.cases.iter().map(|(_, what)| what);
+        let types: BTreeSet<_> = types
+            .filter_map(|what| self.type_of(scope.ty, what))
+            .collect();
+        self.changed |= self.told_apart.insert((scope.ty, field));
+        let kind = slot(scope.kind(field));
+        let mut place = num(0);
+        for ty in types {
+            if !self.spend(&scope.at, 1) {
+                break;
+            }
+            let code = self.code(scope.ty, field, ty).expect("the type of a case");
+            let one = self.kept_of(scope, field, (ty, Expr::Name(TREE.into())));
+            place = once(scope, place + one * kind.clone().is(code));
+        }
+        place
+    }
+
+    /// The place of the structure that the rule being written reads. Asking
+    /// for it is what makes the rule keep it, the next time everything is
+    /// written: it is known where the rule starts.
+    pub(super) fn own_place(&mut self, scope: &mut Scope) -> Num {
+        let kept = (scope.ty, TREE.to_string());
+        self.changed |= self.kept.insert(kept);
+        slot(scope.hold(Some(&TREE.to_string())))
+    }
+
+    /// Keeps that place, in a rule that is asked for it, before all that it
+    /// reads.
+    pub(super) fn own_place_kept(&mut self, scope: &mut Scope, body: Op) -> Op {
+        match self.kept.contains(&(scope.ty, TREE.to_string())) {
+            true => {
+                let kept = scope.hold(Some(&TREE.to_string()));
+                Op::Seq(vec![set(kept, Num::Found + 1), body])
+            }
+            false => body,
+        }
+    }
+
+    /// Whether a value of a type is where structures are.
+    fn is_place(&mut self, ty: usize, value: &Expr) -> bool {
+        match value {
+            Expr::Name(name) => name == TREE,
+            Expr::Member(_, name) if name == TREE => true,
+            Expr::Member(of, name) if name == HANDED => self
+                .held_as(ty, of)
+                .is_ok_and(|held| held.each == Each::Tree),
+            Expr::Member(of, name) if matches!(name.as_str(), THERE | IN_THE_END) => {
+                self.is_place(ty, of)
+            }
+            _ => false,
+        }
+    }
+
+    /// Why a value of a type cannot be had by reading that type for its
+    /// values alone, when that is for what a function is handed.
+    pub(super) fn not_read_for(&mut self, ty: usize, value: &Expr) -> Option<&'static str> {
+        if self.is_place(ty, value) {
+            return Some(DROPPED);
+        }
+        self.hands_structures(ty).then_some(HANDS)
+    }
+
+    /// Whether a type hands a structure to a function, or reads one that
+    /// does, as far as was seen.
+    fn hands_structures(&self, ty: usize) -> bool {
+        if self.hand.is_empty() {
+            return false;
+        }
+        let (mut left, mut seen) = (vec![ty], BTreeSet::from([ty]));
+        while let Some(ty) = left.pop() {
+            if self.hand.contains(&ty) {
+                return true;
+            }
+            for (what, _) in read(self.nodes[ty].ty) {
+                left.extend(self.structure_of(ty, what).filter(|ty| seen.insert(*ty)));
+            }
+        }
+        false
+    }
+
+    /// Notes that a type hands a structure to a function, or several.
+    pub(super) fn hands_trees(&mut self, ty: usize, of: Held) {
+        if of.each == Each::Tree {
+            self.changed |= self.hand.insert(ty);
+        }
     }
 
     /// Where an item of a list of lists is. Nothing for anything else.
@@ -576,8 +763,8 @@ impl Lowerer<'_> {
         let held = self.looked_as(scope.ty, item, &mut looks);
         self.spend(&scope.at, LOOKS - looks.left);
         match held {
-            Ok(held) => held.lists > 0,
-            Err(is) => matches!(is, STRUCTURE | STRUCTURES | DEEP),
+            Ok(held) => held.lists > 0 || held.each == Each::Tree,
+            Err(is) => matches!(is, UNSAID | DEEP),
         }
     }
 
@@ -627,10 +814,11 @@ impl Lowerer<'_> {
             _ if let Some(items) = self.listed(scope, list) => self.build(scope, &items, None),
             // Of another structure, or an element of a list of lists.
             _ if self.is_made(scope.ty, list) => match self.held_as(scope.ty, list) {
-                Ok(of) => {
+                Ok(of) if of.each != Each::Tree => {
                     self.placed_as(scope, list, of);
                 }
-                Err(_) => self.elements_there(scope, list),
+                // Structures are where they were read: only that they are is asked.
+                _ => self.elements_there(scope, list),
             },
             _ => self.elements_there(scope, list),
         }
@@ -751,13 +939,19 @@ impl Lowerer<'_> {
                 None => self.bad(scope, NOT_YET),
             };
         }
-        if let Some("bytes" | "a string") = sort(&attr.what) {
-            for measure in [Measure::Start, Measure::Size] {
-                self.asked_here(scope, array.field, measure);
+        match sort(&attr.what) {
+            Some("bytes" | "a string") => {
+                for measure in [Measure::Start, Measure::Size] {
+                    self.asked_here(scope, array.field, measure);
+                }
             }
-        } else {
-            let element = self.name_at(array.owner, array.field).to_string();
-            self.changed |= self.kept.insert((scope.ty, element));
+            Some("a structure") => {
+                self.given_as(scope, array.field, Expr::Name(TREE.into()));
+            }
+            _ => {
+                let element = self.name_at(array.owner, array.field).to_string();
+                self.changed |= self.kept.insert((scope.ty, element));
+            }
         }
         // The slot is known before the array fills it: an element may ask.
         let kept_as = kept_as(array.field, floats);
@@ -819,6 +1013,10 @@ impl Lowerer<'_> {
         let place = scope.place();
         let element = match (value, named_as(&self.attr_at(scope.ty, place).what)) {
             (Some(value), _) => (slot(value), num(0)),
+            (None, what) if sort(what) == Some("a structure") => {
+                let kept = self.given_as(scope, place, Expr::Name(TREE.into()));
+                (kept, num(0))
+            }
             (None, What::Magic(fixed)) => {
                 let size = fixed.len() as i64;
                 (Num::Pos - size, num(size))

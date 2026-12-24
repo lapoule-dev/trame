@@ -297,6 +297,11 @@ pub fn peek(ahead: u32) -> Num {
     Num::Peek(ahead)
 }
 
+/// How many fields were recorded so far: [`Num::Found`].
+pub fn found() -> Num {
+    Num::Found
+}
+
 impl From<i64> for Num {
     fn from(value: i64) -> Num {
         Num::Const(value)
