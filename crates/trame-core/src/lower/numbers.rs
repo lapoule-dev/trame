@@ -14,6 +14,7 @@ use super::instances::circular;
 use super::names::Found;
 use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
+use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
 use super::refusals::{NEVER, NOT_YET};
 use super::scope::{It, Scope};
 use super::sides::spread;
@@ -333,6 +334,9 @@ impl Lowerer<'_> {
         if let Some(either) = spread(whole) {
             return self.num(scope, &either);
         }
+        if name == AS_FIRST_ASKED {
+            return self.bad(scope, WHOLE_MOVES);
+        }
         // A size is known without reading: nothing is asked of any rule.
         if name == "_sizeof" {
             let bits = self.bits_of(scope.ty, base);
@@ -461,6 +465,10 @@ impl Lowerer<'_> {
             {
                 if let Some(construct) = circular(&scope.expanding, first) {
                     return self.bad(scope, construct);
+                }
+                // It is the one it was where it was first asked for.
+                if says_where(value) {
+                    return self.bad(scope, WHOLE_MOVES);
                 }
                 let member = |base, name: &&str| Expr::Member(Box::new(base), name.to_string());
                 let written = rest.iter().fold(value.clone(), member);
