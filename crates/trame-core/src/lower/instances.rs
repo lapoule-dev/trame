@@ -582,8 +582,36 @@ pub(super) fn moved(op: &Op) -> bool {
         }
         Op::Let { value, .. } | Op::Check(value) => moves(value),
         Op::Make { make, .. } => make.nums().any(moves),
+        // What goes nowhere, so that a failure in it is caught there: what
+        // is in it says where that reads.
+        Op::At { pos, end, body } if goes_nowhere(pos, end) => reads_there(body),
         Op::At { pos, end, .. } => moves(pos) || moves(end),
         _ => false,
+    }
+}
+
+/// Whether what is read from one address to another is read where the plan
+/// stands, in the same view.
+fn goes_nowhere(pos: &Num, end: &Num) -> bool {
+    *pos == Num::Pos && !moves(end)
+}
+
+/// Whether an operation reads what stands where it is, or works out a
+/// number that changes as the plan reads on.
+fn reads_there(op: &Op) -> bool {
+    match op {
+        Op::Seq(items) | Op::Choice(items) => items.iter().any(reads_there),
+        Op::Tried { ways, past } => ways.iter().chain(past.iter()).any(reads_there),
+        Op::Ahead(body) | Op::Also(body) | Op::Not(body) => reads_there(body),
+        // One that covers no byte, and says that an instance was left out.
+        Op::Field { body, .. } => reads_there(body),
+        Op::Switch { on, cases, default } => {
+            moves(on)
+                || cases.iter().any(|case| reads_there(&case.body))
+                || default.iter().any(|body| reads_there(body))
+        }
+        Op::Let { .. } | Op::Check(_) | Op::Make { .. } | Op::At { .. } => moved(op),
+        _ => true,
     }
 }
 
@@ -672,5 +700,25 @@ mod tests {
         for may_check in [false, true] {
             assert!(!fills(&made(decimal(1)), may_check));
         }
+    }
+
+    /// What goes nowhere, to catch what fails in it, is moved by what it
+    /// reads there, and not by what it reads at a place of its own.
+    #[test]
+    fn what_goes_nowhere_is_moved_by_what_it_reads() {
+        let at = |pos, end, body| Op::At {
+            pos,
+            end,
+            body: Box::new(body),
+        };
+        let here = |body| at(Num::Pos, slot(0), body);
+        let byte = || Op::Skip(num(1));
+        assert!(!moved(&here(at(slot(1), slot(0), byte()))));
+        assert!(!moved(&here(seq([]))));
+        assert!(moved(&here(byte())));
+        assert!(moved(&here(seq([at(slot(1), slot(0), byte()), byte()]))));
+        assert!(moved(&here(at(Num::Pos + 1, slot(0), byte()))));
+        // It fails where fewer bytes than those are left.
+        assert!(moved(&at(Num::Pos, Num::Pos + 4, seq([]))));
     }
 }
