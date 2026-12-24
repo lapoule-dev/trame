@@ -1333,3 +1333,19 @@ const HANDED_FLOATS: &str = "types: {t: {params: [{id: l, type: 'f8[]'}], seq: [
      {id: i, size: '(l.min * 2).to_i'}, \
      {id: j, size: '((l.first + l.last) / 4 * 2).to_i'}, \
      {id: m, size: '(l[0] / 2 * 2).to_i'}]}}\n";
+
+/// A list is of floats when one of its elements is one: an integer beside
+/// it is handed as a float, by whatever name it is asked for.
+#[test]
+fn an_integer_among_floats_is_handed_as_one() {
+    let input: Vec<u8> = [3].into_iter().chain(1..=30).collect();
+    for list in ["[k, 1.5, 3]", "[3, k / 2.0, k]", "[k, k * 0.5, 3.0]"] {
+        let fields = ["id: k, type: u1", &format!("id: g, type: 't({list})'")];
+        let expected = r#"{"k":3,"g":{"h":"010203","i":"040506","j":"070809","m":"0a0b0c"}}"#;
+        assert_eq!(
+            read(&with(&fields, HANDED_FLOATS), &input),
+            expected,
+            "{list}"
+        );
+    }
+}

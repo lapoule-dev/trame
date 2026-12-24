@@ -1998,6 +1998,13 @@ const WHOLES: &[Whole] = &[
   half: {value: either / 2}\n",
         given: ("half", "0.5"),
     },
+    Whole {
+        name: "integer in a list of floats that is handed",
+        seq: "  - {id: z, type: 'lf([n, 0.5])'}\n",
+        types: "  lf: {params: [{id: l, type: 'f8[]'}], seq: [{id: a, type: u1, if: 'l[0] / 4 == 0.5'}]}\n",
+        instances: "",
+        given: ("z", r#"{"a":122}"#),
+    },
 ];
 
 /// An encoding, bytes in it, and their text.

@@ -310,6 +310,8 @@ impl Lowerer<'_> {
             }
             _ => (false, key, expr),
         };
+        let among_floats = self.among_floats(scope, (ty, key), expr);
+        let expr = among_floats.as_ref().unwrap_or(expr);
         self.handed_as(scope, (ty, key), expr);
         // One worked out only where the rule is read for good is no value
         // for what is always handed, and one asked for later says nothing

@@ -266,7 +266,17 @@ fn writes_float(expr: &Expr) -> bool {
 
 /// Whether a parameter is a float.
 fn takes_float(param: &Param) -> bool {
-    matches!(&param.ty, Some(ValueType::Number(number))
+    param.ty.as_ref().is_some_and(is_float)
+}
+
+/// Whether a parameter is a list of floats.
+fn takes_floats(param: &Param) -> bool {
+    matches!(&param.ty, Some(ValueType::Array(of)) if is_float(of))
+}
+
+/// Whether what is passed is a float.
+fn is_float(ty: &ValueType) -> bool {
+    matches!(ty, ValueType::Number(number)
         if sort(&What::Number(*number)) == Some("a float"))
 }
 
@@ -320,7 +330,9 @@ impl Lowerer<'_> {
         };
         let any = self.nodes.iter().any(|node| {
             let ty = node.ty;
-            ty.params.iter().any(takes_float)
+            ty.params
+                .iter()
+                .any(|param| takes_float(param) || takes_floats(param))
                 || ty.seq.iter().any(|attr| reads_float(&attr.what))
                 || ty.instances.iter().any(read)
         });
@@ -661,6 +673,29 @@ impl Lowerer<'_> {
             true => self.real(scope, arg),
             false => self.held_in(scope, arg, held_by(param.ty.as_ref())),
         }
+    }
+
+    /// An integer that a list of floats has, handed as `key` for the type
+    /// `ty`, as the nearest float: a list is of floats when one of its
+    /// elements is one. Nothing for anything else.
+    pub(super) fn among_floats(
+        &mut self,
+        scope: &Scope,
+        (ty, key): (usize, &Expr),
+        written: &Expr,
+    ) -> Option<Expr> {
+        let element = match key {
+            Expr::Index(..) => true,
+            Expr::Member(_, name) => matches!(name.as_str(), "first" | "last"),
+            _ => false,
+        };
+        if !element || !self.any_float() || self.nature_in(ty, key) != Nature::Float {
+            return None;
+        }
+        let said = self.written(written).clone();
+        let whole = matches!(self.nature_here(scope, &said), Nature::Integer(_));
+        let one = || Box::new(Expr::Float(1.0));
+        whole.then(|| Expr::Binary(BinOp::Mul, Box::new(said), one()))
     }
 
     /// Refuses a value that is handed as what whoever takes it does not
