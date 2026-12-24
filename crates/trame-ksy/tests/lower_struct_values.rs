@@ -913,11 +913,18 @@ fn the_stream_of_a_structure_with_no_bytes_of_its_own_is_that_of_its_holder() {
 }
 
 #[test]
+fn the_stream_of_an_element_is_asked_as_that_of_a_structure() {
+    // Three bytes read of three.
+    assert_eq!(stood("xs[0]._io.pos"), r#""616263""#);
+    assert_eq!(stood("xs.last._io.eof ? 1 : 2"), r#""61""#);
+}
+
+#[test]
 fn where_a_stream_stands_is_refused_where_nothing_tells_it() {
     let past = "t/a: expr/stream of a structure, other than its size";
-    // An element of an array, an instance read in another stream with no
-    // bytes of its own, and what a stream does not have.
-    for size in ["xs[0]._io.pos", "outer.back._io.pos", "sized._io.foo"] {
+    // An instance read in another stream with no bytes of its own, and what
+    // a stream does not have.
+    for size in ["outer.back._io.pos", "sized._io.foo", "xs[0]._io.foo"] {
         assert_eq!(refused(&standing(size)), [past], "{size}");
     }
     // What is repeated has no one stream.

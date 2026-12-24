@@ -1086,6 +1086,14 @@ const WHOLES: &[Whole] = &[
         given: ("w", "119"),
     },
     Whole {
+        name: "pos and eof of the io of an element in a condition",
+        seq: "  - {id: z, type: sub, size: 3, repeat: expr, repeat-expr: 1}
+  - {id: w, type: u1, if: 'z[0]._io.pos == 1 and not z.last._io.eof'}",
+        types: "",
+        instances: "",
+        given: ("w", "119"),
+    },
+    Whole {
         name: "pos of the io of the parent, which is the same",
         seq: "  - {id: z, type: ch}",
         types: "  ch: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _parent._io.pos == _io.pos}]}",

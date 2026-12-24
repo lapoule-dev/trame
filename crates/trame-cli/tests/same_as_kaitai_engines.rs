@@ -937,3 +937,71 @@ fn a_stream_above_that_is_the_same_stands_where_it_is_asked() {
         r#"{"l":{"a":1},"k":{"b":"04"}}"#
     );
 }
+
+#[test]
+fn an_element_that_an_index_chooses_says_where_its_stream_stands() {
+    // `xs` have bytes of their own and stop after three of them, `ys` have
+    // the file; `b` is one byte of two.
+    let of = |asked: &str| {
+        let fields = format!(
+            "  - {{id: n, type: u1}}
+  - {{id: xs, type: x, size: 5, repeat: expr, repeat-expr: 2}}
+  - {{id: ys, type: x, repeat: expr, repeat-expr: 2}}
+  - {{id: ts, type: o, terminator: 0, repeat: expr, repeat-expr: 2}}
+  - {{id: z, size: '{asked}'}}
+"
+        );
+        let types = "types:
+  o: {seq: [{id: v, type: u1}]}
+  x: {seq: [{id: a, type: o}, {id: b, type: o, size: 2}]}
+";
+        seq(&fields, types)
+    };
+    let mut input = vec![1];
+    input.extend([1; 16]);
+    // Of the two that end at a zero, the first is read to its end.
+    input.extend([9, 0, 9, 9, 0]);
+    let before = input.len();
+    input.extend([0xaa; 30]);
+    let z = |asked: &str| {
+        let data = read(&of(asked), &input);
+        let (_, z) = data.split_once(r#""z":""#).unwrap_or(("", &data));
+        z.strip_suffix("\"}").map(|z| z.len() / 2).ok_or(data)
+    };
+    for one in ["0", "1", "n", "n - 1"] {
+        assert_eq!(z(&format!("xs[{one}]._io.pos")), Ok(3), "{one}");
+        assert_eq!(z(&format!("xs[{one}]._io.eof ? 1 : 2")), Ok(2), "{one}");
+        // One of its own, and one in the bytes of the element.
+        assert_eq!(z(&format!("xs[{one}].b._io.pos")), Ok(1), "{one}");
+        assert_eq!(z(&format!("xs[{one}].a._io.pos")), Ok(3), "{one}");
+        assert_eq!(z(&format!("ys[{one}].b._io.pos")), Ok(1), "{one}");
+        // That of the file is where the file stands.
+        assert_eq!(z(&format!("ys[{one}]._io.pos - 20")), Ok(before - 20));
+        assert_eq!(z(&format!("ys[{one}].a._io.pos - 20")), Ok(before - 20));
+        assert_eq!(z(&format!("ys[{one}]._io.eof ? 1 : 2")), Ok(2), "{one}");
+    }
+    for (one, size) in [("first", 3), ("last", 3)] {
+        assert_eq!(z(&format!("xs.{one}._io.pos")), Ok(size));
+        assert_eq!(z(&format!("ys.{one}._io.pos - 20")), Ok(before - 20));
+    }
+    assert_eq!(z("ts[0]._io.eof ? 1 : 2"), Ok(1));
+    assert_eq!(z("ts[1]._io.eof ? 1 : 2"), Ok(2));
+    assert_eq!(z("ts.last._io.pos"), Ok(1));
+    // Seen as the type that it is.
+    assert_eq!(z("ts[0].as<o>._io.pos"), Ok(1));
+    assert_eq!(z("ys[1].as<x>.b._io.pos"), Ok(1));
+    // There has to be such an element, whatever stream it reads from.
+    for asked in [
+        "xs[2]",
+        "ys[2]",
+        "ys[n + 1]",
+        "xs[n + 1]",
+        "ys[0 - n]",
+        "ys[n - 2].a",
+    ] {
+        let found = z(&format!("{asked}._io.pos > 0 ? 1 : 2"));
+        assert_eq!(found, Err("no match".to_string()), "{asked}");
+    }
+    let none = of("ys.last._io.pos - 20").replace("repeat-expr: 2", "repeat-expr: n - 1");
+    assert_eq!(read(&none, &input), "no match");
+}
