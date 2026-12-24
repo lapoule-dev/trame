@@ -1193,3 +1193,48 @@ enums: {kind: {1: known, 2: again}}
     let again = format!(r#"{{"m":{main},"c":{c},"of_main":2,"same":false}}"#);
     assert_eq!(read(&[3, 4, 5, 6, 2, 7, 1]), first(&again));
 }
+
+/// A number among the cases of a choice has no use for the size and the
+/// `process` of its field: it asks for neither, and what they name is asked
+/// for later, or by a later element.
+#[test]
+fn a_number_that_a_choice_takes_asks_for_no_size_and_no_key() {
+    let keys = "instances: {x: {value: _io.pos}}
+types: {i: {seq: [{id: c, type: u1}]}}
+";
+    let of = |keys: &str| format!("id: b, type: {{switch-on: a, cases: {{0: u1, 1: i}}}}, {keys}");
+    let given = |first: u8, choice: &str| {
+        let fields = [
+            "id: a, type: u1",
+            choice,
+            "id: q, size: 1",
+            "id: z, size: x",
+        ];
+        let mut input = places(12);
+        input[0] = first;
+        read(&with(&fields, keys), &input)
+    };
+    let sized = of("size: x");
+    let number = r#"{"a":0,"b":1,"q":"02","z":"030405","x":3}"#;
+    assert_eq!(given(0, &sized), number);
+    let structure = r#"{"a":1,"b":{"c":1},"q":"02","z":"03","x":1}"#;
+    assert_eq!(given(1, &sized), structure);
+    assert_eq!(
+        given(2, &sized),
+        r#"{"a":2,"b":"01","q":"02","z":"03","x":1}"#
+    );
+    let keyed = of("size: 1, process: xor(x)");
+    assert_eq!(given(0, &keyed), number);
+    let structure = r#"{"a":1,"b":{"c":3},"q":"02","z":"0304","x":2}"#;
+    assert_eq!(given(1, &keyed), structure);
+    // The first is a number, and the second asks.
+    let many = |keys: &str| {
+        let on = "'_index == 0 ? 0 : 2'";
+        let more = "repeat: expr, repeat-expr: 2";
+        format!("id: b, type: {{switch-on: {on}, cases: {{0: u1, 1: i}}}}, {keys}, {more}")
+    };
+    let later = r#"{"a":0,"b":[1,"0203"],"q":"04","z":"0506","x":2}"#;
+    assert_eq!(given(0, &many("size: x")), later);
+    let later = r#"{"a":0,"b":[1,"01"],"q":"03","z":"040506","x":3}"#;
+    assert_eq!(given(0, &many("size: 1, process: xor(x)")), later);
+}

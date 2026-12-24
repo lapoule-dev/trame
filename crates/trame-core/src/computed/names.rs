@@ -229,8 +229,14 @@ pub(super) struct Asked<'e> {
     pub cond: Option<&'e Expr>,
     /// Where the field starts, once, when its `if` holds: its count.
     pub count: Option<&'e Expr>,
+    /// Where each element starts, for one that takes the bytes of its field:
+    /// its size.
+    pub size: Option<&'e Expr>,
     /// Where each element starts.
     pub each: Vec<&'e Expr>,
+    /// Once the bytes of each element are read, for one that is read in what
+    /// they decode to: what they are decoded with.
+    pub keys: Vec<&'e Expr>,
     /// Once the bytes of each element are read, before what is read in
     /// them.
     pub passed: Vec<&'e Expr>,
@@ -248,11 +254,9 @@ impl<'e> Asked<'e> {
     /// Those of an instance that are worked out once its stream has moved to
     /// its position: all but the condition, which comes first.
     fn once_there(self) -> Vec<&'e Expr> {
-        let rest = [self.each, self.passed, self.read, self.after];
-        self.count
-            .into_iter()
-            .chain(rest.into_iter().flatten())
-            .collect()
+        let rest = [self.each, self.keys, self.passed, self.read, self.after];
+        let first = self.count.into_iter().chain(self.size);
+        first.chain(rest.into_iter().flatten()).collect()
     }
 }
 
@@ -271,7 +275,7 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
         ..
     }) = &attr.extent
     {
-        asked.each.push(size);
+        asked.size = Some(size);
     }
     // A type that is given bytes is handed its arguments once they are
     // read.
@@ -293,8 +297,8 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
         _ => {}
     }
     match &attr.process {
-        Some(Process::Xor(key) | Process::Rol(key) | Process::Ror(key)) => asked.passed.push(key),
-        Some(Process::Custom { args, .. }) => asked.passed.extend(args),
+        Some(Process::Xor(key) | Process::Rol(key) | Process::Ror(key)) => asked.keys.push(key),
+        Some(Process::Custom { args, .. }) => asked.keys.extend(args),
         Some(Process::Zlib) | None => {}
     }
     if let Some(valid) = &attr.valid {
