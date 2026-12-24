@@ -1487,3 +1487,53 @@ fn an_instance_that_is_read_asks_for_one_that_moves_in_any_case() {
     assert!(data(1).contains("\"x\":\"61\""), "{}", data(1));
     assert!(!data(2).contains("\"x\""), "{}", data(2));
 }
+
+/// What a plan keeps is a number, or where a value is: not a list, nor
+/// which of two arrays or structures an instance is.
+#[test]
+fn a_list_or_a_choice_that_moves_is_refused() {
+    let source = |value: &str, asked: &str| {
+        format!(
+            "{HEAD}seq:\n  - {{id: n, type: u1}}\n  \
+             - {{id: these, type: str, size: 1, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: those, type: str, size: 2, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: some, type: u1, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: more, type: u1, repeat: expr, repeat-expr: 2}}\n  \
+             - {{id: one, type: held}}\n  - {{id: two, type: held}}\n  \
+             - {{id: x, size: '{asked}'}}\ninstances:\n  k: {{value: '{value}'}}\n\
+             types: {{held: {{seq: [{{id: a, type: u1}}]}}}}\n"
+        )
+    };
+    let refusal = "t/x: expr/array or structure in an instance that depends on where the \
+                   stream is";
+    for (moves, stands, asked) in [
+        ("[_io.pos.to_s, \"a\"]", "[n.to_s, \"a\"]", "k[0].length"),
+        ("[_io.pos.to_s, \"a\"]", "[n.to_s, \"a\"]", "k.min.length"),
+        (
+            "[_io.pos.to_s, \"a\"]",
+            "[n.to_s, \"a\"]",
+            "k.first == \"a\" ? 1 : 2",
+        ),
+        ("[_io.pos, 5]", "[n, 5]", "k[0]"),
+        ("[_io.pos, 5]", "[n, 5]", "k.max"),
+        (
+            "_io.pos == 9 ? these : those",
+            "n == 9 ? these : those",
+            "k[1].length",
+        ),
+        ("_io.pos == 9 ? some : more", "n == 9 ? some : more", "k[1]"),
+        (
+            "_io.pos == 9 ? some : more",
+            "n == 9 ? some : more",
+            "k.size",
+        ),
+        ("_io.pos == 9 ? one : two", "n == 9 ? one : two", "k.a"),
+    ] {
+        assert_eq!(refused(&source(moves, asked)), refusal, "{moves} {asked}");
+        assert_eq!(
+            refused(&source(stands, asked)),
+            "lowered",
+            "{stands} {asked}"
+        );
+    }
+}

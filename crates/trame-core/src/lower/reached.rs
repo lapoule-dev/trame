@@ -39,6 +39,15 @@ use super::unplaced::{Said, said};
 const UNSETTLED: &str =
     "instance/that depends on where the stream is, asked for before by a field that may not ask";
 
+/// What is refused of an instance that is a list, or one of two arrays or
+/// structures, and depends on where the stream is.
+pub(super) const WHOLE_MOVES: &str =
+    "expr/array or structure in an instance that depends on where the stream is";
+
+/// The member of an item of a list that is what it was where the instance
+/// which is the list was first asked for. No description can write it.
+pub(super) const AS_FIRST_ASKED: &str = "as it was first asked for";
+
 /// The name under which a rule keeps whether a computed instance was worked
 /// out. No field has such a name.
 pub(super) fn known_as(id: &str) -> String {

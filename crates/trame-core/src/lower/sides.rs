@@ -20,7 +20,7 @@ use crate::model::{InstanceBody, Type};
 use crate::plan::Num;
 
 use super::Lowerer;
-use super::reached::says_where;
+use super::reached::{WHOLE_MOVES, says_where};
 use super::scope::Scope;
 use super::strings::ALIASES;
 
@@ -44,6 +44,10 @@ impl Lowerer<'_> {
         }
         if !matches!(start, Expr::Ternary(..)) {
             return None;
+        }
+        // It is the one it was where it was first asked for.
+        if says_where(start) || says_where(value) || cond.is_some_and(says_where) {
+            return Some(self.bad(scope, WHOLE_MOVES));
         }
         let written = put(whole, value);
         Some(self.expanded(scope, name, &written, cond))
