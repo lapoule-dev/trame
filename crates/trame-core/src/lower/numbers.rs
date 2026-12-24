@@ -7,12 +7,14 @@ use crate::plan::Num;
 use crate::plan::build::{float, num, slot};
 
 use super::Lowerer;
+use super::arrays::Array;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
 use super::instances::circular;
 use super::lists_handed::{AS_FLOATS, HANDED};
 use super::names::Found;
+use super::noted::NOTED;
 use super::once::either;
 use super::paths::{END, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::reached::{AS_FIRST_ASKED, WHOLE_MOVES, says_where};
@@ -419,6 +421,7 @@ impl Lowerer<'_> {
             return value;
         }
         if name == "size" && self.found_again(scope, base) {
+            self.is_so_far(scope);
             return self.name(scope, "_index");
         }
         if self.pick(scope, whole).is_some() {
@@ -437,8 +440,11 @@ impl Lowerer<'_> {
             if let Some(value) = self.elsewhere(scope, whole, base, name) {
                 return value;
             }
-            if matches!(name, "pos" | "eof") && self.was_moved(scope) {
-                return self.bad(scope, MOVED);
+            if matches!(name, "pos" | "eof") {
+                if self.was_moved(scope) {
+                    return self.bad(scope, MOVED);
+                }
+                self.stands_there(scope);
             }
             return match name {
                 START => self.start(scope),
@@ -509,6 +515,11 @@ impl Lowerer<'_> {
             && array.of.is_none()
         {
             return self.part(scope, array.field, name);
+        }
+        if name == NOTED
+            && let Some(Found::Array(array @ Array { of: None, .. })) = self.find(scope, base)
+        {
+            return self.noted_here(scope, &array);
         }
         if let Some(value) = self.of_text(scope, whole) {
             return value;

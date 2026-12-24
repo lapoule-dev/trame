@@ -797,7 +797,7 @@ impl<'a> Lowerer<'a> {
     /// keep it, the next time everything is written.
     fn given_ahead(&mut self, scope: &mut Scope, field: usize, asked: Asked) -> Num {
         let (callee, value) = &asked;
-        self.gives_back(*callee, value);
+        self.gives_back(scope, *callee, value);
         let of_field = self.asked.entry((scope.ty, field)).or_default();
         if !of_field.contains(&asked) {
             of_field.push(asked.clone());

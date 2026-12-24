@@ -373,15 +373,6 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
     ] {
         assert_eq!(of(ty, value), [format!("t/x: {construct}")], "{ty} {value}");
     }
-    // An element that is read again does not know what was kept when it
-    // was first read.
-    let wider = "  - id: n\n    type: u1\n  - id: a\n    repeat: expr\n    repeat-expr: n\n    \
-                 type:\n      switch-on: '_index == 0 ? 0 : a.max > 9 ? 1 : 0'\n      cases:\n        \
-                 0: u1\n        1: u2\n";
-    assert_eq!(
-        refused(&showing(wider, "a[1]", "")),
-        ["t/x: expr/array: max of the array it is in, while an element is read again"]
-    );
     // An array that is read later has neither yet.
     let early = "meta:\n  id: t\nseq:\n  - id: x\n    size: a.max\n  - id: a\n    type: u1\n    \
                  repeat: expr\n    repeat-expr: 2\n";
@@ -393,6 +384,26 @@ fn what_an_array_as_a_whole_cannot_be_asked_yet_is_refused_by_name() {
         refused_of(&library),
         ["t/x: expr/array: max of as many as read"]
     );
+}
+
+#[test]
+fn an_element_that_the_greatest_before_it_sizes_is_asked_for_by_its_place() {
+    // It is written down: read again, it would not know what the greatest
+    // was when it was first read.
+    let wider = "  - id: n\n    type: u1\n  - id: a\n    repeat: expr\n    repeat-expr: n\n    \
+                 type:\n      switch-on: '_index == 0 ? 0 : a.max > 9 ? 1 : 0'\n      cases:\n        \
+                 0: u1\n        1: u2\n";
+    let greatest = lowered(&showing(wider, "a[2]", ""));
+    for (input, expected) in [
+        // Two bytes from the second on, as the first is 10.
+        (&[3, 10, 2, 0, 5, 0][..], 5),
+        // One, and the third alone after a second of 10.
+        (&[3, 9, 2, 5], 5),
+        (&[3, 9, 10, 4, 0], 4),
+    ] {
+        let input = [input, &[7; 9]].concat();
+        assert_eq!(shown(&greatest, &input), Some(expected), "{input:?}");
+    }
 }
 
 #[test]
@@ -1359,22 +1370,24 @@ fn what_an_element_that_is_a_string_cannot_be_asked_yet_is_refused_by_name() {
         let found = refused(&showing(TEXTS, &format!("({cond}) ? 1 : 0"), NAMED));
         assert_eq!(found, [format!("{at}: {construct}")], "{cond}");
     }
-    // The last element, where one is read again: the field then knows the
-    // element that it is reading.
+    // The last element, where the next one is read, is the one before.
     let fields = "  - id: a\n    size: '_index > 0 and a.last == [1] ? 2 : 1'\n    \
                   repeat: expr\n    repeat-expr: 3\n";
-    assert_eq!(
-        refused(&showing(fields, "a[1].size", "")),
-        [
-            "t/x: expr/element that is bytes: the last of the array it is in, \
-          where an element is read"
-        ]
-    );
-    // Where the next one is read, it is the one before.
     let one = lowered(&showing(fields, "1", ""));
     assert_eq!(
         data_of(&one, b"\x01ab\x01c"),
         r#"{"a":["01","6162","01"],"x":"63"}"#
+    );
+    // Read again, an element would not know the one before it: they are
+    // written down.
+    let size = lowered(&showing(fields, "a[1].size", ""));
+    assert_eq!(
+        data_of(&size, b"\x01ab\x01cde"),
+        r#"{"a":["01","6162","01"],"x":"6364"}"#
+    );
+    assert_eq!(
+        data_of(&size, b"\x02\x01abcde"),
+        r#"{"a":["02","01","6162"],"x":"63"}"#
     );
     // An array that is read after.
     let fields = "  - id: early\n    size: 'late[0] == [1] ? 2 : 1'\n  - id: late\n    size: 1\n    \

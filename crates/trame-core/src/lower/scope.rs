@@ -55,6 +55,8 @@ pub(super) struct Handed {
     pub(super) when: When,
     /// Where it was worked out, for one that depends on where the stream is.
     pub(super) around: Option<Around>,
+    /// Whether it is for a value that is worked out when it is asked for.
+    pub(super) for_after: bool,
 }
 
 /// Where a rule is in the writing of its body.

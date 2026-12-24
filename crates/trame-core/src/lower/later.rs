@@ -77,9 +77,9 @@ use crate::plan::{Case, Num, Op};
 use super::compared::{BEGIN, BYTES};
 use super::fields::nothing;
 use super::paths::{THERE, there};
-use super::refusals::LATER_INSIDE;
+use super::refusals::{LATER_INSIDE, SO_FAR};
 use super::scope::Scope;
-use super::{Key, Lowerer, unsupported};
+use super::{Key, Lowerer, ReadAgain, unsupported};
 
 /// What a rule is handed to know that it is read for the values it gives
 /// back alone: [`FOR_GOOD`], [`AHEAD`] or [`AGAIN`].
@@ -132,6 +132,18 @@ fn wanted(mut value: &Expr) -> Wanted {
     Some(value.to_string())
 }
 
+/// How a type uses what it asks of outside.
+#[derive(Clone, Default, PartialEq)]
+struct Use {
+    /// The values it gives back that need it, which Kaitai works out when
+    /// something first asks for them: that may be once the structure is
+    /// read. Nothing for an instance that is read after the sequence.
+    after: BTreeSet<Wanted>,
+    /// For what it is, and not only to know whether an array has an
+    /// element.
+    whole: bool,
+}
+
 /// A value being handed.
 pub(super) struct Handing {
     /// What was being written when handing it started.
@@ -168,6 +180,13 @@ pub(super) struct Later {
     /// is so far, by a structure that is still reading it: as the type and
     /// the value it writes.
     varies: BTreeSet<(usize, String)>,
+    /// How a type uses what it asks of outside before the structure that
+    /// hands it is read to its end, as the type and the value it writes.
+    uses: BTreeMap<(usize, String), Use>,
+    /// The values that a type asks of the structures it holds, as the type
+    /// of the structure and the value, and the type that asks: each with
+    /// the values which that one gives back that need it, as above.
+    asked: BTreeMap<(usize, Wanted, usize), BTreeSet<Wanted>>,
     /// The computed instances that a rule works out once and keeps, where
     /// the first to name one does not need it at once: as the type and the
     /// number of the instance in it.
@@ -182,6 +201,11 @@ pub(super) struct Later {
     /// The value being given back, when it is asked of an element read
     /// again alone.
     giving_again: Wanted,
+    /// The value being given back.
+    giving: Option<Wanted>,
+    /// Whether how many elements an array has is only asked to know whether
+    /// it has one.
+    bounding: bool,
     handing: Option<Handing>,
     /// Whether the value needs what is not known yet.
     hit: bool,
@@ -191,6 +215,10 @@ pub(super) struct Later {
     slots: HashMap<(Key, String), usize>,
     /// The rules that read themselves ahead, each with its type.
     owners: Vec<(usize, usize)>,
+    /// The values given back that are worked out with where a stream
+    /// stands, as the type and the value: nothing for the value of an
+    /// instance that is read after the sequence.
+    moving: BTreeSet<(usize, Wanted)>,
 }
 
 impl Later {
@@ -198,6 +226,7 @@ impl Later {
     pub(super) fn again(&mut self) {
         self.slots.clear();
         self.owners.clear();
+        self.moving.clear();
     }
 }
 
@@ -297,6 +326,7 @@ impl Lowerer<'_> {
         let varies = self.later.varies.contains(&asked);
         let value = match self.when(scope) {
             When::Now => {
+                self.used(scope, &asked);
                 self.changed |= self.later.eager.insert(asked);
                 return value;
             }
@@ -305,6 +335,7 @@ impl Lowerer<'_> {
         };
         let asked = (scope.ty, value.to_string());
         if self.when(scope) == When::Again {
+            self.used(scope, &asked);
             let wanted = self.wanted_for(scope);
             let known = self.later.eager_again.entry(asked.clone()).or_default();
             let before = known.len();
@@ -316,6 +347,128 @@ impl Lowerer<'_> {
             self.changed |= self.later.used.insert(asked);
         }
         value
+    }
+
+    /// Says how the rule being written uses a value that it asks of outside:
+    /// as what it is being worked out for does.
+    fn used(&mut self, scope: &Scope, asked: &(usize, String)) {
+        let handed = self.handed_for(scope).map(|(_, used)| used.whole);
+        let whole = handed.unwrap_or(true) && !self.later.bounding;
+        let after = self.after(scope);
+        let known = self.later.uses.entry(asked.clone()).or_default();
+        let before = (known.after.len(), known.whole);
+        known.after.extend(after);
+        known.whole |= whole;
+        self.changed |= (known.after.len(), known.whole) != before;
+    }
+
+    /// The type that is being handed a value, where one is, and how it uses
+    /// it.
+    fn handed_for(&self, scope: &Scope) -> Option<(usize, Use)> {
+        let handing = self.later.handing.as_ref();
+        let handing = handing.filter(|handing| handing.reading == scope.reading)?;
+        let used = self.later.uses.get(&handing.to).cloned();
+        Some((handing.to.0, used.unwrap_or_default()))
+    }
+
+    /// The values which the rule being written gives back that need what is
+    /// being worked out, and nothing for an instance that is read after the
+    /// sequence. None for what is of use where the sequence is read.
+    fn after(&self, scope: &Scope) -> BTreeSet<Wanted> {
+        let read = self.nodes[scope.ty].ty.seq.len();
+        let instance = scope.reading.is_some_and(|place| place >= read) && scope.read >= read;
+        let mut after = BTreeSet::from_iter(instance.then_some(None));
+        after.extend(self.later.giving.clone());
+        // What a structure needs for a value is for what the value is for.
+        if let Some((ty, used)) = self.handed_for(scope) {
+            for value in used.after {
+                match value {
+                    None => after.extend([None]),
+                    value => {
+                        let asked = self.later.asked.get(&(ty, value, scope.ty));
+                        after.extend(asked.into_iter().flatten().cloned());
+                    }
+                }
+            }
+        }
+        after
+    }
+
+    /// Whether what is being handed is of use once the structure that takes
+    /// it is read, for more than to know that an element is there.
+    pub(super) fn is_for_after(&self, scope: &Scope) -> bool {
+        let handed = self.handed_for(scope);
+        handed.is_some_and(|(ty, used)| {
+            let asked = |value: &Wanted| {
+                let asked = (ty, value.clone(), scope.ty);
+                value.is_none() || self.later.asked.contains_key(&asked)
+            };
+            used.whole && !self.later.bounding && used.after.iter().any(asked)
+        })
+    }
+
+    /// Refuses what an array is so far, where it is handed to one of its
+    /// elements for a value that Kaitai works out when something asks for
+    /// it: there may be more elements by then. An element that is asked for
+    /// by its place is the same then, if it is there.
+    ///
+    /// Only where the elements of an array are written down, with what they
+    /// were when they were read: elsewhere it is handed as it is so far.
+    pub(super) fn is_so_far(&mut self, scope: &Scope) {
+        if self.notes_any() && self.is_for_after(scope) {
+            self.refuse(scope, SO_FAR);
+        }
+    }
+
+    /// Says that what is being worked out depends on where a stream stands,
+    /// for the values that need it.
+    pub(super) fn stands_there(&mut self, scope: &Scope) {
+        let own = self.after(scope);
+        let own = own.into_iter().map(|value| (scope.ty, value));
+        let handed = self.handed_for(scope).into_iter();
+        let handed = handed.flat_map(|(ty, used)| used.after.into_iter().map(move |one| (ty, one)));
+        let moving: Vec<_> = own.chain(handed).collect();
+        self.later.moving.extend(moving);
+    }
+
+    /// The values given back that depend on where a stream stands when they
+    /// are worked out, as the type and the value: those that need such a
+    /// value of a structure they hold among them.
+    fn moving(&self) -> BTreeSet<(usize, Wanted)> {
+        let mut moving = self.later.moving.clone();
+        let mut todo: Vec<_> = moving.iter().cloned().collect();
+        while let Some(one) = todo.pop() {
+            for ((ty, value, by), needed_by) in &self.later.asked {
+                if (*ty, value) == (one.0, &one.1) || (*ty == one.0 && one.1.is_none()) {
+                    let new = needed_by.iter().map(|value| (*by, value.clone()));
+                    todo.extend(new.filter(|new| moving.insert(new.clone())));
+                }
+            }
+        }
+        moving
+    }
+
+    /// Whether one of these values that a type gives back depends on where a
+    /// stream stands when it is worked out.
+    pub(super) fn any_moves<'e>(&self, values: impl Iterator<Item = &'e (usize, Expr)>) -> bool {
+        let moving = self.moving();
+        let mut values = values;
+        values.any(|(ty, value)| {
+            moving.contains(&(*ty, wanted(value))) || moving.contains(&(*ty, None))
+        })
+    }
+
+    /// What `ask` asks of how many elements an array has, only to know
+    /// whether it has one.
+    pub(super) fn bounding<T>(
+        &mut self,
+        scope: &mut Scope,
+        ask: impl FnOnce(&mut Self, &mut Scope) -> T,
+    ) -> T {
+        let around = std::mem::replace(&mut self.later.bounding, true);
+        let asked = ask(self, scope);
+        self.later.bounding = around;
+        asked
     }
 
     /// Says that an expression names an instance. Where that counts, so
@@ -337,13 +490,19 @@ impl Lowerer<'_> {
 
     /// Has a type give a value back where it is read for good. Asking is
     /// what makes it do so, the next time everything is written.
-    pub(super) fn gives_back(&mut self, ty: usize, value: &Expr) {
-        self.gives_again(ty, value);
+    pub(super) fn gives_back(&mut self, scope: &Scope, ty: usize, value: &Expr) {
+        self.gives_again(scope, ty, value);
         self.changed |= self.later.given.insert((ty, value.to_string()));
     }
 
     /// The same for a value that is asked of an element read again.
-    pub(super) fn gives_again(&mut self, ty: usize, value: &Expr) {
+    pub(super) fn gives_again(&mut self, scope: &Scope, ty: usize, value: &Expr) {
+        let after = self.after(scope);
+        let asked = self.later.asked.entry((ty, wanted(value), scope.ty));
+        let known = asked.or_default();
+        let before = known.len();
+        known.extend(after);
+        self.changed |= known.len() > before;
         let gives = self.gives.entry(ty).or_default();
         if !gives.contains(value) {
             gives.push(value.clone());
@@ -357,7 +516,9 @@ impl Lowerer<'_> {
         let ty = scope.ty;
         let for_good = self.later.given.contains(&(ty, value.to_string()));
         self.later.giving_again = wanted(value).filter(|_| !for_good);
+        self.later.giving = Some(wanted(value));
         let worked_out = self.given_back(scope, ty, value);
+        self.later.giving = None;
         self.later.giving_again = None;
         worked_out
     }
@@ -560,7 +721,7 @@ impl Lowerer<'_> {
     /// The slot of a value that the rule gives back to itself. Asking is
     /// what makes the rule give it, the next time everything is written.
     fn late_slot(&mut self, scope: &mut Scope, value: &Expr) -> usize {
-        self.gives_back(scope.key.0, value);
+        self.gives_back(scope, scope.key.0, value);
         let at = (scope.key, value.to_string());
         match self.later.slots.get(&at) {
             Some(&kept) => kept,
@@ -739,18 +900,19 @@ impl Lowerer<'_> {
         found
     }
 
-    /// The elements read again by a rule that reading them reads: the
-    /// rule that reads, the rule of the element, and where that is
-    /// written.
+    /// The elements read again by a rule that reading them reads.
     ///
     /// A rule that is read for its values alone reads less, and so calls
     /// less: what is followed is each rule with what it is read for. The
     /// rules of a plan are that many three times at most, which is where
     /// this ends.
-    pub(super) fn endless(&self) -> Vec<(usize, usize, String)> {
+    pub(super) fn endless(&self) -> Vec<ReadAgain> {
         let told = self.told_slots();
         let mut endless = Vec::new();
-        for (reader, element, at) in &self.again {
+        for one in &self.again {
+            let ReadAgain {
+                reader, element, ..
+            } = one;
             let read_for = told[*element].map_or(FOR_GOOD, |_| AGAIN);
             let start = (*element, read_for);
             let (mut seen, mut todo) = (BTreeSet::from([start]), vec![start]);
@@ -766,7 +928,7 @@ impl Lowerer<'_> {
                 seen.contains(&reader) && self.calls(reader.0, reader.1, &told).iter().any(again)
             };
             if [FOR_GOOD, AHEAD, AGAIN].iter().any(still) {
-                endless.push((*reader, *element, at.clone()));
+                endless.push(one.clone());
             }
         }
         endless
@@ -789,7 +951,10 @@ impl Lowerer<'_> {
             seen
         };
         let mut between = BTreeSet::new();
-        for (reader, element, _) in self.endless() {
+        for again in self.endless() {
+            let ReadAgain {
+                reader, element, ..
+            } = again;
             let after = reached(element);
             between.extend(
                 after

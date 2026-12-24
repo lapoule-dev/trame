@@ -803,13 +803,11 @@ fn an_element_written_out_in_an_element_written_out_is_handed_by_each_type_above
     );
 }
 
-const UNNAMED: &str = "t/y: expr/element that takes what cannot be named from here";
-
 #[test]
-fn what_an_element_takes_is_not_named_through_a_round_however_the_round_is_said() {
+fn an_element_that_takes_what_a_round_chooses_is_read_however_the_round_is_said() {
     // A cell takes `k` from the row that holds it. The row is one that the
-    // round of `y` chooses, and the cell is read again in rounds of its own:
-    // there, the row cannot be named.
+    // round of `y` chooses, and the cell would be read again in rounds of
+    // its own, where the row cannot be named: the cells are written down.
     let types = "types:
   row:
     seq:
@@ -827,35 +825,41 @@ fn what_an_element_takes_is_not_named_through_a_round_however_the_round_is_said(
       - id: v
         type: u1
 ";
-    let of = |row: &str| {
+    let described = |row: &str| {
         let fields = format!(
             "  - id: n\n    type: u1\n  - id: rows\n    type: row\n    repeat: expr\n    \
              repeat-expr: 2\n  - id: y\n    size: 'rows[{row}].cells[_index].v'\n    \
              repeat: expr\n    repeat-expr: 2\n"
         );
-        refused(&showing(&fields, "1", types))
+        showing(&fields, "1", types)
     };
-    for row in [
-        "_index",
-        "1 - _index",
-        "-_index + 1",
-        "_index.as<u1>",
-        "_index > 0 ? 1 : 0",
-        "n > 0 ? 1 : _index",
-        "n > 0 ? _index : 0",
+    // How many bytes `y` and the two of it take, where `n` is 1, the cells of the
+    // first row are 1 and 2 and those of the second 3 and 4.
+    let input = long(b"\x01\x09\x01\x02\x09\x03\x04");
+    let of = |row: &str| sizes(&lowered(&described(row)).plan, &input, "t/y");
+    for (row, expected) in [
+        ("_index", [5, 1, 4]),
+        ("1 - _index", [5, 3, 2]),
+        ("-_index + 1", [5, 3, 2]),
+        ("_index.as<u1>", [5, 1, 4]),
+        ("_index > 0 ? 1 : 0", [5, 1, 4]),
+        ("n > 0 ? 1 : _index", [7, 3, 4]),
+        ("n > 0 ? _index : 0", [5, 1, 4]),
+        // A list written out is worked out, and the round is said through
+        // it.
+        ("[_index, n][0]", [5, 1, 4]),
+        // A row that the round does not choose is named, and its cells are
+        // read again.
+        ("n", [7, 3, 4]),
+        ("1 - n", [3, 1, 2]),
+        ("n > 0 ? 1 : 0", [7, 3, 4]),
     ] {
-        assert_eq!(of(row), [UNNAMED], "{row}");
+        assert_eq!(of(row), Some(expected.to_vec()), "{row}");
     }
-    // Where something else is refused too, this still is.
+    // Where something else is refused, that alone is.
     let method = "t/y: expr/method: foo";
     for row in ["n.foo(_index)", "_index.foo(1)", "_index.foo(_index)"] {
-        assert_eq!(of(row), [UNNAMED, method], "{row}");
-    }
-    // A list written out is worked out, and the round is said through it.
-    assert_eq!(of("[_index, n][0]"), [UNNAMED]);
-    // A row that the round does not choose is named.
-    for row in ["n", "1 - n", "n > 0 ? 1 : 0"] {
-        assert_eq!(of(row), ["lowered"], "{row}");
+        assert_eq!(refused(&described(row)), [method], "{row}");
     }
 
     // The same when the cells are in a structure of the row.
@@ -886,10 +890,10 @@ fn what_an_element_takes_is_not_named_through_a_round_however_the_round_is_said(
              repeat-expr: 2\n  - id: y\n    size: 'rows[{row}].sub.cells[_index].v'\n    \
              repeat: expr\n    repeat-expr: 2\n"
         );
-        refused(&showing(&fields, "1", inside))
+        sizes(&lowered(&showing(&fields, "1", inside)).plan, &input, "t/y")
     };
-    assert_eq!(of("_index"), [UNNAMED]);
-    assert_eq!(of("n"), ["lowered"]);
+    assert_eq!(of("_index"), Some(vec![5, 1, 4]));
+    assert_eq!(of("n"), Some(vec![7, 3, 4]));
 }
 
 /// A number of numbers of two bytes.
@@ -933,9 +937,9 @@ fn an_instance_that_takes_an_element_depends_on_the_stream_in_no_part_of_it() {
 }
 
 #[test]
-fn an_element_read_again_by_a_structure_inside_it_is_refused() {
-    // Each element holds a structure that reads again those before the
-    // element, which each hold one that reads again those before them.
+fn an_element_that_a_structure_inside_it_would_read_again_is_written_down() {
+    // Each element holds a structure that asks for one before the element.
+    // Read again, that one would hold one that reads again those before it.
     let endless = "meta:
   id: t
 seq:
@@ -960,10 +964,9 @@ types:
       - id: w
         size: 'i > 1 ? _parent._parent.a[i - 2].v : 0'
 ";
-    assert_eq!(
-        refused(endless),
-        ["t::inner/w: expr/element read again inside itself"]
-    );
+    let input = b"\x01\x02\0a\x01bc";
+    let of = |source: &str| sizes(&lowered(source).plan, input, "t::inner/w");
+    assert_eq!(of(endless), Some(vec![0, 0, 1, 2]));
     // The same two structures down.
     let deeper = endless
         .replace("        type: inner(i)\n", "        type: mid(i)\n")
@@ -973,10 +976,7 @@ types:
              - id: inner\n        type: inner(i)\n  inner:\n",
         )
         .replace("_parent._parent.a", "_parent._parent._parent.a");
-    assert_eq!(
-        refused(&deeper),
-        ["t::inner/w: expr/element read again inside itself"]
-    );
+    assert_eq!(of(&deeper), Some(vec![0, 0, 1, 2]));
     // A structure after the array reads its elements again.
     let after = endless
         .replace("      - id: inner\n        type: inner(i)\n", "")

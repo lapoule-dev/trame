@@ -27,6 +27,15 @@ pub(super) const AGAIN_INSIDE: &str = "expr/element read again inside itself";
 /// itself.
 pub(super) const LATER_INSIDE: &str = "expr/field that is read later, in a structure inside itself";
 
+/// What an array is while it is read, handed to an element of it for a value
+/// that Kaitai works out later: it would be what the array is by then.
+pub(super) const SO_FAR: &str =
+    "expr/array that is still being read, for a value worked out when it is asked for";
+
+/// The same of where the stream stands: it is further on by then.
+pub(super) const STANDS: &str =
+    "expr/element asked for what depends on where its stream stands when it is asked for";
+
 /// The high bits of a number that nothing keeps: an element of an array
 /// whose type is chosen by a value, say.
 pub(super) const EITHER: &str = "expr/number with a sign or without, where which it is is not kept";

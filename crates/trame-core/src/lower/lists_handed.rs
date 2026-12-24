@@ -695,7 +695,7 @@ impl Lowerer<'_> {
         let stage = match self.arrive(scope, array) {
             Some(Stage::Again) => {
                 let construct = "expr/the array it is in, handed while an element is read again";
-                return self.bad(scope, construct);
+                return self.bad_again(scope, construct);
             }
             stage => stage,
         };

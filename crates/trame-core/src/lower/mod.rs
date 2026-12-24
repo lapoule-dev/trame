@@ -342,6 +342,7 @@ mod lists_handed;
 mod made;
 mod meanings;
 mod names;
+mod noted;
 mod numbers;
 mod once;
 mod opaque;
@@ -671,20 +672,23 @@ fn settle(
         return Err(vec![out_of_work(at, granted)]);
     }
     let mut lowerer = Lowerer::new(source);
-    lowerer.wanted.clone_from(read);
-    lowerer.left = granted;
     let Some(&root) = lowerer.roots.first() else {
         return Err(vec![unsupported("", "library/no description")]);
     };
-    let mut settled = false;
-    for _ in 0..PASSES {
-        settled = lowerer.pass(root);
-        if settled || lowerer.is_stopped() {
-            break;
-        }
-    }
-    if settled && !lowerer.is_stopped() {
-        lowerer.look_over();
+    lowerer.left = granted;
+    let mut settled = lowerer.passes(root, read);
+    // What is refused may be lifted by writing the elements of some arrays
+    // down: all is then learnt again, with those written down. Each time adds
+    // one array at least, within the steps of the try.
+    while settled
+        && !lowerer.is_stopped()
+        && let Some(arrays) = lowerer.written_otherwise()
+    {
+        let left = lowerer.left;
+        lowerer = Lowerer::new(source);
+        lowerer.left = left;
+        lowerer.write_down(arrays);
+        settled = lowerer.passes(root, read);
     }
     *work -= granted - lowerer.left;
     if let Some(at) = &lowerer.stopped {
@@ -711,6 +715,17 @@ type Key = (usize, Option<Order>, bits::Entered);
 /// A value asked of a structure: the type of the structure, and the value as
 /// that type writes it.
 type Asked = (usize, Expr);
+
+/// A rule that reads an element of an array again: that rule, the rule of
+/// the element, the array, as a type and the place of the field in it, and
+/// where that is written.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ReadAgain {
+    reader: usize,
+    element: usize,
+    array: (usize, usize),
+    at: String,
+}
 
 /// A type in the tree of the types of a library.
 struct Node<'a> {
@@ -815,9 +830,8 @@ struct Lowerer<'a> {
     refused: BTreeSet<Unsupported>,
     /// Instances that are not read.
     aside: Instances,
-    /// The rules that read an element again: the rule, the rule of the
-    /// element, and where that is written.
-    again: BTreeSet<(usize, usize, String)>,
+    /// The rules that read an element again: see [`ReadAgain`].
+    again: BTreeSet<ReadAgain>,
     /// How many casts were written that may be no match.
     casts: usize,
     /// What is kept while text is written.
@@ -826,6 +840,8 @@ struct Lowerer<'a> {
     composites: composites::Composites,
     /// What is asked for later than it is handed.
     later: later::Later,
+    /// What is known of the arrays whose elements are written down.
+    noted: noted::Noted,
     /// What is known of floats.
     floats: floats::Floats,
     /// What is known of numbers of eight bytes without a sign.
@@ -928,6 +944,7 @@ impl<'a> Lowerer<'a> {
             texts: text::Texts::default(),
             composites: composites::Composites::default(),
             later: later::Later::default(),
+            noted: noted::Noted::default(),
             floats: floats::Floats::default(),
             unsigned: unsigned::Unsigned::default(),
             unplaced: unplaced::Unplaced::default(),
@@ -945,6 +962,17 @@ impl<'a> Lowerer<'a> {
         lowerer
     }
 
+    /// Writes every rule, with these instances, until nothing more is asked
+    /// for. Says whether it came to that.
+    fn passes(&mut self, root: usize, read: &Instances) -> bool {
+        self.wanted.clone_from(read);
+        let settled = (0..PASSES).any(|_| self.pass(root) || self.is_stopped());
+        if settled && !self.is_stopped() {
+            self.look_over();
+        }
+        settled
+    }
+
     /// Writes every rule again. Says whether nothing more was asked for.
     fn pass(&mut self, root: usize) -> bool {
         self.changed = false;
@@ -959,6 +987,7 @@ impl<'a> Lowerer<'a> {
         self.aside.clear();
         self.again.clear();
         self.later.again();
+        self.noted.again();
         self.written_again();
         // Nobody calls the first type: nothing hands it what it takes.
         if !self.nodes[root].ty.params.is_empty() {
@@ -1005,6 +1034,7 @@ impl<'a> Lowerer<'a> {
     fn look_over(&mut self) {
         self.refuse_endless();
         self.refuse_ahead_inside();
+        self.refuse_moving_notes();
         if self.refused.is_empty() {
             self.settle_text();
             self.gathered = self.gather();

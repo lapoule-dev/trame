@@ -1624,9 +1624,9 @@ fn an_instance_that_depends_on_the_position_takes_no_element() {
 }
 
 #[test]
-fn an_element_read_again_inside_itself_is_refused() {
-    // Each element would read again all those before it, which would each
-    // read again those before them.
+fn an_element_that_would_be_read_again_inside_itself_is_written_down() {
+    // Read again, each element would read again all those before it, which
+    // would each read again those before them.
     let endless = "meta:
   id: t
 seq:
@@ -1644,16 +1644,19 @@ types:
       - id: w
         size: 'i > 1 ? _parent.a[i - 2].v : 0'
 ";
-    assert_eq!(
-        refused(endless),
-        ["t::part/w: expr/element read again inside itself"]
-    );
+    let plan = lowered(endless).plan;
+    let found = read(&plan, b"\x01\x02\0a\x01bc");
+    let given = |of: &str| found.matches(of).count();
+    assert_eq!(given("t::part/v"), 4, "{found}");
+    for span in ["w 1..1", "w 2..2", "w 3..4", "w 5..7"] {
+        assert!(found.contains(&format!("t::part/{span}")), "{span} {found}");
+    }
     // The same said where the array is.
-    let direct = CHAIN.replace("a[_index - 1]", "a[_index - 2]");
-    assert_eq!(
-        refused(&showing(&direct, "1", LINK)),
-        ["t/a: expr/element of the array it is in, other than the one before it"]
-    );
+    let direct = CHAIN
+        .replace("a[_index - 1]", "a[_index - 2]")
+        .replace("_index != 0", "_index > 1");
+    let plan = lowered(&showing(&direct, "a.last.total", LINK)).plan;
+    assert_eq!(shown(&plan, &long(b"\x04\x01\x02\x03\x04")), Some(6));
     // An element that takes from what holds it, when that is itself in an
     // element that the rounds choose.
     let types = "types:
@@ -1682,11 +1685,9 @@ types:
     repeat: expr
     repeat-expr: 2
 ";
-    assert_eq!(
-        refused(&showing(fields, "1", types)),
-        ["t/y: expr/element that takes what cannot be named from here"]
-    );
-    // One that takes nothing is read.
+    let plan = lowered(&showing(fields, "1", types)).plan;
+    assert_eq!(shown(&plan, &long(b"\x09\x01\x02\x09\x03\x04")), Some(1));
+    // One that takes nothing is read again.
     let nothing = types
         .replace("cell(k)", "cell")
         .replace("    params:\n      - id: p\n        type: u1\n", "");

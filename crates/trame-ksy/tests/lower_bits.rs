@@ -708,7 +708,6 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
     const EACH: &str = "t/x: bits/in a choice that each element makes";
     const LITTLE: &str =
         "t/y: bits/that end inside a byte of a repeated structure that may take less than a byte";
-    const AGAIN: &str = "t/z: bits/element read again from a place that a value decides";
     const LOWERED: &str = "lowered";
     let nibble = "  - id: x\n    type: b4\n";
     let maybe = "  - id: x\n    type: b4\n    if: n == 1\n";
@@ -857,11 +856,11 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
                 "{maybe}{}{third}",
                 y("    type: b4\n    repeat: expr\n    repeat-expr: 3\n")
             ),
-            AGAIN,
+            LOWERED,
         ),
         (
             format!("{}{repeated}{third}", choice.replace("x\n", "y\n")),
-            AGAIN,
+            LOWERED,
         ),
         (
             format!(
