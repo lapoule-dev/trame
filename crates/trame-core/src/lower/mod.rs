@@ -133,8 +133,9 @@
 //! bit fields that are repeated are read several to a round, as many as it
 //! takes to come back to the same place in a byte. Those that do not make
 //! a round are written one by one, each after a check that it is there.
-//! A repeated choice of types that has bit fields chooses once for all its
-//! elements, unless each of its types takes whole bytes. An element of
+//! A repeated choice of types that has bit fields, and a structure that
+//! starts or ends inside a byte, are read one to a round, and the slot says
+//! from one round to the next how many bits are taken. An element of
 //! repeated bits that an expression names is found in the bytes of the
 //! array, by its place.
 //!

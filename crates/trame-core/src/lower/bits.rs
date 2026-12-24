@@ -35,9 +35,7 @@ use crate::prim::Order;
 
 use super::arrays::Array;
 use super::cases::as_it_stands;
-use super::divisions::divides;
-use super::fields::{is_counted, nothing, sort};
-use super::numbers::reads_here;
+use super::fields::{is_counted, nothing};
 use super::paths::of_io;
 use super::scope::{It, Scope};
 use super::{Lowerer, Reading};
@@ -180,23 +178,20 @@ pub(super) enum Rounds {
     Until(Op),
 }
 
-/// The elements of a repeated field, all of one type.
-struct Elements<'a> {
+/// The elements of a repeated bit field.
+struct Elements {
     /// The field that is the array.
     id: u32,
-    what: &'a What,
-    /// The bits of a byte an element takes: none for what is not bits.
-    run: Option<Run>,
+    run: Run,
     /// Bits taken of the byte the first one starts in.
     first: usize,
     count: Num,
-    value: Option<usize>,
 }
 
-impl Elements<'_> {
+impl Elements {
     /// Bits taken of the byte where the element of this place starts.
     fn taken(&self, place: usize) -> usize {
-        (self.first + place * self.run.map_or(0, |run| run.width)) % 8
+        (self.first + place * self.run.width) % 8
     }
 }
 
@@ -445,7 +440,7 @@ impl<'a> Lowerer<'a> {
                 Repeat::Until(_) => last,
             };
         }
-        if !in_bits(&attr.what) {
+        let What::Bits { width, order } = &attr.what else {
             return match repeat {
                 Repeat::Times(count) => match fixed(count) {
                     Some(1..) => Taken::NONE,
@@ -456,31 +451,18 @@ impl<'a> Lowerer<'a> {
                 // not at the end of a stream then.
                 _ => Taken::NONE,
             };
-        }
-        let of = |what: &What| {
-            let What::Bits { width, order } = what else {
-                return Taken::NONE;
-            };
-            let width = usize::from(*width);
-            let after = |elements: usize| before.counts.rotate_left((elements * width % 8) as u32);
-            let counts = match repeat {
-                // It ends with the last byte.
-                Repeat::ToEnd => 1,
-                Repeat::Times(count) if fixed(count).is_some() => {
-                    after(fixed(count).unwrap_or(0).rem_euclid(8) as usize)
-                }
-                _ => (0..round(width)).fold(0, |all, elements| all | after(elements)),
-            };
-            Taken::of(counts, order.unwrap_or_else(|| self.bit_order(ty)))
         };
-        match &attr.what {
-            What::Switch(choice) => {
-                let none = choice.default().is_none().then_some(before);
-                let ends = choice.cases.iter().map(|(_, what)| of(what));
-                ends.chain(none).reduce(Taken::or).unwrap_or(before)
+        let width = usize::from(*width);
+        let after = |elements: usize| before.counts.rotate_left((elements * width % 8) as u32);
+        let counts = match repeat {
+            // It ends with the last byte.
+            Repeat::ToEnd => 1,
+            Repeat::Times(count) if fixed(count).is_some() => {
+                after(fixed(count).unwrap_or(0).rem_euclid(8) as usize)
             }
-            what => of(what),
-        }
+            _ => (0..round(width)).fold(0, |all, elements| all | after(elements)),
+        };
+        Taken::of(counts, order.unwrap_or_else(|| self.bit_order(ty)))
     }
 
     /// The bits that may be taken where an element of a repeated structure
@@ -489,8 +471,10 @@ impl<'a> Lowerer<'a> {
     /// byte.
     fn crossed(&self, ty: usize, attr: &Attr, before: Taken, ends: Ends) -> Option<(Taken, Taken)> {
         let alone = matches!(attr.repeat, None | Some(Repeat::Many { .. }));
-        let choice = matches!(attr.what, What::Switch(_)) && !in_bits(&attr.what);
-        if alone || attr.extent.is_some() || !(choice || self.shares(ty, &attr.what, ends)) {
+        let choice = matches!(attr.what, What::Switch(_));
+        // Bits that a choice reads have no use for the size of its field.
+        let apart = attr.extent.is_some() && !in_bits(&attr.what);
+        if alone || apart || !(choice || self.shares(ty, &attr.what, ends)) {
             return None;
         }
         let mut starts = before;
@@ -907,11 +891,12 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether an attribute that is repeated is read several elements to a
-    /// round: it has bits, and an element may start or end inside a byte.
+    /// round: it is a bit field, and an element may start or end inside a
+    /// byte.
     pub(super) fn in_rounds(&self, scope: &Scope, attr: &Attr) -> bool {
-        match (&attr.repeat, scope.bits) {
-            (Some(_), Some(bits)) => {
-                in_bits(&attr.what) && (bits.before.inside() || inside_a_byte(&attr.what))
+        match (&attr.repeat, &attr.what, scope.bits) {
+            (Some(_), What::Bits { width, .. }, Some(bits)) => {
+                bits.before.inside() || width % 8 != 0
             }
             _ => false,
         }
@@ -1011,9 +996,8 @@ impl<'a> Lowerer<'a> {
         ops
     }
 
-    /// Bit fields that are repeated, or a choice of types with some, when
-    /// an element may start or end inside a byte. The counter of rounds is
-    /// set by whoever writes this.
+    /// Bit fields that are repeated, when an element may start or end inside
+    /// a byte. The counter of rounds is set by whoever writes this.
     pub(super) fn repeated_bits(
         &mut self,
         scope: &mut Scope,
@@ -1025,9 +1009,6 @@ impl<'a> Lowerer<'a> {
         let (Some(repeat), Some(bits)) = (&attr.repeat, scope.bits) else {
             unreachable!("a repeated field that has bits");
         };
-        if let (Some(_), Some(sort)) = (&attr.valid, sort(&attr.what)) {
-            self.refuse(scope, format!("valid/on {sort}"));
-        }
         // The count is worked out once, where the first element starts.
         let mut ops = Vec::new();
         let count = match known(count) {
@@ -1038,84 +1019,38 @@ impl<'a> Lowerer<'a> {
                 slot(kept)
             }
         };
-        let of = |what, run, first| Elements {
-            id,
-            what,
-            run,
-            first,
-            count: count.clone(),
-            value,
+        let Some(run) = self.run(scope, attr, &attr.what, value) else {
+            unreachable!("only bit fields are read several to a round");
         };
-        match &attr.what {
-            What::Switch(choice) => {
-                let asked = scope.index;
-                let (on, keys) = self.chosen(scope, choice);
-                scope.flush(&mut ops);
-                if bits.before.inside() {
-                    self.refuse(scope, "bits/in a repeated choice that starts inside a byte");
-                }
-                // The choice is made once, for all the elements.
-                if reads_here(&on) || divides(&on) || scope.index != asked {
-                    self.refuse(scope, "bits/in a choice that each element makes");
-                }
-                scope.taken = num(0);
-                let (mut cases, mut default) = (Vec::new(), None);
-                for ((_, what), key) in choice.cases.iter().zip(keys) {
-                    let run = self.run(scope, attr, what, value);
-                    let body = self.perhaps(scope, |own, scope| {
-                        own.elements(scope, attr, repeat, of(what, run, 0))
-                    });
-                    let body = Op::Seq(body);
-                    match key {
-                        None => default = Some(body),
-                        Some(key) => cases.push(case(key, body)),
-                    }
-                }
-                // An element that reads nothing is no round. One that has a
-                // size is bytes where no case is the one.
-                let none =
-                    match repeat {
-                        _ if default.is_some() => fail(),
-                        _ if attr.extent.is_some() => {
-                            let bytes = of(&What::Bytes, None, 0);
-                            Op::Seq(self.perhaps(scope, |own, scope| {
-                                own.elements(scope, attr, repeat, bytes)
-                            }))
-                        }
-                        Repeat::Times(_) => field(id, times(count.clone(), nothing())),
-                        Repeat::ToEnd => field(id, end()),
-                        Repeat::Until(_) | Repeat::Many { .. } => fail(),
-                    };
-                ops.push(switch_or(on, cases, default.unwrap_or(none)));
-            }
-            what => {
-                let run = self.run(scope, attr, what, value);
-                let mut each = Vec::new();
-                for first in bits.before.each() {
-                    let read = self.elements(scope, attr, repeat, of(what, run, first));
-                    each.push((first, read));
-                }
-                ops.extend(scope.by_count(each));
-            }
+        let mut each = Vec::new();
+        for first in bits.before.each() {
+            let of = Elements {
+                id,
+                run,
+                first,
+                count: count.clone(),
+            };
+            each.push((first, self.elements(scope, attr, repeat, of)));
         }
+        ops.extend(scope.by_count(each));
         ops
     }
 
-    /// The elements of a repeated field, all of one type, from a place in a
-    /// byte that is known. A round reads as many as it takes to come back
-    /// to that place, so it takes whole bytes; the elements that do not
-    /// make a round come after.
+    /// The elements of a repeated bit field, from a place in a byte that is
+    /// known. A round reads as many as it takes to come back to that place,
+    /// so it takes whole bytes; the elements that do not make a round come
+    /// after.
     fn elements(
         &mut self,
         scope: &mut Scope,
         attr: &'a Attr,
         repeat: &'a Repeat,
-        of: Elements<'a>,
+        of: Elements,
     ) -> Vec<Op> {
         let Some(bits) = scope.bits else {
             unreachable!("a field that has bits");
         };
-        let width = of.run.map_or(8, |run| run.width);
+        let width = of.run.width;
         let round = round(width);
         let mut body = Vec::new();
         // Bits taken where the last one ends, and how many whole bytes are
@@ -1251,31 +1186,25 @@ impl<'a> Lowerer<'a> {
         &mut self,
         scope: &mut Scope,
         attr: &'a Attr,
-        of: &Elements<'a>,
+        of: &Elements,
         place: usize,
         step: usize,
     ) -> (Vec<Op>, Num) {
         scope.step = step;
         (scope.taken, scope.past) = (num(of.taken(place) as i64), false);
-        let mut ops = match of.run {
-            Some(run) => self.bits_at(scope, attr, of.taken(place), run, true),
-            None => self.element(scope, attr, of.what, of.value),
-        };
-        self.kept_as_read(scope, of.value, &mut ops);
+        let value = of.run.value;
+        let mut ops = self.bits_at(scope, attr, of.taken(place), of.run, true);
+        self.kept_as_read(scope, value, &mut ops);
         scope.taken = num(of.taken(place + 1) as i64);
         scope.added = true;
-        if let (Some(valid), Some(value)) = (&attr.valid, of.value) {
+        if let (Some(valid), Some(value)) = (&attr.valid, value) {
             scope.own = true;
             ops.extend(self.valid(scope, attr, valid, value));
             scope.own = false;
         }
         let ended = match &attr.repeat {
             Some(Repeat::Until(ended)) => {
-                scope.it = match (sort(&attr.what), of.value) {
-                    (Some(sort), _) => It::Other(sort),
-                    (None, Some(value)) => It::Value(slot(value)),
-                    (None, None) => It::Nothing,
-                };
+                scope.it = value.map_or(It::Nothing, |value| It::Value(slot(value)));
                 let ended = self.num(scope, ended);
                 scope.flush(&mut ops);
                 scope.it = It::Nothing;

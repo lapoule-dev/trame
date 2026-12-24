@@ -160,7 +160,9 @@ fn bit_by_bit(
                     false => value = value << 1 | u64::from(byte >> (7 - bit) & 1),
                 }
             }
-            if elements.is_empty() {
+            // A choice passes the byte that is not finished with its first
+            // element: which type that is, is known there.
+            if elements.is_empty() && !item.chosen {
                 start = at / 8;
             }
             numbers[index].push(value);
@@ -250,10 +252,9 @@ fn described(items: &[Item], lowest_first: bool, numbers: &[Vec<u64>]) -> String
 }
 
 /// What the lowering may refuse of the fields drawn, and nothing else.
-const REFUSED: [&str; 3] = [
+const REFUSED: [&str; 2] = [
     "bits/two orders in one byte",
     "bits/that end inside a byte before a repeated field that may read nothing",
-    "bits/in a repeated choice that starts inside a byte",
 ];
 
 #[tag(drawn)]
@@ -512,10 +513,10 @@ instances: {far: {pos: 0, type: u1}}
     refuses(
         source,
         "
-        # A choice made for each element, of other than whole bytes.
-        {id: x, type: {switch-on: _index, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
-        {id: x, type: {switch-on: _io.pos, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
-        {id: x, type: {switch-on: 6 / n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
+        # A choice made for each element.
+        {id: x, type: {switch-on: _index, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
+        {id: x, type: {switch-on: _io.pos, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
+        {id: x, type: {switch-on: 6 / n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
         {id: x, type: {switch-on: _index, cases: {1: b16, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
         {id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
         # Where a condition ends the rounds each must take a byte.
