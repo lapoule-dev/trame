@@ -1484,3 +1484,41 @@ fn what_an_instance_that_is_read_asks_for_first_is_not_told_from_elsewhere() {
         assert_eq!(found, wanted, "{cond} {instances}");
     }
 }
+
+/// Until something of a field is read, all that is said of it asks from
+/// where it starts, and so does the first element of an array.
+#[test]
+fn a_field_that_may_have_asked_asks_again_before_it_is_read() {
+    let input = b"\x00\x02\x02\x03\x04\x05\x06\x07\x08";
+    for (field, wanted) in [
+        (
+            "size: r, if: a == 0 or r == 1",
+            r#"{"a":0,"b":"0202","c":3,"r":2}"#,
+        ),
+        (
+            "type: i, if: a == 0 or r == 1",
+            r#"{"a":0,"b":{"d":"0202"},"c":3,"r":2}"#,
+        ),
+        (
+            "type: j(r), if: a == 0 or r == 1",
+            r#"{"a":0,"b":{"e":2},"c":2,"r":2}"#,
+        ),
+        (
+            "size: r, repeat: expr, repeat-expr: 'a == 1 ? r : 2'",
+            r#"{"a":0,"b":["0202","0304"],"c":5,"r":2}"#,
+        ),
+        (
+            "type: i, repeat: expr, repeat-expr: 'a == 1 ? r : 2'",
+            r#"{"a":0,"b":[{"d":"0202"},{"d":"0304"}],"c":5,"r":2}"#,
+        ),
+    ] {
+        let field = format!("id: b, {field}");
+        let fields = ["id: a, type: u1", field.as_str(), "id: c, type: u1"];
+        let types = match field.contains("type: i") {
+            true => "types: {i: {seq: [{id: d, size: _parent.r}]}}",
+            false => "types: {j: {params: [{id: p, type: u1}], seq: [{id: e, type: u1}]}}",
+        };
+        let after = format!("instances: {{r: {{pos: _io.pos, type: u1}}}}\n{types}\n");
+        assert_eq!(read(&with(&fields, &after), input), wanted, "{field}");
+    }
+}

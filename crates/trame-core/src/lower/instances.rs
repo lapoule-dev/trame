@@ -144,6 +144,7 @@ impl Lowerer<'_> {
             None => None,
         };
         let path = &self.nodes[scope.ty].path;
+        let begun = !scope.stands();
         // The instance is written from the same rule, and as if nothing
         // else was being written.
         let inner = Scope {
@@ -201,6 +202,7 @@ impl Lowerer<'_> {
             wanders: std::mem::take(&mut scope.wanders),
         };
         let outer = std::mem::replace(scope, inner);
+        let begun = std::mem::replace(&mut scope.wanders.begun, begun);
         let mut once_over = std::mem::take(&mut scope.wanders.once_over);
         scope.expanding.push(instance.id.clone());
         scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr, turn);
@@ -263,6 +265,7 @@ impl Lowerer<'_> {
         scope.counts = inner.counts;
         scope.wanders = inner.wanders;
         scope.wanders.once_over = once_over;
+        scope.wanders.begun = begun;
         // What it needs is read first and stands by itself: it is there
         // whether this one is or not.
         match here {

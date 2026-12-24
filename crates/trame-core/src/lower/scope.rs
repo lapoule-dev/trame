@@ -14,6 +14,7 @@ use super::bits::Bits;
 use super::instances::Away;
 use super::later::When;
 use super::numbers::{reads_here, reads_left};
+use super::reached::Asker;
 use super::values::Known;
 use super::wandering::{Around, Where};
 use super::{Asked, Key};
@@ -99,7 +100,7 @@ pub(super) struct Scope {
     pub(super) tried: bool,
     /// The instances that were asked for so, and are not the same wherever
     /// they are first asked for, each with the field that did.
-    pub(super) unsettled: HashMap<usize, usize>,
+    pub(super) unsettled: HashMap<usize, Asker>,
     /// The instances written that way, by their places among the
     /// instances of the type.
     pub(super) left: BTreeSet<usize>,

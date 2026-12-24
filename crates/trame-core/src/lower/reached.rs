@@ -60,6 +60,15 @@ pub(super) fn known_as(id: &str) -> String {
     format!("{id} is known")
 }
 
+/// Who asked first for an instance that depends on where the stream is.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asker {
+    /// A field, before anything of it is read, by its place in the sequence.
+    Field(usize),
+    /// One that is begun, or an instance that is read for it.
+    Begun(usize, Option<usize>),
+}
+
 impl Lowerer<'_> {
     /// What `write` writes, where Kaitai may not reach it.
     pub(super) fn perhaps<T>(
@@ -154,18 +163,28 @@ impl Lowerer<'_> {
             if scope.index.is_some() && scope.wanders.unused() {
                 self.refuse(scope, UNSETTLED);
             }
-            scope.unsettled.entry(index).or_insert(scope.read);
+            let asker = asker(scope);
+            scope.unsettled.entry(index).or_insert(asker);
         }
     }
 
-    /// Refuses to ask again, from another field, for an instance that is not
-    /// the same wherever it is first asked for, and that nothing may have
-    /// asked for before: where it is read is not known.
+    /// Refuses to ask again, from where the stream may stand elsewhere, for
+    /// an instance that is not the same wherever it is first asked for, and
+    /// that nothing may have asked for before: where it is read is not
+    /// known.
     pub(super) fn asked_again(&mut self, scope: &Scope, index: usize) {
         let first = scope.unsettled.get(&index);
-        if first.is_some_and(|first| *first != scope.read) {
+        if first.is_some_and(|first| *first != asker(scope)) {
             self.refuse(scope, UNSETTLED);
         }
+    }
+}
+
+/// Who asks for an instance, for what is being written.
+fn asker(scope: &Scope) -> Asker {
+    match scope.stands() {
+        true => Asker::Field(scope.read),
+        false => Asker::Begun(scope.read, scope.reading),
     }
 }
 
