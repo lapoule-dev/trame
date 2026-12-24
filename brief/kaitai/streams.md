@@ -202,3 +202,15 @@ Readings to confirm:
   depends on when it is asked. Where it can be told, in a stream of
   its own, it is that of the end, and in Kaitai too: the structure
   then has a stream of no byte.
+
+## A value that says where the stream stands
+
+As built in `lower/reached.rs`, to confirm. An instance that depends on
+`_io.pos` is worked out once, where it is first asked for, as Kaitai does:
+- one that may be no match (an element, a cast, a number past 64 bits) is worked
+  out where it is reached and not before the field, so that it fails only if it
+  is asked for;
+- of a list or of a choice, all that says where a stream stands is kept the first
+  time that any part of it is asked for;
+- one whose `if` said no is asked for again the next time. When the data cannot
+  tell which time that was, it says that the value is not known.

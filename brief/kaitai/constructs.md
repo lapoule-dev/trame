@@ -2,86 +2,48 @@
 
 What is read, what is left, what is refused, in the descriptions of the gallery and beyond.
 
+## Point 88. Every construct of Kaitai, tried (5.2)
+
+The grammar that the compiler of Kaitai accepts was read on 2026-12-23
+(revision `469a5bcb` of `kaitai_struct_compiler`): the keys of a
+description, its types, the operators and the methods of its expressions, its
+special names, its 35 encodings. Each construct is a small description of
+`crates/trame-cli/tests/constructs.rs`, over the same bytes, with the value it
+gives. An expression is tried twice: in the data, and where a plan decides
+with it. A value is what the compiler of Kaitai gives, run in Python outside
+this repository (package `kaitai-struct-compiler` of npm,
+0.12.0-SNAPSHOT20261126.191537.469a5bc); where Python has a fault of its own
+or does not compile it, what the other languages of Kaitai say.
+
+What is missing is the list `GAPS` of that file, by name: the test fails when
+the list says more or less, or when trame refuses by another name.
+
 ## Point 81. What is left of Kaitai to read (11.1, step 2)
 
-Looked for on
-2026-12-23 with one small description for each construct of the user
-guide, on top of what the two repositories say. Writing is not in
-the list (point 82).
+Nothing in the list gives a wrong value: each is refused by name. Writing is not
+in it (point 82).
 
-**The data is wrong**: a `u8` of 2^63 and more is compared, divided
-and written as text as a negative number (point 22): `a > 5` is false
-of 18446744073709551615, though the data shows the right number
-(done since, point 87).
+| What it is about | Left | Why |
+|---|---:|---|
+| instances with no position | 12 | read where the stream is when each is first asked for, so in an order that only the run knows |
+| an array asked while it is read, or a field asked for before it is read | 7 | Kaitai keeps the value of the first time, and a plan would have to write it down when it is asked |
+| where a stream stands | 7 | asked of another structure, or in what is read elsewhere |
+| bits | 4 | what starts or ends inside a byte, at a place that only the run knows |
+| a list or a structure that is handed | 4 | an element at a place that only the type handed it reads; a structure that is read again |
 
-**Not in the data, or not whole:**
-- a computed instance (`value:`), whatever its type. Expressions use
-  it and the data does not have it: the gallery has 819 of them
-  (done since, point 86);
-- an instance read in the stream of bytes that were decoded, asked
-  from outside (`io: a._io` where `a` has a `process`): left unread;
-- a string in an encoding other than the nine that are known: its
-  bytes are given, with the name of the encoding (point 89 reads all
-  those of Kaitai);
-- 7 instances of `elf` and `rpm`, 6 of them because a rule keeps 32
-  values (read since, point 105).
+`grep -c '^    "read: ' crates/trame-cli/tests/constructs.rs` counts them.
 
-**Refused:**
-- `params` on the first type: nothing gives them a value (done since,
-  point 85);
-- a `process` that calls code outside the description (done since,
-  point 84), and an opaque type (`ks-opaque-types`; done since, point
-  95);
-- a string or bytes handed to a type as a parameter;
-- `valid` on a string or on bytes, with other than a constant;
-- a question asked of a value that is made: `(a + b).length`,
-  `n.to_s.length`; a float written as text; an array compared with a
-  list; a string compared with bytes read as text.
-
-**The run gives up**: an instance of the first type that is of the
-first type (`cast_to_top`). Every instance is read, where Kaitai
-reads one when it is asked for (point 36).
-
-Order proposed, awaiting the maintainer: computed instances in the
-data and the `u8`, which are about the data being right; then the
-parameters of the first type, which the demonstration of 11.2 needs;
-the functions of `process` (point 84); instances read when asked for;
-then the strings.
-
-## Point 88. Every construct of Kaitai, tried (5.2, point 81)
-
-The grammar that
-the compiler of Kaitai accepts was read on 2026-12-23 (revision
-`469a5bcb` of `kaitai_struct_compiler`): the keys of a description,
-its types, the operators and the methods of its expressions, its
-special names, its 35 encodings. Each construct is a small
-description of `crates/trame-cli/tests/constructs.rs`, over the same
-bytes, with the value it gives. An expression is tried twice: in the
-data, and where a plan decides with it.
-
-Of 598 cases, 472 hold. The 126 others are the list `GAPS` of that
-file, by name, and the test fails when the list says more or less than
-what is missing. No case gives a wrong value: each gap is refused by
-name, or told. They are few families:
-- **a string or bytes as a value** in a plan: given to a type as a
-  parameter, made and then asked something, chosen by a condition,
-  the least and the greatest of strings, a case or a `valid` that is
-  not a constant. A plan keeps numbers only;
-- **encodings**: 26 of the 35 of Kaitai's list, and four outside it
-  that its languages read (done since, point 89);
-- **methods and syntax that the user guide does not have**: `to_b`,
-  `index_of`, the remainder of a float (done since, point 90), two
-  strings side by side, `.5`, `_on`, `ks-zero-copy-substream` (done
-  since, point 93, but for `to_b` and `index_of` in a plan);
-- **the stream of another structure**: an instance that reads bytes
-  decoded for it (done since, point 92), `_io.pos` and `_io.eof` in
-  the data (done since, point 93).
-
-What these cases do not show, known from the test suite and the
-gallery: an instance read when it is asked for (point 36), opaque
-types (point 84, done since, point 95), a rule that keeps more than 32
-values, and the descriptions that Kaitai refuses and trame accepts
-(point 44, done since, point 94).
+Known besides, not in the list:
+- in a repeated choice, an element of no case and of no size is counted here,
+  while Kaitai adds nothing to the array: **a wrong value, to correct**;
+- an instance placed at `_io.pos` that nothing in the sequence asks for is read
+  where its structure ends, while Kaitai reads it when the data is asked for,
+  once all is read: **another value, to correct**;
+- a cast to a type with a parameter of any type, where only the file says
+  which of its copies was read ([choices.md](choices.md));
+- `_io` and `_parent` of a choice of different structures;
+- a comparison with a list whose `if` says no is left out of the data, where
+  Kaitai says true or false.
 
 ## Point 94. Descriptions that Kaitai refuses (5.2, points 44 and 88)
 

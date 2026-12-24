@@ -20,7 +20,7 @@ Readings to confirm. The user guide of
 Kaitai Struct says that a cast enforces the type of an expression
 that cannot be inferred, and that a wrong one is an error in most
 languages; it says nothing of numbers.
-- A number cast to an integer type keeps its value. When the type
+- An integer cast to an integer type keeps its value. When the type
   cannot hold it (`256.as<u1>`, `-1.as<u4>`) there is no match, only
   where the value is looked for: it is neither cut to the size of the
   type nor kept as it is. Set aside: cutting it, which is what a cast
@@ -40,10 +40,16 @@ languages; it says nothing of numbers.
   caller of another type says the value is not there. Where no
   reader is a `t`, it is lowered too and fails wherever it is used.
 
-Refused by name: a cast to `bool`, bits, a float, a string, bytes,
-`struct`, `io`, `any`, an array, a type that is not found, a type
-that the field never reads, and a cast in a computed instance that
-depends on where the stream is.
+- A float cast to an integer is cut toward zero, and is no match if the type
+  cannot hold it. A number cast to `f4` is the nearest of those; to a
+  condition, it is true unless it is 0, and what is not a number is true.
+  Bits are held as in `u8`.
+- A cast to what says less of a value than it is (`struct`, `io`, `any`, an
+  array of what its elements are) changes nothing.
+
+Refused by name: a cast to a type that is not found or that the field never
+reads, and the least and the greatest of an array seen as one of wider
+elements.
 
 Raised. Each choice of types seen through a cast costs a rule one of
 its 16 slots, and one more for each value asked: three descriptions
