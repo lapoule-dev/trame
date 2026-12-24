@@ -16,7 +16,9 @@
 
 use std::collections::BTreeMap;
 
-use super::form::{Big, Count, Form, Item, Len, More, Width, width};
+use std::rc::Rc;
+
+use super::form::{Big, Count, Form, Item, Len, More, Place, Width, width};
 
 /// How many steps a search tries before it gives up.
 const TRIED: usize = 3_000;
@@ -30,6 +32,9 @@ pub struct Goal {
     outer: Vec<Item>,
     inner: Vec<Item>,
     open: bool,
+    /// The sequences of the inner form, while none was chosen: each reads the
+    /// file, so that one that is enough is enough.
+    among: Rc<Vec<Vec<Item>>>,
 }
 
 /// What the steps so far have settled, for all the goals that are left.
@@ -57,6 +62,8 @@ pub type Holes = BTreeMap<u32, Value>;
 /// A step of a proof: which rule is used on the last goal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// Of the sequences of the inner form, this one is looked at.
+    From(usize),
     /// Nothing is left to read outside, and nothing or anything inside.
     Done,
     /// The first items of the two are written the same.
@@ -130,6 +137,31 @@ fn wide(outer: Width, inner: Width, holes: &mut Holes) -> bool {
     }
 }
 
+/// Whether what an outer form adds to a number takes what an inner one adds.
+fn added(outer: More, inner: More, holes: &mut Holes) -> bool {
+    match (outer, inner) {
+        (More::Is(n), More::Is(m)) => n == m,
+        (More::Hole(hole), More::Is(number)) => {
+            let no = Vec::new();
+            fill(holes, hole, Value { number, holes: no })
+        }
+        (More::Hole(hole), More::Hole(other)) => {
+            let (number, one) = (0, vec![other]);
+            fill(holes, hole, Value { number, holes: one })
+        }
+        _ => false,
+    }
+}
+
+/// Whether what follows an item may be read from another place.
+fn moves(item: &Item) -> bool {
+    match item {
+        Item::Seek(_) => true,
+        Item::Choice(all) => all.iter().flatten().any(moves),
+        _ => false,
+    }
+}
+
 /// The kernel: one step on one goal, and the goals that are then left.
 /// `fresh` numbers the copies that [`Step::Unroll`] and [`Step::Once`] make.
 pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<Vec<Goal>> {
@@ -144,7 +176,12 @@ pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<V
         outer: outer.to_vec(),
         inner: inner.to_vec(),
         open,
+        among: Rc::default(),
     };
+    if !goal.among.is_empty() || matches!(step, Step::From(_)) {
+        let Step::From(one) = step else { return None };
+        return Some(vec![part(outer, goal.among.get(one)?, goal.open)]);
+    }
     if step == Step::Done {
         return (outer.is_empty() && (goal.open || inner.is_empty())).then(Vec::new);
     }
@@ -211,6 +248,10 @@ pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<V
         }
         (Step::Hold(items, bytes), Item::Gap(gap)) => {
             let (held, rest) = inner.split_at_checked(items)?;
+            // What is read from another place may be before.
+            if held.iter().any(moves) {
+                return None;
+            }
             let mut value = Value::default();
             let known = held.iter().all(|item| plus(&mut value, width(item)));
             let rest = match (bytes, rest.split_first()) {
@@ -244,6 +285,24 @@ pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<V
                 same.extend(read.iter().map(|&id| (id, id)));
                 vec![left(then.to_vec(), rest.to_vec())]
             })
+        }
+        // What is read from a place does not depend on what was read before
+        // it, but for the number that says where it is.
+        (Step::First, Item::Seek(place)) => {
+            let at = inner
+                .iter()
+                .position(|item| matches!(item, Item::Seek(_)))?;
+            let Item::Seek(held) = &inner[at] else {
+                return None;
+            };
+            let fits = match (place, held) {
+                (Place::End(n), Place::End(m)) => n == m,
+                (Place::Field(i, more), Place::Field(j, other)) => {
+                    added(*more, *other, holes) && same.get(i) == Some(j)
+                }
+                _ => false,
+            };
+            fits.then(|| vec![left(then.to_vec(), inner[at + 1..].to_vec())])
         }
         (Step::First, _) => {
             let (held, rest) = inner.split_first()?;
@@ -292,19 +351,7 @@ pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<V
                     let fits = match (len, size) {
                         (Len::Const(n), Len::Const(m)) => n == m,
                         (Len::Field(i, more), Len::Field(j, other)) => {
-                            let more = match (*more, *other) {
-                                (More::Is(n), More::Is(m)) => n == m,
-                                (More::Hole(hole), More::Is(number)) => {
-                                    let no = Vec::new();
-                                    fill(holes, hole, Value { number, holes: no })
-                                }
-                                (More::Hole(hole), More::Hole(other)) => {
-                                    let (number, one) = (0, vec![other]);
-                                    fill(holes, hole, Value { number, holes: one })
-                                }
-                                _ => false,
-                            };
-                            more && same.get(i) == Some(j)
+                            added(*more, *other, holes) && same.get(i) == Some(j)
                         }
                         _ => false,
                     };
@@ -345,8 +392,10 @@ pub fn apply(goal: &Goal, step: Step, known: &mut Known, fresh: u32) -> Option<V
 
 /// Whether each number that items refer to was read before them, whatever the
 /// file: not in a part that may be left out or read again. The steps rest on
-/// it, so that a form that is not so has no proof.
-fn known_when_used(items: &[Item], read: &mut Vec<u32>) -> bool {
+/// it, so that a form that is not so has no proof. Nor has one that goes to
+/// another place from a part of it (`top` is false there): the place is one
+/// of the file, and a part has an end of its own.
+fn known_when_used(items: &[Item], read: &mut Vec<u32>, top: bool) -> bool {
     items.iter().all(|item| match item {
         Item::Num { id, .. } => {
             let first = !read.contains(id);
@@ -358,19 +407,21 @@ fn known_when_used(items: &[Item], read: &mut Vec<u32>) -> bool {
                 Len::Field(id, _) => read.contains(id),
                 Len::Const(_) => true,
             };
-            known && known_when_used(body, read)
+            known && known_when_used(body, read, false)
         }
         Item::Rep { count, body } => {
             let known = match count {
                 Count::Field(id) => read.contains(id),
                 _ => true,
             };
-            known && known_when_used(body, &mut read.clone())
+            known && known_when_used(body, &mut read.clone(), false)
         }
-        Item::Opt(body) => known_when_used(body, &mut read.clone()),
+        Item::Opt(body) => known_when_used(body, &mut read.clone(), false),
         Item::Choice(all) => all
             .iter()
-            .all(|one| known_when_used(one, &mut read.clone())),
+            .all(|one| known_when_used(one, &mut read.clone(), top)),
+        Item::Seek(Place::Field(id, _)) => top && read.contains(id),
+        Item::Seek(Place::End(_)) => top,
         Item::Gap(_) | Item::Lit(_) | Item::Term(_) => true,
     })
 }
@@ -397,6 +448,10 @@ fn numbers(items: &[Item], read: &mut Vec<u32>, used: &mut Vec<u32>, hole: &mut 
                     used.push(*id);
                 }
                 numbers(body, read, used, hole);
+            }
+            Item::Seek(Place::Field(id, more)) => {
+                *hole |= matches!(more, More::Hole(_));
+                used.push(*id);
             }
             Item::Opt(body) => numbers(body, read, used, hole),
             Item::Choice(all) => all.iter().for_each(|one| numbers(one, read, used, hole)),
@@ -429,6 +484,7 @@ fn anew(items: &[Item], fresh: u32) -> Vec<Item> {
                     }
                     rename(body, ids, fresh);
                 }
+                Item::Seek(Place::Field(id, _)) => to(id),
                 Item::Opt(body) => rename(body, ids, fresh),
                 Item::Choice(all) => all.iter_mut().for_each(|one| rename(one, ids, fresh)),
                 _ => {}
@@ -445,27 +501,38 @@ fn fresh(step: usize) -> u32 {
     (step as u32 + 1) << 16
 }
 
-fn start(outer: &Form, inner: &Form) -> Option<Goal> {
-    let read = |form: &Form| known_when_used(&form.items, &mut Vec::new());
+/// What is to be shown, the last first: a file of the inner form is read by
+/// each sequence of the outer one.
+fn start(outer: &Form, inner: &Form) -> Option<Vec<Goal>> {
+    let one = |items: &Vec<Item>| known_when_used(items, &mut Vec::new(), true);
+    let read = |form: &Form| form.sequences().all(one);
     if !read(outer) || !read(inner) {
         return None;
     }
     let bytes = (0..=255).all(|byte| outer.bytes.has(byte) || !inner.bytes.has(byte));
-    bytes.then(|| Goal {
-        outer: outer.items.clone(),
+    let among: Rc<Vec<Vec<Item>>> = match inner.also[..] {
+        [] => Rc::default(),
+        _ => Rc::new(inner.sequences().cloned().collect()),
+    };
+    let goal = |outer: &Vec<Item>| Goal {
+        outer: outer.clone(),
         inner: inner.items.clone(),
         open: true,
-    })
+        among: among.clone(),
+    };
+    let mut goals: Vec<Goal> = outer.sequences().map(goal).collect();
+    goals.reverse();
+    bytes.then_some(goals)
 }
 
 impl Proof {
     /// Whether this is a proof that every file of `inner` is one of `outer`:
     /// the steps are taken one by one, and nothing is looked for.
     pub fn check(&self, outer: &Form, inner: &Form) -> bool {
-        let Some(goal) = start(outer, inner) else {
+        let Some(mut goals) = start(outer, inner) else {
             return false;
         };
-        let (mut goals, mut known) = (vec![goal], Known::default());
+        let mut known = Known::default();
         for (at, step) in self.steps.iter().enumerate() {
             let Some(goal) = goals.pop() else {
                 return false;
@@ -485,9 +552,7 @@ pub fn prove(outer: &Form, inner: &Form) -> Option<Proof> {
         tried: 0,
         steps: Vec::new(),
     };
-    let holes = search
-        .find(vec![start(outer, inner)?], Known::default())?
-        .holes;
+    let holes = search.find(start(outer, inner)?, Known::default())?.holes;
     Some(Proof {
         steps: search.steps,
         holes,
@@ -529,6 +594,11 @@ impl Search {
 
 /// The steps worth a try on a goal, the likeliest first.
 fn steps(goal: &Goal) -> Vec<Step> {
+    if !goal.among.is_empty() {
+        let mut all: Vec<usize> = (0..goal.among.len()).collect();
+        all.sort_by_key(|&one| goal.among[one] != goal.outer);
+        return all.into_iter().map(Step::From).collect();
+    }
     let Some(first) = goal.outer.first() else {
         let ends = goal.open || goal.inner.is_empty();
         return if ends { vec![Step::Done] } else { Vec::new() };

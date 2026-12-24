@@ -38,7 +38,7 @@ saphyr = "0.4.1"
 serde_json = "1.0.157"
 simd-json = "0.19.0"
 trame-codec = { path = "../trame-codec" }
-trame-testing = { path = "../trame-testing" }
+trame-testing = { path = "../trame-testing", features = ["engines"] }
 
 [[bench]]
 name = "values"

@@ -8,8 +8,11 @@
 //! A form says fixed bytes and where they are, lengths and counts with what
 //! they measure, repetitions, choices, strings that a byte ends, and the
 //! bytes a text is made of. A field that refuses no file but one that is too
-//! short is a gap. Instances are left out: what is read on demand refuses
-//! nothing.
+//! short is a gap.
+//!
+//! What is read at a position, as instances are, is said by a sequence of its
+//! own, which starts again from the first byte: a file is one of the form
+//! when each of its sequences reads it.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +44,19 @@ pub enum Item {
     },
     Opt(Vec<Item>),
     Choice(Vec<Vec<Item>>),
+    /// What follows is read from this place of the file, before or after.
+    /// It stands in a sequence or in one of its choices, and nowhere else.
+    Seek(Place),
+}
+
+/// Where in a file. A place that is always the same is a gap that a sequence
+/// starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    /// After as many bytes as the number of this id says, and this much more.
+    Field(u32, More),
+    /// So many bytes before the end.
+    End(u64),
 }
 
 /// How many bytes. A hole is a number that is not said, and is one: the same
@@ -87,10 +103,13 @@ pub enum Count {
     Any,
 }
 
-/// The files that start with `items` and hold no byte out of `bytes`.
+/// The files that start with `items`, and with each of `also`, and hold no
+/// byte out of `bytes`. The numbers of a sequence are its own; a hole is the
+/// same in all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Form {
     pub items: Vec<Item>,
+    pub also: Vec<Vec<Item>>,
     pub bytes: ByteSet,
 }
 
@@ -118,19 +137,38 @@ impl Form {
     /// are not asked for when they may be anything, so that a file that is
     /// too short by them is one of the form.
     pub fn told(items: Vec<Item>, bytes: ByteSet) -> (Form, bool) {
-        let (mut items, mut same) = (items, true);
-        loop {
-            let mut used = Used::default();
-            refs(&items, &mut used.numbers);
-            let next = simple(items.clone(), true, &used);
-            same &= !used.cut.get();
-            if next == items {
-                break;
+        Form::of_all(vec![items], bytes)
+    }
+
+    /// The same, of files that each of these sequences reads.
+    pub fn of_all(sequences: Vec<Vec<Item>>, bytes: ByteSet) -> (Form, bool) {
+        let (mut all, mut same) = (Vec::new(), true);
+        let mut names = Names::default();
+        for mut items in sequences {
+            loop {
+                let mut used = Used::default();
+                refs(&items, &mut used.numbers);
+                let next = simple(items.clone(), true, &used);
+                same &= !used.cut.get();
+                if next == items {
+                    break;
+                }
+                items = next;
             }
-            items = next;
+            names.numbers.clear();
+            number(&mut items, &mut names);
+            if !items.is_empty() && !all.contains(&items) {
+                all.push(items);
+            }
         }
-        number(&mut items, &mut Names::default());
-        (Form { items, bytes }, same)
+        let mut all = all.into_iter();
+        let (items, also) = (all.next().unwrap_or_default(), all.collect());
+        (Form { items, also, bytes }, same)
+    }
+
+    /// Each sequence: one at least.
+    pub fn sequences(&self) -> impl Iterator<Item = &Vec<Item>> {
+        std::iter::once(&self.items).chain(&self.also)
     }
 
     pub fn is_anything(&self) -> bool {
@@ -165,6 +203,9 @@ fn refs(items: &[Item], used: &mut BTreeSet<u32>) {
             }
             Item::Opt(body) => refs(body, used),
             Item::Choice(all) => all.iter().for_each(|one| refs(one, used)),
+            Item::Seek(Place::Field(id, _)) => {
+                used.insert(*id);
+            }
             _ => {}
         }
     }
@@ -210,6 +251,12 @@ fn number(items: &mut [Item], names: &mut Names) {
                     renamed(&mut names.numbers, id);
                 }
                 number(body, names);
+            }
+            Item::Seek(Place::Field(id, more)) => {
+                renamed(&mut names.numbers, id);
+                if let More::Hole(hole) = more {
+                    renamed(&mut names.holes, hole);
+                }
             }
             Item::Opt(body) => number(body, names),
             Item::Choice(all) => all.iter_mut().for_each(|one| number(one, names)),
@@ -262,6 +309,14 @@ fn nullable(item: &Item) -> bool {
 fn simple(items: Vec<Item>, open: bool, used: &Used) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for item in items {
+        // Where the bytes before stop does not matter to what is read from
+        // another place.
+        if matches!(item, Item::Seek(_)) {
+            while let Some(Item::Gap(width)) = out.last() {
+                used.cut.set(used.cut.get() || *width != Width::Any);
+                out.pop();
+            }
+        }
         for item in simple_one(item, used) {
             push(&mut out, item);
         }
@@ -269,6 +324,10 @@ fn simple(items: Vec<Item>, open: bool, used: &Used) -> Vec<Item> {
     if open {
         loop {
             let last = match out.last() {
+                Some(Item::Seek(_)) => {
+                    used.cut.set(true);
+                    Vec::new()
+                }
                 Some(Item::Gap(width)) => {
                     used.cut.set(used.cut.get() || *width != Width::Any);
                     Vec::new()
@@ -432,9 +491,9 @@ pub type Filled = BTreeMap<u32, i64>;
 
 /// A form with its holes filled. One that nothing fills is left.
 pub fn filled(form: &Form, holes: &Filled) -> Form {
-    let mut items = form.items.clone();
-    fill(&mut items, holes);
-    Form::new(items, form.bytes)
+    let mut all: Vec<Vec<Item>> = form.sequences().cloned().collect();
+    all.iter_mut().for_each(|items| fill(items, holes));
+    Form::of_all(all, form.bytes).0
 }
 
 fn fill(items: &mut [Item], holes: &Filled) {
@@ -462,6 +521,13 @@ fn fill(items: &mut [Item], holes: &Filled) {
                     *more = More::Is(*n);
                 }
                 fill(body, holes);
+            }
+            Item::Seek(Place::Field(_, more)) => {
+                if let More::Hole(hole) = more
+                    && let Some(n) = holes.get(hole)
+                {
+                    *more = More::Is(*n);
+                }
             }
             Item::Rep { body, .. } | Item::Opt(body) => fill(body, holes),
             Item::Choice(all) => all.iter_mut().for_each(|one| fill(one, holes)),
@@ -492,13 +558,14 @@ pub fn reads(form: &Form, file: &[u8]) -> Result<bool, GaveUp> {
         any: false,
         numbers: Vec::new(),
     };
-    let mut reader = Reader {
-        file,
-        left: 4_000_000,
-    };
-    Ok(!reader
-        .items(&form.items, vec![start], file.len())?
-        .is_empty())
+    for items in form.sequences() {
+        let left = 4_000_000;
+        let read = Reader { file, left }.items(items, vec![start.clone()], file.len())?;
+        if read.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 struct Reader<'a> {
@@ -560,6 +627,19 @@ impl Reader<'_> {
                 next.extend(found.map(|(i, _)| moved(at.pos + i + bytes.len())));
                 return Ok(());
             }
+            Item::Seek(place) => {
+                let held = |id: u32| at.numbers.iter().rev().find(|(own, _)| *own == id);
+                let to = match *place {
+                    Place::Field(id, More::Is(more)) => {
+                        held(id).and_then(|(_, n)| n.checked_add_signed(more))
+                    }
+                    Place::Field(_, More::Hole(_)) => None,
+                    Place::End(n) => (file.len() as u64).checked_sub(n),
+                };
+                let to = to.and_then(|to| usize::try_from(to).ok());
+                next.extend(to.filter(|&to| to <= end).map(moved));
+                return Ok(());
+            }
             // Read from each place in turn.
             _ if at.any => {
                 for pos in at.pos..=end {
@@ -575,7 +655,7 @@ impl Reader<'_> {
             held.map(|(_, value)| *value)
         };
         match item {
-            Item::Gap(_) => {}
+            Item::Gap(_) | Item::Seek(_) => {}
             Item::Lit(bytes) => {
                 if file[at.pos..end].starts_with(bytes) {
                     next.insert(moved(at.pos + bytes.len()));
