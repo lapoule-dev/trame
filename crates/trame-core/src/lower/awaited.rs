@@ -34,8 +34,8 @@ use crate::model::{Attr, InstanceBody, ValueType, What};
 
 use super::casts::Cast;
 use super::paths::{chain, members};
-use super::simpler::Simpler;
-use super::{Lowerer, Source};
+use super::simpler::rewritten;
+use super::{Lowerer, Rewritten, Source};
 
 /// How many parts of expressions may be looked at, all together: a value
 /// made of others that are made of others grows with each.
@@ -60,11 +60,11 @@ struct Asked<'n> {
 
 /// The library with each such value written where it is asked for, when
 /// there is one.
-pub(super) fn written_out(source: Source) -> Option<Simpler> {
+pub(super) fn written_out(source: Source) -> Option<Rewritten> {
     let mut left = MAX_PARTS;
     let write =
         |known: &Lowerer, ty, expr: &mut Expr| known.write_out(ty, expr, MAX_DEPTH, &mut left);
-    let written = Simpler::by(source, asks_a_member, |_| false, write);
+    let written = rewritten(source, asks_a_member, |_| false, write);
     written.filter(|_| left > 0)
 }
 

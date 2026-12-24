@@ -10,6 +10,9 @@
 //! - Nor does a cast to what says less of a value than it is: to `struct`,
 //!   to `io` or to `any`. One that is asked for what such a value does not
 //!   have stays: Kaitai refuses it, whatever the value is.
+//! - An element of an array that is seen as an array is the element, seen as
+//!   what the cast says of each: `list.as<u2[]>[0]` is `list[0].as<u2>`.
+//!   There are as many of them.
 //! - An element of a list of constants, at a constant place, is that
 //!   constant: `[[1, 2], [3]][0][1]` is `2`.
 //!
@@ -19,7 +22,7 @@
 
 use crate::expr::{Expr, MAX_DEPTH};
 use crate::model::store::MAX_TYPE_DEPTH;
-use crate::model::{Attr, InstanceBody, Library, Number, Repeat, Type, ValueType, What, check};
+use crate::model::{Attr, InstanceBody, Number, Repeat, Type, ValueType, What, check};
 use crate::prim::{Kind, Prim};
 
 use super::casts::Cast;
@@ -27,85 +30,60 @@ use super::fields::named_as;
 use super::given::each;
 use super::paths::chain;
 use super::values;
-use super::{Lowerer, Source};
+use super::{Lowerer, Rewritten, Source};
 
-/// A library whose expressions are written more simply.
-pub(super) struct Simpler {
-    library: Library,
-    again: Option<Type>,
+/// The library with its expressions written more simply. Nothing when none
+/// is written another way.
+pub(super) fn simpler(source: Source) -> Option<Rewritten> {
+    let simpler = |known: &Lowerer, ty, expr: &mut Expr| known.simpler(ty, expr, MAX_DEPTH);
+    rewritten(source, may_be_simpler, of_what_is_read, simpler)
 }
 
-impl Simpler {
-    /// Nothing when no expression is written another way.
-    pub(super) fn of(source: Source) -> Option<Simpler> {
-        let simpler = |known: &Lowerer, ty, expr: &mut Expr| known.simpler(ty, expr, MAX_DEPTH);
-        Simpler::by(source, may_be_simpler, of_what_is_read, simpler)
+/// The library with expressions written another way: `may` says of one
+/// whether it is worth a look, and `write` writes one of this type, once
+/// `whole` has written those of the type. Both say whether they did. Nothing
+/// when none is.
+pub(super) fn rewritten(
+    source: Source,
+    may: impl Fn(&Expr) -> bool,
+    whole: impl Fn(&mut Type) -> bool,
+    mut write: impl FnMut(&Lowerer, usize, &mut Expr) -> bool,
+) -> Option<Rewritten> {
+    let mut exprs = to_copy(source)?.into_iter().flat_map(|(_, exprs)| exprs);
+    if !exprs.any(&may) {
+        return None;
     }
-
-    /// The library with expressions written another way: `may` says of one
-    /// whether it is worth a look, and `write` writes one of this type, once
-    /// `whole` has written those of the type. Both say whether they did.
-    ///
-    /// Nothing when none is. Nothing either when a type nests deeper than
-    /// the stored form keeps, or anything it holds: that is refused by
-    /// name, and not copied.
-    pub(super) fn by(
-        source: Source,
-        may: impl Fn(&Expr) -> bool,
-        whole: impl Fn(&mut Type) -> bool,
-        mut write: impl FnMut(&Lowerer, usize, &mut Expr) -> bool,
-    ) -> Option<Simpler> {
-        let mut any = false;
-        let roots = source.library.roots.iter().chain(source.again);
-        let mut left: Vec<(&Type, usize)> = roots.map(|root| (root, 1)).collect();
-        while let Some((ty, depth)) = left.pop() {
-            if depth > MAX_TYPE_DEPTH {
-                return None;
+    let mut written = Rewritten::of(source);
+    let mut any = false;
+    let mut looked: Option<Lowerer> = None;
+    written.each_type(&mut |ty, one| {
+        any |= whole(one);
+        each(one, &mut |expr| {
+            if may(expr) {
+                let known = looked.get_or_insert_with(|| Lowerer::new(source));
+                let ty = ty.or(known.inside[0]).unwrap_or(0);
+                any |= write(known, ty, expr);
             }
-            any |= check::expressions(ty)?.into_iter().any(&may);
-            left.extend(ty.types.iter().map(|ty| (ty, depth + 1)));
-        }
-        if !any {
+        });
+    });
+    any.then_some(written)
+}
+
+/// Every type of what is lowered, with the expressions that it writes.
+/// Nothing when a type nests deeper than the stored form keeps, or anything
+/// it holds: that is refused by name, and not copied.
+pub(super) fn to_copy(source: Source<'_>) -> Option<Vec<(&Type, Vec<&Expr>)>> {
+    let roots = source.library.roots.iter().chain(source.again);
+    let mut left: Vec<(&Type, usize)> = roots.map(|root| (root, 1)).collect();
+    let mut found = Vec::new();
+    while let Some((ty, depth)) = left.pop() {
+        if depth > MAX_TYPE_DEPTH {
             return None;
         }
-        let mut library = source.library.clone();
-        let mut again = source.again.cloned();
-        let mut any = false;
-        let mut looked: Option<Lowerer> = None;
-        // `None` is the first type of all as its own description reads it
-        // again.
-        let mut write = |ty: Option<usize>, one: &mut Type| {
-            any |= whole(one);
-            each(one, &mut |expr| {
-                if may(expr) {
-                    let known = looked.get_or_insert_with(|| Lowerer::new(source));
-                    let ty = ty.or(known.inside[0]).unwrap_or(0);
-                    any |= write(known, ty, expr);
-                }
-            });
-        };
-        // In the order that the lowering gives the types their places.
-        let mut place = 0;
-        for root in &mut library.roots {
-            let mut todo = vec![root];
-            while let Some(ty) = todo.pop() {
-                write(Some(place), ty);
-                place += 1;
-                todo.extend(ty.types.iter_mut().rev());
-            }
-        }
-        if let Some(again) = &mut again {
-            write(None, again);
-        }
-        any.then_some(Simpler { library, again })
+        found.push((ty, check::expressions(ty)?));
+        left.extend(ty.types.iter().map(|ty| (ty, depth + 1)));
     }
-
-    pub(super) fn source(&self) -> Source<'_> {
-        Source {
-            library: &self.library,
-            again: self.again.as_ref(),
-        }
-    }
+    Some(found)
 }
 
 /// Whether an expression has a cast, or an element of a list written out.
@@ -212,6 +190,7 @@ impl Lowerer<'_> {
             any |= self.simpler(ty, part, left);
         }
         let instead = match expr {
+            _ if let Some(one) = self.one_by_one(ty, expr) => one,
             Expr::Cast(base, written) if self.is_already(ty, base, written) => (**base).clone(),
             Expr::Index(base, index) => match (&**base, &**index) {
                 (Expr::Array(items), Expr::Int(at)) if sort_of(base).is_some() => {
@@ -226,6 +205,34 @@ impl Lowerer<'_> {
         };
         *expr = instead;
         true
+    }
+
+    /// What is asked of an array that is seen as another, asked of the array
+    /// that it is. Nothing for anything else: bytes, a list written out, and
+    /// what is asked of all the elements together.
+    fn one_by_one(&self, from: usize, expr: &Expr) -> Option<Expr> {
+        let (Expr::Index(cast, _) | Expr::Member(cast, _)) = expr else {
+            return None;
+        };
+        let Expr::Cast(base, written) = &**cast else {
+            return None;
+        };
+        let of = written.strip_suffix("[]")?;
+        let array = matches!(self.sort_in_type(from, base), values::Sort::Many(_));
+        if !array || self.listed_in(from, base).is_some() {
+            return None;
+        }
+        let one = match expr {
+            Expr::Index(_, index) => Expr::Index(base.clone(), index.clone()),
+            Expr::Member(_, name) if name == "size" => {
+                return Some(Expr::Member(base.clone(), name.clone()));
+            }
+            Expr::Member(_, name) if matches!(name.as_str(), "first" | "last") => {
+                Expr::Member(base.clone(), name.clone())
+            }
+            _ => return None,
+        };
+        Some(Expr::Cast(one.into(), of.to_string()))
     }
 
     /// Whether what stands before a cast is already what the cast says.

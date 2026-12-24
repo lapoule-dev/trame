@@ -658,6 +658,8 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
         ("b.as<bytes>[1] == 2", true),
         ("a.as<u1[]>.size == 2", true),
         ("a.as<u1[]>[1] == 4", true),
+        ("a.as<s1[]>.size == 2", true),
+        ("a.as<u2[]>[1] == 4", true),
         ("a.as<u1[]>.max == 3", false),
         ("f.as<f8> == 1.5", true),
         ("f.as<f4> > 1.5", false),
@@ -676,9 +678,12 @@ fn a_cast_to_what_a_value_is_changes_nothing() {
     }
     // A cast to something else is not one of these: it says so.
     for (cond, construct) in [
-        ("a.as<s1[]>.size == 2", "expr/cast to an array"),
-        ("a.as<u2[]>.size == 2", "expr/cast to an array"),
-        ("ps.as<inner[]>.size == 2", "expr/cast to an array"),
+        ("a.as<s1[]>.max == 2", "expr/cast to an array"),
+        ("a.as<u2[]>.min == 2", "expr/cast to an array"),
+        (
+            "ps.as<inner[]>[0].u == 2",
+            "expr/cast to a type that is never read there",
+        ),
         ("a.as<bytes>.length == 2", "expr/cast to bytes"),
         ("b.as<str>.length == 2", "expr/cast to a string"),
         ("s.as<bytes>.length == 3", "expr/cast to bytes"),
@@ -720,7 +725,8 @@ enums: {{e: {{2: two}}}}
         ("s.as<str> == 'ab'", "s == 'ab'", true),
         ("s.as<bytes> == 'ab'", "s == 'ab'", false),
         ("l.as<u1[]>.size == 2", "l.size == 2", true),
-        ("l.as<u2[]>.size == 2", "l.size == 2", false),
+        ("l.as<u2[]>.size == 2", "l.size == 2", true),
+        ("l.as<u2[]>.max == 2", "l.max == 2", false),
         ("raw.as<bytes>.length == 2", "raw.length == 2", true),
         ("raw.as<str>.length == 2", "raw.length == 2", false),
         ("raw.as<bytes[]>.length == 2", "raw.length == 2", false),

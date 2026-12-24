@@ -1,10 +1,11 @@
 //! What a choice of types is as a value, where its types are of one sort:
 //! one structure, floats, or strings. What a value is once it is cast to a
-//! float, to bits, to a condition, or to what says less of it. The plans are
-//! run on bytes by the reference engine.
+//! float, to bits, to a condition, or to what says less of it. What a
+//! parameter of any type is in each use of its type. The plans are run on
+//! bytes by the reference engine.
 
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
+use trame_core::lower::{Lowered, MAX_COPIES, MAX_PASSES, Unsupported, lower};
 use trame_core::model::Library;
 use trame_core::plan;
 use trame_core::typing;
@@ -849,4 +850,390 @@ instances:
         read(&source, b"\x01\x05\x06\x07"),
         r#"{"n":1,"s":{"q":5},"w":6,"v":7}"#
     );
+}
+
+// Parameters of any type.
+
+/// A field of each sort after the byte `n`, then a type that is handed each
+/// of these arguments, and shows whether what it says of it holds.
+fn handed(all: &[(&str, &str)]) -> String {
+    let mut seq = String::from(
+        "  - {id: f, type: f4}
+  - {id: s, type: str, size: 2}
+  - {id: l, type: u1, repeat: expr, repeat-expr: 2}
+  - {id: bit, type: b1}
+  - {id: bits, type: b7}
+  - {id: o, type: one, size: 3}
+  - {id: ls, type: one, size: 1, repeat: expr, repeat-expr: 2}
+  - {id: x, size: 2, type: {switch-on: n, cases: {3: one, _: two}}}
+  - {id: m, size: 1, type: {switch-on: n, cases: {3: one, _: u1}}}
+  - {id: u, type: u8}
+",
+    );
+    let mut types = String::new();
+    for (place, (arg, condition)) in all.iter().enumerate() {
+        let (arg, condition) = (arg.replace('\'', "''"), condition.replace('\'', "''"));
+        seq += &format!("  - {{id: q{place}, type: 'taker{place}({arg})'}}\n");
+        types += &format!(
+            "  taker{place}: {{params: [{{id: p, type: any}}], \
+             seq: [{{id: v, size: 0, if: '{condition}'}}]}}\n"
+        );
+    }
+    description(&seq, &types)
+}
+
+const EACH: &[u8] = b"\x03\x00\x00\xc0?ab\x05\x06\x82\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\
+\xff\xff\xff\xff\xff\xff\xff\xff";
+
+#[test]
+fn a_parameter_of_any_type_is_what_it_is_handed() {
+    let all = [
+        ("n", "p.as<u1> == 3"),
+        ("n", "p.as<f4> / 2 == 1.5"),
+        ("n", "p.as<bool>"),
+        ("n + 1", "p.as<u2> == 4"),
+        ("u", "p.as<u8> > 1"),
+        ("-1", "p.as<s1> == -1"),
+        ("f", "p.as<f4> == 1.5"),
+        ("n + 0.5", "p.as<f8> == 3.5"),
+        ("s", "p.as<str> == \"ab\""),
+        ("s", "p.as<str>.length == 2"),
+        ("s + \"c\"", "p.as<str> == \"abc\""),
+        ("\"c\"", "p.as<str> < \"d\""),
+        ("[1, 2]", "p.as<bytes>.length == 2"),
+        ("bit", "p.as<bool>"),
+        ("n == 3", "p.as<bool>"),
+        ("bits", "p.as<b7> == 2"),
+        ("l", "p.as<u1[]>[1] == 6"),
+        ("l", "p.as<u1[]>.size == 2 and p.as<u1[]>.last == 6"),
+        ("l[n - 2]", "p.as<u1> == 6"),
+        ("[n, 4]", "p.as<u1[]>.first == 3"),
+        ("o", "p.as<one>.a == 7"),
+        ("o", "p.as<one>.b == 8"),
+        ("o", "p.as<struct>._io.size == 3"),
+        ("o", "p.as<any>.as<one>.a == 7"),
+        ("o._io", "p.as<io>.size == 3"),
+        ("ls", "p.as<one[]>[1].a == 11"),
+        ("ls", "p.as<one[]>.first.b == 11"),
+        ("ls[1]", "p.as<one>.a == 11"),
+        ("_root", "p.as<t>.n == 3"),
+        ("x", "p.as<one>.a == 12"),
+        // One type of a choice between a structure and a number.
+        ("m", "p.as<one>.a == 14"),
+    ];
+    let data = read(&handed(&all), EACH);
+    for (place, (arg, condition)) in all.iter().enumerate() {
+        let one = format!("\"q{place}\":{{\"v\":\"\"}}");
+        assert!(data.contains(&one), "{arg}: {condition}\n{data}");
+    }
+    let none = [
+        ("n", "p.as<u1> == 4"),
+        ("n - 3", "p.as<bool>"),
+        ("f", "p.as<f4> == 1"),
+        ("s", "p.as<str> == \"ac\""),
+        ("n != 3", "p.as<bool>"),
+        ("l", "p.as<u1[]>[0] == 6"),
+        ("o", "p.as<one>.a == 8"),
+        ("o._io", "p.as<io>.size == 4"),
+    ];
+    let data = read(&handed(&none), EACH);
+    assert_eq!(data.matches("\":{}").count(), none.len(), "{data}");
+}
+
+/// The names of the rules of a plan, sorted, without the first type.
+fn rules(source: &str) -> Vec<String> {
+    let plan = lowered(source).plan;
+    let names = plan.rules.iter().map(|rule| rule.name.clone());
+    let mut names: Vec<String> = names.filter(|name| name.contains("::")).collect();
+    names.sort();
+    names
+}
+
+/// A type that is handed a value of any type and reads a byte, and what
+/// reads it.
+fn taken(seq: &str) -> String {
+    let types = "  taker: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}\n";
+    description(seq, types)
+}
+
+#[test]
+fn a_type_is_written_for_each_list_of_sorts_that_it_is_handed() {
+    // Handed one sort everywhere, it is one type.
+    let same = "  - {id: x, type: taker(n)}
+  - {id: y, type: taker(n + 1)}
+  - {id: z, type: 'taker(x.v)', repeat: expr, repeat-expr: 2}
+";
+    assert_eq!(rules(&taken(same)), ["t::taker"]);
+    let data = r#"{"n":1,"x":{"v":2},"y":{"v":3},"z":[{"v":4},{"v":5}]}"#;
+    assert_eq!(read(&taken(same), b"\x01\x02\x03\x04\x05"), data);
+    // The first case of a choice comes before the others.
+    let cases = "  - {id: x, type: {switch-on: n, cases: {1: taker(n), _: 'taker(\"a\")'}}}\n";
+    assert_eq!(rules(&taken(cases)), ["t::taker", "t::taker<str>"]);
+    // Structures of two types are of one sort.
+    let others = "  - {id: a, type: one}
+  - {id: b, type: two}
+  - {id: x, type: taker(a)}
+  - {id: y, type: taker(b)}
+  - {id: z, type: 'taker(\"a\")'}
+  - {id: w, type: taker(n)}
+  - {id: v, type: 'taker(\"b\" + \"c\")'}
+";
+    let expected = [
+        "t::one",
+        "t::taker",
+        "t::taker<s8le>",
+        "t::taker<str>",
+        "t::two",
+    ];
+    assert_eq!(rules(&taken(others)), expected);
+    let data = concat!(
+        r#"{"n":1,"a":{"a":2},"b":{"a":3,"c":4},"x":{"v":5},"y":{"v":6},"#,
+        r#""z":{"v":7},"w":{"v":8},"v":{"v":9}}"#,
+    );
+    assert_eq!(
+        read(&taken(others), b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"),
+        data
+    );
+}
+
+#[test]
+fn what_hands_on_what_it_is_handed_hands_what_that_is() {
+    let types = "  outer: {params: [{id: p, type: any}], seq: [{id: i, type: inner(p)}]}
+  inner: {params: [{id: p, type: any}], seq: [{id: v, type: leaf(p)}, {id: w, type: leaf(n)}],
+    instances: {n: {value: 1}}}
+  leaf: {params: [{id: p, type: any}], seq: [{id: v, type: u1}]}
+";
+    let seq = "  - {id: a, type: one}\n  - {id: x, type: outer(n)}\n  - {id: y, type: outer(a)}\n";
+    let source = description(seq, types);
+    let expected = [
+        "t::inner",
+        "t::inner<struct>",
+        "t::leaf",
+        "t::leaf<struct>",
+        "t::one",
+        "t::outer",
+        "t::outer<struct>",
+    ];
+    assert_eq!(rules(&source), expected);
+    assert_eq!(
+        read(&source, b"\x01\x02\x03\x04\x05\x06"),
+        r#"{"n":1,"a":{"a":2},"x":{"i":{"v":{"v":3},"w":{"v":4}}},"y":{"i":{"v":{"v":5},"w":{"v":6}}}}"#
+    );
+    // Itself, and through the types that are read inside it.
+    let types = "  again:
+    params: [{id: p, type: any}, {id: k, type: u1}]
+    seq:
+      - {id: v, size: 0, if: p.as<one>.a == 2}
+      - {id: inside, type: held}
+      - {id: next, type: 'again(p, k - 1)', if: k > 0}
+    types: {held: {seq: [{id: v, type: u1, if: _parent.p.as<one>.a == 2}]}}
+";
+    let seq = "  - {id: a, type: one}\n  - {id: x, type: 'again(a, n)'}\n";
+    assert_eq!(
+        read(&description(seq, types), b"\x01\x02\x03\x04"),
+        r#"{"n":1,"a":{"a":2},"x":{"v":"","inside":{"v":3},"next":{"v":"","inside":{"v":4}}}}"#
+    );
+}
+
+#[test]
+fn a_type_is_written_for_no_more_lists_than_a_bound() {
+    // As many as there are ways to hand three values, each of five sorts.
+    let sorts = ["n", "0.5", "\"a\"", "n == 1", "_io"];
+    let ways = |count: usize| {
+        let mut seq = String::new();
+        for way in 0..count {
+            let [a, b, c] = [way % 5, way / 5 % 5, way / 25].map(|sort| sorts[sort]);
+            seq += &format!("  - {{id: x{way}, type: 'taker({a}, {b}, {c})'}}\n");
+        }
+        let any = "{id: a, type: any}, {id: b, type: any}, {id: c, type: any}";
+        let types = format!("  taker: {{params: [{any}], seq: [{{id: v, type: u1}}]}}\n");
+        description(&seq, &types)
+    };
+    // One of them is that of the type itself.
+    let most = lowered(&ways(MAX_COPIES + 1));
+    let input: Vec<u8> = (0..MAX_COPIES as u8 + 2).collect();
+    let parsed = plan::run(&most.plan, &input).unwrap().expect("a match");
+    assert_eq!(parsed.end, input.len());
+    let refused = |source: &str| lower(&library(source)).expect_err("more than the bound");
+    let past = "type/more than 64 copies of types that are handed values of any type";
+    let found = refused(&ways(MAX_COPIES + 2));
+    assert_eq!(found.len(), 1);
+    assert_eq!((&found[0].at[..], &found[0].construct[..]), ("t/x65", past));
+    // A type that hands itself more each time ends there too.
+    let types = "  grows:
+    params: [{id: p, type: any}]
+    seq: [{id: v, type: u1}, {id: next, type: 'grows([p])', if: v > 0}]
+";
+    let found = refused(&description("  - {id: x, type: grows(n)}\n", types));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].construct, past);
+}
+
+#[test]
+fn a_value_is_handed_on_through_no_more_types_than_a_bound() {
+    let chain = |count: usize| {
+        let mut types = String::new();
+        for place in 1..count {
+            types += &format!(
+                "  c{place}: {{params: [{{id: p, type: any}}], \
+                 seq: [{{id: v, type: c{}(p)}}]}}\n",
+                place + 1
+            );
+        }
+        types += &format!(
+            "  c{count}: {{params: [{{id: p, type: any}}], \
+             seq: [{{id: v, type: u1, if: p.as<u1> == 1}}]}}\n"
+        );
+        description("  - {id: x, type: c1(n)}\n", &types)
+    };
+    let most = lowered(&chain(MAX_PASSES));
+    let end = plan::run(&most.plan, b"\x01\x02")
+        .unwrap()
+        .map(|parsed| parsed.end);
+    assert_eq!(end, Some(2));
+    let refused = lower(&library(&chain(MAX_PASSES + 1))).expect_err("more than the bound");
+    let refused: Vec<String> = refused.iter().map(Unsupported::to_string).collect();
+    // Said where it is asked for.
+    let past = format!(
+        "t::c{}/v: expr/parameter that is not an integer",
+        MAX_PASSES + 1
+    );
+    assert_eq!(refused, [past]);
+}
+
+#[test]
+fn a_copy_is_the_structure_around_and_the_one_that_is_handed() {
+    let types =
+        "  taker: {params: [{id: p, type: any}], seq: [{id: v, type: u1}, {id: b, type: body}]}
+  body: {seq: [{id: c, type: u1, if: _parent.v == 3}]}
+  told: {params: [{id: of, type: taker}], seq: [{id: v, type: u1, if: of.v == 5}]}
+";
+    let seq = "  - {id: a, type: one}
+  - {id: x, type: taker(n)}
+  - {id: y, type: taker(a)}
+  - {id: z, type: told(x)}
+  - {id: w, type: told(y)}
+";
+    assert_eq!(
+        read(&description(seq, types), b"\x01\x02\x03\x04\x05\x06"),
+        r#"{"n":1,"a":{"a":2},"x":{"v":3,"b":{"c":4}},"y":{"v":5,"b":{}},"z":{},"w":{"v":6}}"#
+    );
+}
+
+#[test]
+fn a_type_that_is_not_read_hands_nothing() {
+    let seq = "  - {id: x, type: {switch-on: n, cases: {1: taker(n), 2: one}}}
+  - {id: z, size: x.as<taker>.v}
+";
+    let not_read = "  loose: {params: [{id: p, type: any}], seq: [{id: v, type: taker(p)}]}\n";
+    let source = taken(seq) + not_read;
+    assert_eq!(
+        read(&source, b"\x01\x02ab"),
+        r#"{"n":1,"x":{"v":2},"z":"6162"}"#
+    );
+}
+
+#[test]
+fn an_array_of_a_type_with_copies_is_handed_as_what_it_is() {
+    let seq = "  - {id: x, type: taker(\"a\")}
+  - {id: y, type: taker(n), repeat: expr, repeat-expr: 2}
+  - {id: z, type: 'told(y.as<taker[]>)'}
+";
+    let told = "  told: {params: [{id: of, type: 'taker[]'}], seq: [{id: v, size: 'of[1].v'}]}\n";
+    let source = taken(seq) + told;
+    let data = r#"{"n":1,"x":{"v":2},"y":[{"v":3},{"v":1}],"z":{"v":"61"}}"#;
+    assert_eq!(read(&source, b"\x01\x02\x03\x01a"), data);
+}
+
+#[test]
+fn a_cast_to_a_type_with_copies_is_to_the_one_that_is_read() {
+    let both = "  - {id: a, type: one}
+  - {id: x, type: taker(n)}
+  - {id: y, type: taker(a), repeat: expr, repeat-expr: 2}
+";
+    let hold = "x.as<taker>.v == 3 and y[1].as<taker>.v == 5 and y.as<taker[]>[0].v == 4 \
+                and y[0].as<struct>.as<taker>.p.as<one>.a == 2 and x.p.as<u1> == 1";
+    let source = taken(&format!("{both}  - {{id: z, size: 0, if: '{hold}'}}\n"));
+    let data = r#"{"n":1,"a":{"a":2},"x":{"v":3},"y":[{"v":4},{"v":5}],"z":""}"#;
+    assert_eq!(read(&source, b"\x01\x02\x03\x04\x05"), data);
+    // Which one is read is said by the file here.
+    let either = "  - {id: a, type: one}
+  - {id: x, type: {switch-on: n, cases: {1: taker(n), 2: taker(a), 3: one}}}
+  - {id: z, size: x.as<taker>.v}
+";
+    let refused = lower(&library(&taken(either))).expect_err("of two sorts");
+    let refused: Vec<String> = refused.iter().map(Unsupported::to_string).collect();
+    let several = "t/z: expr/cast to a type that is handed values of several sorts";
+    assert_eq!(refused, [several]);
+    // Handed one sort in both, it is one type.
+    let source = taken(&either.replace("taker(n)", "taker(a)"));
+    assert_eq!(
+        read(&source, b"\x02\x02\x01."),
+        r#"{"n":2,"a":{"a":2},"x":{"v":1},"z":"2e"}"#
+    );
+    assert_eq!(read(&source, b"\x03\x02\x01"), "no match");
+}
+
+#[test]
+fn a_description_that_is_imported_is_handed_values_of_any_type() {
+    let first = "
+meta: {id: t, imports: [other]}
+seq:
+  - {id: n, type: u1}
+  - {id: x, type: other(n)}
+  - {id: y, type: other(x)}
+  - {id: z, size: 0, if: x.as<other>.v == 2 and y.as<other>.v == 3}
+types:
+  nested: {seq: [{id: v, type: u1}]}
+";
+    let other = "
+meta: {id: other}
+params: [{id: p, type: any}]
+seq:
+  - {id: v, type: u1}
+  - {id: w, type: nested}
+  - {id: k, type: 'other::nested'}
+types:
+  nested: {seq: [{id: v, size: 1}]}
+";
+    let library = Library {
+        roots: vec![import(first).unwrap(), import(other).unwrap()],
+        imports: vec![vec![1], vec![]],
+    };
+    let lowered = lower(&library).unwrap_or_else(|refused| panic!("{refused:?}"));
+    let input = b"\x01\x02ab\x03cd";
+    let parsed = plan::run(&lowered.plan, input).unwrap().expect("a match");
+    assert_eq!(
+        json(&lowered, &parsed, input).unwrap(),
+        concat!(
+            r#"{"n":1,"x":{"v":2,"w":{"v":"61"},"k":{"v":"62"}},"#,
+            r#""y":{"v":3,"w":{"v":"63"},"k":{"v":"64"}},"z":""}"#,
+        )
+    );
+}
+
+#[test]
+fn an_element_of_an_array_seen_as_another_is_the_element_seen_so() {
+    let seq = "  - {id: l, type: u1, repeat: expr, repeat-expr: 3}
+  - {id: o, type: one, size: 2, repeat: expr, repeat-expr: 2}
+";
+    let input = b"\x01\x05\x00\x07\x08\x09\x0a\x0b";
+    let hold = [
+        "l.as<u2[]>[0] == 5",
+        "l.as<f4[]>[0] / 2 == 2.5",
+        "l.as<bool[]>[n - 1]",
+        "l.as<bool[]>.first == true",
+        "l.as<s8[]>.last == 7",
+        "l.as<u2[]>.size == 3",
+        "o.as<struct[]>[1]._io.size == 2",
+        "o.as<one[]>[n].a == 10",
+        "o.as<one[]>.last.a == 10",
+    ];
+    let others = ["l.as<bool[]>[1]", "l.as<u2[]>[1] == 5"];
+    holds(seq, input, &hold, &others);
+    // Of all the elements together a cast is refused, unless it is to what
+    // they are.
+    holds(seq, input, &["l.as<u1[]>.max == 7"], &[]);
+    let max = format!("{seq}  - {{id: z, size: 'l.as<u2[]>.max'}}\n");
+    assert_eq!(refused(&max), ["t/z: expr/cast to an array"]);
 }

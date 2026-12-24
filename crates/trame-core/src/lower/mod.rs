@@ -309,6 +309,7 @@
 //!   it again each time it is asked for, and finds the same.
 
 mod again;
+mod any;
 mod array_values;
 mod arrays;
 mod awaited;
@@ -379,6 +380,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+pub use any::{MAX_COPIES, MAX_PASSES};
 pub use arrays::MAX_AGAIN;
 pub(crate) use bytes::{cut, ender_width};
 pub use compared::MAX_PIECES;
@@ -402,7 +404,7 @@ use crate::prim::Order;
 
 use constants::Fixed;
 use refusals::NOT_YET;
-use simpler::Simpler;
+use simpler::simpler;
 use work::out_of_work;
 
 pub use left_out::LeftOut;
@@ -610,10 +612,58 @@ struct Source<'a> {
     again: Option<&'a Type>,
 }
 
+/// What is lowered in the place of what was given, its types written another
+/// way.
+#[derive(Clone)]
+struct Rewritten {
+    library: Library,
+    again: Option<Type>,
+}
+
+impl Rewritten {
+    /// The same, to be written another way.
+    fn of(source: Source) -> Rewritten {
+        Rewritten {
+            library: source.library.clone(),
+            again: source.again.cloned(),
+        }
+    }
+
+    fn source(&self) -> Source<'_> {
+        Source {
+            library: &self.library,
+            again: self.again.as_ref(),
+        }
+    }
+
+    /// Goes through the types, each with its place in the order that the
+    /// lowering and the tree of a library give them. The first type of all as
+    /// its own description reads it again has none.
+    fn each_type(&mut self, on: &mut dyn FnMut(Option<usize>, &mut Type)) {
+        let mut place = 0;
+        for root in &mut self.library.roots {
+            let mut todo = vec![root];
+            while let Some(ty) = todo.pop() {
+                on(Some(place), ty);
+                place += 1;
+                todo.extend(ty.types.iter_mut().rev());
+            }
+        }
+        if let Some(again) = &mut self.again {
+            on(None, again);
+        }
+    }
+}
+
 /// [`lower`], within these steps: they are left with as many fewer.
 fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
-    let simpler = Simpler::of(source);
-    let source = simpler.as_ref().map_or(source, Simpler::source);
+    let written = simpler(source);
+    let source = written.as_ref().map_or(source, Rewritten::source);
+    let handed = any::settled(source, work);
+    let source = handed.as_ref().map_or(source, Rewritten::source);
+    // More is known of a parameter that is no longer of any type.
+    let written = handed.as_ref().and_then(|_| simpler(source));
+    let source = written.as_ref().map_or(source, Rewritten::source);
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
@@ -625,7 +675,7 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     let written_out = |refused: &[Unsupported]| {
         let awaits = refused.iter().any(|one| one.construct == NOT_YET);
         let written = awaits.then(|| awaited.get_or_init(|| awaited::written_out(source)))?;
-        written.as_ref().map(Simpler::source)
+        written.as_ref().map(Rewritten::source)
     };
     let mut now = source;
     let first = settle(now, &read, work).or_else(|refused| {
