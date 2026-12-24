@@ -318,6 +318,87 @@ fn bytes_are_decoded_with_the_key_that_the_file_gives() {
     }
 }
 
+/// What a file says of a condition: nothing where it reaches what the file
+/// does not have.
+type Reaches = (&'static str, fn(&[u8]) -> Option<bool>);
+
+/// Conditions that name what the file may not have, which is asked for only
+/// where it is reached: what each engine reads is what the bytes say.
+#[test]
+fn what_is_not_reached_is_not_looked_for() {
+    fn part(file: &[u8], at: usize) -> Option<u8> {
+        let start = usize::from(file[1]);
+        // The three elements are there, or none is.
+        file.get(start..start + 6)?.get(at).copied()
+    }
+    let conds: [Reaches; 7] = [
+        ("n == 1 and parts[1].a > 99", |file| match file[0] {
+            1 => Some(part(file, 2)? > 99),
+            _ => Some(false),
+        }),
+        ("n > 0 or parts.last.b > 99", |file| match file[0] {
+            0 => Some(part(file, 5)? > 99),
+            _ => Some(true),
+        }),
+        ("n == 0 ? parts.size == 3 : n == 2", |file| match file[0] {
+            0 => Some(part(file, 0).is_some()).filter(|there| *there),
+            n => Some(n == 2),
+        }),
+        ("n > 0 and (n > 1 or parts[0].a > 99)", |file| {
+            match file[0] {
+                1 => Some(part(file, 0)? > 99),
+                n => Some(n > 1),
+            }
+        }),
+        ("n == 1 and here == 3", |file| {
+            Some(file[0] == 1 && file[1] / 2 == 3)
+        }),
+        ("n < 2 and 90 / m > 9", |file| match (file[0], file[1]) {
+            (0 | 1, 0) => None,
+            (0 | 1, m) => Some(90 / m > 9),
+            _ => Some(false),
+        }),
+        ("n == 1 and half > 50", |file| match file[0] {
+            1 => Some(part(file, 0)? / 2 > 50),
+            _ => Some(false),
+        }),
+    ];
+    let mut drawn = Drawn(0x0f0f_1234_8765_4321);
+    for (cond, says) in conds {
+        let parsers = parsers(&format!(
+            "meta: {{id: t, endian: le}}
+seq:
+  - {{id: n, type: u1}}
+  - {{id: m, type: u1}}
+  - {{id: yes, type: u1, if: '{cond}'}}
+  - {{id: rest, size: 4}}
+instances:
+  parts: {{pos: m, type: pair, repeat: expr, repeat-expr: 3}}
+  half: {{value: parts.first.a / 2}}
+  here: {{value: m / _io.pos}}
+types:
+  pair: {{seq: [{{id: a, type: u1}}, {{id: b, type: u1}}]}}
+"
+        ));
+        let (mut held, mut fell, mut none) = (0, 0, 0);
+        for _ in 0..400 {
+            let mut input = vec![drawn.below(3) as u8, drawn.below(12) as u8];
+            input.extend((0..10).map(|_| drawn.below(256) as u8));
+            let data = agreed(&parsers, &input);
+            match (says(&input), data) {
+                (None, None) => none += 1,
+                (Some(yes), Some(data)) => {
+                    assert_eq!(data.contains("yes"), yes, "{cond} on {input:02x?}: {data}");
+                    *(if yes { &mut held } else { &mut fell }) += 1;
+                }
+                (said, data) => panic!("{cond} on {input:02x?}: {said:?} and {data:?}"),
+            }
+        }
+        assert!(held > 5 && fell > 5, "{cond}: {held} {fell} {none}");
+        assert_eq!(none > 5, !cond.contains("here"), "{cond}: {none}");
+    }
+}
+
 /// The data says where the stream stands after a number of a choice: right
 /// after it, whatever its field says of its bytes.
 #[test]

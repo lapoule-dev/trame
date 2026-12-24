@@ -205,7 +205,10 @@ impl<'a> Lowerer<'a> {
     /// field being written.
     pub(super) fn arrive(&mut self, scope: &mut Scope, array: &Array) -> Option<Stage> {
         let after = self.nodes[scope.ty].ty.seq.len();
-        if let (None, Some(instance)) = (self.stage(scope, array), array.field.checked_sub(after)) {
+        let known = self.stage(scope, array);
+        if let (None | Some(Stage::Past), None, Some(instance)) =
+            (known, &array.of, array.field.checked_sub(after))
+        {
             self.reach(scope, instance);
         }
         self.stage(scope, array)
@@ -606,8 +609,16 @@ impl<'a> Lowerer<'a> {
             (None, ..) => self.num(scope, &of_io(None, END)),
             (Some(of), ..) => self.num(scope, &of_io(Some(of.clone()), END)),
         };
-        let certain = self.always_there(&array, attr, &index);
+        // One of an instance that may have been left out is there if the
+        // instance is.
+        let read = instance.filter(|_| array.of.is_none());
+        let read = read.and_then(|index| self.may_be_left(scope, index));
+        let certain = read.is_none() && self.always_there(&array, attr, &index);
         let there = num(0).at_most(index.clone()) & index.clone().below(count);
+        let there = match read {
+            Some(read) => there & read,
+            None => there,
+        };
         let read = match size {
             Some(size) => {
                 one.splice(0..0, round.map(|round| set(round, index.clone())));

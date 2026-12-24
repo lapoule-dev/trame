@@ -117,12 +117,8 @@ impl Lowerer<'_> {
             Expr::Ternary(cond, then, other) => {
                 let cond = self.num(scope, cond);
                 let refused = cond.clone().is(0);
-                let mark = scope.mark();
-                let then = self.num(scope, then);
-                scope.only(mark, &cond);
-                let mark = scope.mark();
-                let other = self.num(scope, other);
-                scope.only(mark, &refused);
+                let then = self.only_when(scope, &cond, |own, scope| own.num(scope, then));
+                let other = self.only_when(scope, &refused, |own, scope| own.num(scope, other));
                 let then = under(then, &cond);
                 let other = under(other, &refused);
                 either(cond, then, other)
@@ -195,18 +191,19 @@ impl Lowerer<'_> {
             };
         }
         let a = self.num(scope, a);
-        let mark = scope.mark();
-        let mut b = self.num(scope, b);
         // The right side is only worked out when the left leaves it open.
         let open = match op {
             BinOp::And => Some(a.clone()),
             BinOp::Or => Some(a.clone().is(0)),
             _ => None,
         };
-        if let Some(open) = open {
-            scope.only(mark, &open);
-            b = under(b, &open);
-        }
+        let b = match open {
+            Some(open) => {
+                let b = self.only_when(scope, &open, |own, scope| own.num(scope, b));
+                under(b, &open)
+            }
+            None => self.num(scope, b),
+        };
         match op {
             BinOp::Add => a + b,
             BinOp::Sub => a - b,

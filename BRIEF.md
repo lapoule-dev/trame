@@ -4172,6 +4172,28 @@ Raised by the decision on what parsing gives (5.9):
     such fields holds; an alias of a structure under an `if`, which is
     followed without it; in the data, `(c ? 3 : 2.5) / 2` divides whole
     numbers where the first side is taken, and Kaitai divides floats.
+97. **What an expression does not reach is not asked for (5.2).** As built,
+    to confirm. Kaitai reads an instance when something asks for it. Past an
+    `and` or an `or` that is settled, in the side of a `?:` that is not
+    taken, in a later case, under an `if` that says no, by an array with no
+    element, nothing asks. A plan now tries such an instance: one that
+    cannot be read is left out, and there is no match only where something
+    reaches it. An array that is an instance is no longer needed because it
+    is named.
+
+    Chosen by the worker, to confirm:
+    - a computed instance whose `if` says no is 0 in a plan when its value
+      names an instance that may not be there;
+    - an instance that depends on where the stream is, first named where it
+      may not be reached, is refused to the fields that follow and name it:
+      where it is read depends on the file. Neither the gallery nor the
+      suite has one.
+
+    **Measured by the worker**, for this point and the one before: the
+    reports on the gallery and on the corpus are the same; the engines
+    confirm 312 asserts of the suite, where they did 306. Lowering the
+    gallery takes 829248 steps, where it took 746215, almost all of them
+    more for `elf`, and 10 % more instructions.
 
 ## 15. References
 

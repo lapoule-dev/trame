@@ -78,9 +78,9 @@ impl Lowerer<'_> {
                 continue;
             }
             let open = slot(found).is(0);
-            let mark = scope.mark();
-            let is = self.is_case(scope, (on, &once), when);
-            scope.only(mark, &open);
+            let is = self.only_when(scope, &open, |own, scope| {
+                own.is_case(scope, (on, &once), when)
+            });
             let is = under(is, &open) & open;
             scope.before.push(set(found, slot(found) + is * number));
         }

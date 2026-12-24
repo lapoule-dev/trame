@@ -27,8 +27,9 @@
 //! Kaitai reads an instance when it is asked for. One that an expression
 //! names where the sequence is read, or in an instance that is itself
 //! asked for, must be there: a file in which it cannot be read does not
-//! match. Any other is tried: a file in which it cannot be read is without
-//! it and matches all the same. The plan then finds, where the instance
+//! match. Any other is tried, and so is one that is named where nothing may
+//! reach it, as in the side of a `?:` that is not taken (see `reached`): a
+//! file in which it cannot be read is without it and matches all the same. The plan then finds, where the instance
 //! would be, a field that covers no byte ([`Reading::LeftOut`]), which
 //! says why as far as a plan can tell: what says where the instance is
 //! could not be worked out, its position is not in its stream, or what is
@@ -251,7 +252,8 @@
 //!   structure gives back or is handed from above, which Kaitai works out
 //!   only if it is used, a second number says that the divisor was zero,
 //!   and whoever uses the value fails then.
-//! - A computed instance is a number whatever its `if` says.
+//! - A computed instance is a number whatever its `if` says: 0 where that
+//!   says no and the value names an instance that a file may be without.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
 //!   Bytes or a string that were not read are equal to no constant. An
@@ -264,10 +266,9 @@
 //!   the instance, or after the sequence. Kaitai tells where it stands
 //!   when the instance is asked for, which is further on when what names
 //!   it is worked out once the field is read.
-//! - A repeated instance whose size, place or elements an expression names
-//!   is read as one that is asked for, whoever names it: a file in which
-//!   it cannot be read does not match, where Kaitai would fail only if the
-//!   one that names it were asked for.
+//! - An instance that depends on where the stream is, and that a field names
+//!   where it may not reach it, is refused to the fields that follow when
+//!   it is read: where Kaitai would read it depends on the file.
 //! - A value handed to a structure, or given back by one, is worked out
 //!   whether it is used or not. Where it names an instance that was left
 //!   out, it is whoever uses it that is not there.
@@ -329,6 +330,7 @@ mod params;
 mod parents;
 mod paths;
 mod process;
+mod reached;
 mod refusals;
 mod roots;
 mod rules;

@@ -825,12 +825,8 @@ impl Lowerer<'_> {
     fn one_of_two(&mut self, scope: &mut Scope, cond: &Expr, then: &Expr, other: &Expr) -> Num {
         let cond = self.num(scope, cond);
         let refused = cond.clone().is(0);
-        let mark = scope.mark();
-        let then = self.real(scope, then);
-        scope.only(mark, &cond);
-        let mark = scope.mark();
-        let other = self.real(scope, other);
-        scope.only(mark, &refused);
+        let then = self.only_when(scope, &cond, |own, scope| own.real(scope, then));
+        let other = self.only_when(scope, &refused, |own, scope| own.real(scope, other));
         let then = under(then, &cond);
         let other = under(other, &refused);
         either(cond, then, other)

@@ -164,7 +164,7 @@ pub(super) struct Unplaced<'a> {
 
 /// What is said of a field, and when it is worked out.
 #[derive(Clone, Copy, PartialEq)]
-enum Said {
+pub(super) enum Said {
     Cond,
     Count,
     /// What is switched on.
@@ -177,7 +177,7 @@ enum Said {
 }
 
 /// The expressions of a field.
-fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
+pub(super) fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
     let mut all: Vec<(Said, &Expr)> = attr.cond.iter().map(|cond| (Said::Cond, cond)).collect();
     match &attr.repeat {
         Some(Repeat::Times(count)) => all.push((Said::Count, count)),
