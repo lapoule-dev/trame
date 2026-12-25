@@ -34,7 +34,13 @@
 //!   else that is read in the stream has such an instance, and the
 //!   structure has a stream of its own or is the last thing read of the
 //!   stream it shares: the instances of what a field holds are asked for
-//!   before those of the structure that has the field.
+//!   before those of the structure that has the field. Where the last field
+//!   is a structure that has some too, they start where the last of these
+//!   ended ([`super::went_on`]);
+//! - right after the sequence, before what follows the structure in the
+//!   stream, when the field that does asks for it ([`super::asked_next`]);
+//! - where the run first asks for it, when a field may ask, as the file says
+//!   ([`super::by_run`]).
 //!
 //! A field, or an instance, that starts by reading whole bytes passes what
 //! is left of a byte. Where something else would go on from bits that an
@@ -73,9 +79,10 @@ const TAKES: &str = "instance/with no position";
 
 const SHARED: &str = "instance/with no position, in a stream that is not that of its structure";
 
-const BESIDE: &str = "instance/with no position, beside another in what is read of its stream";
+pub(super) const BESIDE: &str =
+    "instance/with no position, beside another in what is read of its stream";
 
-const IN_A_BYTE: &str = "instance/with no position, before or after part of a byte";
+pub(super) const IN_A_BYTE: &str = "instance/with no position, before or after part of a byte";
 
 const ELSEWHERE: &str = "instance/with no position, asked for where its stream may be elsewhere";
 
@@ -94,7 +101,8 @@ const NOT_READ: &str = "instance/with no position, after one that is not read";
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stands {
     /// Before this field of the sequence, which asks for it, and after
-    /// this instance when it asks for one before.
+    /// this instance when it asks for one before. The one after the last is
+    /// that which follows the structure ([`super::asked_next`]).
     Before { field: usize, last: Option<usize> },
     /// After the sequence, and after this instance when there is one.
     /// Whether something goes on from where it ends.
@@ -181,7 +189,7 @@ pub(super) struct Unplaced<'a> {
     known: HashMap<usize, HashMap<usize, Result<Stands, &'static str>>>,
     /// Where the stream stands for the instances of the same types, once
     /// their sequence is read, when one of these is read by then.
-    turns: HashMap<usize, Rc<Turns>>,
+    pub(super) turns: HashMap<usize, Rc<Turns>>,
     /// The fields that ask for one that is read when the run asks for it,
     /// each in its type.
     asking: HashSet<(usize, usize)>,
@@ -453,7 +461,7 @@ impl<'a> Asks<'a> {
 
     /// Everything that may ask for what these ask for: them, and what
     /// asks for the instances among them, in turn.
-    fn through(&self, nodes: &[Node<'a>], mut left: Askers) -> BTreeSet<(usize, Asker)> {
+    pub(super) fn through(&self, nodes: &[Node<'a>], mut left: Askers) -> BTreeSet<(usize, Asker)> {
         let (mut seen, mut members) = (BTreeSet::new(), HashSet::new());
         while let Some((ty, asker)) = left.pop() {
             self.seen.set(self.seen.get() + 1);
@@ -597,11 +605,15 @@ impl<'a> Lowerer<'a> {
                 if ended && self.not_read_yet(scope, last).is_none() =>
             {
                 scope.wanders.after = Some(index);
-                let next = more.then(|| scope.resumes());
-                scope.first(next.map(|next| set(next, Num::Pos)));
+                let next = (more || self.goes_on(scope.ty)).then(|| scope.resumes());
+                // Those of what the type reads last are read by then.
+                let below = self.went_below(scope);
+                let starts = below.clone().unwrap_or(Num::Pos);
+                scope.first(next.map(|next| set(next, starts.clone())));
                 Some(Away {
+                    good: below.map(|below| check(below.at_least(0))),
                     next,
-                    ..Away::at(Num::Pos, here)
+                    ..Away::at(starts, here)
                 })
             }
             Ok(Stands::After { last, more })
@@ -611,7 +623,7 @@ impl<'a> Lowerer<'a> {
                 let next = scope.resumes();
                 Some(Away {
                     good: Some(check(slot(next).at_least(0))),
-                    next: more.then_some(next),
+                    next: (more || self.goes_on(scope.ty)).then_some(next),
                     ..Away::at(slot(next), here)
                 })
             }
@@ -992,6 +1004,24 @@ impl<'a> Lowerer<'a> {
         !self.that_take(ty).is_empty()
     }
 
+    /// The instance of a type that is read once its sequence is for the field
+    /// after the structure.
+    pub(super) fn read_for_the_next(&mut self, scope: &Scope) -> Option<usize> {
+        if self.that_take(scope.ty).is_empty() {
+            return None;
+        }
+        // What is gone through to know is for an instance to spend, where no
+        // field may ask.
+        self.who_asks();
+        self.is_followed(scope.ty)?;
+        let after = self.nodes[scope.ty].ty.seq.len();
+        let known = self.unplaced_in(scope, scope.ty);
+        known.into_iter().find_map(|(index, stands)| match stands {
+            Ok(Stands::Before { field, .. }) if field == after => Some(index),
+            _ => None,
+        })
+    }
+
     /// Whether an instance with no position is read for a field that asks
     /// for it whatever the file says.
     pub(super) fn is_before(&self, ty: usize, index: usize) -> bool {
@@ -1000,12 +1030,42 @@ impl<'a> Lowerer<'a> {
         matches!(stands, Some(Ok(Stands::Before { .. })))
     }
 
-    /// Whether any type has one.
+    /// Whether any type has one, in its own stream or in another.
     pub(super) fn any_unplaced(&self) -> bool {
-        (0..self.nodes.len()).any(|ty| self.takes_unplaced(ty))
+        self.nodes.iter().enumerate().any(|(ty, node)| {
+            let mut instances = node.ty.instances.iter();
+            self.takes_unplaced(ty) || instances.any(|one| self.moves_another(ty, one))
+        })
     }
 
+    /// Where the instances with no position of a type are read, and what is
+    /// known of the others by then.
     fn all_stand(
+        &self,
+        ty: usize,
+        taking: &[usize],
+        asks: &Asks<'a>,
+    ) -> (HashMap<usize, Result<Stands, &'static str>>, Option<Turns>) {
+        let (mut known, turns) = self.by_themselves(ty, taking, asks);
+        let left_unknown = |one: usize| {
+            let (known, turns) = self.by_themselves(one, &self.that_take(one), asks);
+            let known = known.values().all(|stands| match stands {
+                Ok(Stands::ByRun { .. }) | Err(_) => false,
+                Ok(_) => true,
+            });
+            !known || turns.is_some_and(|turns| turns.ends_after_one().is_none())
+        };
+        // One that is not read leaves the stream nobody knows where.
+        if turns.is_some() && self.below_too(ty, asks).into_iter().any(left_unknown) {
+            let after = known.values_mut();
+            let after = after.filter(|stands| matches!(stands, Ok(Stands::After { .. })));
+            after.for_each(|stands| *stands = Err(BESIDE));
+        }
+        (known, turns)
+    }
+
+    /// The same as if those of what the type reads were all read.
+    fn by_themselves(
         &self,
         ty: usize,
         taking: &[usize],
@@ -1026,6 +1086,10 @@ impl<'a> Lowerer<'a> {
             let ordered = askers.contains(&(ty, Asker::Order)).then_some(Asker::Order);
             let stands = match ordered.or(field.min().map(Asker::Field)) {
                 Some(first) => self.before(ty, index, first, &askers, asks),
+                None if self.is_asked_next(ty, index, &askers, asks) => Ok(Stands::Before {
+                    field: self.nodes[ty].ty.seq.len(),
+                    last: None,
+                }),
                 None => {
                     after.push((index, askers));
                     continue;
@@ -1087,6 +1151,7 @@ impl<'a> Lowerer<'a> {
         said.retain(|(_, one)| one.instance().is_some());
         let said = asks.through(&self.nodes, said);
         !entered
+            && self.below_too(ty, asks).is_empty()
             && all.iter().all(|(index, askers)| {
                 let ends = self.ends_in_a_byte(ty, *index);
                 askers.iter().all(|&(of, asker)| match asker {
@@ -1287,6 +1352,9 @@ impl<'a> Lowerer<'a> {
             Ok(holders) => holders,
             Err(construct) => return Some(construct),
         };
+        if let Some(construct) = self.not_after_below(ty, after, asks) {
+            return Some(construct);
+        }
         if after
             .iter()
             .any(|(index, _)| self.is_moved_before(ty, *index, asks))
@@ -1304,18 +1372,16 @@ impl<'a> Lowerer<'a> {
         }
         let asked = |(_, asker): &(usize, Asker)| !matches!(asker, Asker::Value(_));
         // Those that the instances of the type ask for are gone through
-        // ([`Turns`]), and what holds the structure asks once all of these
-        // are read. Anything else asks in an order of its own: what is
-        // computed in what the structure holds does before all of them.
-        let (first, seq) = (asks.first_read(ty), self.nodes[ty].ty.seq.len());
-        let early = |last: usize, (of, asker): &(usize, Asker)| match asker {
+        // ([`Turns`]), with what is computed anywhere, and what holds the
+        // structure asks once all of these are read. Anything else asks in
+        // an order of its own.
+        let early = |(of, asker): &(usize, Asker)| match asker {
             _ if *of == ty => false,
-            Asker::Value(_) => first.get(of).is_some_and(|place| *place < seq + last),
+            Asker::Value(_) => false,
             Asker::Place(_) | Asker::Placed(_) => !holders.contains(of),
             _ => true,
         };
-        let mut all = after.iter();
-        if after.len() > 1 && all.any(|(last, askers)| askers.iter().any(|one| early(*last, one))) {
+        if after.len() > 1 && after.iter().any(|(_, askers)| askers.iter().any(early)) {
             return Some(SEVERAL);
         }
         // What is read in the structure asks before the structure is read
@@ -1354,7 +1420,8 @@ impl<'a> Lowerer<'a> {
     /// The types that read this one in their own stream, and those that read
     /// these, when nothing else is read in the stream once the sequence of
     /// this one is, and nothing beside it has an instance that stands
-    /// nowhere; why that is not so otherwise.
+    /// nowhere; why that is not so otherwise. What this one reads itself is
+    /// looked at apart ([`super::went_on`]).
     fn last_there(&self, ty: usize, asks: &Asks<'a>) -> Result<BTreeSet<usize>, &'static str> {
         let has_one = |ty: &usize| !self.that_take(*ty).is_empty();
         let mut holders = BTreeSet::new();
@@ -1377,10 +1444,7 @@ impl<'a> Lowerer<'a> {
                 left.push(holder);
             }
         }
-        match asks.below(ty, true, |_| true).iter().any(has_one) {
-            true => Err(BESIDE),
-            false => Ok(holders),
-        }
+        Ok(holders)
     }
 
     /// The fields that read a type in their own stream, each by its type and
@@ -1463,7 +1527,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether an instance may end inside a byte.
-    fn ends_in_a_byte(&self, ty: usize, index: usize) -> bool {
+    pub(super) fn ends_in_a_byte(&self, ty: usize, index: usize) -> bool {
         let attr = self.attr_at(ty, self.nodes[ty].ty.seq.len() + index);
         self.leaves_bits(ty, attr)
     }
@@ -1555,7 +1619,7 @@ impl Lowerer<'_> {
 
     /// Whether an instance takes bytes where the stream that its `io` names
     /// stands.
-    fn moves_another(&self, ty: usize, instance: &Instance) -> bool {
+    pub(super) fn moves_another(&self, ty: usize, instance: &Instance) -> bool {
         match &instance.body {
             InstanceBody::Read {
                 pos: None,

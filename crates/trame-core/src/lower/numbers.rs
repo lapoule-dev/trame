@@ -26,6 +26,7 @@ use super::sides::spread;
 use super::unplaced::MOVED;
 use super::unsigned::HIGH;
 use super::wandering::is_where;
+use super::went_on::WENT;
 
 impl Lowerer<'_> {
     /// The 64 bits of a number that is known without reading anything.
@@ -484,6 +485,7 @@ impl Lowerer<'_> {
                 START => self.start(scope),
                 PAST_START => self.start(scope) + 1,
                 TAKEN => scope.taken.clone(),
+                WENT => self.went(scope),
                 at_last::POS => self.at_last(scope, at_last::POS),
                 at_last::EOF => self.at_last(scope, at_last::EOF),
                 "eof" => {

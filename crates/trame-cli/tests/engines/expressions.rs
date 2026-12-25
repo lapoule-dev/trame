@@ -1021,7 +1021,20 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
         (
             "seq: [{id: a, type: s}]\ninstances: {w: {type: u1}}\n\
              types: {s: {instances: {x: {type: u1}}}}",
+            String::new(),
+        ),
+        // The file says whether there is one.
+        (
+            "seq: [{id: n, type: u1}, {id: a, type: s, if: n == 1}]\n\
+             instances: {w: {type: u1}}\ntypes: {s: {instances: {x: {type: u1}}}}",
             format!("t/w: {beside}"),
+        ),
+        // The file says where one of them is read.
+        (
+            "seq: [{id: n, type: u1}, {id: z, type: u1, if: n == 1 and w == 2}, \
+             {id: a, type: s}]\ninstances: {w: {type: u1}}\n\
+             types: {s: {instances: {x: {type: u1}}}}",
+            format!("t/w: {perhaps}"),
         ),
         (
             "seq: [{id: a, type: {switch-on: 1, cases: {1: r}}}, {id: b, type: s}]\n\

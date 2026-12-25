@@ -4,6 +4,7 @@
 mod again;
 mod array_values;
 mod arrays;
+mod asked_next;
 mod at_last;
 mod bits;
 mod by_run;
@@ -47,5 +48,6 @@ mod text_values;
 mod turns;
 mod unsigned;
 mod valid_more;
+mod went_on;
 mod work;
 mod work_steps;

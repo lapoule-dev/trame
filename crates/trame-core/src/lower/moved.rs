@@ -23,6 +23,11 @@ use super::unplaced::{Asker, Asks, said_first};
 /// An instance: its type, and its place among the instances of that.
 type One = (usize, usize);
 
+/// The instance that asks, when it is one that does.
+fn instance((ty, asker): &(usize, Asker)) -> Option<One> {
+    Some((*ty, asker.instance()?))
+}
+
 impl<'a> Lowerer<'a> {
     /// Whether a stream has moved by the turn of `by`, that depends on where
     /// it stands because `of` says it, itself or another it asks for. How
@@ -42,29 +47,41 @@ impl<'a> Lowerer<'a> {
         let seen = asks.seen.get();
         // Several of one type may each move the stream of the next.
         let told = !asks.shared.contains_key(&of.0) || self.is_read_once(of.0);
-        let of_type = |ty: usize| {
-            let mut moving = self.in_stream_of(ty, &asks);
-            if ty == of.0 && ty == by.0 && told {
-                moving.remove(&ty);
+        let said = self.says_of(of, &asks);
+        // Those of its own type are told by the turns of that, when only one
+        // of it is read.
+        let of_type = |ty: usize, itself: bool| {
+            let mut streams = self.in_stream_of(ty, &asks);
+            if ty == of.0 && ty == by.0 && told && !itself {
+                streams.remove(&ty);
             }
-            moving
+            streams
         };
-        let moving: BTreeSet<usize> = match self.says_of(of, &asks) {
-            Some(said) => said.into_iter().flat_map(of_type).collect(),
-            None => (0..self.nodes.len()).collect(),
+        let streams = |itself: bool| -> BTreeSet<usize> {
+            match &said {
+                Some(said) => said.iter().flat_map(|ty| of_type(*ty, itself)).collect(),
+                None => (0..self.nodes.len()).collect(),
+            }
         };
+        let (moving, named) = (streams(false), streams(true));
         // It is worked out by the turn of either, whichever is first.
-        let by_turn = |one| moving.iter().any(|ty| self.moves_before(*ty, one, &asks));
+        let by_turn = |one| {
+            let mut moving = moving.iter();
+            moving.any(|ty| self.moves_before(*ty, one, false, &asks))
+                || self.another_moves_before(&named, one, &asks)
+        };
         let moved = by_turn(by) && (of == by || by_turn(of));
         (moved, steps + asks.seen.get() - seen)
     }
 
     /// The same for an instance with no position.
     pub(super) fn is_moved_before(&self, ty: usize, index: usize, asks: &Asks<'a>) -> bool {
-        let mut moving = self.in_stream_of(ty, asks);
-        moving.remove(&ty);
-        let mut moving = moving.into_iter();
-        moving.any(|one| self.moves_before(one, (ty, index), asks))
+        let below = asks.below(ty, true, |_| true);
+        let moving = self.in_stream_of(ty, asks).into_iter();
+        // Those of what it reads are read right before it, and what reads it
+        // in bytes of its own moves another stream.
+        let mut moving = moving.filter(|one| *one != ty && !below.contains(one));
+        moving.any(|one| self.moves_before(one, (ty, index), true, asks))
     }
 
     /// Whether the stream that a type is read in, or that of any where it is
@@ -73,12 +90,13 @@ impl<'a> Lowerer<'a> {
     pub(super) fn has_moved(&mut self, ty: Option<usize>, by: One) -> (bool, usize) {
         let asks = self.who_asks();
         let seen = asks.seen.get();
-        let mut moving = match ty {
+        let moving = match ty {
             Some(ty) => self.in_stream_of(ty, &asks),
             None => (0..self.nodes.len()).collect(),
-        }
-        .into_iter();
-        let moved = moving.any(|one| self.moves_before(one, by, &asks));
+        };
+        let mut types = moving.iter();
+        let moved = types.any(|one| self.moves_before(*one, by, false, &asks))
+            || self.another_moves_before(&moving, by, &asks);
         (moved, asks.seen.get() - seen)
     }
 
@@ -118,8 +136,9 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether an instance with no position of a type is asked for before
-    /// the turn of `by`, once the sequences are read.
-    fn moves_before(&self, ty: usize, by: One, asks: &Asks<'a>) -> bool {
+    /// the turn of `by`, once the sequences are read. With `there`, only
+    /// where the type of `by` is read in the same stream.
+    fn moves_before(&self, ty: usize, by: One, there: bool, asks: &Asks<'a>) -> bool {
         asks.seen.set(asks.seen.get() + 1);
         let mut taken = self.that_take(ty);
         taken.retain(|one| !self.is_before(ty, *one));
@@ -127,7 +146,6 @@ impl<'a> Lowerer<'a> {
             return false;
         }
         // One that goes back to where it was may have asked for `by` too.
-        let instance = |(ty, asker): &(usize, Asker)| Some((*ty, asker.instance()?));
         let askers = asks.askers(&self.nodes, by.0, by.1);
         let within: BTreeSet<One> = askers.iter().filter_map(instance).collect();
         let first = |asker: &(usize, Asker)| match instance(asker) {
@@ -140,16 +158,51 @@ impl<'a> Lowerer<'a> {
         };
         let asked = |one| asks.askers(&self.nodes, ty, one).iter().any(first);
         let mut taken = taken.into_iter();
-        taken.any(|one| self.has_turn_before((ty, one), by, asks) || asked(one))
+        taken.any(|one| self.comes_before((ty, one), by, there, asks) || asked(one))
+    }
+
+    /// The same for the instances with no position that name one of these
+    /// streams, in any type: whatever asks for one moves that stream.
+    fn another_moves_before(&self, moving: &BTreeSet<usize>, by: One, asks: &Asks<'a>) -> bool {
+        let first = |asker: &(usize, Asker)| {
+            instance(asker).is_none_or(|one| self.has_turn_before(one, by, asks))
+        };
+        self.that_move_others().into_iter().any(|(one, stream)| {
+            asks.seen.set(asks.seen.get() + 1);
+            stream.is_none_or(|ty| moving.contains(&ty))
+                && (self.has_turn_before(one, by, asks)
+                    || asks.askers(&self.nodes, one.0, one.1).iter().any(first))
+        })
+    }
+
+    /// The instances that take bytes where the stream of another structure
+    /// stands, each with the type of that when it is known.
+    fn that_move_others(&self) -> Vec<(One, Option<usize>)> {
+        let mut found = Vec::new();
+        for (ty, node) in self.nodes.iter().enumerate() {
+            let all = node.ty.instances.iter().enumerate();
+            for (index, one) in all.filter(|(_, one)| self.moves_another(ty, one)) {
+                let stream = match &one.body {
+                    InstanceBody::Read {
+                        io: Some(Expr::Member(of, io)),
+                        ..
+                    } if io == "_io" => self.structure_at(ty, of),
+                    _ => None,
+                };
+                found.push(((ty, index), stream));
+            }
+        }
+        found
     }
 
     /// Whether an instance may have its turn before another has.
-    pub(super) fn has_turn_before(
-        &self,
-        (of, one): One,
-        (ty, index): One,
-        asks: &Asks<'a>,
-    ) -> bool {
+    pub(super) fn has_turn_before(&self, one: One, by: One, asks: &Asks<'a>) -> bool {
+        self.comes_before(one, by, false, asks)
+    }
+
+    /// The same, with `there` only for where the type of the second is read
+    /// in the stream of the first.
+    fn comes_before(&self, (of, one): One, (ty, index): One, there: bool, asks: &Asks<'a>) -> bool {
         let fields = |ty: usize| self.nodes[ty].ty.seq.len();
         if of == ty {
             return one < index || !self.is_read_once(ty);
@@ -160,9 +213,9 @@ impl<'a> Lowerer<'a> {
         if asks.below(ty, false, before).contains(&of) {
             return true;
         }
-        if asks.below(of, false, |_| true).contains(&ty) {
-            let after = asks.below(of, false, |place| place > fields(of) + one);
-            return after.contains(&ty) || !self.is_read_once(of);
+        if asks.below(of, there, |_| true).contains(&ty) {
+            let after = asks.below(of, there, |place| place > fields(of) + one);
+            return after.contains(&ty) || !there && !self.is_read_once(of);
         }
         self.comes_first(of, ty, asks)
     }

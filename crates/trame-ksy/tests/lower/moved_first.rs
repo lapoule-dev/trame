@@ -17,6 +17,8 @@ const BESIDE: &str = "instance/with no position, beside another in what is read 
 
 const SEVERAL: &str = "instance/with no position, one of several and asked for by an expression";
 
+const TAKES: &str = "instance/with no position";
+
 const LATER: &str =
     "instance/that depends on where the stream is, asked for from another structure once it moved";
 
@@ -32,6 +34,7 @@ fn unreads_so(rows: &str) {
         ("BESIDE", BESIDE),
         ("SEVERAL", SEVERAL),
         ("LATER", LATER),
+        ("TAKES", TAKES),
     ];
     let said = |rows: String, (name, of): (&str, &str)| {
         rows.replace(&format!(": {name}"), &format!(": {of}"))
@@ -341,7 +344,62 @@ fn what_is_computed_around_may_ask_for_one_by_then() {
         {id: z, type: u1}, {id: g, type: p, size: 3}, {id: h, type: q}], instances: {w: {value: g.v}}, types: {p: {instances: {u: {type: u1}, v: {type: u1}}}, q: {instances: {i: {value: _parent.w % 4}}}} => all read
         # What is written after it asks for nothing new.
         {id: z, type: u1}, {id: g, type: p}], instances: {w: {value: g.v}}, types: {p: {instances: {u: {type: u1}, v: {type: u1}, i: {value: _parent.w % 4}}}} => all read
-        {id: z, type: u1}, {id: g, type: p}], instances: {w: {value: g.v}, x: {type: u1}}, types: {p: {instances: {v: {type: u1}, i: {pos: _parent.w % 4, type: u1}}}} => t/x <- t/x: BESIDE
+        {id: z, type: u1}, {id: g, type: p}], instances: {w: {value: g.v}, x: {type: u1}}, types: {p: {instances: {v: {type: u1}, i: {pos: _parent.w % 4, type: u1}}}} => all read
+        ",
+    );
+}
+
+#[test]
+fn what_is_computed_inside_may_ask_first() {
+    unreads_so(
+        "
+        # For the first of them: nothing changes but for what says where the stream
+        # stands by its turn.
+        {id: b, type: u1}, {id: f1, type: p1, size: 4}], instances: {q: {type: u2be}, f0: {type: u1}}, types: {p1: {seq: [{id: z, type: u1}], instances: {i: {value: '_parent.q'}}}} => all read
+        {id: b, type: u1}, {id: f0, type: p0, size: 4}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: z, type: u1}], instances: {w: {value: '_parent.s'}}}} => all read
+        {id: f0, type: p0, size: 1}], instances: {k: {pos: 0, type: p0, size: 1}, s: {type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => all read
+        {id: a, type: u1}], instances: {k: {pos: 0, type: p0, size: 1}, s: {type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => all read
+        {id: f0, type: p0, size: 1}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: a, type: u1}], instances: {w: {value: 'a == 1 ? _parent.s : 0'}}}} => all read
+        {id: f0, type: p0, size: 1}], instances: {s: {type: u1}, y: {pos: _io.pos, type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => t/y <- t/y: MOVED
+        {id: f0, type: p0, size: 1}], instances: {y: {pos: _io.pos, type: u1}, s: {type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => t/y <- t/y: MOVED
+        # For another, or for several.
+        {id: b, type: u1}, {id: f0, type: p0, size: 4}], instances: {f1: {type: u1}, s: {type: u1}}, types: {p0: {seq: [{id: z, type: u1}], instances: {w: {value: '_parent.s'}}}} => t/f1 <- t/f1: SEVERAL, t/s <- t/s: SEVERAL
+        {id: f0, type: p0, size: 1}], instances: {s: {type: u1}, f1: {type: u1}, g: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.f1 + _parent.s'}}}} => t/f1 <- t/f1: SEVERAL, t/g <- t/g: SEVERAL, t/s <- t/s: SEVERAL
+        {id: f0, type: p0, size: 1}], instances: {s: {type: u1}, f1: {type: u1}, g: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s + _parent.f1'}}}} => t/f1 <- t/f1: SEVERAL, t/g <- t/g: SEVERAL, t/s <- t/s: SEVERAL
+        {id: a, type: u1}], instances: {k: {pos: 0, type: p0, size: 1}, f1: {type: u1}, s: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => t/f1 <- t/f1: SEVERAL, t/s <- t/s: SEVERAL
+        {id: a, type: u1}], instances: {f1: {type: u1}, k: {pos: 0, type: p0, size: 1}, s: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s'}}}} => t/f1 <- t/f1: SEVERAL, t/s <- t/s: SEVERAL
+        {id: a, type: u1}], instances: {f1: {type: u1}, k: {pos: 0, type: p0, size: 1}, s: {type: u1}, g: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.g'}}}} => t/f1 <- t/f1: SEVERAL, t/g <- t/g: SEVERAL, t/s <- t/s: SEVERAL
+        {id: f0, type: p0, size: 1}], instances: {s: {size: f1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.s.size'}}}} => t/f1 <- t/f1: SEVERAL, t/s <- t/s: SEVERAL
+        {id: f0, type: p0, size: 1}], instances: {s: {size: f1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: '_parent.f1'}}}} => t/f1 <- t/f1: SEVERAL, t/s <- t/s: SEVERAL
+        # At the place of an instance: the stream is put back.
+        {id: x, type: p}], instances: {w: {type: u1}, u: {type: u1}}, types: {p: {seq: [{id: a, type: u1}], instances: {k: {pos: _parent.w % 4, type: u1}}}} => t/u <- t/u: SEVERAL, t/w <- t/w: SEVERAL, t::p/k <- t/w: SEVERAL
+        ",
+    );
+}
+
+#[test]
+fn one_that_names_the_stream_may_have_moved_it() {
+    unreads_so(
+        "
+        # One of what its fields read names its stream.
+        {id: a, type: u1}, {id: x, type: p, size: 2}], instances: {y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: x, type: p, size: 2}], instances: {y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _parent._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: x, type: p, size: 2}], instances: {y: {value: _io.pos}, s: {pos: y, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _parent._io, type: u1}}}} => t/s <- t/s: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}], instances: {m: {pos: 1, size: 2, type: p}, y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        # One of what is read beside, or there in some files only.
+        {id: a, type: u1}, {id: x, type: p, size: 2}, {id: c, type: q}], types: {q: {seq: [{id: b, type: u1}], instances: {y: {pos: _io.pos, type: u1}}}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => t::p/w <- t::p/w: TAKES, t::q/y <- t::q/y: MOVED
+        {id: a, type: u1}, {id: m, type: p, size: 2, if: a == 1}, {id: v, type: u1}], instances: {y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1, if: b == 3}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: y, type: 'q(_io)', size: 2}], instances: {i: {pos: _io.pos, type: u1}}, types: {q: {params: [{id: s, type: io}], seq: [{id: b, type: u1}], instances: {w: {io: s, type: u1}}}} => t/i <- t/i: MOVED, t::q/w <- t::q/w: TAKES
+        # It is asked for before, whatever its turn.
+        {id: a, type: u1}, {id: x, type: q}, {id: m, type: p, size: 2}], types: {q: {instances: {k: {value: _parent.m.w}, y: {pos: _io.pos, type: u1}}}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => t::p/w <- t::p/w: TAKES, t::q/y <- t::q/y: MOVED
+        {id: a, type: u1}], instances: {k: {value: m.w}, y: {pos: _io.pos, type: u1}, m: {pos: 1, size: 2, type: p}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        # The stream of another structure is named, by both.
+        {id: a, type: u1}, {id: x, type: q, size: 2}, {id: m, type: p, size: 2}], instances: {y: {pos: x._io.pos, type: u1}}, types: {q: {seq: [{id: a, type: u1}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        # From the bytes of the instance, its size or what it is handed.
+        {id: a, type: u1}, {id: m, type: p, size: 2}, {id: x, type: q, size: 2}], instances: {y: {pos: 0, size: 5, type: r}}, types: {q: {seq: [{id: d, type: u1}]}, r: {seq: [{id: c, size: _root.x._io.pos}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: m, type: p, size: 2}, {id: x, type: q, size: 2}], instances: {y: {pos: 0, size: x._io.pos}}, types: {q: {seq: [{id: d, type: u1}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: m, type: p, size: 2}, {id: x, type: q, size: 2}], instances: {y: {pos: 0, size: 5, type: 'r(x._io.pos)'}}, types: {q: {seq: [{id: d, type: u1}]}, r: {params: [{id: n, type: u4}], seq: [{id: c, size: n}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
+        {id: a, type: u1}, {id: m, type: p, size: 2}, {id: x, type: q, size: 2}], instances: {y: {pos: 0, size: 5, if: x._io.pos == 1}}, types: {q: {seq: [{id: d, type: u1}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => t/y <- t/y: MOVED, t::p/w <- t::p/w: TAKES
         ",
     );
 }

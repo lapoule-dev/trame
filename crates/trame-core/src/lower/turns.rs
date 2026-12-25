@@ -28,9 +28,10 @@ use super::wandering::is_where;
 pub(super) const THROUGH: usize = 64;
 
 /// Where the stream stands once the sequence is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Stood {
     /// Where the sequence ended.
+    #[default]
     Ended,
     /// Where this instance ended, the last one read by then of those that
     /// have no position.
@@ -62,6 +63,8 @@ pub(super) struct Turns {
     /// how many of them are by the turn of each instance of the type.
     pub(super) read: Vec<usize>,
     pub(super) before: BTreeMap<usize, usize>,
+    /// Where it stands once all of the type had their turn.
+    at_last: Stood,
 }
 
 impl Turns {
@@ -77,10 +80,21 @@ impl Turns {
         self.said.values().any(after)
     }
 
+    /// Whether the stream stands where the last of them ended once all had
+    /// their turn, or where the sequence did. Nothing where it is not known.
+    pub(super) fn ends_after_one(&self) -> Option<bool> {
+        match self.at_last {
+            Stood::Ended => Some(false),
+            Stood::After(one) if self.read.last() == Some(&one) => Some(true),
+            _ => None,
+        }
+    }
+
     /// Says that it is not known where the stream stands for any.
     pub(super) fn forget(&mut self) {
         let all = self.said.values_mut().chain(self.left.values_mut());
-        all.for_each(|stood| *stood = Stood::Unsure);
+        all.chain([&mut self.at_last])
+            .for_each(|stood| *stood = Stood::Unsure);
     }
 
     /// Says that one of those that have no position may be read by the turn
@@ -197,11 +211,13 @@ impl Lowerer<'_> {
             walk.since.clear();
             walk.ask(index, (true, false), 0);
         }
+        walk.turns.at_last = walk.stood();
         if walk.lost {
             let unsure = |index: usize| (index, Stood::Unsure);
             walk.turns.starts = taking.iter().copied().map(unsure).collect();
             walk.turns.left = all.map(unsure).collect();
             walk.turns.said.clear();
+            walk.turns.at_last = Stood::Unsure;
         }
         (walk.turns, walk.steps)
     }
