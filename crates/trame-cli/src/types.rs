@@ -291,7 +291,7 @@ impl Made {
     /// What was found, whose steps are taken from those that are left.
     fn found(&self, parsed: &Parsed, bytes: &[u8], left: &mut Left) -> Result<Found, Unwritten> {
         let parser = &self.parser;
-        let known = parser.known();
+        let known = parser.computed();
         let computed = known.map(|known| (&*parser.library, known));
         let most = left.steps.saturating_mul(STEPS_IN_ONE);
         let mut steps = most;

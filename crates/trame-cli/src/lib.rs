@@ -78,10 +78,14 @@
 //! type ([`Functions::with_type`]): it is written in Rust ([`Reader`]), or is
 //! the parser of another description ([`Parser::into_type`],
 //! [`Parser::type_of`]).
+//!
+//! A program may carry formats that are ready: their descriptions are lowered
+//! and compiled when it is built ([`formats`]).
 
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod formats;
 mod marks;
 mod told;
 mod types;
@@ -170,6 +174,10 @@ pub enum Error {
     /// which the parser was not given: each, at every place that needs it,
     /// those that only an instance needs included. The functions come first.
     NotGiven(Vec<NotGiven>),
+    /// The program carries no format of this name ([`formats`]).
+    NotKnown(String),
+    /// What the program carries of a format cannot be read.
+    Carried(formats::Damaged),
 }
 
 /// What a function that a description names is for.
@@ -212,6 +220,17 @@ fn faults(library: &Library) -> Vec<Fault> {
     typing::faults(library).into_iter().map(fault).collect()
 }
 
+/// Every plan that a parser of a description may run: the one that finds the
+/// fields, then those that check.
+fn plans(lowered: &Lowered) -> Vec<Plan> {
+    let mut plans = vec![lowered.plan.clone()];
+    if !lowered.plan.hands_trees() {
+        plans.push(marks::marks(lowered));
+        plans.push(lowered.plan.bare());
+    }
+    plans
+}
+
 /// The functions that a plan calls and that are not among those given.
 fn not_given(plan: &Plan, functions: &Functions) -> Vec<NotGiven> {
     let decode = plan.functions().into_iter();
@@ -235,6 +254,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Load(error) => write!(f, "{error}"),
+            Error::Carried(error) => write!(f, "{error}"),
+            Error::NotKnown(name) => write!(f, "not a format that this program knows: {name}"),
             Error::Faults { faults, .. } => {
                 write!(f, "wrong in the description:")?;
                 faults.iter().try_for_each(|one| write!(f, "\n  {one}"))
@@ -544,6 +565,22 @@ impl Parser {
             return Err(Error::NotGiven(missing));
         }
         let given = given.values().to_vec();
+        let units = Units::new().side_by_side(batch::cores());
+        let mut parser = Parser::start((library, lowered), given, engine, functions, units)?;
+        parser.warnings = warnings;
+        Ok(parser)
+    }
+
+    /// The parser of a library that was lowered with these values for the
+    /// parameters of its first type, whose code is shared through `units`.
+    /// The library is asked for nothing when nothing is computed with it.
+    fn start(
+        (library, lowered): (Library, Lowered),
+        given: Vec<trame_core::expr::Value>,
+        engine: Engine,
+        functions: &Functions,
+        units: Units,
+    ) -> Result<Parser, Error> {
         let (library, lowered) = (Arc::new(library), Arc::new(lowered));
         let shown = Shown::new(Arc::clone(&library), Arc::clone(&lowered), given);
         let shown = Arc::new(shown);
@@ -554,13 +591,13 @@ impl Parser {
                 .telling(Arc::clone(&shown) as Arc<dyn Trees>),
             false => functions.clone(),
         };
-        let units = Arc::new(Units::new().side_by_side(batch::cores()));
+        let units = Arc::new(units);
         let fields = Runner::new(lowered.plan.clone(), engine, &units, &functions);
         let fields = fields.map_err(Error::Compile)?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
             library,
-            warnings,
+            warnings: Vec::new(),
             pass: Pass::of(&lowered, shown.known().map(|known| &**known)),
             shown,
             leaves: lowered.fields.iter().any(mark),
@@ -781,7 +818,7 @@ impl Parser {
 
     /// What is known of what the description computes, when it computes
     /// something.
-    fn known(&self) -> Option<&Arc<Known>> {
+    fn computed(&self) -> Option<&Arc<Known>> {
         self.shown.known()
     }
 
@@ -802,7 +839,7 @@ impl Parser {
     /// its bytes were decoded to and of what a function found in them, which
     /// `fields` holds.
     pub fn values<'a>(&'a self, input: &'a [u8], fields: &'a Parsed) -> Result<Values<'a>, Failed> {
-        let filled = match self.known() {
+        let filled = match self.computed() {
             Some(known) => with_computed((&self.library, known), &self.lowered, fields, input),
             None => contents(&self.lowered, fields, input).map(|contents| Filled {
                 contents,

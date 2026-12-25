@@ -1489,6 +1489,8 @@ dependencies = [
 name = "trame-cli"
 version = "0.0.0"
 dependencies = [
+ "postcard",
+ "serde",
  "trame-core",
  "trame-jit",
  "trame-ksy",
