@@ -196,7 +196,7 @@ impl Write for Count {
 impl Item<'_> {
     /// How many bytes it is written with, as JSON.
     pub(crate) fn written(self) -> usize {
-        if let super::Kind::Int(number) = self.kind() {
+        if let super::Node::Int(number) = self.node() {
             let digits = 1 + number.unsigned_abs().checked_ilog10().unwrap_or(0);
             return digits as usize + usize::from(number < 0);
         }

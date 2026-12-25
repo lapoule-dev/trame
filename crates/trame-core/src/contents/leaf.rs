@@ -84,11 +84,10 @@ pub(crate) fn bits(bytes: &[u8], taken: u8, width: u8, order: Order) -> Result<u
     // The bytes as one number, the first one highest or lowest, then the
     // bits of the field brought down to the bottom. A field of 64 bits that
     // does not start a byte reaches into a ninth.
-    let mut whole = [0; 16];
-    whole[..bytes.len()].copy_from_slice(bytes);
+    let join = |word: u128, byte: &u8| (word << 8) | u128::from(*byte);
     let (word, down) = match order {
-        Order::Big => (u128::from_be_bytes(whole), 128 - reach),
-        Order::Little => (u128::from_le_bytes(whole), taken),
+        Order::Big => (bytes.iter().fold(0, join), 8 * bytes.len() - reach),
+        Order::Little => (bytes.iter().rev().fold(0, join), taken),
     };
     Ok((word >> down) as u64 & (u64::MAX >> (64 - width)))
 }
@@ -127,4 +126,13 @@ pub(crate) fn kept<'a>(bytes: &'a [u8], cut: &Cut) -> &'a [u8] {
     }
     let padding = |pad: u8| bytes.iter().rev().take_while(|byte| **byte == pad).count();
     &bytes[..bytes.len() - cut.pad.map_or(0, padding)]
+}
+
+/// Whether the bytes of a field say by themselves what it is.
+#[inline]
+pub(super) fn is_leaf(reading: &Reading) -> bool {
+    matches!(
+        reading,
+        Reading::Number(_) | Reading::Bits { .. } | Reading::Bytes(_) | Reading::Text { .. }
+    )
 }

@@ -207,6 +207,22 @@ fn instances_are_in_the_order_they_are_declared_with_the_names_they_say() {
     );
 }
 
+/// No field says which type an empty structure is of, and the one after it,
+/// known by then for a structure that computes nothing, is not in it.
+#[test]
+fn a_structure_without_a_field_has_what_it_computes() {
+    let source = "
+seq: [{id: a, type: some(false)}, {id: b, type: some(true)}]
+types:
+  some:
+    params: [{id: with, type: bool}]
+    seq: [{id: none, type: none, if: with}, {id: x, type: u1}]
+  none: {instances: {said: {value: '\"so\"'}}}
+";
+    let expected = r#"{"a":{"x":1},"b":{"none":{"said":"so"},"x":2}}"#;
+    assert_eq!(data(source, &[1, 2]), expected);
+}
+
 #[test]
 fn a_stream_says_its_size_and_where_it_stands() {
     // `here` is asked for by the size of the third field, `late` by nothing.
