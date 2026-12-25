@@ -46,11 +46,12 @@ pub fn refused(source: &str) -> Vec<String> {
     made.map_or_else(|refused| refused, |_| vec!["lowered".into()])
 }
 
-/// The data that the reference engine reads, or `no match`.
+/// The data that the reference engine reads, `no match`, or why it gave up.
 pub fn data_of(lowered: &Lowered, input: &[u8]) -> String {
-    match plan::run(&lowered.plan, input).unwrap() {
-        Some(parsed) => json(lowered, &parsed, input).unwrap(),
-        None => "no match".into(),
+    match plan::run(&lowered.plan, input) {
+        Ok(Some(parsed)) => json(lowered, &parsed, input).unwrap(),
+        Ok(None) => "no match".into(),
+        Err(error) => error.to_string(),
     }
 }
 

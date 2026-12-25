@@ -72,6 +72,8 @@ impl Op {
             Op::Check(Num::Const(0)) => true,
             // It moves by what is left of the view, which may be nothing.
             Op::Decode { .. } => false,
+            // There may be no round.
+            Op::While { .. } => false,
             Op::Ahead(_)
             | Op::Not(_)
             | Op::Also(_)

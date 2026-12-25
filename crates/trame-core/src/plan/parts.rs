@@ -15,6 +15,7 @@ impl Op {
             Op::Switch { cases, default, .. } => (&[], cases, default.as_deref(), &[]),
             Op::Many { body, .. }
             | Op::Times { body, .. }
+            | Op::While { body, .. }
             | Op::Sub { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
@@ -47,6 +48,7 @@ impl Op {
             Op::Switch { cases, default, .. } => (&mut [], cases, default.as_deref_mut(), &mut []),
             Op::Many { body, .. }
             | Op::Times { body, .. }
+            | Op::While { body, .. }
             | Op::Sub { body, .. }
             | Op::Ahead(body)
             | Op::Not(body)
@@ -80,6 +82,7 @@ impl Op {
     pub fn nums(&self) -> Vec<&Num> {
         match self {
             Op::Times { count: value, .. }
+            | Op::While { more: value, .. }
             | Op::Sub { len: value, .. }
             | Op::Switch { on: value, .. }
             | Op::Skip(value)

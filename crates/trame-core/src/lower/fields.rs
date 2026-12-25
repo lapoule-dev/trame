@@ -3,7 +3,7 @@
 
 use crate::model::{Attr, Extent, Number, Repeat, Size, Switch, What};
 use crate::plan::build::{
-    ahead, at, case, check, end, field, lit, many, num, set, skip, slot, sub, switch_or, times,
+    ahead, as_long_as, at, case, field, lit, num, set, skip, slot, sub, switch_or, times,
 };
 use crate::plan::{Num, Op};
 use crate::prim::Kind;
@@ -197,7 +197,7 @@ impl<'a> Lowerer<'a> {
             one.extend(widened(&attr.what, Some(value)));
         }
         self.kept_as_read(scope, value, &mut one);
-        let carried = self.carry(scope, &mut one);
+        self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
         scope.added = true;
@@ -212,7 +212,6 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
-        let read = carried..one.len();
         let ended = match &attr.repeat {
             Some(Repeat::Until(ended)) => {
                 scope.it = match (sort, value) {
@@ -235,14 +234,10 @@ impl<'a> Lowerer<'a> {
         match &attr.repeat {
             None => ops.extend(one),
             Some(repeat) if let Some(bits) = crossing => {
-                let mut ended_by = None;
                 let rounds = match repeat {
                     Repeat::Until(_) => {
-                        let state = scope.take();
-                        let [first, rounds, found] =
-                            rounds_until(state, (one, read), ended, counter);
+                        let [first, rounds] = rounds_until(scope.take(), one, ended, counter);
                         ops.push(first);
-                        ended_by = Some(found);
                         Rounds::Until(rounds)
                     }
                     _ => {
@@ -252,7 +247,6 @@ impl<'a> Lowerer<'a> {
                 };
                 let rounds = (id, count, rounds);
                 ops.extend(self.crossed_rounds(scope, attr, rounds, (bits, stands)));
-                ops.extend(ended_by);
             }
             Some(Repeat::Times(_)) => {
                 one.extend(next);
@@ -260,17 +254,11 @@ impl<'a> Lowerer<'a> {
             }
             Some(Repeat::ToEnd) => {
                 one.extend(next);
-                // The round that fails at the end must not touch what is
-                // known of the last element, nor count.
-                if counted {
-                    one.insert(0, check(Num::Left.is_not(0)));
-                }
-                ops.push(field(id, Op::Seq(vec![many(Op::Seq(one)), end()])));
+                ops.push(field(id, as_long_as(Num::Left.is_not(0), Op::Seq(one))));
             }
             Some(Repeat::Until(_)) => {
-                let [first, rounds, found] =
-                    rounds_until(scope.take(), (one, read), ended, counter);
-                ops.extend([first, field(id, rounds), found]);
+                let [first, rounds] = rounds_until(scope.take(), one, ended, counter);
+                ops.extend([first, field(id, rounds)]);
             }
             Some(Repeat::Many { min }) => {
                 ops.extend(self.many(scope, (id, *min), one, (next, value)));

@@ -15,6 +15,7 @@ use trame_core::plan::run;
 use trame_ksy::check::{Refused, check_alone, check_from};
 use trame_ksy::import::import;
 use trame_ksy::load::load;
+use trame_testing::lowering::{data_of, lowered};
 
 /// What a description says that no plan holds, by name: nothing when a
 /// plan holds it all.
@@ -348,26 +349,26 @@ types: {p: {params: [{id: p, type: u1}, {id: q, type: u1}], seq: [{id: x, size: 
     );
 }
 
-/// How many bits a structure takes is that of its fields, through others: a
-/// round of three bits may be read inside a byte.
+/// A round of three bits, through other structures, may start inside a byte.
 #[test]
-fn structures_in_others_that_take_less_than_a_byte_are_not_repeated() {
-    let keys = |bits: usize| {
-        format!(
-            "types:
-  one: {{seq: [{{id: b, type: b{bits}}}]}}
-  two: {{seq: [{{id: o, type: one}}]}}
-  three: {{seq: [{{id: o, type: two}}]}}
-"
-        )
-    };
-    let less =
-        "t/z: bits/that end inside a byte of a repeated structure that may take less than a byte";
-    for ty in ["one", "two", "three"] {
+fn structures_in_others_that_take_less_than_a_byte_are_repeated() {
+    let types = "types:
+  one: {seq: [{id: b, type: b3}]}
+  two: {seq: [{id: o, type: one}]}
+  three: {seq: [{id: o, type: two}]}
+";
+    for (ty, [left, right]) in [
+        ("one", ["{\"b\":", "}"]),
+        ("two", ["{\"o\":{\"b\":", "}}"]),
+        ("three", ["{\"o\":{\"o\":{\"b\":", "}}}"]),
+    ] {
         let field = format!("id: z, type: {ty}, repeat: until, repeat-until: _io.pos > 2");
-        let of = |bits: usize| refused(&with(&[&field], &keys(bits)));
-        assert_eq!(of(8), [""; 0], "{ty}");
-        assert_eq!(of(3), [less], "{ty}");
+        let rounds = [0, 4, 2, 2, 1, 0].map(|bits| format!("{left}{bits}{right}"));
+        let source = with(&[&field, "id: r, type: u1"], types);
+        assert_eq!(
+            data_of(&lowered(&source), &[0x11, 0x22, 0x33, 0x44]),
+            format!("{{\"z\":[{}],\"r\":68}}", rounds.join(","))
+        );
     }
 }
 

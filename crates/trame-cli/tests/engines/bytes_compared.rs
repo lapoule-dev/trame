@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, Parser};
+use trame_core::plan::most_steps;
 use trame_testing::engines::{agreed, parsers};
 use trame_testing::inputs::words;
 use trame_testing::lowering::described_in;
@@ -292,7 +293,7 @@ fn the_engines_ask_a_method_of_another_structure_the_same() {
 }
 
 #[test]
-fn the_engines_read_a_last_element_of_no_byte_the_same() {
+fn the_engines_read_elements_of_no_byte_the_same() {
     // Words up to a `.` that is not taken, until one has as many letters
     // as a byte read first says: every engine has the word of no letter
     // that ends them, where there is one.
@@ -301,6 +302,7 @@ fn the_engines_read_a_last_element_of_no_byte_the_same() {
         "seq:\n  - id: n\n    type: u1\n  - id: words\n    terminator: 0x2e\n    consume: false\n    repeat: until\n    repeat-until: _.length == n\n  - id: rest\n    size-eos: true\n",
     );
     let parsers = parsers(&source);
+    let endless = |len| format!("more than {} steps", most_steps(len));
     for word in words(b"a.", 4) {
         for n in 0..3_u8 {
             let input = [&[n][..], &word[..]].concat();
@@ -320,7 +322,8 @@ fn the_engines_read_a_last_element_of_no_byte_the_same() {
                 (true, false, 0) => Some(format!(
                     r#"{{"n":{n},"words":["{hex}",""],"rest":"{rest}"}}"#
                 )),
-                (true, false, _) => None,
+                // Every other word is empty, and so none is of `n` letters.
+                (true, false, _) => Some(endless(input.len())),
             };
             assert_eq!(agreed(&parsers, &input), expected, "{input:?}");
         }

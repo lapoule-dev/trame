@@ -25,16 +25,16 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use crate::model::{Attr, Extent, Instance, InstanceBody, Repeat, Size, What};
+use crate::model::{Attr, Instance, InstanceBody, Repeat, What};
 use crate::plan::build::{
-    ahead, also, at, case, check, end, fail, field, many, num, peek, set, skip, slot, switch,
-    switch_or, times,
+    ahead, also, as_long_as, at, case, check, end, fail, field, many, num, peek, set, skip, slot,
+    switch, switch_or, times,
 };
 use crate::plan::{Num, Op};
 use crate::prim::Order;
 
 use super::arrays::Array;
-use super::cases::{as_it_stands, may_stand};
+use super::cases::as_it_stands;
 use super::divisions::divides;
 use super::fields::{is_counted, nothing, sort};
 use super::numbers::reads_here;
@@ -232,8 +232,6 @@ const STARTS: usize = 64;
 #[derive(Default)]
 pub(super) struct Known {
     starts: RefCell<HashMap<usize, Start>>,
-    /// Bits that a type takes at least, up to those of a byte.
-    least: RefCell<HashMap<usize, usize>>,
     ends: RefCell<HashMap<(usize, Taken), Taken>>,
     /// How many times a type was gone through to know where it ends: the
     /// work of it, for the test of that work.
@@ -740,64 +738,6 @@ impl<'a> Lowerer<'a> {
             true => Taken::NONE,
             false => before,
         }
-    }
-
-    /// How many bits an attribute takes at least when it is read once, up
-    /// to those of a byte: fewer than it does where that is not looked at.
-    fn least(&self, ty: usize, attr: &Attr, what: &What, inside: &mut Vec<usize>) -> usize {
-        // A number or bits of a choice are read as if it had no size.
-        let choice = matches!(what, What::Switch(_)) && may_stand(attr);
-        if let Some(Extent::Sized {
-            size: Size::Bytes(size),
-            ..
-        }) = &attr.extent
-            && !(choice || as_it_stands(attr, what))
-        {
-            return 8 * usize::from(self.constant(ty, size).is_some_and(|size| size > 0));
-        }
-        match what {
-            What::Bits { width, .. } => usize::from(*width).min(8),
-            What::Number(_) => 8,
-            What::User { path, .. } if attr.extent.is_none() => {
-                let callee = self.find_type(ty, path);
-                callee.map_or(0, |callee| self.type_takes(callee, inside))
-            }
-            What::Switch(choice) if choice.default().is_some() => {
-                let cases = choice.cases.iter();
-                let each = cases.map(|(_, what)| self.least(ty, attr, what, inside));
-                each.min().unwrap_or(0)
-            }
-            _ => 0,
-        }
-    }
-
-    /// The same for the sequence of a type.
-    fn type_takes(&self, ty: usize, inside: &mut Vec<usize>) -> usize {
-        if let Some(known) = self.bits.least.borrow().get(&ty) {
-            return *known;
-        }
-        if inside.len() >= STARTS || inside.contains(&ty) {
-            return 0;
-        }
-        inside.push(ty);
-        let mut least = 0;
-        for attr in &self.nodes[ty].ty.seq {
-            let always = match &attr.repeat {
-                _ if attr.cond.is_some() => false,
-                None | Some(Repeat::Until(_)) => true,
-                Some(Repeat::Times(count)) => self.constant(ty, count).is_some_and(|n| n > 0),
-                Some(Repeat::ToEnd | Repeat::Many { .. }) => false,
-            };
-            if always {
-                least += self.least(ty, attr, &attr.what, inside);
-            }
-            if least >= 8 {
-                break;
-            }
-        }
-        inside.pop();
-        self.bits.least.borrow_mut().insert(ty, least.min(8));
-        least.min(8)
     }
 
     /// Says where a field of the sequence stands, before it is written.
@@ -1449,9 +1389,6 @@ impl<'a> Lowerer<'a> {
         {
             ops.push(set(scope.count_slot(), first as i64));
         }
-        // One that takes less may leave the plan where it was, which is no
-        // round of a repetition that is not counted.
-        let whole = self.least(scope.ty, attr, &attr.what, &mut Vec::new()) >= 8;
         let mut some = num(1);
         let read = match one {
             Rounds::Each(one) => match &attr.repeat {
@@ -1467,26 +1404,9 @@ impl<'a> Lowerer<'a> {
                     some = known(count.clone().above(0));
                     times(count, Op::Seq(one))
                 }
-                _ => {
-                    let left = || Num::Left.is_not(0);
-                    let mut round = vec![check(left())];
-                    match whole {
-                        true => round.extend(one),
-                        // Eight of them take a byte.
-                        false => {
-                            let one = switch_or(left(), [case(0, nothing())], Op::Seq(one));
-                            round.push(times(8, one));
-                        }
-                    }
-                    Op::Seq(vec![many(Op::Seq(round)), end()])
-                }
+                _ => as_long_as(Num::Left.is_not(0), Op::Seq(one)),
             },
-            Rounds::Until(read) => {
-                if !whole {
-                    self.refuse(scope, HALFWAY);
-                }
-                read
-            }
+            Rounds::Until(read) => read,
         };
         // An array of no element is empty, and what is unfinished before it
         // is passed after it.

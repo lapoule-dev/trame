@@ -32,25 +32,12 @@ fn refused(source: &str) -> String {
 
 /// How many times the rules of a plan write what makes bytes.
 fn makes(lowered: &Lowered) -> usize {
-    fn of(op: &Op) -> usize {
-        match op {
-            Op::Make { .. } => 1,
-            Op::Seq(items) | Op::Choice(items) => items.iter().map(of).sum(),
-            Op::Many { body, .. }
-            | Op::Ahead(body)
-            | Op::Not(body)
-            | Op::Also(body)
-            | Op::At { body, .. }
-            | Op::Field { body, .. }
-            | Op::Sub { body, .. } => of(body),
-            Op::Switch { cases, default, .. } => {
-                let cases = cases.iter().map(|case| of(&case.body));
-                cases.sum::<usize>() + default.as_deref().map_or(0, of)
-            }
-            _ => 0,
-        }
+    let mut made = 0;
+    for rule in &lowered.plan.rules {
+        rule.body
+            .each(&mut |op| made += usize::from(matches!(op, Op::Make { .. })));
     }
-    lowered.plan.rules.iter().map(|rule| of(&rule.body)).sum()
+    made
 }
 
 /// A description of a string `s` in an encoding, ended by a zero, a number

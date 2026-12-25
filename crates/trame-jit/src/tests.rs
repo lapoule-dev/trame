@@ -803,6 +803,10 @@ fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
                 count: count.clone(),
                 body: boxed(body),
             },
+            Op::While { more, body } => Op::While {
+                more: more.clone(),
+                body: boxed(body),
+            },
             Op::Sub { len, body } => Op::Sub {
                 len: len.clone(),
                 body: boxed(body),
@@ -2029,8 +2033,12 @@ impl Draw<'_> {
                 .map(|_| draw.op(inner))
                 .collect::<Vec<_>>()
         };
-        match self.rng.below(14) {
+        match self.rng.below(15) {
             0 | 1 => Op::Seq(several(self)),
+            14 => Op::While {
+                more: self.num(1),
+                body: Box::new(self.op(inner)),
+            },
             2 => Op::Choice(several(self)),
             3 => Op::Many {
                 min: self.rng.below(3) as u32,

@@ -357,6 +357,10 @@ fn moved(op: &Op, to: &dyn Fn(usize) -> usize) -> Op {
             count: value(count),
             body: boxed(body),
         },
+        Op::While { more, body } => Op::While {
+            more: value(more),
+            body: boxed(body),
+        },
         Op::Sub { len, body } => Op::Sub {
             len: value(len),
             body: boxed(body),

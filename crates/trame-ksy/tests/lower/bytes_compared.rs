@@ -1919,15 +1919,16 @@ fn a_last_element_of_no_byte_is_read_as_its_round_read_it() {
         data_of(&lowered(&third), b"abc"),
         r#"{"words":["61","62",""],"next":99}"#
     );
-    // An element that is told how long it is by the one before it is not
-    // read again as its round read it, once that round has said what the
-    // last one is: the bytes are refused, and no other element is given.
+    // An element may be told how long it is by the one before it.
     let told = |until: &str| {
         lowered(&described(&format!(
             "seq:\n  - id: recs\n    type: 'rec(_index == 0 ? 1 : 1 - recs.last.len)'\n    repeat: until\n    repeat-until: '{until}'\n  - id: next\n    type: u1\ntypes:\n  rec:\n    params:\n      - id: len\n        type: u1\n    seq:\n      - id: body\n        size: len\n"
         )))
     };
-    assert_eq!(data_of(&told("_.len == 0"), b"abc"), "no match");
+    assert_eq!(
+        data_of(&told("_.len == 0"), b"abc"),
+        r#"{"recs":[{"body":"61"},{"body":""}],"next":98}"#
+    );
     assert_eq!(
         data_of(&told("_.len == 1"), b"abc"),
         r#"{"recs":[{"body":"61"}],"next":98}"#
@@ -1960,20 +1961,20 @@ fn a_last_element_of_no_byte_that_is_read_again_keeps_the_one_before_it() {
 }
 
 #[test]
-fn a_round_of_no_byte_that_is_not_the_last_is_no_match() {
+fn a_round_of_no_byte_that_is_not_the_last_is_an_element() {
     let keys = "terminator: 0x2e\nconsume: false";
-    // Kaitai would read the empty element for ever, or as often as its
-    // number says: the rounds end here, and the bytes are refused.
+    // Kaitai reads the empty element for ever, or as often as its number
+    // says.
     assert_eq!(
         data_of(&up_to_a_dot(keys, "_.length == 3"), b"ab.c"),
-        "no match"
+        "more than 262208 steps"
     );
     assert_eq!(
         data_of(&up_to_a_dot(keys, "_index == 2"), b"ab.c"),
-        "no match"
+        r#"{"words":["6162","",""],"next":46}"#
     );
     assert_eq!(
         data_of(&up_to_a_dot(keys, "_index == 2"), b".c"),
-        "no match"
+        r#"{"words":["","",""],"next":46}"#
     );
 }

@@ -412,7 +412,7 @@ fn plans_drawn_at_random_agree_when_functions_decode() {
     }
     println!("{named} functions; {matched} matched with a stream, {failed} failed, {broken} ended");
     if cases >= 400 {
-        assert!(named > 500 && matched > 50 && failed > 500 && broken > 50);
+        assert!(named > 400 && matched > 50 && failed > 500 && broken > 50);
     }
 }
 

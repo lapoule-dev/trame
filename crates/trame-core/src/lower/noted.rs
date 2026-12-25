@@ -62,7 +62,6 @@ use crate::prim::Prim;
 use super::arrays::{Array, Pick, Stage};
 use super::cases::once;
 use super::casts::seen;
-use super::fields::nothing;
 use super::paths::{anchor, named_in, there};
 use super::refusals::{NOT_YET, STANDS};
 use super::rules::MAX_KEPT;
@@ -365,21 +364,7 @@ impl Lowerer<'_> {
             });
         }
         ops.append(&mut scope.before);
-        let mut added = record(scope, last, values);
-        // The rounds that go on until something holds read their last
-        // element once more when it is empty (`until`): it is written down
-        // once.
-        if let Some(Repeat::Until(_)) = &attr.repeat {
-            let index = self.name(scope, "_index");
-            let known = scope.borrow();
-            let which = switch_or(
-                slot(last),
-                [case(0, set(known, -1))],
-                read(last, &[(0, known)]),
-            );
-            let once = switch_or(slot(known).is(index), [case(0, added)], nothing());
-            added = Op::Seq(vec![which, once]);
-        }
+        let added = record(scope, last, values);
         ops.append(&mut scope.before);
         ops.push(added);
         scope.give_back(since, &[]);

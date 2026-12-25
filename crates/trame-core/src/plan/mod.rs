@@ -72,9 +72,9 @@
 //!   than its operations nest: [`Rule::depth`].
 //! - A run takes **steps**, and gives up with an error when it is to take
 //!   more than its bound: that of its caller, or [`most_steps`]. One step
-//!   is a rule entered, the first one included; a round of [`Op::Many`] or
-//!   [`Op::Times`] begun, the round that ends an `Op::Many` included; and
-//!   each [`RUN_STEP`] whole bytes that one [`Op::Run`] goes over. What was
+//!   is a rule entered, the first one included; a round of [`Op::Many`],
+//!   [`Op::Times`] or [`Op::While`] begun, the round that ends an
+//!   `Op::Many` included; and each [`RUN_STEP`] whole bytes that one [`Op::Run`] goes over. What was
 //!   tried and given up stays counted. A call is refused for its depth
 //!   before it is counted. No operation is evaluated more than once for a
 //!   rule entered or a round begun: so the steps bound the time of a run,
@@ -344,6 +344,10 @@ pub enum Op {
     /// round, one larger than what is left of the view when the body cannot
     /// match without taking a byte ([`Op::moves`]).
     Times { count: Num, body: Box<Op> },
+    /// The body as long as a number, worked out before each round, is not 0.
+    /// A round may read nothing: it is a step as any other, so that rounds
+    /// without end are an error. One that fails fails them all.
+    While { more: Num, body: Box<Op> },
     /// These exact bytes.
     Lit(Vec<u8>),
     /// One byte of the set.

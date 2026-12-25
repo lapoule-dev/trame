@@ -1,6 +1,6 @@
 //! A description read by every engine at once.
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Failed, Parser};
 
 use crate::lowering::library;
 
@@ -17,11 +17,13 @@ pub fn parsers(source: &str) -> [Parser; 3] {
     })
 }
 
-/// The data that every engine reads, the same. Nothing for no match.
+/// The data that every engine reads, the same, or why each gave up. Nothing
+/// for no match.
 pub fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
+    let gave_up = |error: Failed| Some((0, error.to_string()));
     let [first, others @ ..] = parsers
         .each_ref()
-        .map(|parser| parser.parse(input).unwrap());
+        .map(|parser| parser.parse(input).unwrap_or_else(gave_up));
     for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
         assert_eq!(*other, first, "{engine:?} on {input:02x?}");
     }

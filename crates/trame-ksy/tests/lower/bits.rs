@@ -24,8 +24,10 @@ fn refusals(library: &Library) -> Vec<String> {
 /// Where a plan stops in these bytes, the fields it finds as `field
 /// start..end`, and the data they are.
 fn read(lowered: &Lowered, input: &[u8]) -> String {
-    let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
-        return "no match".into();
+    let parsed = match plan::run(&lowered.plan, input) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return "no match".into(),
+        Err(error) => return error.to_string(),
     };
     let spans = parsed.spans.iter().map(|span| {
         let name = &lowered.fields[span.field as usize].name;
@@ -691,8 +693,6 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
     let y = |lines: &str| format!("  - id: y\n{lines}");
     let repeated = "    repeat: expr\n    repeat-expr: n\n";
     const EACH: &str = "t/x: bits/in a choice that each element makes";
-    const LITTLE: &str =
-        "t/y: bits/that end inside a byte of a repeated structure that may take less than a byte";
     const LOWERED: &str = "lowered";
     let nibble = "  - id: x\n    type: b4\n";
     let maybe = "  - id: x\n    type: b4\n    if: n == 1\n";
@@ -739,12 +739,11 @@ fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
             "t/y: bits/in a repeated choice that starts inside a byte",
         ),
         // What is repeated and may read nothing, or go on from the bits
-        // left, says from round to round how many are taken. Where a
-        // condition ends the rounds each must take a byte.
+        // left, says from round to round how many are taken.
         (format!("{nibble}{bytes}{repeated}"), LOWERED),
         (
             format!("{nibble}{bytes}    repeat: until\n    repeat-until: true\n"),
-            LITTLE,
+            LOWERED,
         ),
         (format!("{nibble}{bytes}"), LOWERED),
         (
@@ -1285,11 +1284,11 @@ fn a_choice_of_bit_fields_of_whole_bytes_is_repeated_to_the_end() {
     );
     // An entry that is cut short is no entry.
     assert_eq!(reads(&of("be"), b"\x01\x01\x02\x03\x04\x05"), "no match");
-    // No type for the value: nothing is read, and Kaitai would not end on
+    // No type for the value: nothing is read, and there is no end to it on
     // bytes that are left.
     assert_eq!(
         reads(&of("be"), b"\x04"),
         "1: n 0..1, e 1..1 {\"n\":4,\"e\":[]}"
     );
-    assert_eq!(reads(&of("be"), b"\x04\x01"), "no match");
+    assert_eq!(reads(&of("be"), b"\x04\x01"), "more than 262176 steps");
 }
