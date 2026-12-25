@@ -294,26 +294,27 @@ fn where_a_handed_stream_stands_is_told_once_nothing_reads_it() {
         io => sized._io => p.pos + (p.eof ? 2 : 0) => 1
         io => done => p.pos + (p.eof ? 2 : 0) => 1
         block => sized => p._io.pos + (p._io.eof ? 2 : 0) => 1
-        # A stream that the one who hands it still reads, or that the taker
-        # reads itself, under any name: where it stands when the taker asks is
-        # not known where it is handed. Its size does not move.
+        # A stream that the one who hands it still reads, and the taker too: it
+        # stands past the six bytes before. Its size does not move.
         io => loose._io => p.size - 328 => 2
-        io => _io => p.pos => MOVING
-        io => _io => p.eof ? 1 : 0 => MOVING
-        io => _io => p.eof.to_i => MOVING
-        io => _root._io => p.pos => MOVING
+        io => _io => p.pos => 6
+        io => _io => p.eof ? 1 : 0 => 0
+        io => _io => p.eof.to_i => 0
+        io => _root._io => p.pos => 6
+        io => _io => _parent._io.pos + p.pos => 12
+        # Under another name it is not known, where it is handed, where it
+        # stands when the taker asks.
         io => alias => p.pos => MOVING
         io => top._io => p.pos => MOVING
-        io => _io => _parent._io.pos + p.pos => MOVING
         # One of two streams, when either is still read.
         io => n == 1 ? sized._io : _io => p.pos => MOVING
         io => (n == 1 ? sized : top)._io => p.eof ? 1 : 0 => MOVING
         # The block reads from the stream of the one that holds it.
-        io => loose._io => p.pos => MOVING
-        block => loose => p._io.pos => MOVING
+        io => loose._io => p.pos => 6
+        block => loose => p._io.pos => 6
         ",
     );
-    // The stream of a structure above is still read where it is handed. How
+    // The stream of a structure above is where it is when the taker asks. How
     // long it is does not change: the five bytes of the file.
     for arg in ["_io", "_parent._io", "_root._io"] {
         let source = format!(
@@ -329,7 +330,7 @@ types:
             &source,
             r#"
             p.size - 3 => 07 'abcd' => {"mid":{"lead":7,"one":{"q":"6162"}}}
-            p.pos => => refused: t::mid/one: expr/place in a stream that is still read, asked from another structure
+            p.pos => 07 'abcd' => {"mid":{"lead":7,"one":{"q":"61"}}}
             "#,
         );
     }
@@ -458,6 +459,39 @@ types:
         .replace("PAST", past)
         .replace("NEVER", never),
     );
+    // One that is always read at a place of a stream that is told by names,
+    // and stays where it is, leaves it there.
+    let source = "
+meta: {id: t}
+seq: [{id: y, type: h}, {id: x, size: y.w._io.pos}]
+types:
+  h:
+    seq: [{id: a, type: one, size: 2}, {id: b, type: one}]
+    instances: {c: {pos: 0, type: one, size: 2}, w: {io: $, type: one}}
+  one: {seq: [{id: q, type: u1}]}
+";
+    reads(
+        source,
+        r#"
+        a._io, pos: 0 => 'ABCDE' => {"y":{"a":{"q":65},"b":{"q":67},"c":{"q":65},"w":{"q":65}},"x":"44"}
+        c._io, pos: 1 => 'ABCDE' => {"y":{"a":{"q":65},"b":{"q":67},"c":{"q":65},"w":{"q":66}},"x":"44"}
+        "#,
+    );
+    refuses(
+        source,
+        &"
+        a._io => PAST
+        a._io, pos: 0, if: a.q == 1 => PAST
+        a._io, pos: 0, repeat: expr, repeat-expr: 1 => PAST
+        b._io, pos: 0 => PAST
+        _root.y.a._io, pos: 0 => PAST
+        w._io, pos: 0 => PAST
+        # What cannot be said to be there.
+        a._io, pos: b => t::h/w: expr/a structure as a value
+        a.q, pos: 0 => PAST
+        "
+        .replace("PAST", past),
+    );
 }
 
 #[test]
@@ -489,8 +523,8 @@ types:
     );
     // Of one type of a choice, in bytes of its own: where its sequence ended
     // when it is of that type, and no match when it is of the other. With no
-    // bytes of its own, nothing that it gives back says which type it was
-    // read as.
+    // bytes of its own, that is where the stream it was read from stands by
+    // now.
     let choice = "type: {switch-on: kind, cases: {1: one, 2: two}}";
     let source = format!(
         "
@@ -507,8 +541,16 @@ types:
         r#"
         sized.as<one>._io.pos => 01 'ABC' 01 'DE' => {"kind":1,"body":{"a":65},"sized":{"a":66},"wrap":{"kind":1,"body":{"a":68}},"x":"45"}
         => 02 'ABC' 01 'DE' => no match
-        body.as<one>._io.pos => => refused: t/x: expr/stream of one type of a choice, with no bytes of its own
-        wrap.body.as<one>._io.eof ? 1 : 2 => => refused: t/x: expr/stream of one type of a choice, with no bytes of its own
+        body.as<one>._io.pos - 5 => 01 'ABC' 01 'DE' => {"kind":1,"body":{"a":65},"sized":{"a":66},"wrap":{"kind":1,"body":{"a":68}},"x":"45"}
+        => 02 'ABC' 01 'DE' => no match
+        wrap.body.as<one>._io.eof ? 1 : 2 => 01 'ABC' 01 'DE' => {"kind":1,"body":{"a":65},"sized":{"a":66},"wrap":{"kind":1,"body":{"a":68}},"x":"45"}
+        => 01 'ABC' 02 'DE' => no match
         "#,
+    );
+    // An element does not say it.
+    let of_many = format!("{{id: body, {choice}, repeat: expr, repeat-expr: 1}}");
+    refuses(
+        &source.replacen(&format!("{{id: body, {choice}}}"), &of_many, 1),
+        "body[0].as<one>._io.pos => t/x: expr/stream of one type of a choice, with no bytes of its own",
     );
 }

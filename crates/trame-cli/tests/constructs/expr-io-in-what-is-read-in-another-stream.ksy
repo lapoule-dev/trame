@@ -1,6 +1,5 @@
 # expr/_io in what is read in another stream
 # gives z: "7a79"
-# missing
 seq:
   - {id: z, size: "l[1].v - 1"}
 types:

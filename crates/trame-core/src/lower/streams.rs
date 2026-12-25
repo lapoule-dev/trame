@@ -144,10 +144,12 @@ impl Lowerer<'_> {
     ) -> Option<Num> {
         // An element that is read again is read where it is, in the stream
         // of its array: in that of its type, what is asked of it is worked
-        // out there. In another, nothing says where its own one stood.
-        if scope.again.is_some() {
+        // out there. In another, nothing says where its own one stood, and
+        // how long it is was worked out before.
+        if let Some(again) = &scope.again {
+            let whole = again.whole.clone().filter(|_| name == "size");
             let lost = self.again_elsewhere(scope);
-            return lost.then(|| self.bad(scope, ELSEWHERE));
+            return lost.then(|| whole.unwrap_or_else(|| self.bad(scope, ELSEWHERE)));
         }
         scope.stream.as_ref()?;
         let stream = scope.stream.take();

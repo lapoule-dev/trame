@@ -44,6 +44,8 @@ mod shapes;
 mod skipped;
 mod so_far;
 mod spoilt;
+mod streams_asked;
+mod streams_handed;
 mod struct_values;
 mod terminators;
 mod text_values;

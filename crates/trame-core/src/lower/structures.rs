@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::expr::Expr;
-use crate::model::{Attr, Extent, Size, What};
+use crate::model::{Attr, Extent, InstanceBody, Size, What};
 use crate::plan::build::{also, call_into, num, set, skip, slot};
 use crate::plan::{Num, Op};
 
@@ -21,6 +21,7 @@ use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip,
 use super::process::decodes;
 use super::refusals::NEVER;
 use super::scope::{Handed, It, Scope};
+use super::values::Sort;
 use super::wandering::ELSEWHERE;
 use super::{Asked, Key, Lowerer, ReadAgain};
 
@@ -125,8 +126,13 @@ impl Lowerer<'_> {
                 at: home.at.clone(),
             });
         }
-        let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
+        let mut counted = Vec::new();
+        if narrowed {
+            self.count_first(scope, attr);
+            scope.flush(&mut counted);
+        }
+        let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
             let around = self.hands(scope, None, (narrowed, true));
             let value = self.argument(scope, (callee, param), arg);
@@ -207,7 +213,8 @@ impl Lowerer<'_> {
             let given = given.iter_mut().enumerate();
             let given = given.filter(|(at, _)| Some(*at) != start);
             let given = given.map(|(_, value)| value).collect();
-            before = self.once_passed(scope, attr, (first, before), given);
+            counted.extend(self.once_passed(scope, attr, (first, before), given));
+            before = counted;
         } else {
             scope.first(first);
         }
@@ -257,9 +264,6 @@ impl Lowerer<'_> {
         let mut ops = Vec::new();
         let passes = match &attr.extent {
             Some(Extent::Sized { size, .. }) => {
-                if kept && self.names_an_instance(scope.ty, size) {
-                    self.refuse(scope, FIRST_ASKED);
-                }
                 let len = self.size(scope, size);
                 scope.flush(&mut ops);
                 skip(len)
@@ -290,21 +294,32 @@ impl Lowerer<'_> {
         ops
     }
 
-    /// Whether a size is written with a name that is that of an instance of
-    /// the type.
-    fn names_an_instance(&self, ty: usize, size: &Size) -> bool {
-        let Size::Bytes(size) = size else {
-            return false;
+    /// Works out how many bytes a type is read in before what it is handed,
+    /// as Kaitai does, where that asks for instances that depend on where the
+    /// stream is: these are known from there on.
+    fn count_first(&mut self, scope: &mut Scope, attr: &Attr) {
+        let Some(Extent::Sized {
+            size: Size::Bytes(size),
+            ..
+        }) = &attr.extent
+        else {
+            return;
         };
-        let instances = &self.nodes[ty].ty.instances;
-        let mut left = vec![size];
-        while let Some(expr) = left.pop() {
-            if matches!(expr, Expr::Name(name) if instances.iter().any(|one| one.id == *name)) {
-                return true;
-            }
-            left.extend(expr.parts());
+        let mut steps = 0;
+        let (asked, _) = self.reached_by(scope.ty, size, (0, &BTreeSet::new()), &mut steps);
+        self.spend(&scope.at, steps);
+        let instances = &self.nodes[scope.ty].ty.instances;
+        // A string or a list that is worked out is once, whoever asks first.
+        let once = |index: usize| {
+            let one = &instances[index];
+            matches!(one.body, InstanceBody::Value { .. })
+                && self.sort_in_type(scope.ty, &Expr::Name(one.id.clone())) != Sort::Other
+        };
+        let unknown =
+            |index: &usize| !once(*index) && self.still_wanders(scope.ty, *index, &scope.done);
+        if asked.keys().any(unknown) {
+            self.num(scope, size);
         }
-        false
     }
 
     /// What a value asked of the structure of a field is asked of: the type

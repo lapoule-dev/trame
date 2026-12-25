@@ -3,7 +3,7 @@
 //! the reference engine.
 
 use trame_testing::lowering::{
-    described, held, lowered, reads, refused, refuses, spans, unread, unreads,
+    described, held, lowered, reads, refused, refuses, rule, spans, unread, unreads,
 };
 
 #[test]
@@ -226,9 +226,9 @@ types:
         r#"09 010403 0708 => {"lead":9,"index":{"a":1},"far":{"at":4,"target":"0708"}}"#,
     );
     // Read once, each element is handed the size of the stream of the type,
-    // worked out before the plan goes to the other stream. Named by a field,
-    // one element is read again where it is, in the other stream: what the
-    // stream of the type was is not known there, and may not be asked.
+    // worked out before the plan goes to the other stream. So is one that a
+    // field names, read again where it is: where the stream of the type stood
+    // is not known there, and may not be asked.
     let source = described(
         "
 seq: [{id: lead, type: u1}, {id: head, size: 4, type: holder}, {id: rest, size: 3}]
@@ -243,11 +243,24 @@ types:
         &format!(
             r#"
             type: item(0), size: 1 => 09 02010c0d 0e0f10 => {{"lead":9,"head":{{"n":2,"body":"01","items":[{{"v":13}},{{"v":14}}]}},"rest":"0e0f10"}}
-            type: item(_io.size) => => {elsewhere}
-            type: item(0), size: _io.size - 3 => => {elsewhere}
+            type: item(_io.size) => 09 02010c0d 0e0f10 => {{"lead":9,"head":{{"n":2,"body":"01","items":[{{"v":13}},{{"v":14}}]}},"rest":"0e0f10"}}
+            type: item(0), size: _io.size - 3 => 09 02010c0d 0e0f10 => {{"lead":9,"head":{{"n":2,"body":"01","items":[{{"v":13}},{{"v":14}}]}},"rest":"0e0f10"}}
+            type: item(_io.pos) => => {elsewhere}
+            type: item(_io.pos + _io.size) => => {elsewhere}
+            type: item(0), size: _io.eof.to_i => => {elsewhere}
             "#
         ),
     );
+    // A type that reads from the stream of another is handed where that one
+    // starts for nothing else.
+    let handed = |k: &str| {
+        let item = format!("type: item({k})");
+        let items = source
+            .replace("BODY", "'items[1].v - 13'")
+            .replace('$', &item);
+        rule(&lowered(&items.replace("size: 4, ", "")), "t::holder").params
+    };
+    assert_eq!([handed("4"), handed("_io.size")], [3, 4]);
     reads(
         &source.replace("BODY", "1"),
         r#"type: item(_io.size) => 09 02010c0d 0e0f10 => {"lead":9,"head":{"n":2,"body":"01","items":[{"v":13},{"v":14}]},"rest":"0e0f10"}"#,

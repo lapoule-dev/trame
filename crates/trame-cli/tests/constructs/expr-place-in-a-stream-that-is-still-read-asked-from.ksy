@@ -1,6 +1,5 @@
 # expr/place in a stream that is still read, asked from another structure
 # gives z: {"v":122}
-# missing
 seq:
   - {id: z, type: pa(_io)}
 types:

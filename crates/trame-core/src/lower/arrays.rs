@@ -29,6 +29,7 @@ use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::skipped::SKIPPED;
+use super::unplaced::said;
 use super::unsigned::{HIGH, high_beside, is_high, signs_apart};
 use super::wandering::ELSEWHERE;
 use super::{Asked, Lowerer};
@@ -106,6 +107,9 @@ pub(super) struct Again {
     pub(super) held: Option<[usize; 2]>,
     /// The slot that says which type was read, for a choice of types.
     pub(super) kind: Option<usize>,
+    /// The size of the stream of the type that has the array, where it is
+    /// read in another and what it is read with asks for that.
+    pub(super) whole: Option<Num>,
     /// Whether it depends on the element before it.
     pub(super) chained: bool,
     /// The types that its reading is written to call so far.
@@ -777,7 +781,7 @@ impl<'a> Lowerer<'a> {
         // Whether a number has a sign is kept beside it, where that may be.
         let sign = number.filter(|_| signs_apart(&attr.what));
         let sign = sign.map(|_| scope.borrow());
-        let again = Again {
+        let mut again = Again {
             owner: array.owner,
             field: array.field,
             of: array.of.clone(),
@@ -785,6 +789,7 @@ impl<'a> Lowerer<'a> {
             members,
             held,
             kind: kind.map(|(kind, _)| kind).or(sign),
+            whole: None,
             chained: false,
             called: Vec::new(),
             missed: false,
@@ -809,6 +814,17 @@ impl<'a> Lowerer<'a> {
         let stream = io
             .as_ref()
             .map(|io| self.num(scope, &named_in(Some(io.clone()), START)));
+        // `_io` is still the stream of the type there, and how long that is
+        // does not change.
+        // The array of another structure asks that one.
+        if let (Some(_), None) = (&stream, &array.of)
+            && said(attr).iter().any(|(_, part)| asks_how_long(part))
+        {
+            let whole = self.num(scope, &of_io(None, "size"));
+            let kept = scope.borrow_for_long();
+            scope.before.push(set(kept, whole));
+            again.whole = Some(slot(kept));
+        }
         let (mut one, round, chained) = self.element_again(scope, attr, again, stream);
         let steady = match chained {
             true => None,
@@ -1028,6 +1044,11 @@ fn steady(one: &[Op], round: Option<usize>) -> Option<Num> {
         }
     }
     Some(len.clone())
+}
+
+/// Whether an expression asks how long the stream of its type is.
+fn asks_how_long(expr: &Expr) -> bool {
+    *expr == of_io(None, "size") || expr.parts().into_iter().any(asks_how_long)
 }
 
 /// Whether an index is that of the element before the one being read.

@@ -764,12 +764,15 @@ fn what_a_type_is_handed_is_worked_out_once_its_bytes_are_read() {
         read(&asking("size: 2, repeat: eos"), b"abcde"),
         r#"{"a0":97,"a":[{"m":"","got":2},{"m":"","got":2}],"here":2}"#
     );
-    // Where that may be before the bytes are read, it is refused by name.
-    for keys in ["size: here", "size: 2, repeat: expr, repeat-expr: 2"] {
-        let data = read(&asking(keys), b"abcd");
-        let refused = "t/a: type/arguments that ask first for an instance";
-        assert!(data.contains(refused), "{keys}: {data}");
-    }
+    // Its size asks for it before the bytes are read.
+    assert_eq!(
+        read(&asking("size: here"), b"abcd"),
+        r#"{"a0":97,"a":{"m":"","got":1},"here":1}"#
+    );
+    // Where a round that may not be there asks first, it is refused by name.
+    let data = read(&asking("size: 2, repeat: expr, repeat-expr: 2"), b"abcd");
+    let refused = "t/a: type/arguments that ask first for an instance";
+    assert!(data.contains(refused), "{data}");
 }
 
 #[test]
