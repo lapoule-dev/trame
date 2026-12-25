@@ -302,7 +302,7 @@ fn is_other(attr: &Attr) -> bool {
 }
 
 impl<'a> Asks<'a> {
-    fn of(lowerer: &Lowerer<'a>) -> Asks<'a> {
+    pub(super) fn of(lowerer: &Lowerer<'a>) -> Asks<'a> {
         let mut asks = Asks::default();
         for (index, node) in lowerer.nodes.iter().enumerate() {
             asks.of_type(lowerer, index, node.ty);
@@ -1268,13 +1268,16 @@ impl<'a> Lowerer<'a> {
         let stands = asks.through(&self.nodes, stands);
         // The bits left where the field starts, and those that the
         // instance leaves: both start with whole bytes, or nothing is said.
+        // Those left are forgotten when the first one that is read there
+        // starts with whole bytes.
         let entered = asks.shared.contains_key(&ty) && self.has_bits() && !self.starts_whole(ty);
         let left = entered || self.begun_before(ty, field);
         let next = this
             .seq
             .get(field)
             .is_some_and(|attr| self.closes(ty, attr));
-        let passed = !left || next && self.instance_closes(ty, index);
+        let over = next || self.is_passed_over(ty, field);
+        let passed = !left || over && self.instance_closes(ty, index);
         let passes = !self.ends_in_a_byte(ty, index) || next;
         if asks.other || itself.contains(&ty) || askers.iter().any(elsewhere) {
             Err(ELSEWHERE)
@@ -1326,7 +1329,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether an instance starts by reading whole bytes, whatever happens.
-    fn instance_closes(&self, ty: usize, index: usize) -> bool {
+    pub(super) fn instance_closes(&self, ty: usize, index: usize) -> bool {
         self.closes(ty, self.attr_at(ty, self.nodes[ty].ty.seq.len() + index))
     }
 
@@ -1534,6 +1537,13 @@ impl<'a> Lowerer<'a> {
     /// it reads anything.
     fn asks_first(&self, ty: usize, attr: &Attr, index: usize) -> bool {
         said_first(attr).any(|expr| self.always_asked(ty, expr).contains(&index))
+    }
+
+    /// The instances that a field asks for in that way, in the order in
+    /// which it does.
+    pub(super) fn asked_first(&self, ty: usize, attr: &Attr) -> Vec<usize> {
+        let asked = said_first(attr).flat_map(|expr| self.always_asked(ty, expr));
+        asked.collect()
     }
 
     /// The instances of its type that working an expression out asks for,

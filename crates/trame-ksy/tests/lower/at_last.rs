@@ -266,3 +266,56 @@ fn the_structures_above_that_say_it_are_gone_through_once() {
     let refused = in_time(move || refused(&described(&source)));
     assert_eq!(refused, ["lowered"]);
 }
+
+#[test]
+fn nothing_is_handed_for_what_a_field_asks_for_wherever_the_instance_is() {
+    let written = |field: &str, instance: &str| {
+        let rest = format!(
+            "seq: [{{id: a, type: p}}, {{id: b, type: u1}}]
+types:
+  p:
+    seq: [{{id: n, type: u1}}, {{id: q, type: u1, if: {field}}}, {{id: m, type: u1}}]
+    instances:
+      v: {{value: _io.pos}}
+      w: {{value: _io.pos}}
+      k: {{{instance}}}
+"
+        );
+        let fields = lowered(&described(&rest)).plan.fields;
+        let ways = fields.iter().filter(|field| *field == "t::p/k").count();
+        (handed(&rest), ways)
+    };
+    let at_v = |field: &str, instance: &str| {
+        let (found, _) = written(field, &format!("pos: v, type: u1, if: {instance}"));
+        found
+    };
+    for (field, instance) in [
+        ("n == 1 and v > 0", "n == 1"),
+        ("n == 1 and v > 0", "n == 1 and m == 2"),
+        ("n == 1 and v > 0", "m == 2 and n == 1"),
+        ("n == 1 and (v > 0 or n == 3)", "n == 1"),
+        ("n > 0 and v > 0 and n == 1", "n > 0"),
+    ] {
+        assert_eq!(at_v(field, instance), (1, false), "{field}: {instance}");
+    }
+    // Nor is `v` worked out before the plan goes to the place of `k`: that
+    // would be one more way for `k` to be left out.
+    let sized = written("n == 1 and v > 0", "pos: 0, size: v, if: n == 1");
+    assert_eq!(sized, ((1, false), 3));
+    for (field, instance) in [
+        ("n == 1 and v > 0", "n == 2"),
+        ("n == 1 and n > 2 and v > 0", "n == 1"),
+        ("n == 1 and (n > 2 or v > 0)", "n == 1"),
+        ("n == 1 or v > 0", "n == 1"),
+        // Not the same wherever it is asked.
+        ("_io.pos < 9 and v > 0", "_io.pos < 9"),
+        ("w < 9 and v > 0", "w < 9"),
+    ] {
+        let (params, ahead) = at_v(field, instance);
+        assert!(params > 1 && ahead, "{field}: {instance}");
+    }
+    for instance in ["pos: v, type: u1", "pos: 0, size: v, if: n == 2"] {
+        let ((params, ahead), _) = written("n == 1 and v > 0", instance);
+        assert!(params > 1 && ahead, "{instance}");
+    }
+}

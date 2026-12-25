@@ -215,3 +215,22 @@ fn what_moves_another_stream_or_later_changes_nothing() {
         "#,
     );
 }
+
+#[test]
+fn a_field_that_may_ask_does_wherever_what_uses_it_is_read() {
+    // The `if` of the instance says all that the one of the field does before
+    // it asks, or it does not: `v` is then what it is once everything is read,
+    // as where that `if` does not say the same at both places.
+    // It is left out where nothing that is read says it.
+    reads(
+        r#"
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n == 1 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: v, type: u1, if: n == 1}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"a":5,"m":2,"v":1,"k":5},"y":{"n":2,"m":2},"b":4}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n == 1 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: 2, size: v, if: n == 1 and m == 2}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"a":5,"m":2,"v":1,"k":"02"},"y":{"n":2,"m":2},"b":4}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n == 1 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: v, type: u1, if: n == 2}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"a":5,"m":2,"v":1},"y":{"n":2,"m":2,"k":2},"b":4}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n == 1 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: 2, size: v}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"a":5,"m":2,"v":1,"k":"02"},"y":{"n":2,"m":2,"k":"020202040200"},"b":4}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n == 1 and n > 2 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: 2, size: v, if: n == 1}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"m":5,"k":"0202020402"},"y":{"n":2,"m":2},"b":2}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: n > 0 and v > 0 and n == 1}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: v, type: u1, if: n > 0 and m > 1}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"a":5,"m":2,"v":1,"k":5},"y":{"n":2,"m":2,"v":4,"k":2},"b":4}
+        seq: [{id: x, type: p}, {id: y, type: p}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: a, type: u1, if: _io.pos > 3 and v > 0}, {id: m, type: u1}], instances: {v: {value: _io.pos}, k: {pos: v, type: u1, if: _io.pos > 3}}}} => 01 05 02 02 02 04 02 00 => {"x":{"n":1,"m":5,"k":4},"y":{"n":2,"m":2,"k":4},"b":2}
+        "#,
+    );
+}

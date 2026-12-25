@@ -18,16 +18,13 @@ use crate::model::InstanceBody;
 use super::Lowerer;
 use super::unplaced::{Asker, Asks, said_first};
 
-/// Whether working an expression out asks for this member of what is named
-/// so, whatever its other values are.
-fn always_names(expr: &Expr, named: &str, member: &str) -> bool {
+/// Whether working an expression out asks for what this one names, whatever
+/// its other values are.
+pub(super) fn always_names(expr: &Expr, named: &Expr) -> bool {
     let mut left = vec![expr];
     while let Some(expr) = left.pop() {
         match expr {
-            Expr::Member(of, name) if name == member => match &**of {
-                Expr::Name(name) if name == named => return true,
-                of => left.push(of),
-            },
+            expr if expr == named => return true,
             Expr::Binary(BinOp::And | BinOp::Or, first, _) => left.push(first),
             Expr::Ternary(cond, ..) => left.push(cond),
             _ => left.extend(expr.parts()),
@@ -65,8 +62,11 @@ impl<'a> Lowerer<'a> {
         };
         let seq = &self.nodes[holder].ty.seq;
         let id = &self.nodes[ty].ty.instances[index].id;
-        let asked = |name| said_first(&seq[place + 1]).any(|expr| always_names(expr, name, id));
-        if !seq[place].id.as_deref().is_some_and(asked) {
+        let asked = |name: &String| {
+            let named = Expr::Member(Box::new(Expr::Name(name.clone())), id.clone());
+            said_first(&seq[place + 1]).any(|expr| always_names(expr, &named))
+        };
+        if !seq[place].id.as_ref().is_some_and(asked) {
             return false;
         }
         let by = (holder, Asker::Field(place + 1));

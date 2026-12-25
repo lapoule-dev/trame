@@ -61,7 +61,7 @@ impl Lowerer<'_> {
             let (named, more) = self.asked_outside(scope.ty, before);
             let (around, again) = self.asked_outside(scope.ty, index);
             self.spend(&scope.at, steps + more + again);
-            if how.is_none() {
+            if how.is_none() || self.was_asked_where_read(scope, index, before) {
                 continue;
             }
             let passed = before < turn;

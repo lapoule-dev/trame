@@ -28,14 +28,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::expr::Expr;
+use crate::expr::{BinOp, Expr};
 use crate::model::InstanceBody;
 use crate::plan::Num;
 use crate::plan::build::{num, set, slot};
 
+use super::asked_next::always_names;
 use super::once::either;
 use super::paths::{THERE, anchor, named_in, of_io};
-use super::reached::UNSETTLED;
+use super::reached::{UNSETTLED, says_where};
 use super::reached_by::Reached;
 use super::scope::Scope;
 use super::unplaced::MOVED;
@@ -111,6 +112,18 @@ pub(super) struct AtLast {
     /// for nothing to be handed that is of no use.
     wished: bool,
     ready: bool,
+}
+
+/// What must all hold for a condition to, in the order in which it is asked.
+fn all_of(cond: &Expr) -> Vec<&Expr> {
+    let (mut found, mut left) = (Vec::new(), vec![cond]);
+    while let Some(cond) = left.pop() {
+        match cond {
+            Expr::Binary(BinOp::And, one, other) => left.extend([&**other, &**one]),
+            cond => found.push(cond),
+        }
+    }
+    found
 }
 
 /// The member that stands for one of a stream once everything is read, and
@@ -282,7 +295,12 @@ impl Lowerer<'_> {
             return (when == First::Elsewhere).then(|| self.bad(scope, ELSEWHERE));
         }
         let (index, when) = self.first_asked_for(scope, (above, above));
-        if when == First::AtItsEnd {
+        let read = scope
+            .reading
+            .map(|place| place - self.nodes[scope.ty].ty.seq.len());
+        if when == First::AtItsEnd
+            || read.is_some_and(|read| self.was_asked_where_read(scope, read, index))
+        {
             return None;
         }
         self.at_last.wished = true;
@@ -302,6 +320,33 @@ impl Lowerer<'_> {
                 let last = self.only_when(scope, &asked.clone().is(0), last);
                 either(asked, first, last)
             }
+        })
+    }
+
+    /// Whether a field asked for an instance of the type wherever another one
+    /// is `read`: the `if` of the field says all that this one's does before
+    /// it asks. It is known by then, and nothing is to be handed for it.
+    pub(super) fn was_asked_where_read(
+        &mut self,
+        scope: &Scope,
+        read: usize,
+        index: usize,
+    ) -> bool {
+        let this = self.nodes[scope.ty].ty;
+        let InstanceBody::Read { attr, .. } = &this.instances[read].body else {
+            return false;
+        };
+        let fixed = |cond: &&Expr| !self.wandering.roams(cond) && !says_where(cond);
+        let Some(there) = attr.cond.as_ref().filter(fixed).map(all_of) else {
+            return false;
+        };
+        self.spend(&scope.at, 1 + this.seq.len());
+        let named = Expr::Name(this.instances[index].id.clone());
+        let mut conds = this.seq.iter().filter_map(|attr| attr.cond.as_ref());
+        conds.any(|cond| {
+            let mut parts = all_of(cond).into_iter();
+            let asks = parts.find(|part| !there.contains(part));
+            asks.is_some_and(|part| always_names(part, &named))
         })
     }
 
