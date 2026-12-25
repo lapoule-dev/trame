@@ -617,7 +617,16 @@ that no value says are zero, and it is told how many and where.
 
 A file may hold more than its values: bytes that are in no field, or data
 that could be compressed in many ways. `trame parse --whole` prints that too,
-under the name `_rest`, and the file comes back the same to the last byte.
+in each structure under the name `_rest`, and the file comes back the same to
+the last byte. As it stands with its structure, it goes where `jq` puts it:
+here the packets of a capture get another time to live, and one is taken out.
+Every other byte stays, the options and the padding included.
+
+```sh
+trame parse --whole --format network/pcap capture.pcap |
+  jq '(.. | .ttl? | select(.)) = 9 | del(.packets[1])' |
+  trame write --format network/pcap --from - > other.pcap
+```
 
 ## Roadmap
 

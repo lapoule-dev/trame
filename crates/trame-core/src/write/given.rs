@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::{Put, leaf};
-use crate::computed::{At, Held, Source, Spans};
+use super::make::join;
+use super::{Left, Put, leaf};
+use crate::computed::{At, FIRST, Held, Source, Spans};
 use crate::expr::{EvalError, Value};
 use crate::found::Found;
 use crate::lower::reads_float;
@@ -80,6 +81,50 @@ impl<'p> Given<'p> {
     pub fn held(&self, at: At) -> &[At] {
         let node = self.nodes.get(at as usize);
         node.map_or(&[], |node| &self.kids[node.kids.clone()])
+    }
+
+    /// The places that lead to a value, each among those that the one before
+    /// holds.
+    pub fn steps(&self, at: At) -> Vec<usize> {
+        let (mut steps, mut here) = (Vec::new(), FIRST);
+        while here != at {
+            // A value comes before those that it holds, and they before the
+            // next one.
+            let step = self.held(here).partition_point(|kid| *kid <= at);
+            let Some(step) = step.checked_sub(1) else {
+                break;
+            };
+            steps.push(step);
+            here = self.held(here)[step];
+        }
+        steps
+    }
+
+    /// The names that lead to it.
+    pub fn path(&self, at: At) -> String {
+        let (mut path, mut here) = (String::new(), FIRST);
+        for step in self.steps(at) {
+            let name = match self.nodes[here as usize].value {
+                Put::Map(items) => items[step].0.clone(),
+                _ => format!("[{step}]"),
+            };
+            path = join(&path, &name);
+            here = self.held(here)[step];
+        }
+        path
+    }
+
+    /// What stands with each value, by the place of the value.
+    pub fn beside<'l>(&self, left: &'l Left) -> HashMap<At, &'l Left> {
+        let mut all = HashMap::new();
+        let mut next = vec![(FIRST, left)];
+        while let Some((at, left)) = next.pop() {
+            all.insert(at, left);
+            let held = self.held(at);
+            let inside = left.inside.iter();
+            next.extend(inside.filter_map(|(step, left)| Some((*held.get(*step)?, left))));
+        }
+        all
     }
 
     /// What a structure is given under a name.

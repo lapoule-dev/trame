@@ -1,5 +1,6 @@
 //! What the values of a file do not say of it.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::hash::Hash;
@@ -11,18 +12,117 @@ use crate::plan::{Parsed, Span, run};
 /// from them is the same to the last byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rest {
-    /// The hash of the file that the values make before `bytes` are put in
-    /// it. It is another when a value is, and these bytes are then of
-    /// another file: they are refused.
-    pub of: Hash,
     /// How long the file is.
     pub long: usize,
     /// What decodes to other bytes, and that encoding these does not give
     /// back: the hash of what it decodes to, then the bytes of the file.
     pub encoded: Vec<(Hash, Vec<u8>)>,
-    /// What is other in the file than in what was made, in the order of the
-    /// places.
-    pub bytes: Vec<Piece>,
+    /// What stands with the values, and goes where they go.
+    pub left: Left,
+    /// What is other in the file than in what all this makes, in the order of
+    /// the places, and the hash of what they are put in. It is another when a
+    /// value is, and these bytes are then of another file: they are refused.
+    pub other: Option<(Hash, Vec<Piece>)>,
+}
+
+/// What no value says of a structure, or of another value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// The bytes between those that its values say, in the order of the
+    /// places. Those of a structure that takes the bytes of another one are
+    /// with that one.
+    pub gaps: Vec<Gap>,
+    /// Those after the last that a value says.
+    pub after: Option<Gap>,
+    /// How a value that holds no others is written, when it is not as others
+    /// of its worth are: its bytes, and those that stand for it otherwise.
+    pub spelled: Option<(Vec<u8>, Vec<u8>)>,
+    /// The same for the values that it holds, by their places among them.
+    pub inside: BTreeMap<usize, Left>,
+}
+
+/// Bytes that no value says, one run after the other: there is room for many,
+/// and most are zeros.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gap(pub Vec<Run>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// So many zeros.
+    Zeros(usize),
+    Bytes(Vec<u8>),
+}
+
+/// As many zeros as this between others are counted. Fewer are bytes as the
+/// others are.
+const ZEROS: usize = 16;
+
+impl Gap {
+    pub(super) fn of(bytes: &[u8]) -> Gap {
+        let mut all = Vec::new();
+        let (mut from, mut at) = (0, 0);
+        while at < bytes.len() {
+            let zeros = bytes[at..].iter().take_while(|byte| **byte == 0).count();
+            if zeros == bytes.len() || zeros >= ZEROS {
+                if from < at {
+                    all.push(Run::Bytes(bytes[from..at].to_vec()));
+                }
+                all.push(Run::Zeros(zeros));
+                from = at + zeros;
+            }
+            at += zeros.max(1);
+        }
+        if from < bytes.len() {
+            all.push(Run::Bytes(bytes[from..].to_vec()));
+        }
+        Gap(all)
+    }
+
+    pub fn long(&self) -> usize {
+        self.0.iter().map(Run::long).sum()
+    }
+}
+
+impl Run {
+    pub fn long(&self) -> usize {
+        match self {
+            Run::Zeros(long) => *long,
+            Run::Bytes(bytes) => bytes.len(),
+        }
+    }
+}
+
+impl Left {
+    pub fn is_empty(&self) -> bool {
+        *self == Left::default()
+    }
+
+    /// Whether it has bytes of a structure, and not of what it holds.
+    pub(super) fn has_bytes(&self) -> bool {
+        !self.gaps.is_empty() || self.after.is_some()
+    }
+
+    /// The place of a value that is held, by the places that lead to it.
+    pub fn at(&mut self, steps: &[usize]) -> &mut Left {
+        let deeper = |left, step: &usize| -> &mut Left {
+            let left: &mut Left = left;
+            left.inside.entry(*step).or_default()
+        };
+        steps.iter().fold(self, deeper)
+    }
+
+    /// How many bytes are given, those of what it holds included, and the
+    /// zeros that are counted left out.
+    pub fn count(&self) -> usize {
+        let runs = self.gaps.iter().chain(&self.after).flat_map(|gap| &gap.0);
+        let own = runs.map(|run| match run {
+            Run::Zeros(_) => 0,
+            Run::Bytes(bytes) => bytes.len(),
+        });
+        let spelled = self.spelled.iter().map(|(bytes, _)| bytes.len());
+        let inside = self.inside.values().map(Left::count);
+        own.chain(spelled).chain(inside).sum()
+    }
 }
 
 /// Bytes of a file that stand for others.
@@ -42,18 +142,21 @@ const BETWEEN: usize = 16;
 impl Rest {
     /// The file, from what its values make: nothing when they are others.
     pub(super) fn put_in(&self, made: &[u8]) -> Option<Vec<u8>> {
-        if Hash::of(made) != self.of {
+        let mut made = made.to_vec();
+        let Some((of, bytes)) = &self.other else {
+            return Some(made);
+        };
+        if Hash::of(&made) != *of {
             return None;
         }
-        let mut made = made.to_vec();
         // Where the end of the file is said, it is made that long.
-        let is_in_place = self.bytes.iter().all(|one| one.over == one.bytes.len());
+        let is_in_place = bytes.iter().all(|one| one.over == one.bytes.len());
         if is_in_place {
             made.resize(self.long, 0);
         }
         let mut file = Vec::with_capacity(made.len());
         let mut from = 0;
-        for one in &self.bytes {
+        for one in bytes {
             file.extend(made.get(from..one.at)?);
             file.extend(&one.bytes);
             from = one.at.checked_add(one.over)?;
@@ -163,10 +266,10 @@ mod tests {
 
     fn rest(made: &[u8], long: usize, bytes: Vec<Piece>) -> Rest {
         Rest {
-            of: Hash::of(made),
             long,
             encoded: Vec::new(),
-            bytes,
+            left: Left::default(),
+            other: Some((Hash::of(made), bytes)),
         }
     }
 

@@ -1,8 +1,7 @@
 //! A file made from its values: what is worked out, what is refused, and
 //! why.
 
-use trame_cli::{Making, Parser, Put, given};
-use trame_core::write::Piece;
+use trame_cli::{Making, Parser, Put, Unsaid, given};
 use trame_testing::engines::parsers;
 use trame_testing::tables::{bytes, table};
 
@@ -25,7 +24,10 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     assert_eq!((&again.bytes, again.others), (&made.bytes, vec![]));
     let hex = made.bytes.iter().map(|byte| format!("{byte:02x}"));
     let unsaid = made.unsaid;
-    let unsaid = unsaid.map(|(count, first)| format!("({count} unsaid from {first})"));
+    let unsaid = unsaid.map(|Unsaid { count, path, at }| {
+        let and = if path.is_empty() { "" } else { " of " };
+        format!("({count} unsaid from {at}{and}{path})")
+    });
     let others = made.others.iter();
     let others = others.map(|other| format!("{}: {}, not {}", other.path, other.is, other.given));
     let all = [hex.collect()].into_iter().chain(unsaid).chain(others);
@@ -126,7 +128,7 @@ fn what_is_not_given_and_follows_is_worked_out() {
         => {p: 1, b: 03cd} => b: another value says 0x00 where it says 0x03, at 1
         seq: [{id: a, type: r, repeat: eos}], types: {r: {seq: [{id: n, type: u1}, {id: b, type: b, size: n}]}, b: {seq: [{id: t, type: strz}, {id: r, size-eos: true}]}} => {a: [{b: {t: a, r: 01}}, {b: {t: bc, r: ''}}]} => 0361000103626300
         => {a: [{n: 5, b: {t: a, r: 01}}]} => a[0].b.r: 01 is given, and 010000 follows from the rest
-        seq: [{id: n, type: u1}, {id: a, size: n, type: a}], types: {a: {seq: [{id: b, type: u1}]}} => {n: 3, a: {b: 7}} => 03070000 (2 unsaid from 2)
+        seq: [{id: n, type: u1}, {id: a, size: n, type: a}], types: {a: {seq: [{id: b, type: u1}]}} => {n: 3, a: {b: 7}} => 03070000 (2 unsaid from 1 of a)
         => {a: {b: 7}} => 0107
         seq: [{id: a, type: u1}], instances: {b: {value: a + 1}} => {a: 1, b: 2} => 01
         => {a: 1, b: 3} => b: 3 is given, and 2 follows from the rest / 01 b: 2, not 3
@@ -140,14 +142,16 @@ fn an_instance_stands_where_its_position_says() {
         "
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 2, type: u2}} => {a: 1, b: 2} => 010002
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 4, type: u2}, c: {pos: 3, type: u1}} => {a: 1, b: 2, c: 3} => 0100020300 (1 unsaid from 4)
-        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0)
-        seq: [{id: n, type: u1}, {id: a, type: s, size: n}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0300010209 (1 unsaid from 1)
-        => {n: 2, a: {}, b: 9, c: 258} => n: 2 is given, and 3 follows from the rest / 0300010209 (1 unsaid from 1) n: 3, not 2
-        => {n: 4, a: {}, b: 9, c: 258} => 040001020009 (2 unsaid from 1)
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0 of a)
+        seq: [{id: n, type: u1}, {id: a, type: s, size: n}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0300010209 (1 unsaid from 0 of a)
+        => {n: 2, a: {}, b: 9, c: 258} => n: 2 is given, and 3 follows from the rest / 0300010209 (1 unsaid from 0 of a) n: 3, not 2
+        => {n: 4, a: {}, b: 9, c: 258} => 040001020009 (2 unsaid from 0 of a)
         seq: [{id: a, type: s, size: 4}], types: {s: {seq: [{id: x, type: u1}]}}, instances: {c: {io: a._io, type: u2}} => {a: {x: 1}, c: 258} => c: no file that is read gives it
         seq: [{id: a, type: a}], types: {a: {instances: {b: {io: _root._io, pos: 1, type: u1}}}, r: {seq: [{id: x, type: u1}]}}, instances: {c: {pos: 0, type: r}} => {a: {b: 2}, c: {x: 1}} => 0102
         seq: [{id: n, type: u1}], instances: {b: {pos: 1, size: n, type: b}}, types: {b: {seq: [{id: r, size-eos: true}]}} => {b: {r: 0102}} => 020102
-        seq: [{id: a, type: a, size: 6}], types: {a: {seq: [{id: s, size-eos: true, type: s}], instances: {l: {io: s._io, pos: 0, type: r, repeat: eos}}}, s: {}, r: {seq: [{id: d, size: 2, type: s}], instances: {x: {io: d._io, pos: 1, type: u1}}}} => {a: {s: {}, l: [{d: {}, x: 1}, {d: {}, x: 2}, {d: {}, x: 3}]}} => 000100020003 (3 unsaid from 0)
+        ## So does a structure with a size of its own.
+        seq: [{id: n, type: u1}, {id: a, type: s, size: n}], types: {s: {}, t: {seq: [{id: b, type: u1}]}}, instances: {c: {io: a._io, pos: 1, size: 2, type: t}} => {a: {}, c: {b: 7}} => 03000700 (2 unsaid from 0 of a)
+        seq: [{id: a, type: a, size: 6}], types: {a: {seq: [{id: s, size-eos: true, type: s}], instances: {l: {io: s._io, pos: 0, type: r, repeat: eos}}}, s: {}, r: {seq: [{id: d, size: 2, type: s}], instances: {x: {io: d._io, pos: 1, type: u1}}}} => {a: {s: {}, l: [{d: {}, x: 1}, {d: {}, x: 2}, {d: {}, x: 3}]}} => 000100020003 (3 unsaid from 0 of a.l[0].d)
         ",
     );
 }
@@ -163,7 +167,7 @@ fn an_end_and_a_room_are_filled() {
         => {a: ab, b: 1} => with these values the file would not be what the description says: at byte 3, after a: the end comes too soon: 1 byte wanted, 0 left
         seq: [{id: a, type: a, size: 4}], types: {a: {seq: [{id: b, type: strz, eos-error: false}]}} => {a: {b: abcd}} => 61626364
         => {a: {b: abc}} => 61626300
-        => {a: {b: ab}} => 61620000 (1 unsaid from 3)
+        => {a: {b: ab}} => 61620000 (1 unsaid from 3 of a)
         seq: [{id: a, type: str, size: 4, terminator: 0}] => {a: ab} => 61620000
         => {a: abcd} => 61626364
         => {a: abcde} => a would take 5 bytes, and its size is 4: no field of the file says it
@@ -222,10 +226,9 @@ fn what_no_value_says_makes_the_file_the_same() {
             .unwrap()
             .expect("a file as it is said");
         let data = parser.data(&input).unwrap().unwrap().json;
-        let rest = given::rest(&parser.rest(&input, &parsed).unwrap());
+        let whole = given::whole(&data, &parser.rest(&input, &parsed).unwrap()).unwrap();
         let with = |data: &str| {
-            let text = format!("{}, \"_rest\": {rest}}}", data.strip_suffix('}').unwrap());
-            let given = given::values(&text).unwrap();
+            let given = given::values(data).unwrap();
             let how = Making {
                 rest: given.rest.as_ref(),
                 adjust: false,
@@ -233,11 +236,13 @@ fn what_no_value_says_makes_the_file_the_same() {
             let made = parser.make_with(&given.values, &how);
             made.map(|made| made.bytes).map_err(|why| why.to_string())
         };
-        assert_eq!(with(&data).as_deref(), Ok(&input[..]), "{data} {rest}");
-        let other = with(&data.replace("\"b\":5", "\"b\":6"));
-        let why = "what no value says of the file (_rest) goes with other values: change one in \
-                   the file itself, or leave _rest out";
-        assert_eq!(other, Err(why.into()));
+        assert_eq!(with(&whole).as_deref(), Ok(&input[..]), "{whole}");
+        // It stays when a value is another one.
+        let other = with(&whole.replace("\"b\":5", "\"b\":6"));
+        let mut changed = input.clone();
+        let at = input.iter().position(|byte| *byte == 5).unwrap();
+        changed[at] = 6;
+        assert_eq!(other, Ok(changed), "{whole}");
         // Alone, they say less than the file has.
         let alone = parser.make(&given::values(&data).unwrap().values);
         let why = "n: 13 is given, and 10 follows from the rest";
@@ -248,22 +253,30 @@ fn what_no_value_says_makes_the_file_the_same() {
 #[test]
 fn what_no_value_says_is_as_it_is_printed_or_refused() {
     let hash = "00".repeat(32);
-    let one = |rest: &str| given::values(&format!("{{a: 1, _rest: {rest}}}"));
-    let good = format!("{{of: '{hash}', size: 3, encoded: [], bytes: [{{at: 1, bytes: ff}}]}}");
-    let rest = one(&good).unwrap().rest.unwrap();
-    let piece = Piece {
-        at: 1,
-        over: 1,
-        bytes: vec![0xff],
-    };
-    assert_eq!((rest.long, rest.bytes), (3, vec![piece]));
+    let one = |rest: &str| given::values(&format!("{{a: 1, l: [1, 2], _rest: {rest}}}"));
+    let good = format!(
+        "{{size: 3, gaps: [10, '10', []], after: [4, '05'], written: {{a: ['01', '02'], 'l[1]': ['03', '04']}}, \
+         of: '{hash}', bytes: [{{at: 1, bytes: 'ff'}}, {{at: 2, over: 0, bytes: 'fe'}}]}}"
+    );
+    let given = one(&good).unwrap();
+    let whole = r#"{"a":1,"l":[1,2],"_rest":{"size":3,"gaps":[10,"10",[]],"after":[4,"05"],"written":{"a":["01","02"],"l[1]":["03","04"]},"of":"HASH","bytes":[{"at":1,"bytes":"ff"},{"at":2,"over":0,"bytes":"fe"}]}}"#;
+    let again = given::whole(r#"{"a":1,"l":[1,2]}"#, &given.rest.unwrap());
+    assert_eq!(again, Some(whole.replace("HASH", &hash)));
     for (from, to) in [
-        ("size: 3, ", ""),
-        ("ff", "f"),
+        ("size: 3", "size: x"),
+        ("'10'", "'1'"),
+        ("'10'", "'+1'"),
+        ("10,", "x,"),
+        ("after: [4", "after: [[4]"),
+        ("after: [4, '05']", "after: {a: 4}"),
+        ("{a:", "{b:"),
+        ("'01', ", ""),
+        ("l[1]", "l[x]"),
         ("at: 1", "at: x"),
         ("00", ""),
-        ("ff", "+f"),
+        ("size", "sizes"),
     ] {
+        assert!(good.contains(from));
         let why = one(&good.replacen(from, to, 1)).unwrap_err();
         assert_eq!(why, "_rest: not as parse prints it", "{from}");
     }
