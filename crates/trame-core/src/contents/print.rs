@@ -1,7 +1,7 @@
 //! The values of a file as text, on one line.
 
 use std::borrow::Cow;
-use std::fmt::{Error, Result, Write};
+use std::fmt::{Display, Error, Result, Write};
 
 use super::{Event, Item, Kind};
 
@@ -141,14 +141,13 @@ fn leaf(out: &mut impl Write, kind: Kind, style: Style) -> Result {
         Kind::Null => out.write_str("null"),
         Kind::Bool(value) => write!(out, "{value}"),
         Kind::Int(value) => int(out, value),
-        // With the digits that give it back and no more.
         Kind::Float(value) if json => match name_of(value) {
             Some(name) => string(out, name),
-            None => write!(out, "{value}"),
+            None => float(out, value),
         },
         Kind::Single(value) if json => match name_of(value.into()) {
             Some(name) => string(out, name),
-            None => write!(out, "{value}"),
+            None => float(out, value),
         },
         Kind::Float(value) => write!(out, "{value:?}"),
         Kind::Single(value) => write!(out, "{value:?}f32"),
@@ -200,6 +199,17 @@ fn int(out: &mut impl Write, value: i128) -> Result {
         Ok(value) => digits.format(value),
         Err(_) => digits.format(value),
     })
+}
+
+/// A float that is finite, with the digits that give it back and no more.
+fn float(out: &mut impl Write, value: impl zmij::Float + Display) -> Result {
+    let mut digits = zmij::Buffer::new();
+    let text = digits.format_finite(value);
+    match text.contains('e') {
+        // Powers of ten are written out.
+        true => write!(out, "{value}"),
+        false => out.write_str(text.strip_suffix(".0").unwrap_or(text)),
+    }
 }
 
 /// Two digits for each byte.
@@ -312,6 +322,31 @@ mod tests {
             let written = json(Kind::Str(&text));
             let read: String = serde_json::from_str(&written).expect(&written);
             assert_eq!(read, text, "{written}");
+        });
+    }
+
+    /// Any float, and those that people write: no power of ten, no point
+    /// where nothing follows it, and the shortest of the texts that give the
+    /// float back.
+    #[test]
+    fn a_float_is_read_back_as_it_was() {
+        drawn(20_000, 8, |c: &mut Choices| {
+            let bits = (0..8).fold(0, |bits, _| bits << 8 | u64::from(c.byte()));
+            let written = (bits >> 40) as f64 / 10f64.powi((bits % 12) as i32);
+            for value in [f64::from_bits(bits), written, -written.trunc()] {
+                if value.is_finite() {
+                    let text = json(Kind::Float(value));
+                    assert_eq!(text.parse::<f64>().unwrap().to_bits(), value.to_bits());
+                    assert_eq!(text.len(), value.to_string().len(), "{text} {value}");
+                    assert!(!text.contains('e') && !text.ends_with(".0"), "{text}");
+                }
+                let single = value as f32;
+                if single.is_finite() {
+                    let text = json(Kind::Single(single));
+                    assert_eq!(text.parse::<f32>().unwrap().to_bits(), single.to_bits());
+                    assert_eq!(text.len(), single.to_string().len(), "{text} {single}");
+                }
+            }
         });
     }
 

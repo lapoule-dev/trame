@@ -37,7 +37,8 @@ pub(super) fn number(to: &mut Builder, bytes: &[u8], base: u32) -> Result<(), &'
             Ok(())
         }
         _ => {
-            to.float(decimal(bytes, digits, negative)?);
+            let value = decimal(digits)?;
+            to.float(if negative { -value } else { value });
             Ok(())
         }
     }
@@ -120,64 +121,14 @@ fn digits_from(bytes: &[u8]) -> (u128, usize) {
     (value, read)
 }
 
-/// The powers of ten that a float holds exactly.
-const TENS: [f64; 23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-];
-
-/// The float nearest to what these bytes write, `digits` without their
-/// sign.
-fn decimal(bytes: &[u8], digits: &[u8], negative: bool) -> Result<f64, &'static str> {
+/// The float nearest to what digits write, without their sign.
+fn decimal(digits: &[u8]) -> Result<f64, &'static str> {
     const NOT: &str = "not a number in base ten";
-    let (before, whole) = digits_from(digits);
-    let mut rest = &digits[whole..];
-    let (mut after, mut places) = (0, 0);
-    if let [b'.', fraction @ ..] = rest {
-        (after, places) = digits_from(fraction);
-        rest = &fraction[places..];
-    }
-    if whole + places == 0 {
+    // Neither another sign nor a name, as `nan`.
+    if !matches!(digits, [b'0'..=b'9' | b'.', ..]) {
         return Err(NOT);
     }
-    let mut power = 0i64;
-    if let [b'e' | b'E', exponent @ ..] = rest {
-        let (down, exponent) = match exponent {
-            [b'-', exponent @ ..] => (true, exponent),
-            [b'+', exponent @ ..] => (false, exponent),
-            exponent => (false, exponent),
-        };
-        let (value, read) = digits_from(exponent);
-        if read == 0 {
-            return Err(NOT);
-        }
-        power = i64::try_from(value).unwrap_or(i64::MAX);
-        if down {
-            power = -power;
-        }
-        rest = &exponent[read..];
-    }
-    if !rest.is_empty() {
-        return Err(NOT);
-    }
-    // All the digits as one number, and the power of ten it is taken by:
-    // where a float holds both exactly, one operation gives the nearest.
-    if whole + places <= 19 {
-        let all = before as u64 * 10u64.pow(places as u32) + after as u64;
-        let by = power.saturating_sub(places as i64);
-        let tens = usize::try_from(by.unsigned_abs()).ok();
-        if let Some(tens) = tens.and_then(|tens| TENS.get(tens))
-            && all <= 1 << 53
-        {
-            let value = match by < 0 {
-                true => all as f64 / tens,
-                false => all as f64 * tens,
-            };
-            return Ok(if negative { -value } else { value });
-        }
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| NOT)?;
-    let value: f64 = text.parse().map_err(|_| NOT)?;
+    let value: f64 = fast_float2::parse(digits).map_err(|_| NOT)?;
     match value.is_finite() {
         true => Ok(value),
         false => Err("a number too large for a float"),
