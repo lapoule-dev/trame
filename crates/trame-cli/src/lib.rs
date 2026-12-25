@@ -98,6 +98,7 @@ pub use why::{Tried, Why};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
@@ -346,6 +347,13 @@ impl Runner {
         })
     }
 
+    /// See [`Parser::expect`].
+    fn expect(&self, bytes: u64) {
+        if let Runner::Tiered(tiered) = self {
+            tiered.expect(bytes);
+        }
+    }
+
     fn run(&self, input: &[u8]) -> Result<Option<Parsed>, plan::Error> {
         match self {
             Runner::Tiered(tiered) => tiered.run(input),
@@ -422,11 +430,13 @@ pub struct Parser {
     fields: Runner,
     /// Runs the same plan with only the fields that say which instances
     /// were left out and where: checking records nothing else, however
-    /// many fields a file has.
-    marks: Runner,
+    /// many fields a file has. Made when a file is first checked.
+    marks: OnceLock<Option<Runner>>,
     /// Runs it with no field at all, for a file on which the one above
     /// gave up: made when one first does.
     bare: OnceLock<Option<Runner>>,
+    /// How many bytes will be read in all, as far as is known.
+    expected: AtomicU64,
     engine: Engine,
     units: Arc<Units>,
     /// Those that the description names, and any other it was given.
@@ -544,13 +554,8 @@ impl Parser {
             false => functions.clone(),
         };
         let units = Arc::new(Units::new());
-        let runner = |plan| Runner::new(plan, engine, &units, &functions).map_err(Error::Compile);
-        let fields = runner(lowered.plan.clone())?;
-        // A function that is handed what was read is handed all of it.
-        let marks = runner(match trees {
-            true => lowered.plan.clone(),
-            false => marks::marks(&lowered),
-        })?;
+        let fields = Runner::new(lowered.plan.clone(), engine, &units, &functions);
+        let fields = fields.map_err(Error::Compile)?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
             library,
@@ -560,8 +565,9 @@ impl Parser {
             leaves: lowered.fields.iter().any(mark),
             lowered,
             fields,
-            marks,
+            marks: OnceLock::new(),
             bare: OnceLock::new(),
+            expected: AtomicU64::new(0),
             engine,
             units,
             functions,
@@ -599,12 +605,26 @@ impl Parser {
     /// Says how many bytes the parser will read in all, for the engine that
     /// decides when compiling pays.
     pub fn expect(&self, bytes: u64) {
-        let bare = self.bare.get().and_then(Option::as_ref);
-        for runner in [Some(&self.fields), Some(&self.marks), bare] {
-            if let Some(Runner::Tiered(tiered)) = runner {
-                tiered.expect(bytes);
-            }
+        self.expected.store(bytes, Ordering::Relaxed);
+        let made = [&self.marks, &self.bare].map(|made| made.get().and_then(Option::as_ref));
+        for runner in made.into_iter().flatten().chain([&self.fields]) {
+            runner.expect(bytes);
         }
+    }
+
+    /// What runs another plan of the same description: made once, unless it
+    /// cannot be.
+    fn other<'a>(
+        &self,
+        made: &'a OnceLock<Option<Runner>>,
+        plan: impl FnOnce() -> Plan,
+    ) -> Option<&'a Runner> {
+        let runner = || {
+            let runner = Runner::new(plan(), self.engine, &self.units, &self.functions).ok()?;
+            runner.expect(self.expected.load(Ordering::Relaxed));
+            Some(runner)
+        };
+        made.get_or_init(runner).as_ref()
     }
 
     /// Whether the fields of files are now found by machine code.
@@ -645,7 +665,7 @@ impl Parser {
     /// keeps none, as deep as a file ever was: the answer is the same, and
     /// what was left out is not told.
     pub fn check_told(&self, input: &[u8]) -> Result<Option<Checked>, plan::Error> {
-        let gave_up = match self.marks.run(input) {
+        let gave_up = match self.marks().run(input) {
             Ok(parsed) => {
                 return Ok(parsed.map(|parsed| Checked {
                     end: parsed.end,
@@ -665,17 +685,25 @@ impl Parser {
         }))
     }
 
+    /// What runs the plan that checks. A function that is handed what was
+    /// read is handed all of it: every field is then recorded.
+    fn marks(&self) -> &Runner {
+        if self.lowered.plan.hands_trees() {
+            return &self.fields;
+        }
+        let marks = self.other(&self.marks, || marks::marks(&self.lowered));
+        // It holds less than the plan that was made at first: if it cannot
+        // be made all the same, that one gives the same answer.
+        marks.unwrap_or(&self.fields)
+    }
+
     /// What runs the plan with no field at all, when that is not the plan
     /// that checks.
     fn bare(&self) -> Option<&Runner> {
         if !self.leaves || self.lowered.plan.hands_trees() {
             return None;
         }
-        let bare = || {
-            let plan = self.lowered.plan.bare();
-            Runner::new(plan, self.engine, &self.units, &self.functions).ok()
-        };
-        self.bare.get_or_init(bare).as_ref()
+        self.other(&self.bare, || self.lowered.plan.bare())
     }
 
     /// Why a file is not what the description says: how far it was read
@@ -1103,6 +1131,43 @@ types:
         assert_eq!(checker.parse(&input).unwrap(), expected);
         assert_eq!(checker.parse(&input).unwrap(), expected);
         assert!(checker.compiled());
+    }
+
+    #[test]
+    fn the_plan_that_checks_is_compiled_for_the_first_file_that_is_checked() {
+        let input = mixed();
+        let parser = parser(MIXED, Engine::Compiled);
+        let compiled = || parser.units.counts().compiled;
+        let fields = compiled();
+        assert_eq!(fields, parser.units.len() as u64);
+        parser.parse(&input).unwrap().expect("no match");
+        assert_eq!(compiled(), fields);
+        assert_eq!(parser.check(&input), Ok(Some(input.len())));
+        let both = compiled();
+        assert!(both > fields);
+        assert_eq!(parser.check(&input), Ok(Some(input.len())));
+        parser.parse(&input).unwrap().expect("no match");
+        assert_eq!(compiled(), both);
+    }
+
+    #[test]
+    fn what_is_expected_is_known_to_a_plan_made_before_or_after() {
+        let input = mixed();
+        for told_first in [true, false] {
+            let parser = parser(MIXED, Engine::Tiered);
+            let check = || assert_eq!(parser.check(&input), Ok(Some(input.len())));
+            if told_first {
+                parser.expect(1 << 40);
+            }
+            // The first file tells what reading costs: it is never compiled.
+            check();
+            assert!(parser.units.is_empty());
+            if !told_first {
+                parser.expect(1 << 40);
+            }
+            check();
+            assert!(!parser.units.is_empty());
+        }
     }
 
     #[test]
