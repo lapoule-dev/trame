@@ -306,6 +306,22 @@ fn a_chain_of_values_is_lowered_whatever_its_length() {
     }
 }
 
+/// An instance that is refused takes more tries, to find which one it is.
+/// The others are read as if it were not there.
+#[test]
+fn an_instance_that_is_refused_takes_tries_and_changes_no_other() {
+    let with = |refused: &str| {
+        let read = numbered(0..8, ", ", "i#: {pos: '# + n', type: u1}");
+        let text = format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}], instances: {{{read}{refused}}}}}"
+        );
+        (steps(&text), spans(&lowered(&text).plan, &[1; 9]))
+    };
+    let ((one, all), (several, others)) = (with(""), with(", z: {pos: 0, size: 'z.size'}"));
+    assert_eq!(all, others);
+    assert!(several > one, "{several} {one}");
+}
+
 #[test]
 fn a_step_is_counted_for_each_thing_that_is_looked_at_or_written() {
     // The rule and each of its fields. A type that a field reads is a rule

@@ -698,6 +698,10 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // More is known of a parameter that is no longer of any type.
     let written = handed.as_ref().and_then(|_| simpler(source));
     let source = written.as_ref().map_or(source, Rewritten::source);
+    if let Some((lowered, steps)) = at_once(source) {
+        *work = work.saturating_sub(steps);
+        return Ok(lowered);
+    }
     let mut read = Instances::new();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
@@ -756,6 +760,40 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
             }
         }
     }
+}
+
+/// The plan that reads every instance, when nothing is refused, with the
+/// steps that all that is in it took to learn: most descriptions are written
+/// in this one try, where those that leave an instance out take several. A
+/// try that is refused here is one more than they are given.
+fn at_once(source: Source) -> Option<(Lowered, usize)> {
+    let mut without = Instances::new();
+    let mut steps = 0;
+    for _ in 0..2 {
+        let mut lowerer = reading_all(source)?;
+        steps = MAX_TRY - lowerer.left;
+        // What was learnt holds: only the numbers are to be added.
+        lowerer.records_from_here(without);
+        if lowerer.reads_all() && lowerer.worths.fit() {
+            return Some((whole(lowerer)?, steps));
+        }
+        without = lowerer.worths_too_many();
+    }
+    Some((whole(reading_all(source)?)?, steps))
+}
+
+/// Every rule as it is once all is learnt, with every instance that is met.
+fn reading_all(source: Source) -> Option<Lowerer> {
+    let mut lowerer = Lowerer::new(source);
+    lowerer.left = MAX_TRY;
+    lowerer.reads_all().then_some(lowerer)
+}
+
+/// The plan of these rules, when it leaves nothing out.
+fn whole(mut lowerer: Lowerer) -> Option<Lowered> {
+    lowerer.look_over();
+    let (lowered, aside) = lowerer.finish().ok()?;
+    aside.is_empty().then_some(lowered)
 }
 
 /// Instances, each as a type and its place among the instances of the type.
@@ -1111,6 +1149,21 @@ impl<'a> Lowerer<'a> {
             self.look_over();
         }
         settled
+    }
+
+    /// Writes every rule, with every instance that is met, until nothing
+    /// more is asked for. Says whether it came to that with nothing refused.
+    fn reads_all(&mut self) -> bool {
+        let Some(&root) = self.roots.first() else {
+            return false;
+        };
+        let settled = (0..PASSES).any(|_| {
+            let settled = self.pass(root);
+            let before = self.wanted.len();
+            self.wanted.extend(&self.aside);
+            settled && self.wanted.len() == before || self.is_stopped()
+        });
+        settled && !self.is_stopped() && self.refused.is_empty()
     }
 
     /// Writes every rule again. Says whether nothing more was asked for.
