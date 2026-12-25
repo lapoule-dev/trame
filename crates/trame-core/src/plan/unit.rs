@@ -260,6 +260,12 @@ impl Writing {
                 self.count(number);
                 self.op(body);
             }
+            Op::Worth { field, value } => {
+                self.tag(29);
+                let number = self.fields.number(*field);
+                self.count(number);
+                self.num(value);
+            }
             Op::Let { slot, value } => {
                 self.tag(15);
                 self.count(*slot);
@@ -713,11 +719,23 @@ mod tests {
         ]
     }
 
+    /// Bodies that record numbers.
+    fn bodies_that_are_worth() -> Vec<Op> {
+        vec![
+            worth(0, num(1)),
+            worth(0, num(2)),
+            worth(0, slot(1)),
+            seq([worth(0, num(1)), worth(0, num(1))]),
+            seq([worth(0, num(1)), worth(1, num(1))]),
+        ]
+    }
+
     #[test]
     fn rules_that_differ_have_different_keys() {
         let mut rules: Vec<Rule> = (different_bodies().into_iter())
             .chain(bodies_that_try())
             .chain(bodies_that_come_back())
+            .chain(bodies_that_are_worth())
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
@@ -834,6 +852,14 @@ mod tests {
         assert_eq!(
             rule(0, 0, whole).unit().key.to_string(),
             "c3de4fa6606a61fed68a97334d6811b939f5dbe725f79b8d98e3aed89100f769"
+        );
+        // With `Op::Worth`.
+        assert_eq!(
+            rule(0, 4, seq(bodies_that_are_worth()))
+                .unit()
+                .key
+                .to_string(),
+            "8ea6100c421513c59b9edb1a8557c3312dc51666b0611bcda836ec59dabd8fc9"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

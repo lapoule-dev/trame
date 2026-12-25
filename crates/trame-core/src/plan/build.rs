@@ -224,6 +224,12 @@ pub fn field(field: u32, body: Op) -> Op {
     }
 }
 
+/// A field that is worth this number, which no byte says.
+pub fn worth(field: u32, value: impl Into<Num>) -> Op {
+    let value = value.into();
+    Op::Worth { field, value }
+}
+
 /// Bytes joined from pieces and then changed: a slot takes their address,
 /// another how many they are.
 pub fn make(

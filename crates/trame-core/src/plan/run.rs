@@ -1438,15 +1438,7 @@ impl<W: Watch> Machine<'_, W> {
         at: Place,
     ) -> Step {
         let index = self.spans.len();
-        if index >= self.room {
-            return Err(Stop::TooMany);
-        }
-        self.spans.push(Span {
-            start: at.pos as u64,
-            end: at.pos as u64,
-            field,
-            inside: Span::OPEN,
-        });
+        self.record(field, at.pos as u64, Span::OPEN)?;
         self.watch.enter(field);
         let step = self.op::<S, F>(body, slots, at);
         self.watch.leave(step.is_ok());
@@ -1457,6 +1449,21 @@ impl<W: Watch> Machine<'_, W> {
         self.spans[index].end = end as u64;
         self.spans[index].inside = inside as u32;
         Ok(end)
+    }
+
+    /// Records a field at this address, which ends there as far as is known.
+    fn record(&mut self, field: u32, at: u64, inside: u32) -> Result<(), Stop> {
+        if self.spans.len() >= self.room {
+            return Err(Stop::TooMany);
+        }
+        let (start, end) = (at, at);
+        self.spans.push(Span {
+            start,
+            end,
+            field,
+            inside,
+        });
+        Ok(())
     }
 
     /// The operations that contain no other.
@@ -1522,6 +1529,11 @@ impl<W: Watch> Machine<'_, W> {
                 Ok(pos + prim.size())
             }
             Op::Skip(len) => Ok(pos + self.length::<S, F>(len, slots, at)?),
+            Op::Worth { field, value } => {
+                let value = self.num::<S, F>(value, slots, at);
+                self.record(*field, value as u64, 0)?;
+                Ok(pos)
+            }
             Op::Let { slot, value } => {
                 slots[*slot] = self.num::<S, F>(value, slots, at);
                 Ok(pos)

@@ -119,6 +119,13 @@ impl Plan {
         (numbers.iter()).try_for_each(|value| num(rule, value, depth, reach))
     }
 
+    fn has(&self, field: u32) -> Result<(), String> {
+        match (field as usize) < self.fields.len() {
+            true => Ok(()),
+            false => Err(format!("field {field} of {}", self.fields.len())),
+        }
+    }
+
     fn op(&self, rule: &Rule, op: &Op, depth: usize, reach: &Reach) -> Result<(), String> {
         if depth > MAX_NESTING {
             return Err(format!("nested more than {MAX_NESTING} deep"));
@@ -193,10 +200,12 @@ impl Plan {
                 args.iter().try_for_each(num)
             }
             Op::Field { field, body } => {
-                if *field as usize >= self.fields.len() {
-                    return Err(format!("field {field} of {}", self.fields.len()));
-                }
+                self.has(*field)?;
                 self.op(rule, body, depth + 1, reach)
+            }
+            Op::Worth { field, value } => {
+                self.has(*field)?;
+                num(value)
             }
             Op::Let { slot: index, value } => {
                 slot(*index)?;

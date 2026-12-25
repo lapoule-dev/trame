@@ -398,7 +398,11 @@ fn asked(shapes: &[Field], rounds: &Rounds, from: usize, kept: Kept, op: &Op) ->
 /// run both when what it reads is asked for and when it is read.
 fn quiet(op: &Op) -> bool {
     match op {
-        Op::Field { .. } | Op::Call { .. } | Op::Open { .. } | Op::Again { .. } => false,
+        Op::Field { .. }
+        | Op::Worth { .. }
+        | Op::Call { .. }
+        | Op::Open { .. }
+        | Op::Again { .. } => false,
         // Whatever is found there is not kept.
         Op::Ahead(_) | Op::Not(_) => true,
         _ => op.parts().all(quiet),
