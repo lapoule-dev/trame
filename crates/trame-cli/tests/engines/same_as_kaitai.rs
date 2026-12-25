@@ -617,12 +617,18 @@ fn an_instance_with_no_position_passes_part_of_a_byte() {
 }
 
 #[test]
-fn an_instance_that_a_field_may_not_ask_for_is_refused_by_name() {
+fn an_instance_that_a_field_may_not_ask_for_is_read_where_one_does() {
     // With no element, nothing asks for the size.
     let field = |keys: &str| format!("  - {{id: n, type: u1}}\n  - {{id: a, {keys}}}\n");
     let instances = "instances: {w: {type: u1}}\n";
     let each = field("size: w, repeat: expr, repeat-expr: n");
-    let data = read(&seq(&each, instances), &[1; 5]);
+    assert_eq!(
+        read(&seq(&each, instances), &[1; 5]),
+        r#"{"n":1,"a":["01"],"w":1}"#
+    );
+    // Once the field has read something, it is refused by name.
+    let late = field("size: 2, valid: '[w, w]'");
+    let data = read(&seq(&late, instances), &[1; 5]);
     let refused = "instance/with no position, asked for by a field that may not ask";
     assert!(data.contains(refused), "{data}");
     let count = field("size: 2, repeat: expr, repeat-expr: w");

@@ -255,6 +255,9 @@ impl<'a> Lowerer<'a> {
             // both ways.
             let one = (self.first_of(scope.ty), index);
             if self.wanted.contains(&one) {
+                for before in self.read_before(scope, index) {
+                    self.read_at(scope, before, false);
+                }
                 self.read_at(scope, index, false);
             } else if !scope.done.contains(&index) {
                 self.aside.insert(one);

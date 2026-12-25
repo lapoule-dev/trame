@@ -191,3 +191,16 @@ fn a_place_that_divides_by_zero_leaves_out_what_is_read_there_alone() {
         "#,
     );
 }
+
+#[test]
+fn what_a_structure_gives_back_of_a_stream_above_is_so_while_that_stands() {
+    // Nothing is read of the stream after the structure that gives it back,
+    // or a field asks for it by then.
+    reads(
+        r#"
+        seq: [{id: f0, type: p0}, {id: f1, type: p1, size: 4}], types: {p0: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.f1.h, type: u1}}}, p1: {instances: {h: {value: _parent.q}}}}, instances: {s: {value: _io.pos}, q: {value: s}} => 04 01 01 01 02 01 00 07 02 02 02 02 02 05 02 01 02 02 02 04 => {"f0":{"z":4,"x":1},"f1":{"h":5},"s":5,"q":5}
+        seq: [{id: f1, type: p1, size: 4}, {id: f0, type: u1, if: f1.h == 4}, {id: f2, type: u1}], types: {p1: {instances: {h: {value: _parent.q}}}}, instances: {s: {value: _io.pos}, q: {value: s}} => 04 01 01 01 02 01 00 07 02 02 02 02 02 05 02 01 02 02 02 04 => {"f1":{"h":4},"f0":2,"f2":1,"s":4,"q":4}
+        seq: [{id: m, type: m, size: 6}], types: {m: {seq: [{id: g, type: p, size: 4}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => 04 01 01 01 02 01 00 07 02 02 02 02 02 05 02 01 02 02 02 04 => {"m":{"g":{"h":6},"x":0}}
+        "#,
+    );
+}

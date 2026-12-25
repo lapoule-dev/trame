@@ -204,3 +204,18 @@ fn the_size_of_a_type_asks_first_for_strings_and_lists_too() {
         "#,
     );
 }
+
+#[test]
+fn what_the_bytes_of_one_ask_for_is_what_was_asked_before() {
+    // `w` asks for `k` from its own bytes once everything is read, and is
+    // written where `z` may ask for it: what is known of `k` by then is kept.
+    reads(
+        r#"
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1, if: g.k > 0}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: k > 0 and w > 0}], instances: {w: {pos: 0, type: u1, valid: {expr: k < 9}}, k: {pos: _io.pos, type: u1}}}} => 03 03 02 01 04 02 03 03 01 01 02 00 01 03 03 => {"g":{"n":3,"z":3,"w":3,"k":3},"b":3}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1, if: g.k > 0}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 0}], instances: {w: {pos: 0, type: u1, if: k < 9}, k: {pos: _io.pos, type: u1}}}} => 03 03 02 01 04 02 03 03 01 01 02 00 01 03 03 => {"g":{"n":3,"z":3,"w":3,"k":3},"b":3}
+        => 02 03 02 01 04 02 03 03 01 01 02 00 01 03 03 => {"g":{"n":2,"w":2,"k":3},"b":3}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1, if: g.n > 0}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 0}], instances: {w: {pos: 0, type: u1, valid: {expr: k < 9}}, k: {pos: _io.pos, type: u1}}}} => 02 03 02 01 04 02 03 03 01 01 02 00 01 03 03 => {"g":{"n":2,"w":2,"k":3},"b":3}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1, if: g.k > 0}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 0}, {id: y, type: u1, if: k > 0}], instances: {w: {pos: 0, type: u1, valid: {expr: k < 9}}, k: {pos: _io.pos, type: u1}}}} => 02 03 02 01 04 02 03 03 01 01 02 00 01 03 03 => {"g":{"n":2,"y":3,"w":2,"k":3},"b":3}
+        "#,
+    );
+}

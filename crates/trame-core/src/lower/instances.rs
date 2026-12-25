@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::expr::Expr;
 use crate::model::{Attr, Instance, InstanceBody, What};
-use crate::plan::build::{ahead, at, check, field, num, set, slot};
+use crate::plan::build::{ahead, at, check, field, num, set, skip, slot};
 use crate::plan::{Case, Num, NumOp, Op};
 
 use super::divisions::{divides, under};
@@ -114,6 +114,9 @@ impl Lowerer<'_> {
         }
         let turn = self.turn(scope, index);
         let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
+        // One that has none is read there by the run, and passed over.
+        let passed = turn.as_ref().and_then(|turn| turn.next);
+        let passed = passed.filter(|_| !scope.is_over());
         // Whether it is the same wherever it is first asked for from now on,
         // and whether the run says that this is where.
         let still = self.still_wanders(scope.ty, index, &scope.done);
@@ -310,6 +313,7 @@ impl Lowerer<'_> {
         scope.places = inner.places;
         scope.counts = inner.counts;
         scope.wanders = inner.wanders;
+        scope.resumes = inner.resumes;
         scope.wanders.once_over = once_over;
         scope.wanders.begun = begun;
         scope.wanders.runs = around;
@@ -319,8 +323,12 @@ impl Lowerer<'_> {
             // What it needs is the same wherever it is asked for, or is with
             // its place.
             scope.first(needed);
+            if let Some(end) = passed {
+                ops.insert(0, set(end, Num::Pos));
+                ops.push(skip(slot(end) - Num::Pos));
+            }
             let once = self.if_unread(scope, index, ops);
-            match runs && (unsure || here) {
+            match passed.is_some() || runs && (unsure || here) {
                 true => scope.reads_once(index, once),
                 false => scope.first([once]),
             }

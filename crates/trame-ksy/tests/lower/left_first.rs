@@ -94,6 +94,40 @@ fn so_does_what_it_reads_and_a_structure_inside() {
 }
 
 #[test]
+fn one_that_another_stands_on_is_where_it_was_asked_for() {
+    // The place of a structure above is worked out once too, and is where
+    // the first instance inside it was.
+    let of = |instances: &str, types: &str| {
+        left_first(&format!(
+            "seq: [{{id: x, type: p}}, {{id: b, type: u1}}]
+instances: {{v: {{value: _io.pos}}}}
+types: {{p: {{seq: [{{id: n, type: u1}}], instances: {{{instances}}}}}{types}}}"
+        ))
+    };
+    let (k, y) = (
+        "k: {pos: 0, size: _parent.v}",
+        "y: {pos: _parent.v, type: u1}",
+    );
+    // So is that of any of several that may be around it.
+    let other = ", r: {seq: [{id: x, type: p}], instances: {v: {value: _io.pos}}}";
+    for types in ["", other] {
+        assert_eq!(of(&format!("{k}, {y}"), types), ["t::p/y"], "{types}");
+        assert_eq!(of(&format!("{y}, {k}"), types), [""; 0], "{types}");
+    }
+    // One that has its turn before what asks for it is where it says, for
+    // what goes on from it too.
+    let of = |instances: &str| {
+        left_first(&format!(
+            "seq: [{{id: n, type: u1}}, {{id: b, type: u1}}]\ninstances: {{{instances}}}"
+        ))
+    };
+    let (i, v) = ("i: {pos: _io.pos, type: u1}", "v: {value: j + 1}");
+    let j = "j: {pos: _io.pos, type: u1, valid: {expr: i < 9 or n < 9}}";
+    assert_eq!(of(&format!("{i}, {v}, {j}")), [""; 0]);
+    assert_eq!(of(&format!("{v}, {i}, {j}")), ["t/i", "t/j"]);
+}
+
+#[test]
 fn one_that_a_field_asks_for_in_any_case_is_where_that_says() {
     let source = |seq: &str| {
         described(&format!(
