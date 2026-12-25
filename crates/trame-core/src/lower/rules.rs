@@ -131,6 +131,7 @@ impl<'a> Lowerer<'a> {
             handed: Vec::new(),
             made: Vec::new(),
             alone: None,
+            worked: HashMap::new(),
             wanders: Where::default(),
         };
         self.enter(&mut scope, entered);
@@ -168,6 +169,7 @@ impl<'a> Lowerer<'a> {
         // What its callers ask of it, worked out where it ends.
         scope.ahead = false;
         scope.release();
+        self.worths(&mut scope);
         let gives = self.gives.get(&index).cloned().unwrap_or_default();
         let gives: Vec<Num> = gives
             .iter()
@@ -177,7 +179,11 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         if !scope.before.is_empty() {
-            let mut whole = vec![body];
+            // No level more than the sequence takes.
+            let mut whole = match body {
+                Op::Seq(ops) => ops,
+                op => vec![op],
+            };
             scope.flush(&mut whole);
             body = Op::Seq(whole);
         }
@@ -202,13 +208,15 @@ impl<'a> Lowerer<'a> {
             None => name,
         };
         let name = self.named_again(index, name);
-        Rule {
+        let rule = Rule {
             name,
             params,
             slots: scope.slots,
             body,
             gives,
-        }
+        };
+        self.held_to_what_it_was(index, &rule);
+        rule
     }
 
     fn seq(&mut self, scope: &mut Scope, ty: &'a Type) -> Op {

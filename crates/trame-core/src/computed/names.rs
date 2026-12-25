@@ -85,7 +85,8 @@ impl Known {
     }
 
     /// The same, with every value worked out by the evaluator, as those that
-    /// are not numbers are: the values are the same, and take longer.
+    /// are not numbers are, and not taken from the plan that recorded it: the
+    /// values are the same, and take longer.
     pub fn by_name_only(self) -> Known {
         Known {
             by_name: true,
@@ -407,7 +408,7 @@ fn of_stream(expr: &Expr) -> bool {
 
 /// What a name is in a structure.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Member {
+pub(crate) enum Member {
     Param(usize),
     /// A field, or an instance that is read, by its place.
     Field(usize),

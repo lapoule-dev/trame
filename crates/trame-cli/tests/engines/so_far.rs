@@ -114,7 +114,8 @@ types:
 }
 
 /// When an instance of the element was asked for, the data does not say: the
-/// value is told and not given. Kaitai has 0, 1 and 2 for each.
+/// value is told and not given. Kaitai has 0, 1 and 2 for each. The plan
+/// knows it of what it hands at that moment, and records it.
 #[test]
 fn what_an_element_asks_of_its_array_while_it_is_read_is_told() {
     let source = "
@@ -143,7 +144,7 @@ types:
     let (json, told) = given("far.v == 1");
     assert_eq!(
         json,
-        r#"{"x":[{"a":1,"m":3,"n":4,"far":{}},{"a":2,"c":3,"m":3,"n":4,"far":{}},{"a":4,"m":3,"n":4,"far":{}}]}"#
+        r#"{"x":[{"a":1,"m":3,"n":4,"far":{"v":0}},{"a":2,"c":3,"m":3,"n":4,"far":{"v":1}},{"a":4,"m":3,"n":4,"far":{"v":2}}]}"#
     );
-    assert_eq!(told, [of("far/v (t::q/v")]);
+    assert!(told.is_empty(), "{told:?}");
 }

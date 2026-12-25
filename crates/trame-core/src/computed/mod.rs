@@ -71,13 +71,13 @@ mod streams;
 mod told;
 
 pub use names::Known;
-pub(crate) use quick::{Quick, Scratch};
+pub(crate) use names::Member;
+pub(crate) use quick::{Computes, Number, Quick, Scratch, computes};
 pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 
-use names::Member;
 use places::Places;
 use streams::Stand;
 
@@ -365,6 +365,18 @@ pub struct Values<'a, S> {
     /// The instances whose first asking is looked for.
     looked_for: RefCell<Vec<Item>>,
     computed: Cell<bool>,
+}
+
+/// The attribute at a place of a type: in its sequence, or after it for an
+/// instance that is read.
+fn attr_at(ty: &Type, place: usize) -> Option<&Attr> {
+    ty.seq.get(place).or_else(|| {
+        let instance = ty.instances.get(place - ty.seq.len())?;
+        match &instance.body {
+            InstanceBody::Read { attr, .. } => Some(attr),
+            InstanceBody::Value { .. } => None,
+        }
+    })
 }
 
 impl<'a, S: Source> Values<'a, S> {
@@ -689,14 +701,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// The attribute at a place of a type: in its sequence, or after it for
     /// an instance that is read.
     fn attr_at(&self, ty: usize, place: usize) -> Option<&'a Attr> {
-        let ty = self.ty(ty);
-        ty.seq.get(place).or_else(|| {
-            let instance = ty.instances.get(place - ty.seq.len())?;
-            match &instance.body {
-                InstanceBody::Read { attr, .. } => Some(attr),
-                InstanceBody::Value { .. } => None,
-            }
-        })
+        attr_at(self.ty(ty), place)
     }
 
     /// A member of a structure: a parameter, a field or an instance.

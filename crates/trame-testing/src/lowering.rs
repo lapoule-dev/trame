@@ -1,13 +1,15 @@
 //! A description written as `.ksy`: its plan, or what is refused of it.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use trame_core::computed::Known;
+use trame_core::computed::{Known, Uncomputed};
+use trame_core::expr::EvalError;
 use trame_core::json::{Unwritten, Written, json, with_computed};
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::Library;
-use trame_core::plan::{self, Functions, Parsed, Plan, Rule, Span};
+use trame_core::plan::{self, Functions, Op, Parsed, Plan, Rule, Span};
 use trame_ksy::import::import;
 
 use crate::tables::{bytes, table};
@@ -113,7 +115,12 @@ pub fn written(
     };
     let [quickly, by_name] = [known.clone(), known.by_name_only()]
         .map(|known| with_computed((library, &Arc::new(known)), lowered, &parsed, input));
-    if let (Ok(quickly), Ok(by_name)) = (&quickly, &by_name) {
+    // The evaluator gives up on what is past 128 bits, where a plan knows its
+    // low bits: `(1 << 200) & 255`.
+    let past = |one: &Uncomputed| one.why == EvalError::Overflow;
+    if let (Ok(quickly), Ok(by_name)) = (&quickly, &by_name)
+        && !by_name.uncomputed.iter().any(past)
+    {
         assert_eq!(quickly, by_name);
     }
     quickly.map(Some)
@@ -145,17 +152,49 @@ pub fn computes(source: &str, functions: &Functions, lines: &str) {
     });
 }
 
-/// Where the reference engine stops, and where each field is.
+/// Where the reference engine stops, and where each field that was read is.
+/// What the plan worked out itself is no such field: see [`recorded`].
 pub fn spans(plan: &Plan, input: &[u8]) -> String {
     let Some(parsed) = plan::run(plan, input).unwrap() else {
         return "no match".into();
     };
-    let spans = parsed.spans.iter().map(|span| {
+    let worked_out = worked_out_by(plan);
+    let read = |span: &&Span| !worked_out.contains(&span.field);
+    let spans = parsed.spans.iter().filter(read).map(|span| {
         let name = &plan.fields[span.field as usize];
         format!("{name} {}..{}", span.start, span.end)
     });
     let spans: Vec<String> = spans.collect();
     format!("{}: {}", parsed.end, spans.join(", "))
+}
+
+/// The fields of a plan that are numbers it works out itself.
+fn worked_out_by(plan: &Plan) -> BTreeSet<u32> {
+    let mut fields = BTreeSet::new();
+    for rule in &plan.rules {
+        rule.body.each(&mut |op| {
+            if let Op::Worth { field, .. } = op {
+                fields.insert(*field);
+            }
+        });
+    }
+    fields
+}
+
+/// The numbers that the plan worked out itself, in the order it did, each as
+/// 64 bits with a sign: `t/x 5, t/y -1`.
+pub fn recorded(lowered: &Lowered, input: &[u8]) -> String {
+    let plan = &lowered.plan;
+    let Some(parsed) = plan::run(plan, input).unwrap() else {
+        return "no match".into();
+    };
+    let worked_out = worked_out_by(plan);
+    let theirs = |span: &&Span| worked_out.contains(&span.field);
+    let numbers = parsed.spans.iter().filter(theirs).map(|span| {
+        let name = &plan.fields[span.field as usize];
+        format!("{name} {}", span.start as i64)
+    });
+    numbers.collect::<Vec<_>>().join(", ")
 }
 
 /// The instances that a plan leaves unread, each with what was refused of

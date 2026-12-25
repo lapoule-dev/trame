@@ -20,6 +20,11 @@ instances: {maybe: {value: 'a[2]', if: n > 2}, here: {value: 'a[_io.pos - 7]'}}
 ";
 const THREE: &str = "03 0500 0600 0700";
 
+/// [`NUMBERS`] with nothing that a plan works out where the type ends.
+fn only_read() -> &'static str {
+    NUMBERS.split_once("instances:").unwrap().0
+}
+
 /// Elements of several sizes: a length, that many bytes, and a number.
 const PIECES: &str = "
 meta: {id: t}
@@ -54,7 +59,7 @@ fn an_element_of_one_size_is_read_again_where_it_is() {
     );
     // The place is computed: nothing else is read again, and an element is
     // recorded once.
-    let plan = lowered(&NUMBERS.replace('$', "a[n - 2]")).plan;
+    let plan = lowered(&only_read().replace('$', "a[n - 2]")).plan;
     let place = slot(1) + (slot(0) - 2) * 2;
     let numbers = times(slot(0), Op::Seq(vec![field(2, number(Prim::U16Le))]));
     let again = Op::Seq(vec![field(2, keep(Prim::U16Le, 2))]);
@@ -539,7 +544,7 @@ types:
 #[test]
 fn slots_are_used_again_from_one_field_to_the_next() {
     let more = numbered(0..20, "", "{id: 'f#', size: 'a[# % n]'}, ");
-    let source = NUMBERS
+    let source = only_read()
         .replace("{id: x,", &format!("{more}{{id: x,"))
         .replace('$', "a[1]");
     let found = lowered(&source);

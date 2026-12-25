@@ -162,7 +162,7 @@ pub fn found(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lower::{Cut, Ender, Field, Reading};
+    use crate::lower::{Cut, Ender, Field, Reading, Worth};
     use crate::plan::{MAX_DEPTH, Plan, Span};
     use crate::prim::{Order, Prim};
 
@@ -638,6 +638,18 @@ mod tests {
             "holds fields and is not a structure",
         );
         refused(&[(1, 0, 1, 0)], 0, "shorter than its number");
+        // A number that was worked out is that of an instance, and holds
+        // nothing.
+        let worth = ("w", Reading::Worth(Worth::Int), None);
+        let mut with_worth = self::lowered(&[worth, ("n", Reading::Structure, None)], &[]);
+        let what = "not a computed instance";
+        let malformed = Err(Malformed { span: 0, what });
+        assert_eq!(written(&with_worth, &[(0, 7, 7, 0)], &[]), malformed);
+        with_worth.fields[0].instance = Some(0);
+        assert_eq!(written(&with_worth, &[(0, 7, 7, 0)], &[]).unwrap(), "{}");
+        let holds = &[(0, 7, 7, 1), (1, 0, 0, 0)];
+        assert_eq!(written(&with_worth, holds, &[]), malformed);
+
         let error = Malformed {
             span: 3,
             what: "shorter than its number",

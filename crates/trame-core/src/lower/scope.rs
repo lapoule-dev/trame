@@ -193,6 +193,11 @@ pub(super) struct Scope {
     /// For a value worked out whether it is used or not: the slot that says
     /// that every element it needs is there, once it needs one.
     pub(super) doubt: Option<Option<usize>>,
+    /// The computed instances that were worked out where the rule ends, by
+    /// their places: whether each is there, and what it is ([`worth`]).
+    ///
+    /// [`worth`]: super::worth
+    pub(super) worked: HashMap<usize, (Num, Num)>,
     /// Values handed so far, each with whether it is there.
     pub(super) handed: Vec<Handed>,
     /// Bytes and strings made for the attribute being written.

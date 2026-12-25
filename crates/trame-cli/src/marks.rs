@@ -101,6 +101,8 @@ impl Keeps<'_> {
     fn kept(&self, mut op: Op, (numbered, tried): (bool, bool)) -> Op {
         let mut inside = (numbered, tried);
         match &op {
+            // It is a field, and takes no level.
+            Op::Worth { .. } => return Op::Seq(Vec::new()),
             Op::Field { field, .. } => {
                 if !(numbered || self.holds(&op)) {
                     let Op::Field { body, .. } = op else {

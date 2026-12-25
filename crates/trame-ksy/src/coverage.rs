@@ -184,9 +184,13 @@ pub fn lowering(outcomes: &[(String, Outcome)], source: &[String]) -> String {
             })) => {
                 // What says that an instance was left out of a file is a
                 // field of the plan and holds no data: it is not counted.
-                // Nor is an instance another time, as the way to what it is.
+                // Nor is an instance another time, as the way to what it is,
+                // or as the number that it is worth.
                 let data = |field: &&Field| {
-                    let other = matches!(field.reading, Reading::LeftOut(_) | Reading::Same);
+                    let other = matches!(
+                        field.reading,
+                        Reading::LeftOut(_) | Reading::Same | Reading::Worth(_)
+                    );
                     !other && field.reading != Reading::Found
                 };
                 let (rules, fields) = (plan.rules.len(), fields.iter().filter(data).count());
