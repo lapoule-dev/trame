@@ -136,9 +136,14 @@ Readings, to confirm:
   one kind of machine: an ARM one is to be made on ARM;
 - `--engine` still gives another engine to whoever asks for it by name.
 
-To settle before a build is given to anyone: the notices that the licences
-of the descriptions ask to go with the copies. The command tells the name
-of each licence and where the description is, not the text.
+What the licences ask to go with the copies is in the pack (2026-12-25): the
+text of each, from the list of SPDX (the crate `spdx`), and what the
+descriptions say of a copyright, in their comments and in their
+documentation. `trame formats --licences` prints it: 31 KB for those of the
+gallery. A description whose licence is not in the list is left out.
+
+To settle before a build is given to anyone: the notices of the crates that
+the command is made of.
 
 On ARM: 804 of the 807 tests of the core, the codecs and the generated
 code pass under an emulator (2026-12-25). Two of the others start a second

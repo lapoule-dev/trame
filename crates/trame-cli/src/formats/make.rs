@@ -7,7 +7,8 @@
 //!
 //! A description is left out for its licence, or for that of one that it
 //! imports, when none is stated and when it is one of the GNU licences: a
-//! program that carries it would be under its terms.
+//! program that carries it would be under its terms. The texts of the others
+//! are put in the pack, with what the descriptions say of a copyright.
 //!
 //! The same descriptions, from the same place, give the same bytes.
 
@@ -22,7 +23,8 @@ use trame_core::plan::Functions;
 use trame_jit::pack::Packing;
 use trame_ksy::check::check_from;
 
-use super::{Format, Index, Slice, VERSION};
+use super::licences::{self, Licences};
+use super::{Format, HASH, Index, Slice, VERSION};
 use crate::{Error, batch, not_given, plans};
 
 /// How the licences start that are left out.
@@ -42,7 +44,10 @@ pub struct Directory {
 #[derive(Clone, Debug)]
 pub struct Source {
     pub name: String,
+    /// An expression of SPDX.
     pub licence: String,
+    /// What its description says of a copyright, and those it imports do.
+    pub notices: Vec<String>,
     /// Where its description is.
     pub source: String,
     /// The description, with what it imports: nothing is wrong in it.
@@ -83,13 +88,14 @@ pub fn read(from: &[Directory]) -> Result<(Vec<Source>, LeftOut), String> {
         for file in files(&of.path)? {
             let name = name(&of.path, &file);
             let checked = check_from(&file, &dirs).map_err(|error| error.to_string());
-            let taken = checked.and_then(|of| Ok((licence(&of.licences)?, of.library)));
+            let taken = checked.and_then(|of| Ok((licence(&of.licences)?, of)));
             match taken {
-                Ok((licence, library)) => sources.push(Source {
+                Ok((licence, checked)) => sources.push(Source {
                     source: format!("{}{name}.ksy", of.source),
                     name,
                     licence,
-                    library,
+                    notices: checked.notices,
+                    library: checked.library,
                 }),
                 Err(why) => left_out.push((name, why)),
             }
@@ -97,6 +103,9 @@ pub fn read(from: &[Directory]) -> Result<(Vec<Source>, LeftOut), String> {
     }
     Ok((sources, left_out))
 }
+
+/// The licence of this repository: its third line says whose it is.
+const OURS: &str = include_str!("../../../../LICENSE");
 
 /// The syntaxes that the model knows, which are of this repository.
 pub fn syntaxes() -> [Source; 3] {
@@ -108,6 +117,7 @@ pub fn syntaxes() -> [Source; 3] {
     each.map(|(name, library)| Source {
         name: name.into(),
         licence: env!("CARGO_PKG_LICENSE").into(),
+        notices: vec![OURS.lines().nth(2).unwrap_or_default().into()],
         source: env!("CARGO_PKG_REPOSITORY").into(),
         library,
     })
@@ -142,8 +152,24 @@ pub fn pack(mut sources: Vec<Source>) -> Result<Made, String> {
         }
         ControlFlow::Continue(())
     });
+    let kept = |of: &&Source| {
+        let place = formats.binary_search_by_key(&&of.name, |format| &format.name);
+        place.is_ok()
+    };
+    let licences = Licences::of(sources.iter().filter(kept));
+    let text = postcard::to_allocvec(&licences).map_err(|error| error.to_string())?;
+    let licences = Slice {
+        at: slices.len() as u64,
+        len: (HASH + text.len()) as u64,
+    };
+    slices.extend(Hash::of(&text).bytes());
+    slices.extend(text);
     let units = slices.len() as u64;
-    let index = Index { formats, units };
+    let index = Index {
+        formats,
+        licences,
+        units,
+    };
     let index = postcard::to_allocvec(&index).map_err(|error| error.to_string())?;
     let mut bytes = VERSION.to_vec();
     bytes.extend((index.len() as u64).to_le_bytes());
@@ -191,6 +217,9 @@ fn licence(stated: &[Option<String>]) -> Result<String, String> {
         let mut words = words.map(str::to_ascii_uppercase);
         if words.any(|word| GNU.iter().any(|gnu| word.starts_with(gnu))) {
             return Err(format!("its licence: {one}"));
+        }
+        if licences::texts(one).is_none() {
+            return Err(format!("its licence is not one of SPDX: {one}"));
         }
         if !all.contains(&one) {
             all.push(one);
