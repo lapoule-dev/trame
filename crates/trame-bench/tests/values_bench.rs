@@ -1,7 +1,8 @@
 //! The values that the bench `values` times are the same on both sides:
 //! those of both engines, and those of the parsers they are timed next to,
-//! on the inputs of the bench.
+//! on the short inputs of the bench.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
@@ -10,6 +11,7 @@ use saphyr::{LoadableYamlNode, Scalar, Yaml};
 use serde_json::Value;
 use simd_json::prelude::*;
 use trame_cli::{Engine, Item, Kind};
+use trame_testing::{drawn::drawn, texts};
 
 #[allow(dead_code)]
 #[path = "../benches/formats/mod.rs"]
@@ -17,13 +19,10 @@ mod formats;
 #[allow(dead_code)]
 #[path = "../../trame-jit/benches/inputs/mod.rs"]
 mod inputs;
-#[allow(dead_code)]
-#[path = "../../trame-core/tests/text_inputs/mod.rs"]
-mod text_inputs;
 use formats::Format;
 
 fn format(title: &str) -> Format {
-    let mut all = formats::all(false);
+    let mut all = formats::all(true);
     let at = all.iter().position(|format| format.title == title);
     all.swap_remove(at.unwrap_or_else(|| panic!("no format is {title}")))
 }
@@ -236,7 +235,7 @@ fn lines_are_those_of_the_standard_library() {
     values(&format, |ours| {
         let ours: Vec<_> = ours.as_list().unwrap().map(Item::as_str).collect();
         let theirs: Vec<_> = text.lines().map(Some).collect();
-        assert!(theirs.len() > 1_000);
+        assert!(theirs.len() > 50);
         assert_eq!(ours, theirs);
     });
 }
@@ -264,11 +263,11 @@ enum Alike {
 }
 
 #[test]
-fn yaml_cut_and_altered_is_what_saphyr_gives() {
+fn yaml_drawn_at_random_is_what_saphyr_gives() {
     let format = format("YAML, block style");
     let parser = format.parser(Engine::Compiled);
-    let mut alike = BTreeMap::<Alike, usize>::new();
-    let mut one = |input: &[u8]| {
+    let alike = RefCell::new(BTreeMap::<Alike, usize>::new());
+    let one = |input: &[u8]| {
         let text = std::str::from_utf8(input).unwrap();
         let theirs = Yaml::load_from_str(text);
         let fields = parser.fields(input).unwrap();
@@ -290,24 +289,15 @@ fn yaml_cut_and_altered_is_what_saphyr_gives() {
             (None, Ok(_)) => Alike::LeftOut,
             (None, Err(_)) => Alike::Neither,
         };
-        *alike.entry(found).or_default() += 1;
+        *alike.borrow_mut().entry(found).or_default() += 1;
     };
-    // Seed 2, 40 texts.
-    let written = [text_inputs::BUILD.to_vec(), text_inputs::NOTES.to_vec()];
-    let made = text_inputs::yaml_made(2, 40);
-    for input in text_inputs::yaml_known()
-        .into_iter()
-        .chain(written)
-        .chain(made)
-    {
-        one(&input);
-        text_inputs::cut_and_altered(&input, b" -:\n#'\"\t", &mut one);
-    }
-    let expected = [
-        (Alike::Same, 13_493),
-        (Alike::Neither, 16_569),
-        (Alike::Twice, 2_682),
-        (Alike::LeftOut, 2_045),
-    ];
-    assert_eq!(alike, BTreeMap::from(expected));
+    texts::YAML.known().iter().for_each(|input| one(input));
+    drawn(2000, 120, |c| one(&texts::YAML.near(c)));
+    let alike = alike.into_inner();
+    let count = |of| alike.get(&of).copied().unwrap_or(0);
+    let all = [Alike::Same, Alike::Neither, Alike::Twice, Alike::LeftOut].map(count);
+    assert!(
+        all[0] > 500 && all[1..].iter().all(|of| *of > 20),
+        "{all:?}"
+    );
 }

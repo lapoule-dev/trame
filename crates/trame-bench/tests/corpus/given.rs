@@ -1,10 +1,13 @@
-//! The bytes of a file that fields explain when some are decoded before
-//! they are read: plans written by hand, run on bytes by the reference
-//! engine.
+//! The bytes of a file that fields explain, by what the reference engine
+//! finds: with descriptions, and with plans written by hand where some are
+//! decoded before they are read, or are made by the run.
 
 use trame_bench::read::given;
-use trame_core::plan::build::{at, choice, decode, fail, field, lit, seq, skip, sub};
-use trame_core::plan::{self, Codec, Decoder, Num, Op, Plan, Rule};
+use trame_core::model::Library;
+use trame_core::plan::build::*;
+use trame_core::plan::{self, Codec, Decoder, Num, Op, Parsed, Plan, Rule, Span};
+
+use crate::fixture;
 
 const A: u32 = 0;
 const B: u32 = 1;
@@ -13,12 +16,12 @@ fn xor(key: i64) -> Decoder {
     Decoder::Xor(Num::Const(key))
 }
 
-/// How many bytes of these a plan of one rule gives to a field.
-fn counted(body: Op, input: &[u8]) -> u64 {
+/// What a plan of one rule finds in these bytes.
+fn found(body: Op, input: &[u8]) -> Parsed {
     let rule = Rule {
         name: String::new(),
         params: 0,
-        slots: 1,
+        slots: 2,
         body,
         gives: Vec::new(),
     };
@@ -26,7 +29,11 @@ fn counted(body: Op, input: &[u8]) -> u64 {
         rules: vec![rule],
         fields: vec!["a".into(), "b".into()],
     };
-    given(&plan::run(&plan, input).unwrap().expect("no match"))
+    plan::run(&plan, input).unwrap().expect("no match")
+}
+
+fn counted(body: Op, input: &[u8]) -> u64 {
+    given(&found(body, input))
 }
 
 #[test]
@@ -90,4 +97,93 @@ fn what_was_decoded_and_left_gives_nothing_and_bytes_count_once() {
     let none = |inside: Op| seq([sub(8, decode(Decoder::Codec(Codec::Zlib), inside)), skip(1)]);
     assert_eq!(counted(none(field(A, skip(Num::Left))), empty), 8);
     assert_eq!(counted(none(skip(Num::Left)), empty), 0);
+}
+#[test]
+fn bytes_that_are_made_give_no_byte_of_the_file() {
+    let body = seq([
+        field(0, lit(b"ab")),
+        make([decimal(1234)], [], 0, 1),
+        make([], [], 0, 1),
+        lit(b"cd"),
+    ]);
+    let mut parsed = found(body, b"abcd");
+    assert_eq!((parsed.streams.len(), given(&parsed)), (2, 2));
+    // Nor do fields that hold all of them, were there any.
+    for stream in &parsed.streams {
+        parsed.spans.push(Span {
+            start: stream.start,
+            end: stream.start + stream.bytes.len() as u64,
+            field: 0,
+            inside: 0,
+        });
+    }
+    assert_eq!(given(&parsed), 2);
+}
+
+/// Bytes read twice, bytes read elsewhere and bytes no field has.
+const OVERLAPPING: &str = "\
+meta:
+  id: overlapping
+seq:
+  - id: inner
+    type: pair
+  - id: skipped
+    size: 0
+instances:
+  again:
+    pos: 1
+    size: 2
+  last:
+    pos: _io.size - 1
+    type: u1
+types:
+  pair:
+    seq:
+      - id: a
+        type: u1
+      - id: b
+        type: u1
+";
+
+/// The bytes a reference run of a description gives to a field.
+fn described(description: &str, input: &[u8]) -> u64 {
+    let library = Library::alone(trame_ksy::import::import(description).unwrap());
+    let parser = trame_cli::Parser::new(&library, trame_cli::Engine::Reference).unwrap();
+    given(&parser.fields(input).unwrap().unwrap())
+}
+
+#[test]
+fn a_byte_that_only_a_structure_covers_is_given_to_no_field() {
+    let padded = "\
+meta:
+  id: padded
+seq:
+  - id: inner
+    type: one
+    size: 3
+types:
+  one:
+    seq:
+      - id: a
+        type: u1
+";
+    assert_eq!(described(padded, b"abc"), 1);
+}
+
+#[test]
+fn a_byte_given_to_two_fields_counts_once() {
+    let count = |input: &[u8]| described(OVERLAPPING, input);
+    // Bytes 0 and 1 in the structure, 1 and 2 again, and the last.
+    assert_eq!(count(b"abcdef"), 4);
+    assert_eq!(count(b"abc"), 3);
+}
+
+#[test]
+fn a_file_read_elsewhere_to_the_last_byte_is_explained_whole() {
+    let fixture = fixture(&[("t/overlapping.ksy", "o", b"abcd")]);
+    fixture.describe("t/overlapping.ksy", OVERLAPPING);
+    let ran = fixture.read();
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    ran.has("| `t/overlapping.ksy` | `o` | 4 | part: 2 | part: 2 | yes | same | 4 |");
+    ran.has("- Explained whole: 1 of 1 files that match and are at most 1 MiB");
 }

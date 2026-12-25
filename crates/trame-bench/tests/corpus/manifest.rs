@@ -1,3 +1,5 @@
+//! What a manifest may say, and what it says of a file.
+
 use trame_bench::manifest::{Error, HEADER, parse};
 use trame_core::hash::Hash;
 

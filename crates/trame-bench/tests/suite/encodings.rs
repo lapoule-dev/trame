@@ -2,80 +2,10 @@
 //! and in Shift_JIS: text is compared as text, bytes that are not text in
 //! their encoding are a value found, and only text in an encoding that
 //! trame does not know is left unjudged.
-//!
-//! The specifications of Kaitai's own suite are read from its submodule
-//! when it is there. The other descriptions and bytes are written for this
-//! file.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use trame_bench::suite::{Engines, Judged, Outcome, Verdict};
 
-use trame_bench::suite::{Engines, Judged, Outcome, Row, Verdict, read, read_from};
-
-/// A suite with one description, `t`, in a directory of its own, removed at
-/// the end.
-struct Suite(PathBuf);
-
-impl Suite {
-    fn new(test: &str, description: &str, bytes: &[u8], said: &[(&str, &str)]) -> Suite {
-        let name = format!("trame-suite-encodings-{}-{test}", std::process::id());
-        let suite = Suite(std::env::temp_dir().join(name));
-        let _ = fs::remove_dir_all(&suite.0);
-        let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
-        let one = |(actual, expected): &(&str, &str)| {
-            let (actual, expected) = (quoted(actual), quoted(expected));
-            format!("  - actual: {actual}\n    expected: {expected}\n")
-        };
-        let asserts: String = said.iter().map(one).collect();
-        suite.write("formats/t.ksy", format!("meta:\n  id: t\n{description}"));
-        suite.write("src/t.bin", bytes);
-        suite.write(
-            "spec/ks/t.kst",
-            format!("id: t\ndata: t.bin\nasserts:\n{asserts}"),
-        );
-        suite
-    }
-
-    fn write(&self, path: &str, content: impl AsRef<[u8]>) {
-        let path = self.0.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    fn row(&self) -> Row {
-        let [row] = <[Row; 1]>::try_from(read(&self.0).unwrap()).unwrap();
-        row
-    }
-}
-
-impl Drop for Suite {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// What judging these asserts gives.
-fn judged(test: &str, description: &str, bytes: &[u8], said: &[(&str, &str)]) -> Row {
-    let row = Suite::new(test, description, bytes, said).row();
-    assert_eq!(row.asserts.len(), said.len(), "{row:?}");
-    row
-}
-
-/// What was found where an assert does not hold.
-fn found(one: &Judged) -> &str {
-    match &one.verdict {
-        Verdict::Fails(found) => found,
-        other => panic!("{other:?} for {} == {}", one.actual, one.expected),
-    }
-}
-
-/// Why an assert is not judged.
-fn form(one: &Judged) -> &str {
-    match &one.verdict {
-        Verdict::NotJudged(form) => form,
-        other => panic!("{other:?} for {} == {}", one.actual, one.expected),
-    }
-}
+use crate::{all_hold, form, found, kaitai, row_of};
 
 /// A string of three bytes in each encoding, by one of its names.
 const PAGES: &str = "
@@ -113,20 +43,17 @@ fn text_in_a_code_page_is_compared_as_text() {
         ("kana", "\"こa\""),
         ("kanji", "\"a亜\""),
     ];
-    let row = judged("text", PAGES, &bytes, &said);
+    let row = row_of(PAGES, &bytes, &said);
     assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
-    for one in &row.asserts {
-        assert_eq!(one.verdict, Verdict::Holds, "{one:?}");
-        // The value is in the data: no engine is asked for it.
-        assert_eq!(one.engines, Engines::NotAsked, "{one:?}");
-    }
+    // The value is in the data: no engine is asked for it.
+    all_hold(&row.asserts, &Engines::NotAsked);
     // Other text is expected: what was found is said as text.
     let said = [
         ("dos", "\"▓▒░\""),
         ("kana", "\"こb\""),
         ("western", "\"50\""),
     ];
-    let row = judged("other", PAGES, &bytes, &said);
+    let row = row_of(PAGES, &bytes, &said);
     assert_eq!(row.outcome, Outcome::Fails, "{row:?}");
     let told: Vec<&str> = row.asserts.iter().map(found).collect();
     assert_eq!(told, ["\"░▒▓\"", "\"こa\"", "\"€50\""]);
@@ -157,7 +84,7 @@ fn bytes_that_are_not_text_in_a_code_page_are_a_value_found() {
         ("kana", "\"aa\""),
         ("kanji", "\"亜\""),
     ];
-    let row = judged("bytes", PAGES, &bytes, &said);
+    let row = row_of(PAGES, &bytes, &said);
     assert_eq!(row.outcome, Outcome::Fails, "{row:?}");
     assert_eq!(row.asserts[0].verdict, Verdict::Holds, "{row:?}");
     // The bytes of the string, which are no string: the assert is judged,
@@ -177,7 +104,7 @@ fn bytes_that_are_not_text_in_a_code_page_are_a_value_found() {
         ("cyrillic", "[0xcf, 0x98, 0xe8]"),
         ("kana", "[0x61, 0x61, 0x82]"),
     ];
-    let row = judged("as-bytes", PAGES, &bytes, &said);
+    let row = row_of(PAGES, &bytes, &said);
     assert_eq!(row.outcome, Outcome::Passes(None), "{row:?}");
 }
 
@@ -192,7 +119,7 @@ seq:
   - {id: known, type: str, size: 1, encoding: SJIS}
 "#;
     let said = [("wide", "\"a\""), ("odd", "\"a\""), ("known", "\"a\"")];
-    let row = judged("unknown", description, &[0x61, 0, 0x61, 0x61], &said);
+    let row = row_of(description, &[0x61, 0, 0x61, 0x61], &said);
     assert_eq!(row.outcome, Outcome::NotJudged, "{row:?}");
     let told: Vec<&str> = row.asserts[..2].iter().map(form).collect();
     let expected = [
@@ -201,24 +128,6 @@ seq:
     ];
     assert_eq!(told, expected);
     assert_eq!(row.asserts[2].verdict, Verdict::Holds, "{row:?}");
-}
-
-/// Kaitai's own suite, when its submodule is there, read with its gallery
-/// beside it for the one description that imports from there.
-fn kaitai() -> Option<Vec<Row>> {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("spec/ks").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return None;
-    }
-    let gallery = suite.join("../formats");
-    let dirs: Vec<PathBuf> = gallery
-        .join("common")
-        .is_dir()
-        .then_some(gallery)
-        .into_iter()
-        .collect();
-    Some(read_from(&suite, &dirs).unwrap())
 }
 
 #[test]
@@ -276,7 +185,7 @@ fn the_specifications_of_the_suite_on_text_in_sjis_and_ibm437_are_judged() {
     assert_eq!(held.error, None, "{held:?}");
     // No text is left as bytes anywhere in the suite for an encoding that
     // trame knows.
-    for row in &rows {
+    for row in rows {
         for one in &row.asserts {
             if let Verdict::NotJudged(form) = &one.verdict {
                 let left = ["IBM437", "SJIS"].map(|name| format!("text in {name}, which"));
