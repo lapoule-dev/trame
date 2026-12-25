@@ -5,7 +5,17 @@
 //!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
 //!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
+//! trame parse|check --format NAME [--engine NAME] [--jobs COUNT] FILE...
+//! trame formats
 //! ```
+//!
+//! `--format` takes the place of the description: it names a format that the
+//! command knows, as `image/png`. It is then read by compiled code from the
+//! first file on, which is in the command already, unless `--engine` says
+//! another engine. `trame formats` prints one line for each that it knows: its
+//! name, the licence of its description and where that is, with a tab between
+//! them. The command knows those that it was built with
+//! ([`trame_cli::formats`]), and none when it was built with none.
 //!
 //! The files are read side by side, as many at the same time as there are
 //! cores, or as `--jobs` says. What is printed, on both outputs, is the same
@@ -101,6 +111,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use trame_cli::formats::Formats;
 use trame_cli::{Engine, Error, LeftOut, Parser, Value, batch};
 
 const USAGE: &str = "\
@@ -110,11 +121,18 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
        trame check [--engine NAME] [-I DIR]... [--root DIR]
                    [--param NAME=VALUE]... [--jobs COUNT] [--warnings]
                    DESCRIPTION FILE...
+       trame parse|check --format NAME [--engine NAME] [--jobs COUNT]
+                   FILE...
+       trame formats
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
+formats lists the formats that need no description: the name, the licence
+        and the source of each
 
---engine NAME   tiered (the default), compiled or reference
+--format NAME   a format of that list, in place of DESCRIPTION
+--engine NAME   tiered (the default), compiled (the default with --format)
+                or reference
 --param NAME=VALUE
                 the value of a parameter of the first type, once for each:
                 a number, true or false, the name of a value of an enum,
@@ -128,9 +146,18 @@ check   says whether each file is what the description says
                 no import may leave (default: where DESCRIPTION is)
 ";
 
+/// What says how the files are read.
+#[derive(Debug, PartialEq)]
+enum By {
+    Description(PathBuf),
+    /// The name of a format.
+    Format(String),
+}
+
 struct Args {
     check: bool,
-    engine: Engine,
+    /// Nothing when none was said.
+    engine: Option<Engine>,
     /// How many files are read at the same time.
     jobs: NonZero<usize>,
     warnings: bool,
@@ -139,7 +166,7 @@ struct Args {
     root: Option<PathBuf>,
     /// The values given with `--param`, in the order given.
     params: Vec<(String, Value)>,
-    description: PathBuf,
+    by: By,
     files: Vec<PathBuf>,
 }
 
@@ -148,17 +175,23 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let check = match command.to_str() {
         Some("parse") => false,
         Some("check") => true,
+        Some("formats") => return Err("formats: it takes no argument".into()),
         _ => return Err(format!("unknown command: {}", command.display())),
     };
-    let (mut engine, mut root, mut paths) = (Engine::Tiered, None, Vec::new());
+    let (mut engine, mut root, mut paths) = (None, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
-    let mut jobs = None;
+    let (mut jobs, mut format) = (None, None);
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--engine") => {
                 let name = given.next().ok_or("--engine: no name")?;
                 let known = name.to_str().and_then(Engine::from_name);
-                engine = known.ok_or(format!("--engine: unknown engine: {}", name.display()))?;
+                let unknown = || format!("--engine: unknown engine: {}", name.display());
+                engine = Some(known.ok_or_else(unknown)?);
+            }
+            Some("--format") => {
+                let name = given.next().ok_or("--format: no name")?;
+                format = Some(name.to_string_lossy().into_owned());
             }
             Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
             Some("-I") => dirs.push(given.next().ok_or("-I: no directory")?.into()),
@@ -188,7 +221,16 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         }
     }
     let mut paths = paths.into_iter();
-    let description = paths.next().ok_or("no description")?;
+    let by = match format {
+        Some(name) => {
+            if !dirs.is_empty() || root.is_some() || !params.is_empty() || warnings {
+                let why = "-I, --root, --param and --warnings are for a description";
+                return Err(format!("--format: {why}"));
+            }
+            By::Format(name)
+        }
+        None => By::Description(paths.next().ok_or("no description")?),
+    };
     let files: Vec<PathBuf> = paths.collect();
     if files.is_empty() {
         return Err("no file".into());
@@ -201,7 +243,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         dirs,
         root,
         params,
-        description,
+        by,
         files,
     })
 }
@@ -271,23 +313,63 @@ fn last(parser: &Parser, input: &[u8]) -> String {
     }
 }
 
-fn main() -> ExitCode {
-    let args = match args(std::env::args_os().skip(1)) {
-        Ok(args) => args,
-        Err(message) => {
-            eprint!("trame: {message}\n\n{USAGE}");
-            return ExitCode::from(2);
+/// What reads the files.
+fn parser(args: &Args) -> Result<Parser, Error> {
+    let description = match &args.by {
+        By::Description(description) => description,
+        By::Format(name) => {
+            return match args.engine {
+                Some(engine) => Parser::known_with(name, engine),
+                None => Parser::known(name),
+            };
         }
     };
-    let beside = || match args.description.parent() {
+    let beside = || match description.parent() {
         Some(parent) if parent != Path::new("") => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
     // The directories of the option, then the root.
     let mut dirs = args.dirs.clone();
     dirs.push(args.root.clone().unwrap_or_else(beside));
-    let made = Parser::load_with_params(&args.description, &dirs, &args.params, args.engine);
-    let parser = match made {
+    let engine = args.engine.unwrap_or(Engine::Tiered);
+    Parser::load_with_params(description, &dirs, &args.params, engine)
+}
+
+/// Prints the formats that need no description.
+fn formats() -> ExitCode {
+    let formats = match Formats::carried() {
+        Ok(formats) => formats,
+        Err(error) => {
+            eprintln!("trame: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut out = io::stdout().lock();
+    for one in formats.list() {
+        // Nobody reads any more.
+        if writeln!(out, "{}\t{}\t{}", one.name, one.licence, one.source).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    if formats.list().is_empty() {
+        eprintln!("trame: this program was built with no format");
+    }
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if given == ["formats"] {
+        return formats();
+    }
+    let args = match args(given.into_iter()) {
+        Ok(args) => args,
+        Err(message) => {
+            eprint!("trame: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let parser = match parser(&args) {
         Ok(parser) => parser,
         Err(error) => {
             eprintln!("trame: {error}");

@@ -8,8 +8,13 @@
 //! carries a pack reads a file at once: it lowers nothing and compiles
 //! nothing.
 //!
+//! `trame` carries the pack that `TRAME_FORMATS` names when it is built, an
+//! absolute path ([`Formats::carried`]). Without it no format is known, and
+//! the rest is as it was.
+//!
 //! ```sh
 //! cargo xtask formats kaitai/formats /tmp/formats
+//! TRAME_FORMATS=/tmp/formats cargo build --release -p trame-cli
 //! ```
 //!
 //! The first line of a pack is its version. Then come the length of the
@@ -28,6 +33,7 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::OnceLock;
 
 use trame_core::hash::Hash;
 use trame_core::lower::{Lowered, stored};
@@ -42,6 +48,9 @@ const VERSION: &[u8] = b"trame formats 1\n";
 /// How many bytes a length and a hash take.
 const WORD: usize = 8;
 const HASH: usize = 32;
+
+/// What the program was built with.
+const CARRIED: Option<&[u8]> = include!(concat!(env!("OUT_DIR"), "/formats.rs"));
 
 /// A format of a pack.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +105,21 @@ pub struct Formats {
 }
 
 impl Formats {
+    /// The formats that this program carries: none when it was built without
+    /// them.
+    pub fn carried() -> Result<&'static Formats, Damaged> {
+        static FORMATS: OnceLock<Result<Formats, Damaged>> = OnceLock::new();
+        let read = || match CARRIED {
+            Some(bytes) => Formats::of(bytes),
+            None => Ok(Formats {
+                list: Vec::new(),
+                held: &[],
+                units: &[],
+            }),
+        };
+        FORMATS.get_or_init(read).as_ref().map_err(|why| *why)
+    }
+
     /// The formats of a pack. It reads the index only.
     pub fn of(bytes: &'static [u8]) -> Result<Formats, Damaged> {
         let read = || {
@@ -155,5 +179,19 @@ impl Formats {
             library => store::parse(library).ok()?,
         };
         Some((library, stored::parse(lowered).ok()?))
+    }
+}
+
+impl Parser {
+    /// The parser of a format that this program carries ([`Formats`]), by its
+    /// name: `image/png`. It always runs compiled code, from the first file.
+    pub fn known(name: &str) -> Result<Parser, Error> {
+        Parser::known_with(name, Engine::Compiled)
+    }
+
+    /// The same, with another engine.
+    pub fn known_with(name: &str, engine: Engine) -> Result<Parser, Error> {
+        let formats = Formats::carried().map_err(Error::Carried)?;
+        formats.parser(name, engine)
     }
 }

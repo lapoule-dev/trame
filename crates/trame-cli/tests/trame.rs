@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use trame_cli::formats::{Format, Formats};
 use trame_testing::command::{self, directory};
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -318,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 13] = [
+    let cases: [(&[&str], &str); 18] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -344,6 +345,17 @@ fn arguments_that_make_no_command_are_refused() {
             &["parse", "--jobs", "0", &format, &png],
             "--jobs: not a count above zero: 0",
         ),
+        (&["parse", &png, "--format"], "--format: no name"),
+        (&["check", "--format", "json"], "no file"),
+        (
+            &["parse", "--format", "json", "--root", ".", &png],
+            "--format: -I, --root, --param and --warnings are for a description",
+        ),
+        (
+            &["parse", "--format", "json", "--param", "a=1", &png],
+            "--format: -I, --root, --param and --warnings are for a description",
+        ),
+        (&["formats", "json"], "formats: it takes no argument"),
     ];
     for (args, message) in cases {
         let (code, out, err) = run(args);
@@ -590,6 +602,48 @@ fn a_name_that_is_not_text_is_a_file_or_an_error_and_never_a_crash() {
         let (found, out, err) = run_in(&dir, &args);
         assert_eq!((found, out.as_str()), (Some(code), ""), "{args:?}: {err}");
         assert!(err.starts_with("trame: "), "{args:?}: {err}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The command that the tests are built with carries a pack of formats only
+/// when `TRAME_FORMATS` named one: what it says is right either way.
+#[test]
+fn a_format_that_is_carried_needs_no_description() {
+    let formats = Formats::carried().unwrap().list();
+    let named = option_env!("TRAME_FORMATS").is_some_and(|name| !name.is_empty());
+    assert_eq!(!formats.is_empty(), named);
+    let (code, out, err) = run(&["formats"]);
+    assert_eq!(code, Some(0));
+    let line = |one: &Format| format!("{}\t{}\t{}\n", one.name, one.licence, one.source);
+    assert_eq!(out, formats.iter().map(line).collect::<String>());
+    assert_eq!(err.is_empty(), !formats.is_empty(), "{err}");
+
+    let dir = directory("format_carried", &[("a.json", r#"{"a": [1, true]}"#)]);
+    let said = "not a format that this program knows: ";
+    let how = "(`trame formats` lists them)";
+    let unknown = run_in(&dir, &["parse", "--format", "no/such", "a.json"]);
+    let expected = format!("trame: {said}no/such {how}\n");
+    assert_eq!(unknown, (Some(2), String::new(), expected));
+    let engines = [&[][..], &["--engine", "reference"], &["--engine", "tiered"]];
+    for engine in engines {
+        let json = |command| {
+            run_in(
+                &dir,
+                &[&[command, "--format", "json"], engine, &["a.json"]].concat(),
+            )
+        };
+        let (parsed, checked) = (json("parse"), json("check"));
+        if formats.iter().any(|one| one.name == "json") {
+            let data = "{\"a\":[1,true]}\n".to_string();
+            assert_eq!(parsed, (Some(0), data, String::new()));
+            let told = "a.json: ok, 16 of 16 bytes\n".to_string();
+            assert_eq!(checked, (Some(0), told, String::new()));
+        } else {
+            let expected = format!("trame: {said}json {how}\n");
+            assert_eq!(parsed, (Some(2), String::new(), expected));
+            assert_eq!(checked, parsed);
+        }
     }
     fs::remove_dir_all(dir).unwrap();
 }
