@@ -1730,6 +1730,7 @@ dependencies = [
  "parquet",
  "postcard",
  "serde",
+ "serde_json",
  "spdx",
  "trame-codec",
  "trame-core",

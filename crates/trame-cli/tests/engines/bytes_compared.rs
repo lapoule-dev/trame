@@ -249,7 +249,7 @@ fn the_engines_read_elements_of_no_byte_the_same() {
                 .collect();
             // A word is read up to its `.`: there is none without one.
             let ended = first.len() < word.len();
-            let expected = match (ended, first.len() == n.into(), n) {
+            let expected = match (ended, first.len() == usize::from(n), n) {
                 (false, ..) => None,
                 (true, true, _) => {
                     Some(format!(r#"{{"n":{n},"words":["{hex}"],"rest":"{rest}"}}"#))

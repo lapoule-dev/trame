@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(data, [0xd0, 15, 5]);
         data.clear();
         hybrid::<u8>(&[], 3, &mut data);
-        assert_eq!(data, []);
+        assert_eq!(data, [0; 0]);
     }
 
     /// Whatever the encoding, the values between two places are read as they

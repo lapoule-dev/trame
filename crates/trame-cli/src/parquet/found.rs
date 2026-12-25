@@ -7,7 +7,7 @@ use super::source::Source;
 use super::thrift::{self, bad};
 use super::told::Told;
 use super::tree::{Struct, Tree};
-use super::write::Settings;
+use super::write::{Settings, WRITER};
 use super::{Error, footer};
 
 const CODECS: [Codec; 6] = [
@@ -226,7 +226,9 @@ impl Settings {
                 );
             }
         }
-        if let Some(Tree::Binary(writer)) = footer.get(6) {
+        if let Some(Tree::Binary(writer)) = footer.get(6)
+            && writer != WRITER.as_bytes()
+        {
             let writer = String::from_utf8_lossy(writer);
             told.tell(
                 None,

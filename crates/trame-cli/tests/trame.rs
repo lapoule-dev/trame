@@ -380,8 +380,10 @@ fn arguments_that_make_no_command_are_refused() {
             "--set is for write",
         ),
         (
-            &["write", "--format", "parquet", "--set", "a=1", &png],
-            "--format parquet: it is not written",
+            &[
+                "write", "--format", "parquet", "--set", "a=1", "--column", "a", &png,
+            ],
+            "write: --column, --column-index and --row-group are for parse and check",
         ),
         (&["parse", "--from", "-", &format], "--from is for write"),
         (

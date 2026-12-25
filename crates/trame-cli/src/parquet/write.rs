@@ -13,7 +13,7 @@ use super::values::Values;
 use super::{Column, Error, MOST_VALUES, RowGroup, Selection, extract};
 
 /// What wrote a file, as its footer says it.
-const WRITER: &str = concat!("trame version ", env!("CARGO_PKG_VERSION"));
+pub const WRITER: &str = concat!("trame version ", env!("CARGO_PKG_VERSION"));
 
 pub const MAGIC: &[u8; 4] = b"PAR1";
 
