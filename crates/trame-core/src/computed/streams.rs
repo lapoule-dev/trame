@@ -36,8 +36,10 @@
 //!   own. Asking for it in the `pos` of an instance is not in the middle:
 //!   the stream has not moved yet;
 //! - where an instance that has no position takes bytes of a stream, it
-//!   moves the stream when it is asked for: where the stream stands is
-//!   refused in every structure that is read in it;
+//!   moves the stream when it is asked for. Those of the structure itself
+//!   are found where they were read, between two of its fields: where the
+//!   stream stands is known before a field when none of them starts there.
+//!   It is refused in every other structure that is read in the stream;
 //! - an instance that may be asked for at another time is refused: by what
 //!   names the element just read (`_`), by the cases of a choice or one of
 //!   several valid values, by an instance read at a position that a
@@ -476,18 +478,59 @@ impl<'a, S: Source> Values<'a, S> {
             naming: &naming,
             inside: naming.keys().any(through),
             nested: 0,
+            moves: &self.moves(spans, at)?,
         };
-        self.walk(spans, look, at, self.enters(spans, at)?)
+        let walked = self.walk(spans, look, at, self.enters(spans, at)?)?;
+        // One that starts there may have been asked for before.
+        let (Walked::Read(stand) | Walked::Asked(stand)) = walked;
+        look.at_rest(stand)?;
+        Ok(walked)
+    }
+
+    /// Where each instance with no position of a structure started that took
+    /// bytes, and where it left the stream. All must be known.
+    fn moves(&self, spans: &Spans, at: At) -> Result<Vec<(u64, Stand)>, EvalError> {
+        let ty = self.structure(at).ty;
+        if !self.sizes().is_moved(ty) {
+            return Ok(Vec::new());
+        }
+        let by = self.sizes().moved_by(ty);
+        let by = by.filter(|_| !self.sizes().has_bits());
+        let described = self.ty(ty);
+        let one = |index: usize| {
+            let place = described.seq.len() + index;
+            let InstanceBody::Read { attr, .. } = &described.instances[index].body else {
+                return Err(asked_when("pos"));
+            };
+            let found = self
+                .source
+                .member(at, &name_of(described, place), Some(index))?;
+            let Some(found) = found.filter(|_| attr.repeat.is_none()) else {
+                return Err(asked_when("pos"));
+            };
+            let held = Holding {
+                by: at,
+                attr,
+                place,
+                index: None,
+            };
+            let start = start_of(spans, found, attr);
+            let start = start.ok_or_else(|| asked_when("pos"))?;
+            // With no bits of a byte left, this is known of a structure too.
+            Ok((start, self.past(spans, found, held)?))
+        };
+        let by = by.ok_or_else(|| asked_when("pos"))?;
+        let all: Result<Vec<_>, _> = by.into_iter().map(one).collect();
+        Ok(all?
+            .into_iter()
+            .filter(|(start, end)| *start != end.at)
+            .collect())
     }
 
     /// Goes along the sequence of a structure, from where its stream stands
     /// before it, until something in it asks for what is looked for.
     fn walk(&self, spans: &Spans, look: Look, at: At, start: Stand) -> Result<Walked, EvalError> {
-        let ty = self.structure(at).ty;
-        if self.sizes().is_moved(ty) {
-            return Err(asked_when("pos"));
-        }
-        let ty = self.ty(ty);
+        let ty = self.ty(self.structure(at).ty);
         let place = |index: Option<usize>, stand: Stand| Place {
             within: at,
             field: None,
@@ -576,7 +619,11 @@ impl<'a, S: Source> Values<'a, S> {
                 if !number && self.any_asks(&size, look, place(index, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
-                // Every field starts where the one before it ended.
+                // Every field starts where the one before it ended, or where
+                // what was asked for in between did.
+                if follows {
+                    stand = look.passes(stand, start_of(spans, element, attr));
+                }
                 let goes_on = stand.bits_left && self.goes_on(spans, element, held)?;
                 let after = stand.at - u64::from(goes_on);
                 if follows && start_of(spans, element, attr) != Some(after) {
@@ -657,6 +704,9 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// Whether working one of these expressions out asks for an item.
     fn any_asks(&self, exprs: &[&'a Expr], look: Look, from: Place) -> Result<bool, EvalError> {
+        if let (When::Read(stand), false) = (from.when, exprs.is_empty()) {
+            look.at_rest(stand)?;
+        }
         for expr in exprs {
             self.looked_for.borrow_mut().push(look.item);
             let value = self.work_out(expr, from);
@@ -749,6 +799,32 @@ struct Look<'l> {
     inside: bool,
     /// How many structures the one that is walked along is inside of.
     nested: usize,
+    /// Where each instance with no position of the structure started, and
+    /// where it left the stream ([`Values::moves`]).
+    moves: &'l [(u64, Stand)],
+}
+
+impl Look<'_> {
+    /// Whether nothing moved the stream from here before a field did.
+    fn at_rest(&self, stand: Stand) -> Result<(), EvalError> {
+        match self.moves.iter().any(|(start, _)| *start == stand.at) {
+            true => Err(asked_when("pos")),
+            false => Ok(()),
+        }
+    }
+
+    /// Where the stream stands after the instances that were read from here
+    /// on, one after the other, up to where a field starts.
+    fn passes(&self, mut stand: Stand, field: Option<u64>) -> Stand {
+        for _ in self.moves {
+            let next = self.moves.iter().find(|(start, _)| *start == stand.at);
+            match next.filter(|_| field != Some(stand.at)) {
+                Some((_, end)) => stand = *end,
+                None => break,
+            }
+        }
+        stand
+    }
 }
 
 /// Where a stream stands after a walk along what was read from it: where

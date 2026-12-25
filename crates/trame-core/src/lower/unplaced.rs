@@ -570,7 +570,7 @@ impl<'a> Lowerer<'a> {
         else {
             return None;
         };
-        let own = self.other_stream(scope.ty, io.as_ref()).is_none();
+        let own = self.other_stream(scope.ty, (None, io.as_ref())).is_none();
         if !own || self.stands_somewhere(scope.ty, attr) != Some(TAKES) {
             return None;
         }
@@ -800,7 +800,7 @@ impl<'a> Lowerer<'a> {
                 for &(reader, place) in shared {
                     steps += 1;
                     let said = self.attr_at(reader, place).parent.is_some();
-                    let named = self.reads_elsewhere(reader, place);
+                    let named = self.stream_named_by(reader, place).is_some();
                     if named || said && *name == "_parent" {
                         return None;
                     }
@@ -818,17 +818,6 @@ impl<'a> Lowerer<'a> {
             level = next;
         }
         Some(true)
-    }
-
-    /// Whether what a field reads is read in a stream that `io` names.
-    pub(super) fn reads_elsewhere(&self, ty: usize, place: usize) -> bool {
-        let described = self.nodes[ty].ty;
-        let instance = place.checked_sub(described.seq.len());
-        let io = instance.and_then(|index| match &described.instances[index].body {
-            InstanceBody::Read { io, .. } => io.as_ref(),
-            InstanceBody::Value { .. } => None,
-        });
-        self.other_stream(ty, io).is_some()
     }
 
     /// Whether the stream was moved by an instance with no position when an
@@ -988,7 +977,7 @@ impl<'a> Lowerer<'a> {
                 io,
                 attr,
             } => {
-                let own = self.other_stream(ty, io.as_ref()).is_none();
+                let own = self.other_stream(ty, (None, io.as_ref())).is_none();
                 own && self.stands_somewhere(ty, attr) == Some(TAKES)
             }
             _ => false,
@@ -1114,6 +1103,10 @@ impl<'a> Lowerer<'a> {
         let refused = refused.or(known.values().find_map(|stands| stands.err()));
         let asked = known.keys().copied().collect();
         let turns = self.after_in_turn(ty, &after, asked, asks);
+        let refused = refused.or_else(|| {
+            let bits = self.goes_on_in_a_byte(ty, &turns.read, by_run, asks);
+            bits.then_some(IN_A_BYTE)
+        });
         let unsure = |(index, _): &&(usize, _)| turns.starts.get(index) == Some(&Stood::Unsure);
         let refused = refused.or_else(|| {
             let any = after.iter().find(unsure);
@@ -1337,6 +1330,20 @@ impl<'a> Lowerer<'a> {
         self.closes(ty, self.attr_at(ty, self.nodes[ty].ty.seq.len() + index))
     }
 
+    /// Whether one of these, read after the sequence in this order, may go on
+    /// from bits that are left of a byte: those of the sequence, or of the
+    /// one before it. With `by_run`, any may have been read before.
+    fn goes_on_in_a_byte(&self, ty: usize, order: &[usize], by_run: bool, asks: &Asks<'a>) -> bool {
+        let shares = asks.shared.contains_key(&ty) && self.has_bits() && !self.starts_whole(ty);
+        let ended = shares || self.ends_inside_a_byte(ty);
+        let mut inside = ended;
+        order.iter().any(|&index| {
+            let goes_on = inside && !self.instance_closes(ty, index);
+            inside = self.ends_in_a_byte(ty, index) || by_run && ended;
+            goes_on
+        })
+    }
+
     /// Why these instances are not read after the sequence, one after the
     /// other.
     fn not_after(
@@ -1360,15 +1367,6 @@ impl<'a> Lowerer<'a> {
             .any(|(index, _)| self.is_moved_before(ty, *index, asks))
         {
             return Some(ELSEWHERE);
-        }
-        // Whether bits are left where each starts.
-        let shares = !holders.is_empty() && self.has_bits() && !self.starts_whole(ty);
-        let mut inside = shares || self.ends_inside_a_byte(ty);
-        for (index, _) in after {
-            if inside && !self.instance_closes(ty, *index) {
-                return Some(IN_A_BYTE);
-            }
-            inside = self.ends_in_a_byte(ty, *index);
         }
         let asked = |(_, asker): &(usize, Asker)| !matches!(asker, Asker::Value(_));
         // Those that the instances of the type ask for are gone through
@@ -1576,6 +1574,8 @@ impl<'a> Lowerer<'a> {
 #[derive(Default)]
 pub(super) struct Moved {
     types: HashSet<usize>,
+    /// Those that read one of these in their stream.
+    around: HashSet<usize>,
     /// One names the stream of another structure: any may be.
     any: bool,
 }
@@ -1583,6 +1583,11 @@ pub(super) struct Moved {
 impl Moved {
     pub(super) fn has(&self, ty: usize) -> bool {
         self.any || self.types.contains(&ty)
+    }
+
+    /// Whether it may be by what the type reads, or from elsewhere.
+    pub(super) fn below(&self, ty: usize) -> bool {
+        self.any || self.around.contains(&ty)
     }
 }
 
@@ -1599,9 +1604,9 @@ impl Lowerer<'_> {
             let mut instances = self.nodes[ty].ty.instances.iter();
             instances.any(|one| self.moves_another(ty, one))
         });
-        let mut types = HashSet::new();
+        let (mut types, mut around) = (HashSet::new(), HashSet::new());
         if left.is_empty() || any {
-            return Moved { types, any };
+            return Moved { types, around, any };
         }
         let mut readers = vec![Vec::new(); self.nodes.len()];
         for reader in all {
@@ -1612,9 +1617,10 @@ impl Lowerer<'_> {
         while let Some(ty) = left.pop() {
             if types.insert(ty) {
                 left.extend(&readers[ty]);
+                around.extend(&readers[ty]);
             }
         }
-        Moved { types, any }
+        Moved { types, around, any }
     }
 
     /// Whether an instance takes bytes where the stream that its `io` names
@@ -1626,7 +1632,7 @@ impl Lowerer<'_> {
                 io,
                 attr,
             } => {
-                self.other_stream(ty, io.as_ref()).is_some()
+                self.other_stream(ty, (None, io.as_ref())).is_some()
                     && self.stands_somewhere(ty, attr) == Some(TAKES)
             }
             _ => false,

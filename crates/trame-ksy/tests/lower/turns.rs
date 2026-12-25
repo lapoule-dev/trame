@@ -150,3 +150,27 @@ fn who_asks_first_is_looked_for_through_so_many() {
         &format!("{far} => t/a <- t/y: {MOVED}, {refused}, t/y <- t/y: {MOVED}"),
     );
 }
+
+#[test]
+fn bits_that_are_left_go_to_what_is_read_next() {
+    const BITS: &str = "instance/with no position, before or after part of a byte";
+    let left = |names: &[&str]| {
+        let one = |name: &&str| format!("t/{name} <- t/{name}: {BITS}");
+        names.iter().map(one).collect::<Vec<_>>().join(", ")
+    };
+    unreads(
+        "{meta: {id: t, bit-endian: be}, seq: [{id: z, type: u1}, {id: c, type: b$, u: {type: u1}, x: {type: b5}}}",
+        &format!(
+            "
+        3}}], instances: {{v: {{value: x}} => {ux}
+        3}}], instances: {{v: {{value: u}} => all read
+        3}}], instances: {{w: {{type: u1}} => all read
+        8}}], instances: {{v: {{value: x}} => all read
+        8}}], instances: {{v: {{value: x}}, y: {{type: u1}} => all read
+        8}}], instances: {{v: {{value: x}}, y: {{type: b8}} => {uxy}
+        ",
+            ux = left(&["u", "x"]),
+            uxy = left(&["u", "x", "y"]),
+        ),
+    );
+}

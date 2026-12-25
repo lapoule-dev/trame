@@ -106,6 +106,13 @@ impl<'a> Sizes<'a> {
         self.moved.get_or_init(|| self.lowerer.moved()).has(ty)
     }
 
+    /// The instances with no position of a type that move its stream, when
+    /// nothing else that is read there does.
+    pub(crate) fn moved_by(&self, ty: usize) -> Option<Vec<usize>> {
+        let moved = self.moved.get_or_init(|| self.lowerer.moved());
+        (!moved.below(ty)).then(|| self.lowerer.that_take(ty))
+    }
+
     /// Whether a type of the library reads bit fields.
     pub(crate) fn has_bits(&self) -> bool {
         *self.bits.get_or_init(|| self.lowerer.has_bits())

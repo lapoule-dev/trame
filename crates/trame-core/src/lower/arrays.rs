@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use crate::expr::{BinOp, Expr};
-use crate::model::{Attr, Endian, InstanceBody, Repeat, What};
+use crate::model::{Attr, Endian, Repeat, What};
 use crate::plan::build::{ahead, at, num, set, slot, times};
 use crate::plan::{Num, Op};
 
@@ -795,13 +795,10 @@ impl<'a> Lowerer<'a> {
             missed: false,
         };
         // The stream an instance is read in, as it is named here.
-        let ty = self.nodes[array.owner].ty;
-        let instance = array.field.checked_sub(ty.seq.len());
-        let io = instance.and_then(|index| match &ty.instances[index].body {
-            InstanceBody::Read { io, .. } => self.other_stream(array.owner, io.as_ref()),
-            InstanceBody::Value { .. } => None,
-        });
-        let io = match (io, &array.of) {
+        let instance = array
+            .field
+            .checked_sub(self.nodes[array.owner].ty.seq.len());
+        let io = match (self.stream_named_by(array.owner, array.field), &array.of) {
             (Some(io), Some(of)) => match self.rebased(scope, array.owner, of, io) {
                 Some(io) => Some(io),
                 None => {

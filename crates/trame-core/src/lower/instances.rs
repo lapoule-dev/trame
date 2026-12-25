@@ -11,7 +11,6 @@ use crate::plan::{Case, Num, NumOp, Op};
 use super::divisions::{divides, under};
 use super::fields::nothing;
 use super::once::{either, kept_once};
-use super::paths::chain;
 use super::reached::{UNSETTLED, asks_for_one, known_as};
 use super::refusals::EITHER_THERE;
 use super::scope::{It, Scope};
@@ -456,7 +455,7 @@ impl Lowerer<'_> {
         turn: Option<Away>,
     ) -> Option<Away> {
         let plain = io.and_then(|io| self.uncast(scope.ty, io));
-        let io = self.other_stream(scope.ty, plain.as_ref().or(io));
+        let io = self.other_stream(scope.ty, (pos, plain.as_ref().or(io)));
         let Some(pos) = pos else {
             let stream = match io {
                 Some(io) => Some(self.named_stream(scope, io)?),
@@ -486,17 +485,6 @@ impl Lowerer<'_> {
             good,
             stream: Some(start.clone()),
             ..Away::at(from(start.clone()), start + size)
-        })
-    }
-
-    /// The stream an instance names, when it is not that of its type.
-    pub(super) fn other_stream<'e>(&self, ty: usize, io: Option<&'e Expr>) -> Option<&'e Expr> {
-        // The stream of the first type is its own.
-        let root = self.nodes[ty].parent.is_none();
-        io.filter(|io| match chain(io).as_deref() {
-            Some(["_io"]) => false,
-            Some(["_root", "_io"]) => !root,
-            _ => true,
         })
     }
 
@@ -620,6 +608,11 @@ impl Lowerer<'_> {
             return self.bad(scope, construct);
         }
         scope.expanding.push(id.to_string());
+        // The condition is worked out first: what it asks for is read, or
+        // is kept, from where the stream stands.
+        if let Some(cond) = cond.filter(|cond| self.asks_in_turn(scope.ty, cond)) {
+            self.num(scope, cond);
+        }
         let mark = scope.mark();
         let mut value = match cond {
             Some(_) if !scope.perhaps => self.perhaps(scope, |this, scope| this.num(scope, value)),

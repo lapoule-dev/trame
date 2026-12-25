@@ -234,7 +234,7 @@ impl Lowerer<'_> {
             return;
         }
         let InstanceBody::Read {
-            pos: Some(_),
+            pos: pos @ Some(_),
             io,
             attr,
         } = &ty.instances[index].body
@@ -244,7 +244,8 @@ impl Lowerer<'_> {
         };
         let begun = scope.taken != Num::Const(0);
         let known = self.asked_in_a_byte(scope.key).contains(&index);
-        let another = self.other_stream(scope.ty, io.as_ref()).is_some();
+        let another = self.other_stream(scope.ty, (pos.as_ref(), io.as_ref()));
+        let another = another.is_some();
         if !(begun || known) || before && another {
             return;
         }

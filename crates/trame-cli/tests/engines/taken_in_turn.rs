@@ -3,19 +3,7 @@
 //! and each of these is read where the stream stands by then. The values are
 //! those of Kaitai's reader in Python.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::reads;
 
 #[test]
 fn each_starts_where_the_last_one_asked_for_ended() {
@@ -162,6 +150,19 @@ fn what_is_computed_inside_asks_for_the_first() {
         seq: [{id: f0, type: p0, size: 1}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: a, type: u1}], instances: {w: {value: "a == 1 ? _parent.s : 0"}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"f0":{"a":2,"w":0},"s":3,"f1":1}
         seq: [{id: l, type: p0, size: 1, repeat: expr, repeat-expr: 2}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: a, type: u1}], instances: {w: {value: "a == 1 ? _parent.s : 0"}}}} => 02 01 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"l":[{"a":2,"w":0},{"a":1,"w":1}],"s":1,"f1":0}
         seq: [{id: x, type: p}], instances: {w: {type: u1}, u: {type: u1}}, types: {p: {seq: [{id: a, type: u1}], instances: {k: {value: _parent.w}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"x":{"a":2,"k":3},"w":3,"u":1}
+        "#,
+    );
+}
+
+#[test]
+fn the_bits_left_go_to_the_one_that_is_read_next() {
+    // The bits that are left of a byte go to the one that is read next, and
+    // not to the one that is written first.
+    reads(
+        r#"
+        seq: [{id: z, type: u1}, {id: c, type: b3}], instances: {v: {value: u}, x: {type: b5}, u: {type: u1}} => 03 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":3,"c":2,"v":5,"x":0,"u":5}
+        seq: [{id: z, type: u1}, {id: c, type: b8}], instances: {v: {value: x}, y: {type: u1}, u: {type: u1}, x: {type: b5}} => 03 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":3,"c":68,"v":0,"y":1,"u":2,"x":0}
+        seq: [{id: z, type: u1}, {id: c, type: b3}], instances: {v: {value: u}, x: {type: b5}, k: {pos: x, type: u1}, u: {type: u1}} => 03 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":3,"c":2,"v":5,"x":0,"k":3,"u":5}
         "#,
     );
 }

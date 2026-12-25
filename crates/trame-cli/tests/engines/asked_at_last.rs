@@ -3,19 +3,8 @@
 //! whoever writes the data asks for them. The values are those of its reader
 //! in Python.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::{read, reads};
+use trame_testing::tables::bytes;
 
 #[test]
 fn what_nothing_asks_for_stands_where_the_stream_does_at_last() {

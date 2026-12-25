@@ -2,19 +2,7 @@
 //! structure around goes on being read, and is where it is when the type asks.
 //! The values are those of Kaitai's reader in Python.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::reads;
 
 #[test]
 fn the_stream_of_the_structure_around_is_where_it_is_when_it_is_asked_for() {

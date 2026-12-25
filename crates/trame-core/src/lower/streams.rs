@@ -172,12 +172,6 @@ impl Lowerer<'_> {
         let Some(again) = scope.again.as_ref() else {
             return false;
         };
-        let ty = self.nodes[again.owner].ty;
-        let instance = again.field.checked_sub(ty.seq.len());
-        let io = instance.and_then(|index| match &ty.instances[index].body {
-            InstanceBody::Read { io, .. } => io.as_ref(),
-            InstanceBody::Value { .. } => None,
-        });
-        self.other_stream(again.owner, io).is_some()
+        self.stream_named_by(again.owner, again.field).is_some()
     }
 }
