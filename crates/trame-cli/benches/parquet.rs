@@ -1,9 +1,9 @@
 //! What is selected of a Parquet file, from its bytes in memory to typed
-//! values in memory, by trame-parquet and by the `parquet` crate, on one
+//! values in memory, by trame and by the `parquet` crate, on one
 //! thread.
 //!
 //! ```sh
-//! cargo bench -p trame-parquet --bench extract
+//! cargo bench -p trame-cli --bench parquet
 //! ```
 //!
 //! The files are made from a fixed seed: 10 columns of mixed types, some
@@ -13,14 +13,14 @@
 //!
 //! The two do not do quite the same:
 //! - values: both give for each column the values that are there, and apart
-//!   which rows have one. trame-parquet copies the strings end to end, and
+//!   which rows have one. trame copies the strings end to end, and
 //!   checks that they are UTF-8; those of the `parquet` crate are slices of
 //!   the pages, not checked.
 //! - checksums: neither checks those of the pages (the crate does with its
 //!   feature `crc`, which is not on).
-//! - Zstandard: trame-parquet decodes with `ruzstd` (Rust), the crate with
+//! - Zstandard: trame decodes with `ruzstd` (Rust), the crate with
 //!   the C library. Both decode Snappy with `snap`.
-//! - the parser of trame-parquet is made once for the process, outside the
+//! - the parser of trame is made once for the process, outside the
 //!   time. Both read the footer in the time.
 //!
 //! `TRAME_BENCH_MS` and `TRAME_BENCH_SAMPLES` set the samples.
@@ -36,7 +36,7 @@ use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
-use trame_parquet::{Column, RowGroup, Selection, Values, extract};
+use trame_cli::parquet::{Column, RowGroup, Selection, Values, extract};
 
 #[allow(dead_code)]
 #[path = "../../trame-jit/benches/timer/mod.rs"]
@@ -220,7 +220,7 @@ fn theirs(file: &Bytes, selection: &Selection) -> Vec<Vec<Read>> {
         .collect()
 }
 
-/// Whether the values of the crate are those that trame-parquet gives, and
+/// Whether the values of the crate are those that trame gives, and
 /// for the same rows.
 fn same(column: &Column, read: &Read) -> bool {
     let rows = |levels: &[i16]| match &column.present {
@@ -285,7 +285,7 @@ fn main() {
     ];
     println!(
         "{:<12} {:<27} {:>14} {:>14} {:>9}",
-        "compression", "selection", "trame-parquet", "parquet", "ratio"
+        "compression", "selection", "trame", "parquet", "ratio"
     );
     for (name, compression) in [
         ("none", Compression::UNCOMPRESSED),

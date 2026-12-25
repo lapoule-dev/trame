@@ -25,7 +25,7 @@ use trame_ksy::check::check_from;
 
 use super::licences::{self, Licences};
 use super::{Format, HASH, Index, Slice, VERSION};
-use crate::{Error, batch, not_given, plans};
+use crate::{Error, batch, not_given, parquet, plans};
 
 /// How the licences start that are left out.
 const GNU: [&str; 4] = ["GPL", "LGPL", "AGPL", "GFDL"];
@@ -64,13 +64,24 @@ pub struct Made {
     pub left_out: LeftOut,
 }
 
-/// The pack of every description in these directories, and of the syntaxes.
+/// The pack of every description in these directories, of the syntaxes, and
+/// of what the metadata of Parquet are written in.
 ///
 /// It is an error when a directory cannot be read, and when two formats have
 /// one name.
 pub fn make(from: &[Directory]) -> Result<Made, String> {
     let (mut sources, mut left_out) = read(from)?;
+    // The program reads that format by itself, further than a description
+    // that gives the footer as bytes.
+    sources.retain(|one| {
+        one.name != parquet::NAME || {
+            let why = "trame reads this format without a description";
+            left_out.push((one.name.clone(), why.into()));
+            false
+        }
+    });
     sources.extend(syntaxes());
+    sources.push(ours(parquet::METADATA, parquet::metadata()));
     let made = pack(sources)?;
     left_out.extend(made.left_out);
     left_out.sort();
@@ -114,13 +125,18 @@ pub fn syntaxes() -> [Source; 3] {
         ("yaml", known::yaml()),
         ("lines", known::lines()),
     ];
-    each.map(|(name, library)| Source {
+    each.map(|(name, library)| ours(name, library))
+}
+
+/// A format of this repository.
+fn ours(name: &str, library: Library) -> Source {
+    Source {
         name: name.into(),
         licence: env!("CARGO_PKG_LICENSE").into(),
         notices: vec![OURS.lines().nth(2).unwrap_or_default().into()],
         source: env!("CARGO_PKG_REPOSITORY").into(),
         library,
-    })
+    }
 }
 
 /// The pack of these formats, and why those that are not in it are not.

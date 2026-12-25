@@ -88,6 +88,7 @@
 pub mod batch;
 pub mod formats;
 mod marks;
+pub mod parquet;
 mod told;
 mod types;
 mod why;

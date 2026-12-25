@@ -23,12 +23,20 @@ Readings of the decision of
   the first type, given when the file is parsed. That makes the
   parameters of the first type part of trame, not of the extractor.
 
-As built (2026-12-25), to confirm. `crates/trame-parquet` is a library and
-a command:
+Decision of the maintainer (2026-12-25): the reader of Parquet is
+`trame parse` itself, with the options of Parquet, and no command of its own.
+What it prints is in the README.
 
 ```sh
-trame-parquet FILE [--column NAME] [--column-index N] [--row-group N]
+trame parse --format parquet [--column NAME] [--column-index N] [--row-group N] FILE...
 ```
+
+As built (2026-12-25), to confirm. It is a module of `crates/trame-cli`,
+`parquet`, which the library gives too. Parquet is among the known formats of
+every build, in place of `formats/parquet.ksy`, which gives its footer as
+bytes; the machine code for its metadata is in the pack of a build that
+has one, under the name `parquet/thrift_compact`, and is made at the start
+otherwise: a small file takes 2 ms for the whole process against 12.
 
 - Trame reads the metadata: `thrift_compact.ksy` describes a structure of
   the compact protocol of Thrift, which is what the footer and the header of
@@ -45,6 +53,8 @@ trame-parquet FILE [--column NAME] [--column-index N] [--row-group N]
   nothing else.
 - Pages are decompressed by `trame-codec`, which now has Snappy (`snap`),
   and their values are read in Rust into one array for each column.
+- One line for each file, `{"row_groups":[...]}`, as for any other format. The
+  options are refused with another format, and `--engine` with this one.
 - A row group is told by its position. A name and an index given together
   must be those of the same column.
 

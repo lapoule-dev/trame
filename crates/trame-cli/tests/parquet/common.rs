@@ -1,8 +1,5 @@
 //! Files written by the `parquet` crate, and what it reads of them.
 
-// Each test program uses some of them.
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -14,7 +11,7 @@ use parquet::file::properties::{WriterProperties, WriterPropertiesPtr, WriterVer
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::types::{ColumnPath, Type, TypePtr};
-use trame_parquet::Selection;
+use trame_cli::parquet::Selection;
 use trame_testing::drawn::Choices;
 
 /// A value that owns what it holds.
@@ -31,9 +28,9 @@ pub enum Value {
     Text(String),
 }
 
-impl From<trame_parquet::Value<'_>> for Value {
-    fn from(value: trame_parquet::Value) -> Value {
-        use trame_parquet::Value as Read;
+impl From<trame_cli::parquet::Value<'_>> for Value {
+    fn from(value: trame_cli::parquet::Value) -> Value {
+        use trame_cli::parquet::Value as Read;
         match value {
             Read::Null => Value::Null,
             Read::Boolean(value) => Value::Boolean(value),
@@ -63,8 +60,11 @@ pub struct RowGroup {
 }
 
 /// What this crate reads of a file, row by row.
-pub fn extract(file: &[u8], selection: &Selection) -> Result<Vec<RowGroup>, trame_parquet::Error> {
-    let groups = trame_parquet::extract(file, selection)?.into_iter();
+pub fn extract(
+    file: &[u8],
+    selection: &Selection,
+) -> Result<Vec<RowGroup>, trame_cli::parquet::Error> {
+    let groups = trame_cli::parquet::extract(file, selection)?.into_iter();
     let groups = groups.map(|group| RowGroup {
         index: group.index,
         columns: (group.columns.iter())

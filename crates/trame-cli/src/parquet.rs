@@ -1,8 +1,8 @@
-//! A selective reader of Parquet, as a demonstration of trame.
+//! A selective reader of Parquet: what `trame parse --format parquet` runs.
 //!
 //! The metadata of a Parquet file are structures of Thrift. The parser that
 //! trame makes from `thrift_compact.ksy`, compiled, reads them: the footer,
-//! then the header of each page. This crate finds there the chunks that are
+//! then the header of each page. The rest is written here: it finds there the chunks that are
 //! selected, reads them and no other, decompresses their pages with
 //! `trame-codec`, and gives each column as one array of its type.
 //!
@@ -10,8 +10,6 @@
 //! compression, Snappy, gzip and Zstandard, every physical type, with
 //! nulls. Refused by name: every other encoding and codec, a repeated
 //! column, encryption, and a chunk kept in another file.
-
-#![forbid(unsafe_code)]
 
 mod chunk;
 mod schema;
@@ -21,14 +19,29 @@ mod values;
 
 use std::fmt;
 
-use trame_cli::{Event, Kind};
 use trame_core::contents::Json;
+use trame_core::model::Library;
+
+use crate::{Event, Kind};
 
 pub use source::Source;
 pub use values::{Value, Values};
 
 use schema::Leaf;
 use thrift::{Fields, bad, int, list};
+
+/// The name of the format.
+pub const NAME: &str = "parquet";
+
+/// The name, in a pack of formats, of what its metadata are written in: a
+/// structure of the compact protocol of Thrift.
+pub const METADATA: &str = "parquet/thrift_compact";
+
+/// The description of [`METADATA`].
+pub fn metadata() -> Library {
+    let description = trame_ksy::import::import(include_str!("parquet/thrift_compact.ksy"));
+    Library::alone(description.expect("the description beside this file"))
+}
 
 /// The most values a chunk may hold.
 const MOST_VALUES: usize = 1 << 26;
@@ -187,26 +200,36 @@ fn wanted(leaves: &[Leaf], selection: &Selection) -> Result<Vec<usize>, Error> {
     Ok(wanted)
 }
 
-/// A row group as one line of JSON.
-pub fn to_json(group: &RowGroup) -> String {
+/// What is selected of a file as one line of JSON.
+pub fn to_json(groups: &[RowGroup]) -> String {
     let mut json = Json::default();
-    let mut tell = |event| json.write(event);
+    let tell = &mut json;
+    tell.write(Event::Map);
+    tell.write(Event::Key(Kind::Str("row_groups")));
+    tell.write(Event::List);
+    groups.iter().for_each(|group| write_group(group, tell));
+    tell.write(Event::Close);
+    tell.write(Event::Close);
+    json.finish()
+}
+
+fn write_group(group: &RowGroup, tell: &mut Json) {
     let number = |n: usize| Event::Value(Kind::Int(n as i128));
-    tell(Event::Map);
-    tell(Event::Key(Kind::Str("row_group")));
-    tell(number(group.index));
-    tell(Event::Key(Kind::Str("columns")));
-    tell(Event::List);
+    tell.write(Event::Map);
+    tell.write(Event::Key(Kind::Str("index")));
+    tell.write(number(group.index));
+    tell.write(Event::Key(Kind::Str("columns")));
+    tell.write(Event::List);
     for column in &group.columns {
-        tell(Event::Map);
-        tell(Event::Key(Kind::Str("index")));
-        tell(number(column.index));
-        tell(Event::Key(Kind::Str("name")));
-        tell(Event::Value(Kind::Str(&column.name)));
-        tell(Event::Key(Kind::Str("values")));
-        tell(Event::List);
+        tell.write(Event::Map);
+        tell.write(Event::Key(Kind::Str("index")));
+        tell.write(number(column.index));
+        tell.write(Event::Key(Kind::Str("name")));
+        tell.write(Event::Value(Kind::Str(&column.name)));
+        tell.write(Event::Key(Kind::Str("values")));
+        tell.write(Event::List);
         for value in column.rows() {
-            tell(Event::Value(match value {
+            tell.write(Event::Value(match value {
                 Value::Null => Kind::Null,
                 Value::Boolean(value) => Kind::Bool(value),
                 Value::Int32(value) => Kind::Int(value.into()),
@@ -218,10 +241,9 @@ pub fn to_json(group: &RowGroup) -> String {
                 Value::Text(value) => Kind::Str(value),
             }));
         }
-        tell(Event::Close);
-        tell(Event::Close);
+        tell.write(Event::Close);
+        tell.write(Event::Close);
     }
-    tell(Event::Close);
-    tell(Event::Close);
-    json.finish()
+    tell.write(Event::Close);
+    tell.write(Event::Close);
 }

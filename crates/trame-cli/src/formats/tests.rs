@@ -148,7 +148,7 @@ fn a_directory_gives_what_may_be_carried_and_reads_by_itself() {
     let formats = formats(&made);
     let list: Vec<[&str; 3]> = (formats.list().iter())
         .map(|one| [&one.name[..], &one.licence, &one.source])
-        .filter(|[name, ..]| !["json", "lines", "yaml"].contains(name))
+        .filter(|[name, ..]| !["json", "lines", "parquet/thrift_compact", "yaml"].contains(name))
         .collect();
     let expected = [
         ["in/absolute", "MIT", "https://example.org/in/absolute.ksy"],
@@ -225,7 +225,7 @@ fn the_texts_of_the_licences_go_with_the_formats() {
     let under: Vec<(&str, String)> = (found.licences.iter())
         .map(|one| (&one.name[..], one.formats.join(" ")))
         .collect();
-    let mine = "json lines yaml";
+    let mine = "json lines parquet/thrift_compact yaml";
     let expected = [
         ("Apache-2.0", "c".to_string()),
         ("CC0-1.0", "b".into()),
@@ -280,6 +280,12 @@ fn two_formats_have_two_names() {
     assert_eq!(why, "two formats have the name a");
     let why = made("formats_twice", &[("json.ksy", NUMBER)]).unwrap_err();
     assert_eq!(why, "two formats have the name json");
+    // One that needs no pack.
+    let one = made("formats_known", &[("parquet.ksy", NUMBER)]).unwrap();
+    let why = "trame reads this format without a description";
+    assert_eq!(one.left_out, [("parquet".into(), why.into())]);
+    let formats = Formats::of(one.bytes.leak()).unwrap();
+    assert!(formats.list().iter().all(|one| one.name != "parquet"));
 }
 
 #[test]

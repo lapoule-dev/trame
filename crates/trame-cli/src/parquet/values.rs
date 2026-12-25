@@ -1,7 +1,7 @@
 //! The values of a column, as they stand in memory.
 
-use crate::Error;
-use crate::thrift::bad;
+use super::Error;
+use super::thrift::bad;
 
 /// The most bytes that the values of a chunk may be, all together: a few
 /// bytes of indices can stand for a long value many times.
