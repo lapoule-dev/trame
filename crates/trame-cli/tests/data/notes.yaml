@@ -1,0 +1,5 @@
+name: trame
+tags:
+- rust
+- binary
+stable: true
