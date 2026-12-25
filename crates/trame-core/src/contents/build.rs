@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{Contents, Held, Item, Node};
+use super::{Column, Contents, Held, Item, Node};
 use crate::found::{self, Event, Kind};
 
 /// Fills a [`Contents`], one value after the other: a list or a map is
@@ -49,7 +49,7 @@ impl<'a> Builder<'a> {
 
     /// The value that was given at this place.
     pub(crate) fn item(&self, at: usize) -> Item<'_> {
-        Item { of: &self.made, at }
+        self.made.item(at)
     }
 
     pub(crate) fn mark(&self) -> Mark {
@@ -61,7 +61,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Forgets all that was given since.
+    /// Forgets all that was given since, in which there was no column.
     pub(crate) fn back_to(&mut self, mark: Mark) {
         self.made.nodes.truncate(mark.nodes);
         self.made.text.truncate(mark.text);
@@ -86,10 +86,7 @@ impl<'a> Builder<'a> {
     }
 
     pub fn unsigned(&mut self, value: u64) {
-        self.push(match i64::try_from(value) {
-            Ok(value) => Node::Int(value),
-            Err(_) => Node::Unsigned(value),
-        });
+        self.push(Node::of_unsigned(value));
     }
 
     pub fn int(&mut self, value: i128) {
@@ -240,6 +237,12 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// A list of numbers that follow one another.
+    pub fn column(&mut self, column: Column<'a>) {
+        self.made.in_columns += column.len();
+        self.push(Node::Column(column));
     }
 
     pub fn list(&mut self) -> Opened {

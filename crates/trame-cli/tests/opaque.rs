@@ -648,7 +648,7 @@ seq:
     // bytes for which reading them once each time is not too much.
     let bytes = "
 meta: {id: bytes}
-seq: [{id: all, type: u1, repeat: eos}, {id: more, type: u1}]
+seq: [{id: all, size: 1, repeat: eos}, {id: more, type: u1}]
 ";
     let source = open(
         "t",

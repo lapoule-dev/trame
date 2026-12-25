@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::Meaning;
-use trame_core::plan::{ByteSet, Reason, Step, Stopped, Undecoded, Unhanded, Unmade};
+use trame_core::plan::{ByteSet, Reason, Step, Stopped, Try, Undecoded, Unhanded, Unmade};
 
 /// The most bytes of a constant that are written out.
 const SHOWN: usize = 16;
@@ -61,7 +61,7 @@ impl Why {
             },
         };
         let at = stopped.at - read.start;
-        let tried = |one: &trame_core::plan::Try| {
+        let tried = |one: &Try| {
             let after = one.after.map(|after| {
                 let mut steps = one.fields.clone();
                 steps.push(after);
@@ -70,7 +70,10 @@ impl Why {
             Tried {
                 field: path(lowered, &one.fields),
                 after,
-                reason: words(lowered, &one.why, at, &read),
+                reason: match in_column(lowered, one) {
+                    Some(why) => why,
+                    None => words(lowered, &one.why, at, &read),
+                },
             }
         };
         let stream = stopped.stream.as_ref();
@@ -125,8 +128,8 @@ pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
     for step in steps {
         let field = &lowered.fields[step.field as usize];
         // What was found of a type is no other field than the one that it
-        // is in.
-        if field.reading == Reading::Found {
+        // is in, nor are the numbers of an array that are found at once.
+        if matches!(field.reading, Reading::Found | Reading::Column(_)) {
             break;
         }
         let nth = step.nth;
@@ -224,6 +227,31 @@ fn outside(name: &str, [pos, end]: [i64; 2], these: Range<u64>, whole: &str) -> 
     }
 }
 
+/// A reason in plain words, for what stopped in an array of numbers that are
+/// found at once, as if they were read one by one.
+fn in_column(lowered: &Lowered, one: &Try) -> Option<String> {
+    let field = lowered.fields.get(one.fields.last()?.field as usize)?;
+    let Reading::Column(prim) = field.reading else {
+        return None;
+    };
+    let size = prim.size() as u64;
+    match one.why {
+        Reason::Short { wanted, left } if size == 1 || wanted != size => {
+            Some(rounds(wanted / size, left))
+        }
+        Reason::Check => Some("more elements are asked for than there are bytes".into()),
+        _ => None,
+    }
+}
+
+fn rounds(rounds: u64, left: u64) -> String {
+    let left = match left {
+        1 => "1 byte is".into(),
+        _ => format!("{left} bytes are"),
+    };
+    format!("{rounds} elements are asked for and {left} left")
+}
+
 /// What is read at a place, by its name when it has one.
 fn named(lowered: &Lowered, field: Option<u32>) -> &str {
     let field = field.and_then(|field| lowered.fields.get(field as usize));
@@ -247,13 +275,10 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
             "the end comes too soon: {} wanted, {left} left",
             bytes(*wanted)
         ),
-        Reason::Rounds { rounds, left } => format!(
-            "{rounds} elements are asked for and {} left",
-            match left {
-                1 => "1 byte is".into(),
-                _ => format!("{left} bytes are"),
-            }
-        ),
+        Reason::Rounds {
+            rounds: asked,
+            left,
+        } => rounds(*asked, *left),
         Reason::BadLength(length) => format!("a length or a count of {length}"),
         Reason::Check => "a check does not hold".into(),
         Reason::NoCase(number) => format!("{number} is not one of the values allowed"),

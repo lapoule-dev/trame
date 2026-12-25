@@ -43,7 +43,7 @@ for each subject. Read the pages that your task is about, and no others.
 
 ### Running it
 
-- [engine/execution.md](brief/engine/execution.md): the reference engine, the compiled one, when each runs (section 5.8; points 8, 15).
+- [engine/execution.md](brief/engine/execution.md): the reference engine, the compiled one, when each runs (section 5.8; points 8, 15, 114).
 - [engine/units.md](brief/engine/units.md): what is compiled apart, when, kept where, and exchanged how (points 9, 13, 14, 18, 19, 20, 37).
 - [engine/runs.md](brief/engine/runs.md): the work of a run and of the lowering, the limits of a plan, where a run stopped (points 41, 48, 70, 74).
 - [engine/distribution.md](brief/engine/distribution.md): units of work, processes and hosts (points 7, 109).
@@ -51,7 +51,7 @@ for each subject. Read the pages that your task is about, and no others.
 ### A parser from a description
 
 - [product/parser.md](brief/product/parser.md): the library and the command (section 5.9; points 16, 17, 27, 85).
-- [product/data.md](brief/product/data.md): the data as JSON and in memory (points 26, 86, 101).
+- [product/data.md](brief/product/data.md): the data as JSON and in memory (points 26, 86, 101, 115).
 - [product/parquet.md](brief/product/parquet.md): a selective reader (section 11.2; point 83).
 
 ### The rest

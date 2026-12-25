@@ -231,6 +231,9 @@ fn a_sound_is_the_samples_that_hound_gives() {
         assert_eq!(given.len(), samples.len());
         let mut both = given.zip(&samples);
         assert!(both.all(|(one, other)| one.as_int() == Some((*other).into())));
+        // All at once, as the benchmark takes them.
+        let given = at(ours, "body/chunks/1/body/samples").as_column().unwrap();
+        assert_eq!(given.numbers(), Some(samples));
     });
 }
 

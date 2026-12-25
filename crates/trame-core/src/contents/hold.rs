@@ -26,7 +26,7 @@ impl From<Item<'_>> for Found {
                 Kind::Null => to.null(),
                 Kind::Bool(value) => to.bool(value),
                 Kind::Int(value) => to.int(value),
-                Kind::Float(value) => match item.of.node(item.at) {
+                Kind::Float(value) => match item.node() {
                     Node::Single(value) => to.single(value),
                     _ => to.float(value),
                 },
@@ -67,21 +67,34 @@ impl Item<'_> {
     /// How many bytes a [`Found`] takes for it at most: each name in it is
     /// counted as if it came for the first time.
     pub(crate) fn held(self) -> usize {
-        let Item { of, at } = self;
-        let size = |at| match of.node(at) {
+        let (of, at) = (self.of, self.at);
+        let of_one = |node| match node {
             Node::Null | Node::Bool(_) => 1,
-            Node::Int(_) | Node::Unsigned(_) | Node::Wide(_) => size_of_int(of.int_at(at)),
-            Node::Float(_) | Node::List(_) => 9,
+            Node::Int(_) | Node::Unsigned(_) | Node::Wide(_) => size_of_int(of.int_of(node)),
+            Node::Float(_) | Node::List(_) | Node::Column(_) => 9,
             // The name of a member takes a place more, to say where it is.
             Node::Map(held) => 9 + PLACE * held.count,
             Node::Single(_) => 5,
-            Node::Str(_) | Node::MadeStr(..) => size_of_chunk(of.text_at(at).len()),
-            Node::Bytes(_) | Node::MadeBytes(..) => size_of_chunk(of.bytes_at(at).len()),
+            Node::Str(_) | Node::MadeStr(..) => size_of_chunk(of.text_of(node).len()),
+            Node::Bytes(_) | Node::MadeBytes(..) => size_of_chunk(of.bytes_of(node).len()),
             // What each is made of follows it.
             Node::Named | Node::Undecoded => 1 + PLACE,
             Node::Path => 0,
         };
-        (at..=at + of.node(at).inside()).map(size).sum()
+        let size = |node| match node {
+            Node::Column(column) => {
+                let elements = (0..column.len()).map(|index| of_one(column.node(index)));
+                of_one(node) + elements.sum::<usize>()
+            }
+            node => of_one(node),
+        };
+        match self.element {
+            0 => {
+                let nodes = at..=at + of.node(at).inside();
+                nodes.map(|at| size(of.node(at))).sum()
+            }
+            _ => size(self.node()),
+        }
     }
 }
 
@@ -89,6 +102,7 @@ impl Item<'_> {
 mod tests {
     use super::*;
     use crate::contents;
+    use crate::prim::Prim;
 
     #[test]
     fn holding_a_value_takes_no_more_than_is_counted() {
@@ -121,6 +135,17 @@ mod tests {
             Found::list([Found::text(""), Found::list([])]),
         ] {
             assert_eq!(held(&found), found.size(), "{found}");
+        }
+        // Numbers that are left in the file are counted one by one.
+        let bytes = [0, 0x7f, 0, 0xff, 0xff, 0x80, 1, 2, 3];
+        for prim in [Prim::U8, Prim::S16Le, Prim::F32Be, Prim::F64Le] {
+            let mut values = contents::Builder::default();
+            values.column(contents::Column::new(prim, &bytes));
+            let values = values.finish();
+            let held = before + values.root().held();
+            assert_eq!(held, Found::from(values.root()).size(), "{prim:?}");
+            let last = values.root().as_list().unwrap().last().unwrap();
+            assert_eq!(before + last.held(), Found::from(last).size(), "{prim:?}");
         }
         for found in [
             Found::structure([("", Found::structure([]))]),

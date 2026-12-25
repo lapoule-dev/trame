@@ -340,6 +340,17 @@ types:
             r#"3,"eof":true}"#,
         ),
         ("{id: l, type: held}", [1, 5, 3], r#"3,"eof":true}"#),
+        // Numbers that are found at once.
+        (
+            "{id: l, type: u1, repeat: expr, repeat-expr: 2}",
+            [1, 2, 3],
+            r#"3,"eof":true}"#,
+        ),
+        (
+            "{id: l, type: u2be, repeat: expr, repeat-expr: 0}",
+            [1, 2, 3],
+            r#"1,"eof":false}"#,
+        ),
         // A terminator is passed, and not where it is left in place.
         ("{id: l, type: strz}", [1, 65, 0], r#"3,"eof":true}"#),
         ("{id: l, type: strz}", [1, 0, 0], r#"2,"eof":false}"#),

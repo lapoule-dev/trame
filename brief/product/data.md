@@ -103,3 +103,23 @@ nothing had to change.
 - What holding a found value takes is counted before it is made, at
   most: a small file that says the same bytes many times is stopped
   before they are written.
+- The numbers of a list may stay in the file (point 115).
+
+## Point 115. Columns of numbers (5.8, 5.9, points 15 and 101)
+
+As built, to confirm. An array of numbers of one type took 24 bytes for
+where each is and 24 more for its value, whatever its size: 48 for a
+sample of two bytes. It is now found as one field, whatever its length,
+and its numbers stay where they are in the file.
+- That holds for an array that is read a number of times or up to the end,
+  that no expression names, and whose numbers are not checked one by one
+  and have no name of an enum. The others are found one by one, as before.
+- Whoever goes through the list sees no difference, and the JSON is the
+  same. Whoever wants the numbers takes them all at once, in the type that
+  they are of (`Column::numbers`), in vector code.
+- `Parser::fields` gives one field for all of them, and a run counts them
+  as one towards the most fields that it may find.
+- A file that ends too soon is told so of the array, and not of the
+  element where it does.
+- To come: arrays of structures of a fixed size, a column for each of
+  their fields; and writing back, where a column is copied.

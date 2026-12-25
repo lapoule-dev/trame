@@ -8,6 +8,7 @@ mod bits;
 mod bytes_compared;
 mod casts;
 mod choices_values;
+mod columns;
 mod elements;
 mod encodings;
 mod endless;

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::{Result, Write};
 
-use super::{Item, Node};
+use super::{Item, Kind, List, Map, Node};
 
 /// How values are written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,20 +27,17 @@ pub(super) fn print(out: &mut impl Write, item: Item, style: Style) -> Result {
     let mut open: Vec<Open> = Vec::new();
     let mut item = item;
     loop {
-        let held = match item.of.node(item.at) {
-            Node::List(held) => Some((held, false)),
-            Node::Map(held) => Some((held, true)),
+        let held = match item.kind() {
+            Kind::List(List { first, count }) => Some((first, count, false)),
+            Kind::Map(Map { first, count }) => Some((first, count, true)),
             _ => None,
         };
         match held {
-            Some((held, map)) => {
+            Some((next, left, map)) => {
                 out.write_char(if map { '{' } else { '[' })?;
                 open.push(Open {
-                    next: Item {
-                        at: item.at + 1,
-                        ..item
-                    },
-                    left: held.count,
+                    next,
+                    left,
                     map,
                     empty: true,
                 });
@@ -93,9 +90,10 @@ pub(super) fn name(item: Item<'_>) -> Cow<'_, str> {
 }
 
 /// A value that holds no other.
-fn leaf(out: &mut impl Write, Item { of, at }: Item, style: Style) -> Result {
+fn leaf(out: &mut impl Write, item: Item, style: Style) -> Result {
+    let (of, at, node) = (item.of, item.at, item.node());
     let json = style == Style::Json;
-    match of.node(at) {
+    match node {
         Node::Null => out.write_str("null"),
         Node::Bool(value) => write!(out, "{value}"),
         Node::Int(value) => write!(out, "{value}"),
@@ -112,8 +110,8 @@ fn leaf(out: &mut impl Write, Item { of, at }: Item, style: Style) -> Result {
         },
         Node::Float(value) => write!(out, "{value:?}"),
         Node::Single(value) => write!(out, "{value:?}f32"),
-        Node::Str(_) | Node::MadeStr(..) => string(out, of.text_at(at)),
-        Node::Bytes(_) | Node::MadeBytes(..) => hex(out, of.bytes_at(at), style),
+        Node::Str(_) | Node::MadeStr(..) => string(out, of.text_of(node)),
+        Node::Bytes(_) | Node::MadeBytes(..) => hex(out, of.bytes_of(node), style),
         Node::Named if json => {
             out.write_str("{\"name\":")?;
             string(out, of.text_at(at + 1))?;
@@ -122,7 +120,7 @@ fn leaf(out: &mut impl Write, Item { of, at }: Item, style: Style) -> Result {
         Node::Named => write!(out, "{}={}", of.text_at(at + 1), of.int_at(at + 2)),
         Node::Undecoded => {
             out.write_str("{\"encoding\":")?;
-            leaf(out, Item { of, at: at + 1 }, style)?;
+            leaf(out, item.first(), style)?;
             out.write_str(",\"bytes\":")?;
             hex(out, of.bytes_at(at + 2), style)?;
             out.write_char('}')
@@ -137,7 +135,7 @@ fn leaf(out: &mut impl Write, Item { of, at }: Item, style: Style) -> Result {
             string(out, of.text_at(at + 1))
         }
         // Written by what goes through them.
-        Node::List(_) | Node::Map(_) => Ok(()),
+        Node::List(_) | Node::Column(_) | Node::Map(_) => Ok(()),
     }
 }
 
