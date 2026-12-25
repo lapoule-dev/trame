@@ -43,11 +43,13 @@
 //!
 //! What was recorded by a rule that reads ahead is dropped once it has, and
 //! so is what an element that is read again recorded: no place that such a
-//! rule gives back is of use. A structure that is read later than it is named,
-//! and one inside an element that is not the last one read, are refused by
-//! name. So is a value that a structure which hands others would be read
-//! again for: what the function is handed then is not what it was the first
-//! time.
+//! rule gives back is of use. What the function is handed then is not what it
+//! was the first time either. So an array of which an element would be read
+//! again for a structure inside it, or for a value of a type that hands
+//! structures, is written down as it is read (`noted`): each element then
+//! gives its places and its values once. A structure that is read later than
+//! it is named, and a value that a rule which hands structures would read
+//! itself ahead for, are refused by name.
 //!
 //! While an array is read, a function is handed the elements that were read
 //! before: Kaitai adds each to the array as it is read.
@@ -106,12 +108,13 @@ const SEVERAL: &str = "of several sorts";
 /// A list whose items are something else than what a plan hands.
 const UNSAID: &str = "a list of what is not said";
 
-/// A structure whose rule has given its place back when nothing recorded is
-/// at that place any more.
+/// A structure whose rule would give its place back when nothing recorded is
+/// at that place any more: that rule reads ahead, or reads an element again
+/// of an array that is not written down.
 const DROPPED: &str = "expr/a structure that is read later or read again, handed";
 
-/// What a function made of the data of another structure is asked of an
-/// element that is read again, or of a structure that reads itself ahead.
+/// What a function made of the data of another structure would be asked of a
+/// structure that reads itself ahead, or of such an element.
 const HANDS: &str = "expr/a value of what hands a structure to a function, read ahead or again";
 
 /// What may still be looked at to say what an expression is.

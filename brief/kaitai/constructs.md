@@ -27,10 +27,10 @@ in it (point 82).
 | What it is about | Left | Why |
 |---|---:|---|
 | instances with no position | 10 | read where the stream is when each is first asked for, so in an order that only the run knows |
-| an array asked while it is read, or a field asked for before it is read | 7 | Kaitai keeps the value of the first time, and a plan would have to write it down when it is asked |
+| an array asked while it is read, or a field asked for before it is read | 6 | Kaitai keeps the value of the first time, and a plan would have to write it down when it is asked |
 | where a stream stands | 7 | asked of another structure, or in what is read elsewhere |
 | bits | 1 | an instance that another structure of the stream asks for inside a byte |
-| a list or a structure that is handed | 4 | an element at a place that only the type handed it reads; a structure that is read again |
+| a list or a structure that is handed | 4 | an element at a place that only the type handed it reads; a structure that is read later |
 
 `grep -l '^# missing' crates/trame-cli/tests/constructs/*` names them.
 
