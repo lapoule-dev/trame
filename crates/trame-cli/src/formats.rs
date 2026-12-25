@@ -47,7 +47,7 @@ use licences::Licences;
 use crate::{Engine, Error, Functions, Parser, batch};
 
 /// The first line of a pack: another way of writing one has another line.
-const VERSION: &[u8] = b"trame formats 2\n";
+const VERSION: &[u8] = b"trame formats 3\n";
 
 /// How many bytes a length and a hash take.
 const WORD: usize = 8;
@@ -178,10 +178,14 @@ impl Formats {
             Ok(at) => &self.list[at],
             Err(_) => return Err(Error::NotKnown(name.into())),
         };
-        let held = self.held(format.held).ok_or(Error::Carried(Damaged))?;
+        let (held, library) = self.held(format.held).ok_or(Error::Carried(Damaged))?;
         let units = Units::new().side_by_side(batch::cores());
         let units = units.with_pack(self.units);
-        Parser::start(held, Vec::new(), engine, &Functions::new(), units)
+        let parser = Parser::start(held, Vec::new(), engine, &Functions::new(), units)?;
+        Ok(Parser {
+            stored: Some(library),
+            ..parser
+        })
     }
 
     fn slice(&self, slice: Slice) -> Option<&'static [u8]> {
@@ -192,20 +196,22 @@ impl Formats {
         self.held.get(at..at.checked_add(len)?)
     }
 
-    /// What a parser of a format starts from.
-    fn held(&self, slice: Slice) -> Option<(Library, Lowered)> {
+    /// What a parser of a format starts from, and the bytes of its library:
+    /// they are read at once only when something is computed with it.
+    fn held(&self, slice: Slice) -> Option<((Library, Lowered), &'static [u8])> {
         let bytes = self.slice(slice)?;
         let (len, rest) = bytes.split_first_chunk::<WORD>()?;
         let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
-        let (lowered, library) = rest.split_at_checked(len)?;
-        let library = match library {
-            [] => Library {
+        let (lowered, rest) = rest.split_at_checked(len)?;
+        let (computes, bytes) = rest.split_first()?;
+        let library = match computes {
+            0 => Library {
                 roots: Vec::new(),
                 imports: Vec::new(),
             },
-            library => store::parse(library).ok()?,
+            _ => store::parse(bytes).ok()?,
         };
-        Some((library, stored::parse(lowered).ok()?))
+        Some(((library, stored::parse(lowered).ok()?), bytes))
     }
 }
 

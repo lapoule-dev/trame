@@ -30,7 +30,8 @@ are finished first; discovery comes second.
 Decision of the maintainer (2026-12-23): writing files back is not needed
 now, nor for discovery. It will be done later. It was step 5 of phase 1: it
 then came after phase 2. The decision of the next day puts it after the
-optimised cores and before discovery (11.3).
+optimised cores and before discovery (11.3), and that of 2026-12-25 does it
+at once (5.10).
 
 - **Phase 1** is M0 carried to the end: all of Kaitai's grammar read,
   every enrichment of section 5.2, the engine of section 5.8, and
@@ -84,7 +85,8 @@ Decisions of the maintainer (2026-12-25):
 
 - of all this, the reading of Kaitai is finished first, with floats, when
   a plan is compiled, the README, and the demonstration on Parquet (11.2).
-  The rest waits for January 2027: writing files again first of all;
+  The rest waits for January 2027;
+- writing files back does not wait with it: it is done now (5.10);
 - a format that is known always runs compiled, and its compiled code is
   packaged in the app (5.8).
 
@@ -120,8 +122,8 @@ otherwise, behind one interface.
 The
 maintainer decided on 2026-12-23 that writing comes after discovery.
 On 2026-12-24 the maintainer put it right after the optimised cores
-(11.3), before discovery: what follows then stands only until the
-writer is there.
+(11.3), before discovery, and on 2026-12-25 it was started (5.10): what
+follows stands until fields are written from their values.
 What follows from it is a reading, to confirm:
 - gate 2 (byte-exact round trip) and gate 4 (semantic mutation) of
   the judge need a writer. Until there is one, the judge has gates 1

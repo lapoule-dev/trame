@@ -281,6 +281,9 @@ crates/
                 units (a rule as its code sees it, and its key), plans
                 written by hand for known layouts and syntaxes
     hash        content hashes
+    write       a file that was read written back with other values: what
+                follows from them, and why a change is refused; it takes
+                values, and knows nothing of JSON
     contents    the values of a file in memory, from the fields any engine
                 found and what the lowering says each field is: the one
                 walk that the data and what a function found come from;

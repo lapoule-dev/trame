@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::places::Places;
 use super::{At, Evaluated, FIRST, Held, Known, Source, invalid, unsupported};
+use crate::contents::{bits, kept};
 use crate::expr::{EvalError, Value};
 use crate::found::Found;
-use crate::json::{bits, kept};
 use crate::lower::{Field, Lowered, Reading};
 use crate::model::What;
 use crate::plan::{Parsed, Recorded, Span, Stream, stream_at};
@@ -36,6 +36,8 @@ pub struct Spans<'r> {
 /// The numbers of an array that is one field, once they have places.
 #[derive(Clone, Copy)]
 struct Numbers {
+    /// The array that they are of.
+    array: At,
     /// The place of the first, and the one after the last.
     first: At,
     end: At,
@@ -110,6 +112,13 @@ impl<'r> Spans<'r> {
         })
     }
 
+    /// The array that a number at such a place is of, and which one it is.
+    pub(super) fn in_column(&self, at: At) -> Option<(At, usize)> {
+        let all = self.numbers.borrow();
+        let numbers = all.iter().find(|one| (one.first..one.end).contains(&at))?;
+        Some((numbers.array, (at - numbers.first) as usize))
+    }
+
     /// Gives places to so many numbers of an array that is one field: that of
     /// the first. There may be fewer places than numbers, past four billion
     /// in all: these have none.
@@ -124,6 +133,7 @@ impl<'r> Spans<'r> {
             None => At::try_from(self.run.spans.len()).ok()?.checked_add(1)?,
         };
         all.push(Numbers {
+            array,
             first,
             end: first.checked_add(At::try_from(count).ok()?)?,
             start: span.start,
@@ -151,6 +161,10 @@ impl<'r> Spans<'r> {
     /// The bytes of the field at a place.
     pub(crate) fn field_bytes(&self, at: At) -> Option<&'r [u8]> {
         self.run.bytes(self.input, &self.span(at)?)
+    }
+
+    pub(crate) fn recorded(&self) -> Recorded<'r> {
+        self.run
     }
 
     pub(crate) fn lowered(&self) -> &'r Lowered {

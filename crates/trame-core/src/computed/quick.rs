@@ -12,8 +12,8 @@ use std::cell::Cell;
 
 use super::names::Member;
 use super::{At, Known, Source, Spans, Values, attr_at};
+use crate::contents::bits;
 use crate::expr::{BinOp, Expr, UnOp, Value};
-use crate::json::bits;
 use crate::lower::{Lowered, Reading};
 use crate::model::{Attr, Enum, InstanceBody, Type, ValueType, What};
 use crate::plan::float_remainder;

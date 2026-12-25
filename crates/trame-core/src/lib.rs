@@ -19,3 +19,4 @@ pub mod model;
 pub mod plan;
 pub mod prim;
 pub mod typing;
+pub mod write;

@@ -31,9 +31,10 @@ Reject an individual if any of these fails:
    be consistent and every `Derived` field must have followed. A structure
    that hard-codes a length or a checksum fails here.
 
-Gates 2 and 4 need a writer, which comes later (sections 11.1 and 11.3):
-what the judge does until then is a reading to confirm (point
-82).
+Gates 2 and 4 need a writer. The one of section 5.10 changes values in a file
+that was read, which is what gate 4 asks; writing each field from its value,
+for gate 2, is still to come. What the judge does until then is a reading to
+confirm (point 82).
 
 Gates 1 and 2 say what is **possible**. Search never proposes an individual
 that fails them (section 8.0); the judge checks them all the same, and a
