@@ -27,6 +27,7 @@ use crate::prim::{Kind, Order, Prim};
 
 pub mod check;
 pub mod deps;
+pub mod elements;
 pub mod enrich;
 pub mod hash;
 pub mod known;
