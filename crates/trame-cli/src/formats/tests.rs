@@ -21,6 +21,7 @@ fn source(name: &str, library: Library) -> Source {
     Source {
         name: name.into(),
         licence: "MIT".into(),
+        notices: Vec::new(),
         source: format!("somewhere/{name}.ksy"),
         library,
     }
@@ -122,6 +123,8 @@ fn a_directory_gives_what_may_be_carried_and_reads_by_itself() {
             NUMBER.replace("MIT", "GFDL-1.3-or-later"),
         ),
         ("none.ksy", NUMBER.replace(", license: MIT", "")),
+        ("unheard.ksy", NUMBER.replace("MIT", "Some-Terms")),
+        ("own.ksy", NUMBER.replace("MIT", "LicenseRef-Own")),
         ("wrong.ksy", NUMBER.replace("u1", "nowhere")),
         (
             "given.ksy",
@@ -166,7 +169,7 @@ fn a_directory_gives_what_may_be_carried_and_reads_by_itself() {
         let found = made.left_out.iter().find(|(one, _)| one == name);
         &found.unwrap_or_else(|| panic!("{name} is not left out")).1[..]
     };
-    assert_eq!(made.left_out.len(), 10);
+    assert_eq!(made.left_out.len(), 12);
     for name in ["number", "imports"] {
         let why = why(&format!("gnu/{name}"));
         assert_eq!(why, "its licence: GPL-3.0-or-later");
@@ -175,6 +178,10 @@ fn a_directory_gives_what_may_be_carried_and_reads_by_itself() {
     assert_eq!(why("gnu/one_of"), "its licence: MIT OR GPL-2.0-only");
     assert_eq!(why("gnu/documentation"), "its licence: GFDL-1.3-or-later");
     assert_eq!(why("none"), "no licence is stated");
+    for (name, licence) in [("unheard", "Some-Terms"), ("own", "LicenseRef-Own")] {
+        let said = format!("its licence is not one of SPDX: {licence}");
+        assert_eq!(why(name), said);
+    }
     assert!(why("wrong").contains("nowhere"), "{}", why("wrong"));
     assert!(why("given").contains("parameters"), "{}", why("given"));
     assert!(why("decoded").contains("my.own"), "{}", why("decoded"));
@@ -188,6 +195,82 @@ fn a_directory_gives_what_may_be_carried_and_reads_by_itself() {
     // The same again gives the same bytes, wherever the directory is.
     let again = self::made("formats_directory_again", &files).unwrap();
     assert_eq!(again.bytes, made.bytes);
+}
+
+#[test]
+fn the_texts_of_the_licences_go_with_the_formats() {
+    let notice = "Copyright (c) 2004 Someone";
+    let of = |licence: &str| NUMBER.replace("MIT", licence);
+    let importing = "meta: {id: t, license: CC0-1.0, imports: [a]}\nseq: [{id: n, type: number}]";
+    let files = [
+        ("a.ksy", format!("# {notice}\n{NUMBER}")),
+        ("b.ksy", importing.into()),
+        ("c.ksy", of("Apache-2.0 WITH LLVM-exception OR MIT")),
+        // It is not in the pack, nor is what it says.
+        (
+            "d.ksy",
+            format!("# Copyright 2005 Nobody\n{}", of("GPL-2.0-only")),
+        ),
+        (
+            "e.ksy",
+            format!(
+                "# Copyright 2006 Nobody\n{}",
+                of("Zlib").replace("type: u1", "size: 1, process: my.own")
+            ),
+        ),
+    ];
+    let files = files.each_ref().map(|(name, text)| (*name, &text[..]));
+    let formats = formats(&made("formats_licences", &files).unwrap());
+    let found = formats.licences().unwrap();
+    let under: Vec<(&str, String)> = (found.licences.iter())
+        .map(|one| (&one.name[..], one.formats.join(" ")))
+        .collect();
+    let mine = "json lines yaml";
+    let expected = [
+        ("Apache-2.0", "c".to_string()),
+        ("CC0-1.0", "b".into()),
+        ("LLVM-exception", "c".into()),
+        ("MIT", format!("a b c {mine}")),
+    ];
+    assert_eq!(under, expected);
+    let said: Vec<(&str, String)> = (found.notices.iter())
+        .map(|one| (&one.text[..], one.formats.join(" ")))
+        .collect();
+    let expected = [
+        (notice, "a b".to_string()),
+        ("Copyright (c) 2026 lapoule.dev", mine.into()),
+    ];
+    assert_eq!(said, expected);
+    // Written out, nothing is missing.
+    let text = found.to_string();
+    for part in [
+        "=== a, b\n\nCopyright (c) 2004 Someone\n\n",
+        "=== CC0-1.0: b\n\n",
+        "Permission is hereby granted, free of charge",
+        "Grant of Patent License",
+        "Statement of Purpose",
+        "\n\n=== LLVM-exception: c\n\n",
+    ] {
+        assert!(text.contains(part), "{part}");
+    }
+    let nothing = super::Formats::carried().unwrap();
+    if nothing.list().is_empty() {
+        assert_eq!(nothing.licences(), Ok(Licences::default()));
+    }
+}
+
+#[test]
+fn licences_that_are_damaged_are_told() {
+    let whole = two();
+    let formats = Formats::of(whole.clone().leak()).unwrap();
+    let start = whole.len() - formats.held.len() + formats.licences.at as usize;
+    let read = |bytes: Vec<u8>| Formats::of(bytes.leak()).unwrap().licences();
+    assert!(read(whole.clone()).is_ok());
+    for at in (start..start + formats.licences.len as usize).step_by(7) {
+        let mut spoilt = whole.clone();
+        spoilt[at] ^= 1;
+        assert_eq!(read(spoilt), Err(Damaged), "{at}");
+    }
 }
 
 #[test]
@@ -291,6 +374,7 @@ fn an_index_that_leads_nowhere_is_damage() {
         let units = (formats.held.len() - formats.units.len()) as u64;
         let mut index = Index {
             formats: formats.list,
+            licences: formats.licences,
             units,
         };
         change(&mut index);

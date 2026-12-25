@@ -355,7 +355,10 @@ fn arguments_that_make_no_command_are_refused() {
             &["parse", "--format", "json", "--param", "a=1", &png],
             "--format: -I, --root, --param and --warnings are for a description",
         ),
-        (&["formats", "json"], "formats: it takes no argument"),
+        (
+            &["formats", "json"],
+            "formats: it takes --licences and nothing else",
+        ),
     ];
     for (args, message) in cases {
         let (code, out, err) = run(args);

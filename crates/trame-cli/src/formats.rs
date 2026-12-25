@@ -19,7 +19,8 @@
 //!
 //! The first line of a pack is its version. Then come the length of the
 //! index, its hash and the index itself: the name, the licence and the
-//! source of each format, and where the rest of it is. Reading one format
+//! source of each format, and where the rest of it is, and where the texts of
+//! the licences are ([`licences`]). Reading one format
 //! reads the index and that, and nothing of the others. What is damaged is
 //! found by its hash, or, for the code of a unit, is compiled again. **The
 //! code is run, and nothing checks what it does**: a pack is trusted as the
@@ -27,6 +28,7 @@
 //!
 //! [`lowered`]: trame_core::lower::stored
 
+pub mod licences;
 pub mod make;
 #[cfg(test)]
 mod tests;
@@ -40,10 +42,12 @@ use trame_core::lower::{Lowered, stored};
 use trame_core::model::{Library, store};
 use trame_jit::Units;
 
+use licences::Licences;
+
 use crate::{Engine, Error, Functions, Parser, batch};
 
 /// The first line of a pack: another way of writing one has another line.
-const VERSION: &[u8] = b"trame formats 1\n";
+const VERSION: &[u8] = b"trame formats 2\n";
 
 /// How many bytes a length and a hash take.
 const WORD: usize = 8;
@@ -90,6 +94,8 @@ impl std::error::Error for Damaged {}
 struct Index {
     /// In the order of their names.
     formats: Vec<Format>,
+    /// A hash, then what it is of: [`Licences`].
+    licences: Slice,
     /// Where the code of the units starts, after the index. It goes to the
     /// end.
     units: u64,
@@ -98,6 +104,7 @@ struct Index {
 /// A pack of formats.
 pub struct Formats {
     list: Vec<Format>,
+    licences: Slice,
     /// What comes after the index.
     held: &'static [u8],
     /// The code of the units.
@@ -113,6 +120,7 @@ impl Formats {
             Some(bytes) => Formats::of(bytes),
             None => Ok(Formats {
                 list: Vec::new(),
+                licences: Slice { at: 0, len: 0 },
                 held: &[],
                 units: &[],
             }),
@@ -135,6 +143,7 @@ impl Formats {
             Some(Formats {
                 units: held.get(usize::try_from(index.units).ok()?..)?,
                 list: index.formats,
+                licences: index.licences,
                 held,
             })
         };
@@ -144,6 +153,20 @@ impl Formats {
     /// Each format, in the order of their names.
     pub fn list(&self) -> &[Format] {
         &self.list
+    }
+
+    /// The texts of the licences that the formats are under, and what their
+    /// descriptions say of a copyright.
+    pub fn licences(&self) -> Result<Licences, Damaged> {
+        if self.list.is_empty() {
+            return Ok(Licences::default());
+        }
+        let read = || {
+            let (hash, text) = self.slice(self.licences)?.split_first_chunk::<HASH>()?;
+            let right = Hash::of(text).bytes() == hash;
+            right.then(|| postcard::from_bytes(text).ok())?
+        };
+        read().ok_or(Damaged)
     }
 
     /// The parser of the format of this name, run by this engine. Compiled
@@ -161,13 +184,17 @@ impl Formats {
         Parser::start(held, Vec::new(), engine, &Functions::new(), units)
     }
 
-    /// What a parser of a format starts from.
-    fn held(&self, slice: Slice) -> Option<(Library, Lowered)> {
+    fn slice(&self, slice: Slice) -> Option<&'static [u8]> {
         let (at, len) = (
             usize::try_from(slice.at).ok()?,
             usize::try_from(slice.len).ok()?,
         );
-        let bytes = self.held.get(at..at.checked_add(len)?)?;
+        self.held.get(at..at.checked_add(len)?)
+    }
+
+    /// What a parser of a format starts from.
+    fn held(&self, slice: Slice) -> Option<(Library, Lowered)> {
+        let bytes = self.slice(slice)?;
         let (len, rest) = bytes.split_first_chunk::<WORD>()?;
         let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
         let (lowered, library) = rest.split_at_checked(len)?;

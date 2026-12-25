@@ -111,7 +111,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use trame_cli::formats::Formats;
+use trame_cli::formats::{Format, Formats};
 use trame_cli::{Engine, Error, LeftOut, Parser, Value, batch};
 
 const USAGE: &str = "\
@@ -123,12 +123,13 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    DESCRIPTION FILE...
        trame parse|check --format NAME [--engine NAME] [--jobs COUNT]
                    FILE...
-       trame formats
+       trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
 formats lists the formats that need no description: the name, the licence
-        and the source of each
+        and the source of each. With --licences: the text of each licence,
+        and what the descriptions say of a copyright
 
 --format NAME   a format of that list, in place of DESCRIPTION
 --engine NAME   tiered (the default), compiled (the default with --format)
@@ -175,7 +176,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let check = match command.to_str() {
         Some("parse") => false,
         Some("check") => true,
-        Some("formats") => return Err("formats: it takes no argument".into()),
+        Some("formats") => return Err("formats: it takes --licences and nothing else".into()),
         _ => return Err(format!("unknown command: {}", command.display())),
     };
     let (mut engine, mut root, mut paths) = (None, None, Vec::new());
@@ -335,32 +336,40 @@ fn parser(args: &Args) -> Result<Parser, Error> {
     Parser::load_with_params(description, &dirs, &args.params, engine)
 }
 
-/// Prints the formats that need no description.
-fn formats() -> ExitCode {
-    let formats = match Formats::carried() {
-        Ok(formats) => formats,
+/// Prints the formats that need no description, or the licences they are
+/// under.
+fn formats(licences: bool) -> ExitCode {
+    let carried = Formats::carried().and_then(|formats| match licences {
+        true => Ok((formats.list(), formats.licences()?.to_string())),
+        false => Ok((formats.list(), listed(formats.list()))),
+    });
+    let (formats, text) = match carried {
+        Ok(carried) => carried,
         Err(error) => {
             eprintln!("trame: {error}");
             return ExitCode::from(2);
         }
     };
-    let mut out = io::stdout().lock();
-    for one in formats.list() {
-        // Nobody reads any more.
-        if writeln!(out, "{}\t{}\t{}", one.name, one.licence, one.source).is_err() {
-            return ExitCode::FAILURE;
-        }
+    // It fails where nobody reads any more.
+    if io::stdout().lock().write_all(text.as_bytes()).is_err() {
+        return ExitCode::FAILURE;
     }
-    if formats.list().is_empty() {
+    if formats.is_empty() {
         eprintln!("trame: this program was built with no format");
     }
     ExitCode::SUCCESS
 }
 
+/// One line for each format.
+fn listed(formats: &[Format]) -> String {
+    let line = |one: &Format| format!("{}\t{}\t{}\n", one.name, one.licence, one.source);
+    formats.iter().map(line).collect()
+}
+
 fn main() -> ExitCode {
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if given == ["formats"] {
-        return formats();
+    if given == ["formats"] || given == ["formats", "--licences"] {
+        return formats(given.len() == 2);
     }
     let args = match args(given.into_iter()) {
         Ok(args) => args,
