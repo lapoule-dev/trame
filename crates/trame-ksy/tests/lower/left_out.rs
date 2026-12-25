@@ -451,7 +451,7 @@ types: {holder: {seq: [{id: b, type: u1}], instances: {inside: {pos: 0, type: sp
         &format!(
             "
             far: {{pos: 0, type: u1}} => all read
-            far: {{size: 0, repeat: eos}} => t/far <- t/far: instance/with no position, repeated to the end of its stream
+            far: {{pos: 0, type: gone}} => t/far <- t/far: type/not found
             far: {{io: a, pos: 0, type: u1}} => t/far <- t/far: instance/io that is not the stream of a structure
             far: {{pos: 0, size: 1, process: 'mine([])'}} => t/far <- t/far: {empty}
             far: {{pos: nope, type: u1}} => t/far <- t/far: expr/name not found
@@ -466,8 +466,8 @@ types: {holder: {seq: [{id: b, type: u1}], instances: {inside: {pos: 0, type: sp
                  t/b <- t/a1: instance/io that is not the stream of a structure, \
                  t/c <- t/a1: instance/io that is not the stream of a structure
             # Declared against the order of their names.
-            zed: {{size: 0, repeat: eos}}, alpha: {{pos: nope, type: u1}} => t/alpha <- t/alpha: expr/name not found, \
-                 t/zed <- t/zed: instance/with no position, repeated to the end of its stream
+            zed: {{pos: 0, type: gone}}, alpha: {{pos: nope, type: u1}} => t/alpha <- t/alpha: expr/name not found, \
+                 t/zed <- t/zed: type/not found
             "
         ),
     );
@@ -489,8 +489,8 @@ types: {holder: {seq: [{id: b, type: u1}], instances: {inside: {pos: 0, type: sp
     };
     assert_eq!(needing("far: {pos: 0, type: holder}", "far.b"), ["lowered"]);
     assert_eq!(
-        needing("far: {size: 0, repeat: eos}", "far.size"),
-        ["t/far: instance/with no position, repeated to the end of its stream"]
+        needing("far: {pos: 0, type: gone}", "far.size"),
+        ["t/far: type/not found", "t/x: type/not found"]
     );
     let inside = [
         "t::spoiled: expr/bytes as a value".into(),

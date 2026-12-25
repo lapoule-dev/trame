@@ -20,11 +20,12 @@ or a number of times. That is what the six descriptions of the
 gallery that write one mean by it. With `io`, the structure read
 stands at the start of that stream, which is its own. One that
 would take bytes stays refused (`instance/with no position`; read
-since where its place is known, point 93), and
-one repeated to the end of its stream or until a condition is
-refused by a name of its own. A count of nothing that no byte
-bounds ends at the bound on the work of a run, tested with every
-engine.
+since where its place is known, point 93). One
+repeated until a condition is read as one repeated a number of
+times, and one repeated to the end of its stream is there no time
+at the end; before the end nothing ends it, in Kaitai neither. A
+count of nothing that no byte bounds ends at the bound on the work
+of a run, tested with every engine.
 
 **The stream of an instance.** `io` may be the stream of a
 structure however the structure is named, an element of an array

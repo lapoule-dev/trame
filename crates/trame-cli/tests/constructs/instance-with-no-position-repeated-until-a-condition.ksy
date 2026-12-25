@@ -1,6 +1,5 @@
 # instance/with no position, repeated until a condition
 # gives w: [""]
-# missing
 seq:
   - {id: x, type: u1}
 instances:

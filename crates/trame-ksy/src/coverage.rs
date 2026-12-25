@@ -427,7 +427,7 @@ mod tests {
         use trame_core::lower::lower;
         use trame_core::model::Library;
 
-        let nowhere = "    size: 0\n    repeat: eos\n";
+        let nowhere = "    pos: 0\n    type: gone\n";
         let elsewhere = "    io: a\n    pos: 0\n    type: u1\n";
         let own = "    size: 1\n    process: mine([])\n";
         let nested = "        size: 1\n        process: mine([])\n";
@@ -496,7 +496,7 @@ mod tests {
 
 | Construct | Descriptions | Instances | Alone |
 |---|---:|---:|---:|
-| `instance/with no position, repeated to the end of its stream` | 4 | 6 | 3 |
+| `type/not found` | 4 | 6 | 3 |
 | `process/argument that is an empty list` | 2 | 2 | 1 |
 | `expr/name not found` | 1 | 1 | 0 |
 | `instance/io that is not the stream of a structure` | 1 | 1 | 0 |
@@ -506,12 +506,12 @@ mod tests {
 | Description | Rules | Fields | Instances unread | In the way |
 |---|---:|---:|---:|---|
 | `whole.ksy` | 1 | 1 | 0 | |
-| `nowhere.ksy` | 1 | 1 | 1 | `instance/with no position, repeated to the end of its stream` |
-| `twice.ksy` | 1 | 1 | 2 | `instance/with no position, repeated to the end of its stream` |
-| `mixed.ksy` | 1 | 1 | 2 | `instance/io that is not the stream of a structure`, `instance/with no position, repeated to the end of its stream` |
+| `nowhere.ksy` | 1 | 1 | 1 | `type/not found` |
+| `twice.ksy` | 1 | 1 | 2 | `type/not found` |
+| `mixed.ksy` | 1 | 1 | 2 | `instance/io that is not the stream of a structure`, `type/not found` |
 | `double.ksy` | 1 | 1 | 1 | `expr/name not found`, `process/argument that is an empty list` |
 | `inside.ksy` | 1 | 1 | 1 | `process/argument that is an empty list` |
-| `needing.ksy` | 1 | 1 | 2 | `instance/with no position, repeated to the end of its stream` |
+| `needing.ksy` | 1 | 1 | 2 | `type/not found` |
 | `zipped.ksy` | | | | `process/argument that is an empty list` |
 ";
         assert_eq!(lowering(&outcomes, &[]), expected);
