@@ -24,6 +24,7 @@
 
 mod build;
 mod column;
+mod event;
 mod hold;
 mod leaf;
 mod mean;
@@ -33,9 +34,13 @@ mod walk;
 
 use std::fmt;
 
+use crate::prim::{self, Prim};
+
 pub use build::{Builder, Opened};
 pub use column::Column;
+pub use event::Event;
 pub(crate) use leaf::{bits, kept};
+pub use print::Json;
 pub use shown::Shown;
 pub(crate) use walk::within;
 pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};
@@ -103,6 +108,33 @@ impl<'a> Node<'a> {
         i64::try_from(value).map_or(Node::Unsigned(value), Node::Int)
     }
 
+    /// The word that a number is read as.
+    #[inline]
+    fn of_number(prim: Prim, word: u64) -> Node<'a> {
+        match prim.kind() {
+            prim::Kind::Float if prim.size() == 4 => Node::Single(f32::from_bits(word as u32)),
+            prim::Kind::Float => Node::Float(f64::from_bits(word)),
+            prim::Kind::Signed => Node::Int(word as i64),
+            prim::Kind::Unsigned => Node::of_unsigned(word),
+        }
+    }
+
+    /// What it is when it says all of it.
+    #[inline]
+    fn alone(self) -> Option<Kind<'a>> {
+        Some(match self {
+            Node::Null => Kind::Null,
+            Node::Bool(value) => Kind::Bool(value),
+            Node::Int(value) => Kind::Int(value.into()),
+            Node::Unsigned(value) => Kind::Int(value.into()),
+            Node::Float(value) => Kind::Float(value),
+            Node::Single(value) => Kind::Single(value),
+            Node::Str(text) => Kind::Str(text),
+            Node::Bytes(bytes) => Kind::Bytes(bytes),
+            _ => return None,
+        })
+    }
+
     /// How many nodes of those that follow are part of it.
     fn inside(&self) -> usize {
         match self {
@@ -123,6 +155,8 @@ pub enum Kind<'c> {
     /// sign, and one that a description computes may be past them.
     Int(i128),
     Float(f64),
+    /// A float of four bytes: it is written with the digits of four.
+    Single(f32),
     Str(&'c str),
     Bytes(&'c [u8]),
     List(List<'c>),
@@ -177,9 +211,9 @@ impl<'a> Contents<'a> {
 
     /// As JSON, on one line: see [`crate::json`].
     pub fn to_json(&self) -> String {
-        let mut out = String::new();
-        print::print(&mut out, self.root(), print::Style::Json).expect("a string takes it all");
-        out
+        let mut json = Json::default();
+        self.root().tell(|event| json.write(event));
+        json.finish()
     }
 
     /// Whether there is none: no file gives this.
@@ -333,14 +367,13 @@ impl<'c> Item<'c> {
 
     pub fn kind(self) -> Kind<'c> {
         let (of, node) = (self.of, self.node());
+        if let Some(kind) = node.alone() {
+            return kind;
+        }
         match node {
-            Node::Null => Kind::Null,
-            Node::Bool(value) => Kind::Bool(value),
-            Node::Int(_) | Node::Unsigned(_) | Node::Wide(_) => Kind::Int(of.int_of(node)),
-            Node::Float(value) => Kind::Float(value),
-            Node::Single(value) => Kind::Float(value.into()),
-            Node::Str(_) | Node::MadeStr(..) => Kind::Str(of.text_of(node)),
-            Node::Bytes(_) | Node::MadeBytes(..) => Kind::Bytes(of.bytes_of(node)),
+            Node::Wide(at) => Kind::Int(of.wide[at]),
+            Node::MadeStr(..) => Kind::Str(of.text_of(node)),
+            Node::MadeBytes(..) => Kind::Bytes(of.bytes_of(node)),
             Node::List(Held { count, .. }) => Kind::List(self.list(count)),
             Node::Column(column) => Kind::List(self.list(column.len())),
             Node::Map(Held { count, .. }) => Kind::Map(Map {
@@ -356,6 +389,8 @@ impl<'c> Item<'c> {
                 bytes: of.bytes_at(self.at + 2),
             },
             Node::Path => Kind::Path(of.text_at(self.at + 1)),
+            // The others say all that they are.
+            _ => Kind::Null,
         }
     }
 
@@ -421,6 +456,7 @@ impl<'c> Item<'c> {
     pub fn as_float(self) -> Option<f64> {
         match self.kind() {
             Kind::Float(value) => Some(value),
+            Kind::Single(value) => Some(value.into()),
             _ => self.as_int().map(|value| value as f64),
         }
     }
