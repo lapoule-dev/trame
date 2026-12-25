@@ -283,7 +283,9 @@ crates/
     hash        content hashes
     contents    the values of a file in memory, from the fields any engine
                 found and what the lowering says each field is: the one
-                walk that the data and what a function found come from
+                walk that the data and what a function found come from;
+                and the same values told one by one, from the fields alone
+                where they say them (`pass`)
     json        what the data is, and its writing as JSON
     found       the value that what reads a type found: made in Rust, kept
                 as bytes, written in the data as any other

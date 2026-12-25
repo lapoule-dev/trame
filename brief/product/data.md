@@ -151,3 +151,31 @@ The run records it as one more field, of no bytes
   steps than a try may (`lower::MAX_TRY`), the plan has none of them.
 - `Parser::fields` gives them, and a run counts them towards the most fields
   that it may find. `trame check` drops them from its plan.
+
+## Point 117. Values told one after the other (5.9, points 101, 115 and 116)
+
+As built, to confirm. The values of a file in memory are a list, which is
+made, then gone through. Whoever takes each value once needs no list:
+`Parser::told` hands them over in the order of the data, each name, value,
+start and end as one event, and `trame parse` writes its JSON from these.
+- Where each value is one field, or a number that the plan recorded, the
+  events come straight from the fields, in one pass
+  (`trame_core::contents::Pass`). Nothing is made, and text and bytes are
+  borrowed from the file.
+- An instance read at a position waits for the end of the fields of its
+  structure, and comes in the order of the description.
+- The pass stops at what it does not know how to tell: text in an encoding
+  that is to be decoded, a number that the plan did not record in this file,
+  a structure without a field where some type computes a value. The values
+  are then made, and told from where it stopped: an event is never told
+  twice, and never missing.
+- A description that reads a syntax, or a type that is not described, has no
+  pass, nor has one that computes what a plan never records: a text, a list,
+  a structure, what is made of the fields of another structure. Its values
+  are made first, and the events are the same.
+- An error is that of `Parser::values`. Some events may have been told before
+  it.
+- Tests hold the two to the same events, on every file that the tests of the
+  lowering read and on fields changed at random.
+- To come: passing over what is not asked for, which the fields already
+  allow, as each says how many it holds.
