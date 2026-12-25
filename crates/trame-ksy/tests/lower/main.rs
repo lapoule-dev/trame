@@ -26,6 +26,7 @@ mod lists;
 mod lists_values;
 mod nav;
 mod numbers;
+mod passes;
 mod plans;
 mod process;
 mod quick_numbers;

@@ -188,18 +188,6 @@ impl<'a> Values<'a, Spans<'a>> {
         }
     }
 
-    /// The computed instances of a type, by their places among those that it
-    /// has.
-    pub(crate) fn computed_of(&self, ty: usize) -> Rc<[usize]> {
-        let new = || {
-            let instances = self.ty(ty).instances.iter().enumerate();
-            let computed =
-                instances.filter(|(_, one)| matches!(one.body, InstanceBody::Value { .. }));
-            computed.map(|(index, _)| index).collect()
-        };
-        Rc::clone(self.of_types.borrow_mut().entry(ty).or_insert_with(new))
-    }
-
     /// The type of a structure that was entered.
     pub(crate) fn type_of(&self, at: At) -> usize {
         self.structure(at).ty
@@ -208,6 +196,10 @@ impl<'a> Values<'a, Spans<'a>> {
     fn numbers(&self, ty: usize) -> Option<&Numbers> {
         let numbers = self.known.numbers(ty, || Numbers::of(self, ty));
         (!numbers.is_empty() && !self.known.by_name()).then_some(numbers)
+    }
+
+    pub(crate) fn known(&self) -> &super::Known {
+        &self.known
     }
 
     /// Whether each value is worked out by the evaluator, whatever else says

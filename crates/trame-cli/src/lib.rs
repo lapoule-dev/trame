@@ -83,11 +83,13 @@
 
 pub mod batch;
 mod marks;
+mod told;
 mod types;
 mod why;
 
+pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
-pub use trame_core::contents::{Column, Contents, Item, Kind};
+pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
@@ -99,7 +101,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trame_core::computed::Known;
-use trame_core::contents::{self, Filled, Malformed, Shown, Unwritten, contents, with_computed};
+use trame_core::contents::{
+    self, Filled, Json, Malformed, Pass, Shown, Unwritten, contents, with_computed,
+};
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
 use trame_core::model::{Library, Meaning};
 use trame_core::plan::{self, Parsed, Plan, Ready, Span, Trees};
@@ -410,6 +414,8 @@ pub struct Parser {
     /// parameter of its first type was: it gives the data of a structure
     /// too while a file is read, to the functions that are handed one.
     shown: Arc<Shown>,
+    /// What tells the values of a file from its fields, when they say them.
+    pass: Option<Pass>,
     /// Whether an instance may be left out of a file.
     leaves: bool,
     /// Runs the plan of the description.
@@ -549,6 +555,7 @@ impl Parser {
         Ok(Parser {
             library,
             warnings,
+            pass: Pass::of(&lowered, shown.known().map(|known| &**known)),
             shown,
             leaves: lowered.fields.iter().any(mark),
             lowered,
@@ -785,6 +792,36 @@ impl Parser {
         })
     }
 
+    /// The same values, told one after the other ([`Told::each`]). It is the
+    /// quickest way to them all: where each is a field that was found, nothing
+    /// is made of them before they are told.
+    ///
+    /// ```
+    /// use trame_cli::{Engine, Event, Kind, Parser};
+    /// # use trame_core::model::Library;
+    /// # let source = "
+    /// # meta: {id: t, encoding: ASCII}
+    /// # seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
+    /// # ";
+    /// # let library = Library::alone(trame_ksy::import::import(source).unwrap());
+    /// // seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
+    /// let parser = Parser::new(&library, Engine::Tiered).unwrap();
+    /// let file = b"\x05trame";
+    /// let fields = parser.fields(file).unwrap().expect("a match");
+    /// let mut texts = Vec::new();
+    /// let told = parser.told(file, &fields);
+    /// told.each(|event| {
+    ///     if let Event::Value(Kind::Str(text)) = event {
+    ///         texts.push(text);
+    ///     }
+    /// })
+    /// .unwrap();
+    /// assert_eq!(texts, ["trame"]);
+    /// ```
+    pub fn told<'a>(&'a self, input: &'a [u8], fields: &'a Parsed) -> Told<'a> {
+        Told::new(self, input, fields)
+    }
+
     /// What a file holds: how many of its bytes the description reads and
     /// its data as JSON, or nothing when the file is not what the
     /// description says. See [`Parser::data`].
@@ -798,12 +835,14 @@ impl Parser {
         let Some(parsed) = self.fields(input).map_err(Failed::Run)? else {
             return Ok(None);
         };
-        let values = self.values(input, &parsed)?;
+        let mut json = Json::default();
+        let told = self.told(input, &parsed);
+        let uncomputed = told.each(|event| json.write(event))?.to_vec();
         Ok(Some(Data {
             end: parsed.end,
-            json: values.contents.to_json(),
-            left_out: values.left_out,
-            uncomputed: values.uncomputed,
+            json: json.finish(),
+            left_out: self.left_out(&parsed),
+            uncomputed,
         }))
     }
 }

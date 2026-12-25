@@ -37,6 +37,11 @@ pub fn read(source: &str, input: &[u8]) -> String {
     let [first, others @ ..] = Engine::ALL.map(|engine| {
         let parser = Parser::new(&library, engine).map_err(|error| error.to_string())?;
         let data = parser.data(input).map_err(|error| error.to_string())?;
+        if let Some(fields) = parser.fields(input).map_err(|error| error.to_string())? {
+            let values = parser.values(input, &fields).unwrap();
+            let json = data.as_ref().map(|data| &data.json);
+            assert_eq!(json, Some(&values.contents.to_json()));
+        }
         data.map(|data| data.json).ok_or("no match".to_string())
     });
     for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {

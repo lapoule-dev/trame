@@ -5,7 +5,8 @@
 //! cargo bench -p trame-bench --bench batch
 //! ```
 //!
-//! What is timed is the whole of a batch: a line that says "from the
+//! What is timed is the whole of a batch, each value told and read
+//! ([`Told::each`]), or kept in memory where a line says so: a line that says "from the
 //! description" makes the parser too, checked, lowered and compiled, as a
 //! command that starts does. The others are given a parser that is made, as
 //! a process that reads one batch after the other. Each is timed on one
@@ -15,6 +16,8 @@
 //! The files are made from fixed seeds. `TRAME_BENCH_MS`,
 //! `TRAME_BENCH_SAMPLES` and `TRAME_BENCH_ONLY` mean what they do for the
 //! bench `values`.
+//!
+//! [`Told::each`]: trame_cli::Told::each
 
 use std::hint::black_box;
 use std::io::Cursor;
@@ -35,6 +38,7 @@ mod table;
 #[path = "../../trame-jit/benches/timer/mod.rs"]
 mod timer;
 use batches::Batch;
+use formats::told;
 use table::Table;
 use timer::Timer;
 
@@ -120,11 +124,14 @@ fn main() {
                 many => format!("{name}, {many} threads"),
             };
             table.row(&on("**trame**"), format.gives, move || {
-                each(files, threads, |file| values(parser, file));
+                each(files, threads, |file| told(parser, file));
             });
             table.row(&on("trame, from the description"), "the same", move || {
                 let parser = &format.parser(Engine::Tiered);
                 parser.expect(bytes as u64);
+                each(files, threads, |file| told(parser, file));
+            });
+            table.row(&on("trame, kept"), "the same, all in memory", move || {
                 each(files, threads, |file| values(parser, file));
             });
             table.row(&on(name), gives, move || each(files, threads, read));

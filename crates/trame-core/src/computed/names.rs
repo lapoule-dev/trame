@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use super::quick::Numbers;
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::{Lowered, bytes_for};
+use crate::lower::{Lowered, Reading, bytes_for};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
@@ -21,8 +21,9 @@ use crate::typing::{self, Typing};
 /// read.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
-    /// Whether each type has some, as [`Tree`] lists the types.
-    computes: Vec<bool>,
+    /// Those of each type, as [`Tree`] lists the types: by their places among
+    /// the instances that it has.
+    computed: Vec<Box<[usize]>>,
     /// The names that expressions name. The value of an instance that has
     /// another name is asked for once, and not kept.
     named: HashSet<String>,
@@ -52,7 +53,7 @@ impl Known {
     pub fn of(library: &Library, lowered: &Lowered) -> Option<Known> {
         let tree = Tree::new(library);
         let mut known = Known::named_in(library, &tree);
-        if !known.computes.contains(&true) {
+        if known.computed.iter().all(|computed| computed.is_empty()) {
             return None;
         }
         // The plan names each field by the path of its type: two
@@ -113,7 +114,11 @@ impl Known {
         let (mut asked, mut moved) = (Vec::new(), Vec::new());
         for node in tree.nodes() {
             let computed = |one: &Instance| matches!(one.body, InstanceBody::Value { .. });
-            known.computes.push(node.ty.instances.iter().any(computed));
+            let all = node.ty.instances.iter().enumerate();
+            let computed = all.filter(|(_, one)| computed(one));
+            known
+                .computed
+                .push(computed.map(|(index, _)| index).collect());
             asked.extend(node.ty.seq.iter().flat_map(|attr| asked_by(attr).all()));
             for one in &node.ty.instances {
                 instances.entry(&one.id).or_default().push(one);
@@ -148,8 +153,27 @@ impl Known {
         self.numbers[ty].get_or_init(|| Arc::new(of()))
     }
 
+    /// The computed instances of a type, by their places among those that it
+    /// has.
+    pub(crate) fn computed(&self, ty: usize) -> &[usize] {
+        self.computed.get(ty).map_or(&[], |computed| computed)
+    }
+
     pub(super) fn computes(&self, ty: usize) -> bool {
-        self.computes.get(ty).copied().unwrap_or(false)
+        !self.computed(ty).is_empty()
+    }
+
+    /// Whether the plan has a field for each value that is computed by a type
+    /// of which it has another, and what it records is taken from it.
+    pub(crate) fn records_all(&self, lowered: &Lowered) -> bool {
+        let fields = || lowered.fields.iter().zip(&self.holders);
+        let recorded = fields().filter(|(field, _)| matches!(field.reading, Reading::Worth(_)));
+        let recorded: HashSet<_> = recorded.map(|(field, ty)| (*ty, field.instance)).collect();
+        let is_there = |ty: &usize| {
+            let mut computed = self.computed(*ty).iter();
+            computed.all(|index| recorded.contains(&(Some(*ty), Some(*index))))
+        };
+        !self.by_name && self.holders.iter().flatten().all(is_there)
     }
 
     /// Whether the type that has this field of the plan may have some.
@@ -175,7 +199,7 @@ impl Known {
     }
 
     /// The type that holds a field of the plan.
-    pub(super) fn holder(&self, field: usize) -> Option<usize> {
+    pub(crate) fn holder(&self, field: usize) -> Option<usize> {
         self.holders.get(field).copied().flatten()
     }
 }

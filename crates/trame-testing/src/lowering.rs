@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use trame_core::computed::{Known, Uncomputed};
+use trame_core::contents::{self, Pass};
 use trame_core::expr::EvalError;
 use trame_core::json::{Unwritten, Written, json, with_computed};
 use trame_core::lower::{Lowered, lower};
@@ -92,7 +93,8 @@ pub fn read(source: &str, input: &[u8]) -> String {
 /// The data of a file read with these functions, and what the description
 /// computes from it: `None` when it is no match, and why the run gave up in
 /// place of the data when it did. The numbers it computes are those that the
-/// evaluator gives, name by name.
+/// evaluator gives, name by name, and a pass over the fields tells the same
+/// data ([`told_alike`]).
 pub fn written(
     library: &Library,
     lowered: &Lowered,
@@ -109,7 +111,9 @@ pub fn written(
             return Ok(Some(Written { json, uncomputed }));
         }
     };
-    let Some(known) = Known::of(library, lowered) else {
+    let known = Known::of(library, lowered);
+    told_alike(library, lowered, known.clone(), &parsed, input);
+    let Some(known) = known else {
         let (json, uncomputed) = (json(lowered, &parsed, input)?, Vec::new());
         return Ok(Some(Written { json, uncomputed }));
     };
@@ -124,6 +128,44 @@ pub fn written(
         assert_eq!(quickly, by_name);
     }
     quickly.map(Some)
+}
+
+/// Holds what a pass tells of a file to what is told of its values once they
+/// are in memory: the first events, as many as it tells, or all of them.
+fn told_alike(
+    library: &Library,
+    lowered: &Lowered,
+    known: Option<Known>,
+    parsed: &Parsed,
+    input: &[u8],
+) {
+    let Some(pass) = Pass::of(lowered, known.as_ref()) else {
+        return;
+    };
+    let mut events = Vec::new();
+    let told = pass.tell(lowered, parsed, input, &mut |event| events.push(event));
+    let made = match known {
+        Some(known) => {
+            let described = (library, &Arc::new(known));
+            contents::with_computed(described, lowered, parsed, input).map(|filled| filled.contents)
+        }
+        None => contents::contents(lowered, parsed, input),
+    };
+    let Ok(made) = made else {
+        assert!(told.is_err(), "told to the end, and there is no data");
+        return;
+    };
+    let mut all = Vec::new();
+    made.root().tell(|event| all.push(event));
+    match told {
+        Ok(()) => assert_eq!(events.len(), all.len()),
+        Err(stopped) => assert_eq!(events.len(), stopped.told),
+    }
+    for (index, (told, made)) in events.iter().zip(&all).enumerate() {
+        // Two that are no number are the same here.
+        let same = told == made || format!("{told:?}") == format!("{made:?}");
+        assert!(same, "event {index}: {told:?} told, {made:?} made");
+    }
 }
 
 /// The same as text, for a description that asks for no instance in vain:

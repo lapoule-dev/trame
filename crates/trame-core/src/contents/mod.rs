@@ -24,10 +24,12 @@
 
 mod build;
 mod column;
+mod does;
 mod event;
 mod hold;
 mod leaf;
 mod mean;
+mod pass;
 mod print;
 mod shown;
 mod walk;
@@ -40,6 +42,7 @@ pub use build::{Builder, Opened};
 pub use column::Column;
 pub use event::Event;
 pub(crate) use leaf::{bits, kept};
+pub use pass::{Pass, Stopped};
 pub use print::Json;
 pub use shown::Shown;
 pub(crate) use walk::within;

@@ -9,11 +9,11 @@ use std::cell::OnceCell;
 
 use super::{Entered, Holds, Open, Unwritten, Walk, column};
 use crate::computed::{At, Needs};
-use crate::contents::leaf::{is_leaf, value_of};
+use crate::contents::does::Does;
+use crate::contents::leaf::value_of;
 use crate::contents::{Builder, Opened};
-use crate::lower::{Field, Lowered, Reading};
+use crate::lower::{Field, Lowered};
 use crate::plan::MAX_DEPTH;
-use crate::prim::{Kind, Order, Prim};
 
 /// What a field is given as.
 pub(super) struct Step<'a> {
@@ -24,66 +24,22 @@ pub(super) struct Step<'a> {
     needs: OnceCell<Needs>,
 }
 
-#[derive(Clone, Copy)]
-enum Does {
-    /// An integer that has no name, with or without a sign.
-    Unsigned(Prim),
-    Signed(Prim),
-    /// Bits of one byte, this many above the last of them.
-    Bit(u8),
-    Bits(u8, u8),
-    /// A value by itself that is none of these.
-    Leaf,
-    Structure,
-    Array,
-    /// What the plan worked out.
-    Worth,
-    /// It is left to who gives anything.
-    Other,
-}
-
 impl<'a> Step<'a> {
     /// Those of the fields of a plan.
     pub(super) fn all(lowered: &'a Lowered) -> Vec<Step<'a>> {
         let plain = lowered.gathered.is_empty();
         let step = |field: &'a Field| Step {
             name: &field.name,
-            does: Does::of(field, plain),
+            does: match Does::of(field) {
+                does @ (Does::Worth(_) | Does::Named) => does,
+                // An instance that is read has its place among the others.
+                _ if field.instance.is_some() => Does::Other,
+                Does::Structure if !plain => Does::Other,
+                does => does,
+            },
             needs: OnceCell::new(),
         };
         lowered.fields.iter().map(step).collect()
-    }
-}
-
-impl Does {
-    fn of(field: &Field, plain: bool) -> Does {
-        let named = field.names.is_some();
-        match field.reading {
-            Reading::Worth(_) => Does::Worth,
-            _ if field.instance.is_some() => Does::Other,
-            Reading::Structure if plain => Does::Structure,
-            Reading::Array => Does::Array,
-            Reading::Number(prim) if !named && prim.kind() == Kind::Unsigned => {
-                Does::Unsigned(prim)
-            }
-            Reading::Number(prim) if !named && prim.kind() == Kind::Signed => Does::Signed(prim),
-            Reading::Bits {
-                taken,
-                width: width @ 1..,
-                order,
-            } if !named && taken.saturating_add(width) <= 8 => {
-                let down = match order {
-                    Order::Big => 8 - taken - width,
-                    Order::Little => taken,
-                };
-                match width {
-                    1 => Does::Bit(down),
-                    _ => Does::Bits(down, u8::MAX >> (8 - width)),
-                }
-            }
-            ref reading if is_leaf(reading) => Does::Leaf,
-            _ => Does::Other,
-        }
     }
 }
 
@@ -198,7 +154,7 @@ impl<'a> Walk<'a, '_> {
                 break;
             }
             // What the plan worked out comes last in a structure.
-            if let Does::Worth = step.does {
+            if let Does::Worth(_) | Does::Named = step.does {
                 let given = match (&self.computing, frame.computes) {
                     (Some(computing), Some(ty)) => computing.all_recorded(to, ty, index..frame.end),
                     _ => None,
@@ -266,32 +222,18 @@ impl<'a> Walk<'a, '_> {
                     to.column(column);
                 }
                 _ if span.inside != 0 => break,
-                (Does::Unsigned(prim) | Does::Signed(prim), _) => {
-                    let Some(word) = prim.read(bytes) else {
-                        break;
-                    };
-                    frame.name(to, step);
-                    match step.does {
-                        Does::Signed(_) => to.signed(word as i64),
-                        _ => to.unsigned(word),
-                    }
-                }
-                (Does::Bit(down) | Does::Bits(down, _), _) => {
-                    let [byte] = bytes else {
-                        break;
-                    };
-                    frame.name(to, step);
-                    match step.does {
-                        Does::Bits(_, mask) => to.unsigned(u64::from((byte >> down) & mask)),
-                        _ => to.bool((byte >> down) & 1 != 0),
-                    }
-                }
                 (Does::Leaf, _) => {
                     frame.name(to, step);
                     let field = &lowered.fields[span.field as usize];
                     value_of(to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
                 }
-                _ => break,
+                _ => {
+                    let Some(kind) = step.does.kind_of(bytes) else {
+                        break;
+                    };
+                    frame.name(to, step);
+                    to.alone(kind);
+                }
             }
             self.room.take(to, start)?;
             self.index = after;
