@@ -17,6 +17,7 @@ use super::bits::in_bits;
 use super::casts::seen;
 use super::fields::sort;
 use super::floats::widened;
+use super::handed_arrays::Handed;
 use super::names::Found;
 use super::numbers::reads_here;
 use super::params::MOVING;
@@ -54,6 +55,8 @@ pub(super) struct Array {
     /// The structure that holds it, as the expression names it. `None` for
     /// the one the expression stands in.
     pub(super) of: Option<Expr>,
+    /// How it is named where it is one that the type is handed.
+    pub(super) handed: Option<Handed>,
 }
 
 /// Which element of an array.
@@ -144,7 +147,10 @@ impl<'a> Lowerer<'a> {
 
     /// An array as the expression names it.
     pub(super) fn array_as(&self, array: &Array) -> Expr {
-        named_in(array.of.clone(), self.name_at(array.owner, array.field))
+        match &array.handed {
+            Some(handed) => handed.named.clone(),
+            None => named_in(array.of.clone(), self.name_at(array.owner, array.field)),
+        }
     }
 
     /// A number that a field of another place names, worked out here: for
@@ -271,8 +277,14 @@ impl<'a> Lowerer<'a> {
     /// Asking for it is what makes the array keep it, the next time
     /// everything is written.
     pub(super) fn part(&mut self, scope: &mut Scope, field: usize, name: &str) -> Num {
-        let (owner, of) = (scope.ty, None);
-        let Some(stage) = self.arrive(scope, &Array { owner, field, of }) else {
+        let owner = scope.ty;
+        let here = Array {
+            owner,
+            field,
+            of: None,
+            handed: None,
+        };
+        let Some(stage) = self.arrive(scope, &here) else {
             return match self.later(scope) {
                 Some(later) => later,
                 None => self.bad(scope, NOT_YET),
@@ -360,11 +372,14 @@ impl<'a> Lowerer<'a> {
                 if let Some(value) = held.flatten() {
                     return value;
                 }
-                if let Some(value) = self.inside_element(scope, whole) {
+                if let Some(array) = self.array_handed(scope, base, &pick) {
+                    array
+                } else if let Some(value) = self.inside_element(scope, whole) {
                     return value;
+                } else {
+                    let construct = self.no_element(scope, base);
+                    return self.bad(scope, construct);
                 }
-                let construct = self.no_element(scope, base);
-                return self.bad(scope, construct);
             }
         };
         let attr = self.attr_at(array.owner, array.field);
@@ -419,6 +434,9 @@ impl<'a> Lowerer<'a> {
             return self.later(scope).unwrap_or(num(0));
         }
         if let Some(name) = of_holder {
+            if array.handed.is_some() {
+                return self.bad(scope, MOVING);
+            }
             return self.stream_of_one(scope, &array, &pick, name);
         }
         // The round before is not the element before where it may add none.
@@ -479,6 +497,16 @@ impl<'a> Lowerer<'a> {
     ) -> Num {
         if self.is_noted(&array) {
             return self.in_notes(scope, &array, pick, (member, size));
+        }
+        if array.handed.is_some() {
+            let (at, construct) = (
+                scope.at.clone(),
+                self.no_element(scope, &self.array_as(&array)),
+            );
+            for one in array.all() {
+                self.refuse_again(&at, &construct, one);
+            }
+            return num(0);
         }
         if self.skips(array.owner, array.field) {
             let at = scope.at.clone();

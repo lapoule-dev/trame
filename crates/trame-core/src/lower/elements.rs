@@ -109,6 +109,7 @@ impl Lowerer<'_> {
         }
         match (self.find(scope, base), one) {
             (Some(Found::Array(_)), One::Picked(_)) => true,
+            (None, One::Picked(pick)) => self.array_handed(scope, base, &pick).is_some(),
             // The least of another array is known to the rule that reads it.
             (Some(Found::Array(array)), One::Kept(_)) => array.of.is_none(),
             _ => false,
@@ -196,8 +197,10 @@ impl Lowerer<'_> {
         if let Some(items) = self.listed_for(scope, base, one.place()) {
             return Some((self.place_listed(scope, &items, &one), None));
         }
-        let Some(Found::Array(array)) = self.find(scope, base) else {
-            return None;
+        let array = match (&one, self.find(scope, base)) {
+            (_, Some(Found::Array(array))) => array,
+            (One::Picked(pick), None) => self.array_handed(scope, base, pick)?,
+            _ => return None,
         };
         let attr = self.attr_at(array.owner, array.field);
         let from = match named_as(&attr.what) {

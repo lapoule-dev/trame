@@ -23,8 +23,8 @@
 //!   known when every field that hands a list says it.
 //!
 //! What no description says is how many elements an array has that is read to
-//! the end of a stream or as many times as a field says: one of them, at a
-//! place that only the type which is handed the array reads, is refused.
+//! the end of a stream or as many times as a field says: the type which is
+//! handed it goes through what is written down of it (`handed_arrays`).
 
 use crate::expr::Expr;
 use crate::model::{Attr, Repeat, What};
@@ -345,7 +345,7 @@ impl Lowerer<'_> {
                 _ => return None,
             };
             if let Some(pick) = pick
-                && let Some(Found::Array(array)) = self.find(scope, of)
+                && let Some(array) = self.array_of(scope, of, &pick)
             {
                 break (array, pick);
             }
@@ -362,7 +362,9 @@ impl Lowerer<'_> {
         let Some(Step::Member(first)) = steps.pop() else {
             return None;
         };
-        if !(sort(what) == Some("a structure") && (seen(first).is_some() || one_type(what))) {
+        if !(sort(what) == Some("a structure")
+            && (seen(first).is_some() || self.type_of(array.owner, what).is_some()))
+        {
             return None;
         }
         let names: Vec<&str> = (steps.iter().rev())
@@ -392,9 +394,4 @@ impl Lowerer<'_> {
         scope.demand(count.above(0), Vec::new());
         value
     }
-}
-
-/// Whether a field reads structures of one type.
-fn one_type(what: &What) -> bool {
-    matches!(what, What::User { .. })
 }

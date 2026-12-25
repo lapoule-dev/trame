@@ -156,9 +156,10 @@ types:
         => 0101 'azz1229QQQ' => no match
         # The array is known where it is handed, and so is a number of the
         # structure above. What the type reads itself is not, and how many
-        # heads there are only a field says.
+        # heads there are only a field says: the type looks for it.
         hs[_root.count - 1].len => 020103 'abcdzz11122229QQQ' => PAIR{"n":"7a7a","f":"313131","l":"323232","g":"32395151"}}
-        hs[n[0]].len => => refused: t::pair/f: expr/element of a parameter
+        hs[n[0]].len => 020103 'abcd' 00 'z12229QQQ' => PAIR{"n":"007a","f":"31","l":"323232","g":"39515151"}}
+        => 020103 'abcd' 02 'z12229QQQ' => no match
         "#,
     );
     // The heads the other way round: the first of the list is the second

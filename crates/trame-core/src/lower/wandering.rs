@@ -406,7 +406,8 @@ impl Lowerer<'_> {
             return true;
         };
         let here = array.of.is_none();
-        !self.is_late(array.owner, array.field, &asked)
+        let mut all = array.all().into_iter();
+        !all.any(|(owner, field)| self.is_late(owner, field, &asked))
             || here && is_settled(scope, array.field, &asked, true)
     }
 
