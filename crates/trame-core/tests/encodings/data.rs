@@ -82,6 +82,13 @@ fn the_data_holds_text_as_text_and_what_is_not_text_as_bytes_with_the_name_said(
             &[0x82, 0xb1, 0x82],
             r#"{"encoding":"sjis","bytes":"82b182"}"#,
         ),
+        // What would be text in UTF-8.
+        (
+            "ASCII",
+            whole,
+            &[0x61, 0xc3, 0xa9],
+            r#"{"encoding":"ASCII","bytes":"61c3a9"}"#,
+        ),
         // An encoding that is not known, whatever its bytes.
         ("CP950", whole, b"a", r#"{"encoding":"CP950","bytes":"61"}"#),
         (

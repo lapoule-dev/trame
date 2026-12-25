@@ -10,7 +10,7 @@ use trame_core::contents::Shown;
 use trame_core::found::Found;
 use trame_core::json::json;
 use trame_core::plan::{self, Arg, Functions};
-use trame_testing::lowering::{library, lowered, refuses, unreads};
+use trame_testing::lowering::{library, lowered, numbered, refuses, unreads};
 use trame_testing::tables::{bytes, table};
 
 /// An argument, as the text that a function was handed it.
@@ -336,4 +336,27 @@ fn what_is_handed_over_and_over_ends_the_run() {
         within(&source, &[7; 2_000], most),
         Err(plan::Error::TooManySteps { most })
     );
+}
+
+/// What a structure computes is held with what was read of it, and takes as
+/// many steps: here numbers of the plan, in a structure that is handed.
+#[test]
+fn what_a_structure_computes_takes_steps_where_it_is_handed() {
+    let fewest = |handed: &str, numbers: usize| {
+        let numbers = numbered(0..numbers, ", ", "v#: {value: q + 0x1000#}");
+        let source = described(&format!(
+            "seq: [{{id: p, type: pt}}, {{id: x, size: 0, process: nothing({handed})}}], types: {{pt: {{seq: [{{id: q, type: u1}}], instances: {{{numbers}}}}}}}",
+        ));
+        let (mut too_few, mut enough) = (0, 1 << 12);
+        while too_few + 1 < enough {
+            let most = (too_few + enough) / 2;
+            match within(&source, &[7], most) {
+                Ok(_) => enough = most,
+                Err(_) => too_few = most,
+            }
+        }
+        enough
+    };
+    let more = |handed| fewest(handed, 30) - fewest(handed, 1);
+    assert!(more("p") > more("1"));
 }

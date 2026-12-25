@@ -75,7 +75,7 @@ pub(crate) use names::Member;
 pub(crate) use quick::{Computes, Number, Quick, Scratch, computes};
 pub use spans::Spans;
 pub(crate) use spans::same;
-pub(crate) use told::{Seen, brief, of_the_file};
+pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 
 use places::Places;

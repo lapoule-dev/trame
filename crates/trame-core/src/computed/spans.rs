@@ -119,6 +119,14 @@ impl<'r> Spans<'r> {
         in_copy(self.run.streams, address, near)
     }
 
+    /// The type of the structure at a place, as the first field in it says.
+    #[inline]
+    pub(super) fn type_of(&self, at: At) -> Option<usize> {
+        let holds = self.span(at).is_none_or(|span| span.inside != 0);
+        let first = self.run.spans.get(at as usize).filter(|_| holds)?;
+        self.known.holder(first.field as usize)
+    }
+
     /// The fields that a structure or an array holds itself.
     fn held_by(&self, at: At) -> impl Iterator<Item = At> {
         let spans = self.run.spans;
@@ -250,11 +258,7 @@ impl Source for Spans<'_> {
             return Some(Held::Structure(Some(0)));
         }
         Some(match self.field(at)?.reading {
-            Reading::Structure => {
-                let first = self.held_by(at).next();
-                let holder = |at| self.known.holder(self.span(at)?.field as usize);
-                Held::Structure(first.and_then(holder))
-            }
+            Reading::Structure => Held::Structure(self.type_of(at)),
             Reading::Opaque => Held::Opaque,
             _ => Held::Value,
         })

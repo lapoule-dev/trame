@@ -10,16 +10,19 @@
 //! the name are then given where the first one is. A structure of a text
 //! that is one value ([`Gathered::value`]) is given as that value.
 
+mod plain;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use self::plain::{Frame, Step};
 use super::leaf::{integer, value_of};
-use super::{Builder, Column, Contents, Item, Opened};
+use super::{Builder, Column, Contents, Opened};
 use crate::computed::{
-    At, FIRST, Known, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief, deeper,
-    most_work, of_the_file, same,
+    At, FIRST, Known, Needs, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief,
+    deeper, most_work, of_the_file, same,
 };
 use crate::expr::{EvalError, Value};
 use crate::found;
@@ -118,7 +121,7 @@ struct Open<'a> {
     /// When it is itself such a member: its place, and where it starts.
     aside: Option<(usize, usize)>,
     /// The order its fields are given in, when that is not their own.
-    turns: Option<Turns<'a>>,
+    turns: Option<Box<Turns<'a>>>,
     /// Whether it is still being read: what it computes is not known then.
     still: bool,
 }
@@ -328,7 +331,7 @@ fn part<'a>(
     let run = part.run();
     let most = most_work(input.len(), run.spans.len()).min(*steps);
     let mut computing = computed.map(|of| Computing {
-        size: |item| item.held(),
+        holding: true,
         ..Computing::of(of, lowered, run, input, most)
     });
     let mut room = *steps;
@@ -364,8 +367,10 @@ struct Computing<'a> {
     /// are open: each by its place among those of its type.
     recorded: Vec<(usize, Quick)>,
     scratch: Scratch,
-    /// How many steps each value takes, once it is worked out.
-    size: fn(Item) -> usize,
+    /// Whether the values are held once the file is gone: each then takes as
+    /// many steps as it takes bytes, and as many as its JSON is long
+    /// otherwise.
+    holding: bool,
 }
 
 /// Goes through the fields. When they are given `room`, in bytes, what
@@ -375,7 +380,7 @@ fn walk<'a>(
     lowered: &'a Lowered,
     part: Part<'a>,
     input: &'a [u8],
-    mut computing: Option<&mut Computing<'a>>,
+    computing: Option<&mut Computing<'a>>,
     room: Option<&mut u64>,
 ) -> Result<Contents<'a>, Unwritten> {
     let parsed = part.run();
@@ -387,14 +392,9 @@ fn walk<'a>(
     {
         return found_alone(lowered, spans, (item, at), &mut room);
     }
-    let texts = Texts::new(lowered, part, input);
-    // The bytes that the ways to structures may still take: each may be as
-    // long as the structures are deep.
-    let most = most_work(input.len(), spans.len());
-    let mut ways = most;
     // The first structure holds every field and is closed last. What holds
     // another one is not given.
-    let (mut open, first) = match part {
+    let (open, first) = match part {
         Whole(_) | One(_, FIRST) => (Vec::new(), (FIRST, spans.len(), Holds::Named, None)),
         One(_, at) => {
             let named = computing.is_some() || names_its_way(lowered, spans, at);
@@ -411,58 +411,151 @@ fn walk<'a>(
         }
     };
     let (at, end, ..) = first;
-    // A name and a value for each field.
-    let mut to = Builder::with_room(1 + 2 * (end - at as usize));
-    let above = open.len();
-    open.push(Open {
-        entered: match at {
-            FIRST => Entered::Computes,
-            _ => Entered::No,
-        },
-        still: match part {
-            Whole(_) => false,
-            One(_, FIRST) => true,
-            One(_, at) => spans[at as usize - 1].is_open(),
-        },
-        ..opened(&mut to, lowered, parsed, None, first)?
-    });
-    if let Some(computing) = &mut computing
-        && at != FIRST
-        && !open[above].still
-    {
-        computing.enter(&mut open);
+    // Those of a whole plan are not worked out for the few fields of a
+    // structure of a large one.
+    let quickly = |computing: &&mut Computing| !computing.values.only_by_name();
+    let worth_it = 4 * (end - at as usize) >= lowered.fields.len();
+    let steps = match worth_it && computing.as_ref().is_none_or(quickly) {
+        true => Step::all(lowered),
+        false => Vec::new(),
+    };
+    let most = most_work(input.len(), spans.len());
+    let mut walk = Walk {
+        lowered,
+        parsed,
+        input,
+        texts: Texts::new(lowered, part, input),
+        // A name and a value for each field.
+        to: Builder::with_room(1 + 2 * (end - at as usize)),
+        above: open.len(),
+        open,
+        computing,
+        room,
+        most,
+        ways: most,
+        index: at as usize,
+        steps,
+        frames: Vec::new(),
+    };
+    let still = match part {
+        Whole(_) => false,
+        One(_, FIRST) => true,
+        One(_, at) => spans[at as usize - 1].is_open(),
+    };
+    walk.open(None, first)?;
+    if let Some(open) = walk.open.last_mut() {
+        open.still = still;
     }
-    let mut index = at as usize;
-    while open.len() > above
-        && let Some(holder) = open.last_mut()
-    {
-        // What comes next in it, if something does.
+    match at {
+        FIRST => walk.open[0].entered = Entered::Computes,
+        _ if !still => walk.enter(),
+        _ => {}
+    }
+    let plainly = !walk.steps.is_empty();
+    while walk.open.len() > walk.above {
+        if plainly {
+            walk.plain()?;
+        }
+        walk.next()?;
+    }
+    Ok(walk.to.finish())
+}
+
+/// The fields of a run, being gone through.
+struct Walk<'a, 'c> {
+    lowered: &'a Lowered,
+    parsed: Recorded<'a>,
+    input: &'a [u8],
+    texts: Texts<'a>,
+    to: Builder<'a>,
+    /// What is open, each in the one before it, and how many of them hold
+    /// what is asked for and are not given.
+    open: Vec<Open<'a>>,
+    above: usize,
+    computing: Option<&'c mut Computing<'a>>,
+    room: Room<'c>,
+    /// The bytes that the ways to structures may take, and may still take:
+    /// each may be as long as the structures are deep.
+    most: u64,
+    ways: u64,
+    /// The place of the next field.
+    index: usize,
+    /// What [`Walk::plain`] does with each field, and what it has open.
+    steps: Vec<Step<'a>>,
+    frames: Vec<Frame>,
+}
+
+impl<'a> Walk<'a, '_> {
+    /// Opens what holds others.
+    fn open(
+        &mut self,
+        aside: Option<(usize, usize)>,
+        this: (At, usize, Holds, Option<u32>),
+    ) -> Result<(), Unwritten> {
+        let mut open = opened(&mut self.to, self.lowered, self.parsed, aside, this)?;
+        if let Some(computing) = &self.computing {
+            open.recorded = computing.recorded.len();
+        }
+        self.open.push(open);
+        Ok(())
+    }
+
+    /// Says what the structure that was opened last is to what computes its
+    /// instances, as far as that needs it.
+    #[inline]
+    fn enter(&mut self) {
+        if let Some(computing) = &mut self.computing
+            && let Some(last) = self.open.last_mut()
+        {
+            match computing.values.needs(last.at) {
+                Needs::Nothing => {}
+                Needs::Itself(ty) => last.entered = Entered::Alone(ty),
+                Needs::Around => computing.enter(&mut self.open),
+            }
+        }
+    }
+
+    /// Closes what was opened last.
+    fn close(&mut self) -> Result<(), Unwritten> {
+        let closed = close(&mut self.to, &mut self.open, &mut self.computing);
+        closed.map_err(|wrong| wrong.of(self.index))
+    }
+
+    /// Gives what comes next in what was opened last, or closes it.
+    fn next(&mut self) -> Result<(), Unwritten> {
+        let (lowered, parsed, input) = (self.lowered, self.parsed, self.input);
+        let spans = parsed.spans;
+        if self.open.len() <= self.above {
+            return Ok(());
+        }
+        let Some(holder) = self.open.last_mut() else {
+            return Ok(());
+        };
         if let Some(turns) = &mut holder.turns {
             match turns.left.pop() {
-                Some(Turn::Field(at)) => index = at,
+                Some(Turn::Field(at)) => self.index = at,
                 Some(Turn::List(name)) => {
                     holder.count += 1;
-                    to.str(name);
-                    room.take(&to, to.here())?;
-                    turns.list = Some((to.list(), 0));
-                    continue;
+                    self.to.str(name);
+                    self.room.take(&self.to, self.to.here())?;
+                    turns.list = Some((self.to.list(), 0));
+                    return Ok(());
                 }
                 Some(Turn::Listed) => {
                     if let Some((list, count)) = turns.list.take() {
-                        to.close(list, count);
+                        self.to.close(list, count);
                     }
-                    continue;
+                    return Ok(());
                 }
                 None => {
-                    index = holder.end;
-                    close(&mut to, &mut open, &mut computing).map_err(|wrong| wrong.of(index))?;
-                    continue;
+                    self.index = holder.end;
+                    return self.close();
                 }
             }
-        } else if holder.end <= index {
-            close(&mut to, &mut open, &mut computing).map_err(|wrong| wrong.of(index))?;
-            continue;
+        } else if holder.end <= self.index {
+            return self.close();
         }
+        let index = self.index;
         let malformed = |what| Wrong::Malformed(what).of(index);
         let Some(span) = spans.get(index) else {
             return Err(malformed("not a field of the run"));
@@ -473,8 +566,8 @@ fn walk<'a>(
         // Nothing holds what is still being read, but an array the elements
         // that were read before. It is the last thing there is.
         if span.is_open() && field.reading != Reading::Array {
-            index = holder.end;
-            continue;
+            self.index = holder.end;
+            return Ok(());
         }
         let found = match field.reading {
             Reading::Opaque => {
@@ -486,26 +579,24 @@ fn walk<'a>(
         holder.found += 1;
         // An instance that was left out left a mark, and no data.
         if let Reading::LeftOut(_) = field.reading {
-            match span.inside {
-                0 => {
-                    index += 1;
-                    continue;
-                }
-                _ => return Err(malformed("holds fields and is not a structure")),
-            }
+            self.index += 1;
+            return match span.inside {
+                0 => Ok(()),
+                _ => Err(malformed("holds fields and is not a structure")),
+            };
         }
         // What the plan worked out is given with what else is computed.
         if let Reading::Worth(_) = field.reading {
             let Some(instance) = field.instance.filter(|_| span.inside == 0) else {
                 return Err(malformed("not a computed instance"));
             };
-            if let Some(computing) = &mut computing {
+            if let Some(computing) = &mut self.computing {
                 let (field, number) = (span.field, span.start);
                 let worth = Quick::Recorded { field, number };
                 computing.recorded.push((instance, worth));
             }
-            index += 1;
-            continue;
+            self.index += 1;
+            return Ok(());
         }
         let end = span.after(index, holder.end);
         if end > holder.end.min(spans.len()) {
@@ -516,22 +607,22 @@ fn walk<'a>(
             return Err(malformed("not bytes of the input"));
         };
         let place = field.instance.filter(|_| !holder.array());
-        let aside = place.map(|place| (place, to.here()));
+        let aside = place.map(|place| (place, self.to.here()));
         match holder.turns.as_mut().and_then(|turns| turns.list.as_mut()) {
             Some((_, count)) => *count += 1,
             None => {
                 holder.count += 1;
                 if holder.holds == Holds::Named {
-                    to.str(&field.name);
+                    self.to.str(&field.name);
                 }
             }
         }
-        let start = to.here();
+        let start = self.to.here();
         let holds = match &field.reading {
             Reading::Structure => Some(Holds::Named),
             Reading::Array => match column(lowered, parsed, input, index) {
                 Some(column) => {
-                    to.column(column);
+                    self.to.column(column);
                     None
                 }
                 None => Some(Holds::Array),
@@ -539,91 +630,63 @@ fn walk<'a>(
             Reading::Means(Meaning::List) => Some(Holds::List),
             Reading::Means(Meaning::Map) => Some(Holds::Map),
             Reading::Means(Meaning::Text | Meaning::Char) if span.inside != 0 => {
-                texts.of_pieces(&mut to, index)?;
+                self.texts.of_pieces(&mut self.to, index)?;
                 None
             }
             Reading::Opaque => {
                 if let Some(item) = found {
                     let from = match item.names_a_place() {
-                        true => way(lowered, spans, &open, index),
+                        true => way(lowered, spans, &self.open, index),
                         false => String::new(),
                     };
-                    to.found(item, &from);
+                    self.to.found(item, &from);
                 }
                 None
             }
             Reading::Same if span.inside == 0 => {
                 let same = same(bytes).and_then(|at| {
-                    let within = open.iter().position(|one| one.at == at)?;
-                    let place = open[within].at.checked_sub(1);
-                    let way = |place: At| way(lowered, spans, &open[..within], place as usize);
+                    let within = self.open.iter().position(|one| one.at == at)?;
+                    let place = self.open[within].at.checked_sub(1);
+                    let way = |place: At| way(lowered, spans, &self.open[..within], place as usize);
                     Some(place.map_or(String::new(), way))
                 });
                 let path = same.ok_or_else(|| malformed("not a structure that it is in"))?;
-                to.path(&path);
-                ways = (ways.checked_sub(path.len() as u64))
-                    .ok_or(Unwritten::TooMuch(TooMuch { steps: most }))?;
+                self.to.path(&path);
+                self.ways = (self.ways.checked_sub(path.len() as u64))
+                    .ok_or(Unwritten::TooMuch(TooMuch { steps: self.most }))?;
                 None
             }
             _ if span.inside != 0 => return Err(malformed("holds fields and is not a structure")),
             Reading::Means(Meaning::Text) => {
-                to.str(texts.text(span, bytes).map_err(|wrong| wrong.of(index))?);
+                let text = self.texts.text(span, bytes);
+                self.to.str(text.map_err(|wrong| wrong.of(index))?);
                 None
             }
             _ => {
-                value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
-                room.take(&to, start)?;
-                put_aside(&mut to, aside);
-                index = end;
-                // The elements of a list are of one field, most often: those
-                // that follow it are given without a look at anything else.
-                while matches!(holder.holds, Holds::Array | Holds::List)
-                    && index < holder.end
-                    && let Some(next) = spans.get(index)
-                    && (next.field, next.inside) == (span.field, 0)
-                    && let Some(bytes) = parsed.bytes(input, next)
-                {
-                    let start = to.here();
-                    value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
-                    room.take(&to, start)?;
-                    holder.count += 1;
-                    holder.found += 1;
-                    index += 1;
-                }
-                continue;
+                value_of(&mut self.to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
+                None
             }
         };
-        room.take(&to, start)?;
+        self.room.take(&self.to, start)?;
         let Some(holds) = holds else {
-            put_aside(&mut to, aside);
-            index = end;
-            continue;
+            put_aside(&mut self.to, aside);
+            self.index = end;
+            return Ok(());
         };
-        if open.len() > MAX_DEPTH {
+        if self.open.len() > MAX_DEPTH {
             return Err(malformed("deeper than a run goes"));
         }
         let gathered = match holds {
             Holds::Named if !lowered.gathered.is_empty() => Some(span.field),
             _ => None,
         };
-        let this = (index as At + 1, end, holds, gathered);
-        let recorded = computing.as_ref().map_or(0, |one| one.recorded.len());
-        open.push(Open {
-            recorded,
-            ..opened(&mut to, lowered, parsed, aside, this)?
-        });
-        index += 1;
-        let last = open.len() - 1;
-        if let Some(computing) = &mut computing
-            && holds == Holds::Named
-        {
-            match computing.values.alone(index as At) {
-                Some(ty) => open[last].entered = Entered::Alone(ty),
-                None => computing.enter(&mut open),
-            }
+        self.open(aside, (index as At + 1, end, holds, gathered))?;
+        self.index += 1;
+        if holds == Holds::Named {
+            self.enter();
         }
+        Ok(())
     }
-    Ok(to.finish())
 }
 
 /// What there is left to hold what is found, in bytes, when it is counted.
@@ -637,6 +700,7 @@ impl Room<'_> {
     /// Takes what a member or an element is counted for: the value at this
     /// place, once it is there, and nothing but itself for one that holds
     /// others. A field may be read many times, and each is held.
+    #[inline]
     fn take(&mut self, to: &Builder, at: usize) -> Result<(), Unwritten> {
         let Some(left) = &mut self.left else {
             return Ok(());
@@ -769,7 +833,7 @@ fn opened<'a>(
         }
         if !lists.is_empty() {
             let fields = at as usize..end;
-            turns = Some(Turns::new(lowered, parsed.spans, lists, fields)?);
+            turns = Some(Box::new(Turns::new(lowered, parsed.spans, lists, fields)?));
         }
     }
     Ok(Open {
@@ -1112,7 +1176,7 @@ impl<'a> Computing<'a> {
             quick: Vec::new(),
             recorded: Vec::new(),
             scratch: Scratch::default(),
-            size: |item| item.written(),
+            holding: false,
         }
     }
 
@@ -1121,7 +1185,7 @@ impl<'a> Computing<'a> {
     fn enter(&mut self, open: &mut [Open]) {
         let (lowered, parsed) = (self.lowered, self.run);
         let last = open.len() - 1;
-        if self.values.computes_nothing(open[last].at) {
+        if matches!(self.values.needs(open[last].at), Needs::Nothing) {
             return;
         }
         // What holds the last that was entered was too.
@@ -1266,6 +1330,65 @@ impl<'a> Computing<'a> {
         });
     }
 
+    /// Gives all that a structure of a type computes from what the run
+    /// recorded in these fields, the last ones that it holds, and says how
+    /// many there are: nothing when something else is to be given, or asked.
+    fn all_recorded(
+        &self,
+        to: &mut Builder<'a>,
+        ty: usize,
+        fields: Range<usize>,
+    ) -> Option<Result<usize, EvalError>> {
+        let spans = self.run.spans.get(fields)?;
+        let computed = self.values.computed_of(ty);
+        let is_this = |(span, index): (&Span, &usize)| {
+            let field = self.lowered.fields.get(span.field as usize);
+            field.is_some_and(|field| {
+                matches!(field.reading, Reading::Worth(_))
+                    && span.inside == 0
+                    && field.instance == Some(*index)
+            })
+        };
+        let all = spans.len() == computed.len() && spans.iter().zip(computed.iter()).all(is_this);
+        all.then(|| {
+            for span in spans {
+                to.str(&self.lowered.fields[span.field as usize].name);
+                self.give_recorded(to, span.field, span.start)?;
+            }
+            Ok(spans.len())
+        })
+    }
+
+    /// A number that the run recorded in this field.
+    fn give_recorded(
+        &self,
+        to: &mut Builder<'a>,
+        field: u32,
+        number: u64,
+    ) -> Result<(), EvalError> {
+        let start = to.here();
+        let field = &self.lowered.fields[field as usize];
+        match field.reading {
+            Reading::Worth(Worth::Float) => to.float(f64::from_bits(number)),
+            Reading::Worth(Worth::Bool) => to.bool(number != 0),
+            _ => integer(to, self.lowered, field, number as i64, false),
+        }
+        // A run finds so many fields at most: writing them needs no count.
+        match self.holding {
+            true => self.values.wrote(to.item(start).held()),
+            false => Ok(()),
+        }
+    }
+
+    /// Takes the steps of the value at this place.
+    fn take(&self, to: &Builder, at: usize) -> Result<(), EvalError> {
+        let item = to.item(at);
+        self.values.wrote(match self.holding {
+            true => item.held(),
+            false => item.written(),
+        })
+    }
+
     fn give_quickly(&self, to: &mut Builder<'a>, value: Quick) -> Result<bool, EvalError> {
         let start = to.here();
         match value {
@@ -1273,16 +1396,11 @@ impl<'a> Computing<'a> {
             Quick::Float(float) => to.float(float),
             Quick::Bool(bit) => to.bool(bit),
             Quick::Recorded { field, number } => {
-                let field = &self.lowered.fields[field as usize];
-                match field.reading {
-                    Reading::Worth(Worth::Float) => to.float(f64::from_bits(number)),
-                    Reading::Worth(Worth::Bool) => to.bool(number != 0),
-                    _ => integer(to, self.lowered, field, number as i64, false),
-                }
+                return self.give_recorded(to, field, number).map(|()| true);
             }
             Quick::Nothing | Quick::Unknown => return Ok(false),
         }
-        self.values.wrote((self.size)(to.item(start)))?;
+        self.take(to, start)?;
         Ok(true)
     }
 
@@ -1332,7 +1450,7 @@ impl<'a> Computing<'a> {
                 }
             },
         }
-        self.values.wrote((self.size)(to.item(start)))?;
+        self.take(to, start)?;
         Ok(true)
     }
 

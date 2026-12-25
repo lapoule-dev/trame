@@ -385,6 +385,17 @@ fn what_holding_a_list_takes_is_counted() {
     assert_eq!(bytes.of(&"!".repeat(1000)).matches("33").count(), 1000);
     let numbers = Syntax::new(&numbers(Meaning::List));
     assert_eq!(numbers.of(&"7,".repeat(1000)).matches('7').count(), 1000);
+    // Structures that follow each other, each of one that holds a number.
+    let number = named("n", plain(What::Number(Number::Exact(Prim::U8))));
+    let within = ty("within", vec![number]);
+    let one = ty("one", vec![named("in", plain(user("within")))]);
+    let all = Attr {
+        repeat: Some(Repeat::ToEnd),
+        ..named("all", plain(user("one")))
+    };
+    let structures = Syntax::new(&holding(vec![all], vec![one, within]));
+    let read = structures.of(&"!".repeat(1000));
+    assert_eq!(read.matches(r#"{"in":{"n":33}}"#).count(), 1000);
     // The list of a name that may come several times, whose one element
     // holds such a list and nothing else.
     let one = vec![

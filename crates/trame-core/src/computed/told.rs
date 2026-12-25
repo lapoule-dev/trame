@@ -177,12 +177,14 @@ impl<'a> Values<'a, Spans<'a>> {
         found
     }
 
-    /// Whether the structure at a place is known not to compute anything,
+    /// What the structure at a place needs to be said for what it computes,
     /// without a word of what holds it.
-    pub(crate) fn computes_nothing(&self, at: At) -> bool {
-        match self.source.held(at) {
-            Some(Held::Structure(Some(ty))) => !self.known.computes(ty),
-            _ => false,
+    #[inline]
+    pub(crate) fn needs(&self, at: At) -> Needs {
+        match self.source.type_of(at) {
+            Some(ty) if !self.known.computes(ty) => Needs::Nothing,
+            Some(ty) if self.numbers(ty).is_some_and(|numbers| numbers.alone) => Needs::Itself(ty),
+            _ => Needs::Around,
         }
     }
 
@@ -196,15 +198,6 @@ impl<'a> Values<'a, Spans<'a>> {
             computed.map(|(index, _)| index).collect()
         };
         Rc::clone(self.of_types.borrow_mut().entry(ty).or_insert_with(new))
-    }
-
-    /// The type of a structure, when what it computes needs nothing but its
-    /// own fields: it is not to be entered for that.
-    pub(crate) fn alone(&self, at: At) -> Option<usize> {
-        let Some(Held::Structure(Some(ty))) = self.source.held(at) else {
-            return None;
-        };
-        self.numbers(ty).filter(|numbers| numbers.alone).map(|_| ty)
     }
 
     /// The type of a structure that was entered.
@@ -324,6 +317,17 @@ impl<'a> Values<'a, Spans<'a>> {
             _ => Ok(Value::Obj(object)),
         }
     }
+}
+
+/// What a structure needs to be said for what it computes.
+#[derive(Clone, Copy)]
+pub(crate) enum Needs {
+    /// It computes nothing.
+    Nothing,
+    /// It is of this type, and its own fields say it all.
+    Itself(usize),
+    /// What holds it, and what it is there.
+    Around,
 }
 
 /// What a handle is, for what writes it.
