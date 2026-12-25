@@ -383,8 +383,12 @@ impl<'a> Lowerer<'a> {
                         told.then(|| scope.kind(place))
                     }
                 };
+                // A type that starts with whole bytes passes the byte that
+                // is not finished: the next one is written from there again.
+                let stood = (scope.taken.clone(), scope.past);
                 for ((_, what), key) in choice.cases.iter().zip(keys) {
                     self.not_nested(scope, what);
+                    (scope.taken, scope.past) = stood.clone();
                     let mut body =
                         self.perhaps(scope, |own, scope| own.case_read(scope, attr, what, value));
                     let code = match signs_apart(&attr.what) {
@@ -404,6 +408,7 @@ impl<'a> Lowerer<'a> {
                 // No case for the number and no default: a size is that of
                 // bytes, and nothing is read otherwise.
                 let default = default.unwrap_or_else(|| {
+                    (scope.taken, scope.past) = stood;
                     let mut body = self.perhaps(scope, |own, scope| own.of_no_case(scope, attr));
                     body.extend(self.none_read(scope, attr, value));
                     body.extend(kind.map(|kind| set(kind, 0)));
