@@ -69,6 +69,9 @@ pub struct Checked {
     /// The licence that each description of the library states
     /// (`meta/license`), in the order of its roots.
     pub licences: Vec<Option<String>>,
+    /// What they say of a copyright, each thing once: the comments and the
+    /// documentation that have one, as they are written.
+    pub notices: Vec<String>,
 }
 
 /// Why a description is refused.
@@ -140,6 +143,8 @@ impl std::error::Error for Refused {}
 struct Read {
     file: PathBuf,
     doc: Yaml,
+    /// Its comments that speak of a copyright.
+    comments: Vec<String>,
 }
 
 /// Reads a description and everything it imports, as
@@ -151,7 +156,12 @@ pub fn check_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Checked, Re
         let doc = yaml::load(source).inspect_err(|error| no_tree = Some(not_read(file, error)))?;
         let ty = import_read(&doc);
         let file = file.into();
-        files.push(Read { file, doc });
+        let comments = comments(source);
+        files.push(Read {
+            file,
+            doc,
+            comments,
+        });
         ty
     });
     let shapes: Vec<Shape> = files.iter().map(|read| look(&read.doc)).collect();
@@ -178,6 +188,7 @@ pub fn check_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Checked, Re
             library,
             warnings,
             licences: files.iter().map(|read| licence(&read.doc)).collect(),
+            notices: notices(&files),
         }),
         false => Err(Refused::Faults { faults, load: None }),
     }
@@ -186,6 +197,49 @@ pub fn check_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Checked, Re
 fn licence(doc: &Yaml) -> Option<String> {
     let stated = doc.get("meta")?.get("license")?.text()?;
     Some(stated.trim().to_string()).filter(|stated| !stated.is_empty())
+}
+
+/// Whether a text says whose a copyright is: `Copyright (c) 2004 ...`.
+fn has_notice(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.match_indices("copyright").any(|(at, word)| {
+        let rest = text[at + word.len()..].trim_start();
+        let dated = rest.starts_with(|one: char| one.is_ascii_digit());
+        dated || rest.starts_with("(c)") || rest.starts_with('©')
+    })
+}
+
+/// The comments of a text that say whose a copyright is. One comment is as
+/// many lines that hold nothing else, one after the other.
+fn comments(source: &str) -> Vec<String> {
+    let lines: Vec<Option<&str>> = (source.lines())
+        .map(|line| line.trim_start().strip_prefix('#'))
+        .collect();
+    let all = lines.split(Option::is_none);
+    let all = all.map(|one| one.iter().flatten().map(|line| line.trim()));
+    let all = all.map(|one| one.collect::<Vec<_>>().join("\n"));
+    all.filter(|one| has_notice(one)).collect()
+}
+
+/// The comments and the documentation that say whose a copyright is.
+fn notices(files: &[Read]) -> Vec<String> {
+    let mut found = Vec::new();
+    for read in files {
+        let mut all = read.comments.clone();
+        let mut left = vec![&read.doc];
+        while let Some(part) = left.pop() {
+            let doc = part.get("doc").and_then(Yaml::text);
+            all.extend(doc.filter(|doc| has_notice(doc)).map(String::from));
+            left.extend(part.items().iter().rev());
+            left.extend(part.pairs().iter().rev().map(|(_, value)| value));
+        }
+        for one in all {
+            if !found.contains(&one) {
+                found.push(one);
+            }
+        }
+    }
+    found
 }
 
 /// Imports one description, and says what is wrong in it: what those it
@@ -197,6 +251,7 @@ pub fn check_alone(source: &str) -> Result<Type, ImportError> {
     let read = [Read {
         file: PathBuf::new(),
         doc,
+        comments: Vec::new(),
     }];
     let shape = [look(&read[0].doc)];
     let mut faults: Vec<Fault> = slips(&read[0].file, &shape[0]).collect();
