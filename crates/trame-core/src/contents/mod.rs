@@ -25,6 +25,7 @@
 mod build;
 mod column;
 mod hold;
+mod leaf;
 mod mean;
 mod print;
 mod shown;
@@ -34,9 +35,10 @@ use std::fmt;
 
 pub use build::{Builder, Opened};
 pub use column::Column;
+pub(crate) use leaf::{bits, kept};
 pub use shown::Shown;
+pub(crate) use walk::within;
 pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};
-pub(crate) use walk::{bits, kept, within};
 
 /// The values of a file.
 #[derive(Clone, Default)]

@@ -51,6 +51,7 @@ use super::{
     At, DEPTH, Evaluated, Handle, Held, Holding, Item, NOTHING, Place, STREAM, Source, Stop,
     Values, When, handle, unsupported,
 };
+use crate::encoding::Charset;
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::json::kept;
 use crate::lower::{Reading, cut, ender_width, says_where};
@@ -691,7 +692,7 @@ impl<'a, S: Source> Values<'a, S> {
         // A terminator that is not part of the value comes after it, unless
         // the stream ended first.
         let text = match (&field.reading, &held.attr.extent) {
-            (Reading::Text { encoding, .. }, _) => encoding.as_deref(),
+            (Reading::Text { encoding, .. }, _) => encoding.as_ref().map(Charset::name),
             (_, Some(Extent::Terminated(_))) if !is_number(&field.reading) => None,
             _ => {
                 return Ok(Stand { at: end, bits_left });

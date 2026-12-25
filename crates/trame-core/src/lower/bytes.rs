@@ -1,6 +1,7 @@
 //! Bytes and strings: how far one goes, what is taken off its end, and the
 //! encoding of a string.
 
+use crate::encoding::Charset;
 use crate::encoding::Encoding;
 use crate::expr::Expr;
 use crate::model::{Attr, Extent, Terminator};
@@ -45,7 +46,10 @@ impl Lowerer<'_> {
         let encoding = text.as_ref().and_then(|(encoding, _)| encoding.as_deref());
         let unit = unit(encoding, zero_ended);
         let reading = |cut: Cut| match text.clone() {
-            Some((encoding, _)) => Reading::Text { encoding, cut },
+            Some((encoding, _)) => Reading::Text {
+                encoding: encoding.map(Charset::from),
+                cut,
+            },
             None => Reading::Bytes(cut),
         };
         let ender = match &attr.extent {

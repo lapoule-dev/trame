@@ -162,6 +162,7 @@ pub fn found(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoding::Charset;
     use crate::lower::{Cut, Ender, Field, Reading, Worth};
     use crate::plan::{MAX_DEPTH, Plan, Span};
     use crate::prim::{Order, Prim};
@@ -546,7 +547,7 @@ mod tests {
     fn text_is_decoded_or_given_as_it_is() {
         let text = |encoding: Option<&str>, input: &[u8]| {
             let reading = Reading::Text {
-                encoding: encoding.map(str::to_string),
+                encoding: encoding.map(Charset::from),
                 cut: WHOLE,
             };
             one(reading, input)

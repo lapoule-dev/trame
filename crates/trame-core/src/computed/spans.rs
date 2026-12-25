@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use super::places::Places;
 use super::{At, Evaluated, FIRST, Held, Known, Source, invalid, unsupported};
-use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
 use crate::found::Found;
 use crate::json::{bits, kept};
@@ -302,10 +301,11 @@ impl Source for Spans<'_> {
         match &field.reading {
             Reading::Bytes(cut) => Ok(Value::Bytes(kept(bytes, cut).to_vec())),
             Reading::Text { encoding, cut } => {
-                let Some(name) = encoding else {
+                let Some(encoding) = encoding else {
                     return unsupported("text in no encoding, which trame gives as bytes");
                 };
-                let Some(known) = Encoding::named(name) else {
+                let name = encoding.name();
+                let Some(known) = encoding.known() else {
                     return unsupported(format!("text in {name}, which trame gives as bytes"));
                 };
                 match known.decode(kept(bytes, cut)) {

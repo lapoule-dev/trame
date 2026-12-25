@@ -117,6 +117,31 @@ pub enum Encoding {
     Gb18030,
 }
 
+/// An encoding as a description names it, which may be known or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Charset {
+    name: String,
+    known: Option<Encoding>,
+}
+
+impl Charset {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn known(&self) -> Option<Encoding> {
+        self.known
+    }
+}
+
+impl<N: Into<String>> From<N> for Charset {
+    fn from(name: N) -> Charset {
+        let name = name.into();
+        let known = Encoding::named(&name);
+        Charset { name, known }
+    }
+}
+
 impl Encoding {
     /// The encoding of this name, when it is known.
     pub fn named(name: &str) -> Option<Encoding> {
