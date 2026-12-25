@@ -125,7 +125,7 @@ fn compiled_code_comes_back_from_another_stream_however_it_leaves_it() {
 
 #[test]
 fn only_what_may_leave_its_stream_has_code_for_it() {
-    let placed = || at(0, 1, field(0, skip(1)));
+    let placed = || at(0, 1, skip(1));
     let plain = seq([lit(b"ab"), placed(), skip(Num::Left)]);
     let alone = rules(vec![(0, 0, plain.clone()), (0, 0, lit(b"x"))]);
     let decoding = rules(vec![

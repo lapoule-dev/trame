@@ -3,6 +3,7 @@
 
 use super::store::Dir;
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use trame_core::plan::{Arg, Broken, Given, MAX_ARGS};
 use trame_testing::threads::on_an_ordinary_stack;
 
@@ -299,12 +300,31 @@ fn functions_that_nest_without_end_are_too_deep_in_both_engines() {
 }
 
 #[test]
-fn a_run_that_starts_again_for_more_room_asks_the_functions_again() {
-    // 300 fields: more than the room a run is first given.
-    let each = field(0, sub(1, all("shift", shift(1))));
-    let plan = one(0, many(each));
-    let parsed = same(&plan, &[b'a'; 300]).unwrap().unwrap();
-    assert_eq!((parsed.spans.len(), parsed.streams.len()), (600, 300));
+fn a_run_that_needs_more_room_goes_on_and_asks_each_function_once() {
+    // 601 fields, each inside the first: more than the room that there is
+    // at first, whose end is met inside a field.
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let counting = Functions::new().with("counts", |_| {
+        Ok(Box::new(|bytes: &[u8]| {
+            ASKED.fetch_add(1, Relaxed);
+            Ok(bytes.to_vec())
+        }))
+    });
+    let each = field(1, sub(1, all("counts", [])));
+    let plan = one(0, field(2, many(each)));
+    let program = Program::compile(&plan).unwrap().with_functions(counting);
+    let parsed = program.run(&[b'a'; 300]).unwrap().unwrap();
+    assert_eq!((parsed.spans.len(), parsed.streams.len()), (601, 300));
+    assert_eq!((parsed.spans[0].end, parsed.spans[0].inside), (300, 600));
+    assert_eq!(ASKED.load(Relaxed), 300);
+    assert_eq!(
+        same(&one(0, field(1, many(field(0, skip(1))))), &[b'a'; 300])
+            .unwrap()
+            .unwrap()
+            .spans
+            .len(),
+        301
+    );
 }
 
 #[test]

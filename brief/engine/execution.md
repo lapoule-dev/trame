@@ -107,3 +107,17 @@ bytes, which is what text is made of (report of 2026-12-22 on run
 times). Kernels remain the plan for decoding whole columns. Cranelift
 generates 128-bit vector code only: wider vectors would come from
 kernels or from a second code generator.
+
+## Point 114. Room for the fields of a run (5.8, points 15 and 48)
+
+As built, to confirm. Compiled code writes the fields it finds into a list
+of the host. It asks for room for all the fields that a rule may record,
+once, before the first of them, and again after a repetition or a call,
+which may have taken that room. Where there is none the host makes it and
+the run goes on: it never starts again, and what decodes is asked once.
+Room is made fourfold, from 256.
+
+A run that holds more fields than it may (`MAX_FIELDS`) ends with the same
+error in both engines. Compiled code finds that out a little later than the
+reference engine, so the steps it has taken by then may be more. With
+`MAX_FIELDS` as it is, that takes a hundred gigabytes.

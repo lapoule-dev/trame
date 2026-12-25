@@ -128,7 +128,7 @@ fn a_field_too_many_and_a_function_that_breaks_end_a_run_that_tries() {
         let answer = program.run_within(&input, &mut spans, &mut streams, bounds);
         (answer.0.map(|end| end.map(|_| spans.len())), answer.1)
     };
-    // The run that finds no room starts again with more, from nothing.
+    // Room is made twice for as many, and never past the bound.
     assert_eq!(count(MAX_FIELDS), (Ok(Some(3001)), 3002));
     assert_eq!(count(3001), (Ok(Some(3001)), 3002));
     assert_eq!(count(3000).0, Err(Error::TooManyFields));
