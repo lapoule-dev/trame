@@ -230,6 +230,19 @@ fn number_under(calls: usize, level: usize, left: bool) -> Plan {
 }
 
 #[test]
+fn the_operations_of_a_number_are_counted_up_to_a_bound() {
+    let three = || (slot(0) + num(1)) * (slot(1) - Num::Pos);
+    let cases = [(num(7), 0), (slot(0) + num(1), 1), (three(), 3)];
+    for (value, all) in cases {
+        for most in 0..6 {
+            assert_eq!(value.operations(most), all.min(most), "{value:?} {most}");
+        }
+    }
+    let line = sum(200, true);
+    assert_eq!((line.operations(1000), line.operations(4)), (199, 4));
+}
+
+#[test]
 fn a_number_that_nests_deep_counts_in_the_depth_of_its_rule() {
     // A number counts once it stands deeper than this.
     assert_eq!(SHALLOW, 32);
