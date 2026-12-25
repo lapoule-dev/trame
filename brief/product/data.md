@@ -35,10 +35,10 @@ A
 computed instance (`value:`) is a member of its structure in the
 JSON, among the other instances and in the order they are declared.
 It is worked out by the evaluator of expressions once the fields are
-found, in `trame_core::computed`: no engine has a part in it, and the
-judge of the test suite uses the same code. The judge also holds
-trame to what is written: an assert fails when the data says
-something else than the evaluator. `trame check` computes nothing.
+found, in `trame_core::computed`, unless the plan has recorded the
+number (point 116). The judge of the test suite uses the same code. The
+judge also holds trame to what is written: an assert fails when the data
+says something else than the evaluator. `trame check` computes nothing.
 
 Readings, to confirm:
 - a structure as a value is written where it is,
@@ -123,3 +123,31 @@ and its numbers stay where they are in the file.
   element where it does.
 - To come: arrays of structures of a fixed size, a column for each of
   their fields; and writing back, where a column is copied.
+
+## Point 116. Numbers that a plan works out (5.8, 5.9, points 15, 18 and 86)
+
+As built, to confirm. What a type computes was worked out once a file was
+read, for each of its structures. Where these are small and many, as in
+Avro or MP3, that was most of the time. A number made of the fields of its
+own structure is now written in the plan, where the rule of the type ends.
+The run records it as one more field, of no bytes
+(`trame_core::lower::worth`).
+- It is written only where what the fields may be says that 64 bits hold it
+  with a sign, for integers, floats of eight bytes, truths and names of an
+  enum. What is made of a field or of an instance under an `if`, of an
+  instance that is read elsewhere, of a float of four bytes or of another
+  structure stays with the evaluator.
+- An element that is not there or a division by zero records nothing, and
+  the evaluator says why.
+- The two give the same, which a test holds on descriptions drawn at
+  random. They differ where the evaluator gives up and the plan does not: a
+  step of an expression past 128 bits whose result is not,
+  `(1 << 200) & 255`; and what a structure was handed while an array was
+  being read, which the plan knows and gives as Kaitai does.
+- Nothing of what is read changes for it. The plan is written without these
+  numbers, then with them, and each rule is held to what it was: a type that
+  would keep more than 32 numbers, or that nests in itself and would go
+  deeper, leaves its own to the evaluator. Where writing it again takes more
+  steps than a try may (`lower::MAX_TRY`), the plan has none of them.
+- `Parser::fields` gives them, and a run counts them towards the most fields
+  that it may find. `trame check` drops them from its plan.
