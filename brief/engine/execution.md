@@ -108,6 +108,13 @@ times). Kernels remain the plan for decoding whole columns. Cranelift
 generates 128-bit vector code only: wider vectors would come from
 kernels or from a second code generator.
 
+## Numbers in generated code (5.8)
+
+As built, to confirm. Cranelift works a number out where it is first used,
+and again in each branch that uses it when none comes before the others. A
+number of four operations or more that a slot takes is worked out there, once
+(`Emit::now`): a store that nothing reads holds it in place.
+
 ## Point 114. Room for the fields of a run (5.8, points 15 and 48)
 
 As built, to confirm. Compiled code writes the fields it finds into a list

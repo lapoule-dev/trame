@@ -3,10 +3,13 @@
 //! edge values, read from the input or written in the plan, however the code
 //! came. What `apply` gives is held to values in the tests of `trame-core`.
 
+use cranelift_codegen::Context as Compiling;
+use cranelift_codegen::control::ControlPlane;
 use trame_testing::plans::NUM_OPS;
 
 use super::store::Dir;
 use super::*;
+use crate::{emit, machine};
 
 /// The edges of integers, with a sign and without one, then those of floats
 /// by their bits: zeros, numbers that are not normal, the least and the
@@ -238,6 +241,36 @@ fn every_primitive_is_the_same_wherever_it_is_kept() {
                 // One byte short of it.
                 agree(&plan, &program, &bytes[1..], &what);
             }
+        }
+    }
+}
+
+/// A number that a slot takes and that two branches use. Neither comes before
+/// the other: left to itself, Cranelift works the number out in each.
+#[test]
+fn a_long_number_is_worked_out_once_whoever_uses_it() {
+    let short = || slot(0) ^ num(3);
+    let long = || (short() + slot(0)) * num(5) + num(1);
+    for (value, times) in [(short(), 2), (long(), 1)] {
+        let used = |field| {
+            switch_or(
+                slot(0),
+                [case(field, seq([]))],
+                worth(field as u32, slot(1)),
+            )
+        };
+        let plan = one(2, seq([keep(Prim::U8, 0), set(1, value), used(0), used(1)]));
+        let machine = machine().unwrap();
+        let rule = &plan.rules[0];
+        let (function, _) = emit::function(rule, &rule.unit(), machine.as_ref());
+        let mut compiling = Compiling::for_function(function);
+        let planned = compiling.optimize(machine.as_ref(), &mut ControlPlane::default());
+        planned.unwrap();
+        let text = compiling.func.display().to_string();
+        assert_eq!(text.matches(" bxor").count(), times, "{text}");
+        let program = Program::compile(&plan).unwrap();
+        for byte in 0..=3 {
+            agree(&plan, &program, &[byte], &|| byte.to_string());
         }
     }
 }
