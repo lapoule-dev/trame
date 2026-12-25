@@ -30,6 +30,7 @@ mod named;
 mod nav;
 mod plans;
 mod process;
+mod shifts;
 mod so_far;
 mod strings_values;
 mod struct_values;

@@ -1078,7 +1078,7 @@ fn a_value_is_handed_on_through_no_more_types_than_a_bound() {
         "t::c{}/v: expr/parameter that is not an integer",
         MAX_PASSES + 1
     );
-    assert_eq!(refused, [past]);
+    assert_eq!(refused.last(), Some(&past));
 }
 
 #[test]

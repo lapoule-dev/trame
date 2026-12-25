@@ -341,7 +341,9 @@ seq:
     assert_eq!(of(exact + 1, exact as f64), Some(2));
     assert_eq!(of(exact + 2, (exact + 2) as f64), Some(1));
     assert_eq!(of(i64::MAX, 9_223_372_036_854_775_808.0), Some(2));
-    assert_eq!(of(i64::MIN, -9_223_372_036_854_775_808.0), Some(1));
+    // One less than the least is held by no 64 bits, and is made no float.
+    assert_eq!(of(i64::MIN, -9_223_372_036_854_775_808.0), None);
+    assert_eq!(of(i64::MIN + 1, -9_223_372_036_854_775_808.0), Some(2));
     assert_eq!(of(-exact - 1, -(exact as f64)), Some(1));
 }
 

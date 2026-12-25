@@ -181,8 +181,9 @@ fn digits(radix: u8) -> ByteSet {
 }
 
 /// What keeps in a slot the number that a string writes in a radix from 2
-/// to 36, or [`NOT_A_NUMBER`]. The sign and the digits are those of ASCII,
-/// each as the encoding writes it. It does not move.
+/// to 36, or [`NOT_A_NUMBER`], as for one that 64 bits do not hold. The
+/// sign and the digits are those of ASCII, each as the encoding writes it.
+/// It does not move.
 pub(super) fn number(encoding: Encoding, kept: usize, radix: &Num) -> Op {
     let held = || slot(kept);
     let read = |encoding: Encoding| {
@@ -200,14 +201,22 @@ pub(super) fn number(encoding: Encoding, kept: usize, radix: &Num) -> Op {
             false => peek(0) - i64::from(b'0'),
         };
         let is_one = (!known).then(|| check(worth().below(radix.clone())));
+        // A digit that takes the number past 64 bits is not read: there is
+        // no such number in a plan.
+        let room = match radix {
+            Num::Const(radix @ 2..=36) => num(i64::MAX / radix),
+            _ => num(i64::MAX) / radix.clone(),
+        };
+        let room = check(held().at_most(room));
         let more = set(kept, held() * radix.clone() + worth());
+        let within = check(held().at_least(0));
         let zeros = |count: usize| (count > 0).then(|| lit(&vec![0; count]));
         let mut first: Vec<Op> = zeros(before).into_iter().collect();
         let mut one = first.clone();
         first.push(byte(digit));
         one.push(ahead(byte(digit)));
         one.extend(is_one);
-        one.extend([more, skip(1)]);
+        one.extend([room, more, within, skip(1)]);
         one.extend(zeros(after));
         let first = ahead(Op::Seq(first));
         let one = many(Op::Seq(one));

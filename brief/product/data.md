@@ -68,9 +68,10 @@ Readings, to confirm:
 - a parameter of the first type (point 85) is no field of the file
   and is not in the data; what is computed from it is.
 
-To settle: the evaluator is exact where a plan wraps, so that a
-product of two `u4` past 2^63 is one number in the data and another in
-a condition. Kaitai leaves both to the language it writes.
+A plan and the evaluator work out the same numbers, past 64 bits too
+(point 87), as the reader that Kaitai writes in Python. Where the plan has
+no such number there is no match. Kaitai leaves it to the language it
+writes.
 
 ## Point 101. What a file holds, in memory (5.9)
 

@@ -128,7 +128,7 @@ impl Lowerer<'_> {
 
     /// Whether an expression that is no float is a number held with a sign.
     fn is_signed(&mut self, scope: &Scope, expr: &Expr) -> bool {
-        !self.bytes_or_string(scope, expr) && self.nature_here(scope, expr).span().signed()
+        !self.bytes_or_string(scope, expr) && self.span(scope, expr).signed()
     }
 
     /// Whether a case is what the choice is made on, 1 or 0: `once` is that

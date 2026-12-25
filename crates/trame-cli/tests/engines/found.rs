@@ -31,3 +31,33 @@ instances: {{said: {{value: '{cond}'}}}}
         assert!(holds, "{cond}\n{data}");
     }
 }
+
+#[test]
+fn a_text_that_writes_more_than_64_bits_hold_is_no_number_of_a_plan() {
+    // Each radix, whether it is known before a file or not. The data gives
+    // the number, and the plan that asks for it does not take the file.
+    let read_by = |radix: &str, text: &str| {
+        let source = format!(
+            "meta: {{id: t, encoding: ASCII}}
+seq:
+  - {{id: v, type: strz}}
+  - {{id: there, size: 0, if: 'v.to_i({radix}) != 1'}}
+"
+        );
+        read(&source, format!("{text}\0").as_bytes()) != "no match"
+    };
+    for (radix, most, past) in [
+        (10, "9223372036854775807", "9223372036854775808"),
+        (16, "7fffffffffffffff", "8000000000000000"),
+        (36, "1y2p0ij32e8e7", "1y2p0ij32e8e8"),
+    ] {
+        for radix in [format!("{radix}"), format!("v.length * 0 + {radix}")] {
+            assert!(read_by(&radix, most), "{radix}");
+            assert!(read_by(&radix, &format!("-{most}")), "{radix}");
+            assert!(read_by(&radix, &format!("{}{most}", "0".repeat(30))));
+            assert!(!read_by(&radix, past), "{radix}");
+            assert!(!read_by(&radix, &format!("-{past}0")), "{radix}");
+            assert!(!read_by(&radix, &"1".repeat(65)), "{radix}");
+        }
+    }
+}
