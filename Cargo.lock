@@ -1459,6 +1459,7 @@ dependencies = [
  "fast-float2",
  "itoa",
  "serde_json",
+ "simdutf8",
  "trame-codec",
  "trame-testing",
  "zmij",

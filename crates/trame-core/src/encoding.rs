@@ -216,7 +216,7 @@ impl Encoding {
     pub fn decode(self, bytes: &[u8]) -> Option<String> {
         match self.form() {
             Form::Page(high) => bytes.iter().map(|byte| char_of(high, *byte)).collect(),
-            Form::Utf8 => std::str::from_utf8(bytes).ok().map(str::to_string),
+            Form::Utf8 => utf8(bytes).map(str::to_string),
             Form::Utf16(order) => utf16(bytes, order),
             Form::Utf32(order) => utf32(bytes, order),
             Form::Marked(ways) => {
@@ -388,4 +388,38 @@ fn utf32(bytes: &[u8], order: Order) -> Option<String> {
     let characters = units.iter().map(|unit| char::from_u32(order.four(*unit)));
     let text: Option<String> = characters.collect();
     text.filter(|_| rest.is_empty())
+}
+
+/// These bytes as text, when they are UTF-8.
+pub(crate) fn utf8(bytes: &[u8]) -> Option<&str> {
+    // Under one block there is nothing to win, and a call to lose.
+    match bytes.len() < 64 {
+        true => str::from_utf8(bytes).ok(),
+        false => simdutf8::basic::from_utf8(bytes).ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trame_testing::drawn::{Choices, drawn};
+
+    use super::utf8;
+
+    /// Characters of each length, some of them cut or with a byte that is
+    /// not theirs, beside what the standard library says.
+    #[test]
+    fn bytes_are_text_when_the_standard_library_says_so() {
+        drawn(20_000, 90, |c: &mut Choices| {
+            let characters = (0..c.below(80)).map(|_| c.pick(&['a', '\u{7f}', 'é', '€', '😀']));
+            let mut bytes = characters.collect::<String>().into_bytes();
+            if !bytes.is_empty() && c.one_in(2) {
+                let at = c.below(bytes.len());
+                match c.one_in(2) {
+                    true => bytes.truncate(at),
+                    false => bytes[at] = c.byte(),
+                }
+            }
+            assert_eq!(utf8(&bytes), str::from_utf8(&bytes).ok(), "{bytes:x?}");
+        });
+    }
 }

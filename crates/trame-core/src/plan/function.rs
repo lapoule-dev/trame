@@ -51,6 +51,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::contents::Contents;
+use crate::encoding::utf8;
 
 /// The most arguments a function is handed.
 pub const MAX_ARGS: usize = 16;
@@ -393,7 +394,7 @@ impl<'a> Call<'a> {
                 Each::Str => {
                     let bytes = self.there(at, len)?;
                     take(left, bytes.len() as u64 / RUN_STEP)?;
-                    Arg::Str(str::from_utf8(bytes).map_err(|_| Unhanded::NotText)?)
+                    Arg::Str(utf8(bytes).ok_or(Unhanded::NotText)?)
                 }
                 Each::Stream => {
                     let [start, size, pos] = self.record(at)?;
