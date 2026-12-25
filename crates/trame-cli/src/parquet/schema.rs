@@ -4,6 +4,7 @@ use crate::Item;
 
 use super::Error;
 use super::thrift::{Fields, bad, list, text};
+use super::values::Values;
 
 /// The most groups that hold one another.
 const MOST_DEPTH: usize = 64;
@@ -21,9 +22,104 @@ pub struct Leaf {
     /// an element that is there.
     pub lists: Vec<u32>,
     pub text: bool,
+    pub said: Annotation,
+}
+
+/// What the schema says that the values of a column mean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Annotation {
+    /// The number of the LogicalType, and whether it has a sign when it is
+    /// that of whole numbers.
+    pub logical: Option<(i64, bool)>,
+    /// The ConvertedType, which the other took the place of.
+    pub converted: Option<i64>,
+    pub limit: Option<Limit>,
+}
+
+/// What values a column can have, among those of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// Whole numbers from the first one to the second.
+    Between(i64, i64),
+    /// Whole numbers of so many digits at most.
+    Digits(u32),
+    /// Nothing but nulls.
+    Nothing,
+}
+
+impl Annotation {
+    /// That of a column, from its element of the schema. What says nothing
+    /// that is known is passed over: the values are read all the same.
+    fn of(element: &Fields) -> Result<Annotation, Error> {
+        let union = match element.get(10) {
+            Some(union) => Some(Fields::of(union)?),
+            None => None,
+        };
+        let logical = union.as_ref().and_then(Fields::first);
+        let says = union.as_ref().zip(logical);
+        let says = says.and_then(|(union, number)| union.structure(number).ok());
+        let signed = says.as_ref().and_then(|says| says.flag(2)) == Some(true);
+        let int = |id| says.as_ref().and_then(|says| says.number(id).ok()?);
+        let converted = element.number(6)?;
+        let whole = |bits: i64, signed: bool| match (bits, signed) {
+            (8 | 16, false) => Some(Limit::Between(0, (1 << bits) - 1)),
+            (8 | 16, true) => Some(Limit::Between(-1 << (bits - 1), (1 << (bits - 1)) - 1)),
+            _ => None,
+        };
+        let digits = |count: Option<i64>| u32::try_from(count?).ok().map(Limit::Digits);
+        // The parts of a day: thousands of a second, or thousands of these.
+        let day = |unit: u32| Some(Limit::Between(0, 86_400_000 * 1000i64.pow(unit) - 1));
+        let limit = match (logical, converted) {
+            (Some(5), _) => digits(int(2)),
+            (Some(7), _) => {
+                let unit = says
+                    .as_ref()
+                    .and_then(|says| says.structure(2).ok()?.first());
+                match unit {
+                    Some(unit @ 1..=3) => day(unit as u32 - 1),
+                    _ => None,
+                }
+            }
+            (Some(10), _) => {
+                // On one byte, which is no number like the others.
+                let bits = says.as_ref().and_then(|says| says.get(1)?.as_int());
+                bits.and_then(|bits| whole(i64::try_from(bits).ok()?, signed))
+            }
+            (Some(11), _) => Some(Limit::Nothing),
+            (None, Some(5)) => digits(element.number(8)?),
+            (None, Some(unit @ (7 | 8))) => day(unit as u32 - 7),
+            (None, Some(bits @ 11..=14)) => whole(8 << (bits - 11), false),
+            (None, Some(bits @ 15..=18)) => whole(8 << (bits - 15), true),
+            _ => None,
+        };
+        Ok(Annotation {
+            logical: logical.map(|number| (number, number == 10 && signed)),
+            converted,
+            limit,
+        })
+    }
 }
 
 impl Leaf {
+    /// The levels of what is missing and of what is there, for each list that
+    /// holds the values, then for the values: from the first one up to the
+    /// second, which is that of what is there.
+    pub fn depths(&self) -> impl Iterator<Item = (u32, u32)> {
+        let from = [0].into_iter().chain(self.lists.iter().copied());
+        // A list that is there has this level when it is empty.
+        let to = self.lists.iter().map(|start| start - 1);
+        from.zip(to.chain([self.defined]))
+    }
+
+    /// No value yet, of its type.
+    pub fn none(&self) -> Result<Values, Error> {
+        let values = Values::none(self.physical)?;
+        match self.text {
+            true => values.into_text(),
+            false => Ok(values),
+        }
+    }
+
     /// The length of each value, when the schema gives it.
     pub fn width(&self) -> Result<Option<usize>, Error> {
         if self.physical != 7 {
@@ -73,18 +169,17 @@ pub fn leaves(schema: Item) -> Result<Vec<Leaf>, Error> {
                 let physical = element.integer(1)?;
                 // ConvertedType UTF8, ENUM, JSON, or LogicalType STRING,
                 // ENUM, JSON.
-                let converted = matches!(element.number(6)?, Some(0 | 4 | 19));
-                let logical = match element.get(10) {
-                    Some(union) => Fields::of(union)?.first(),
-                    None => None,
-                };
+                let said = Annotation::of(&element)?;
+                let is_text = matches!(said.converted, Some(0 | 4 | 19))
+                    || matches!(said.logical, Some((1 | 4 | 12, _)));
                 leaves.push(Leaf {
                     name,
                     physical,
                     width: element.number(2)?.unwrap_or(0),
                     defined,
                     lists,
-                    text: physical == 6 && (converted || matches!(logical, Some(1 | 4 | 12))),
+                    text: physical == 6 && is_text,
+                    said,
                 });
             }
         }

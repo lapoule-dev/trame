@@ -1,4 +1,5 @@
-//! A selective reader of Parquet: what `trame parse --format parquet` runs.
+//! A selective reader of Parquet, which is what `trame parse --format parquet`
+//! runs, and a writer.
 //!
 //! The metadata of a Parquet file are structures of Thrift. The parser that
 //! trame makes from `thrift_compact.ksy`, compiled, reads them: the footer,
@@ -10,13 +11,28 @@
 //! Snappy, gzip, LZ4 and Zstandard, every physical type, with nulls and
 //! lists. Refused by name: Brotli and LZO, levels written before 2013
 //! (BIT_PACKED), encryption, and a chunk kept in another file.
+//!
+//! Written, from columns as they are read ([`write()`]): the same encodings,
+//! pages and codecs, with statistics, checksums and the page index. A file is
+//! read again before it is given. Not written: Bloom filters.
 
 mod chunk;
+mod dictionary;
+mod encode;
+mod field;
+mod meaning;
+mod order;
+mod pages;
 mod schema;
+mod shape;
 mod source;
 mod thrift;
+mod told;
+mod tree;
 mod values;
+mod write;
 
+use std::borrow::Cow;
 use std::fmt;
 
 use trame_core::contents::Json;
@@ -24,8 +40,11 @@ use trame_core::model::Library;
 
 use crate::{Event, Kind};
 
+pub use field::{Field, Logical, Physical, Schema, Unit};
+pub use pages::{Codec, Dictionaries, Encoding, Pages};
 pub use source::Source;
 pub use values::{Value, Values};
+pub use write::{File, Settings, write};
 
 use schema::Leaf;
 use thrift::{Fields, bad, int, list};
@@ -71,6 +90,12 @@ pub struct Column {
     pub present: Option<Vec<bool>>,
     /// The values that are there.
     pub values: Values,
+    /// How far down each of them is there, where groups that may be missing
+    /// hold one another: of a value that is not there, the level says which
+    /// one is missing. One list of levels for each of `lists`, then one for
+    /// the values, empty where what is missing has one level only. Nothing at
+    /// all when each of them is so.
+    pub reached: Vec<Vec<u8>>,
 }
 
 /// Lists that are at the same depth: one for each row, or for each element of
@@ -85,6 +110,19 @@ pub struct List {
 }
 
 impl Column {
+    /// A column that is in no list, from which rows have a value when some may
+    /// not, and from the values that are there.
+    pub fn new(index: usize, name: &str, present: Option<Vec<bool>>, values: Values) -> Column {
+        Column {
+            index,
+            name: name.into(),
+            lists: Vec::new(),
+            present,
+            values,
+            reached: Vec::new(),
+        }
+    }
+
     /// The value of each row, nulls in their place. Of a column in lists, that
     /// of each element of the innermost ones.
     pub fn items(&self) -> impl Iterator<Item = Value<'_>> {
@@ -125,6 +163,12 @@ pub fn extract(
     file: &(impl Source + ?Sized),
     selection: &Selection,
 ) -> Result<Vec<RowGroup>, Error> {
+    let (_, bytes) = last(file)?;
+    thrift::structure(&bytes, |meta, _| read(file, &meta, selection))
+}
+
+/// The bytes of the footer of a file, and where they start.
+fn last(file: &(impl Source + ?Sized)) -> Result<(i64, Cow<'_, [u8]>), Error> {
     let none = || bad("not a Parquet file: no PAR1 at both ends");
     let size = i64::try_from(file.size()?).map_err(|_| none())?;
     if size < 12 {
@@ -139,8 +183,14 @@ pub fn extract(
     }
     let length = end.iter().take(4).rev();
     let length = length.fold(0, |all, byte| all << 8 | i64::from(*byte));
-    let footer = file.at(size - 8 - length, length)?;
-    thrift::structure(&footer, |meta, _| read(file, &meta, selection))
+    let start = size - 8 - length;
+    Ok((start, file.at(start, length)?))
+}
+
+/// The footer of a file, with everything that it says.
+fn footer(file: &(impl Source + ?Sized)) -> Result<tree::Struct, Error> {
+    let (_, bytes) = last(file)?;
+    thrift::structure(&bytes, |footer, _| tree::Struct::of(&footer))
 }
 
 /// The row groups that are selected, from the metadata of the file.
@@ -174,7 +224,7 @@ fn read(
         let columns = columns.map(|(column, chunk)| {
             let leaf = &leaves[column];
             let read = Fields::of(chunk).and_then(|chunk| chunk::read(file, &chunk, leaf, rows));
-            let (lists, present, values) = read.map_err(|error| {
+            let (lists, present, values, reached) = read.map_err(|error| {
                 let at = format!("column {}, row group {index}", leaf.name);
                 bad(format!("{at}: {error}"))
             })?;
@@ -184,6 +234,7 @@ fn read(
                 lists,
                 present,
                 values,
+                reached,
             })
         });
         let columns = columns.collect::<Result<_, Error>>()?;
