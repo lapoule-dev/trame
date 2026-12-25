@@ -59,3 +59,4 @@ gives no other date.
 | A format that is known always runs compiled, and its compiled code is packaged in the app (2026-12-25) | 5.8 |
 | The texts of the licences go with the formats that a build carries (2026-12-25) | 5.8 |
 | The reader of Parquet is `trame parse` with the options of Parquet, and no command of its own (2026-12-25) | 11.2 |
+| The README shows what the command prints for known formats and for Parquet (2026-12-25) | `README.md` |

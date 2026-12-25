@@ -320,6 +320,8 @@ trame formats --licences               # the text of the licences, and the notic
 trame parse --format image/png file.png
 ```
 
+What it prints for some of them is [below](#what-the-command-prints).
+
 The data is the
 same whichever engine read the file: compiled code once it pays, which is
 the default, the reference engine with `--engine reference`, compiled code
@@ -393,6 +395,106 @@ let functions = functions.with_type("point", Parser::type_of(&point, Engine::Tie
 
 Not there yet: the constructs the lowering still refuses, which the command
 names when it meets one.
+
+### What the command prints
+
+These files are in the repository, and a test holds the command to what is
+written here. The formats are those of a build that carries them.
+
+An image of one pixel, in GIF:
+
+```sh
+trame parse --format image/gif crates/trame-cli/tests/data/dot.gif
+```
+
+```json
+{"hdr":{"magic":"474946","version":"89a"},
+ "logical_screen_descriptor":{"screen_width":1,"screen_height":1,"flags":128,"bg_color_index":0,
+                              "pixel_aspect_ratio":0,"has_color_table":true,
+                              "color_table_size":2},
+ "global_color_table":{"entries":[{"red":0,"green":0,"blue":0},
+                                  {"red":255,"green":255,"blue":255}]},
+ "blocks":[{"block_type":{"name":"extension","value":33},
+            "body":{"label":{"name":"graphic_control","value":249},
+                    "body":{"block_size":"04","flags":1,"delay_time":0,"transparent_idx":0,
+                            "terminator":"00","transparent_color_flag":true,
+                            "user_input_flag":false}}},
+           {"block_type":{"name":"local_image_descriptor","value":44},
+            "body":{"left":0,"top":0,"width":1,"height":1,"flags":0,
+                    "image_data":{"lzw_min_code_size":2,
+                                  "subblocks":{"entries":[{"len_bytes":1,"bytes":"44"},
+                                                          {"len_bytes":0,"bytes":""}]}},
+                    "has_color_table":false,"has_interlace":false,
+                    "has_sorted_color_table":false,"color_table_size":2}},
+           {"block_type":{"name":"end_of_file","value":59}}]}
+```
+
+Four samples of sound, in WAV:
+
+```sh
+trame parse --format media/wav crates/trame-cli/tests/data/tone.wav
+```
+
+```json
+{"chunk":{"id":1179011410,"len":44,"data_slot":{},"pad_byte":""},
+ "chunk_id":{"name":"riff","value":1179011410},"is_riff_chunk":true,
+ "parent_chunk_data":{"form_type":1163280727,"subchunks_slot":{}},
+ "form_type":{"name":"wave","value":1163280727},"is_form_type_wave":true,
+ "subchunks":[{"chunk":{"id":544501094,"len":16,"data_slot":{},"pad_byte":""},
+               "chunk_id":{"name":"fmt","value":544501094},
+               "chunk_data":{"w_format_tag":{"name":"pcm","value":1},"n_channels":1,
+                             "n_samples_per_sec":8000,"n_avg_bytes_per_sec":16000,
+                             "n_block_align":2,"w_bits_per_sample":16,"is_extensible":false,
+                             "is_basic_pcm":true,"is_basic_float":false,
+                             "is_cb_size_meaningful":false}},
+              {"chunk":{"id":1635017060,"len":8,"data_slot":{},"pad_byte":""},
+               "chunk_id":{"name":"data","value":1635017060},
+               "chunk_data":{"data":"0000e803000018fc"}}]}
+```
+
+A question to a name server:
+
+```sh
+trame parse --format network/dns_packet crates/trame-cli/tests/data/query.dns
+```
+
+```json
+{"transaction_id":4660,
+ "flags":{"flag":256,"qr":0,"opcode":0,"aa":0,"tc":0,"rd":1,"ra":0,"z":0,"ad":0,"cd":0,
+          "rcode":0,"is_opcode_valid":true},
+ "qdcount":1,"ancount":0,"nscount":0,"arcount":0,
+ "queries":[{"name":{"name":[{"length":7,"name":"example","is_pointer":false},
+                             {"length":3,"name":"org","is_pointer":false},
+                             {"length":0,"name":"","is_pointer":false}]},
+             "type":{"name":"a","value":1},"query_class":{"name":"in_class","value":1}}],
+ "answers":[],"authorities":[],"additionals":[]}
+```
+
+A line of text, compressed by gzip:
+
+```sh
+trame parse --format archive/gzip crates/trame-cli/tests/data/hello.gz
+```
+
+```json
+{"magic":"1f8b","compression_method":{"name":"deflate","value":8},
+ "flags":{"reserved1":0,"has_comment":false,"has_name":false,"has_extra":false,
+          "has_header_crc":false,"is_text":false},
+ "mod_time":0,"extra_flags":{"compression_strength":0},"os":{"name":"unix","value":3},
+ "body":"cb48cdc9c9e70200","body_crc32":909783072,"len_uncompressed":6}
+```
+
+For a text in YAML or in JSON, the data is the one it holds:
+
+```sh
+trame parse --format yaml crates/trame-cli/tests/data/notes.yaml
+```
+
+```json
+{"name":"trame","tags":["rust","binary"],"stable":true}
+```
+
+Parquet is [above](#a-demonstration-parquet-by-column).
 
 ## Roadmap
 
