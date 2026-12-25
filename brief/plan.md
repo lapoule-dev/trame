@@ -80,6 +80,14 @@ Decisions of the maintainer (2026-12-24):
   113, is accepted, these refactorings are done before what follows, and
   the number of tokens is optimised too.
 
+Decisions of the maintainer (2026-12-25):
+
+- of all this, the reading of Kaitai is finished first, with floats, when
+  a plan is compiled, the README, and the demonstration on Parquet (11.2).
+  The rest waits for January 2027: writing files again first of all;
+- a format that is known always runs compiled, and its compiled code is
+  packaged in the app (5.8).
+
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
 for each format. Of the four formats, the gallery of Kaitai describes JPEG

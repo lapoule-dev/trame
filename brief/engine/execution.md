@@ -47,6 +47,11 @@ They are not walked node by node with name lookups either.
   those counts and the size of the structure into times, so a structure is
   compiled at the same input on every machine. Both tiers give the same
   result, so the choice changes times and never results (8.4).
+- **Known formats are always compiled.** Decision of the maintainer
+  (2026-12-25): a format that is known never starts in the reference
+  executor, and its compiled code is packaged in the app. The tiers above
+  are for the others: a structure that a search tries, a description that
+  was just written.
 - **Native kernels.** Reading, writing and decoding whole columns of each
   primitive are written once, by macro, and compiled ahead of time, so the
   Rust compiler vectorises them. Generated code calls them for bulk work.
