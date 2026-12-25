@@ -185,6 +185,7 @@ pub enum Over {
 /// The bytes from the address `start` to the address `end` of a run over
 /// `input` that has these streams; nothing when they are not bytes of one
 /// of them.
+#[inline]
 pub fn bytes_at<'a>(
     input: &'a [u8],
     streams: &'a [Stream],

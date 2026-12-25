@@ -337,8 +337,6 @@ pub struct Values<'a, S> {
     loose: RefCell<Vec<loose::Loose>>,
     loose_at: RefCell<HashMap<(At, usize), At>>,
     names: RefCell<Vec<Option<Rc<names::Table<'a>>>>>,
-    /// The computed instances of the types, for those that were met.
-    of_types: RefCell<Places<usize, Rc<[usize]>>>,
     enums: RefCell<names::Enums<'a>>,
     /// The types that each field may read, by its type and its place there.
     choices: RefCell<Places<(usize, usize), Rc<Choices<'a>>>>,
@@ -409,7 +407,6 @@ impl<'a, S: Source> Values<'a, S> {
             founds: RefCell::default(),
             loose: RefCell::default(),
             loose_at: RefCell::default(),
-            of_types: RefCell::default(),
             enums: RefCell::default(),
             choices: RefCell::default(),
             keys: RefCell::default(),

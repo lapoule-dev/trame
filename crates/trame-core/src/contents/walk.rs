@@ -1248,7 +1248,7 @@ impl<'a> Computing<'a> {
             Entered::Alone(ty) => ty,
             Entered::No | Entered::Quiet | Entered::Failed => return,
         };
-        let computed = self.values.computed_of(ty);
+        let computed = self.values.known().computed(ty);
         let recorded = match self.values.only_by_name() {
             true => &[],
             false => self.recorded.get(last.recorded..).unwrap_or_default(),
@@ -1263,6 +1263,7 @@ impl<'a> Computing<'a> {
                 *quick = *worth;
             }
         }
+        let count = computed.len();
         // What is not quickly known needs all that is around it.
         if matches!(last.entered, Entered::Alone(_))
             && computed
@@ -1277,7 +1278,8 @@ impl<'a> Computing<'a> {
         else {
             return;
         };
-        for &index in computed.iter() {
+        for nth in 0..count {
+            let index = self.values.known().computed(ty)[nth];
             let (mark, start) = (to.mark(), to.here());
             to.str(self.values.name_in(ty, index));
             let given = match self.quick[index] {
@@ -1340,7 +1342,7 @@ impl<'a> Computing<'a> {
         fields: Range<usize>,
     ) -> Option<Result<usize, EvalError>> {
         let spans = self.run.spans.get(fields)?;
-        let computed = self.values.computed_of(ty);
+        let computed = self.values.known().computed(ty);
         let is_this = |(span, index): (&Span, &usize)| {
             let field = self.lowered.fields.get(span.field as usize);
             field.is_some_and(|field| {
