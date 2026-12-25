@@ -10,6 +10,7 @@ use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
 use trame_testing::tag;
+use trame_testing::threads::in_time;
 
 /// The data of these bytes, which every engine gives. Nothing when they do
 /// not match, and why when the description cannot be read or written as a
@@ -616,11 +617,9 @@ types:
 {}",
         types.collect::<String>()
     );
-    let (done, found) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(read(&source, &[4, 5])));
-    let found = found.recv_timeout(std::time::Duration::from_secs(60));
+    let found = in_time(move || read(&source, &[4, 5]));
     let data = r#"{"n":4,"w":5,"s":1099511627776}"#.to_string();
-    assert_eq!(found, Ok(Ok(Some(data))));
+    assert_eq!(found, Ok(Some(data)));
 }
 
 /// Casts of fields of every sort, of a member and of a parameter: `u` is

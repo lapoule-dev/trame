@@ -78,7 +78,10 @@ In this order:
    drawn at random. They run with a crate made to run them faster, and are
    tagged (decision of the maintainer, 2026-12-24): `cargo-nextest`, and
    `test-tag` with two tags, `drawn` and `slow` (the two crates and the tags,
-   to confirm);
+   to confirm). No test rests on how fast the code runs, which depends on
+   the machine (decision of the maintainer, 2026-12-24): what must stay in
+   proportion is held by a count of steps. A clock is left where it stops
+   what would never end, after minutes (to confirm);
 2. the constructs as one small file each, the missing ones included, so that a
    branch adds a file and touches no list: `trame-cli/tests/constructs/`;
 3. the tools of integration in the repository, as commands with a name

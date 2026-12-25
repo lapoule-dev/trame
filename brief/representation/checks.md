@@ -124,17 +124,15 @@ a type that was being looked at, and no other is listed, as
 fault is reached only if the code is wrong. Tested: every
 allowance under the least gives that one fault and nothing else;
 the least is the same in four orders and grows by the same number
-for each hundred types; a ring of 4 000 types written against its
-order, and a type that reads every type of such a ring, are each
-checked within 60 s, a limit the test holds itself.
+for each hundred types.
 
 Measured by the worker, one run each, a test build, a busy
 machine, with a harness kept out of the repository: the ring of
 1 600 written against its order, 34.3 s before and 80 ms after;
 that of 4 000, 703 s and 0.46 s; a type that reads every type of a
-ring of 1 600, 60.6 s and 150 ms. What reproduces it here is the
-test of 4 000 types: `cargo test -p trame-core --test models check_bound::
-in_time`.
+ring of 1 600, 60.6 s and 150 ms. The tests that checked 4 000
+types within a time are not kept (point 113): the count of the
+steps holds the same.
 
 **The tests with no limit of their own.** With each of two changes
 that keep the new loop supplied without end, every test program
@@ -245,16 +243,15 @@ once, when it starts.
 **Measured** by the worker, a release build, a busy machine, one
 run each, by measures that are in the test file and are not run
 with the tests (`cargo test --release -p trame-core --test
-tree_index -- --ignored --nocapture times_`); "before" is the
+tree_index -- --ignored --nocapture times_`, up to the commit
+that took the measures out of the tests, point 113); "before" is the
 same measure with the two files as they were. With 25 600 types
 beside each other, each reading the last: what the types depend
 on, 6 384 ms before and 17 after; their hashes, 6 466 and 36; the
 check, 35 572 and 76. The check of 102 400 uses of a composite:
 23 154 ms and 535. Making the tree of those 25 600 types takes
-3.5 to 4.7 ms where it took 1.1 to 1.6. Two tests hold a time
-themselves, 60 s: 60 000 types beside each other, and 120 000
-uses of a composite; the worker saw each fail on the code as it
-was.
+3.5 to 4.7 ms where it took 1.1 to 1.6. No test holds a time:
+those of the lookup count the names it compares.
 
 **The same answers.** While the work was done, the lookup as it
 was ran beside the new one, and the two answers were compared:

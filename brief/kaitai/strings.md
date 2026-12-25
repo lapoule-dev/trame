@@ -245,7 +245,8 @@ change gives, within the bounds on steps and on decoded bytes.
 
 **Measured by the worker** on a machine shared with others (release,
 best of 9, `cargo test --release -p trame-jit --lib made::one --
---ignored --nocapture`): four bytes of the input kept as a stream take
+--ignored --nocapture`, up to the commit that took the measures out
+of the tests, point 113): four bytes of the input kept as a stream take
 60 ns compiled and 74 ns by the reference; two pieces and a dash 80 and
 88; the same to UTF-16, 254 and 217. Four bytes that a `process` xors
 take 49 and 79.

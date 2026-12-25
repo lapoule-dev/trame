@@ -52,5 +52,6 @@ gives no other date.
 | GitHub runs the checks on `main` alone (2026-12-24) | point 113 |
 | The tests are refactored too: no duplicates, and properties held for inputs drawn at random (2026-12-24) | point 113 |
 | The tests run with a crate made to run them faster, and are tagged (2026-12-24) | point 113 |
+| No test rests on how fast the code runs: that depends on the machine (2026-12-24) | point 113 |
 | The known formats are in one graph under any array of bytes, computed from their descriptions (2026-12-24) | `brief/formats.md` |
 | A file that a format reads is read by all that is above it in the graph, and what a description checks at a position is followed (2026-12-24) | `brief/formats.md` |

@@ -24,8 +24,7 @@ pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Resu
             &mut more[..]
         } else {
             if given == out.len() {
-                let size = (2 * given).max(input.len().saturating_mul(4)).max(64);
-                out.resize(size.min(max), 0);
+                out.resize(room(given, input.len(), max), 0);
             }
             &mut out[given..]
         };
@@ -48,6 +47,13 @@ pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Resu
             Err(_) => return Err(wrong(state.error_message(), now)),
         }
     }
+}
+
+/// How many bytes there is room for once these are given: twice as many, so
+/// that what holds hundreds of times its size is read in a few turns.
+fn room(given: usize, input: usize, max: usize) -> usize {
+    let first = input.saturating_mul(4).max(64);
+    (2 * given).max(first).min(max)
 }
 
 /// An error of `zlib-rs`, which says what it is by its message only. The
@@ -111,6 +117,22 @@ fn compress(input: &[u8], config: DeflateConfig, piece: usize, out: &mut Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_holds_much_is_read_in_few_turns() {
+        // The room of each turn, up to all that is accepted.
+        let turns = |input: usize, max: usize| {
+            let next = |given: &usize| Some(room(*given, input, max));
+            let turns = std::iter::successors(Some(0), next).skip(1);
+            let turns: Vec<usize> = turns.take(100).collect();
+            let last = turns.iter().position(|&given| given == max);
+            turns[..=last.expect("a last turn")].to_vec()
+        };
+        assert_eq!(turns(10, 1000), [64, 128, 256, 512, 1000]);
+        assert_eq!(turns(100, 1000), [400, 800, 1000]);
+        assert_eq!(turns(300, 1000), [1000]);
+        assert_eq!(turns(10, 1 << 30).len(), 25);
+    }
 
     #[test]
     fn an_input_given_in_pieces_is_one_stream() {
