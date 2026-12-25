@@ -60,3 +60,7 @@ gives no other date.
 | The texts of the licences go with the formats that a build carries (2026-12-25) | 5.8 |
 | The reader of Parquet is `trame parse` with the options of Parquet, and no command of its own (2026-12-25) | 11.2 |
 | The README shows what the command prints for known formats and for Parquet (2026-12-25) | `README.md` |
+| Lists, LZ4 and the encodings by differences of Parquet are read (2026-12-25) | 11.2 |
+| `trame parse` prints every row of a format unless it is told otherwise (2026-12-25) | 11.2 |
+| Writing files back is done now, and does not wait for January 2027 (2026-12-25) | 5.10 |
+| The core of writing is independent of JSON (2026-12-25) | 5.10 |

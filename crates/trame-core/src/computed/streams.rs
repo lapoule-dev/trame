@@ -53,9 +53,9 @@ use super::{
     At, DEPTH, Evaluated, Handle, Held, Holding, Item, NOTHING, Place, STREAM, Source, Stop,
     Values, When, handle, unsupported,
 };
+use crate::contents::kept;
 use crate::encoding::Charset;
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
-use crate::json::kept;
 use crate::lower::{Reading, cut, ender_width, says_where};
 use crate::model::{Attr, Extent, InstanceBody, Terminator, What};
 
@@ -168,7 +168,12 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where the stream stands when what is read at a place starts. What
     /// goes on from the bits that are left of a byte starts in that byte,
     /// and the stream stands after it.
-    fn begins(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
+    pub(super) fn begins(
+        &self,
+        spans: &Spans,
+        at: At,
+        held: Holding<'a>,
+    ) -> Result<Stand, EvalError> {
         let start = spans.range(at).start;
         let bits_left = self.goes_on(spans, at, held)?;
         Ok(Stand {
@@ -412,7 +417,11 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     /// The addresses of the stream of a structure that has one of its own.
-    fn stream_range(&self, spans: &Spans, owner: At) -> Result<std::ops::Range<u64>, EvalError> {
+    pub(super) fn stream_range(
+        &self,
+        spans: &Spans,
+        owner: At,
+    ) -> Result<std::ops::Range<u64>, EvalError> {
         if spans.is_open(owner) {
             return unsupported("the size of a stream that is still read");
         }
@@ -866,7 +875,7 @@ fn is_undecoded(reading: &Reading) -> bool {
 }
 
 /// The addresses that a field takes, in the stream it is read from.
-fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>> {
+pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
     match attr.process {
         Some(_) if !undecoded => spans.decoded_from(at),

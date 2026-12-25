@@ -105,7 +105,6 @@ use crate::model::Library;
 use crate::plan::Parsed;
 
 pub use crate::contents::{Malformed, NoValue, Unwritten};
-pub(crate) use crate::contents::{bits, kept};
 
 /// The data of `input` as JSON, on one line: an object with the fields of
 /// the first type. `parsed` is what an engine found in `input` with the

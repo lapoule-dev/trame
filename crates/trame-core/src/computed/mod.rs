@@ -69,6 +69,7 @@ mod quick;
 mod spans;
 mod streams;
 mod told;
+mod turned;
 
 pub use names::Known;
 pub(crate) use names::Member;
@@ -77,6 +78,7 @@ pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
+pub(crate) use turned::{Leaf, Numbers, Read, Unturned};
 
 use places::Places;
 use streams::Stand;

@@ -1,0 +1,864 @@
+//! Writing a file back: a file that was read, with other values.
+//!
+//! A [`Writer`] starts from a file, from what an engine found in it, whichever
+//! engine it was, and from changes: a field and its new value. What no change
+//! touches is copied.
+//!
+//! # What follows from a change
+//!
+//! A description says how a size, a count or a position is used. Each one of
+//! the file is worked out again once the change is made. Where it is not what
+//! it has to be, the expression is turned round: with `size: len - 4`, a body
+//! of 10 bytes asks for a `len` of 14. That moves other things in turn, and
+//! it is done again until nothing moves.
+//!
+//! - A field that was changed by hand is never changed again, and neither is
+//!   one that chooses (`switch-on`, `if`): a description does not say what it
+//!   comes from.
+//! - Where an expression cannot be turned round, or could be in two ways,
+//!   the change is refused ([`Refused`]).
+//! - Bytes that are all the same and whose size cannot be turned round are
+//!   padding: they take the size that they are to have.
+//! - Bytes that decode to others are encoded again when these change.
+//!   Compressed ones are written with the settings that give those of the
+//!   file back, when some do.
+//!
+//! What is written keeps the order that it had. Nothing says that it is the
+//! file that is asked for but reading it again: it has to give the fields
+//! that are expected ([`Writer::differs`]). Who writes
+//! a file does so before giving it to anyone.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use crate::computed::{Known, Leaf, Numbers, Read, Spans, Unturned, Values, most_work};
+use crate::expr::{Expr, Value};
+use crate::lower::{Cut, Lowered, Reading};
+use crate::model::{Extent, Library, Process, Repeat, Size};
+use crate::plan::{Parsed, Span};
+use trame_codec::{Codec, Settings};
+
+mod layout;
+mod leaf;
+
+use layout::{Patch, Source};
+
+/// How many times what follows from a change is worked out at most: each
+/// time, something that the time before moved asks for another number.
+pub const ROUNDS: usize = 64;
+
+/// The longest that padding becomes when its size is worked out again, unless
+/// it was longer.
+pub const PADDING: usize = 1 << 16;
+
+/// A new value for a field.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Put {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    /// A text, or the name of a value of an enum.
+    Str(String),
+    Bytes(Vec<u8>),
+}
+
+/// A field, by its place in [`Parsed::spans`], and its new value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub field: usize,
+    /// Which number, for an array of numbers that is one field
+    /// ([`Reading::Column`]).
+    pub number: Option<usize>,
+    pub to: Put,
+}
+
+/// What a file is once it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub bytes: Vec<u8>,
+    /// What an engine has to find in it: the fields of the file it was,
+    /// where they stand now.
+    pub fields: Parsed,
+    /// The fields that changed because of others, by their places among
+    /// those of the run, in order.
+    pub followed: Vec<usize>,
+}
+
+/// What a size, a count or a position is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Said {
+    Size,
+    Count,
+    Position,
+}
+
+impl fmt::Display for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Said::Size => "size",
+            Said::Count => "number of elements",
+            Said::Position => "position",
+        })
+    }
+}
+
+/// Why a file is not written. Each field is its place among those of the
+/// run ([`Parsed::path`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The field cannot be worth that.
+    Value { field: usize, why: String },
+    /// Something of a field has to be another number, and what says it
+    /// cannot say that.
+    Stuck {
+        field: usize,
+        said: Said,
+        is: i128,
+        wanted: i128,
+        why: &'static str,
+    },
+    /// The field that says it is asked to be two things at once: it was
+    /// changed by hand, or something else says what it is.
+    Twice {
+        field: usize,
+        said: Said,
+        by: usize,
+        wanted: i128,
+    },
+    /// Its bytes are also those of another field, which would change.
+    Overlap { field: usize },
+    /// Its bytes are made of others by what cannot be undone.
+    Made { field: usize },
+    /// It still moves after [`ROUNDS`].
+    Endless,
+}
+
+/// What writes the files of a description.
+#[derive(Clone)]
+pub struct Writer<'a> {
+    library: &'a Library,
+    lowered: &'a Lowered,
+    known: Arc<Known>,
+}
+
+/// Why a field has other bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Hand,
+    /// Something of this field says so.
+    Field(usize, Said),
+}
+
+struct Edit {
+    to: Put,
+    by: By,
+}
+
+/// Something of a field that an expression says.
+struct Rule<'a> {
+    field: usize,
+    said: Said,
+    expr: &'a Expr,
+    /// What the expression is worth.
+    is: i128,
+    /// What it has to be worth.
+    wanted: i128,
+}
+
+impl Rule<'_> {
+    fn is_wrong(&self) -> bool {
+        self.is != self.wanted
+    }
+}
+
+impl<'a> Writer<'a> {
+    /// `given` is what the parameters of the first type are given
+    /// ([`Given::values`](crate::lower::Given::values)).
+    pub fn new(library: &'a Library, lowered: &'a Lowered, given: Vec<Value>) -> Writer<'a> {
+        let known = Known::of(library, lowered).unwrap_or_else(|| Known::alone(library));
+        // What a plan recorded is what the file was.
+        let known = Arc::new(known.given(given).by_name_only());
+        Writer {
+            library,
+            lowered,
+            known,
+        }
+    }
+
+    /// The file with these changes, and with what follows from them.
+    pub fn write(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        changes: &[Change],
+    ) -> Result<Written, Refused> {
+        let mut edits = BTreeMap::new();
+        for Change { field, number, to } in changes {
+            let edit = Edit {
+                to: to.clone(),
+                by: By::Hand,
+            };
+            edits.insert((*field, *number), edit);
+        }
+        // What this says of the file as it is and is not so is no business
+        // of a change.
+        let before: HashSet<(usize, Said)> = self.look(input, parsed, |values, reads| {
+            let rules = rules(values, reads);
+            let wrong = rules.iter().filter(|rule| rule.is_wrong());
+            wrong.map(|one| (one.field, one.said)).collect()
+        });
+        let mut keys = self.look(input, parsed, |values, reads| {
+            self.keys(parsed, values, reads)
+        });
+        let mut now = self.laid_out(input, parsed, &edits, &keys)?;
+        for _ in 0..ROUNDS {
+            let settled = self.look(&now.0, &now.1, |values, reads| {
+                let mut rules = rules(values, reads);
+                rules.retain(|one| !before.contains(&(one.field, one.said)));
+                let new = self.keys(parsed, values, reads);
+                let same = !rules.iter().any(Rule::is_wrong) && new == keys;
+                keys = new;
+                self.follow(input, parsed, (values, reads), &rules, &mut edits)?;
+                Ok(same)
+            })?;
+            if settled {
+                let mut followed: Vec<usize> = edits
+                    .iter()
+                    .filter(|(_, edit)| edit.by != By::Hand)
+                    .map(|((field, _), _)| *field)
+                    .collect();
+                // One may have come back to what it was.
+                let bytes = |of: &Parsed, input, field: usize| {
+                    of.bytes(input, &of.spans[field]).map(<[u8]>::to_vec)
+                };
+                followed.dedup();
+                followed
+                    .retain(|field| bytes(parsed, input, *field) != bytes(&now.1, &now.0, *field));
+                return Ok(Written {
+                    followed,
+                    bytes: now.0,
+                    fields: now.1,
+                });
+            }
+            now = self.laid_out(input, parsed, &edits, &keys)?;
+        }
+        Err(Refused::Endless)
+    }
+
+    /// Whether what an engine found in a file that was written is what it had
+    /// to be: nothing when it is, and else the first field that is not, or
+    /// the one after the last.
+    ///
+    /// A number that the description works out may be another, and so may
+    /// bytes that are made.
+    pub fn differs(&self, written: &Written, found: &Parsed) -> Option<usize> {
+        let fields = &written.fields;
+        let place = |parsed: &Parsed, address: u64| {
+            let stream = layout::stream_of(parsed, address);
+            (stream, address - layout::start_of(parsed, stream))
+        };
+        let made = |stream: usize| {
+            stream
+                .checked_sub(1)
+                .is_some_and(|one| fields.streams[one].is_made())
+        };
+        let same = |one: &Span, other: &Span| {
+            let reading = self.lowered.fields.get(one.field as usize);
+            let reading = reading.map(|field| &field.reading);
+            if one.field != other.field
+                || matches!(reading, Some(Reading::Worth(_) | Reading::LeftOut(_)))
+            {
+                return one.field == other.field;
+            }
+            let (start, end) = (place(fields, one.start), place(fields, one.end));
+            let (from, to) = (place(found, other.start), place(found, other.end));
+            match made(start.0) {
+                true => start.0 == from.0,
+                false => start == from && (end == to || one.inside != 0),
+            }
+        };
+        // What holds others differs when one of these does: that one is
+        // told.
+        let holds = |one: &Span, other: &Span| {
+            let end = |parsed, span: &Span| place(parsed, span.end);
+            one.inside == other.inside
+                && (made(place(fields, one.start).0) || end(fields, one) == end(found, other))
+        };
+        let pairs = || fields.spans.iter().zip(&found.spans);
+        let first = pairs().position(|(one, other)| !same(one, other));
+        let first = first.or_else(|| {
+            pairs().position(|(one, other)| !holds(one, other) && !self.is_number(one))
+        });
+        if first.is_some() {
+            return first;
+        }
+        let mut streams = fields.streams.iter().zip(&found.streams);
+        let all = fields.spans.len() == found.spans.len()
+            && fields.streams.len() == found.streams.len()
+            && fields.end == found.end
+            && streams.all(|(one, other)| one.is_made() || one.bytes == other.bytes);
+        (!all).then(|| fields.spans.len().min(found.spans.len()))
+    }
+
+    /// The field at the end of a path of names and places, as
+    /// `chunks[2].body.width`, and which of its numbers for an array of
+    /// numbers that is one field. A place counts from the end when it is
+    /// negative. It says how far it went when there is none.
+    pub fn find(&self, parsed: &Parsed, path: &str) -> Result<(usize, Option<usize>), String> {
+        let held = |from: usize, end: usize| {
+            let mut next = from;
+            std::iter::from_fn(move || {
+                let index = Some(next).filter(|index| *index < end)?;
+                next = index + 1 + parsed.spans[index].inside as usize;
+                Some(index)
+            })
+        };
+        let field = |index: usize| &self.lowered.fields[parsed.spans[index].field as usize];
+        let mut at: Option<usize> = None;
+        let inside = |at: Option<usize>| match at {
+            Some(index) => held(index + 1, index + 1 + parsed.spans[index].inside as usize),
+            None => held(0, parsed.spans.len()),
+        };
+        let mut went = String::new();
+        for step in steps(path)? {
+            let found = match step {
+                Step::Name(name) => {
+                    let is = |index: &usize| {
+                        let field = field(*index);
+                        field.name == name && !matches!(field.reading, Reading::LeftOut(_))
+                    };
+                    match at.map(|at| &field(at).reading) {
+                        None | Some(Reading::Structure) => inside(at).find(is),
+                        _ => None,
+                    }
+                }
+                Step::Place(place) => {
+                    let Some(array) = at else {
+                        return Err("a path starts with a name".into());
+                    };
+                    let reading = &field(array).reading;
+                    let count = match reading {
+                        Reading::Array => inside(at).count(),
+                        Reading::Column { of, .. } => {
+                            let span = &parsed.spans[array];
+                            (span.end - span.start) as usize / of.size()
+                        }
+                        _ => 0,
+                    };
+                    let nth = match place < 0 {
+                        true => count.checked_sub(place.unsigned_abs()),
+                        false => Some(place as usize).filter(|nth| *nth < count),
+                    };
+                    match (nth, reading) {
+                        (Some(nth), Reading::Column { .. }) => {
+                            let end = format!("{went}{step}");
+                            return match end == path {
+                                true => Ok((array, Some(nth))),
+                                false => Err(format!("{end} holds nothing")),
+                            };
+                        }
+                        (Some(nth), _) => inside(at).nth(nth),
+                        (None, _) => None,
+                    }
+                }
+            };
+            let Some(found) = found else {
+                let of = if went.is_empty() { "the file" } else { &went };
+                return Err(format!("{of} has no {step}"));
+            };
+            at = Some(found);
+            went += &match (went.is_empty(), &step) {
+                (false, Step::Name(_)) => format!(".{step}"),
+                _ => step.to_string(),
+            };
+        }
+        at.map(|at| (at, None)).ok_or("no path".into())
+    }
+
+    /// What a text is as the value of a field: a number, `true` or `false`,
+    /// the name of a value of an enum, bytes in hexadecimal, or the text.
+    pub fn put(&self, parsed: &Parsed, field: usize, text: &str) -> Result<Put, String> {
+        let is = &self.lowered.fields[parsed.spans[field].field as usize];
+        let number = match (&is.reading, text) {
+            (Reading::Text { .. }, _) => return Ok(Put::Str(text.into())),
+            (Reading::Bytes(_), _) => {
+                let mut bytes = Vec::new();
+                let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
+                return match hex {
+                    Ok(_) => Ok(Put::Bytes(bytes)),
+                    Err(_) => Err("bytes are written in hexadecimal".into()),
+                };
+            }
+            (_, "true") => return Ok(Put::Bool(true)),
+            (_, "false") => return Ok(Put::Bool(false)),
+            _ => match text.strip_prefix("0x") {
+                Some(digits) => i128::from_str_radix(digits, 16).ok(),
+                None => text.parse().ok(),
+            },
+        };
+        Ok(match (number, text.parse()) {
+            (Some(number), _) => Put::Int(number),
+            (None, Ok(number)) => Put::Float(number),
+            (None, Err(_)) => Put::Str(text.into()),
+        })
+    }
+
+    /// Looks at a file with the expressions of the description.
+    fn look<T>(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        with: impl for<'v> FnOnce(&Values<'v, Spans<'v>>, &[Option<Read<'v>>]) -> T,
+    ) -> T {
+        let spans = Spans::new(self.lowered, parsed, input, Arc::clone(&self.known));
+        let steps = most_work(input.len(), parsed.spans.len());
+        let known = Arc::clone(&self.known);
+        let values = Values::new(self.library, known, spans, &self.lowered.unread, steps);
+        let reads = values.all_read();
+        with(&values, &reads)
+    }
+
+    /// Changes what has to change for each thing that is wrong to be right.
+    fn follow<'v>(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
+        rules: &[Rule<'v>],
+        edits: &mut BTreeMap<Leaf, Edit>,
+    ) -> Result<(), Refused> {
+        let turn = |rule: &Rule<'v>, settled: &dyn Fn(Leaf) -> bool| {
+            let read = reads[rule.field].as_ref().ok_or(Unturned::OneWay)?;
+            values.turn(rule.field, read, rule.expr, rule.wanted, settled)
+        };
+        // The fields that what is right as it is depends on, once a choice
+        // asks for them.
+        let held = OnceCell::new();
+        let holds = |field: Leaf| {
+            let held = held.get_or_init(|| {
+                let right = rules.iter().filter(|rule| !rule.is_wrong());
+                let fields = right.filter_map(|rule| match &turn(rule, &|_| false).ok()?[..] {
+                    [only] => Some(only.iter().map(|(field, ..)| *field).collect::<Vec<_>>()),
+                    _ => None,
+                });
+                fields.flatten().collect::<HashSet<Leaf>>()
+            });
+            held.contains(&field)
+        };
+        let mut stuck = None;
+        let mut moved = false;
+        for one in rules.iter().filter(|rule| rule.is_wrong()) {
+            let by = By::Field(one.field, one.said);
+            let edited = |edits: &BTreeMap<Leaf, Edit>, field: Leaf| {
+                let edit = edits.get(&field).map(|edit| edit.by);
+                edit.filter(|of| *of != by)
+            };
+            let turned = turn(one, &|field| edited(edits, field).is_some());
+            let free = |way: &&Numbers| !way.iter().any(|(field, ..)| holds(*field));
+            let chosen = match turned.as_ref().map(|ways| &ways[..]) {
+                Ok([only]) => Ok(only),
+                Ok(ways) => {
+                    let mut free = ways.iter().filter(free);
+                    match (free.next(), free.next()) {
+                        (Some(only), None) => Ok(only),
+                        _ => Err("several fields say it together"),
+                    }
+                }
+                Err(Unturned::Fixed) => Err("no field of the file says it"),
+                Err(Unturned::OneWay) => Err("what says it cannot say that"),
+            };
+            let why = match chosen {
+                Ok(way) => {
+                    for (field, number, base) in way {
+                        let to = match base {
+                            Some(base) => self.digits(input, parsed, *field, *number, *base),
+                            None => Put::Int(*number),
+                        };
+                        let edit = Edit { to: to.clone(), by };
+                        let before = edits.insert(*field, edit);
+                        moved |= before.is_none_or(|before| before.to != to);
+                    }
+                    continue;
+                }
+                Err(why) => why,
+            };
+            // The same, were every field free: one that is not is why.
+            let mut asked = turn(one, &|_| false)
+                .unwrap_or_default()
+                .into_iter()
+                .flatten();
+            let taken =
+                asked.find_map(|(field, wanted, _)| Some((field, wanted, edited(edits, field)?)));
+            if let Some((field, wanted, of)) = taken {
+                let wrong_too = |at, said| {
+                    let mut all = rules.iter().filter(|rule| rule.is_wrong());
+                    all.any(|rule| (rule.field, rule.said) == (at, said))
+                };
+                match of {
+                    // What asked first asks for something else now.
+                    By::Field(at, said) if wrong_too(at, said) => continue,
+                    _ => {
+                        return Err(Refused::Twice {
+                            field: field.0,
+                            said: one.said,
+                            by: one.field,
+                            wanted,
+                        });
+                    }
+                }
+            }
+            if let Some(long) = self.padding(input, parsed, one, edits) {
+                let to = Put::Bytes(long);
+                edits.insert((one.field, None), Edit { to, by });
+                moved = true;
+                continue;
+            }
+            stuck.get_or_insert(Refused::Stuck {
+                field: one.field,
+                said: one.said,
+                is: one.is,
+                wanted: one.wanted,
+                why,
+            });
+        }
+        match stuck {
+            Some(stuck) if !moved => Err(stuck),
+            _ => Ok(()),
+        }
+    }
+
+    /// A number in digits, as long as the text that says it in the file, and
+    /// with the zeros or the spaces that it starts with.
+    fn digits(&self, input: &[u8], parsed: &Parsed, field: Leaf, number: i128, base: u32) -> Put {
+        let old = parsed.bytes(input, &parsed.spans[field.0]);
+        let old: String = old
+            .unwrap_or_default()
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect();
+        let mut digits = Vec::new();
+        let mut left = number.unsigned_abs();
+        while left > 0 || digits.is_empty() {
+            let digit = (left % u128::from(base)) as u32;
+            digits.push(char::from_digit(digit, base).unwrap_or('0'));
+            left /= u128::from(base);
+        }
+        if old.chars().any(|one| one.is_ascii_uppercase()) {
+            digits.iter_mut().for_each(|one| one.make_ascii_uppercase());
+        }
+        let first = if old.starts_with(' ') { ' ' } else { '0' };
+        let long = old.trim_end_matches(['\0', ' ']).len();
+        while digits.len() < long {
+            digits.push(first);
+        }
+        Put::Str(digits.into_iter().rev().collect())
+    }
+
+    /// The bytes of padding whose size is not what is said: as many of the
+    /// one byte that they are made of. Nothing for any other field.
+    fn padding(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        rule: &Rule<'_>,
+        edits: &BTreeMap<Leaf, Edit>,
+    ) -> Option<Vec<u8>> {
+        let span = &parsed.spans[rule.field];
+        let plain = Reading::Bytes(Cut::default());
+        let by_hand = edits
+            .get(&(rule.field, None))
+            .is_some_and(|edit| edit.by == By::Hand);
+        if rule.said != Said::Size
+            || self.lowered.fields[span.field as usize].reading != plain
+            || by_hand
+        {
+            return None;
+        }
+        let old = parsed.bytes(input, span)?;
+        let byte = old.first().copied().unwrap_or(0);
+        let long = usize::try_from(rule.is).ok()?;
+        let padding = old.iter().all(|one| *one == byte) && long <= PADDING.max(old.len());
+        padding.then(|| vec![byte; long])
+    }
+
+    /// The file with other bytes in these fields.
+    fn laid_out(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        edits: &BTreeMap<Leaf, Edit>,
+        keys: &[Option<(usize, Undo)>],
+    ) -> Result<(Vec<u8>, Parsed), Refused> {
+        let mut patches: Vec<Vec<Patch>> = vec![Vec::new(); parsed.streams.len() + 1];
+        for ((field, number), edit) in edits {
+            let refused = |why: String| Refused::Value { field: *field, why };
+            let Some(span) = parsed.spans.get(*field) else {
+                return Err(refused("there is no such field".into()));
+            };
+            if self.is_number(span) {
+                return Err(refused("no bytes of the file say it".into()));
+            }
+            let (span, of) = match (number, &self.lowered.fields[span.field as usize].reading) {
+                (Some(number), Reading::Column { of, each }) => {
+                    let start = span.start + (*number * of.size()) as u64;
+                    let end = start + of.size() as u64;
+                    if end > span.end {
+                        return Err(refused("there is no such element".into()));
+                    }
+                    (
+                        Span {
+                            start,
+                            end,
+                            ..*span
+                        },
+                        *each,
+                    )
+                }
+                _ => (*span, span.field),
+            };
+            let old = parsed.bytes(input, &span).unwrap_or_default();
+            let of = &self.lowered.fields[of as usize];
+            let (bytes, mask) = leaf::bytes(self.lowered, of, old, &edit.to).map_err(refused)?;
+            let stream = layout::stream_of(parsed, span.start);
+            let start = (span.start - layout::start_of(parsed, stream)) as usize;
+            let patch = Patch {
+                at: start..start + old.len(),
+                bytes,
+                mask,
+                field: *field,
+            };
+            for (one, patches) in patches.iter_mut().enumerate() {
+                if one == stream || (one != 0 && layout::copies(parsed, one, stream)) {
+                    patches.push(patch.clone());
+                }
+            }
+        }
+        let sources: Vec<Option<Source<'_>>> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let (field, undo) = key.as_ref()?;
+                let old = &parsed.streams[index].bytes;
+                let (from, at) = layout::read_from(parsed, index);
+                let read = &layout::bytes_of(input, parsed, from)[at];
+                let encode = move |new: Option<&[u8]>| undo.encode(read, old, new, *field);
+                Some(Source {
+                    field: *field,
+                    encode: Box::new(encode),
+                })
+            })
+            .collect();
+        layout::lay_out(input, parsed, patches, &sources, &|span| {
+            self.is_number(span)
+        })
+    }
+
+    /// Whether a span is a number, and no place.
+    fn is_number(&self, span: &Span) -> bool {
+        let field = self.lowered.fields.get(span.field as usize);
+        field.is_some_and(|field| matches!(field.reading, Reading::Worth(_)))
+    }
+
+    /// How the bytes of each stream are encoded, with the field that they
+    /// are decoded for: nothing for one that no field says.
+    fn keys<'v>(
+        &self,
+        parsed: &Parsed,
+        values: &Values<'v, Spans<'v>>,
+        reads: &[Option<Read<'v>>],
+    ) -> Vec<Option<(usize, Undo)>> {
+        let mut keys = vec![None; parsed.streams.len()];
+        for (index, read) in reads.iter().enumerate() {
+            let Some(read) = read.as_ref().filter(|read| !read.array) else {
+                continue;
+            };
+            let Some(process) = &read.attr().process else {
+                continue;
+            };
+            let stream = layout::stream_of(parsed, parsed.spans[index].start);
+            let Some(place) = stream.checked_sub(1) else {
+                continue;
+            };
+            if parsed.streams[place].is_made() || parsed.streams[place].read.is_empty() {
+                continue;
+            }
+            let key = || values.key_of(index, read).filter(|key| !key.is_empty());
+            let undo = match process {
+                Process::Zlib => Undo::Zlib,
+                Process::Custom { name, .. } => Undo::Function(name.clone()),
+                Process::Xor(_) => key().map_or(Undo::NoKey, Undo::Xor),
+                Process::Rol(_) => key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0] & 7)),
+                Process::Ror(_) => {
+                    key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0].wrapping_neg() & 7))
+                }
+            };
+            keys[place].get_or_insert((index, undo));
+        }
+        keys
+    }
+}
+
+/// A step of a path.
+enum Step<'p> {
+    Name(&'p str),
+    Place(isize),
+}
+
+impl fmt::Display for Step<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::Name(name) => f.write_str(name),
+            Step::Place(place) => write!(f, "[{place}]"),
+        }
+    }
+}
+
+fn steps(path: &str) -> Result<Vec<Step<'_>>, String> {
+    let mut steps = Vec::new();
+    for part in path.split('.') {
+        let (name, places) = part.split_at(part.find('[').unwrap_or(part.len()));
+        if name.is_empty() {
+            return Err(format!("not a path: {path}"));
+        }
+        steps.push(Step::Name(name));
+        let Some(places) = places.strip_prefix('[') else {
+            continue;
+        };
+        let places = places
+            .strip_suffix(']')
+            .ok_or(format!("not a path: {path}"))?;
+        for place in places.split("][") {
+            let place = place
+                .parse()
+                .map_err(|_| format!("not a place: [{place}]"))?;
+            steps.push(Step::Place(place));
+        }
+    }
+    Ok(steps)
+}
+
+/// How the bytes of a stream are encoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Undo {
+    Xor(Vec<u8>),
+    /// Rotated to the left by so many bits when they are decoded.
+    Rotate(u8),
+    Zlib,
+    /// A function that nothing undoes.
+    Function(String),
+    /// Its key is not known.
+    NoKey,
+}
+
+impl Undo {
+    /// The bytes that `new` is decoded from, where `read` were those of
+    /// `old`: nothing when nothing changed.
+    fn encode(
+        &self,
+        read: &[u8],
+        old: &[u8],
+        new: Option<&[u8]>,
+        field: usize,
+    ) -> Result<Option<Vec<u8>>, Refused> {
+        let bytes = new.unwrap_or(old);
+        Ok(Some(match self {
+            Undo::Xor(key) => {
+                let keys = key.iter().cycle();
+                bytes
+                    .iter()
+                    .zip(keys)
+                    .map(|(byte, key)| byte ^ key)
+                    .collect()
+            }
+            Undo::Rotate(by) => bytes
+                .iter()
+                .map(|byte| byte.rotate_right(u32::from(*by)))
+                .collect(),
+            _ if new.is_none() => return Ok(None),
+            Undo::Zlib => zlib(read, old, bytes),
+            Undo::Function(_) | Undo::NoKey => return Err(Refused::Made { field }),
+        }))
+    }
+}
+
+/// Bytes compressed as those of the file were, when the encoder finds how,
+/// and what followed them there.
+fn zlib(read: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let used = trame_codec::decode(Codec::Zlib, read, old.len(), &mut out).unwrap_or(read.len());
+    let with = |effort: Option<i32>, bytes: &[u8], out: &mut Vec<u8>| {
+        let settings = Settings {
+            effort,
+            ..Settings::default()
+        };
+        // It refuses no level from 0 to 9.
+        let _ = trame_codec::encode(Codec::Zlib, bytes, &settings, out);
+    };
+    let as_it_was = (0..=9).rev().find(|effort| {
+        with(Some(*effort), old, &mut out);
+        out == read[..used]
+    });
+    with(as_it_was, new, &mut out);
+    out.extend(&read[used..]);
+    out
+}
+
+/// What the expressions of a description say of each field, of its size, its
+/// count and its position.
+fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<Rule<'v>> {
+    let mut rules = Vec::new();
+    for (field, read) in reads.iter().enumerate() {
+        let Some(read) = read else {
+            continue;
+        };
+        let attr = read.attr();
+        let mut hold = |said, expr, wanted: i128, is: Option<i128>| {
+            if let Some(is) = is {
+                rules.push(Rule {
+                    field,
+                    said,
+                    expr,
+                    is,
+                    wanted,
+                });
+            }
+        };
+        let taken = values.counted(field, read);
+        if let (Some(taken), Some((expr, stream))) = (&taken, values.position_of(read)) {
+            let wanted = i128::from(taken.start) - i128::from(stream);
+            hold(
+                Said::Position,
+                expr,
+                wanted,
+                values.number_of(field, read, expr),
+            );
+        }
+        if let (true, Some(Repeat::Times(expr))) = (read.array, &attr.repeat) {
+            let count = values.elements(field) as i128;
+            hold(
+                Said::Count,
+                expr,
+                count,
+                values.number_of(field, read, expr),
+            );
+        }
+        if let (
+            false,
+            Some(taken),
+            Some(Extent::Sized {
+                size: Size::Bytes(expr),
+                ..
+            }),
+        ) = (read.array, &taken, &attr.extent)
+        {
+            let long = i128::from(taken.end - taken.start);
+            hold(Said::Size, expr, long, values.number_of(field, read, expr));
+        }
+    }
+    rules
+}
+
+#[cfg(test)]
+mod tests;

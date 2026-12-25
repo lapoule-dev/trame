@@ -92,6 +92,7 @@ pub mod parquet;
 mod told;
 mod types;
 mod why;
+mod write;
 
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
@@ -99,8 +100,10 @@ pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
+pub use trame_core::write::{Change, Put};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
+pub use write::{NotWritten, Rewritten};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -444,6 +447,11 @@ pub struct Parser {
     lowered: Arc<Lowered>,
     /// The description as it was given.
     library: Arc<Library>,
+    /// The same as it is stored, when `library` may be empty because
+    /// nothing is computed with it.
+    stored: Option<&'static [u8]>,
+    /// What each parameter of its first type was given.
+    given: Vec<trame_core::expr::Value>,
     warnings: Vec<Fault>,
     /// What is known of what the description computes, with what each
     /// parameter of its first type was: it gives the data of a structure
@@ -576,6 +584,11 @@ impl Parser {
         Ok(parser)
     }
 
+    /// What each field of the plan is, in the order of its fields.
+    pub fn lowered(&self) -> &Lowered {
+        &self.lowered
+    }
+
     /// The parser of a library that was lowered with these values for the
     /// parameters of its first type, whose code is shared through `units`.
     /// The library is asked for nothing when nothing is computed with it.
@@ -587,7 +600,7 @@ impl Parser {
         units: Units,
     ) -> Result<Parser, Error> {
         let (library, lowered) = (Arc::new(library), Arc::new(lowered));
-        let shown = Shown::new(Arc::clone(&library), Arc::clone(&lowered), given);
+        let shown = Shown::new(Arc::clone(&library), Arc::clone(&lowered), given.clone());
         let shown = Arc::new(shown);
         let trees = lowered.plan.hands_trees();
         let functions = match trees {
@@ -602,6 +615,8 @@ impl Parser {
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
         Ok(Parser {
             library,
+            stored: None,
+            given,
             warnings: Vec::new(),
             pass: Pass::of(&lowered, shown.known().map(|known| &**known)),
             shown,

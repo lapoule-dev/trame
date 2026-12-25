@@ -18,7 +18,7 @@ What this asks of trame, and what is missing, is in point 83.
 Readings of the decision of
 2026-12-23, to confirm:
 - all of Kaitai is implemented, for this purpose, when it can be
-  read: writing comes later (point 82);
+  read: writing is another matter (5.10), and no Parquet is written;
 - the name of a column, its index and the row group are parameters of
   the first type, given when the file is parsed. That makes the
   parameters of the first type part of trame, not of the extractor.

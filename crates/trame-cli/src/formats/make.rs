@@ -210,16 +210,16 @@ fn start(library: &Library, packing: &Packing) -> Result<Vec<u8>, String> {
     Ok(written(library, lowered))
 }
 
-/// What a parser starts from, as [`Formats`](super::Formats) reads it. The
-/// library is there only when something is computed with it.
+/// What a parser starts from, as [`Formats`](super::Formats) reads it: what
+/// was lowered, whether something is computed with the library, and the
+/// library, which writing a file always needs.
 fn written(library: &Library, lowered: Lowered) -> Vec<u8> {
     let start = stored::to_bytes(&lowered);
     let shown = Shown::new(library.clone().into(), lowered.into(), Vec::new());
     let mut bytes = (start.len() as u64).to_le_bytes().to_vec();
     bytes.extend(start);
-    if shown.known().is_some() {
-        bytes.extend(store::to_bytes(library));
-    }
+    bytes.push(u8::from(shown.known().is_some()));
+    bytes.extend(store::to_bytes(library));
     bytes
 }
 
