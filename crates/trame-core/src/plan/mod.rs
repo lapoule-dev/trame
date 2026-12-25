@@ -480,6 +480,18 @@ impl Num {
             Num::Const(_) | Num::Slot(_) | Num::Pos | Num::Left | Num::Peek(_) | Num::Found => 1,
         }
     }
+
+    /// How many operations this number takes, or `most` when it takes more:
+    /// it looks no further.
+    pub fn operations(&self, most: usize) -> usize {
+        match self {
+            Num::Bin(_, a, b) if most > 0 => {
+                let left = a.operations(most - 1);
+                1 + left + b.operations(most - 1 - left)
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// One branch of a [`Op::Switch`]: taken when `lo <= number <= hi`.

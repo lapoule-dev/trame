@@ -38,8 +38,8 @@
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature,
-    UserFuncName, Value, types,
+    AbiParam, Block, Endianness, Function, InstBuilder, MemFlagsData, SigRef, Signature, StackSlot,
+    StackSlotData, StackSlotKind, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig, TargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -77,7 +77,11 @@ pub(crate) const LAYOUT: u32 = 10;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 14;
+pub(crate) const CODE: u32 = 15;
+
+/// A number of so many operations is worked out once, where a slot takes it
+/// ([`Emit::now`]).
+const LONG: usize = 4;
 
 /// What generated code reads and writes besides its arguments.
 #[repr(C)]
@@ -400,6 +404,8 @@ struct Emit<'a, 'b> {
     /// Where the spans are, while there is room for each field that may come
     /// before the next place where this is forgotten: see [`Emit::op`].
     room: Option<Value>,
+    /// Where numbers are put for nobody to read: see [`Emit::now`].
+    aside: Option<StackSlot>,
     tables: &'a mut Tables,
     context: Value,
     record: Value,
@@ -503,6 +509,7 @@ impl<'a, 'b> Emit<'a, 'b> {
             signatures: Vec::new(),
             recorded: recorded(&rule.body),
             room: None,
+            aside: None,
             tables,
             context,
             record,
@@ -1079,7 +1086,11 @@ impl<'a, 'b> Emit<'a, 'b> {
                 self.record(*field, value, 0);
             }
             Op::Let { slot, value } => {
+                let long = value.operations(LONG) == LONG;
                 let value = self.num(value, limit);
+                if long {
+                    self.now(value);
+                }
                 self.b.def_var(self.slots[*slot], value);
             }
             Op::Make { make, pos, len } => {
@@ -1386,6 +1397,16 @@ impl<'a, 'b> Emit<'a, 'b> {
             .icmp(IntCC::UnsignedLessThanOrEqual, count, most);
         self.guard(fits, fail);
         count
+    }
+
+    /// Works out a number here. Cranelift does so where one is first used,
+    /// in each of the branches that use it when none comes before the others.
+    /// What writes it stays where it stands, so the number is there for all
+    /// that follows. Nobody reads what is written.
+    fn now(&mut self, value: Value) {
+        let word = || StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3);
+        let aside = *(self.aside).get_or_insert_with(|| self.b.create_sized_stack_slot(word()));
+        self.b.ins().stack_store(I64, value, aside, 0);
     }
 
     fn num(&mut self, value: &Num, limit: Value) -> Value {
