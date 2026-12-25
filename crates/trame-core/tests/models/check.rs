@@ -10,8 +10,8 @@ use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Library, Number, Param, Process, Quantity, Region, Relation, Repeat, Setting,
-    Size, Switch, Terminator, Text, Type, Valid, What, known,
+    Layer, Level, Library, Number, Own, Param, Process, Quantity, Region, Relation, Repeat,
+    Setting, Size, Switch, Terminator, Text, Type, Valid, What, known,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
@@ -84,10 +84,7 @@ fn param(id: &str) -> Param {
 }
 
 fn span(first: &str, last: &str) -> Region {
-    Region {
-        first: expr(first),
-        last: expr(last),
-    }
+    Region::between(expr(first), expr(last))
 }
 
 fn len(first: &str, last: &str) -> Quantity {
@@ -95,10 +92,7 @@ fn len(first: &str, last: &str) -> Quantity {
 }
 
 fn checksum(first: &str, last: &str) -> Quantity {
-    Quantity::Checksum {
-        algorithm: Algorithm::Crc32,
-        region: span(first, last),
-    }
+    Quantity::checksum(Algorithm::Crc32, span(first, last))
 }
 
 /// The field `n`, a number that is this quantity.
@@ -288,8 +282,10 @@ fn a_form_that_is_not_followed_is_said() {
         with(vec![ty("part", vec![bytes("a")])], ty("t", seq))
     };
     right(of("part.a"));
+    right(of("part.as<part>.a"));
     for form in [
-        "part.as<part>.a",
+        "part.a.as<part>",
+        "part.as<nil>.a",
         "part.a.to_s(\"ASCII\")",
         "_root",
         "_io",
@@ -305,11 +301,78 @@ fn a_form_that_is_not_followed_is_said() {
         on: expr("1"),
         cases: vec![(None, user("part"))],
     });
-    for held in [attr(switch), choice(vec![named("a", bytes("a"))])] {
-        let seq = vec![n(len("held.a", "held.a")), named("held", held)];
-        let root = with(vec![ty("part", vec![bytes("a")])], ty("t", seq));
-        wrong_in(0, root, Place::Seq(0), MEASURED, Wrong::NotFollowed);
+    let seen = |field: &str, held: &Attr| {
+        let seq = vec![n(len(field, field)), named("held", held.clone())];
+        with(vec![ty("part", vec![bytes("a")])], ty("t", seq))
+    };
+    let switch = attr(switch);
+    for held in [&switch, &choice(vec![named("a", bytes("a"))])] {
+        wrong_in(
+            0,
+            seen("held.a", held),
+            Place::Seq(0),
+            MEASURED,
+            Wrong::NotFollowed,
+        );
     }
+    // Unless the type is written.
+    right(seen("held.as<part>.a", &switch));
+    right(seen("held.as<t::part>.a", &switch));
+    wrong_in(
+        0,
+        seen("held.as<part>.b", &switch),
+        Place::Seq(0),
+        MEASURED,
+        no_field("b"),
+    );
+}
+
+/// A stream is an end of a region, and nothing else that is measured.
+#[test]
+fn a_region_may_start_or_end_with_a_stream() {
+    let inner = |first: &str, last: &str| {
+        let sum = Quantity::Checksum {
+            algorithm: Algorithm::Crc32,
+            region: span(first, last),
+            own: None,
+        };
+        let inner = ty("inner", vec![n(sum), bytes("a")]);
+        with(vec![inner], ty("t", vec![attr(user("inner"))]))
+    };
+    for (first, last) in [
+        ("_io", "_io"),
+        ("a", "_io"),
+        ("_root._io", "a"),
+        ("_parent._io", "_parent._io"),
+    ] {
+        right(inner(first, last));
+    }
+    let is = |(first, last), one| {
+        wrong_in(1, inner(first, last), Place::Seq(0), MEASURED, one);
+    };
+    is(("_io", "nil"), no_field("nil"));
+    is(("nil", "_io"), no_field("nil"));
+    is(("_parent._parent._io", "a"), Wrong::NoParent);
+    is(("a._io", "a"), Wrong::NotFollowed);
+    wrong(
+        vec![n(Quantity::Count(expr("_io")))],
+        MEASURED,
+        Wrong::NotFollowed,
+    );
+}
+
+/// What decodes the bytes of a region gives bytes.
+#[test]
+fn a_region_is_decoded_to_bytes() {
+    let of = |codec| {
+        let region = Region {
+            decoded: Some(codec),
+            ..span("data", "data")
+        };
+        vec![n(Quantity::Len(region)), bytes("data")]
+    };
+    fine(of(Codec::Deflate));
+    wrong(of(Codec::Json), MEASURED, Wrong::BytesOfTree);
 }
 
 #[test]
@@ -539,6 +602,52 @@ fn a_relation_gives_a_whole_number() {
     }
 }
 
+/// Bytes are worth a digest, and a text the digits of a number.
+#[test]
+fn a_relation_gives_bytes_or_digits_to_what_holds_them() {
+    let string = What::Str {
+        encoding: Some("ASCII".into()),
+        zero_ended: false,
+    };
+    let of = |what: What, of: Vec<Quantity>, base| {
+        let relation = Relation {
+            base,
+            ..Relation::worth(of, expr("nil"))
+        };
+        let seq = vec![related(sized("4", what), relation), bytes("nil")];
+        all(ty("t", seq))
+    };
+    let sum = |algorithm| vec![Quantity::checksum(algorithm, span("nil", "nil"))];
+    let not_whole = only(0, VALUE, Wrong::NotWhole);
+    assert_eq!(of(What::Bytes, sum(Algorithm::Sha1), None), []);
+    assert_eq!(of(What::Bytes, vec![], None), []);
+    assert_eq!(of(What::Bytes, sum(Algorithm::Sum), None), not_whole);
+    assert_eq!(of(string.clone(), sum(Algorithm::Sha1), None), not_whole);
+    assert_eq!(of(string.clone(), sum(Algorithm::Sum), Some(8)), []);
+    assert_eq!(of(string.clone(), sum(Algorithm::Sum), None), not_whole);
+    assert_eq!(of(What::Bytes, sum(Algorithm::Sum), Some(8)), not_whole);
+    assert_eq!(of(string.clone(), vec![], Some(36)), []);
+    for base in [0, 1, 37] {
+        let no_digits = only(0, VALUE, Wrong::NoDigits);
+        assert_eq!(of(string.clone(), vec![], Some(base)), no_digits);
+    }
+}
+
+/// The condition of a relation names what is there, the field too.
+#[test]
+fn the_condition_of_a_relation_is_an_expression_of_the_type() {
+    let of = |cond: &str| {
+        let relation = Relation {
+            cond: Some(expr(cond)),
+            ..Relation::is(len("data", "data"))
+        };
+        vec![named("n", related(u4(), relation)), bytes("data")]
+    };
+    fine(of("n != 0 and data.size > 1"));
+    wrong(of("nil == 1"), VALUE, no_field("nil"));
+    wrong(of("_[0] == 1"), VALUE, Wrong::Underscore);
+}
+
 #[test]
 fn a_region_ends_after_it_starts() {
     let seq = |first, last| vec![n(len(first, last)), twice(bytes("a")), bytes("b")];
@@ -656,8 +765,15 @@ fn a_checksum_is_not_over_itself() {
     itself(checksum("a", "n"));
     itself(checksum("n", "b"));
     itself(checksum("_root.a", "_root.b"));
-    // A length may count itself.
+    // A length may count itself, and so may what says how.
     fine(seq(len("a", "b")));
+    for own in [Own::Byte(0), Own::LeftOut] {
+        fine(seq(Quantity::Checksum {
+            algorithm: Algorithm::Crc32,
+            region: span("a", "b"),
+            own: Some(own),
+        }));
+    }
 }
 
 #[test]
@@ -1409,9 +1525,11 @@ fn faults_come_in_the_order_of_the_model() {
         repeat: Some(Repeat::ToEnd),
         evidence: certain,
         relation: Some(Relation {
-            of: vec![len("nil", "nil"), Quantity::Count(expr("nul"))],
-            value: expr("_"),
             evidence: certain,
+            ..Relation::worth(
+                vec![len("nil", "nil"), Quantity::Count(expr("nul"))],
+                expr("_"),
+            )
         }),
         ..layered(
             choice(vec![literal(""), run(A, 2, Some(1)), choice(vec![])]),
@@ -1562,7 +1680,7 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
     let path = vec!["t".to_string()];
     let hash = Hash::of(b"none");
     let deep = Expr::Binary(BinOp::Add, Box::new(expr("1")), Box::new(nested(20_000)));
-    let ends = |first, last| Region { first, last };
+    let ends = Region::between;
     for one in [
         Attr {
             cond: Some(past()),
@@ -1614,6 +1732,13 @@ fn an_expression_too_deep_is_a_fault_wherever_it_stands() {
             u4(),
             Relation {
                 value: past(),
+                ..Relation::is(len("data", "data"))
+            },
+        ),
+        related(
+            u4(),
+            Relation {
+                cond: Some(past()),
                 ..Relation::is(len("data", "data"))
             },
         ),

@@ -282,7 +282,7 @@ fn types_are_written_only_where_there_are_some() {
     let after = [vec![0; 8], word(0), vec![0], word(0), word(0), word(0)].concat();
     let library = |what: Vec<u8>, end: Vec<u8>| {
         [
-            b"trame model 4\n".to_vec(),
+            b"trame model 5\n".to_vec(),
             word(1),
             text("t"),
             vec![0; 3],
@@ -715,7 +715,7 @@ fn what_is_given_is_not_read_as_bytes_under_a_syntax() {
 fn a_type_parameter_is_not_followed() {
     let relation = |field: &str| {
         let (first, last) = (expr(field), expr(field));
-        Relation::is(Quantity::Len(Region { first, last }))
+        Relation::is(Quantity::Len(Region::between(first, last)))
     };
     let body = |relation, on: What| {
         let n = Attr {
@@ -742,10 +742,7 @@ fn a_type_parameter_is_not_followed() {
 #[test]
 fn the_parent_of_a_type_given_is_not_who_gives_it() {
     let of = expr("_parent.data");
-    let region = Region {
-        first: of.clone(),
-        last: of,
-    };
+    let region = Region::between(of.clone(), of);
     let field = Attr {
         relation: Some(Relation::is(Quantity::Len(region))),
         ..named("n", number("u1"))
@@ -766,13 +763,8 @@ fn the_parent_of_a_type_given_is_not_who_gives_it() {
 #[test]
 fn a_type_given_stands_where_the_composite_does() {
     let of = |region: &str| {
-        let checksum = Relation::is(Quantity::Checksum {
-            algorithm: Algorithm::Crc32,
-            region: Region {
-                first: expr(region),
-                last: expr(region),
-            },
-        });
+        let region = Region::between(expr(region), expr(region));
+        let checksum = Relation::is(Quantity::checksum(Algorithm::Crc32, region));
         let sum = Attr {
             relation: Some(checksum),
             ..named("sum", number("u4le"))

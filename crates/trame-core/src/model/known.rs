@@ -117,10 +117,10 @@ fn layered(attr: Attr, codec: Codec, level: Level) -> Attr {
 /// data.
 pub fn png() -> Library {
     let length = Relation::is(Quantity::Len(Region::field("data")));
-    let checksum = Relation::is(Quantity::Checksum {
-        algorithm: Algorithm::Crc32,
-        region: Region::span("type", "data"),
-    });
+    let checksum = Relation::is(Quantity::checksum(
+        Algorithm::Crc32,
+        Region::span("type", "data"),
+    ));
     let tag = What::Str {
         encoding: Some("ASCII".into()),
         zero_ended: false,

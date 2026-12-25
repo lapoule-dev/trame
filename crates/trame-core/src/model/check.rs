@@ -23,11 +23,15 @@
 //!   `_parent.data` is when the first type writes it. The first type of the
 //!   library has none around it;
 //! - `header.size`: a field of the type another field reads, when that is
-//!   one type or one composite, and not a list.
+//!   one type or one composite, and not a list;
+//! - `body.as<local_file>.header`: the same where a switch says which type
+//!   is read, by the one that is written;
+//! - `_io`, `_parent._io`, `_root._io`, for an end of a region: the stream
+//!   that a type is read from.
 //!
-//! Any other form is a fault of its own, [`Wrong::NotFollowed`]: `x.as<y>`,
-//! a field of what a switch or a text holds, `_parent` where a use of the
-//! type sets it (`parent`). The id of an alternative is no name of a field
+//! Any other form is a fault of its own, [`Wrong::NotFollowed`]: a field of
+//! what a switch holds and that no type is written of, or of a text,
+//! `_parent` where a use of the type sets it (`parent`). The id of an alternative is no name of a field
 //! of the type.
 //!
 //! # Types given to composites
@@ -73,8 +77,9 @@ use super::deps::{Deps, Missing, Place, Target, Via};
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, What,
+    Algorithm, Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type,
+    What,
 };
 use crate::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval};
 use crate::hash::Hash;
@@ -151,8 +156,12 @@ pub enum Wrong {
     Underscore,
     /// The value of a relation uses the field it is the value of.
     OwnValue,
-    /// A relation on a field that does not hold a whole number.
+    /// A relation on a field that does not hold what it gives: a whole
+    /// number, digits when it says their base, the bytes of a digest when it
+    /// measures one.
     NotWhole,
+    /// A base that no digits have: under 2 or over 36.
+    NoDigits,
     /// A region whose first field comes after its last.
     Backwards,
     /// A region whose two ends do not follow each other in one run of
@@ -162,7 +171,9 @@ pub enum Wrong {
     /// A region or an offset that starts or ends inside a byte, between two
     /// bit fields.
     MidByte,
-    /// A checksum over a region that holds the field of the checksum.
+    /// A checksum over a region that holds the field of the checksum, which
+    /// does not say what the field counts for. Only a file says whether a
+    /// stream (`_io`) holds it.
     HoldsItself,
 
     /// Bytes nothing says the end of: an opaque region, the bytes under a
@@ -549,6 +560,7 @@ fn around<'a>(attr: &'a Attr, found: &mut Vec<&'a Expr>) {
             }
         }
         found.push(&relation.value);
+        found.extend(&relation.cond);
     }
     for layer in &attr.layers {
         if let Level::Exact(settings) = &layer.level {
@@ -727,34 +739,55 @@ fn of_the_language(name: &str) -> bool {
     name.starts_with('_')
 }
 
-/// A field as an expression names it: names one inside the other, each with
-/// the element picked when one is.
+/// A field as an expression names it: names one inside the other.
 struct Named<'e> {
     base: Base,
-    names: Vec<(&'e str, Option<&'e Expr>)>,
+    names: Vec<Picked<'e>>,
+}
+
+/// A name on the way to a field.
+struct Picked<'e> {
+    name: &'e str,
+    /// The element picked, when one is.
+    element: Option<&'e Expr>,
+    /// The type that it is seen as, when one is written.
+    seen: Option<&'e str>,
 }
 
 fn named(expr: &Expr) -> Option<Named<'_>> {
     let (mut names, mut index, mut at) = (Vec::new(), None, expr);
+    let mut cast: Option<&str> = None;
     let base = loop {
         match at {
+            Expr::Cast(inner, ty) if index.is_none() && cast.is_none() && !names.is_empty() => {
+                cast = Some(ty);
+                at = inner;
+            }
             Expr::Index(inner, element) if index.is_none() => {
                 index = Some(&**element);
                 at = inner;
             }
             Expr::Member(inner, name) if !of_the_language(name) => {
-                names.push((name.as_str(), index.take()));
+                names.push(Picked {
+                    name,
+                    element: index.take(),
+                    seen: cast.take(),
+                });
                 at = inner;
             }
             Expr::Name(name) if !of_the_language(name) => {
-                names.push((name.as_str(), index.take()));
+                names.push(Picked {
+                    name,
+                    element: index.take(),
+                    seen: cast.take(),
+                });
                 break Base::Up(0);
             }
             _ => break base(at)?,
         }
     };
     names.reverse();
-    (index.is_none() && !names.is_empty()).then_some(Named { base, names })
+    (index.is_none() && cast.is_none() && !names.is_empty()).then_some(Named { base, names })
 }
 
 /// What a name is in a type.
@@ -822,6 +855,15 @@ fn follow_each_other(first: &[Spot], last: &[Spot]) -> Result<(), Wrong> {
     }
 }
 
+/// Whether an end of a region is a stream: `_io`, `_root._io`.
+fn is_stream(expr: &Expr) -> Option<Base> {
+    match expr {
+        Expr::Name(name) if name == "_io" => Some(Base::Up(0)),
+        Expr::Member(of, name) if name == "_io" => base(of),
+        _ => None,
+    }
+}
+
 /// Whether the field of a sequence at an index takes bits of the byte that
 /// those before it started. It is not said when a field before may be absent
 /// or is repeated: how many bits it takes is then not known.
@@ -855,6 +897,25 @@ fn is_whole(what: &What) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether every case of what a field holds is one of these.
+fn is_all(what: &What, one: fn(&What) -> bool) -> bool {
+    match what {
+        What::Switch(Switch { cases, .. }) => {
+            !cases.is_empty() && cases.iter().all(|(_, case)| one(case))
+        }
+        what => one(what),
+    }
+}
+
+/// Whether a field holds what a relation gives.
+fn may_be_worth(what: &What, relation: &Relation) -> bool {
+    if relation.base.is_some() {
+        return is_all(what, |what| matches!(what, What::Str { .. }));
+    }
+    let digests = relation.of.is_empty() || relation.algorithms().any(Algorithm::is_digest);
+    is_whole(what) || digests && is_all(what, |what| matches!(what, What::Bytes))
 }
 
 fn doubtful(evidence: &Option<Evidence>) -> bool {
@@ -1571,8 +1632,11 @@ impl<'r, 'a> Checker<'r, 'a> {
     fn relation(&mut self, here: Here<'a>, piece: &Piece<'a>, relation: &'a Relation) {
         let place = Some(here.place);
         let inside = piece.step(Step::Relation);
-        if !is_whole(piece.what) {
+        if !may_be_worth(piece.what, relation) {
             self.add(place, inside.clone(), Wrong::NotWhole);
+        }
+        if relation.base.is_some_and(|base| !(2..=36).contains(&base)) {
+            self.add(place, inside.clone(), Wrong::NoDigits);
         }
         for (index, quantity) in relation.of.iter().enumerate() {
             if let Err(wrong) = self.quantity(here, quantity) {
@@ -1584,6 +1648,9 @@ impl<'r, 'a> Checker<'r, 'a> {
         if let Err(wrong) = self.expression(here, &relation.value, Some(relation.of.len())) {
             self.add(place, inside.clone(), wrong);
         }
+        if let Some(Err(wrong)) = (relation.cond.as_ref()).map(|c| self.expression(here, c, None)) {
+            self.add(place, inside.clone(), wrong);
+        }
         if doubtful(&relation.evidence) {
             self.add(place, inside, Wrong::Confidence);
         }
@@ -1592,7 +1659,7 @@ impl<'r, 'a> Checker<'r, 'a> {
     fn quantity(&self, here: Here<'a>, quantity: &'a Quantity) -> Result<(), Wrong> {
         match quantity {
             Quantity::Len(region) => self.region(here, region, false),
-            Quantity::Checksum { region, .. } => self.region(here, region, true),
+            Quantity::Checksum { region, own, .. } => self.region(here, region, own.is_none()),
             Quantity::Count(field) => {
                 for last in self
                     .ways(here, field)?
@@ -1630,7 +1697,19 @@ impl<'r, 'a> Checker<'r, 'a> {
         })
     }
 
-    fn region(&self, here: Here<'a>, region: &'a Region, checksum: bool) -> Result<(), Wrong> {
+    /// `apart` when the region may not hold the field itself.
+    fn region(&self, here: Here<'a>, region: &'a Region, apart: bool) -> Result<(), Wrong> {
+        if region.decoded.is_some_and(is_syntax) {
+            return Err(Wrong::BytesOfTree);
+        }
+        let ends = [&region.first, &region.last].map(|end| (is_stream(end), end));
+        if ends.iter().any(|(stream, _)| stream.is_some()) {
+            // Where a stream stands is not known before a file is read.
+            return ends.into_iter().try_for_each(|(stream, end)| match stream {
+                Some(base) => self.tops(base).map(drop),
+                None => self.ways(here, end).map(drop),
+            });
+        }
         let (base, firsts) = self.ways(here, &region.first)?;
         let (last_base, lasts) = self.ways(here, &region.last)?;
         if base != last_base {
@@ -1642,7 +1721,7 @@ impl<'r, 'a> Checker<'r, 'a> {
             if !self.starts_whole(first) || !self.whole_at(last, 1) {
                 return Err(Wrong::MidByte);
             }
-            if checksum && self.holds(here, base, first, last) {
+            if apart && self.holds(here, base, first, last) {
                 return Err(Wrong::HoldsItself);
             }
         }
@@ -1685,7 +1764,7 @@ impl<'r, 'a> Checker<'r, 'a> {
     /// The way to a field from each type its name is looked up from.
     fn ways<'e>(&self, here: Here<'a>, expr: &'e Expr) -> Result<(Base, Vec<Way<'a, 'e>>), Wrong> {
         let Named { base, names } = named(expr).ok_or(Wrong::NotFollowed)?;
-        for element in names.iter().filter_map(|(_, element)| *element) {
+        for element in names.iter().filter_map(|one| one.element) {
             self.expression(here, element, None)?;
         }
         let way = |top| self.way(top, &names);
@@ -1693,13 +1772,10 @@ impl<'r, 'a> Checker<'r, 'a> {
         Ok((base, ways?))
     }
 
-    fn way<'e>(
-        &self,
-        top: usize,
-        names: &[(&'e str, Option<&'e Expr>)],
-    ) -> Result<Way<'a, 'e>, Wrong> {
+    fn way<'e>(&self, top: usize, names: &[Picked<'e>]) -> Result<Way<'a, 'e>, Wrong> {
         let (mut ty, mut way) = (top, Vec::new());
-        for (index, &(name, element)) in names.iter().enumerate() {
+        for (index, one) in names.iter().enumerate() {
+            let (name, element) = (one.name, one.element);
             let last = index + 1 == names.len();
             let (place, attr) = match find(self.node(ty), name) {
                 None => return Err(Wrong::NoField(name.into())),
@@ -1721,7 +1797,11 @@ impl<'r, 'a> Checker<'r, 'a> {
             });
             if !last {
                 let a_list = attr.repeat.is_some() && element.is_none();
-                let target = self.reads.target(ty, &attr.what);
+                let seen = one.seen.map(|seen| {
+                    let path: Vec<String> = seen.split("::").map(str::to_string).collect();
+                    self.tree.find_type(self.ty, &path)
+                });
+                let target = seen.unwrap_or_else(|| self.reads.target(ty, &attr.what));
                 ty = target.filter(|_| !a_list).ok_or(Wrong::NotFollowed)?;
             }
         }

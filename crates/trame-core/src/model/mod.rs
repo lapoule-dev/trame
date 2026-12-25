@@ -35,8 +35,8 @@ pub mod store;
 pub mod tree;
 
 pub use enrich::{
-    Algorithm, Alphabet, Codec, Constant, Evidence, Knob, Layer, Level, Meaning, Quantity, Region,
-    Relation, Setting, Text,
+    Algorithm, Alphabet, Codec, Constant, Evidence, Knob, Layer, Level, Meaning, Own, Quantity,
+    Region, Relation, Setting, Text,
 };
 
 /// A description and those it imports, directly or not.

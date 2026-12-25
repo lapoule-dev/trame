@@ -48,15 +48,15 @@ fn the_hashes_of_the_structures_are_frozen() {
         .map(|(name, library)| format!("{name}: {}", library.hash()))
         .collect();
     let expected = [
-        "png: 318071b6149c651395c460bf9629f7d5fde1670ad5b91e3c62f8e355eff01b7e",
+        "png: a3dc731918041fc8199f9579a2ff63b0160ffe3d185ff587a65f3e8a9a747804",
         "json: af28cf7b74be98173fbda0ebcec7e9a4a31baf8afc6114703f3ab1fa73ea15ef",
         "yaml: 6ece84202425f93cda3b2536b50fc1407957df6f73905bb75c0df4a516c7b1e0",
         "lines: c7ef6121807e0a4897f8419211366e49a7c32425f2975c3562219468f1918e18",
         "record in json: 144135b5baf2de1188ab619e1ad902502e792ee4b4b6031e4e5575643d8eb246",
-        "names: 165ddedda1a22f4185144813c994f4a34a626f12e614accaf7d9072f1fad1387",
+        "names: 4751d95ec1653f439149275fc5a9ff7f4df947e29bf3e6c6a855400588f455b3",
         "part known: 066d27d81f36edfebedeec12ec0f71682242df0e0d265ca5debb573148799fdd",
-        "lists: 18da1dc21a8bff1c9fb4cdff48ee9bb0c0fddd26d03b6cc0fb9ad83cd67a34cb",
-        "records: fc406b316e82986c03f0d7e7e94110a56c3a51139da6d06983f6a8334ff27136",
+        "lists: 5c4bec58a545fe2f6d1f7ed1ddfc369c4400787aa965ba1451fac4338e078e31",
+        "records: 2d32e6452fa50b435b9eb0779518b1a061a993a8caeda7d263947f70c6e066d9",
     ];
     assert_eq!(hashes, expected);
 }

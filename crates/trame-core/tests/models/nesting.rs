@@ -144,7 +144,7 @@ fn first(way: &Way, bytes: &[u8], from: usize) -> usize {
 }
 
 /// The version line ends with a byte that could be a tag.
-const LINE: usize = b"trame model 4\n".len();
+const LINE: usize = b"trame model 5\n".len();
 
 #[test]
 fn a_field_is_stored_to_the_bound_and_left_at_its_tag_past_it() {

@@ -468,10 +468,7 @@ fn data(size: &str) -> Attr {
 }
 
 fn region(first: &str, last: &str) -> Region {
-    Region {
-        first: expr(first),
-        last: expr(last),
-    }
+    Region::between(expr(first), expr(last))
 }
 
 fn len(first: &str, last: &str) -> Quantity {
@@ -479,10 +476,7 @@ fn len(first: &str, last: &str) -> Quantity {
 }
 
 fn checksum(first: &str, last: &str) -> Quantity {
-    Quantity::Checksum {
-        algorithm: Algorithm::Crc32,
-        region: region(first, last),
-    }
+    Quantity::checksum(Algorithm::Crc32, region(first, last))
 }
 
 /// The field `n`: a number that is a quantity, or this value from it.

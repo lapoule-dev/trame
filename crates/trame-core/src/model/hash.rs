@@ -48,9 +48,9 @@ use super::enrich::to_bitmap;
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Library, Meaning, Number, Param, Path, Process, Quantity, Region, Relation,
-    Repeat, Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
+    Alphabet, Attr, Codec, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
+    Level, Library, Meaning, Number, Own, Param, Path, Process, Quantity, Region, Relation, Repeat,
+    Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -866,10 +866,14 @@ impl<'a> Writer<'_, 'a> {
         let Relation {
             of,
             value,
+            cond,
+            base,
             evidence: _,
         } = relation;
         self.list(of, Self::quantity);
         self.expr(value);
+        self.option(cond.as_ref(), Self::expr);
+        self.option(base.as_ref(), |out, base| out.word(u64::from(*base)));
     }
 
     fn quantity(&mut self, quantity: &Quantity) {
@@ -886,14 +890,21 @@ impl<'a> Writer<'_, 'a> {
                 self.tag(2);
                 self.expr(of);
             }
-            Quantity::Checksum { algorithm, region } => {
+            Quantity::Checksum {
+                algorithm,
+                region,
+                own,
+            } => {
                 self.tag(3);
-                self.tag(match algorithm {
-                    Algorithm::Crc32 => 0,
-                    Algorithm::Adler32 => 1,
-                    Algorithm::Sum => 2,
-                });
+                self.tag(*algorithm as u8);
                 self.region(region);
+                self.option(own.as_ref(), |out, own| match own {
+                    Own::Byte(byte) => {
+                        out.tag(0);
+                        out.tag(*byte);
+                    }
+                    Own::LeftOut => out.tag(1),
+                });
             }
         }
     }
@@ -951,9 +962,14 @@ impl<'a> Writer<'_, 'a> {
     }
 
     fn region(&mut self, region: &Region) {
-        let Region { first, last } = region;
+        let Region {
+            first,
+            last,
+            decoded,
+        } = region;
         self.expr(first);
         self.expr(last);
+        self.option(decoded.as_ref(), |out, codec| out.codec(*codec));
     }
 
     fn instance(&mut self, instance: &'a Instance) {

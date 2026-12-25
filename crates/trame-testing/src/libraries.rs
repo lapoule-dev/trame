@@ -5,8 +5,9 @@ use trame_core::expr::{BinOp, Expr, UnOp};
 use trame_core::hash::Hash;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Evidence, Extent, Instance,
-    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Param, Process, Quantity, Region,
-    Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType, What,
+    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Process, Quantity,
+    Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType,
+    What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Order, Prim};
@@ -373,17 +374,22 @@ impl Draw<'_> {
                 true => draw.field(),
                 false => first.clone(),
             };
-            Region { first, last }
+            Region {
+                decoded: draw.c.one_in(4).then(|| draw.layer().codec),
+                ..Region::between(first, last)
+            }
         };
         let quantity = |draw: &mut Self| match draw.c.below(4) {
             0 => Quantity::Len(region(draw)),
             1 => Quantity::Count(draw.field()),
             2 => Quantity::Offset(draw.field()),
             _ => Quantity::Checksum {
-                algorithm: draw
-                    .c
-                    .pick(&[Algorithm::Crc32, Algorithm::Adler32, Algorithm::Sum]),
+                algorithm: draw.c.pick(&Algorithm::ALL).0,
                 region: region(draw),
+                own: draw.c.one_in(3).then(|| match draw.c.one_in(2) {
+                    true => Own::LeftOut,
+                    false => Own::Byte(draw.c.below(256) as u8),
+                }),
             },
         };
         let measured = trame_core::model::enrich::measured(self.c.below(2));
@@ -393,6 +399,8 @@ impl Draw<'_> {
                 true => self.expr(1),
                 false => measured,
             },
+            cond: self.c.one_in(4).then(|| self.expr(1)),
+            base: self.c.one_in(4).then(|| 2 + self.c.below(35) as u32),
             evidence: self.evidence(),
         }
     }

@@ -39,15 +39,15 @@ use std::fmt;
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
     Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Evidence, Extent, Instance,
-    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Param, Path, Process, Quantity,
-    Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType,
-    What,
+    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Path, Process,
+    Quantity, Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid,
+    ValueType, What,
 };
 use crate::expr::{Expr, MAX_DEPTH, ParseError, parse_stored};
 use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
-const VERSION: &[u8] = b"trame model 4\n";
+const VERSION: &[u8] = b"trame model 5\n";
 
 /// What the version line starts with, whatever the version.
 const FORM: &[u8] = b"trame model ";
@@ -710,10 +710,14 @@ impl Writer {
         let Relation {
             of,
             value,
+            cond,
+            base,
             evidence,
         } = relation;
         self.list(of, Self::quantity);
         self.expr(value);
+        self.option(cond.as_ref(), Self::expr);
+        self.option(base.as_ref(), |out, base| out.word(u64::from(*base)));
         self.option(evidence.as_ref(), Self::evidence);
     }
 
@@ -731,14 +735,21 @@ impl Writer {
                 self.tag(2);
                 self.expr(of);
             }
-            Quantity::Checksum { algorithm, region } => {
+            Quantity::Checksum {
+                algorithm,
+                region,
+                own,
+            } => {
                 self.tag(3);
-                self.tag(match algorithm {
-                    Algorithm::Crc32 => 0,
-                    Algorithm::Adler32 => 1,
-                    Algorithm::Sum => 2,
-                });
+                self.tag(*algorithm as u8);
                 self.region(region);
+                self.option(own.as_ref(), |out, own| match own {
+                    Own::Byte(byte) => {
+                        out.tag(0);
+                        out.tag(*byte);
+                    }
+                    Own::LeftOut => out.tag(1),
+                });
             }
         }
     }
@@ -797,9 +808,14 @@ impl Writer {
     }
 
     fn region(&mut self, region: &Region) {
-        let Region { first, last } = region;
+        let Region {
+            first,
+            last,
+            decoded,
+        } = region;
         self.expr(first);
         self.expr(last);
+        self.option(decoded.as_ref(), |out, codec| out.codec(*codec));
     }
 
     fn instance(&mut self, instance: &Instance) {
@@ -1204,15 +1220,7 @@ impl<'a> Reader<'a> {
         self.at += 1;
         Ok(Some(match self.byte()? {
             0 => Meaning::Is(self.constant()?),
-            1 => {
-                let at = self.at;
-                let base = self.word()?;
-                let base = u32::try_from(base).map_err(|_| Error {
-                    at,
-                    kind: ErrorKind::Length(base),
-                })?;
-                Meaning::Number { base }
-            }
+            1 => Meaning::Number { base: self.base()? },
             2 => Meaning::Text,
             3 => Meaning::Char,
             4 => Meaning::List,
@@ -1368,6 +1376,8 @@ impl<'a> Reader<'a> {
         Ok(Relation {
             of: self.list(Self::quantity)?,
             value: self.expr()?,
+            cond: self.option(Self::expr)?,
+            base: self.option(Self::base)?,
             evidence: self.option(Self::evidence)?,
         })
     }
@@ -1379,35 +1389,52 @@ impl<'a> Reader<'a> {
             2 => Quantity::Offset(self.expr()?),
             3 => Quantity::Checksum {
                 algorithm: match self.byte()? {
-                    0 => Algorithm::Crc32,
-                    1 => Algorithm::Adler32,
-                    2 => Algorithm::Sum,
+                    tag if let Some(algorithm) = Algorithm::numbered(tag) => algorithm,
                     tag => return self.unknown("a checksum", tag),
                 },
                 region: self.region()?,
+                own: self.option(|from| match from.byte()? {
+                    0 => Ok(Own::Byte(from.byte()?)),
+                    1 => Ok(Own::LeftOut),
+                    tag => from.unknown("what a checksum takes for its field", tag),
+                })?,
             },
             tag => return self.unknown("a quantity", tag),
         })
     }
 
+    /// The base of the digits of a number.
+    fn base(&mut self) -> Result<u32, Error> {
+        let at = self.at;
+        let base = self.word()?;
+        u32::try_from(base).map_err(|_| Error {
+            at,
+            kind: ErrorKind::Length(base),
+        })
+    }
+
+    fn codec(&mut self) -> Result<Codec, Error> {
+        Ok(match self.byte()? {
+            0 => Codec::Base64(match self.byte()? {
+                0 => Alphabet::Standard,
+                1 => Alphabet::Url,
+                tag => return self.unknown("an alphabet", tag),
+            }),
+            1 => Codec::Hex,
+            2 => Codec::Zlib,
+            3 => Codec::Gzip,
+            4 => Codec::Deflate,
+            5 => Codec::Lz4,
+            6 => Codec::Zstd,
+            7 => Codec::Json,
+            8 => Codec::Yaml,
+            tag => return self.unknown("a codec", tag),
+        })
+    }
+
     fn layer(&mut self) -> Result<Layer, Error> {
         Ok(Layer {
-            codec: match self.byte()? {
-                0 => Codec::Base64(match self.byte()? {
-                    0 => Alphabet::Standard,
-                    1 => Alphabet::Url,
-                    tag => return self.unknown("an alphabet", tag),
-                }),
-                1 => Codec::Hex,
-                2 => Codec::Zlib,
-                3 => Codec::Gzip,
-                4 => Codec::Deflate,
-                5 => Codec::Lz4,
-                6 => Codec::Zstd,
-                7 => Codec::Json,
-                8 => Codec::Yaml,
-                tag => return self.unknown("a codec", tag),
-            },
+            codec: self.codec()?,
             level: match self.byte()? {
                 0 => Level::Exact(self.list(Self::setting)?),
                 1 => Level::Tree,
@@ -1439,6 +1466,7 @@ impl<'a> Reader<'a> {
         Ok(Region {
             first: self.expr()?,
             last: self.expr()?,
+            decoded: self.option(Self::codec)?,
         })
     }
 
