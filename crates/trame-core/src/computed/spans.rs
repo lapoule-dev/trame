@@ -147,6 +147,12 @@ impl<'r> Spans<'r> {
         (index < inside).then(|| array + 1 + index as At)
     }
 
+    /// How many elements an array has, for who asks once: where they are is
+    /// not kept.
+    pub(super) fn elements_of(&self, array: At) -> usize {
+        self.held_by(array).count()
+    }
+
     fn elements(&self, array: At) -> Rc<Elements> {
         if let Some(known) = self.elements.borrow().get(&array) {
             return Rc::clone(known);

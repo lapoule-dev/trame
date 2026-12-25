@@ -470,15 +470,24 @@ struct Running<'r, 'a> {
     values: &'r Values<'a, Spans<'a>>,
     spans: &'r Spans<'a>,
     at: At,
-    /// Where the fields that are named are: 0 for one that was not read.
-    fields: &'r [At],
+    /// The fields that are named.
+    fields: &'r [Place],
     before: &'r [Option<i64>],
+}
+
+/// Where a field that is named is.
+#[derive(Clone, Default)]
+struct Place {
+    /// 0 for one that was not read.
+    at: At,
+    /// How many elements it has, once that was asked for.
+    count: Cell<Option<usize>>,
 }
 
 /// What is used again from one structure to the next.
 #[derive(Default)]
 pub(crate) struct Scratch {
-    fields: Vec<At>,
+    fields: Vec<Place>,
     before: Vec<Option<i64>>,
 }
 
@@ -495,11 +504,11 @@ impl Numbers {
         let spans = &values.source;
         let Scratch { fields, before } = scratch;
         fields.clear();
-        fields.resize(self.named, 0);
+        fields.resize(self.named, Place::default());
         before.clear();
         for (at, span) in spans.of_structure(structure) {
             if let Some(place) = self.named(span.field) {
-                fields[place] = at;
+                fields[place].at = at;
             }
         }
         for one in &self.all {
@@ -536,7 +545,7 @@ impl Numbers {
 impl Running<'_, '_> {
     /// Where a field that is named is, when it was read.
     fn at(&self, field: usize) -> Option<At> {
-        Some(self.fields[field]).filter(|at| *at != 0)
+        Some(self.fields[field].at).filter(|at| *at != 0)
     }
 
     /// `None` for what the evaluator is to say.
@@ -549,7 +558,7 @@ impl Running<'_, '_> {
                 let element = self.spans.leaf(self.at(*field)?, index)?;
                 self.read(element, *kind)?
             }
-            Node::Count(field) => self.spans.count(self.at(*field)?) as i64,
+            Node::Count(field) => self.count(*field)? as i64,
             Node::Bytes(field) => self.bytes(*field)?.len() as i64,
             Node::Byte(field, index) => {
                 let index = usize::try_from(self.number(index)?).ok()?;
@@ -585,6 +594,16 @@ impl Running<'_, '_> {
 
     fn float(&self, node: &Node) -> Option<f64> {
         self.number(node).map(|bits| f64::from_bits(bits as u64))
+    }
+
+    /// How many elements a field has. It is asked for in several terms of
+    /// one expression, most often of an array of a few.
+    fn count(&self, field: usize) -> Option<usize> {
+        let (at, count) = (self.at(field)?, &self.fields[field].count);
+        if count.get().is_none() {
+            count.set(Some(self.spans.elements_of(at)));
+        }
+        count.get()
     }
 
     fn bytes(&self, field: usize) -> Option<&[u8]> {
