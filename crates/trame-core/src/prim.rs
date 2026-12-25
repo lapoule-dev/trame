@@ -103,9 +103,15 @@ macro_rules! numbers {
                 if (prim.kind(), prim.size()) != (Kind::$kind, size_of::<$type>()) {
                     return None;
                 }
+                /// AVX2 puts the bytes of many in the other order at once.
+                #[multiversion::multiversion(targets("x86_64+avx2"))]
+                fn big(bytes: &[u8]) -> Vec<$type> {
+                    let (each, _) = bytes.as_chunks();
+                    each.iter().map(|one| <$type>::from_be_bytes(*one)).collect()
+                }
                 let (each, _) = bytes.as_chunks();
                 Some(match prim.order() {
-                    Some(Order::Big) => each.iter().map(|one| <$type>::from_be_bytes(*one)).collect(),
+                    Some(Order::Big) => big(bytes),
                     _ => each.iter().map(|one| <$type>::from_le_bytes(*one)).collect(),
                 })
             }
