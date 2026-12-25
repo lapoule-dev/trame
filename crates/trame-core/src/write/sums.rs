@@ -1,7 +1,27 @@
-//! The relations of a description in a file: which do not hold.
+//! The relations of a description in a file: which do not hold, and what
+//! has to change for them to, in one that is written.
+//!
+//! A length, a count or a place is followed as what a size says is: when the
+//! field is not what is measured, it is written again. A checksum waits for
+//! all of those to have settled. Each is worked out over the bytes as they
+//! stand, so one over a region that holds others is worked out again once
+//! they have changed: from the inside out, until nothing moves.
+//!
+//! Nothing is put right, or left wrong, without a word:
+//!
+//! - a value that is given to a field has to be the one that its relation
+//!   says: another is refused, with both ([`Refused::Unlike`]);
+//! - a relation that did not hold before the change is told
+//!   ([`Written::unheld`](super::Written::unheld)). Its field is left as it
+//!   is while nothing that it measures changes, and is worked out again when
+//!   something does;
+//! - what a field has to be and cannot be worked out is refused, unless it
+//!   could not be before and what it measures is the same.
 
-use super::{Put, Writer, digits_like};
-use crate::computed::{Related, Worth};
+use std::collections::{BTreeMap, HashMap};
+
+use super::{By, Edit, Leaf, Put, Refused, Writer, digits_like};
+use crate::computed::{Read, Related, Spans, Values, Worked, Worth};
 use crate::expr::EvalError;
 use crate::plan::Parsed;
 
@@ -25,19 +45,153 @@ impl Writer<'_> {
     /// file, in the order of its fields: [`Unheld`]. The file is what the
     /// description says all the same.
     pub fn unheld(&self, input: &[u8], parsed: &Parsed) -> Vec<Unheld> {
+        let all = self.not_held(input, parsed).into_iter();
+        all.map(|(unheld, _)| unheld).collect()
+    }
+
+    /// The same, each with what was worked out.
+    pub(super) fn not_held(&self, input: &[u8], parsed: &Parsed) -> Vec<(Unheld, Worked)> {
         if !self.library.has_relations() {
             return Vec::new();
         }
         self.look(input, parsed, |values, reads| {
             let related = values.related(reads);
             let wrong = related.iter().filter_map(|one| {
-                let wanted = values.wanted(one).transpose()?;
+                let worked = values.wanted(one);
+                let wanted = worked.wanted.clone().transpose()?;
                 let is = values.is_worth(one);
                 let holds = is.is_ok() && is == wanted;
-                (!holds).then(|| told(one, values.text_said(one), is, wanted))
+                (!holds).then(|| (told(one, values.text_said(one), is, wanted), worked))
             });
             wrong.collect()
         })
+    }
+
+    /// Changes the fields that are not what their relation says once the file
+    /// is laid out. It gives one of them, or nothing when none changed.
+    ///
+    /// `before` is what did not hold before any change. `settled`: every
+    /// size, count and position is what it has to be.
+    pub(super) fn relate<'v>(
+        &self,
+        (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
+        before: &[(Unheld, Worked)],
+        settled: bool,
+        edits: &mut BTreeMap<Leaf, Edit>,
+    ) -> Result<Option<usize>, Refused> {
+        // Without a change every relation is what it was.
+        if edits.is_empty() || !self.library.has_relations() {
+            return Ok(None);
+        }
+        let before: HashMap<Leaf, &Worked> = (before.iter())
+            .map(|(unheld, worked)| ((unheld.field, unheld.number), worked))
+            .collect();
+        let all = values.related(reads);
+        let by_hand = |one: &Related<'_>, edits: &BTreeMap<Leaf, Edit>| {
+            edits.get(&one.leaf).is_some_and(|edit| edit.by == By::Hand)
+        };
+        for sums in [false, true] {
+            let mut moved = None;
+            if sums && !settled {
+                return Ok(None);
+            }
+            for one in (all.iter()).filter(|one| one.relation.is_checksum() == sums) {
+                if !by_hand(one, edits)
+                    && follow(values, one, before.get(&one.leaf).copied(), settled, edits)?
+                {
+                    moved = Some(one.leaf.0);
+                }
+            }
+            if moved.is_some() {
+                return Ok(moved);
+            }
+        }
+        // All that follows is known: what was given has to agree with it.
+        for one in all.iter().filter(|one| by_hand(one, edits)) {
+            let wanted = match values.wanted(one).wanted {
+                Ok(Some(wanted)) => wanted,
+                Ok(None) => continue,
+                Err(why) => return Err(unknown(one, &why)),
+            };
+            if values.is_worth(one).as_ref() != Ok(&wanted) {
+                return Err(Refused::Unlike {
+                    field: one.leaf.0,
+                    number: one.leaf.1,
+                    is_checksum: one.relation.is_checksum(),
+                    is_given: true,
+                    is: edits[&one.leaf].to.clone(),
+                    wanted: put(wanted, one, values.text_said(one).as_deref()),
+                });
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Changes a field that is not what its relation says, and says whether it
+/// did.
+fn follow<'v>(
+    values: &Values<'v, Spans<'v>>,
+    one: &Related<'v>,
+    before: Option<&Worked>,
+    settled: bool,
+    edits: &mut BTreeMap<Leaf, Edit>,
+) -> Result<bool, Refused> {
+    let worked = values.wanted(one);
+    let edited = edits.get(&one.leaf);
+    let is_ours = edited.is_some_and(|edit| edit.by == By::Relation);
+    // Where it is not stated, and where it is as wrong as it was, the field
+    // is what it was.
+    if worked.wanted == Ok(None) || before.is_some_and(|before| worked.is_still(before)) {
+        if is_ours {
+            edits.remove(&one.leaf);
+        }
+        return Ok(is_ours);
+    }
+    let wanted = match worked.wanted {
+        Ok(Some(wanted)) => wanted,
+        // What is not settled yet may be why.
+        Err(why) if settled => return Err(unknown(one, &why)),
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    if values.is_worth(one).as_ref() == Ok(&wanted) {
+        return Ok(false);
+    }
+    let to = put(wanted, one, values.text_said(one).as_deref());
+    match edited {
+        // It was given that, and is not worth it once it is laid out.
+        Some(edit) if is_ours && edit.to == to => {
+            return Err(Refused::Value {
+                field: one.leaf.0,
+                why: "it cannot say what its relation asks for".into(),
+            });
+        }
+        Some(edit) if !is_ours => {
+            // What said that is not laid out yet, or says something else in
+            // its turn.
+            if !settled {
+                return Ok(false);
+            }
+            return Err(Refused::Unlike {
+                field: one.leaf.0,
+                number: one.leaf.1,
+                is_checksum: one.relation.is_checksum(),
+                is_given: false,
+                is: edit.to.clone(),
+                wanted: to,
+            });
+        }
+        _ => {}
+    }
+    let by = By::Relation;
+    edits.insert(one.leaf, Edit { to, by });
+    Ok(true)
+}
+
+fn unknown(one: &Related<'_>, why: &EvalError) -> Refused {
+    Refused::Value {
+        field: one.leaf.0,
+        why: format!("what it has to be cannot be worked out: {why}"),
     }
 }
 

@@ -19,6 +19,8 @@
 //!   the change is refused ([`Refused`]).
 //! - Bytes that are all the same and whose size cannot be turned round are
 //!   padding: they take the size that they are to have.
+//! - Where a description states what a field has to be, a checksum among
+//!   others, the field follows too (`sums`).
 //! - Bytes that decode to others are encoded again when these change.
 //!   Compressed ones are written with the settings that give those of the
 //!   file back, when some do.
@@ -121,7 +123,7 @@ pub struct Change {
 }
 
 /// What a file is once it is written.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Written {
     pub bytes: Vec<u8>,
     /// What an engine has to find in it: the fields of the file it was,
@@ -130,6 +132,10 @@ pub struct Written {
     /// The fields that changed because of others, by their places among
     /// those of the run, in order.
     pub followed: Vec<usize>,
+    /// The relations that did not hold before the change. The field of each
+    /// is as it was, unless it is among those that followed or was given a
+    /// value.
+    pub unheld: Vec<Unheld>,
 }
 
 /// What a size, a count or a position is.
@@ -152,7 +158,7 @@ impl fmt::Display for Said {
 
 /// Why a file is not written. Each field is its place among those of the
 /// run ([`Parsed::path`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Refused {
     /// The field cannot be worth that.
     Value { field: usize, why: String },
@@ -177,6 +183,16 @@ pub enum Refused {
         said: Said,
         by: usize,
         wanted: i128,
+    },
+    /// What it has to be, by its relation, is not what it is said to be:
+    /// by who gave it a value, or by the expressions that use it.
+    Unlike {
+        field: usize,
+        number: Option<usize>,
+        is_checksum: bool,
+        is_given: bool,
+        is: Put,
+        wanted: Put,
     },
     /// Its bytes are also those of another field, which would change.
     Overlap { field: usize },
@@ -260,7 +276,7 @@ impl Made {
 }
 
 /// Why no file was made from values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unmade {
     pub refused: Refused,
     /// The fields that it names, when they were all written.
@@ -302,6 +318,8 @@ enum By {
     Hand,
     /// Something of this field says so.
     Field(usize, Said),
+    /// Its own relation says so.
+    Relation,
 }
 
 struct Edit {
@@ -457,6 +475,7 @@ impl<'a> Writer<'a> {
             let bytes = text::write(self.library, data).map_err(Unmade::early)?;
             return Ok(Made {
                 written: Written {
+                    unheld: Vec::new(),
                     fields: no_fields(bytes.len()),
                     bytes,
                     followed: Vec::new(),
@@ -536,6 +555,9 @@ impl<'a> Writer<'a> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
+        let not_held = self.not_held(input, parsed);
+        // The last field that its relation changed.
+        let mut related = None;
         let mut now = self.laid_out(input, parsed, &edits, &keys)?;
         for _ in 0..ROUNDS {
             let settled = self.look(&now.0, &now.1, |values, reads| {
@@ -545,7 +567,8 @@ impl<'a> Writer<'a> {
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
                 self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
-                Ok(same)
+                related = self.relate((values, reads), &not_held, same, &mut edits)?;
+                Ok(same && related.is_none())
             })?;
             if settled {
                 let mut followed: Vec<usize> = edits
@@ -562,13 +585,20 @@ impl<'a> Writer<'a> {
                     .retain(|field| bytes(parsed, input, *field) != bytes(&now.1, &now.0, *field));
                 return Ok(Written {
                     followed,
+                    unheld: not_held.into_iter().map(|(unheld, _)| unheld).collect(),
                     bytes: now.0,
                     fields: now.1,
                 });
             }
             now = self.laid_out(input, parsed, &edits, &keys)?;
         }
-        Err(Refused::Endless)
+        Err(match related {
+            Some(field) => Refused::Value {
+                field,
+                why: "what it has to be never settles".into(),
+            },
+            None => Refused::Endless,
+        })
     }
 
     /// Whether what an engine found in a file that was written is what it had

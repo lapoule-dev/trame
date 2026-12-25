@@ -72,11 +72,14 @@
 //!
 //! `write` prints one file again, with other values: `--set` names a field by
 //! its path in the data (`chunks[2].body.width`, and `[-1]` for the last), and
-//! gives its value as `--param` does. The sizes, the numbers of elements and
-//! the positions that depend on it are changed too, and standard error names
-//! each. The bytes are printed once they were read again and gave the same
-//! fields with these values: nothing is printed otherwise, and standard error
-//! says why.
+//! gives its value as `--param` does. The sizes, the numbers of elements, the
+//! positions and the checksums that depend on it are changed too, and standard
+//! error names each. A value that is given to one of these is refused when it
+//! is not the one that follows from the rest. A checksum that was wrong before
+//! is told: it is left as it is while the bytes that it is of are the same,
+//! and worked out again when they are not. The bytes are printed once they
+//! were read again and gave the same fields with these values: nothing is
+//! printed otherwise, and standard error says why.
 //!
 //! With `--from`, `write` prints a file that is made from its values: those
 //! of a file of JSON or of YAML, or of the standard input for `-`, as `parse`
@@ -153,6 +156,7 @@
 //! for the values given to its parameters or without them.
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZero;
@@ -186,7 +190,7 @@ parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says, and which of its
         checksums and other relations do not hold
 write   prints a file again with other values, or a file made from its values,
-        with the sizes, counts and positions that follow from them
+        with the sizes, counts, positions and checksums that follow from them
         A FILE is the standard input when it is -
 formats lists the formats that need no description: the name, the licence
         and the source of each. With --licences: the text of each licence,
@@ -792,9 +796,16 @@ fn written(args: &Args, parser: &Parser) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let told =
+        |what: &str, one: &dyn Display| eprintln!("trame: {}: {what}: {one}", file.display());
+    for one in &written.unheld {
+        told("does not hold, as before", one);
+    }
+    for one in &written.repaired {
+        told("did not hold before", one);
+    }
     for field in written.followed {
-        let path = parser.path_of(&written.fields, field);
-        eprintln!("trame: {}: changed too: {path}", file.display());
+        told("changed too", &parser.path_of(&written.fields, field));
     }
     // It fails where nobody reads any more.
     match io::stdout().lock().write_all(&written.bytes) {

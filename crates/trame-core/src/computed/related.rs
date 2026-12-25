@@ -24,6 +24,7 @@ use super::{
     unsupported,
 };
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
+use crate::hash::Hash;
 use crate::lower::Reading;
 use crate::model::{Alphabet, Attr, Codec, Own, Quantity, Region, Relation, What};
 use crate::plan::most_decoded;
@@ -46,6 +47,38 @@ pub(crate) enum Worth {
     /// The number that a text says, in the base of the relation.
     Digits(i128),
     Bytes(Vec<u8>),
+}
+
+/// What was measured of a file: as long as it is the same, nothing of what
+/// says it changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Measured {
+    Number(i128),
+    /// The bytes that a checksum goes over, or that are decoded.
+    Bytes(Hash),
+    /// Why it could not be.
+    Not(EvalError),
+}
+
+/// What was worked out of a relation: what the field has to be worth, or
+/// nothing where the relation is not stated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Worked {
+    pub wanted: Result<Option<Worth>, EvalError>,
+    /// What was measured for that, by its place in the relation.
+    of: Vec<Option<Measured>>,
+}
+
+impl Worked {
+    /// Whether nothing of what the relation measures is another than it was.
+    /// It is not known to be so where something cannot be measured.
+    pub(crate) fn is_still(&self, before: &Worked) -> bool {
+        let known = |one: &Option<Measured>| !matches!(one, Some(Measured::Not(_)));
+        let bytes = |one: &Option<Measured>| matches!(one, Some(Measured::Bytes(_)));
+        self == before
+            && self.of.iter().all(known)
+            && (self.wanted.is_ok() || self.of.iter().any(bytes))
+    }
 }
 
 /// A field, or a repeated one, that an expression names.
@@ -136,14 +169,24 @@ impl<'a> Values<'a, Spans<'a>> {
         }
     }
 
-    /// What it has to be worth: nothing where the relation is not stated.
-    pub(crate) fn wanted(&self, one: &Related<'a>) -> Result<Option<Worth>, EvalError> {
+    /// What it has to be worth.
+    pub(crate) fn wanted(&self, one: &Related<'a>) -> Worked {
         let relation = one.relation;
+        let mut worked = Worked {
+            wanted: Ok(None),
+            of: vec![None; relation.of.len()],
+        };
         if let Some(cond) = &relation.cond {
-            match self.stated_whole(cond, one.place)? {
-                Value::Bool(true) => {}
-                Value::Bool(false) => return Ok(None),
-                other => return unsupported(format!("a condition that is {}", other.kind())),
+            match self.stated_whole(cond, one.place) {
+                Ok(Value::Bool(true)) => {}
+                not => {
+                    worked.wanted = match not {
+                        Ok(Value::Bool(false)) => Ok(None),
+                        Ok(other) => unsupported(format!("a condition that is {}", other.kind())),
+                        Err(error) => Err(error),
+                    };
+                    return worked;
+                }
             }
         }
         let mut known: Vec<Option<Evaluated>> = vec![None; relation.of.len()];
@@ -167,17 +210,21 @@ impl<'a> Values<'a, Spans<'a>> {
             let Some(place) = asked.take() else {
                 break value;
             };
-            known[place] = Some(self.measure(&relation.of[place], one));
+            let (value, measured) = self.measure(&relation.of[place], one);
+            known[place] = Some(value);
+            worked.of[place] = Some(measured);
         };
-        Ok(Some(match value? {
+        worked.wanted = value.and_then(|value| match value {
             Value::Int(number) | Value::Enum { value: number, .. } => match relation.base {
-                Some(_) => Worth::Digits(number),
-                None => Worth::Number(number),
+                Some(_) if number < 0 => invalid(format!("{number}, which no digits say")),
+                Some(_) => Ok(Some(Worth::Digits(number))),
+                None => Ok(Some(Worth::Number(number))),
             },
-            Value::Bool(bit) => Worth::Number(i128::from(bit)),
-            Value::Bytes(bytes) => Worth::Bytes(bytes),
-            other => return unsupported(format!("a relation that gives {}", other.kind())),
-        }))
+            Value::Bool(bit) => Ok(Some(Worth::Number(i128::from(bit)))),
+            Value::Bytes(bytes) => Ok(Some(Worth::Bytes(bytes))),
+            other => unsupported(format!("a relation that gives {}", other.kind())),
+        });
+        worked
     }
 
     /// What an expression of a relation that takes nothing measured names.
@@ -194,14 +241,15 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// Measures one thing.
-    fn measure(&self, of: &'a Quantity, one: &Related<'a>) -> Evaluated {
+    fn measure(&self, of: &'a Quantity, one: &Related<'a>) -> (Evaluated, Measured) {
         match of {
-            Quantity::Count(list) => self.counts(list, one).map(Value::Int),
-            Quantity::Offset(field) => self.stands(field, one).map(Value::Int),
+            Quantity::Count(list) => number(self.counts(list, one)),
+            Quantity::Offset(field) => number(self.stands(field, one)),
             Quantity::Len(region) => match region.decoded {
                 None => {
-                    let range = self.region(region, one.place)?;
-                    Ok(Value::Int(i128::from(range.end - range.start)))
+                    let range = self.region(region, one.place);
+                    let long = range.map(|range| i128::from(range.end - range.start));
+                    number(long)
                 }
                 Some(_) => self.over(region, one, None, |bytes| Value::Int(bytes.len() as i128)),
             },
@@ -242,13 +290,17 @@ impl<'a> Values<'a, Spans<'a>> {
         one: &Related<'a>,
         own: Option<Own>,
         of: impl Fn(&[u8]) -> Value,
-    ) -> Evaluated {
-        let range = self.region(region, one.place)?;
-        let bytes = self.without_own(&range, one, own)?;
-        Ok(match region.decoded {
-            None => of(&bytes),
-            Some(codec) => of(&self.decoded(codec, &bytes)?),
-        })
+    ) -> (Evaluated, Measured) {
+        let bytes = self.region(region, one.place);
+        let bytes = match bytes.and_then(|range| self.without_own(&range, one, own)) {
+            Ok(bytes) => bytes,
+            Err(error) => return (Err(error.clone()), Measured::Not(error)),
+        };
+        let value = match region.decoded {
+            None => Ok(of(&bytes)),
+            Some(codec) => self.decoded(codec, &bytes).map(|bytes| of(&bytes)),
+        };
+        (value, Measured::Bytes(Hash::of(&bytes)))
     }
 
     /// What bytes decode to, all of them.
@@ -448,6 +500,17 @@ impl<'a> Values<'a, Spans<'a>> {
             None => invalid(format!("`{name}`, which was not read")),
         }
     }
+}
+
+impl From<Result<i128, EvalError>> for Measured {
+    fn from(number: Result<i128, EvalError>) -> Measured {
+        number.map_or_else(Measured::Not, Measured::Number)
+    }
+}
+
+/// A number that was measured.
+fn number(number: Result<i128, EvalError>) -> (Evaluated, Measured) {
+    (number.clone().map(Value::Int), number.into())
 }
 
 /// The number that a text says in digits, which archives put spaces and
