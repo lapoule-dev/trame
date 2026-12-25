@@ -6,22 +6,10 @@ use trame_core::found::Found;
 use trame_core::plan::build::*;
 use trame_core::plan::{
     Arg, Broken, Codec, Error, Functions, Given, How, Left, MAX_DEPTH, NotRead, Num, Op, Over,
-    Plan, Reader, Ready, Rule, Streams, most_decoded, run_with,
+    Reader, Ready, Streams, most_decoded, run_with,
 };
 
-fn plan(slots: usize, body: Op) -> Plan {
-    let rule = Rule {
-        name: "rule".into(),
-        params: 0,
-        slots,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: vec![rule],
-        fields: vec!["a".into()],
-    }
-}
+use crate::one;
 
 fn read(name: &str, args: impl Into<Vec<Given>>) -> Op {
     typed(name, args, [], skip(Num::Left))
@@ -54,7 +42,7 @@ fn functions() -> Functions {
 
 #[test]
 fn a_plan_that_was_checked_is_run_within_the_steps_and_with_the_functions_given() {
-    let ready = Ready::new(plan(0, seq([read("one", []), end()]))).unwrap();
+    let ready = Ready::new(one(0, seq([read("one", []), end()]))).unwrap();
     let (answer, work, steps) = ready.run_with(b"a", 1 << 20, &functions());
     assert_eq!(answer.as_ref().unwrap().as_ref().unwrap().end, 1);
     // As many steps as it takes, and one fewer.
@@ -81,7 +69,7 @@ fn a_plan_that_was_checked_is_run_within_the_steps_and_with_the_functions_given(
 
 #[test]
 fn a_type_that_gives_up_with_steps_left_says_why() {
-    let answer = run_with(&plan(0, read("stops", [])), b"a", 1 << 20, &functions()).0;
+    let answer = run_with(&one(0, read("stops", [])), b"a", 1 << 20, &functions()).0;
     let (name, why) = ("stops".into(), "it goes too deep".into());
     let expected = Err(Error::Function(Broken::GaveUp { name, why }));
     assert_eq!(answer, expected);
@@ -102,7 +90,7 @@ fn what_is_asked_of_a_type_takes_room_too() {
         let names = (0..asked).map(|_| (vec!["a".to_string()], [0, 1]));
         let count = Given::Int(num(count as i64));
         let body = typed("zeros", [count], names, skip(Num::Left));
-        run_with(&plan(2, body), b"", u64::MAX, &functions()).0
+        run_with(&one(2, body), b"", u64::MAX, &functions()).0
     };
     for asked in [0, 1, 3] {
         let room = most - 13 - 9 * asked as u64;

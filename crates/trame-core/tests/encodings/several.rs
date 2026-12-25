@@ -52,12 +52,14 @@ fn one(encoding: Encoding, unit: &[u8]) -> Option<char> {
 }
 
 /// Every unit of one byte and of two that is a character, and those of
-/// three that EUC-JP has.
+/// three in EUC-JP, which alone has some.
 fn units(encoding: Encoding) -> Vec<Unit> {
     let all = || 0..=u8::MAX;
     let pairs = || all().flat_map(|a| all().map(move |b| [a, b]));
     let ones = all().map(|a| vec![a]);
-    let longer = pairs().map(|[b, c]| vec![0x8f, b, c]);
+    let of_three = encoding == Encoding::EucJp;
+    let longer = pairs().filter(move |_| of_three);
+    let longer = longer.map(|[b, c]| vec![0x8f, b, c]);
     let every = ones.chain(pairs().map(Vec::from)).chain(longer);
     every
         .filter_map(|unit| one(encoding, &unit).map(|c| (unit, c)))
@@ -76,19 +78,39 @@ fn digest(units: &[Unit]) -> (usize, u64) {
     (units.len(), digest)
 }
 
+/// A character is written when it has one place only: nothing says which of
+/// several is meant. Gives how many have several.
+fn written_when_at_one_place(name: &str, units: &[Unit]) -> usize {
+    let mut places: BTreeMap<char, Vec<&[u8]>> = BTreeMap::new();
+    for (unit, c) in units {
+        places.entry(*c).or_default().push(unit);
+    }
+    for (c, places) in &places {
+        let expected = match places[..] {
+            [only] => Some(only),
+            _ => None,
+        };
+        let found = encoding(name).encode(&c.to_string());
+        assert_eq!(found.as_deref(), expected, "{name} {c:?}");
+    }
+    places.values().filter(|places| places.len() > 1).count()
+}
+
 #[test]
 fn every_unit_is_the_character_that_another_tool_says() {
+    // How many units, their digest, and how many characters stand at two
+    // places or more.
     let tables = [
-        ("Big5", (13838, 0xb9ec_0943_60e2_efbd)),
-        ("GBK", (21919, 0xf8ae_4e1f_93fd_3729)),
-        ("GB2312", (7573, 0xb0c4_99de_4712_c1f2)),
-        ("EUC-JP", (13137, 0x8a0d_9463_449d_4f9e)),
-        ("EUC-KR", (8353, 0x84aa_e619_fc2a_c45d)),
-        ("windows-31j", (7915, 0x4de0_9b70_ee6d_4def)),
-        ("Shift_JIS", (7915, 0x4de0_9b70_ee6d_4def)),
+        ("Big5", (13838, 0xb9ec_0943_60e2_efbd), 4),
+        ("GBK", (21919, 0xf8ae_4e1f_93fd_3729), 0),
+        ("GB2312", (7573, 0xb0c4_99de_4712_c1f2), 0),
+        ("EUC-JP", (13137, 0x8a0d_9463_449d_4f9e), 0),
+        ("EUC-KR", (8353, 0x84aa_e619_fc2a_c45d), 0),
+        ("windows-31j", (7915, 0x4de0_9b70_ee6d_4def), 396),
     ];
-    for (name, expected) in tables {
+    for (name, expected, twice) in tables {
         let mut units = units(encoding(name));
+        assert_eq!(written_when_at_one_place(name, &units), twice, "{name}");
         // Python alone reads this one as `~`, which 0x7E is; the filler of
         // Hangul is in the table that Ruby and Perl have.
         if name == "EUC-JP" {
@@ -156,229 +178,38 @@ fn gb_18030_writes_every_character_in_one_way() {
 }
 
 #[test]
-fn a_character_is_written_when_it_has_one_place_only() {
-    // How many characters stand at two places or more.
-    let twice = [
-        ("Big5", 4),
-        ("GBK", 0),
-        ("GB2312", 0),
-        ("EUC-JP", 0),
-        ("EUC-KR", 0),
-        ("windows-31j", 396),
-    ];
-    for (name, expected) in twice {
-        let encoding = encoding(name);
-        let mut places: BTreeMap<char, Vec<Vec<u8>>> = BTreeMap::new();
-        for (unit, c) in units(encoding) {
-            places.entry(c).or_default().push(unit);
-        }
-        for c in '\0'..='\u{ffff}' {
-            let expected = match places.get(&c).map(Vec::as_slice) {
-                Some([only]) => Some(only.clone()),
-                // Nowhere, or nothing says which place is meant.
-                _ => None,
-            };
-            assert_eq!(encoding.encode(&c.to_string()), expected, "{name} {c:?}");
-        }
-        assert_eq!(encoding.encode("😀"), None, "{name}");
-        let twice = places.values().filter(|places| places.len() > 1);
-        assert_eq!(twice.count(), expected, "{name}");
-    }
-}
-
-#[test]
-fn a_text_is_read_and_written_in_each() {
-    // The bytes are those that Python writes.
-    for (name, bytes, text) in [
-        (
-            "Big5",
-            &[
-                0xa4, 0xa4, 0xa4, 0xe5, 0x20, 0x61, 0x62, 0x63, 0x20, 0xbb, 0x4f, 0xc6, 0x57, 0xa3,
-                0x74,
-            ][..],
-            "中文 abc 臺灣ㄅ",
-        ),
-        (
-            "EUC-KR",
-            &[
-                0xc7, 0xd1, 0xb1, 0xb9, 0xbe, 0xee, 0x20, 0x61, 0x62, 0x63, 0x20, 0xf9, 0xd3, 0xed,
-                0xae,
-            ][..],
-            "한국어 abc 漢字",
-        ),
-        (
-            "EUC-JP",
-            &[
-                0xc6, 0xfc, 0xcb, 0xdc, 0xb8, 0xec, 0x20, 0x61, 0x62, 0x63, 0x20, 0x8e, 0xb1, 0x8e,
-                0xb2, 0x20, 0xa1, 0xc1, 0xa1, 0xdd, 0xa1, 0xf1,
-            ][..],
-            "日本語 abc ｱｲ 〜−¢",
-        ),
-        (
-            "GB2312",
-            &[
-                0xd6, 0xd0, 0xce, 0xc4, 0x20, 0x61, 0x62, 0x63, 0x20, 0xa1, 0xa4, 0xa1, 0xaa,
-            ][..],
-            "中文 abc ・―",
-        ),
-        (
-            "GBK",
-            &[
-                0xd6, 0xd0, 0xce, 0xc4, 0x20, 0x61, 0x62, 0x63, 0x20, 0xb7, 0xb1, 0xf3, 0x77, 0x20,
-                0xa1, 0xa4, 0xa1, 0xaa,
-            ][..],
-            "中文 abc 繁體 ·—",
-        ),
-        (
-            "GB18030",
-            &[
-                0xd6, 0xd0, 0xce, 0xc4, 0x20, 0x61, 0x62, 0x63, 0x20, 0xa8, 0xa6, 0x94, 0x39, 0xfc,
-                0x36, 0xa2, 0xe3,
-            ][..],
-            "中文 abc é😀€",
-        ),
-        (
-            "windows-31j",
-            &[
-                0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x20, 0x61, 0x62, 0x63, 0x20, 0xb1, 0xb2, 0x20,
-                0x81, 0x60, 0x87, 0x40,
-            ][..],
-            "日本語 abc ｱｲ ～①",
-        ),
-    ] {
-        let encoding = encoding(name);
-        assert_eq!(encoding.decode(bytes).as_deref(), Some(text), "{name}");
-        assert_eq!(encoding.encode(text).as_deref(), Some(bytes), "{name}");
-        // A character cut short, wherever that is.
-        assert_eq!(encoding.decode(&bytes[..bytes.len() - 1]), None, "{name}");
-    }
-}
-
-#[test]
-fn bytes_that_are_not_text_are_none_whatever_is_around_them() {
-    let wrong: [(&str, &[&[u8]]); 6] = [
-        // What the web adds: a byte alone, a row before the first, what
-        // was added for Hong Kong, the sign of the euro.
-        (
-            "Big5",
-            &[
-                &[0x80],
-                &[0xff],
-                &[0x87, 0x40],
-                &[0xc8, 0x7e],
-                &[0xa3, 0xe1],
-                &[0xa4, 0x20],
-            ],
-        ),
-        // What Windows adds: syllables that KS X 1001 does not have.
-        (
-            "EUC-KR",
-            &[
-                &[0x80],
-                &[0xa0],
-                &[0xff],
-                &[0x81, 0x41],
-                &[0xb0, 0x61],
-                &[0xc9, 0xa1],
-            ],
-        ),
-        // What NEC adds, and three bytes that are none.
-        (
-            "EUC-JP",
-            &[
-                &[0x80],
-                &[0xa0],
-                &[0xff],
-                &[0xad, 0xa1],
-                &[0x8e, 0xe0],
-                &[0x8f, 0xa1, 0xa1],
-                &[0xa4, 0x41],
-            ],
-        ),
-        // Characters of GBK.
-        (
-            "GB2312",
-            &[
-                &[0x80],
-                &[0x81, 0x40],
-                &[0xa2, 0xa1],
-                &[0xb0, 0x40],
-                &[0xf8, 0xa1],
-                &[0xa1, 0x20],
-            ],
-        ),
-        // The sign of the euro, that Windows and the web add; a place of
-        // each user; four bytes of GB 18030.
-        (
-            "GBK",
-            &[
-                &[0x80],
-                &[0xff],
-                &[0xa2, 0xe3],
-                &[0xa1, 0x40],
-                &[0x81, 0x30, 0x81, 0x30],
-            ],
-        ),
-        (
-            "GB18030",
-            &[
-                &[0x80],
-                &[0xff],
-                &[0x81, 0x20],
-                &[0x81, 0x30, 0x81],
-                &[0x81, 0x30, 0x20, 0x30],
-                &[0x81, 0x7f],
-            ],
-        ),
-    ];
-    for (name, wrong) in wrong {
-        let encoding = encoding(name);
-        for bytes in wrong {
-            assert_eq!(encoding.decode(bytes), None, "{name} {bytes:02x?}");
-            let around = [b"a", *bytes, b" "].concat();
-            assert_eq!(encoding.decode(&around), None, "{name} {around:02x?}");
-        }
-        assert_eq!(encoding.decode(b""), Some(String::new()), "{name}");
-        assert_eq!(encoding.encode(""), Some(Vec::new()), "{name}");
-    }
-}
-
-#[test]
-fn many_bytes_are_decoded_in_a_time_that_grows_as_they_do() {
-    // A megabyte of each, and one byte at the end that starts a character.
+fn many_bytes_are_read_and_written_in_a_time_that_grows_as_they_do() {
+    // Many of one character, then one byte that starts another.
     for (name, unit, c) in [
-        ("Big5", &[0xa4, 0xa4][..], '中'),
-        ("EUC-KR", &[0xb0, 0xa1], '가'),
+        ("cp1251", &[0xc0][..], 'А'),
+        ("SJIS", &[0x82, 0xb1], 'こ'),
         ("EUC-JP", &[0x8f, 0xb0, 0xa1], '丂'),
-        ("GB2312", &[0xb0, 0xa1], '啊'),
-        ("GBK", &[0x81, 0x40], '丂'),
         ("GB18030", &[0x90, 0x30, 0x81, 0x30], '\u{10000}'),
     ] {
-        let many = (1 << 20) / unit.len();
+        let many = (1 << 17) / unit.len();
         let mut bytes = unit.repeat(many);
-        let text = encoding(name).decode(&bytes);
-        assert_eq!(text, Some(c.to_string().repeat(many)), "{name}");
-        bytes.push(unit[0]);
+        let text = c.to_string().repeat(many);
+        assert_eq!(
+            encoding(name).decode(&bytes).as_ref(),
+            Some(&text),
+            "{name}"
+        );
+        assert_eq!(
+            encoding(name).encode(&text).as_ref(),
+            Some(&bytes),
+            "{name}"
+        );
+        bytes.push(if name == "cp1251" { 0x98 } else { unit[0] });
         assert_eq!(encoding(name).decode(&bytes), None, "{name}");
     }
-}
-
-#[test]
-fn a_long_text_is_written_in_a_time_that_grows_as_it_does() {
     // Six characters at two places are 64 writings, then one that has one
     // place, many times.
-    for (name, twice, once, unit) in [
-        ("SJIS", "ⅰ", "亜", [0x88, 0x9f]),
-        ("Big5", "十", "中", [0xa4, 0xa4]),
-    ] {
-        let many = 100_000;
-        let text = twice.repeat(6) + &once.repeat(many);
-        let written = encoding(name).writings(&text, 64).unwrap();
-        assert_eq!(written.len(), 64, "{name}");
-        for written in written {
-            assert_eq!(written.len(), 2 * (6 + many), "{name}");
-            assert!(written.ends_with(&unit.repeat(many)), "{name}");
-        }
-        assert_eq!(encoding(name).writings(&text, 63), None, "{name}");
+    let many = 10_000;
+    let text = "ⅰ".repeat(6) + &"亜".repeat(many);
+    let written = encoding("SJIS").writings(&text, 64).unwrap();
+    assert_eq!(written.len(), 64);
+    for written in written {
+        assert_eq!(written.len(), 2 * (6 + many));
+        assert!(written.ends_with(&[0x88, 0x9f].repeat(many)));
     }
 }

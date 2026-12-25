@@ -9,27 +9,15 @@ use trame_core::found::Found;
 use trame_core::plan::build::*;
 use trame_core::plan::{
     Broken, Error, Functions, Given, Left, MAX_DEPTH, MOST_MADE, Num, Op, Plan, Reader, Ready,
-    Rule, most_steps, run_explained_with, run_with,
+    most_steps, run_explained_with, run_with,
 };
 
-fn one(body: Op) -> Plan {
-    let rule = Rule {
-        name: "rule".into(),
-        params: 0,
-        slots: 1,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: vec![rule],
-        fields: vec!["a".into()],
-    }
-}
+use crate::one;
 
 /// Parentheses inside one another, and nothing else.
 fn nests() -> Plan {
     let inside = seq([lit(b"("), call(0, []), lit(b")")]);
-    one(field(0, choice([inside, seq([])])))
+    one(1, field(0, choice([inside, seq([])])))
 }
 
 fn nested(deep: usize) -> Vec<u8> {
@@ -71,7 +59,7 @@ fn a_run_inside_another_is_the_same_run_within_what_is_left() {
         assert_eq!(told, run_explained_with(&nests(), input, &none));
         assert_eq!(left.steps, 0);
     }
-    let wrong = one(call(1, []));
+    let wrong = one(1, call(1, []));
     let refused = run_with(&wrong, b"", 9, &none).0;
     assert_eq!(Err(Error::Plan(Ready::new(wrong).unwrap_err())), refused);
 }
@@ -132,7 +120,7 @@ fn what_takes_steps_to_make_is_counted_once_for_its_arguments() {
         .with_type("free", |_| Ok(Box::new(|_: &[u8]| Ok((1, Found::null())))));
     let read = |name: &str, arg: Num| typed(name, [Given::Int(arg)], [], skip(Num::Left));
     let ran = |body: Op, input: &[u8], most: u64| {
-        let (answer, _, steps) = run_with(&one(body), input, most, &functions);
+        let (answer, _, steps) = run_with(&one(1, body), input, most, &functions);
         (answer.map(|parsed| parsed.is_some()), steps)
     };
     let steps = |body: Op| {
@@ -170,7 +158,7 @@ fn what_takes_steps_to_make_is_counted_once_for_its_arguments() {
     assert_eq!(ran(last(), b"a", 102), (Ok(true), 102));
     let gave_up = Err(Error::TooManySteps { most: 101 });
     assert_eq!(ran(last(), b"a", 101), (gave_up, 101));
-    let gone = run_with(&one(read("gone", num(0))), b"a", 9, &functions).0;
+    let gone = run_with(&one(1, read("gone", num(0))), b"a", 9, &functions).0;
     let missing = Broken::TypeNotGiven("gone".into());
     assert_eq!(gone, Err(Error::Function(missing)));
 }
@@ -189,7 +177,7 @@ fn what_takes_steps_to_make_is_kept_by_the_run_up_to_a_bound() {
         let read = many(typed("made", [Given::Int(at)], [], skip(Num::Left)));
         asked.store(0, Ordering::Relaxed);
         let input = vec![0; times];
-        let (answer, _, steps) = run_with(&one(read), &input, 1 << 20, &functions);
+        let (answer, _, steps) = run_with(&one(1, read), &input, 1 << 20, &functions);
         assert_eq!(answer.unwrap().unwrap().end, times);
         (asked.load(Ordering::Relaxed), steps)
     };

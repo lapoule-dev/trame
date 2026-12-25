@@ -2,56 +2,35 @@
 //! type depends on, and checked. The lowering refuses them as it does every
 //! composite.
 
-use std::thread;
-
-use trame_core::expr::{BinOp, Expr, parse as e};
+use trame_core::expr::{BinOp, Expr};
 use trame_core::hash::Hash;
 use trame_core::lower::lower;
 use trame_core::model::check::{Step, Taken, Wrong, faults};
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::hash::Hashes;
-use trame_core::model::store::{
-    Error, ErrorKind, MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH, Nesting, parse, to_bytes,
-};
+use trame_core::model::store::{Error, ErrorKind, MAX_TYPE_ARG_DEPTH, parse};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Attr, Codec, Endian, Enum, Evidence, Extent, Instance, InstanceBody, Layer, Level,
-    Library, Number, Param, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type, What,
+    Library, Number, Param, Quantity, Region, Relation, Size, Switch, Text, Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
-use trame_testing::model::{named, number, ty, user};
+use trame_testing::model::{expr, named, number, ty, user};
+use trame_testing::threads::on_a_stack_of;
+
+use crate::nesting::given_deep;
+use crate::written::{
+    attr, generic, given, holding, little, times, type_param as param, user_with,
+};
+use crate::{kept, told_apart};
 
 // Structures.
-
-fn expr(text: &str) -> Expr {
-    e(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
-
-fn attr(what: What) -> Attr {
-    Attr::new(what)
-}
 
 /// A number whose byte order is that of the type around.
 fn inherited(bytes: usize) -> What {
     let kind = Kind::Unsigned;
     What::Number(Number::Default { kind, bytes })
-}
-
-fn with_args(path: &str, args: &[&str]) -> What {
-    What::User {
-        path: path.split("::").map(str::to_string).collect(),
-        args: args.iter().map(|arg| expr(arg)).collect(),
-    }
-}
-
-fn param(name: &str) -> What {
-    What::TypeParam(name.into())
-}
-
-fn given(hash: Hash, types: Vec<What>) -> What {
-    let args = Vec::new();
-    What::Composite { hash, args, types }
 }
 
 fn sized(attr: Attr) -> Attr {
@@ -62,21 +41,6 @@ fn sized(attr: Attr) -> Attr {
             pad_right: None,
         }),
         ..attr
-    }
-}
-
-fn times(count: &str, attr: Attr) -> Attr {
-    Attr {
-        repeat: Some(Repeat::Times(expr(count))),
-        ..attr
-    }
-}
-
-/// A composite with type parameters.
-fn generic(id: &str, type_params: &[&str], seq: Vec<Attr>) -> Type {
-    Type {
-        type_params: type_params.iter().map(|name| name.to_string()).collect(),
-        ..ty(id, seq)
     }
 }
 
@@ -92,20 +56,10 @@ fn pair() -> Type {
     generic("pair", &["a", "b"], seq)
 }
 
-fn holding(seq: Vec<Attr>) -> Library {
-    Library::alone(ty("t", seq))
-}
-
 /// A library whose first type, little endian, is built from the hash of a
 /// composite.
 fn using(composite: Type, build: impl FnOnce(Hash) -> Type) -> Library {
-    let mut library = Library::alone(Type::default());
-    let hash = library.define(composite);
-    library.roots[0] = Type {
-        endian: Some(Endian::Fixed(Order::Little)),
-        ..build(hash)
-    };
-    library
+    crate::written::using([composite], |[hash]| little(build(hash)))
 }
 
 /// One use of the list, given this.
@@ -121,41 +75,6 @@ fn list_beside(what: What, inner: Type) -> Library {
 }
 
 // Checks of the stored form.
-
-/// The stored form, which is read back as it was, with the same hash.
-#[track_caller]
-fn kept(library: &Library) -> Vec<u8> {
-    let bytes = to_bytes(library);
-    let back = parse(&bytes).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(&back, library);
-    assert_eq!(back.hash(), library.hash());
-    assert_eq!(to_bytes(&back), bytes);
-    bytes
-}
-
-/// Libraries that differ by one thing each: all are kept, and no two have
-/// one hash or one writing.
-#[track_caller]
-fn told_apart(libraries: &[Library]) {
-    let all: Vec<(Hash, Vec<u8>)> = libraries
-        .iter()
-        .map(|one| (one.hash(), kept(one)))
-        .collect();
-    for (i, (hash, bytes)) in all.iter().enumerate() {
-        for (j, (other_hash, other_bytes)) in all.iter().enumerate().skip(i + 1) {
-            assert_ne!(hash, other_hash, "hashes of {i} and {j}");
-            assert_ne!(bytes, other_bytes, "writings of {i} and {j}");
-        }
-    }
-}
-
-/// Runs on far less stack than a call for each level would take.
-fn on_a_small_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
-    thread::scope(|scope| {
-        let thread = thread::Builder::new().stack_size(256 * 1024);
-        thread.spawn_scoped(scope, run).unwrap().join().unwrap()
-    })
-}
 
 // Hash.
 
@@ -176,7 +95,7 @@ fn what_is_given_counts_in_the_hash() {
         one(vec![number("u1"), number("u2le")]),
         one(vec![number("u2le"), number("u1")]),
         one(vec![user("nowhere")]),
-        one(vec![with_args("nowhere", &["1"])]),
+        one(vec![user_with("nowhere", &["1"])]),
         one(vec![given(hash, vec![])]),
         one(vec![given(hash, vec![number("u1")])]),
         one(vec![param("p")]),
@@ -420,139 +339,6 @@ fn a_type_with_type_parameters_keeps_its_evidence() {
     assert_eq!(library.hash(), bare.hash());
 }
 
-#[test]
-fn what_is_cut_or_changed_is_refused_or_read_as_what_it_is() {
-    let hash = Hash::of(b"a");
-    let inner = given(hash, vec![user("a::b"), number("u4le")]);
-    let mut library = holding(vec![attr(given(hash, vec![inner, param("p")]))]);
-    library.roots[0].type_params = vec!["p".into(), "q".into()];
-    let bytes = kept(&library);
-    for length in 0..bytes.len() {
-        assert!(parse(&bytes[..length]).is_err(), "cut at {length}");
-    }
-    for at in 0..bytes.len() {
-        for bit in 0..8 {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1 << bit;
-            if let Ok(read) = parse(&changed) {
-                assert_eq!(to_bytes(&read), changed, "byte {at}, bit {bit}");
-                read.hash();
-            }
-        }
-    }
-}
-
-/// `depth` composites given to one another, around this.
-fn deep(depth: usize, last: What) -> What {
-    let hash = Hash::of(b"a");
-    (0..depth).fold(last, |what, at| {
-        given(
-            hash,
-            match at % 3 {
-                0 => vec![what],
-                1 => vec![what, number("u1")],
-                _ => vec![number("u1"), what],
-            },
-        )
-    })
-}
-
-#[test]
-fn types_given_nest_no_deeper_than_their_bound() {
-    let deep = |depth, last| holding(vec![attr(deep(depth, last))]);
-    let deepest = deep(MAX_TYPE_ARG_DEPTH, number("u1"));
-    kept(&deepest);
-    // The bound is on one field: the next one starts again.
-    let mut twice = deepest.clone();
-    twice.roots[0].seq.push(deepest.roots[0].seq[0].clone());
-    kept(&twice);
-    // A composite that is given nothing is no deeper for it.
-    let bare = || given(Hash::of(b"b"), vec![]);
-    kept(&deep(MAX_TYPE_ARG_DEPTH, bare()));
-    for depth in [MAX_TYPE_ARG_DEPTH + 1, 2_000] {
-        let library = deep(depth, number("u1"));
-        let bytes = on_a_small_stack(|| to_bytes(&library));
-        let error = parse(&bytes).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Nesting(Nesting::TypeArgs), "{depth}");
-        assert_eq!(bytes[error.at], 10);
-    }
-    let error = parse(&to_bytes(&deep(100, bare()))).unwrap_err();
-    let said = error.to_string();
-    let expected = "types given to composites nested more than 32 deep in one field, at byte ";
-    assert!(said.starts_with(expected), "{said}");
-}
-
-/// Bytes that say they nest without end are refused at the bound, on a
-/// small stack.
-#[test]
-fn the_reader_does_not_follow_types_past_their_bound() {
-    let bytes = to_bytes(&holding(vec![attr(deep(1, What::Bytes))]));
-    // The version line ends with the byte that is the tag.
-    let line = b"trame model 4\n".len();
-    let start = bytes[line..].iter().position(|&byte| byte == 10);
-    let start = line + start.expect("a use");
-    let level = 1 + 32 + 8 + 8;
-    let mut endless = bytes[..start].to_vec();
-    for _ in 0..50_000 {
-        endless.extend_from_slice(&bytes[start..start + level]);
-    }
-    let error = on_a_small_stack(|| parse(&endless)).unwrap_err();
-    let kind = ErrorKind::Nesting(Nesting::TypeArgs);
-    let at = start + MAX_TYPE_ARG_DEPTH * level;
-    assert_eq!(error, Error { at, kind });
-}
-
-/// Text and types given to composites, each to its bound, one in the other.
-#[test]
-fn both_bounds_hold_together() {
-    let hash = Hash::of(b"a");
-    let both = |text: usize, types: usize| {
-        let mut what = number("u1");
-        for at in 0..text.max(types) {
-            if at < types {
-                what = given(hash, vec![what]);
-            }
-            if at < text {
-                let on = expr("1");
-                let cases = vec![(None, what)];
-                let one = attr(What::Switch(Switch { on, cases }));
-                what = What::Text(Text::Choice(vec![one]));
-            }
-        }
-        holding(vec![attr(what)])
-    };
-    let most = both(MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH);
-    kept(&most);
-    let deep = |library: &Library| {
-        let faults = faults(&Tree::new(library));
-        faults.iter().any(|one| one.wrong == Wrong::TooDeep)
-    };
-    assert!(!deep(&most));
-    for (text, types, nesting) in [
-        (MAX_TEXT_DEPTH + 1, MAX_TYPE_ARG_DEPTH, Nesting::Texts),
-        (MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH + 1, Nesting::TypeArgs),
-    ] {
-        let library = both(text, types);
-        assert!(deep(&library));
-        let error = parse(&to_bytes(&library)).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Nesting(nesting));
-        assert_ne!(library.hash(), most.hash());
-    }
-}
-
-#[test]
-fn types_beyond_the_bound_are_hashed_whole_without_recursion() {
-    let hash = |depth, last: &str| {
-        let library = holding(vec![attr(deep(depth, number(last)))]);
-        on_a_small_stack(|| library.hash())
-    };
-    for depth in [MAX_TYPE_ARG_DEPTH + 1, 100, 2_000] {
-        assert_eq!(hash(depth, "u1"), hash(depth, "u1"));
-        assert_ne!(hash(depth, "u1"), hash(depth, "s1"), "{depth}");
-        assert_ne!(hash(depth, "u1"), hash(depth + 1, "u1"), "{depth}");
-    }
-}
-
 // Dependencies.
 
 /// Every reference of the first type: where, what makes it, to what.
@@ -574,8 +360,8 @@ fn what_is_given_is_something_the_type_that_gives_it_depends_on() {
     let mut composites = Hash::of(b"");
     let library = using(pair(), |pair| {
         composites = pair;
-        let inner = given(pair, vec![user("b"), with_args("c", &["sizeof<d>"])]);
-        let both = given(pair, vec![with_args("a", &["mark::one"]), inner]);
+        let inner = given(pair, vec![user("b"), user_with("c", &["sizeof<d>"])]);
+        let both = given(pair, vec![user_with("a", &["mark::one"]), inner]);
         let choice = Text::Choice(vec![named("one", both), attr(user("a"))]);
         Type {
             types: ["a", "b", "c", "d"].map(|id| ty(id, vec![])).into(),
@@ -657,10 +443,10 @@ fn a_type_that_holds_a_type_parameter_is_not_read_alone() {
 
 #[test]
 fn types_given_are_walked_without_recursion() {
-    let mut library = holding(vec![attr(deep(2_000, user("last")))]);
+    let mut library = holding(vec![attr(given_deep(2_000, user("last")))]);
     library.roots[0].types = vec![ty("last", vec![])];
     let tree = Tree::new(&library);
-    let (refs, missing) = on_a_small_stack(|| {
+    let (refs, missing) = on_a_stack_of(256 << 10, || {
         let deps = Deps::of(&tree);
         (deps.refs(0).len(), deps.missing().len())
     });
@@ -854,7 +640,7 @@ fn a_type_given_takes_nothing_from_around() {
     fine(&holding("_parent.n"));
     wrongly_given(&holding("_parent._parent.n"), parent());
     // Its arguments are written where the use is, and may name what is there.
-    let mut library = list_beside(with_args("inner", &["_parent.n"]), of("n"));
+    let mut library = list_beside(user_with("inner", &["_parent.n"]), of("n"));
     library.roots[0].types[0].params = vec![Param {
         id: "n".into(),
         ty: None,
@@ -1004,9 +790,9 @@ fn a_type_given_stands_where_the_composite_does() {
 #[test]
 fn types_given_too_deep_are_a_fault_and_not_a_crash() {
     let of = |depth, last| {
-        let library = holding(vec![attr(deep(depth, last))]);
+        let library = holding(vec![attr(given_deep(depth, last))]);
         let tree = Tree::new(&library);
-        on_a_small_stack(|| faults(&tree))
+        on_a_stack_of(256 << 10, || faults(&tree))
     };
     let too_deep = |last| {
         let found = of(MAX_TYPE_ARG_DEPTH, last);
@@ -1051,7 +837,7 @@ fn the_lowering_reads_a_composite_and_refuses_by_name_what_it_cannot() {
     );
     assert!(lower(&list_of(number("u1"))).is_ok());
     assert_eq!(
-        refused(&holding(vec![attr(deep(2_000, number("u1")))])),
+        refused(&holding(vec![attr(given_deep(2_000, number("u1")))])),
         ["t/_unnamed0: composite/not found"]
     );
     // Nor is its size known.

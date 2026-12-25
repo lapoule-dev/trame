@@ -9,30 +9,18 @@ use trame_core::plan::{
 };
 use trame_core::prim::Prim;
 
+use crate::{one, rule, rules};
+
 const PNG: &[u8] = include_bytes!("../data/tiny.png");
 
 const A: u32 = 0;
 const B: u32 = 1;
-
-fn rule(params: usize, slots: usize, body: Op) -> Rule {
-    Rule {
-        name: "rule".into(),
-        params,
-        slots,
-        body,
-        gives: Vec::new(),
-    }
-}
 
 fn plan(rules: impl Into<Vec<Rule>>) -> Plan {
     Plan {
         rules: rules.into(),
         fields: vec!["a".into(), "b".into()],
     }
-}
-
-fn one(slots: usize, body: Op) -> Plan {
-    plan([rule(0, slots, body)])
 }
 
 fn xor(key: i64) -> Decoder {
@@ -363,8 +351,9 @@ fn a_rule_called_there_reads_there_and_gives_back_what_it_found() {
     // The rule reads whatever stream it is called in, and gives the
     // address where it stops.
     let word = Rule {
+        params: 1,
         gives: vec![Num::Pos, peek(0)],
-        ..rule(1, 1, seq([skip(slot(0)), field(A, skip(1))]))
+        ..rule(1, seq([skip(slot(0)), field(A, skip(1))]))
     };
     let body = seq([
         at(0, 6, call_into(1, [num(2)], [Some(0), Some(1)])),
@@ -375,7 +364,7 @@ fn a_rule_called_there_reads_there_and_gives_back_what_it_found() {
         check(slot(1).is(i64::from(b'f'))),
         skip(1),
     ]);
-    let top = rule(0, 2, seq([lit(b"ab"), decode(xor(0x20), body)]));
+    let top = rule(2, seq([lit(b"ab"), decode(xor(0x20), body)]));
     assert_eq!(
         fields(&plan([top, word]), INPUT),
         [told(A, 2, "C"), told(A, 9, "e")]
@@ -399,10 +388,9 @@ fn going_from_stream_to_stream_costs_what_a_place_costs() {
 #[test]
 fn a_rule_that_goes_from_stream_to_stream_for_ever_is_an_error() {
     // From the input to the stream and back, each time one call deeper.
-    let to_stream = rule(0, 0, at(7, 11, call(2, [])));
-    let to_input = rule(0, 0, at(0, 6, call(1, [])));
+    let to_stream = rule(0, at(7, 11, call(2, [])));
+    let to_input = rule(0, at(0, 6, call(1, [])));
     let top = rule(
-        0,
         0,
         seq([
             lit(b"ab"),
@@ -416,26 +404,12 @@ fn a_rule_that_goes_from_stream_to_stream_for_ever_is_an_error() {
     );
     // As deep as a run may go, there and back at each level.
     let deep = |levels: usize| {
-        let rules = [
-            rule(
-                0,
-                0,
-                seq([
-                    also(decode(xor(0x20), skip(Num::Left))),
-                    call(1, [num(levels as i64)]),
-                ]),
-            ),
-            rule(
-                1,
-                1,
-                switch_or(
-                    slot(0),
-                    [case(0, lit(b""))],
-                    at(slot(0) % 2 * 7, slot(0) % 2 * 7 + 6, call(1, [slot(0) - 1])),
-                ),
-            ),
-        ];
-        run(&plan(rules), INPUT)
+        let stream = also(decode(xor(0x20), skip(Num::Left)));
+        let first = seq([stream, call(1, [num(levels as i64)])]);
+        let other = slot(0) % 2 * 7;
+        let next = at(other.clone(), other + 6, call(1, [slot(0) - 1]));
+        let there = switch_or(slot(0), [case(0, lit(b""))], next);
+        run(&rules(vec![(0, 0, first), (1, 1, there)]), INPUT)
     };
     let most = (1..MAX_DEPTH).take_while(|levels| deep(*levels).is_ok());
     let most = most.last().unwrap();
@@ -489,10 +463,10 @@ fn the_lines_of_a_png_are_read_with_the_size_that_the_file_says() {
 
 #[test]
 fn a_unit_says_whether_its_places_may_be_in_another_stream() {
-    let placed = rule(0, 0, at(0, 1, end()));
-    let plain = rule(0, 0, seq([lit(b"a"), end()]));
-    let decoding = rule(0, 0, decode(xor(1), skip(Num::Left)));
-    let nested = rule(0, 0, field(0, choice([seq([at(1, 1, end())]), end()])));
+    let placed = rule(0, at(0, 1, end()));
+    let plain = rule(0, seq([lit(b"a"), end()]));
+    let decoding = rule(0, decode(xor(1), skip(Num::Left)));
+    let nested = rule(0, field(0, choice([seq([at(1, 1, end())]), end()])));
     // In a plan that decodes nothing, the units are those of the rules.
     let alone = plan([plain.clone(), placed.clone(), nested.clone()]);
     let units = alone.units();
@@ -513,8 +487,8 @@ fn a_unit_says_whether_its_places_may_be_in_another_stream() {
         assert_eq!(unit.fields, rule.unit().fields);
     }
     // Bytes that a plan makes are such a stream as well.
-    let making = rule(0, 2, make([], [], 0, 1));
-    let made = plan([rule(0, 0, at(0, 1, end())), making]).units();
+    let making = rule(2, make([], [], 0, 1));
+    let made = plan([rule(0, at(0, 1, end())), making]).units();
     assert_eq!([made[0].crosses, made[1].crosses], [true, false]);
     assert_eq!(made[0].key, units[1].key);
     // The key is frozen, as every other: it names code that is kept.
@@ -541,8 +515,8 @@ fn a_unit_says_whether_its_places_may_be_in_another_stream() {
     ];
     for holder in holders {
         let crosses = |held: Op| {
-            let holding = rule(0, 0, holder(held));
-            plan([rule(0, 0, at(0, 0, end())), holding]).units()[0].crosses
+            let holding = rule(0, holder(held));
+            plan([rule(0, at(0, 0, end())), holding]).units()[0].crosses
         };
         assert!(crosses(held()), "{:?}", holder(held()));
         assert!(!crosses(skip(1)), "{:?}", holder(skip(1)));

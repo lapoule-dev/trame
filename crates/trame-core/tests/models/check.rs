@@ -2,8 +2,6 @@
 //! of fault the smallest structure that has it, and the nearest that is
 //! right.
 
-use std::thread;
-
 use trame_core::expr::{BinOp, Expr, MAX_DEPTH, UnOp};
 use trame_core::hash::Hash;
 use trame_core::model::check::{Fault, Step, Taken, Wrong, faults};
@@ -18,16 +16,11 @@ use trame_core::model::{
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
 use trame_testing::model::{expr, literal, named, number, ty, user};
+use trame_testing::threads::{in_time, on_a_stack_of};
+
+use crate::written::{attr, many, value, when, with};
 
 // Structures.
-
-fn with(types: Vec<Type>, root: Type) -> Type {
-    Type { types, ..root }
-}
-
-fn attr(what: What) -> Attr {
-    Attr::new(what)
-}
 
 fn u4() -> Attr {
     attr(number("u4le"))
@@ -68,26 +61,6 @@ fn repeated(repeat: Repeat, attr: Attr) -> Attr {
 
 fn twice(attr: Attr) -> Attr {
     repeated(Repeat::Times(expr("2")), attr)
-}
-
-fn when(cond: &str, attr: Attr) -> Attr {
-    Attr {
-        cond: Some(expr(cond)),
-        ..attr
-    }
-}
-
-fn value(id: &str, text: &str) -> Instance {
-    let body = InstanceBody::Value {
-        value: expr(text),
-        enum_name: None,
-        cond: None,
-        evidence: None,
-    };
-    Instance {
-        id: id.into(),
-        body,
-    }
 }
 
 fn read(id: &str, io: Option<&str>, attr: Attr) -> Instance {
@@ -171,10 +144,6 @@ fn not(what: Attr) -> Attr {
     text(Text::Not(Box::new(what.what)))
 }
 
-fn many(attr: Attr) -> Attr {
-    repeated(Repeat::Many { min: 0 }, attr)
-}
-
 fn layered(attr: Attr, layers: &[(Codec, Level)]) -> Attr {
     let layers = layers.iter().cloned();
     Attr {
@@ -242,6 +211,16 @@ const MEASURED: &[Step] = &[Step::Relation, Step::Measured(0)];
 
 fn no_field(name: &str) -> Wrong {
     Wrong::NoField(name.into())
+}
+
+/// One fault and no other, in the first field of this type.
+fn only(ty: usize, inside: &[Step], wrong: Wrong) -> Vec<Fault> {
+    vec![Fault {
+        ty,
+        place: Some(Place::Seq(0)),
+        inside: inside.to_vec(),
+        wrong,
+    }]
 }
 
 // Relations.
@@ -879,7 +858,7 @@ fn an_alternative_after_one_that_always_reads_is_never_reached() {
         run(A, 0, None),
         ahead(run(A, 0, None)),
         choice(vec![literal("b"), literal("")]),
-        many(literal("a")),
+        many(0, literal("a")),
         repeated(Repeat::Times(expr("0")), literal("a")),
         to_end(What::Bytes),
         to_end(What::Opaque),
@@ -1003,7 +982,7 @@ fn what_is_repeated_moves_forward() {
         to_end(What::Bytes),
         u4(),
     ] {
-        right(of(many(one)));
+        right(of(many(0, one)));
     }
 }
 
@@ -1495,11 +1474,7 @@ fn faults_come_in_the_order_of_the_model() {
 fn on_a_small_stack(root: Type) -> Vec<Fault> {
     let library = Library::alone(root);
     let tree = Tree::new(&library);
-    thread::scope(|scope| {
-        let thread = thread::Builder::new().stack_size(128 * 1024);
-        let check = || faults(&tree);
-        thread.spawn_scoped(scope, check).unwrap().join().unwrap()
-    })
+    on_a_stack_of(128 << 10, || faults(&tree))
 }
 
 #[test]
@@ -1721,7 +1696,98 @@ fn a_long_chain_of_types_is_checked_without_recursion() {
         ty(&format!("t{at}"), vec![next])
     });
     // It is known from one end to the other that they take no byte.
-    let root = with(types.collect(), ty("t", vec![many(attr(user("t0")))]));
+    let root = with(types.collect(), ty("t", vec![many(0, attr(user("t0")))]));
     let found = on_a_small_stack(root);
     assert_eq!((found.len(), &found[0].wrong), (1, &Wrong::NeverMoves));
+}
+
+#[test]
+fn an_element_of_an_element_is_not_followed() {
+    let of = |quantity| all(ty("t", vec![n(quantity), twice(bytes("data"))]));
+    assert_eq!(of(Quantity::Offset(expr("data[0]"))), []);
+    assert_eq!(of(len("data[0]", "data[1]")), []);
+    // A second index picks nothing a type names: it is not taken for the
+    // first, nor dropped.
+    let not_followed = only(0, MEASURED, Wrong::NotFollowed);
+    assert_eq!(of(Quantity::Offset(expr("data[0][1]"))), not_followed);
+    assert_eq!(of(Quantity::Count(expr("data[0][1]"))), not_followed);
+    assert_eq!(of(len("data[0][1]", "data[1]")), not_followed);
+    assert_eq!(of(len("data[0]", "data[1][0]")), not_followed);
+}
+
+#[test]
+fn one_element_written_in_two_ways_is_not_a_region_backwards() {
+    let of = |first, last| {
+        let seq = vec![n(len(first, last)), twice(bytes("a")), bytes("b")];
+        all(ty("t", seq))
+    };
+    // An index that needs nothing of the file is worked out: the two name
+    // one element, which does not come after itself.
+    assert_eq!(of("a[1]", "a[2 - 1]"), []);
+    assert_eq!(of("a[0 + 1]", "a[1]"), []);
+    assert_eq!(of("a[0]", "a[2 - 1]"), []);
+    let backwards = only(0, MEASURED, Wrong::Backwards);
+    assert_eq!(of("a[2 - 1]", "a[0]"), backwards);
+}
+
+#[test]
+fn a_name_of_the_language_after_the_root_or_the_parent_is_no_field() {
+    // `inner` is read by the first type, which is the root too.
+    let of = |value: &str| {
+        let inner = ty("inner", vec![n_worth(value), bytes("data")]);
+        with(
+            vec![inner],
+            ty("t", vec![bytes("head"), attr(user("inner"))]),
+        )
+    };
+    for value in [
+        "_[0] + _root._io.size",
+        "_[0] + _parent._io.size",
+        "_root._io.size - _parent._io.pos",
+        "_parent.head.size + _[0]",
+    ] {
+        assert_eq!(all(of(value)), [], "{value}");
+    }
+    // A name that could be a field is looked up there.
+    for (value, name) in [
+        ("_[0] + _root.io.size", "io"),
+        ("_[0] + _parent.io.size", "io"),
+        ("_parent.data.size + _[0]", "data"),
+    ] {
+        let expected = only(1, VALUE, no_field(name));
+        assert_eq!(all(of(value)), expected, "{value}");
+    }
+}
+
+#[test]
+fn types_that_read_each_other_are_read_until_nothing_more_is_found() {
+    // `a` reads `b` or nothing, and `b` looks at an `a` ahead: each always
+    // reads, and neither moves forward. Whichever comes first, one of the
+    // two is known of it only once the other is read: it is read again.
+    let a = || {
+        let maybe = when("true", attr(user("b")));
+        ty("a", vec![choice(vec![maybe, literal("")])])
+    };
+    let b = || ty("b", vec![ahead(attr(user("a")))]);
+    for types in [vec![a(), b()], vec![b(), a()]] {
+        let of = |first: Attr| {
+            let root = with(types.clone(), ty("t", vec![first]));
+            in_time(move || all(root))
+        };
+        for name in ["a", "b"] {
+            let to_end = repeated(Repeat::ToEnd, attr(user(name)));
+            assert_eq!(of(to_end), only(0, &[], Wrong::NeverMoves), "{name}");
+            let never_reached = only(0, &[Step::Alternative(1)], Wrong::NeverReached);
+            let before = choice(vec![attr(user(name)), literal("z")]);
+            assert_eq!(of(before), never_reached, "{name}");
+            // So many times is so many times, and an alternative after one
+            // that requires a byte is reached.
+            assert_eq!(of(twice(attr(user(name)))), [], "{name}");
+            assert_eq!(
+                of(choice(vec![literal("z"), attr(user(name))])),
+                [],
+                "{name}"
+            );
+        }
+    }
 }

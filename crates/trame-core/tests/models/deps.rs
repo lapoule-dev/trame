@@ -1,7 +1,5 @@
 //! What each type of a library depends on, on models built by hand.
 
-use std::thread;
-
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
@@ -12,6 +10,9 @@ use trame_core::model::{
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
 use trame_testing::model::expr;
+use trame_testing::threads::on_a_stack_of;
+
+use crate::written::{attr, path, structure as user, value};
 
 fn ty(id: &str) -> Type {
     Type {
@@ -31,38 +32,11 @@ fn holding(mut ty: Type, enums: &[&str]) -> Type {
     ty
 }
 
-fn path(written: &str) -> Vec<String> {
-    written.split("::").map(str::to_string).collect()
-}
-
-fn attr(what: What) -> Attr {
-    Attr::new(what)
-}
-
-fn user(name: &str) -> Attr {
-    attr(What::User {
-        path: path(name),
-        args: Vec::new(),
-    })
-}
-
 /// A field whose only expression is this condition.
 fn when(cond: &str) -> Attr {
     Attr {
         cond: Some(expr(cond)),
         ..attr(What::Bytes)
-    }
-}
-
-fn value(id: &str, text: &str) -> Instance {
-    Instance {
-        id: id.into(),
-        body: InstanceBody::Value {
-            value: expr(text),
-            enum_name: None,
-            cond: None,
-            evidence: None,
-        },
     }
 }
 
@@ -400,11 +374,7 @@ fn text_held_in_text_is_walked_without_recursion() {
         let library = Library::alone(root);
         let tree = Tree::new(&library);
         // Far less stack than a call for each text would take.
-        let found = thread::scope(|scope| {
-            let thread = thread::Builder::new().stack_size(128 * 1024);
-            let walk = || Deps::of(&tree).refs(0).len();
-            thread.spawn_scoped(scope, walk).unwrap().join().unwrap()
-        });
+        let found = on_a_stack_of(128 << 10, || Deps::of(&tree).refs(0).len());
         assert_eq!(found, 1, "{kinds:?}");
     }
 }
@@ -740,6 +710,5 @@ fn a_long_chain_of_types_is_walked_without_recursion() {
         assert_eq!(deps.component(0), LONG);
         assert_eq!(deps.reachable(0).len(), LONG);
     };
-    let thread = thread::Builder::new().stack_size(128 * 1024);
-    thread.spawn(walk).unwrap().join().unwrap();
+    on_a_stack_of(128 << 10, walk);
 }

@@ -4,8 +4,8 @@ use super::*;
 mod decode;
 mod limits;
 mod tried;
-use crate::expr::{BinOp, Env, EvalError, Expr, Value, eval};
 use crate::prim::Prim;
+use trame_testing::threads::on_an_ordinary_stack;
 
 const A: u32 = 0;
 const B: u32 = 1;
@@ -106,94 +106,279 @@ fn digit() -> ByteSet {
     ByteSet::span(b'0', b'9')
 }
 
+/// Where each operation stops in its bytes, or that it does not match them.
 #[test]
-fn a_sequence_matches_each_part_in_turn() {
-    let plan = one(seq([lit(b"ab"), byte(digit()), lit(b"c")]));
-    assert_eq!(stop(&plan, b"ab7c"), Some(4));
-    assert_eq!(stop(&plan, b"ab7cx"), Some(4));
-    assert_eq!(stop(&plan, b"ab7"), None);
-    assert_eq!(stop(&plan, b"abxc"), None);
-    assert_eq!(stop(&one(seq([])), b""), Some(0));
+fn an_operation_matches_from_where_it_stands_to_where_it_stops() {
+    let of = |min| Op::Run { set: digit(), min };
+    let digits = || bytes(digit());
+    let a = || lit(b"a");
+    let long = || lit(b"abcdefghijk");
+    let abc = || seq([lit(b"ab"), byte(digit()), lit(b"c")]);
+    let sized = |prim: Prim| seq([keep(prim, 0), skip(slot(0))]);
+    let words = || [keep(Prim::U8, 0), times(slot(0), prim(Prim::U16Be)), end()];
+    let of_view = |body: Op| sub(2, body);
+    let few = |number: Num| {
+        let ways = [
+            case(1, lit(b"one")),
+            cases(2, 9, lit(b"few")),
+            cases(0, 255, lit(b"any")),
+        ];
+        seq([keep(Prim::U8, 0), switch_or(number, ways, lit(b"never"))])
+    };
+    let is_a = || case(i64::from(b'a'), a());
+    let table: [(Op, &[u8], Option<usize>); 84] = [
+        (abc(), b"ab7c", Some(4)),
+        (abc(), b"ab7cx", Some(4)),
+        (abc(), b"ab7", None),
+        (abc(), b"abxc", None),
+        (seq([]), b"", Some(0)),
+        (choice([]), b"", None),
+        // Bytes, and runs of them, stop at the end of the view.
+        (byte(digit()), b"5", Some(1)),
+        (byte(digit()), b"", None),
+        (byte(digit()), b"a", None),
+        (digits(), b"123", Some(3)),
+        (digits(), b"", Some(0)),
+        (bytes1(digit()), b"", None),
+        (of(3), b"12a", None),
+        (of(3), b"123a", Some(3)),
+        (lit(b""), b"", Some(0)),
+        (long(), b"abcdefghijk", Some(11)),
+        (long(), b"abcdefghijK", None),
+        (long(), b"abcdefghij", None),
+        // A body that matches without moving ends a repetition and counts
+        // for nothing.
+        (many(digits()), b"12a", Some(2)),
+        (many(digits()), b"a", Some(0)),
+        (many1(digits()), b"a", None),
+        (many(seq([])), b"aaa", Some(0)),
+        (many1(seq([])), b"aaa", None),
+        (seq([many(bytes(ByteSet::of(b"a"))), end()]), b"aab", None),
+        // As many rounds as are said, of what a file says too.
+        (seq(words()), &[0], Some(1)),
+        (seq(words()), &[2, 0, 1, 0, 2], Some(5)),
+        (seq(words()), &[2, 0, 1, 0], None),
+        (seq(words()), &[1, 0, 1, 0, 2], None),
+        (times(3, a()), b"aaa", Some(3)),
+        (times(4, a()), b"aaa", None),
+        (times(0, a()), b"aaa", Some(0)),
+        (times(-1, a()), b"aaa", None),
+        // More than there are bytes cannot match, and are not tried.
+        (times(i64::MAX, a()), b"aaa", None),
+        // They may read nothing, more of them than bytes. One that fails is
+        // a failure all the same, and so is a count below zero.
+        (times(1, seq([])), b"aaa", Some(0)),
+        (times(9, seq([])), b"", Some(0)),
+        (times(4, seq([check(0)])), b"aaa", None),
+        (times(-1, seq([])), b"aaa", None),
+        (times(i64::MIN, seq([])), b"aaa", None),
+        // A length that is read. One below zero never matches.
+        (sized(Prim::U16Le), &[3, 0, 7, 8, 9], Some(5)),
+        (sized(Prim::U16Le), &[4, 0, 7, 8, 9], None),
+        (sized(Prim::U16Le), &[3], None),
+        (sized(Prim::S8), &[1, 0, 0], Some(2)),
+        (sized(Prim::S8), &[0xff, 0, 0], None),
+        (skip(0), b"", Some(0)),
+        (skip(1), b"", None),
+        (skip(i64::MIN), b"abc", None),
+        // A view bounds its body, and must be used up.
+        (sub(3, lit(b"abc")), b"ab", None),
+        (sub(3, lit(b"ab")), b"abc", None),
+        (sub(2, lit(b"ab")), b"abc", Some(2)),
+        (of_view(prim(Prim::U32Le)), b"abcdef", None),
+        (of_view(lit(b"abc")), b"abcdef", None),
+        (of_view(byte(ByteSet::of(b"c"))), b"abc", None),
+        // Inside, what is left and what can be peeked are those of the view.
+        (
+            of_view(seq([check(Num::Left.is(2)), skip(Num::Left)])),
+            b"abc",
+            Some(2),
+        ),
+        (
+            of_view(seq([check(peek(2).is(-1)), skip(2)])),
+            b"abc",
+            Some(2),
+        ),
+        // The first case that holds the number, and no other.
+        (few(slot(0)), b"\x01one", Some(4)),
+        (few(slot(0)), b"\x02few", Some(4)),
+        (few(slot(0)), b"\x09few", Some(4)),
+        (few(slot(0)), b"\x0aany", Some(4)),
+        (few(slot(0)), b"\x01few", None),
+        (few(slot(0) + 256), b"\x01never", Some(6)),
+        (switch(peek(0), [is_a()]), b"a", Some(1)),
+        (switch(peek(0), [is_a()]), b"b", None),
+        (switch_or(peek(0), [is_a()], lit(b"z")), b"z", Some(1)),
+        (
+            switch(i64::MIN, [cases(i64::MIN, i64::MAX, a())]),
+            b"a",
+            Some(1),
+        ),
+        (
+            switch(5, [cases(-3, 4, a()), cases(6, i64::MAX, a())]),
+            b"a",
+            None,
+        ),
+        // Where the plan stands.
+        (seq([lit(b"ab"), check(Num::Pos.is(2))]), b"abc", Some(2)),
+        (seq([lit(b"ab"), check(Num::Left.is(1))]), b"abc", Some(2)),
+        (
+            seq([lit(b"ab"), check(peek(0).is(i64::from(b'c')))]),
+            b"abc",
+            Some(2),
+        ),
+        (check(peek(1).is(i64::from(b'b'))), b"ab", Some(0)),
+        (check(peek(2).is(-1)), b"ab", Some(0)),
+        (check(peek(u32::MAX).is(-1)), b"ab", Some(0)),
+        (check(peek(0).is(0xff)), &[0xff], Some(0)),
+        // Any number but zero holds.
+        (check(-5), b"", Some(0)),
+        (check(0), b"", None),
+        // A look ahead does not move, and slots are not put back: it can
+        // measure. Nor are they by a choice.
+        (ahead(a()), b"a", Some(0)),
+        (not(a()), b"b", Some(0)),
+        (not(a()), b"a", None),
+        (also(lit(b"ab")), b"ab", Some(0)),
+        (also(lit(b"ab")), b"ac", None),
+        (sub(1, also(skip(2))), b"ab", None),
+        (
+            seq([ahead(seq([digits(), set(0, Num::Pos)])), skip(slot(0))]),
+            b"123",
+            Some(3),
+        ),
+        (
+            seq([choice([seq([set(0, 2), fail()]), seq([])]), skip(slot(0))]),
+            b"ab",
+            Some(2),
+        ),
+        (seq([many(seq([a(), lit(b",")])), end()]), b"a,a,", Some(4)),
+        (seq([many(seq([a(), lit(b",")])), end()]), b"a,a", None),
+    ];
+    for (op, input, end) in table {
+        assert_eq!(stop(&one(op.clone()), input), end, "{op:?} on {input:?}");
+    }
 }
 
+/// The fields that are found, or that nothing is: what failed leaves none.
 #[test]
-fn a_choice_takes_the_first_match_and_forgets_failed_tries() {
-    let plan = one(choice([
-        seq([field(A, lit(b"a")), lit(b"1")]),
-        seq([field(B, lit(b"a")), lit(b"2")]),
-        lit(b"a"),
-    ]));
-    assert_eq!(spans(&plan, b"a1"), [(A, 0, 1)]);
-    assert_eq!(spans(&plan, b"a2"), [(B, 0, 1)]);
-    assert_eq!(spans(&plan, b"a3"), []);
-    assert_eq!(stop(&plan, b"a3"), Some(1));
-    assert_eq!(stop(&plan, b"b"), None);
-    assert_eq!(stop(&one(choice([])), b""), None);
-}
-
-#[test]
-fn many_repeats_while_the_body_matches_and_moves() {
+fn a_field_is_kept_when_what_holds_it_matches() {
+    let a = || field(A, lit(b"a"));
+    let ways = || {
+        let second = seq([field(B, lit(b"a")), lit(b"2")]);
+        choice([seq([a(), lit(b"1")]), second, lit(b"a")])
+    };
     let pair = || seq([field(A, byte(digit())), lit(b",")]);
-    let plan = one(many(pair()));
-    assert_eq!(spans(&plan, b"1,2,3"), [(A, 0, 1), (A, 2, 3)]);
-    assert_eq!(stop(&plan, b"1,2,3"), Some(4));
-    assert_eq!(stop(&plan, b"x"), Some(0));
-    let plan = one(Op::Many {
+    let two = || Op::Many {
         min: 2,
         body: Box::new(pair()),
-    });
-    assert_eq!(stop(&plan, b"1,2,"), Some(4));
-    assert_eq!(stop(&plan, b"1,2"), None);
-    // A body that matches without moving ends the loop and counts for nothing.
-    assert_eq!(stop(&one(many(bytes(digit()))), b"12a"), Some(2));
-    assert_eq!(stop(&one(many(bytes(digit()))), b"a"), Some(0));
-    assert_eq!(stop(&one(many1(bytes(digit()))), b"a"), None);
-    assert_eq!(spans(&one(many(field(A, bytes(digit())))), b"a"), []);
+    };
+    let words = times(slot(0), field(A, prim(Prim::U16Be)));
+    let inner = seq([field(A, bytes(digit())), end()]);
+    let twice = || seq([also(field(A, lit(b"ab"))), field(B, lit(b"a"))]);
+    let caught = |first: Op| choice([seq([first, lit(b"ab")]), field(B, lit(b"a"))]);
+    let boxed = seq([also(seq([field(A, skip(1)), set(0, 1)])), skip(slot(0))]);
+    let measured = seq([keep(Prim::U8, 0), field(A, skip(slot(0)))]);
+    type Found<'a> = Option<&'a [(u32, u64, u64)]>;
+    let table: [(Op, &[u8], Found); 26] = [
+        (ways(), b"a1", Some(&[(A, 0, 1)])),
+        (ways(), b"a2", Some(&[(B, 0, 1)])),
+        (ways(), b"a3", Some(&[])),
+        (ways(), b"b", None),
+        (many(pair()), b"1,2,3", Some(&[(A, 0, 1), (A, 2, 3)])),
+        (many(pair()), b"x", Some(&[])),
+        (two(), b"1,2,", Some(&[(A, 0, 1), (A, 2, 3)])),
+        (two(), b"1,2", None),
+        (many(field(A, bytes(digit()))), b"a", Some(&[])),
+        (
+            seq([keep(Prim::U8, 0), words]),
+            &[2, 0, 1, 0, 2],
+            Some(&[(A, 1, 3), (A, 3, 5)]),
+        ),
+        (times(3, field(A, end())), b"", Some(&[(A, 0, 0); 3])),
+        (
+            times(3, measured),
+            b"\x01x\0\x02xy",
+            Some(&[(A, 1, 2), (A, 3, 3), (A, 4, 6)]),
+        ),
+        (
+            times(3, field(A, bytes(digit()))),
+            b"77",
+            Some(&[(A, 0, 2), (A, 2, 2), (A, 2, 2)]),
+        ),
+        (
+            seq([sub(3, inner), field(B, bytes(digit()))]),
+            b"12345",
+            Some(&[(A, 0, 3), (B, 3, 5)]),
+        ),
+        // Looking ahead leaves no field, whether it is to match or not.
+        (
+            seq([ahead(field(A, lit(b"ab"))), field(B, lit(b"a"))]),
+            b"ab",
+            Some(&[(B, 0, 1)]),
+        ),
+        (seq([ahead(a()), ahead(lit(b"ab"))]), b"ac", None),
+        (
+            seq([not(seq([a(), lit(b"b")])), field(B, lit(b"a"))]),
+            b"ac",
+            Some(&[(B, 0, 1)]),
+        ),
+        (seq([not(seq([a(), lit(b"b")])), a()]), b"ab", None),
+        // Reading again keeps them, and what catches a later failure
+        // forgets them like any other.
+        (twice(), b"ab", Some(&[(A, 0, 2), (B, 0, 1)])),
+        (twice(), b"ac", None),
+        (caught(also(a())), b"ab", Some(&[(A, 0, 1)])),
+        (caught(also(a())), b"ac", Some(&[(B, 0, 1)])),
+        // It reads within its view, and slots it sets stay set.
+        (
+            seq([sub(1, boxed), field(B, skip(1))]),
+            b"ab",
+            Some(&[(A, 0, 1), (B, 1, 2)]),
+        ),
+        // A round made of it alone does not move: the rounds end, without
+        // it. So it is of a round that reads somewhere else.
+        (
+            seq([many(also(field(A, skip(1)))), field(B, skip(1))]),
+            b"a",
+            Some(&[(B, 0, 1)]),
+        ),
+        (
+            seq([many(at(0, 1, field(A, skip(1)))), field(B, skip(1))]),
+            b"a",
+            Some(&[(B, 0, 1)]),
+        ),
+        // Those that hold others come first.
+        (
+            field(
+                A,
+                seq([lit(b"("), field(B, bytes(digit())), field(B, lit(b")"))]),
+            ),
+            b"(12)",
+            Some(&[(A, 0, 4), (B, 1, 3), (B, 3, 4)]),
+        ),
+    ];
+    for (op, input, found) in table {
+        let parsed = run(&one(op.clone()), input).unwrap();
+        let spans = parsed.map(|parsed| {
+            let spans = parsed.spans.iter();
+            spans
+                .map(|span| (span.field, span.start, span.end))
+                .collect()
+        });
+        let found = found.map(<[_]>::to_vec);
+        assert_eq!(spans, found, "{op:?} on {input:?}");
+    }
 }
 
 #[test]
-fn times_repeats_an_exact_number_of_rounds() {
-    let plan = one(seq([
-        keep(Prim::U8, 0),
-        times(slot(0), field(A, prim(Prim::U16Be))),
-        end(),
-    ]));
-    assert_eq!(spans(&plan, &[2, 0, 1, 0, 2]), [(A, 1, 3), (A, 3, 5)]);
-    assert_eq!(stop(&plan, &[0]), Some(1));
-    assert_eq!(stop(&plan, &[2, 0, 1, 0]), None);
-    assert_eq!(stop(&plan, &[1, 0, 1, 0, 2]), None);
-    // More rounds than bytes left cannot match, and are not tried.
-    assert_eq!(stop(&one(times(num(i64::MAX), lit(b"a"))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(-1), lit(b"a"))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(3), lit(b"a"))), b"aaa"), Some(3));
-    assert_eq!(stop(&one(times(num(4), lit(b"a"))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(0), lit(b"a"))), b"aaa"), Some(0));
-}
-
-#[test]
-fn a_counted_round_may_read_nothing() {
-    let a = ByteSet::of(b"a");
-    assert_eq!(stop(&one(times(num(1), seq([]))), b"aaa"), Some(0));
-    // More rounds than bytes, all of them empty or some.
-    assert_eq!(stop(&one(times(num(9), seq([]))), b""), Some(0));
-    assert_eq!(spans(&one(times(3, field(A, end()))), b""), [(A, 0, 0); 3]);
-    let sized = times(3, seq([keep(Prim::U8, 0), field(A, skip(slot(0)))]));
-    let found = spans(&one(sized), b"\x01x\0\x02xy");
-    assert_eq!(found, [(A, 1, 2), (A, 3, 3), (A, 4, 6)]);
-    assert_eq!(
-        spans(&one(times(5, field(A, bytes(a)))), b"aab")[0],
-        (A, 0, 2)
-    );
-    // A round that fails is a failure all the same, and so is a count that
-    // is negative.
-    assert_eq!(stop(&one(times(num(4), seq([check(0)]))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(-1), seq([]))), b"aaa"), None);
-    assert_eq!(stop(&one(times(num(i64::MIN), seq([]))), b"aaa"), None);
-    // A huge count ends at the bound on steps, not before.
-    let huge = one(times(num(i64::MAX), field(A, seq([]))));
+fn a_count_is_paid_for_or_refused_before_its_rounds() {
+    // A huge count of rounds that read nothing ends at the bound on steps,
+    // not before.
+    let huge = one(times(i64::MAX, field(A, seq([]))));
     let most = most_steps(3);
     assert_eq!(run(&huge, b"aaa"), Err(Error::TooManySteps { most }));
-    let counted = one(times(num(100), seq([])));
+    let counted = one(times(100, seq([])));
     assert_eq!(steps(&counted, b""), 101);
     assert_eq!(run_bounded(&counted, b"", 101).0.unwrap().unwrap().end, 0);
     let gave_up = Err(Error::TooManySteps { most: 100 });
@@ -206,10 +391,6 @@ fn a_counted_round_may_read_nothing() {
         assert_eq!(steps(&calls(count), b"aaa"), 1);
     }
     assert_eq!(steps(&calls(3), b"aaa"), 7);
-    // With no count, every round moves or ends the repetition.
-    assert_eq!(stop(&one(many(seq([]))), b"aaa"), Some(0));
-    assert_eq!(stop(&one(many1(seq([]))), b"aaa"), None);
-    assert_eq!(stop(&one(seq([many(bytes(a)), end()])), b"aab"), None);
 }
 
 #[test]
@@ -350,84 +531,6 @@ fn counted_repetitions_come_in_the_order_they_are_written() {
 }
 
 #[test]
-fn bytes_and_runs_stop_at_the_end_of_the_view() {
-    assert_eq!(stop(&one(byte(digit())), b"5"), Some(1));
-    assert_eq!(stop(&one(byte(digit())), b""), None);
-    assert_eq!(stop(&one(byte(digit())), b"a"), None);
-    assert_eq!(stop(&one(bytes(digit())), b"123"), Some(3));
-    assert_eq!(stop(&one(bytes(digit())), b""), Some(0));
-    assert_eq!(stop(&one(bytes1(digit())), b""), None);
-    assert_eq!(
-        stop(
-            &one(Op::Run {
-                set: digit(),
-                min: 3
-            }),
-            b"12a"
-        ),
-        None
-    );
-    assert_eq!(
-        stop(
-            &one(Op::Run {
-                set: digit(),
-                min: 3
-            }),
-            b"123a"
-        ),
-        Some(3)
-    );
-    assert_eq!(stop(&one(lit(b"")), b""), Some(0));
-    assert_eq!(stop(&one(lit(b"abcdefghijk")), b"abcdefghijk"), Some(11));
-    assert_eq!(stop(&one(lit(b"abcdefghijk")), b"abcdefghijK"), None);
-    assert_eq!(stop(&one(lit(b"abcdefghijk")), b"abcdefghij"), None);
-}
-
-#[test]
-fn a_primitive_feeds_the_length_of_what_follows() {
-    let plan = one(seq([keep(Prim::U16Le, 0), field(A, skip(slot(0))), end()]));
-    assert_eq!(spans(&plan, &[3, 0, 7, 8, 9]), [(A, 2, 5)]);
-    assert_eq!(stop(&plan, &[4, 0, 7, 8, 9]), None);
-    assert_eq!(stop(&plan, &[3]), None);
-    // A signed primitive can give a negative length, which never matches.
-    let plan = one(seq([keep(Prim::S8, 0), skip(slot(0))]));
-    assert_eq!(stop(&plan, &[0xff, 0, 0]), None);
-    assert_eq!(stop(&plan, &[1, 0, 0]), Some(2));
-    assert_eq!(stop(&one(skip(num(0))), b""), Some(0));
-    assert_eq!(stop(&one(skip(num(1))), b""), None);
-    assert_eq!(stop(&one(skip(num(i64::MIN))), b"abc"), None);
-}
-
-#[test]
-fn a_sub_view_bounds_its_body_and_must_be_used_up() {
-    let plan = one(seq([
-        sub(num(3), seq([field(A, bytes(digit())), end()])),
-        field(B, bytes(digit())),
-    ]));
-    assert_eq!(spans(&plan, b"12345"), [(A, 0, 3), (B, 3, 5)]);
-    assert_eq!(stop(&plan, b"12"), None);
-    // The body stops short of its view: no match.
-    assert_eq!(stop(&one(sub(num(3), lit(b"ab"))), b"abc"), None);
-    assert_eq!(stop(&one(sub(num(2), lit(b"ab"))), b"abc"), Some(2));
-    // Inside, what is left and what can be peeked are those of the view.
-    let plan = one(sub(
-        num(2),
-        seq([
-            check(Num::Left.is(2)),
-            check(peek(2).is(-1)),
-            skip(Num::Left),
-        ]),
-    ));
-    assert_eq!(stop(&plan, b"abc"), Some(2));
-    assert_eq!(stop(&one(sub(num(2), prim(Prim::U32Le))), b"abcdef"), None);
-    assert_eq!(stop(&one(sub(num(2), lit(b"abc"))), b"abcdef"), None);
-    assert_eq!(
-        stop(&one(sub(num(2), byte(ByteSet::of(b"c")))), b"abc"),
-        None
-    );
-}
-
-#[test]
 fn nothing_reads_or_moves_past_its_view() {
     // In a view of two bytes, each of these would match if it saw the input
     // that follows the view. It must fail instead, and the next try, which
@@ -459,196 +562,6 @@ fn nothing_reads_or_moves_past_its_view() {
             );
         }
     }
-}
-
-#[test]
-fn a_switch_takes_the_first_case_that_holds_the_number() {
-    let plan = one(seq([
-        keep(Prim::U8, 0),
-        switch_or(
-            slot(0),
-            [
-                case(1, lit(b"one")),
-                cases(2, 9, lit(b"few")),
-                cases(0, 255, lit(b"any")),
-            ],
-            lit(b"never"),
-        ),
-    ]));
-    assert_eq!(stop(&plan, b"\x01one"), Some(4));
-    assert_eq!(stop(&plan, b"\x02few"), Some(4));
-    assert_eq!(stop(&plan, b"\x09few"), Some(4));
-    assert_eq!(stop(&plan, b"\x0aany"), Some(4));
-    assert_eq!(stop(&plan, b"\x01few"), None);
-    let plan = one(switch(peek(0), [case(i64::from(b'a'), lit(b"a"))]));
-    assert_eq!(stop(&plan, b"a"), Some(1));
-    assert_eq!(stop(&plan, b"b"), None);
-    let plan = one(switch_or(
-        peek(0),
-        [case(i64::from(b'a'), lit(b"a"))],
-        lit(b"z"),
-    ));
-    assert_eq!(stop(&plan, b"z"), Some(1));
-    let plan = one(switch(
-        num(i64::MIN),
-        [cases(i64::MIN, i64::MAX, lit(b"a"))],
-    ));
-    assert_eq!(stop(&plan, b"a"), Some(1));
-    let plan = one(switch(
-        num(5),
-        [cases(-3, 4, lit(b"a")), cases(6, i64::MAX, lit(b"a"))],
-    ));
-    assert_eq!(stop(&plan, b"a"), None);
-}
-
-#[test]
-fn looking_ahead_does_not_move_and_leaves_no_span() {
-    let plan = one(seq([ahead(field(A, lit(b"ab"))), field(B, lit(b"a"))]));
-    assert_eq!(spans(&plan, b"ab"), [(B, 0, 1)]);
-    assert_eq!(stop(&plan, b"ac"), None);
-    let plan = one(seq([
-        not(seq([field(A, lit(b"a")), lit(b"b")])),
-        field(B, lit(b"a")),
-    ]));
-    assert_eq!(spans(&plan, b"ac"), [(B, 0, 1)]);
-    assert_eq!(stop(&plan, b"ab"), None);
-    // Slots are not put back: a look ahead can measure.
-    let plan = one(seq([
-        ahead(seq([bytes(digit()), set(0, Num::Pos)])),
-        skip(slot(0)),
-        end(),
-    ]));
-    assert_eq!(stop(&plan, b"123"), Some(3));
-    let plan = one(seq([
-        choice([seq([set(0, 2), fail()]), seq([])]),
-        skip(slot(0)),
-        end(),
-    ]));
-    assert_eq!(stop(&plan, b"ab"), Some(2));
-}
-
-#[test]
-fn numbers_wrap_and_compare_as_signed() {
-    let holds = |value: Num| stop(&one(check(value)), b"") == Some(0);
-    assert!(holds((num(i64::MAX) + 1).is(i64::MIN)));
-    assert!(holds((num(i64::MIN) - 1).is(i64::MAX)));
-    assert!(holds((num(i64::MAX) * 2).is(-2)));
-    assert!(holds((num(0b1100) & 0b1010).is(0b1000)));
-    assert!(holds((num(0b1100) | 0b1010).is(0b1110)));
-    assert!(holds((num(0b1100) ^ 0b1010).is(0b0110)));
-    assert!(holds((num(1) << 4).is(16)));
-    assert!(holds((num(1) << 64).is(1)));
-    assert!(holds((num(1) << 65).is(2)));
-    assert!(holds((num(-16) >> 2).is(-4)));
-    assert!(holds((num(-16) >> 66).is(-4)));
-    assert!(holds(num(-1).below(0)));
-    assert!(!holds(num(0).below(0)));
-    assert!(holds(num(0).at_most(0)));
-    assert!(holds(num(1).above(0)));
-    assert!(!holds(num(0).above(0)));
-    assert!(holds(num(0).at_least(0)));
-    assert!(!holds(num(-1).at_least(0)));
-    assert!(holds(num(1).is_not(2)));
-    assert!(!holds(num(2).is_not(2)));
-    assert!(!holds(num(0)));
-    assert!(holds(num(-5)));
-}
-
-/// Numbers where a division goes wrong first.
-const EDGES: [i64; 14] = [
-    0,
-    1,
-    -1,
-    2,
-    -2,
-    3,
-    -3,
-    7,
-    -7,
-    1 << 32,
-    i64::MIN,
-    i64::MIN + 1,
-    i64::MAX,
-    i64::MAX - 1,
-];
-
-#[test]
-fn a_plan_divides_as_the_expression_language_does() {
-    struct Nothing;
-    impl Env for Nothing {
-        fn name(&self, name: &str) -> Result<Value, EvalError> {
-            Err(EvalError::UnknownName(name.into()))
-        }
-    }
-    let exact = |op, a: i64, b: i64| {
-        let int = |value: i64| Box::new(Expr::Int(value.into()));
-        match eval(&Expr::Binary(op, int(a), int(b)), &Nothing) {
-            // Its numbers are wider: the one result that does not fit,
-            // the lowest number by -1, wraps.
-            Ok(Value::Int(value)) => value as i64,
-            other => panic!("{a} {op:?} {b}: {other:?}"),
-        }
-    };
-    for a in EDGES {
-        // By zero the language fails; a number of a plan never does.
-        assert_eq!(
-            (NumOp::Div.apply(a, 0), NumOp::Rem.apply(a, 0)),
-            (0, 0),
-            "{a}"
-        );
-        for b in EDGES.into_iter().filter(|&b| b != 0) {
-            assert_eq!(NumOp::Div.apply(a, b), exact(BinOp::Div, a, b), "{a} / {b}");
-            assert_eq!(NumOp::Rem.apply(a, b), exact(BinOp::Rem, a, b), "{a} % {b}");
-        }
-    }
-    assert_eq!(NumOp::Div.apply(i64::MIN, -1), i64::MIN);
-    assert_eq!(NumOp::Rem.apply(i64::MIN, -1), 0);
-    let holds = |value: Num| stop(&one(check(value)), b"") == Some(0);
-    assert!(holds((num(-7) / 2).is(-4)));
-    assert!(holds((num(-7) % 2).is(1)));
-    assert!(holds((num(7) % -2).is(-1)));
-}
-
-#[test]
-fn position_and_peek_are_read_where_the_plan_stands() {
-    let plan = one(seq([
-        lit(b"ab"),
-        check(Num::Pos.is(2)),
-        check(Num::Left.is(1)),
-        check(peek(0).is(i64::from(b'c'))),
-    ]));
-    assert_eq!(stop(&plan, b"abc"), Some(2));
-    let plan = one(seq([
-        check(peek(1).is(i64::from(b'b'))),
-        check(peek(2).is(-1)),
-        check(peek(u32::MAX).is(-1)),
-    ]));
-    assert_eq!(stop(&plan, b"ab"), Some(0));
-    assert_eq!(stop(&one(check(peek(0).is(0xff))), &[0xff]), Some(0));
-}
-
-#[test]
-fn reading_again_does_not_move_and_keeps_its_spans() {
-    let plan = one(seq([also(field(A, lit(b"ab"))), field(B, lit(b"a"))]));
-    assert_eq!(spans(&plan, b"ab"), [(A, 0, 2), (B, 0, 1)]);
-    assert_eq!(stop(&plan, b"ab"), Some(1));
-    // The body must match.
-    assert_eq!(stop(&plan, b"ac"), None);
-    // What catches a later failure forgets these spans like any other.
-    let plan = one(choice([
-        seq([also(field(A, lit(b"a"))), lit(b"ab")]),
-        field(B, lit(b"a")),
-    ]));
-    assert_eq!(spans(&plan, b"ab"), [(A, 0, 1)]);
-    assert_eq!(spans(&plan, b"ac"), [(B, 0, 1)]);
-    // It reads within its view, and slots it sets stay set.
-    let boxed = seq([also(seq([field(A, skip(1)), set(0, 1)])), skip(slot(0))]);
-    let plan = one(seq([sub(num(1), boxed), field(B, skip(1))]));
-    assert_eq!(spans(&plan, b"ab"), [(A, 0, 1), (B, 1, 2)]);
-    assert_eq!(stop(&one(sub(num(1), also(skip(2)))), b"ab"), None);
-    // A round made of it alone does not move: the rounds end, without it.
-    let plan = one(seq([many(also(field(A, skip(1)))), field(B, skip(1))]));
-    assert_eq!(spans(&plan, b"a"), [(B, 0, 1)]);
 }
 
 #[test]
@@ -1078,15 +991,6 @@ fn a_bare_plan_matches_the_same_and_records_nothing() {
 }
 
 #[test]
-fn spans_come_parents_first() {
-    let plan = one(field(
-        A,
-        seq([lit(b"("), field(B, bytes(digit())), field(B, lit(b")"))]),
-    ));
-    assert_eq!(spans(&plan, b"(12)"), [(A, 0, 4), (B, 1, 3), (B, 3, 4)]);
-}
-
-#[test]
 fn a_call_passes_arguments_and_starts_the_other_slots_at_zero() {
     // Rule 1 matches `n` digits then calls itself with `n - 1`.
     let plan = rules(vec![
@@ -1111,30 +1015,23 @@ fn a_call_passes_arguments_and_starts_the_other_slots_at_zero() {
     assert_eq!(stop(&plan, b"1234"), None);
 }
 
+/// Rule 1, with `slots` slots, calls itself `calls` more times. Its call is
+/// the third operation down (choice, seq, call), so each call adds three to
+/// the depth, and the call in rule 0 stands at depth 1.
+fn nest(slots: usize, calls: i64) -> Plan {
+    let again = seq([check(slot(0).above(0)), call(1, [slot(0) - 1])]);
+    let body = choice([again, seq([])]);
+    rules(vec![(0, 0, call(1, [num(calls)])), (1, slots, body)])
+}
+
 #[test]
 fn nesting_too_deep_at_run_time_is_an_error() {
-    // Rule 1 calls itself `n` more times. Its call is the third operation
-    // down (choice, seq, call), so each call adds three to the depth, and
-    // the call in rule 0 stands at depth 1.
-    let nest = |calls: i64| {
-        rules(vec![
-            (0, 0, call(1, [num(calls)])),
-            (
-                1,
-                1,
-                choice([
-                    seq([check(slot(0).above(0)), call(1, [slot(0) - 1])]),
-                    seq([]),
-                ]),
-            ),
-        ])
-    };
-    assert_eq!(nest(0).rules[1].body.nesting(), 3);
+    assert_eq!(nest(1, 0).rules[1].body.nesting(), 3);
     // A call at depth d is allowed while d + 3 stays within the bound, and
     // the calls stand at depths 1, 4, 7, ...
     let deepest = (MAX_DEPTH as i64 - 3 - 1) / 3;
-    assert_eq!(stop(&nest(deepest), b""), Some(0));
-    assert_eq!(run(&nest(deepest + 1), b""), Err(Error::TooDeep));
+    assert_eq!(stop(&nest(1, deepest), b""), Some(0));
+    assert_eq!(run(&nest(1, deepest + 1), b""), Err(Error::TooDeep));
     // A rule that calls itself without moving never ends by itself.
     assert_eq!(run(&one(call(0, [])), b"abc"), Err(Error::TooDeep));
     assert_eq!(
@@ -1142,26 +1039,16 @@ fn nesting_too_deep_at_run_time_is_an_error() {
         "operations nested more than 1024 deep"
     );
     // The error is not a failure: nothing that catches failures hides it.
-    let forever = || (0, 0, call(1, []));
-    assert_eq!(
-        run(
-            &rules(vec![(0, 0, choice([call(1, []), seq([])])), forever()]),
-            b""
-        ),
-        Err(Error::TooDeep)
-    );
-    assert_eq!(
-        run(&rules(vec![(0, 0, not(call(1, []))), forever()]), b""),
-        Err(Error::TooDeep)
-    );
-    assert_eq!(
-        run(&rules(vec![(0, 0, many(call(1, []))), forever()]), b""),
-        Err(Error::TooDeep)
-    );
-    assert_eq!(
-        run(&rules(vec![(0, 0, ahead(call(1, []))), forever()]), b""),
-        Err(Error::TooDeep)
-    );
+    let forever = || call(1, []);
+    for catcher in [
+        choice([forever(), seq([])]),
+        not(forever()),
+        many(forever()),
+        ahead(forever()),
+    ] {
+        let plan = rules(vec![(0, 0, catcher), (0, 0, forever())]);
+        assert_eq!(run(&plan, b""), Err(Error::TooDeep), "{plan:?}");
+    }
 }
 
 #[test]
@@ -1194,102 +1081,79 @@ fn a_call_is_refused_for_the_depth_its_rule_could_reach() {
 
 #[test]
 fn a_plan_that_points_nowhere_is_refused() {
-    let refused = |plan: Plan| match run(&plan, b"") {
-        Err(Error::Plan(error)) => error.to_string(),
-        other => panic!("accepted: {other:?}"),
-    };
-    assert_eq!(
-        refused(Plan {
-            rules: Vec::new(),
-            fields: Vec::new()
-        }),
-        "rule 0: a plan needs at least one rule"
-    );
-    assert_eq!(
-        refused(rules(vec![(1, 1, seq([]))])),
-        "rule 0: the first rule takes no argument"
-    );
-    assert_eq!(
-        refused(rules(vec![(0, MAX_SLOTS + 1, seq([]))])),
-        "rule 0: 257 slots, at most 256"
-    );
-    let full = rules(vec![(0, MAX_SLOTS, set(MAX_SLOTS - 1, 7))]);
-    assert_eq!(stop(&full, b""), Some(0));
-    assert_eq!(
-        refused(rules(vec![(0, 0, seq([])), (2, 1, seq([]))])),
-        "rule 1: more parameters than slots"
-    );
-    assert_eq!(refused(one(set(4, 0))), "rule 0: slot 4 of 4");
-    assert_eq!(refused(one(keep(Prim::U8, 4))), "rule 0: slot 4 of 4");
-    assert_eq!(refused(one(skip(slot(4)))), "rule 0: slot 4 of 4");
-    assert_eq!(refused(one(at(slot(4), 0, seq([])))), "rule 0: slot 4 of 4");
-    assert_eq!(refused(one(at(0, slot(5), seq([])))), "rule 0: slot 5 of 4");
-    assert_eq!(refused(one(at(0, 0, set(6, 0)))), "rule 0: slot 6 of 4");
-    assert_eq!(
-        refused(one(check(slot(0) + slot(9)))),
-        "rule 0: slot 9 of 4"
-    );
-    assert_eq!(refused(one(call(1, []))), "rule 0: call to rule 1 of 1");
+    let nothing = || seq([]);
     // What a rule gives back, and the places a call has for it.
-    let giving = |gives: Vec<Num>, into: Vec<Option<usize>>| {
-        let mut plan = rules(vec![(0, 2, call_into(1, [], into)), (0, 1, seq([]))]);
-        plan.rules[1].gives = gives;
-        plan
+    let giving = |numbers: Vec<Num>, into: Vec<Option<usize>>| {
+        let first = (0, 2, call_into(1, [], into));
+        gives(rules(vec![first, (0, 1, nothing())]), 1, numbers)
     };
-    assert_eq!(giving(vec![slot(0)], vec![Some(1)]).check(), Ok(()));
     let most = giving(vec![num(1); MAX_SLOTS], vec![None; MAX_SLOTS]);
-    assert_eq!(most.check(), Ok(()));
-    assert_eq!(
-        refused(giving(
-            vec![num(1); MAX_SLOTS + 1],
-            vec![None; MAX_SLOTS + 1]
-        )),
-        "rule 1: gives 257 numbers, at most 256"
-    );
-    assert_eq!(
-        refused(giving(vec![num(1)], vec![])),
-        "rule 0: rule 1 gives 1 numbers, the call has places for 0"
-    );
-    assert_eq!(
-        refused(giving(vec![], vec![None])),
-        "rule 0: rule 1 gives 0 numbers, the call has places for 1"
-    );
-    assert_eq!(
-        refused(giving(vec![num(1)], vec![Some(2)])),
-        "rule 0: slot 2 of 2"
-    );
-    assert_eq!(
-        refused(giving(vec![slot(1)], vec![None])),
-        "rule 1: slot 1 of 1"
-    );
-    assert_eq!(
-        refused(rules(vec![(0, 0, call(1, [])), (1, 1, seq([]))])),
-        "rule 0: rule 1 called with 0 arguments, takes 1"
-    );
-    assert_eq!(
-        refused(one(call(0, [slot(7)]))),
-        "rule 0: rule 0 called with 1 arguments, takes 0"
-    );
-    assert_eq!(
-        refused(rules(vec![(0, 2, call(1, [slot(2)])), (1, 1, seq([]))])),
-        "rule 0: slot 2 of 2"
-    );
-    assert_eq!(refused(one(field(2, seq([])))), "rule 0: field 2 of 2");
-    assert_eq!(
-        refused(one(switch(num(0), [cases(2, 1, seq([]))]))),
-        "rule 0: case from 2 to 1"
-    );
-    assert_eq!(refused(one(switch(slot(5), []))), "rule 0: slot 5 of 4");
-    assert_eq!(
-        refused(one(switch_or(num(0), [], set(5, 0)))),
-        "rule 0: slot 5 of 4"
-    );
-    assert_eq!(refused(one(times(slot(5), seq([])))), "rule 0: slot 5 of 4");
-    assert_eq!(refused(one(sub(num(0), set(5, 0)))), "rule 0: slot 5 of 4");
-    assert_eq!(
-        refused(one(many(not(ahead(choice([set(5, 0)])))))),
-        "rule 0: slot 5 of 4"
-    );
+    let more = giving(vec![num(1); MAX_SLOTS + 1], vec![None; MAX_SLOTS + 1]);
+    let full = rules(vec![(0, MAX_SLOTS, set(MAX_SLOTS - 1, 7))]);
+    for plan in [most, full, giving(vec![slot(0)], vec![Some(1)])] {
+        assert_eq!(plan.check(), Ok(()));
+    }
+    let two = |first: Op, params, slots| rules(vec![(0, 2, first), (params, slots, nothing())]);
+    let of_slot = [
+        (set(4, 0), 4),
+        (keep(Prim::U8, 4), 4),
+        (skip(slot(4)), 4),
+        (at(slot(4), 0, nothing()), 4),
+        (at(0, slot(5), nothing()), 5),
+        (at(0, 0, set(6, 0)), 6),
+        (check(slot(0) + slot(9)), 9),
+        (switch(slot(5), []), 5),
+        (switch_or(0, [], set(5, 0)), 5),
+        (times(slot(5), nothing()), 5),
+        (sub(0, set(5, 0)), 5),
+        (many(not(ahead(choice([set(5, 0)])))), 5),
+    ];
+    let of_slot = of_slot.map(|(op, slot)| (one(op), format!("rule 0: slot {slot} of 4")));
+    let others = [
+        (rules(vec![]), "rule 0: a plan needs at least one rule"),
+        (
+            rules(vec![(1, 1, nothing())]),
+            "rule 0: the first rule takes no argument",
+        ),
+        (
+            rules(vec![(0, MAX_SLOTS + 1, nothing())]),
+            "rule 0: 257 slots, at most 256",
+        ),
+        (two(nothing(), 2, 1), "rule 1: more parameters than slots"),
+        (one(call(1, [])), "rule 0: call to rule 1 of 1"),
+        (more, "rule 1: gives 257 numbers, at most 256"),
+        (
+            giving(vec![num(1)], vec![]),
+            "rule 0: rule 1 gives 1 numbers, the call has places for 0",
+        ),
+        (
+            giving(vec![], vec![None]),
+            "rule 0: rule 1 gives 0 numbers, the call has places for 1",
+        ),
+        (giving(vec![num(1)], vec![Some(2)]), "rule 0: slot 2 of 2"),
+        (giving(vec![slot(1)], vec![None]), "rule 1: slot 1 of 1"),
+        (
+            two(call(1, []), 1, 1),
+            "rule 0: rule 1 called with 0 arguments, takes 1",
+        ),
+        (
+            one(call(0, [slot(7)])),
+            "rule 0: rule 0 called with 1 arguments, takes 0",
+        ),
+        (two(call(1, [slot(2)]), 1, 1), "rule 0: slot 2 of 2"),
+        (one(field(2, nothing())), "rule 0: field 2 of 2"),
+        (
+            one(switch(0, [cases(2, 1, nothing())])),
+            "rule 0: case from 2 to 1",
+        ),
+    ];
+    let others = others.map(|(plan, why)| (plan, why.to_string()));
+    for (plan, why) in of_slot.into_iter().chain(others) {
+        match run(&plan, b"") {
+            Err(Error::Plan(error)) => assert_eq!(error.to_string(), why),
+            other => panic!("accepted: {other:?}, not {why}"),
+        }
+    }
 }
 
 #[test]
@@ -1392,43 +1256,19 @@ fn deepest_plan(calls: i64) -> Plan {
 }
 
 #[test]
-fn the_deepest_plan_runs_in_the_stack_of_an_ordinary_thread() {
+fn the_deepest_plan_runs_and_is_explained_in_the_stack_of_an_ordinary_thread() {
     let per_call = MAX_NESTING - 2;
     let calls = ((MAX_DEPTH - 1 - per_call) / per_call) as i64;
-    let plan = deepest_plan(calls);
+    let (plan, deeper) = (deepest_plan(calls), deepest_plan(calls + 1));
     assert_eq!(plan.check(), Ok(()));
     assert_eq!(plan.rules[1].body.nesting(), per_call);
-    assert_eq!(run(&deepest_plan(calls + 1), b""), Err(Error::TooDeep));
-    // 2 MiB is what Rust gives a thread by default. TRAME_TEST_STACK, in
-    // bytes, is there to measure how much is really needed.
-    let stack = std::env::var("TRAME_TEST_STACK")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .unwrap_or(2 << 20);
-    let thread = std::thread::Builder::new().stack_size(stack);
-    let result = thread
-        .spawn(move || run(&plan, b""))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(result.unwrap().map(|parsed| parsed.end), Some(0));
-}
-
-/// A call and nothing around it takes the most stack for one level.
-#[test]
-fn calls_alone_are_refused_for_their_depth_in_the_stack_of_an_ordinary_thread() {
-    let stack = std::env::var("TRAME_TEST_STACK")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .unwrap_or(2 << 20);
-    let forever = one(call(0, []));
-    let thread = std::thread::Builder::new().stack_size(stack);
-    let answers = thread
-        .spawn(move || (run(&forever, b""), run_explained(&forever, b"").0))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(answers, (Err(Error::TooDeep), Err(Error::TooDeep)));
+    // A call and nothing around it takes the most stack for one level.
+    let plans = [plan, deeper, one(call(0, []))];
+    let answers =
+        on_an_ordinary_stack(|| plans.map(|plan| [run(&plan, b""), run_explained(&plan, b"").0]));
+    let ends = answers.map(|ways| ways.map(|answer| answer.map(|parsed| parsed.unwrap().end)));
+    let too_deep = || [Err(Error::TooDeep), Err(Error::TooDeep)];
+    assert_eq!(ends, [[Ok(0), Ok(0)], too_deep(), too_deep()]);
 }
 
 // Where a run stopped.
@@ -1722,231 +1562,17 @@ fn what_a_run_gives_says_the_way_to_a_field_and_which_was_last() {
     assert_eq!(parsed.path(8), []);
     assert_eq!(parsed.last(), Some(6));
     // What is read further on by position does not count, what ends at the
-    // same place does, the last in the list first.
-    let far = one(seq([field(0, lit(b"ab")), at(4, 6, field(1, skip(2)))]));
-    assert_eq!(run(&far, b"abcdef").unwrap().unwrap().last(), Some(0));
-    let near = one(seq([field(0, lit(b"ab")), at(0, 2, field(1, skip(2)))]));
-    assert_eq!(run(&near, b"ab").unwrap().unwrap().last(), Some(1));
-    // The furthest end, not the last in the list.
-    assert_eq!(
-        run(
-            &one(seq([field(0, lit(b"ab")), at(0, 2, field(1, skip(1)))])),
-            b"ab"
-        )
-        .unwrap()
-        .unwrap()
-        .last(),
-        Some(0)
-    );
-    assert_eq!(run(&one(seq([])), b"").unwrap().unwrap().last(), None);
-}
-
-#[test]
-fn the_deepest_plan_is_explained_in_the_stack_of_an_ordinary_thread() {
-    let per_call = MAX_NESTING - 2;
-    let calls = ((MAX_DEPTH - 1 - per_call) / per_call) as i64;
-    let plan = deepest_plan(calls);
-    let thread = std::thread::Builder::new().stack_size(2 << 20);
-    let (answer, _) = thread
-        .spawn(move || run_explained(&plan, b""))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(answer.unwrap().map(|parsed| parsed.end), Some(0));
-}
-
-/// How many operations there are in one, itself included.
-fn size(op: &Op) -> usize {
-    let all = |items: &[Op]| items.iter().map(size).sum::<usize>();
-    1 + match op {
-        Op::Seq(items) | Op::Choice(items) => all(items),
-        Op::Many { body, .. } | Op::Times { body, .. } | Op::Sub { body, .. } => size(body),
-        Op::Ahead(body) | Op::Not(body) | Op::Also(body) => size(body),
-        Op::Field { body, .. } | Op::At { body, .. } => size(body),
-        Op::Decode { body, .. } => size(body),
-        Op::Switch { cases, default, .. } => {
-            let cases = cases.iter().map(|case| size(&case.body)).sum::<usize>();
-            cases + default.as_deref().map_or(0, size)
-        }
-        _ => 0,
+    // same place does, the last in the list first, and it is the furthest
+    // end, not the last in the list.
+    let ab = || field(0, lit(b"ab"));
+    let placed = |pos: i64, end: i64, len: i64| at(pos, end, field(1, skip(len)));
+    for (op, last) in [
+        (seq([ab(), placed(4, 6, 2)]), Some(0)),
+        (seq([ab(), placed(0, 2, 2)]), Some(1)),
+        (seq([ab(), placed(0, 2, 1)]), Some(0)),
+        (seq([]), None),
+    ] {
+        let parsed = run(&one(op), b"abcdef").unwrap().unwrap();
+        assert_eq!(parsed.last(), last);
     }
-}
-
-/// The explaining run answers as the plain one, and tells a place exactly
-/// when the input does not match.
-fn agrees(plan: &Plan, input: &[u8]) -> Option<usize> {
-    let (plain, work, steps) = run_bounded(plan, input, most_steps(input.len()));
-    // The steps bound the rest of the work.
-    let largest = plan.rules.iter().map(|rule| size(&rule.body)).max();
-    assert!(work.ops <= steps * largest.unwrap() as u64, "{plan:?}");
-    assert!(work.bytes < RUN_STEP * (steps + work.ops), "{plan:?}");
-    if let (Ok(Some(parsed)), true) = (&plain, plan.moves()[0]) {
-        assert!(parsed.end > 0, "{plan:?} on {input:?}");
-    }
-    let (answer, stopped) = run_explained(plan, input);
-    assert_eq!(answer, plain, "{plan:?} on {input:?}");
-    assert_eq!(
-        stopped.is_some(),
-        plain == Ok(None),
-        "{plan:?} on {input:?}"
-    );
-    let stopped = stopped?;
-    // In the input, or in the stream that is told with it.
-    let (first, last) = match &stopped.stream {
-        None => (0, input.len()),
-        Some(stream) => {
-            let start = stream.start as usize;
-            assert!(start > input.len(), "{plan:?} on {input:?}");
-            (start, start + stream.bytes.len())
-        }
-    };
-    let within = first <= stopped.at && stopped.at <= last;
-    assert!(within, "{plan:?} on {input:?}");
-    let count = stopped.tries.len();
-    assert!((1..=TRIES).contains(&count), "{plan:?} on {input:?}");
-    for one in &stopped.tries {
-        let mut steps = one.fields.iter().chain(&one.after);
-        assert!(steps.all(|step| (step.field as usize) < plan.fields.len()));
-    }
-    Some(stopped.at)
-}
-
-#[test]
-fn the_explaining_run_answers_as_the_plain_one_on_known_plans() {
-    let sample = |name: &str| {
-        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-    };
-    let plans = [
-        known::png(),
-        known::riff(),
-        known::jpeg(),
-        known::base64(),
-        known::json(),
-        known::yaml(),
-        known::zip(),
-        known::ascii_lines(),
-    ];
-    let samples = [
-        "tiny.png",
-        "tiny.wav",
-        "tiny.jpg",
-        "tiny.png.b64",
-        "sample.json",
-        "compact.json",
-        "sample.yaml",
-        "tiny.zip",
-    ];
-    let mut told = 0;
-    for name in samples {
-        let input = sample(name);
-        for plan in &plans {
-            told += usize::from(agrees(plan, &input).is_some());
-            // The file cut short, and with one byte changed, here and there.
-            for place in (0..input.len()).step_by(input.len() / 40 + 1) {
-                told += usize::from(agrees(plan, &input[..place]).is_some());
-                let mut changed = input.clone();
-                changed[place] ^= 0x55;
-                told += usize::from(agrees(plan, &changed).is_some());
-            }
-        }
-    }
-    assert!(told > 1000, "{told}");
-}
-
-/// xorshift64*, from a fixed seed: the plans drawn are the same every time.
-struct Draw(u64);
-
-impl Draw {
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) % bound
-    }
-
-    fn number(&mut self) -> Num {
-        match self.below(6) {
-            0 => slot(self.below(2) as usize),
-            1 => num(self.below(3) as i64) - num(self.below(2) as i64),
-            2 => peek(0) - num(i64::from(b'a')),
-            3 => Num::Left,
-            4 => Num::Pos,
-            _ => num(self.below(4) as i64),
-        }
-    }
-
-    /// An operation of rule `rule` of `rules`: it calls later rules only,
-    /// so a run ends.
-    fn op(&mut self, depth: usize, rule: usize, rules: usize) -> Op {
-        let kinds = if depth == 0 { 9 } else { 23 };
-        let next = |draw: &mut Draw| draw.op(depth - 1, rule, rules);
-        match self.below(kinds) {
-            0 => lit([&b"a"[..], b"b", b"ab", b"aa"][self.below(4) as usize]),
-            1 => byte(ByteSet::of(b"a0")),
-            2 => Op::Run {
-                set: ByteSet::of(b"a"),
-                min: self.below(3) as u32,
-            },
-            3 => keep(Prim::U8, self.below(2) as usize),
-            4 => skip(self.number()),
-            5 => set(self.below(2) as usize, self.number()),
-            6 => check(self.number()),
-            7 => end(),
-            8 => prim(Prim::U16Le),
-            9 => seq([next(self), next(self), next(self)]),
-            10 => seq([next(self), next(self)]),
-            11 => choice([next(self), next(self)]),
-            12 => many(next(self)),
-            13 => times(self.number(), next(self)),
-            14 => sub(self.number(), next(self)),
-            15 => switch(self.number(), [case(0, next(self)), case(1, next(self))]),
-            16 => ahead(next(self)),
-            17 => not(next(self)),
-            18 => also(next(self)),
-            19 => at(self.number(), self.number(), next(self)),
-            20 => field(self.below(2) as u32, next(self)),
-            21 => {
-                let decoder = match self.below(4) {
-                    0 => Decoder::Xor(self.number()),
-                    1 => Decoder::Rotate(self.number()),
-                    2 => Decoder::Codec(Codec::Hex),
-                    _ => Decoder::XorAt {
-                        pos: self.number(),
-                        len: self.number(),
-                    },
-                };
-                decode(decoder, next(self))
-            }
-            _ if rule + 1 < rules => {
-                let to = rule + 1 + self.below((rules - rule - 1) as u64) as usize;
-                call(to, [])
-            }
-            _ => opt(next(self)),
-        }
-    }
-}
-
-#[test]
-fn the_explaining_run_answers_as_the_plain_one_on_plans_drawn_at_random() {
-    let mut draw = Draw(0x0074_7261_6d65);
-    let (mut matched, mut missed) = (0, 0);
-    for _ in 0..4000 {
-        let count = 1 + draw.below(3) as usize;
-        let plan = rules(
-            (0..count)
-                .map(|rule| (0, 2, draw.op(3, rule, count)))
-                .collect(),
-        );
-        assert_eq!(plan.check(), Ok(()));
-        for _ in 0..8 {
-            let input: Vec<u8> = (0..draw.below(7))
-                .map(|_| b"aab0\x01"[draw.below(5) as usize])
-                .collect();
-            match agrees(&plan, &input) {
-                Some(_) => missed += 1,
-                None => matched += 1,
-            }
-        }
-    }
-    assert!(matched > 3000 && missed > 3000, "{matched} {missed}");
 }

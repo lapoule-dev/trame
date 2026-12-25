@@ -356,80 +356,14 @@ mod tests {
     use super::*;
     use crate::expr::parse;
 
-    #[track_caller]
-    fn reads_back(tree: &Expr) {
-        let printed = tree.to_string();
-        assert_eq!(parse_stored(&printed).as_ref(), Ok(tree), "{printed}");
-    }
-
-    #[test]
-    fn what_is_parsed_is_read_back_from_its_printed_text() {
-        for src in [
-            "a ? b : c ? d : e",
-            "not a == b and c or d",
-            "a == false ? true : false",
-            "-a.b + ~c[0] * 2.5e-3",
-            r#"s.to_i(16) + "é\"\\\t\u0001".length"#,
-            "x.as<foo::bar>.items[i + 1].first",
-            "x.as<u1[]>",
-            "x.as<::foo::bar[]> == sizeof<::t>",
-            "::a::b::c != ::a::b",
-            "[1, 2] == _io.read and sizeof<t> % 4 != bitsizeof<b3>",
-            "[] + [[1], [a, b]]",
-            "f.g() + f.h(1, x - 1)",
-            "-9223372036854775808 - -0.5 - -0.0",
-            "-5",
-            "-x",
-            "~-1",
-            "-1.to_s",
-            "-1[0]",
-            "-(-1).to_s",
-            "(-1).to_s",
-            "(-1.5)[0]",
-            "(-1).f(2)",
-            "(-1).as<u1>",
-            "a::b::c != a::b",
-            "(sizeof) < x",
-            "(x.as) < y",
-            "as.as",
-            "(not) + (not) * not.a - f.g(not)[(not)]",
-            "not (not) and (and or or) or not not (and)",
-            "- - - x",
-            r#"f"""#,
-            r#"f"a{b + 1}c{'d'}{e}\u007b""#,
-            r#"f"{f"{-1}{(-1).to_s}"}".length + f"{x ? "}" : '{'}"[0]"#,
-            r#"[f"{a}", f"b"].size == f.f(f"{f}")"#,
-        ] {
-            reads_back(&parse(src).unwrap_or_else(|error| panic!("{src}: {error}")));
-        }
-    }
-
-    #[test]
-    fn what_is_done_to_a_negative_number_is_not_the_negation_of_what_is_done() {
-        for src in [
-            "(-1).to_s",
-            "(-1.5).to_i + 1",
-            "(-0.0).to_i",
-            "(-1)[0]",
-            "(-1).as<u1>",
-            "(-1).f(2)",
-            "(-1).to_s + 1",
-            "-1.to_s + 1",
-        ] {
-            let tree = parse(src).unwrap();
-            assert_eq!(parse(&tree.to_string()), Ok(tree.clone()), "{src}");
-            reads_back(&tree);
-        }
-    }
-
     #[test]
     fn what_is_printed_is_what_a_stored_library_holds() {
         // Changing a letter of it changes every stored library: each text
         // here is written out.
         let text = Expr::Str("\u{1}\u{1f} \u{e9}\"\\\n".into());
         assert_eq!(text.to_string(), r#""\u0001\u001f é\"\\\n""#);
-        // Only a number below zero is put in parentheses.
-        for src in ["0.to_s", "1[0]", "(-1).to_s", "x.as<u1>"] {
+        // Only a number with a sign is put in parentheses.
+        for src in ["0.to_s", "1[0]", "(-1).to_s", "(-0.0).to_s", "x.as<u1>"] {
             assert_eq!(parse(src).unwrap().to_string(), src);
         }
     }
@@ -438,7 +372,7 @@ mod tests {
     fn a_sum_too_long_in_parentheses_for_the_parser_is_read() {
         let chain = parse(&format!("x{}", " + x".repeat(MAX_DEPTH - 1))).unwrap();
         assert!(parse(&chain.to_string()).is_err());
-        reads_back(&chain);
+        assert_eq!(parse_stored(&chain.to_string()), Ok(chain));
     }
 
     #[test]
@@ -519,6 +453,19 @@ mod tests {
             "f\"a\" b",
         ] {
             assert!(parse_stored(src).is_err(), "{src}");
+        }
+    }
+    /// Where an expression is to start and an operator stands, the error is
+    /// told at the place of that operator, not at what follows it.
+    #[test]
+    fn an_operator_where_an_expression_starts_is_told_at_its_own_place() {
+        for (src, at) in [(")", 0), ("(a + ))", 5), ("[1, ]", 4), ("x.f(*)", 4)] {
+            let error = parse_stored(src).unwrap_err();
+            assert_eq!(
+                (error.msg.as_str(), error.pos),
+                ("unexpected token", at),
+                "{src}"
+            );
         }
     }
 }

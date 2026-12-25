@@ -2,10 +2,12 @@
 
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    Decoder, Error, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Reason, Rule, most_steps,
-    run, run_bounded, run_explained,
+    Decoder, Error, MAX_DEPTH, MAX_NESTING, MAX_SLOTS, Num, Op, Plan, Reason, most_steps, run,
+    run_bounded, run_explained,
 };
 use trame_core::prim::Prim;
+
+use crate::named;
 
 const FIELDS: [&str; 4] = ["a", "same", "new", "mark"];
 const SAME: u32 = 1;
@@ -13,17 +15,7 @@ const NEW: u32 = 2;
 const MARK: u32 = 3;
 
 fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
-    let rule = |(params, slots, body)| Rule {
-        name: String::new(),
-        params,
-        slots,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: list.into_iter().map(rule).collect(),
-        fields: FIELDS.map(String::from).to_vec(),
-    }
+    named(&FIELDS, list)
 }
 
 fn nothing() -> Op {

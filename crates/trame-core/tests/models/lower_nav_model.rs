@@ -2,42 +2,20 @@
 //! model says: text, and the uses of composites.
 
 use trame_core::expr::parse;
-use trame_core::hash::Hash;
-use trame_core::json::json;
-use trame_core::model::{Attr, Endian, Library, Number, Switch, Text, Type, What};
-use trame_core::plan::{self, ByteSet};
-use trame_core::prim::{Order, Prim};
-use trame_testing::model::{lowered, named, refused, user};
+use trame_core::model::{Attr, Library, Number, Switch, Text, Type, What};
+use trame_core::plan::ByteSet;
+use trame_core::prim::Prim;
+use trame_testing::model::{self, lowered, named, refused, user};
 
+use crate::written::{data, little, using};
+
+/// A type read in little-endian.
 fn ty(id: &str, seq: Vec<Attr>) -> Type {
-    Type {
-        id: id.into(),
-        endian: Some(Endian::Fixed(Order::Little)),
-        seq,
-        ..Type::default()
-    }
+    little(model::ty(id, seq))
 }
 
 fn byte() -> What {
     What::Number(Number::Exact(Prim::U8))
-}
-
-/// A library whose first description is made with the hash of a
-/// composite.
-fn using(composite: Type, root: impl Fn(Hash) -> Type) -> Library {
-    let mut library = Library::alone(Type::default());
-    let hash = library.define(composite);
-    library.roots[0] = root(hash);
-    library
-}
-
-/// The data that the plan of a structure finds in an input, when it
-/// matches all of it.
-fn data(library: &Library, input: &[u8]) -> Option<String> {
-    let lowered = lowered(library);
-    let parsed = plan::run(&lowered.plan, input).unwrap()?;
-    assert_eq!(parsed.end, input.len());
-    Some(json(&lowered, &parsed, input).unwrap())
 }
 
 /// A number, then the same again for as long as a byte before says so:
@@ -60,7 +38,7 @@ fn chain() -> Type {
 
 #[test]
 fn a_use_of_a_composite_that_reads_itself_reads_the_same_use_again() {
-    let library = using(chain(), |chain| {
+    let library = using([chain()], |[chain]| {
         let given = |what: What| What::Composite {
             hash: chain,
             args: Vec::new(),
@@ -122,7 +100,7 @@ fn the_parent_key_stays_refused_in_text_and_in_the_use_of_a_composite() {
     };
     for chosen in [false, true] {
         let library = |key: bool| {
-            using(one.clone(), |one| {
+            using([one.clone()], |[one]| {
                 let used = What::Composite {
                     hash: one,
                     args: Vec::new(),
@@ -147,7 +125,7 @@ fn the_parent_key_stays_refused_in_text_and_in_the_use_of_a_composite() {
         type_params: vec!["one".into()],
         ..ty("one", vec![keyed(What::TypeParam("one".into()))])
     };
-    let library = using(keyed_inside, |one| {
+    let library = using([keyed_inside], |[one]| {
         let used = What::Composite {
             hash: one,
             args: Vec::new(),

@@ -4,25 +4,17 @@ use trame_core::found::Found;
 use trame_core::plan::build::*;
 use trame_core::plan::{
     Bound, Broken, Codec, Decoder, Error, Functions, Left, MAX_DEPTH, NotRead, Num, Op, Parsed,
-    Plan, Reader, Ready, Rule, most_decoded, most_steps, run, run_bounded, run_explained, run_with,
+    Plan, Reader, Ready, most_decoded, most_steps, run, run_bounded, run_explained, run_with,
 };
+
+use crate::named;
 
 /// The fields of these tests: something, then a mark for each bound.
 const FIELDS: [&str; 6] = ["a", "b", "depth", "steps", "decoded", "reader"];
 const MARKS: [u32; 4] = [2, 3, 4, 5];
 
 fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
-    let rule = |(params, slots, body)| Rule {
-        name: String::new(),
-        params,
-        slots,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: list.into_iter().map(rule).collect(),
-        fields: FIELDS.map(String::from).to_vec(),
-    }
+    named(&FIELDS, list)
 }
 
 fn one(slots: usize, body: Op) -> Plan {

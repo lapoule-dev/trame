@@ -6,40 +6,17 @@
 //! description writes.
 
 use trame_core::expr::parse;
-use trame_core::hash::Hash;
-use trame_core::json::json;
-use trame_core::lower::lower;
-use trame_core::model::{
-    Attr, Endian, Library, Number, Param, Process, Repeat, Switch, Text, Type, What,
-};
-use trame_core::plan::{self, ByteSet};
-use trame_core::prim::{Kind, Order, Prim};
+use trame_core::model::{Attr, Library, Process, Repeat, Switch, Text, Type, What};
+use trame_core::plan::ByteSet;
 use trame_testing::model::{named, refused, sized};
 
-fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
-    let param = |id: &&str| Param {
-        id: id.to_string(),
-        ty: None,
-        enum_name: None,
-    };
-    Type {
-        id: id.into(),
-        params: params.iter().map(param).collect(),
-        endian: Some(Endian::Fixed(Order::Little)),
-        seq,
-        ..Type::default()
-    }
-}
+use crate::written::{
+    data, little, string_after_length, taking, type_param, unsigned as number, using,
+};
 
-/// An unsigned number of so many bytes, in the byte order of its type.
-fn number(bytes: usize) -> What {
-    match bytes {
-        1 => What::Number(Number::Exact(Prim::U8)),
-        _ => What::Number(Number::Default {
-            kind: Kind::Unsigned,
-            bytes,
-        }),
-    }
+/// A type read in little-endian, with its parameters.
+fn ty(id: &str, params: &[&str], seq: Vec<Attr>) -> Type {
+    little(taking(id, params, seq))
 }
 
 /// Each byte xored with a key, before the field is read.
@@ -59,48 +36,14 @@ fn word() -> What {
     })
 }
 
-/// A string after its length, which counts `extra` bytes besides the text.
-fn string_after_length() -> Type {
-    let text = What::Str {
-        encoding: Some("UTF-8".into()),
-        zero_ended: false,
-    };
-    let seq = vec![
-        named("length", number(2)),
-        sized(named("text", text), "length - extra"),
-    ];
-    ty("string_after_length", &["extra"], seq)
-}
-
 /// Anything, in so many bytes that are xored with a key.
 fn hidden() -> Type {
-    let value = sized(named("value", What::TypeParam("value".into())), "length");
+    let value = sized(named("value", type_param("value")), "length");
     let seq = vec![named("length", number(1)), xored(value, "0x20")];
     Type {
         type_params: vec!["value".into()],
         ..ty("hidden", &[], seq)
     }
-}
-
-/// A library whose first description is made with the hashes of these
-/// composites.
-fn using<const N: usize>(composites: [Type; N], root: impl Fn([Hash; N]) -> Type) -> Library {
-    let mut library = Library::alone(Type::default());
-    let hashes = composites.map(|composite| library.define(composite));
-    library.roots[0] = root(hashes);
-    library
-}
-
-/// The data that the plan of a structure finds in an input, when it
-/// matches all of it.
-fn data(library: &Library, input: &[u8]) -> Option<String> {
-    let lowered = lower(library).unwrap_or_else(|refused| {
-        let refused: Vec<String> = refused.iter().map(|one| one.to_string()).collect();
-        panic!("{refused:?}")
-    });
-    let parsed = plan::run(&lowered.plan, input).unwrap()?;
-    assert_eq!(parsed.end, input.len());
-    Some(json(&lowered, &parsed, input).unwrap())
 }
 
 #[test]

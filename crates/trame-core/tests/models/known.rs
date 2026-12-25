@@ -6,6 +6,7 @@
 //! It is held against the plans written by hand, and for YAML, of which
 //! that plan reads less and more, against the plan of the lowering.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::by_hand::Found;
@@ -21,6 +22,8 @@ use trame_core::model::{
     Type, What, known,
 };
 use trame_core::plan::{self, Plan};
+use trame_testing::drawn::drawn;
+use trame_testing::texts::{JSON, LINES, Syntax, YAML};
 
 // Stored and hashed.
 
@@ -491,39 +494,24 @@ fn run_lowered(lowered: &Lowered, input: &[u8]) -> Read {
     Some((parsed.end, found.collect()))
 }
 
-/// Two ways to read find the same at the same places, or nothing. On each
-/// sample, on what starts it, and on the sample with one byte changed. How
-/// many of these match is given back.
+/// Two ways to read find the same at the same places, or nothing, on what is
+/// known of a syntax and on texts drawn at random, some of them broken. A
+/// tenth at least match, and a tenth do not.
 #[track_caller]
-fn same(
-    one: impl Fn(&[u8]) -> Read,
-    other: impl Fn(&[u8]) -> Read,
-    samples: &[&[u8]],
-    others: &[u8],
-) -> (usize, usize) {
-    let (mut matched, mut not) = (0, 0);
-    let mut compare = |input: &[u8]| {
+fn same(syntax: &Syntax, one: impl Fn(&[u8]) -> Read, other: impl Fn(&[u8]) -> Read) {
+    let compare = |input: &[u8]| {
         let read = one(input);
-        let shown = String::from_utf8_lossy(input);
-        assert_eq!(read, other(input), "{shown}");
-        *(if read.is_some() {
-            &mut matched
-        } else {
-            &mut not
-        }) += 1;
+        assert_eq!(read, other(input), "{}", String::from_utf8_lossy(input));
+        read.is_some()
     };
-    for sample in samples {
-        compare(sample);
-        for at in 0..sample.len() {
-            compare(&sample[..at]);
-            for &other in others {
-                let mut changed = sample.to_vec();
-                changed[at] = other;
-                compare(&changed);
-            }
-        }
-    }
-    (matched, not)
+    let (cases, matched) = (600, Cell::new(0));
+    syntax.known().iter().for_each(|input| _ = compare(input));
+    drawn(cases, 200, |c| {
+        let read = compare(&syntax.near(c));
+        matched.set(matched.get() + u32::from(read));
+    });
+    let matched = matched.get();
+    assert!((cases / 10..cases * 9 / 10).contains(&matched), "{matched}");
 }
 
 /// Whether a structure reads all of an input.
@@ -531,15 +519,11 @@ fn whole(library: &Library, input: &[u8]) -> bool {
     read(library, input).is_some_and(|(end, _)| end == input.len())
 }
 
-const JSON: &[u8] = include_bytes!("../data/sample.json");
-const COMPACT_JSON: &[u8] = include_bytes!("../data/compact.json");
-const YAML: &[u8] = include_bytes!("../data/sample.yaml");
+const JSON_FILE: &[u8] = include_bytes!("../data/sample.json");
+const YAML_FILE: &[u8] = include_bytes!("../data/sample.yaml");
 
 #[test]
 fn json_says_what_its_plan_says() {
-    let escapes = br#"["\u00e9\n", -0.5E+3, 10, 01, {"a" : [ ] , "b":{ }}]"#;
-    let good = br#"["\u00e9\n", -0.5E+3, 10, {"a" : [ ] , "b":{ }, "c":null}]"#;
-    let samples = [JSON, COMPACT_JSON, escapes, good];
     let (library, plan) = (known::json(), plan::known::json());
     let model = |input: &[u8]| {
         let (end, found) = read(&library, input)?;
@@ -549,18 +533,13 @@ fn json_says_what_its_plan_says() {
         let (end, found) = run(&plan, input)?;
         Some((end, crate::by_hand::of_the_plan(input, found)))
     };
-    let (matched, not) = same(model, plan, &samples, b"\"0,}\\ ");
-    assert!(matched > 1_000 && not > 1_000, "{matched} and {not}");
-    assert!(whole(&library, JSON) && whole(&library, COMPACT_JSON) && whole(&library, good));
-    assert!(!whole(&library, escapes));
+    same(&JSON, model, plan);
+    assert!(whole(&library, JSON_FILE));
+    assert!(!whole(&library, b"[10, 01]"));
 }
 
 #[test]
 fn yaml_is_lowered_to_what_it_says() {
-    let more: &[u8] =
-        b"a:\n- b: 'it''s'\n  c: \"\\\"\" # said\n\n-\n  - x y\n-   - 1\n    - 2\nd: \r\n";
-    let scalars: &[u8] =
-        b"- null\n- -1.5e3\n- 0x1F\n- .inf\n- a b:c#d\n- \"\\u00e9\\\\\" : ~\n  True: +7\n- - -\n";
     let library = known::yaml();
     let lowered = lower(&library).unwrap();
     let model = |input: &[u8]| {
@@ -571,24 +550,17 @@ fn yaml_is_lowered_to_what_it_says() {
         Some((end, found))
     };
     let plan = |input: &[u8]| run_lowered(&lowered, input);
-    let (matched, not) = same(model, plan, &[YAML, more, scalars], b" -:\n#'\t0");
-    assert!(matched > 500 && not > 500, "{matched} and {not}");
-    assert!(
-        [YAML, more, scalars]
-            .iter()
-            .all(|input| whole(&library, input))
-    );
+    same(&YAML, model, plan);
+    assert!(whole(&library, YAML_FILE));
 }
 
 #[test]
 fn lines_say_what_their_plan_says() {
-    let samples: [&[u8]; 3] = [b"one\r\n\ntwo\tthree\nlast", b"\n", COMPACT_JSON];
     let (library, plan) = (known::lines(), plan::known::ascii_lines());
     let model = |input: &[u8]| {
         let (end, mut found) = read(&library, input)?;
         found.retain(|(name, ..)| plan.fields.contains(name));
         Some((end, found))
     };
-    let (matched, not) = same(model, |input| run(&plan, input), &samples, b"\n\r\x7f");
-    assert!(matched > 100 && not > 100, "{matched} and {not}");
+    same(&LINES, model, |input| run(&plan, input));
 }

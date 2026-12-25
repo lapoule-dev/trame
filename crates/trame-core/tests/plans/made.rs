@@ -7,28 +7,12 @@ use trame_core::expr::{Env, EvalError, Value, eval, parse};
 use trame_core::plan::build::*;
 use trame_core::plan::{
     ByteSet, Change, Decoder, Error, MAX_CHANGES, MAX_NESTING, MAX_PIECES, Num, Op, Parsed, Piece,
-    Plan, Reason, Rule, SHALLOW, Span, Stream, Unmade, most_decoded, run, run_bounded, run_counted,
+    Plan, Reason, SHALLOW, Span, Stream, Unmade, most_decoded, run, run_bounded, run_counted,
     run_explained,
 };
 use trame_core::prim::Prim;
 
-fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
-    let rule = |(params, slots, body)| Rule {
-        name: String::new(),
-        params,
-        slots,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: list.into_iter().map(rule).collect(),
-        fields: vec!["a".into(), "b".into()],
-    }
-}
-
-fn one(slots: usize, body: Op) -> Plan {
-    rules(vec![(0, slots, body)])
-}
+use crate::one;
 
 fn text(bytes: &[u8]) -> Piece {
     Piece::Const(bytes.to_vec())

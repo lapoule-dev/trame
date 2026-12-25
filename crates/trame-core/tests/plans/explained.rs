@@ -1,16 +1,14 @@
-//! Why a file does not match, where no test looked: what fails several
-//! times at one place that is read by position, the field read before
-//! something that was given up, and the way to a field of a file that
-//! matches, which a walk that ends finds.
-
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::Duration;
+//! Why a file does not match, on real files: what fails several times at one
+//! place that is read by position, the field read before something that was
+//! given up, and the way to a field of a file that matches.
 
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    self, ByteSet, Op, Plan, Reason, Rule, Span, Step, Stopped, TRIES, Try, run, run_explained,
+    self, ByteSet, Op, Plan, Reason, Span, Step, Stopped, TRIES, Try, run, run_explained,
 };
+use trame_testing::threads::in_time;
+
+use crate::one;
 
 const PNG: &[u8] = include_bytes!("../data/tiny.png");
 const WAV: &[u8] = include_bytes!("../data/tiny.wav");
@@ -18,21 +16,6 @@ const ZIP: &[u8] = include_bytes!("../data/tiny.zip");
 const JSON: &[u8] = include_bytes!("../data/sample.json");
 /// Four lines, each ended by a carriage return and a line feed.
 const LINES: &[u8] = include_bytes!("../data/text/dos.txt");
-
-/// A plan of one rule.
-fn one(body: Op) -> Plan {
-    let rule = Rule {
-        name: "file".into(),
-        params: 0,
-        slots: 0,
-        body,
-        gives: Vec::new(),
-    };
-    Plan {
-        rules: vec![rule],
-        fields: Vec::new(),
-    }
-}
 
 /// Where a run that does not match stopped.
 fn stopped(plan: &Plan, input: &[u8]) -> Stopped {
@@ -81,7 +64,7 @@ fn starting_as(signatures: &[&[u8]]) -> Plan {
         .iter()
         .map(|signature| at(0, 8, lit(signature)))
         .collect();
-    one(choice(ways))
+    one(0, choice(ways))
 }
 
 /// A real PNG starts as none of them. All fail at one place, each read by
@@ -104,7 +87,7 @@ fn no_more_failures_are_told_for_a_place_read_by_position_than_for_any_other() {
 #[test]
 fn what_fails_twice_alike_at_a_place_read_by_position_is_told_once() {
     let riff = |form: &[u8]| at(0, 12, seq([lit(b"RIFF"), skip(4), lit(form)]));
-    let forms = one(choice([riff(b"AVI "), riff(b"WEBP"), riff(b"ACON")]));
+    let forms = one(0, choice([riff(b"AVI "), riff(b"WEBP"), riff(b"ACON")]));
     let told = stopped(&forms, PNG);
     assert_eq!((told.at, told.tries), (0, vec![not_bytes(b"RIFF")]));
     // A real WAV is one more form: each of these fails for its own.
@@ -179,22 +162,6 @@ fn the_fields_after_what_was_given_up_are_counted_from_those_before_it() {
         ],
     };
     assert_eq!(stopped(&lines, &[LINES, PNG].concat()), expected);
-}
-
-/// How long the ways to the fields of a small file may take to find: far
-/// more than they do.
-const IN_TIME: Duration = Duration::from_secs(300);
-
-/// What this gives, when it ends in time. When it does not it is left
-/// running, and ends with the tests.
-fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let (done, wait) = mpsc::channel();
-    thread::spawn(move || done.send(work()));
-    match wait.recv_timeout(IN_TIME) {
-        Ok(given) => given,
-        Err(RecvTimeoutError::Timeout) => panic!("not ended after {IN_TIME:?}"),
-        Err(RecvTimeoutError::Disconnected) => panic!("it failed"),
-    }
 }
 
 /// The way to a field, from what each field says is inside it and not from

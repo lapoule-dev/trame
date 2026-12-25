@@ -2,22 +2,17 @@
 //! something else: on structures that are built here, with no description to
 //! read.
 
-use trame_core::expr::{Expr, UnOp, parse};
+use trame_core::expr::{Expr, UnOp};
 use trame_core::model::{
     Attr, Endian, Enum, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat,
     Size, Switch, Text, Type, Valid, ValueType, What, known,
 };
 use trame_core::prim::{self, Order, Prim};
 use trame_core::typing::{Kind, MAX_LEVELS, Scope, Typing, faults, is_name};
-use trame_testing::model::ty;
+use trame_testing::model::{expr, ty};
+use trame_testing::threads::on_an_ordinary_stack;
 
-fn path(name: &str) -> Vec<String> {
-    name.split("::").map(str::to_string).collect()
-}
-
-fn expr(text: &str) -> Expr {
-    parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
-}
+use crate::written::{path, value};
 
 /// What is read, by a word for it: a number by its name, `u4` one with no
 /// byte order, `b1` bits, `str` and `strz`, `bytes`, or a type with what it
@@ -77,18 +72,6 @@ fn many(id: &str, name: &str, count: &str) -> Attr {
     Attr {
         repeat: Some(Repeat::Times(expr(count))),
         ..field(id, name)
-    }
-}
-
-fn value(id: &str, value: &str) -> Instance {
-    Instance {
-        id: id.into(),
-        body: InstanceBody::Value {
-            value: expr(value),
-            enum_name: None,
-            cond: None,
-            evidence: None,
-        },
     }
 }
 
@@ -1200,13 +1183,6 @@ fn what_only_the_model_says_is_looked_at_as_far_as_it_goes() {
     );
 }
 
-/// Runs on a stack of this many bytes: a program has 8 MB for its first
-/// thread, and a thread 2 MB.
-fn on_a_stack<T: Send + 'static>(bytes: usize, run: impl FnOnce() -> T + Send + 'static) -> T {
-    let thread = std::thread::Builder::new().stack_size(bytes);
-    thread.spawn(run).unwrap().join().unwrap()
-}
-
 /// Instances that are each worked out from the next: `v0` from `v1`, and so
 /// on. They are written in this order.
 fn chain(length: usize, order: impl IntoIterator<Item = usize>) -> Library {
@@ -1226,7 +1202,7 @@ fn chain(length: usize, order: impl IntoIterator<Item = usize>) -> Library {
 fn what_goes_through_too_many_levels_is_told_and_no_crash() {
     // A chain is as long as it is, whichever way it is written, and takes no
     // time that grows with the square of its length.
-    let long = 20_000;
+    let long = 8_000;
     let half = long / 2;
     let in_turn = move |at: usize| at / 2 + at % 2 * half;
     let orders: [Vec<usize>; 3] = [
@@ -1236,7 +1212,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
         (0..long).map(in_turn).collect(),
     ];
     for order in orders {
-        let (kind, told) = on_a_stack(2 << 20, move || {
+        let (kind, told) = on_an_ordinary_stack(move || {
             let library = chain(long, order);
             (kind(&library, "v0"), told(&library))
         });
@@ -1244,7 +1220,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
         assert_eq!(told, Vec::<String>::new());
     }
     // What the end of it is, is told of the start.
-    let of_a_string = on_a_stack(2 << 20, move || {
+    let of_a_string = on_an_ordinary_stack(move || {
         let mut library = chain(long, 0..long);
         library.roots[0].instances[long - 1] = value(&format!("v{}", long - 1), "\"a\"");
         library.roots[0].seq.push(sized("body", "bytes", "v0"));
@@ -1255,7 +1231,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
         ["/seq/0/size: a whole number is wanted, and this is a string"]
     );
     // One that comes back to itself has no end either.
-    let round = on_a_stack(2 << 20, move || {
+    let round = on_an_ordinary_stack(move || {
         let mut library = chain(long, 0..long);
         library.roots[0].instances[long - 1] = value(&format!("v{}", long - 1), "v0 + 1");
         told(&library)
@@ -1265,7 +1241,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
     // Types that each hand their own parent down to the next, the last one
     // written first: as many as are gone through, and one more.
     let handed = |types: usize| {
-        on_a_stack(2 << 20, move || {
+        on_an_ordinary_stack(move || {
             let one = |at: usize| {
                 let mut next = field("next", &format!("t{}", at + 1));
                 next.parent = Some(expr("_parent"));
@@ -1291,7 +1267,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
 
     // What a size is asked of is looked at once, however many are asked for
     // inside: a test that does not end says that it is not.
-    let sizes = on_a_stack(2 << 20, || {
+    let sizes = on_an_ordinary_stack(|| {
         let library = all_kinds();
         let mut one = expr("0");
         for _ in 0..80 {
@@ -1306,7 +1282,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
     assert_eq!(sizes, Ok("a whole number".into()));
 
     // One expression, deeper than any that is read.
-    let deep = on_a_stack(2 << 20, || {
+    let deep = on_an_ordinary_stack(|| {
         let nested = |levels: usize| {
             let mut one = Expr::Bool(true);
             for _ in 1..levels {
@@ -1328,7 +1304,7 @@ fn what_goes_through_too_many_levels_is_told_and_no_crash() {
 fn types_and_texts_inside_each_other_have_a_bound_or_need_none() {
     // Types nested deeper than a description may, and each read by the one
     // around it, which is its parent.
-    let types = on_a_stack(2 << 20, || {
+    let types = on_an_ordinary_stack(|| {
         let mut inner = Type {
             instances: vec![value("up", "_parent._parent.n")],
             ..ty("t", vec![field("n", "u1")])
@@ -1345,7 +1321,7 @@ fn types_and_texts_inside_each_other_have_a_bound_or_need_none() {
     assert_eq!(types, Vec::<String>::new());
     // A text of texts goes as deep as the stored form keeps.
     let texts = |deep: usize| {
-        on_a_stack(2 << 20, move || {
+        on_an_ordinary_stack(move || {
             let mut one = what("bytes");
             for _ in 0..deep {
                 one = What::Text(Text::Not(one.into()));

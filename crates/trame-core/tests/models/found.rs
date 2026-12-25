@@ -190,27 +190,25 @@ fn the_parts_of_a_value_come_in_order() {
     assert_eq!(kinds, expected);
 }
 
-/// A list in a list, so many times.
-fn lists(deep: usize) -> Found {
-    (0..deep).fold(Found::null(), |inside, _| Found::list([inside]))
+/// A list in a list, so many times, around a value.
+fn lists(deep: usize, inside: Found) -> Found {
+    (0..deep).fold(inside, |inside, _| Found::list([inside]))
 }
 
 #[test]
 fn a_value_is_read_down_to_a_bound() {
-    let most = lists(MAX_NESTED);
+    let most = lists(MAX_NESTED, Found::null());
     assert_eq!(most.nested(), MAX_NESTED);
     assert!(Item::of(&written(&most)).is_some());
-    let more = Found::list([most]);
+    let more = lists(1, most);
     assert_eq!(more.nested(), MAX_NESTED + 1);
     assert_eq!(Item::of(&written(&more)), None);
     // What is made may nest deeper: nothing here calls itself for it.
-    let far = 4 * MAX_NESTED;
-    let deep = lists(far);
+    let far = MAX_NESTED + 256;
+    let deep = lists(far - MAX_NESTED - 1, more);
     assert_eq!(deep.nested(), far);
-    let json = deep.to_string();
-    assert_eq!(json.len(), 2 * far + "null".len());
+    assert_eq!(deep.to_string().len(), 2 * far + "null".len());
     assert_eq!(deep.clone(), deep);
-    drop(deep);
 }
 
 #[test]
