@@ -10,9 +10,14 @@
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
 //! - [`inputs`]: many small inputs.
+//! - [`libraries`]: libraries drawn at random, of all that the model says.
+//! - [`plans`]: plans drawn at random, and inputs for them.
+//! - [`texts`]: texts of JSON, of YAML and of lines.
+//! - [`threads`]: work in a time that is given, or on a stack that is.
 //!
 //! It is for the tests of `crates/*/tests`: a unit test, inside a crate,
-//! would see that crate twice.
+//! would see twice that crate and what depends on it. [`drawn`] and
+//! [`threads`] know none of them, and are for every test.
 
 pub mod descriptions;
 pub mod drawn;
@@ -20,6 +25,10 @@ pub mod drawn;
 pub mod engines;
 pub mod files;
 pub mod inputs;
+pub mod libraries;
 #[cfg(feature = "ksy")]
 pub mod lowering;
 pub mod model;
+pub mod plans;
+pub mod texts;
+pub mod threads;

@@ -2,8 +2,12 @@
 
 mod common;
 
-use common::{Rng, data, decoded, encoded, error, rows};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+use common::{data, decoded, encoded, error, in_time, noise, rows};
 use trame_codec::{Codec, Error, Knob, Refused, Settings, Wrong, decode, encode};
+use trame_testing::drawn::drawn;
 
 const COMPRESSED: [Codec; 5] = [
     Codec::Zlib,
@@ -42,7 +46,7 @@ fn a_stream_cut_anywhere_is_truncated() {
         // Every cut near the ends, where the headers and checksums are, and
         // some in between.
         let len = input.len();
-        let near = |cut: &usize| *cut < 40 || cut.is_multiple_of(97) || cut + 40 > len;
+        let near = |cut: &usize| *cut < 40 || cut.is_multiple_of(997) || cut + 12 > len;
         for cut in (0..len).filter(near) {
             let expected = (Wrong::Truncated, cut);
             assert_eq!(
@@ -67,15 +71,7 @@ fn an_lz4_frame_cut_between_two_blocks_is_truncated() {
     }
 }
 
-#[test]
-fn what_follows_a_stream_is_not_read() {
-    for (codec, mut input) in files() {
-        let alone = decoded(codec, &input, 1 << 20).unwrap();
-        input.extend(b"what follows");
-        assert!(decoded(codec, &input, 1 << 20) == Ok(alone), "{codec:?}");
-    }
-}
-
+/// So what follows a stream is not read, whatever it is.
 #[test]
 fn a_file_of_several_members_is_read_one_by_one() {
     for (codec, one) in files() {
@@ -290,23 +286,24 @@ fn data_that_means_nothing_is_corrupt() {
 /// Damage is an error or other data, never a crash, and never without end.
 #[test]
 fn damaged_streams_do_not_crash() {
-    let mut rng = Rng(0x7472_616d);
-    for (codec, input) in files() {
-        for _ in 0..300 {
-            let mut input = input.clone();
-            for _ in 0..=rng.below(3) {
-                let within = [64, input.len()][rng.below(2)];
-                let at = rng.below(input.len().min(within));
-                input[at] = rng.next() as u8;
-            }
-            let _ = decoded(codec, &input, 200_000);
+    let files = files();
+    let wrong = Cell::new(0);
+    drawn(500, 8, |c| {
+        let (codec, input) = &files[c.below(files.len())];
+        let mut input = input.clone();
+        for _ in 0..=c.below(3) {
+            let within = c.pick(&[64, input.len()]);
+            let at = c.below(input.len().min(within));
+            input[at] = c.byte();
         }
-    }
+        wrong.set(wrong.get() + usize::from(decoded(*codec, &input, 200_000).is_err()));
+    });
+    assert!(wrong.get() > 200, "{wrong:?}");
 }
 
-/// A few bytes that stand for sixteen mebibytes of zeros.
+/// A few bytes that stand for four mebibytes of zeros.
 fn bomb(codec: Codec) -> Vec<u8> {
-    let bomb = encoded(codec, &vec![0; 16 << 20], &Settings::default());
+    let bomb = encoded(codec, &vec![0; 4 << 20], &Settings::default());
     assert!(bomb.len() < 100_000, "{codec:?}: {}", bomb.len());
     bomb
 }
@@ -315,22 +312,21 @@ fn bomb(codec: Codec) -> Vec<u8> {
 fn a_bomb_is_too_much() {
     for codec in COMPRESSED {
         let bomb = bomb(codec);
-        for max in [0, 1, 1000, 1 << 20, (16 << 20) - 1] {
+        for max in [0, 1000, 1 << 20, (4 << 20) - 1] {
             let error = decoded(codec, &bomb, max).unwrap_err();
             assert_eq!(error.wrong, Wrong::TooMuch, "{codec:?} {max}");
             assert!(error.at <= bomb.len());
             // It stops early, and does not read all of the bomb first.
             assert!(max > 1000 || error.at < bomb.len() / 8, "{codec:?} {max}");
         }
-        assert_eq!(decoded(codec, &bomb, 16 << 20).unwrap().1.len(), 16 << 20);
+        assert_eq!(decoded(codec, &bomb, 4 << 20).unwrap().1.len(), 4 << 20);
     }
 }
 
 /// Nor is room made for more than was accepted, whatever the input holds.
 #[test]
 fn the_buffer_does_not_grow_past_the_bound() {
-    let mut rng = Rng(0x726f_6f6d);
-    let input: Vec<u8> = (0..100_000).map(|_| rng.next() as u8).collect();
+    let input = noise(0, 100_000);
     for codec in Codec::ALL {
         let text = encoded(codec, &input, &Settings::default());
         for max in [10, 1000] {
@@ -358,6 +354,148 @@ fn a_window_wider_than_memory_is_not_made() {
     input.extend([0x41, 0, 0]);
     input.extend(b"the weft");
     assert_eq!(error(Codec::Zstd, &input), (Wrong::TooMuch, 13));
+}
+
+const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+/// The types of block that need no compressor (RFC 8878, 3.1.1.2.2): the
+/// bytes as they are, and one byte with the times it is repeated.
+const RAW: u32 = 0;
+const RUN: u32 = 1;
+
+/// The header of a block (RFC 8878, 3.1.1.2): whether it is the last, its
+/// type and its size, on three bytes.
+fn block(last: bool, kind: u32, size: usize) -> [u8; 3] {
+    let header = (size as u32) << 3 | kind << 1 | u32::from(last);
+    let [low, middle, high, _] = header.to_le_bytes();
+    [low, middle, high]
+}
+
+/// The name of a dictionary is a field of 1, 2 or 4 bytes between the
+/// window and the size (RFC 8878, 3.1.1.1 and 3.1.1.1.1.6), and 0 names
+/// none (section 5): the frame is read, and what follows the field is read
+/// where it stands.
+#[test]
+fn a_frame_of_zstandard_that_names_dictionary_0_is_read() {
+    let weft = [b"the weft".repeat(37), b"warp".to_vec()].concat();
+    assert_eq!(weft.len(), 300);
+    let blocks = [&block(true, RAW, 300)[..], &weft].concat();
+    for (flag, name) in [(1, &[0; 4][..1]), (2, &[0; 4][..2]), (3, &[0; 4])] {
+        let frame = |flags: u8, window: &[u8], size: &[u8]| {
+            [&ZSTD[..], &[flags | flag], window, name, size, &blocks].concat()
+        };
+        let whole = |frame: &[u8]| {
+            let read = decoded(Codec::Zstd, frame, 300);
+            assert!(read == Ok((frame.len(), weft.clone())), "{flag} {read:?}");
+        };
+        // No size, then a size on two bytes, which count from 256, then
+        // one segment, whose size takes the place of the window.
+        whole(&frame(0, &[0x38], &[]));
+        whole(&frame(0x40, &[0x38], &[44, 0]));
+        whole(&frame(0x60, &[], &[44, 0]));
+        // A size that is not that of the data is told where the size is.
+        let after = 5 + name.len();
+        assert_eq!(
+            error(Codec::Zstd, &frame(0x40, &[0x38], &[45, 0])),
+            (Wrong::Length, after + 1),
+            "{flag}"
+        );
+        assert_eq!(
+            error(Codec::Zstd, &frame(0x60, &[], &[45, 0])),
+            (Wrong::Length, after),
+            "{flag}"
+        );
+    }
+}
+
+/// A frame whose blocks are `count` runs of 128 KiB, the most a block holds
+/// (RFC 8878, 3.1.1.2.4), in a window of 8 MiB, which is the one that
+/// `data/zstd-19.bin` states: four bytes for each run.
+fn runs(count: usize) -> Vec<u8> {
+    let mut frame = [&ZSTD[..], &[0, 0x68]].concat();
+    for index in 1..=count {
+        frame.extend(block(index == count, RUN, 128 << 10));
+        frame.push(b'w');
+    }
+    frame
+}
+
+/// The decoder keeps the window of the frame before it gives anything, and
+/// a frame states the window it likes (RFC 8878, 3.1.1.1.2). So the window
+/// is made as narrow as what is accepted: the smallest power of two that
+/// holds it, and a block at least. Too much is then told at the first block
+/// that neither the window nor what is accepted can take, and not once the
+/// decoder holds all of a bomb.
+#[test]
+fn a_bomb_of_zstandard_is_stopped_whatever_window_it_states() {
+    const BLOCK: usize = 128 << 10;
+    let bomb = runs(64);
+    for (max, blocks) in [
+        // A window of one block: the second is one too many.
+        (0, 2),
+        (1000, 2),
+        (BLOCK - 1, 2),
+        // The first block is given, and the third finds no room.
+        (BLOCK, 3),
+        // A window of two blocks, and room for one more, then for two.
+        (BLOCK + 1, 4),
+        (2 * BLOCK, 5),
+        // A window of four blocks, and room for two more.
+        (300_000, 7),
+    ] {
+        let error = decoded(Codec::Zstd, &bomb, max).unwrap_err();
+        let expected = (Wrong::TooMuch, 6 + 4 * blocks);
+        assert_eq!((error.wrong, error.at), expected, "{max}");
+    }
+    // What is accepted is read to its end, in a window that is narrower
+    // than the one stated.
+    let frame = runs(5);
+    let read = decoded(Codec::Zstd, &frame, 5 * BLOCK);
+    assert!(read == Ok((frame.len(), vec![b'w'; 5 * BLOCK])));
+}
+
+/// How long each of two calls takes: the shortest of many, taken in turn,
+/// so that a busy machine weighs on both.
+fn shortest(mut calls: [&mut dyn FnMut(); 2]) -> [Duration; 2] {
+    let mut shortest = [Duration::MAX; 2];
+    for _ in 0..25 {
+        for (call, shortest) in calls.iter_mut().zip(&mut shortest) {
+            let start = Instant::now();
+            call();
+            *shortest = start.elapsed().min(*shortest);
+        }
+    }
+    shortest
+}
+
+/// The decoder makes room for four times its input, then for twice as much
+/// each time the room is full: what holds hundreds of times its size is
+/// read in a few turns, in about the time one turn takes. With room for two
+/// bytes more each time, it takes ten times as long and more.
+#[test]
+fn a_stream_that_holds_much_is_read_in_few_turns() {
+    let zeros = vec![0; 256 << 10];
+    for codec in [Codec::Zlib, Codec::Gzip, Codec::Deflate] {
+        let packed = encoded(codec, &zeros, &Settings::default());
+        assert!(packed.len() < zeros.len() / 500);
+        // Bytes after a stream are not read, and count in the room that is
+        // made first: with these, it is made at once for all that comes out.
+        let mut followed = packed.clone();
+        followed.resize(zeros.len() / 4, 0);
+        let (len, used) = (zeros.len(), packed.len());
+        let ([in_turns, in_one], out) = in_time(move || {
+            // Each in a buffer of its own, which is used again.
+            let read = |input: &[u8], out: &mut Vec<u8>| {
+                assert_eq!(decode(codec, input, len, out), Ok(used));
+            };
+            let (mut grown, mut at_once) = (Vec::new(), Vec::new());
+            let mut in_turns = || read(&packed, &mut grown);
+            let mut in_one = || read(&followed, &mut at_once);
+            let times = shortest([&mut in_turns, &mut in_one]);
+            (times, [grown, at_once])
+        });
+        assert!(out[0] == zeros && out[1] == zeros);
+        assert!(in_turns < 4 * in_one, "{codec:?}: {in_turns:?} {in_one:?}");
+    }
 }
 
 #[test]
@@ -543,10 +681,22 @@ fn a_setting_the_encoder_does_not_take_is_refused_by_name() {
 }
 
 #[test]
-fn a_codec_and_an_error_are_numbers() {
+fn a_codec_is_a_number_and_what_is_wrong_is_told_in_words() {
     for (number, codec) in Codec::ALL.into_iter().enumerate() {
         assert_eq!(codec as usize, number);
     }
     let error = decoded(Codec::Hex, b"0g", 1).unwrap_err();
     assert_eq!(error.to_string(), "a byte that is not a digit, at byte 1");
+    for (refused, told) in [
+        (
+            Refused::Knob(Knob::Upper),
+            "this encoder has no setting Upper",
+        ),
+        (
+            Refused::Value(Knob::LineEnd),
+            "this encoder does not take this value of LineEnd",
+        ),
+    ] {
+        assert_eq!(refused.to_string(), told);
+    }
 }

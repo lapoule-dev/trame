@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 use trame_codec::{Codec, Error, Settings, Wrong, decode, encode};
+use trame_testing::drawn::Choices;
+pub use trame_testing::threads::in_time;
 
 /// The text the streams of `tests/data` hold, as `make.py` writes it.
 pub fn rows(count: usize) -> Vec<u8> {
@@ -17,22 +19,28 @@ pub fn data(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
-pub fn encoded(codec: Codec, input: &[u8], settings: &Settings<'_>) -> Vec<u8> {
-    let mut out = b"what was there before".to_vec();
-    encode(codec, input, settings, &mut out).unwrap();
-    out
+pub fn encoded(codec: Codec, input: &[u8], settings: &Settings<'static>) -> Vec<u8> {
+    let (input, settings) = (input.to_vec(), *settings);
+    in_time(move || {
+        let mut out = b"what was there before".to_vec();
+        encode(codec, &input, &settings, &mut out).unwrap();
+        out
+    })
 }
 
 /// What decoding gives: how many bytes were taken, and the data. What was in
 /// the buffer before is never seen, and after an error it holds nothing.
 pub fn decoded(codec: Codec, input: &[u8], max: usize) -> Result<(usize, Vec<u8>), Error> {
-    let mut out = b"what was there before".to_vec();
-    let used = decode(codec, input, max, &mut out);
-    if used.is_err() {
-        assert_eq!(out, b"");
-    }
-    assert!(out.len() <= max);
-    Ok((used?, out))
+    let input = input.to_vec();
+    in_time(move || {
+        let mut out = b"what was there before".to_vec();
+        let used = decode(codec, &input, max, &mut out);
+        if used.is_err() {
+            assert_eq!(out, b"");
+        }
+        assert!(out.len() <= max);
+        Ok((used?, out))
+    })
 }
 
 pub fn error(codec: Codec, input: &[u8]) -> (Wrong, usize) {
@@ -40,26 +48,34 @@ pub fn error(codec: Codec, input: &[u8]) -> (Wrong, usize) {
     (error.wrong, error.at)
 }
 
-/// xorshift64*, the generator of the other tests of the workspace.
-pub struct Rng(pub u64);
+/// Bytes that follow no rule a codec knows, the same for the same seed.
+pub fn noise(seed: usize, len: usize) -> Vec<u8> {
+    let mixed = |at: usize| {
+        let mixed = (seed as u64 + 1).wrapping_mul(at as u64 + 1);
+        let mixed = (mixed ^ mixed >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        (mixed ^ mixed >> 32) as u8
+    };
+    (0..len).map(mixed).collect()
+}
 
-impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+/// At most so many bytes: some written one by one, some repeated, some from
+/// before again and some that nothing makes shorter, so that some can be
+/// compressed and some cannot.
+pub fn bytes(c: &mut Choices, most: usize) -> Vec<u8> {
+    let mut all = Vec::new();
+    while c.left() && all.len() < most && !c.one_in(6) {
+        let long = c.pick(&[10, 300, 5000, 70_000]);
+        let len = c.below(long);
+        match c.below(4) {
+            0 => all.extend(c.bytes(20)),
+            1 => all.resize(all.len() + len, c.byte()),
+            2 => {
+                let from = c.below(all.len() + 1);
+                all.extend_from_within(from..all.len().min(from + len));
+            }
+            _ => all.extend(noise(c.below(1000), len)),
+        }
     }
-
-    pub fn below(&mut self, bound: usize) -> usize {
-        (self.next() >> 11) as usize % bound
-    }
-
-    /// Up to `most` bytes, of few or of many different values, so that some
-    /// can be compressed and some cannot.
-    pub fn bytes(&mut self, most: usize) -> Vec<u8> {
-        let len = self.below(most + 1);
-        let values = [1, 2, 5, 60, 256][self.below(5)];
-        (0..len).map(|_| self.below(values) as u8).collect()
-    }
+    all.truncate(most);
+    all
 }

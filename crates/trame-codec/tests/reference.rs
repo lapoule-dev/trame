@@ -64,7 +64,7 @@ fn base64_and_hex_are_written_as_the_tools_wrote_them() {
     };
     // These two tools end the last line too, which no setting says.
     let ended = |name, end: &[u8]| data(name).strip_suffix(end).unwrap().to_vec();
-    let files: [(Vec<u8>, Codec, &[u8], Settings<'_>); 6] = [
+    let files: [(Vec<u8>, Codec, &[u8], Settings<'static>); 6] = [
         (
             ended("base64-76.txt", b"\n"),
             Codec::Base64,
@@ -144,17 +144,18 @@ fn level_0_stores_the_data_in_blocks_as_long_as_can_be() {
     assert!(encoded(Codec::Deflate, &long, &store) == expected);
 }
 
+/// FNV-1a.
+fn hash(bytes: &[u8]) -> u64 {
+    let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, step)
+}
+
 /// The settings kept with a file give its bytes back as long as the encoder
 /// is the same one. If this fails after a crate was updated, the encoder
 /// changed: what was recorded as exact is not any more.
 #[test]
 fn an_encoder_gives_the_bytes_it_gave() {
     let long = rows(3000);
-    // FNV-1a.
-    let hash = |bytes: &[u8]| {
-        let step = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, step)
-    };
     let given = [Codec::Deflate, Codec::Gzip, Codec::Lz4, Codec::Zstd].map(|codec| {
         let text = encoded(codec, &long, &DEFAULT);
         (text.len(), hash(&text))
@@ -167,6 +168,33 @@ fn an_encoder_gives_the_bytes_it_gave() {
             (30210, 15173411620752922152),
             (22053, 6962140968451272694),
         ]
+    );
+}
+
+/// At levels 5 and 6 `zlib-rs` looks one match ahead, and forgets what it
+/// saw when a block finds no room to go to. There the bytes follow the room
+/// the encoder makes: a quarter of the input, then twice as much each time
+/// it is full. So the room is part of the encoder, and the settings kept
+/// with a file give its bytes back as long as the room grows the same way.
+#[test]
+fn an_encoder_gives_the_bytes_it_gave_when_its_room_had_to_grow() {
+    // What LZ4 wrote leaves something to pack, and more than a quarter.
+    let input = data("lz4-high.bin");
+    let given = [4, 1].map(|memory| {
+        let settings = Settings {
+            effort: Some(6),
+            memory: Some(memory),
+            ..Settings::default()
+        };
+        let text = encoded(Codec::Deflate, &input, &settings);
+        assert!(text.len() > input.len() / 4);
+        let back = decoded(Codec::Deflate, &text, input.len());
+        assert!(back == Ok((text.len(), input.clone())));
+        (text.len(), hash(&text))
+    });
+    assert_eq!(
+        given,
+        [(5818, 16958687814382253626), (6476, 13274557815419585590)]
     );
 }
 

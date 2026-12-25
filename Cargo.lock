@@ -1048,6 +1048,7 @@ dependencies = [
  "memchr",
  "miniz_oxide 0.9.1",
  "ruzstd",
+ "trame-testing",
  "zlib-rs",
 ]
 
