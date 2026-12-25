@@ -34,7 +34,9 @@ costs little beyond it, and does not change the order of work.
   out and may run anywhere, `tell` is what brings it together, and the two
   stay apart when there will be several processes. No thread is far ahead
   of what is told, which bounds the memory: four files for each, to
-  confirm, as is the number of cores by default (`--jobs`).
+  confirm, as is the number of cores by default (`--jobs`). Threads are
+  started once the batch has lasted as long as starting them takes, 0.1 ms:
+  until then the thread that calls reads the files (to confirm).
 - **Checking is a command of its own.** Saying only whether a file is what
   the description says builds no data and prints none: it is not an option
   of `parse` (points 26 and 27).
