@@ -51,8 +51,9 @@ costs little beyond it, and does not change the order of work.
   are. Writing them as JSON is not in the time (decision of the
   maintainer, 2026-12-23). `cargo bench -p trame-bench --bench values`
   is that benchmark, and
-  [`reports/2026-12-24-values.md`](reports/2026-12-24-values.md) its
-  report.
+  [`reports/2026-12-24-values.md`](../../reports/2026-12-24-values.md) its
+  report, taken again on
+  [2026-12-25](../../reports/2026-12-25-values.md).
 - **Measured.** The M0 report says which share of the public descriptions
   compile, ties each failure to a named construct, and gives run times on a
   few formats.
