@@ -386,13 +386,16 @@ fn changes_that_a_file_cannot_take_are_refused() {
     let mut wrong = file.clone();
     let (start, length) = metadata(&file).row_group(0).column(1).byte_range();
     wrong[(start + length) as usize - 1] ^= 1;
-    let error = change(&wrong, &sets(&[set(1, 1, &[], null())])).err();
-    assert!(error.is_none(), "nothing changes: {error:?}");
+    let why = "row group 0: price: its pages are copied as they are: the checksum of page 0 is \
+               not that of its bytes";
+    let same = change(&wrong, &sets(&[set(1, 1, &[], null())])).unwrap();
+    assert_eq!((same.told, same.bytes == wrong), (vec![why.into()], true));
+    let made = change(&wrong, &sets(&[set(1, 0, &[], text("a"))])).unwrap();
+    assert_eq!(made.told, [why]);
     let error = change(&wrong, &sets(&[set(1, 1, &[], Cell::Int32(1))])).unwrap_err();
     let why = "row group 0: price: refused: the checksum of page 0 is not that of its bytes: \
                its values are not sure";
     assert_eq!(error.0, why);
-    change(&wrong, &sets(&[set(1, 0, &[], text("a"))])).unwrap();
 }
 
 #[test]

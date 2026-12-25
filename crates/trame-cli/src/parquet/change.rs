@@ -292,11 +292,25 @@ impl<'f> Old<'f> {
         for ((both, chunk), at) in both.into_iter().zip(meta.list(1)).zip(0..) {
             let changed =
                 both.filter(|(old, new)| old.shape != new.shape || !old.values.same(&new.values));
+            let name = &schema.leaves[at].name;
             let Some((_, new)) = changed else {
+                // Whoever has the new file does not know that this one had it.
+                let what = match ways(self.file, chunk, self.footer) {
+                    Ok(Found { wrong: None, .. }) => None,
+                    Ok(Found { wrong: page, .. }) => page.map(|page| {
+                        format!("the checksum of page {page} is not that of its bytes")
+                    }),
+                    Err(error) => {
+                        let why = error.0.trim_start_matches("refused: ");
+                        Some(format!("its checksums were not looked at: {why}"))
+                    }
+                };
+                if let Some(what) = what {
+                    tell(format!("{name}: its pages are copied as they are: {what}"));
+                }
                 group.columns.push(Fate::Stays);
                 continue;
             };
-            let name = &schema.leaves[at].name;
             let again = self.column(at, chunk, new, &mut |what| tell(format!("{name}: {what}")));
             let again = again.map_err(|error| bad(format!("{name}: {error}")))?;
             group.columns.push(Fate::New(Box::new(again)));
@@ -705,6 +719,9 @@ fn chunk_start(chunk: &Struct) -> Option<i64> {
 /// of a column that is written again, and that cannot be told from them, is
 /// left out, as its Bloom filter, and is told.
 ///
+/// The columns that nothing changes in are not read, but for the checksums of
+/// their pages: one that is wrong stays, and is told.
+///
 /// Without a change, the file is given as it is. With some, what it gives is
 /// read again before it is given.
 pub fn change(file: &[u8], changes: &Changes) -> Result<File, Error> {
@@ -891,6 +908,33 @@ mod tests {
         // What was told once is not there any more.
         told.truncate(1);
         assert_eq!(change(&made.bytes, &set(6)).unwrap().told, told);
+    }
+
+    /// A codec that is not written, which may be one that is not read.
+    #[test]
+    fn a_column_that_is_not_looked_at_is_told() {
+        let file = file(|footer, _| {
+            let codec = |chunk: &mut Struct| {
+                let mut meta = chunk.structure(3).unwrap().clone();
+                if meta.int(9) == Some(4) {
+                    meta.set(4, super::super::tree::I32, Tree::Int(4));
+                }
+                *chunk = std::mem::take(chunk).with_struct(3, meta);
+            };
+            group(footer, |_| {}, codec);
+        });
+        let why = "row group 0: a: its pages are copied as they are: its checksums were not \
+                   looked at: the codec 4, which is not written";
+        let made = change(&file, &set(5)).unwrap();
+        assert!(made.told.iter().any(|told| told == why), "{:?}", made.told);
+        let of_a = Changes {
+            set: vec![Set {
+                column: 0,
+                ..set(5).set[0].clone()
+            }],
+            ..Changes::default()
+        };
+        assert!(change(&file, &of_a).is_err());
     }
 
     #[test]
