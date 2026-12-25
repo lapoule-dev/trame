@@ -23,8 +23,8 @@
 //! on what is left; what they hold is what the calls give, one after the
 //! other. A skippable frame of LZ4 or Zstandard is taken, and gives nothing.
 //!
-//! Base64 and hex have no end of their own: the whole input is taken, or it
-//! is an error.
+//! Base64, hex and a block of Snappy have no end of their own: the whole
+//! input is taken, or it is an error.
 //!
 //! # What encoding gives
 //!
@@ -38,12 +38,14 @@
 //! | gzip | besides, a header with no name and no date |
 //! | LZ4 | the bytes of this version of `lz4_flex`: not those of the reference encoder |
 //! | Zstandard | the bytes of this version of `ruzstd`: not those of the reference encoder |
+//! | Snappy | the bytes of this version of `snap` |
 
 #![forbid(unsafe_code)]
 
 mod deflate;
 mod lz4;
 mod settings;
+mod snappy;
 mod text;
 mod zstd;
 
@@ -71,11 +73,13 @@ pub enum Codec {
     Lz4,
     /// One frame of Zstandard (RFC 8878).
     Zstd,
+    /// One block of Snappy, with no frame around it.
+    Snappy,
 }
 
 impl Codec {
     /// Every codec, each at the index that is its number.
-    pub const ALL: [Codec; 8] = [
+    pub const ALL: [Codec; 9] = [
         Codec::Base64,
         Codec::Base64Url,
         Codec::Hex,
@@ -84,6 +88,7 @@ impl Codec {
         Codec::Deflate,
         Codec::Lz4,
         Codec::Zstd,
+        Codec::Snappy,
     ];
 }
 
@@ -164,6 +169,7 @@ pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Resu
         Codec::Zlib | Codec::Gzip | Codec::Deflate => deflate::decode(codec, input, max, out),
         Codec::Lz4 => lz4::decode(input, max, out),
         Codec::Zstd => zstd::decode(input, max, out),
+        Codec::Snappy => snappy::decode(input, max, out),
     };
     if used.is_err() {
         out.clear();
@@ -187,6 +193,7 @@ pub fn encode(
         Codec::Zlib | Codec::Gzip | Codec::Deflate => deflate::encode(codec, input, settings, out),
         Codec::Lz4 => lz4::encode(input, out),
         Codec::Zstd => zstd::encode(input, out),
+        Codec::Snappy => snappy::encode(input, out),
     }
     Ok(())
 }

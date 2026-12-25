@@ -77,7 +77,7 @@ pub(crate) const LAYOUT: u32 = 10;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 15;
+pub(crate) const CODE: u32 = 16;
 
 /// A number of so many operations is worked out once, where a slot takes it
 /// ([`Emit::now`]).
