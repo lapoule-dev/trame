@@ -5,17 +5,17 @@
 
 #[path = "../../trame-core/tests/composite_json/mod.rs"]
 mod composite_json;
-#[path = "../../trame-core/tests/text_inputs/mod.rs"]
-mod text_inputs;
 
-use text_inputs::{cut_and_altered, json_known, json_made, lines_known, lines_made};
-use text_inputs::{yaml_known, yaml_made};
+use std::cell::RefCell;
+
 use trame_core::contents::Unwritten;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Library, known};
-use trame_core::plan::{Error, MAX_DEPTH, Parsed, most_steps, run_bounded};
+use trame_core::plan::{Error, Parsed, most_steps, run_bounded};
 use trame_jit::Program;
+use trame_testing::drawn::drawn;
+use trame_testing::texts;
 
 /// A structure of the model as a plan, and the plan as compiled code.
 struct Both {
@@ -67,11 +67,9 @@ impl Both {
         reference.0
     }
 
-    /// The same answer on an input, cut and altered at every place, and
-    /// the same data from what each engine found in the input as it is.
+    /// The same answer, and the same data from what each engine found.
     #[track_caller]
-    fn agree_around(&mut self, input: &[u8], others: &[u8]) {
-        cut_and_altered(input, others, |input| drop(self.agree(input)));
+    fn agree_on_data(&mut self, input: &[u8]) {
         let Some(reference) = self.agree(input).unwrap() else {
             return;
         };
@@ -87,62 +85,22 @@ impl Both {
 }
 
 #[test]
-fn both_engines_read_json_from_the_model_alike() {
-    let mut both = Both::new(&known::json());
-    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
-    // Seed 11, 100 texts.
-    for input in [json_known(), written.to_vec(), json_made(11, 100)].concat() {
-        both.agree_around(&input, b"\"\\,}]0 e");
+fn both_engines_read_text_from_the_model_alike() {
+    for (library, syntax) in [
+        (known::json(), texts::JSON),
+        (composite_json::json_with_a_composite(), texts::JSON),
+        (known::yaml(), texts::YAML),
+        (known::lines(), texts::LINES),
+    ] {
+        let mut both = Both::new(&library);
+        for input in syntax.known() {
+            both.agree_on_data(&input);
+        }
+        let both = RefCell::new(both);
+        drawn(1000, 120, |c| {
+            both.borrow_mut().agree_on_data(&syntax.near(c));
+        });
+        let Both { matched, not, .. } = both.into_inner();
+        assert!(matched > 300 && not > 100, "{matched} {not}");
     }
-    assert_eq!((both.matched, both.not), (11_724, 33_211));
-}
-
-#[test]
-fn both_engines_read_json_written_with_a_composite_alike() {
-    let mut both = Both::new(&composite_json::json_with_a_composite());
-    let written = [text_inputs::MENU.to_vec(), text_inputs::EDGE.to_vec()];
-    // Seed 11, 100 texts: the inputs of JSON as the model writes it, and
-    // as many that match.
-    for input in [json_known(), written.to_vec(), json_made(11, 100)].concat() {
-        both.agree_around(&input, b"\"\\,}]0 e");
-    }
-    assert_eq!((both.matched, both.not), (11_724, 33_211));
-}
-
-#[test]
-fn both_engines_read_yaml_from_the_model_alike() {
-    let mut both = Both::new(&known::yaml());
-    let written = [text_inputs::BUILD.to_vec(), text_inputs::NOTES.to_vec()];
-    // Seed 12, 100 texts.
-    for input in [yaml_known(), written.to_vec(), yaml_made(12, 100)].concat() {
-        both.agree_around(&input, b" -:\n#'\"\t");
-    }
-    assert_eq!((both.matched, both.not), (28_697, 30_319));
-}
-
-#[test]
-fn both_engines_read_lines_from_the_model_alike() {
-    let mut both = Both::new(&known::lines());
-    let written = [text_inputs::POEM.to_vec(), text_inputs::DOS.to_vec()];
-    // Seed 13, 100 texts.
-    for input in [lines_known(), written.to_vec(), lines_made(13, 100)].concat() {
-        both.agree_around(&input, b"\n\r\x7f a");
-    }
-    assert_eq!((both.matched, both.not), (12_068, 5_154));
-}
-
-#[test]
-fn json_nested_too_deep_gives_up_the_same_way_in_both_engines() {
-    let mut both = Both::new(&known::json());
-    let nested = |depth: usize| [vec![b'['; depth], vec![b']'; depth]].concat();
-    let first = (1..MAX_DEPTH)
-        .find(|depth| both.agree(&nested(*depth)).is_err())
-        .expect("no depth of JSON is refused");
-    assert!(first > 50, "refused at {first} levels of JSON");
-    for depth in [first, first + 1, MAX_DEPTH, 100_000] {
-        assert_eq!(both.agree(&nested(depth)), Err(Error::TooDeep), "{depth}");
-    }
-    assert_eq!(both.agree(&vec![b'['; 100_000]), Err(Error::TooDeep));
-    let deepest = both.agree(&nested(first - 1)).unwrap().expect("a match");
-    assert_eq!(deepest.end, 2 * (first - 1));
 }

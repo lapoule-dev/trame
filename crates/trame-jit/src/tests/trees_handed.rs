@@ -5,7 +5,7 @@
 
 use super::handed::{given, handing, held, same};
 use super::*;
-use trame_core::plan::{Broken, Each, Functions, Given, run_with};
+use trame_core::plan::{Broken, Each, Given};
 
 const TREE: (u8, Each) = (0, Each::Tree);
 const TREES: (u8, Each) = (1, Each::Tree);

@@ -6,8 +6,8 @@ use super::*;
 use trame_core::contents::{Builder, Contents};
 use trame_core::found::Found;
 use trame_core::plan::{
-    Arg, Each, Functions, Given, Held, Left, MAX_ARGS, MAX_LISTS, NotRead, Piece, Reader, SoFar,
-    Trees, Unhanded, run_with,
+    Arg, Each, Given, Held, Left, MAX_ARGS, MAX_LISTS, NotRead, Piece, Reader, SoFar, Trees,
+    Unhanded,
 };
 
 /// Says how many levels it is told are left.
@@ -113,41 +113,9 @@ pub(super) fn handing(args: impl Into<Vec<Given>>) -> Op {
     sub(0, decode(decoder, field(0, skip(Num::Left))))
 }
 
-/// The answer of a program and the steps it takes, which must be those of
-/// the reference engine with the same functions.
-fn agree_with(
-    plan: &Plan,
-    program: &Program,
-    input: &[u8],
-    most: u64,
-) -> (Result<Option<Parsed>, Error>, u64) {
-    let (answer, _, steps) = run_with(plan, input, most, &functions());
-    let (mut spans, mut streams) = (Vec::new(), Vec::new());
-    let (end, taken) = program.run_bounded(input, &mut spans, &mut streams, most);
-    let parsed = |end| Parsed {
-        end,
-        spans,
-        streams,
-    };
-    let compiled = (end.map(|end| end.map(parsed)), taken);
-    assert_eq!(compiled, (answer, steps), "{plan:?}\non {input:?}");
-    compiled
-}
-
-/// Both engines give the same answer with the steps of a run, with as many
-/// as it takes and with one fewer. Gives the answer.
+/// What both engines find.
 pub(super) fn same(plan: &Plan, input: &[u8]) -> Option<Parsed> {
-    let program = Program::compile(plan).unwrap();
-    let program = program.with_functions(functions());
-    let (answer, steps) = agree_with(plan, &program, input, most_steps(input.len()));
-    assert_eq!(
-        agree_with(plan, &program, input, steps),
-        (answer.clone(), steps)
-    );
-    let most = steps - 1;
-    let (fewer, _) = agree_with(plan, &program, input, most);
-    assert_eq!(fewer, Err(Error::TooManySteps { most }));
-    answer.unwrap()
+    same_with(plan, input, &functions()).unwrap()
 }
 
 /// What the last function of a run gave.

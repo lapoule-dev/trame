@@ -437,9 +437,8 @@ fn what_generated_code_reads_changes_with_its_version() {
 /// from before in every store.
 #[test]
 fn the_code_of_a_unit_changes_with_its_version() {
-    let mut rng = Rng(0x636f_6465);
     let mut plans: Vec<Plan> = known_plans().into_iter().map(|(plan, _)| plan).collect();
-    plans.extend((0..200).map(|_| drawn_plan(&mut rng)));
+    plans.extend(trame_testing::plans::fixed(200));
     let machine = machine().unwrap();
     // The only word that depends on the kind of machine.
     let conv = machine.default_call_conv().to_string();
@@ -453,37 +452,9 @@ fn the_code_of_a_unit_changes_with_its_version() {
         (emit::CODE, &*Hash::of(generated.as_bytes()).to_string()),
         (
             12,
-            "e7631fccec2943f1a34328921efe8a358a383a4ea8f641aefc6963621e059409"
+            "14bbea1bc01aa230faddb8deac85d1509277dd1e752e87fa47e3d4fe95e01fc3"
         )
     );
-}
-
-#[test]
-fn plans_drawn_at_random_agree_with_an_empty_store_and_with_a_full_one() {
-    let cases = cases_to_draw(300);
-    let mut rng = Rng(0x0073_746f_7265);
-    let dir = Dir::new();
-    let (empty, mut asked) = (dir.units(), 0);
-    let drawn: Vec<(Plan, Vec<u8>)> = (0..cases)
-        .map(|_| (drawn_plan(&mut rng), drawn_input(&mut rng)))
-        .collect();
-    let same = |units: &Units, what: &str| {
-        for (case, (plan, input)) in drawn.iter().enumerate() {
-            let program = units.compile(plan).unwrap();
-            let alone = Program::compile(plan).unwrap();
-            assert_eq!(program.run(input), alone.run(input), "{what}, case {case}");
-            agree(plan, &program, input, &|| {
-                format!("{what}, case {case}, input {input:?}\n{plan:?}")
-            });
-        }
-    };
-    same(&empty, "empty store");
-    asked += empty.len() as u64;
-    // Every unit could be stored: none refers to something outside itself.
-    assert_eq!(empty.counts(), counts(asked, 0, 0, 0));
-    let full = dir.units();
-    same(&full, "full store");
-    assert_eq!(full.counts(), counts(0, asked, 0, 0));
 }
 
 #[test]

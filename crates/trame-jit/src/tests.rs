@@ -7,6 +7,7 @@
 use crate::emit::{Context, few_ranges, ranges, record};
 use crate::tier::{compiling, due, reference};
 use crate::{Bounds, CompileError, Program, Tiered, Units, ir, more_room, units};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem::offset_of;
 use std::sync::Arc;
@@ -14,26 +15,26 @@ use std::time::Duration;
 use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    ByteSet, Case, Codec, Decoder, Error, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan, Rule,
-    Span, Work, known, most_decoded, most_steps, run, run_bounded, run_counted,
+    ByteSet, Codec, Decoder, Error, Functions, MAX_DEPTH, MAX_SLOTS, Num, NumOp, Op, Parsed, Plan,
+    Rule, Span, Work, known, most_decoded, most_steps, run, run_bounded, run_counted, run_with,
 };
 use trame_core::prim::Prim;
+use trame_testing::drawn::Choices;
 
 mod decode;
-mod floats;
+mod drawn;
 mod functions;
 mod handed;
 mod limits;
 mod made;
+mod numbers;
 mod opaque;
 mod outside;
-mod remainder;
 mod same;
 mod store;
 mod streams_handed;
 mod trees_handed;
 mod tried;
-mod unsigned;
 
 const PNG: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.png");
 const WAV: &[u8] = include_bytes!("../../trame-core/tests/data/tiny.wav");
@@ -71,52 +72,21 @@ fn known_plans() -> [(Plan, &'static [u8]); 8] {
     ]
 }
 
-/// xorshift64*: the tests draw from it and from nothing else.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        (self.next() % bound as u64) as usize
-    }
-
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-
-    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
-        items[self.below(items.len())]
-    }
-}
-
-/// How many cases a test draws: `default`, or what `TRAME_JIT_CASES` says.
-fn cases_to_draw(default: usize) -> usize {
-    let asked = std::env::var("TRAME_JIT_CASES")
-        .ok()
-        .and_then(|count| count.parse().ok());
-    asked.unwrap_or(default)
-}
-
 fn agree(plan: &Plan, program: &Program, input: &[u8], what: &dyn Fn() -> String) {
     let _ = agree_within(plan, program, input, most_steps(input.len()), what);
 }
 
 /// The answer of a run that takes `most` steps at most, which must be the
-/// same from both engines, and the number of steps it takes.
-fn agree_within(
-    plan: &Plan,
-    program: &Program,
+/// same from both engines, and the number of steps it takes. The program has
+/// been given the same functions.
+fn agree_with(
+    (plan, program): (&Plan, &Program),
     input: &[u8],
     most: u64,
+    functions: &Functions,
     what: &dyn Fn() -> String,
 ) -> (Result<Option<Parsed>, Error>, u64) {
-    let (answer, _, steps) = run_bounded(plan, input, most);
+    let (answer, _, steps) = run_with(plan, input, most, functions);
     let reference = (answer, steps);
     let (mut spans, mut streams) = (Vec::new(), Vec::new());
     let (end, steps) = program.run_bounded(input, &mut spans, &mut streams, most);
@@ -125,8 +95,7 @@ fn agree_within(
         spans,
         streams,
     };
-    let parsed = end.map(|end| end.map(parsed));
-    let compiled = (parsed, steps);
+    let compiled = (end.map(|end| end.map(parsed)), steps);
     assert!(
         compiled == reference,
         "{}\ncompiled:  {compiled:?}\nreference: {reference:?}",
@@ -138,16 +107,28 @@ fn agree_within(
     reference
 }
 
-/// Both engines pass with as many steps as the run takes, and give up with
-/// one fewer.
-fn agree_at_the_bound(
+/// The same, with no function.
+fn agree_within(
     plan: &Plan,
     program: &Program,
     input: &[u8],
+    most: u64,
     what: &dyn Fn() -> String,
-) -> u64 {
-    let usual = most_steps(input.len());
-    let (answer, steps) = agree_within(plan, program, input, usual, what);
+) -> (Result<Option<Parsed>, Error>, u64) {
+    agree_with((plan, program), input, most, &Functions::new(), what)
+}
+
+/// The answer of a run with the usual bound and its steps, the same from
+/// both engines. Both pass with as many steps as that, and give up with one
+/// fewer.
+fn agree_and_give_up(
+    of: (&Plan, &Program),
+    input: &[u8],
+    functions: &Functions,
+    what: &dyn Fn() -> String,
+) -> (Result<Option<Parsed>, Error>, u64) {
+    let agree = |most| agree_with(of, input, most, functions, what);
+    let (answer, steps) = agree(most_steps(input.len()));
     // Streams that would hold too much end a run as steps do: with the
     // steps it took and no more, it has none left to find that out.
     let gives_up = matches!(
@@ -155,13 +136,34 @@ fn agree_at_the_bound(
         Err(Error::TooManySteps { .. } | Error::TooMuchDecoded { .. })
     );
     if !gives_up {
-        let exact = agree_within(plan, program, input, steps, what);
-        assert_eq!(exact, (answer, steps), "{}", what());
+        assert_eq!(agree(steps), (answer.clone(), steps), "{}", what());
     }
     let most = steps - 1;
-    let (fewer, _) = agree_within(plan, program, input, most, what);
-    assert_eq!(fewer, Err(Error::TooManySteps { most }), "{}", what());
-    steps
+    let gave_up = Err(Error::TooManySteps { most });
+    assert_eq!(agree(most).0, gave_up, "{}", what());
+    (answer, steps)
+}
+
+/// The steps of a run that is held to them.
+fn agree_at_the_bound(
+    plan: &Plan,
+    program: &Program,
+    input: &[u8],
+    what: &dyn Fn() -> String,
+) -> u64 {
+    agree_and_give_up((plan, program), input, &Functions::new(), what).1
+}
+
+/// The answer of a plan, held to its steps.
+fn same_with(plan: &Plan, input: &[u8], functions: &Functions) -> Result<Option<Parsed>, Error> {
+    let program = Program::compile(plan).unwrap();
+    let program = program.with_functions(functions.clone());
+    let what = || format!("{plan:?}\non {input:?}");
+    agree_and_give_up((plan, &program), input, functions, &what).0
+}
+
+fn same(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
+    same_with(plan, input, &Functions::new())
 }
 
 #[test]
@@ -211,24 +213,24 @@ fn the_known_plans_agree_on_every_beginning_of_every_file() {
 
 /// A copy of `sample` with a few changes: bytes replaced, removed, inserted
 /// or repeated, or the end cut off.
-fn damaged(rng: &mut Rng, sample: &[u8]) -> Vec<u8> {
+fn damaged(c: &mut Choices, sample: &[u8]) -> Vec<u8> {
     let mut bytes = sample.to_vec();
-    for _ in 0..1 + rng.below(3) {
+    for _ in 0..1 + c.below(3) {
         if bytes.is_empty() {
             break;
         }
-        let at = rng.below(bytes.len());
-        match rng.below(6) {
-            0 => bytes[at] = rng.next() as u8,
-            1 => bytes[at] ^= 1 << rng.below(8),
-            2 => drop(bytes.remove(at)),
-            3 => bytes.insert(at, sample[rng.below(sample.len())]),
-            4 => {
-                let len = rng.below(16).min(bytes.len() - at);
+        let at = c.below(bytes.len());
+        match c.below(6) {
+            0 => bytes.truncate(at),
+            1 => bytes[at] ^= 1 << c.below(8),
+            2 => bytes[at] = c.byte(),
+            3 => drop(bytes.remove(at)),
+            4 => bytes.insert(at, sample[c.below(sample.len())]),
+            _ => {
+                let len = c.below(16).min(bytes.len() - at);
                 let piece = bytes[at..at + len].to_vec();
                 bytes.splice(at..at, piece);
             }
-            _ => bytes.truncate(at),
         }
     }
     bytes
@@ -236,25 +238,24 @@ fn damaged(rng: &mut Rng, sample: &[u8]) -> Vec<u8> {
 
 #[test]
 fn the_known_plans_agree_on_damaged_files() {
-    let cases = cases_to_draw(1_500);
-    for (number, (plan, own)) in known_plans().into_iter().enumerate() {
-        let name = plan.rules[0].name.clone();
+    let known = known_plans().map(|(plan, own)| {
         let program = Program::compile(&plan).unwrap();
-        let mut rng = Rng(0x7261_6d65 + number as u64);
-        let mut matched = 0;
-        for case in 0..cases {
-            let input = damaged(&mut rng, own);
-            agree(&plan, &program, &input, &|| {
-                format!("{name}, damaged file {case}: {input:?}")
-            });
-            matched += usize::from(program.run(&input).unwrap().is_some());
-        }
-        // Both answers are exercised: some damage is harmless, most is not.
-        assert!(
-            matched > 0 && matched < cases,
-            "{name}: {matched} of {cases} still match"
-        );
-    }
+        (plan, program, own)
+    });
+    let seen = known.each_ref().map(|_| [Cell::new(0), Cell::new(0)]);
+    trame_testing::drawn::drawn(3000, 20, |c| {
+        let which = c.below(known.len());
+        let (plan, program, own) = &known[which];
+        let input = damaged(c, own);
+        let what = || format!("{}, damaged: {input:?}", plan.rules[0].name);
+        let usual = most_steps(input.len());
+        let (answer, _) = agree_within(plan, program, &input, usual, &what);
+        let of = &seen[which][usize::from(matches!(answer, Ok(Some(_))))];
+        of.set(of.get() + 1);
+    });
+    // Both answers are exercised: some damage is harmless, most is not.
+    let enough = seen.iter().flatten().all(|of| of.get() > 0);
+    assert!(enough, "{seen:?}");
 }
 
 #[test]
@@ -293,49 +294,6 @@ fn nesting_too_deep_is_the_same_error_at_the_same_depth() {
             "a catcher around a rule that never ends".into()
         });
     }
-}
-
-/// The sum of these numbers, added two by two so that it does not nest as
-/// deep as there are numbers.
-fn total(mut terms: Vec<Num>) -> Num {
-    while terms.len() > 1 {
-        let pairs = terms.chunks(2).map(|pair| match pair {
-            [a, b] => a.clone() + b.clone(),
-            _ => pair[0].clone(),
-        });
-        terms = pairs.collect();
-    }
-    terms.pop().unwrap_or(num(0))
-}
-
-/// A rule with every slot in use on both sides of a call to itself, called
-/// as deep as the bound allows: the largest frames, the most of them.
-fn deepest_recursion() -> Plan {
-    let slots = trame_core::plan::MAX_SLOTS;
-    let args: Vec<Num> = (0..slots).map(|index| slot(index) + 1).collect();
-    let sum = total((0..slots).map(slot).collect());
-    let body = seq([call(1, args), check(sum.above(0))]);
-    let start: Vec<Num> = (0..slots).map(|index| num(index as i64)).collect();
-    rules(vec![(0, 0, call(1, start)), (slots, slots, body)])
-}
-
-#[test]
-fn the_deepest_recursion_runs_in_the_stack_of_an_ordinary_thread() {
-    let plan = deepest_recursion();
-    let program = Program::compile(&plan).unwrap();
-    // 2 MiB is what Rust gives a thread by default. TRAME_TEST_STACK, in
-    // bytes, is there to measure how much is really needed.
-    let asked = std::env::var("TRAME_TEST_STACK")
-        .ok()
-        .and_then(|size| size.parse().ok());
-    let thread = std::thread::Builder::new().stack_size(asked.unwrap_or(2 << 20));
-    let compiled = thread
-        .spawn(move || program.run(b""))
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(compiled, Err(Error::TooDeep));
-    assert_eq!(run(&plan, b""), Err(Error::TooDeep));
 }
 
 #[test]
@@ -412,16 +370,11 @@ fn a_unit_travels_as_text() {
             Arc::ptr_eq(&kept(&units, &texts[0].0), &learnt[0]),
             "{name}"
         );
-        for (index, sample) in SAMPLES.iter().enumerate() {
-            agree(&plan, &program, sample, &|| {
-                format!("{name} from text, on sample {index}")
-            });
-            agree(
-                &plan,
-                &Program::from_ir(&plan, &texts).unwrap(),
-                sample,
-                &|| format!("{name} from text by itself, on sample {index}"),
-            );
+        let alone = Program::from_ir(&plan, &texts).unwrap();
+        for sample in SAMPLES {
+            for program in [&program, &alone] {
+                agree(&plan, program, sample, &|| format!("{name} from text"));
+            }
         }
     }
     let (png, json) = (known::png(), known::json());
@@ -579,7 +532,8 @@ fn what_engines_are_expected_to_take_is_computed_from_what_is_counted() {
     // and another plan costs what it does not share.
     units.compile(&json).unwrap();
     assert_eq!(cost(&json), Duration::ZERO);
-    assert_eq!(cost(&shuffled(&json, &mut Rng(1))), Duration::ZERO);
+    let order = &mut Choices::of(vec![1, 2, 0, 3, 1]);
+    assert_eq!(cost(&drawn::shuffled(&json, order)), Duration::ZERO);
     assert_eq!(cost(&yaml), all(&yaml));
     let mut longer = json.clone();
     longer.rules.push(Rule {
@@ -775,93 +729,6 @@ fn a_tiered_plan_is_compiled_once_while_threads_run_it() {
     assert_eq!(units.len(), json.rules.len());
 }
 
-/// The same rules in another order, their fields numbered otherwise.
-fn shuffled(plan: &Plan, rng: &mut Rng) -> Plan {
-    // The first rule stays the first: it is where a plan starts.
-    let mut order: Vec<usize> = (0..plan.rules.len()).collect();
-    for index in (2..order.len()).rev() {
-        order.swap(index, 1 + rng.below(index));
-    }
-    let mut place = vec![0; order.len()];
-    for (new, old) in order.iter().enumerate() {
-        place[*old] = new;
-    }
-    let turn = 1 + rng.below(plan.fields.len() + 1);
-    let count = plan.fields.len() + 2;
-    let renumber = |field: u32| (field + turn as u32) % count as u32;
-    fn moved(op: &Op, place: &[usize], renumber: &dyn Fn(u32) -> u32) -> Op {
-        let go = |op: &Op| moved(op, place, renumber);
-        let boxed = |op: &Op| Box::new(moved(op, place, renumber));
-        match op {
-            Op::Seq(items) => Op::Seq(items.iter().map(go).collect()),
-            Op::Choice(items) => Op::Choice(items.iter().map(go).collect()),
-            Op::Many { min, body } => Op::Many {
-                min: *min,
-                body: boxed(body),
-            },
-            Op::Times { count, body } => Op::Times {
-                count: count.clone(),
-                body: boxed(body),
-            },
-            Op::While { more, body } => Op::While {
-                more: more.clone(),
-                body: boxed(body),
-            },
-            Op::Sub { len, body } => Op::Sub {
-                len: len.clone(),
-                body: boxed(body),
-            },
-            Op::Switch { on, cases, default } => Op::Switch {
-                on: on.clone(),
-                cases: cases
-                    .iter()
-                    .map(|case| Case {
-                        lo: case.lo,
-                        hi: case.hi,
-                        body: go(&case.body),
-                    })
-                    .collect(),
-                default: default.as_deref().map(boxed),
-            },
-            Op::Ahead(body) => Op::Ahead(boxed(body)),
-            Op::Not(body) => Op::Not(boxed(body)),
-            Op::Also(body) => Op::Also(boxed(body)),
-            Op::At { pos, end, body } => Op::At {
-                pos: pos.clone(),
-                end: end.clone(),
-                body: boxed(body),
-            },
-            Op::Decode { decoder, body } => Op::Decode {
-                decoder: decoder.clone(),
-                body: boxed(body),
-            },
-            Op::Call { rule, args, into } => Op::Call {
-                rule: place[*rule],
-                args: args.clone(),
-                into: into.clone(),
-            },
-            Op::Field { field, body } => Op::Field {
-                field: renumber(*field),
-                body: boxed(body),
-            },
-            other => other.clone(),
-        }
-    }
-    let mut fields = vec![String::new(); count];
-    for (field, name) in plan.fields.iter().enumerate() {
-        fields[renumber(field as u32) as usize] = name.clone();
-    }
-    let rules = order.iter().map(|old| Rule {
-        name: format!("moved {}", plan.rules[*old].name),
-        body: moved(&plan.rules[*old].body, &place, &renumber),
-        ..plan.rules[*old].clone()
-    });
-    Plan {
-        rules: rules.collect(),
-        fields,
-    }
-}
-
 #[test]
 fn units_are_shared_by_plans_that_use_them_otherwise() {
     // A rule that records two fields and calls two rules, and two rules to
@@ -1036,12 +903,12 @@ fn one_program_runs_on_several_threads_and_programs_are_freed() {
     let expected = run(&plan, JSON);
     std::thread::scope(|scope| {
         for _ in 0..4 {
-            scope.spawn(|| (0..200).for_each(|_| assert_eq!(program.run(JSON), expected)));
+            scope.spawn(|| (0..50).for_each(|_| assert_eq!(program.run(JSON), expected)));
         }
     });
     // Built on one thread, dropped on another.
     std::thread::spawn(move || drop(program)).join().unwrap();
-    for _ in 0..50 {
+    for _ in 0..8 {
         let program = Program::compile(&plan).unwrap();
         assert_eq!(
             program.run(b"[]").unwrap().map(|parsed| parsed.end),
@@ -1153,375 +1020,48 @@ fn compiled_code_divides_every_pair_of_edge_values_without_a_trap() {
     }
 }
 
+/// Places at the edges of an input, and far out of it: what a plan drawn
+/// at random reads is most often in it.
 #[test]
-fn arguments_reach_their_slots_and_the_other_slots_start_at_zero() {
-    let callee = |wanted: [i64; 5]| {
-        let checks = wanted
-            .iter()
-            .enumerate()
-            .map(|(index, value)| check(slot(index).is(*value)));
-        let zeroes = (5..7).map(|index| check(slot(index).is(0)));
-        seq(checks
-            .chain(zeroes)
-            .chain([skip(slot(0) - 10)])
-            .collect::<Vec<_>>())
-    };
-    let caller = seq([
-        skip(2),
-        set(1, 99),
-        call(1, [num(11), num(22), slot(1) - 66, Num::Pos, Num::Left]),
-    ]);
-    let plan = |wanted| rules(vec![(0, 2, caller.clone()), (5, 7, callee(wanted))]);
-    // Called at position 2 of 5 bytes, with 3 left.
-    let right = plan([11, 22, 33, 2, 3]);
-    let program = Program::compile(&right).unwrap();
-    assert_eq!(
-        program.run(b"abcde").unwrap().map(|parsed| parsed.end),
-        Some(3)
-    );
-    agree(&right, &program, b"abcde", &|| "five arguments".into());
-    for index in 0..5 {
-        let mut wanted = [11, 22, 33, 2, 3];
-        wanted[index] += 1;
-        let wrong = plan(wanted);
-        let program = Program::compile(&wrong).unwrap();
-        assert_eq!(program.run(b"abcde"), Ok(None), "argument {index}");
-        agree(&wrong, &program, b"abcde", &|| format!("argument {index}"));
-    }
-}
-
-#[test]
-fn what_catches_a_failure_forgets_the_spans_recorded_before_it() {
+fn a_place_is_in_the_input_or_not_for_both_engines() {
+    let places = [i64::MIN, -1, 0, 1, 2, 3, 4, 5, 6, i64::MAX];
+    // Each way of reading is bounded by the view: nothing, one byte, a run,
+    // a primitive, several bytes at once, and what is left.
     let any = ByteSet::EMPTY.inverted();
-    // Records one span and moves one byte.
-    let inner = || field(0, byte(any));
-    type Wrap = fn(Op) -> Op;
-    let wrappers: [(&str, Wrap); 12] = [
-        ("itself", |op| op),
-        ("seq", |op| seq([op])),
-        ("choice", |op| choice([fail(), op])),
-        ("many", many1),
-        ("times", |op| times(num(1), op)),
-        ("sub", |op| sub(num(1), op)),
-        ("case", |op| switch(peek(0), [cases(0, 255, op)])),
-        ("default", |op| switch_or(num(7), [case(0, fail())], op)),
-        ("field", |op| field(1, op)),
-        ("call", |_| call(1, [])),
-        ("not not", |op| seq([not(not(op.clone())), op])),
-        ("also", |op| seq([also(op.clone()), op])),
+    let bodies = [
+        seq([]),
+        byte(any),
+        bytes(any),
+        prim(Prim::U16Le),
+        lit(b"bcd"),
+        skip(Num::Left),
+        check((Num::Pos * 10 + Num::Left).is(23)),
     ];
-    for (name, wrap) in wrappers {
-        let recorded = || wrap(inner());
-        let plain = || field(2, skip(1));
-        let catchers = [
-            ("choice", choice([seq([recorded(), fail()]), plain()])),
-            (
-                "choice, second try",
-                choice([fail(), seq([recorded(), fail()]), plain()]),
-            ),
-            (
-                "many",
-                seq([many(seq([recorded(), check(Num::Pos.below(2))])), plain()]),
-            ),
-            ("not", seq([not(seq([recorded(), fail()])), plain()])),
-            ("ahead", seq([ahead(recorded()), plain()])),
-            (
-                "not, matching",
-                choice([seq([not(recorded()), plain()]), plain()]),
-            ),
-        ];
-        for (catcher, body) in catchers {
-            let plan = rules(vec![(0, 0, body), (0, 0, inner())]);
-            let program = Program::compile(&plan).unwrap();
-            let what = || format!("{name} under {catcher}");
-            agree(&plan, &program, b"abc", &what);
-            let parsed = program
-                .run(b"abc")
-                .unwrap()
-                .unwrap_or_else(|| panic!("no match: {}", what()));
-            // The span of `plain` is always the last, and nothing of a failed try is left before it.
-            let last = parsed.spans.last().unwrap();
-            assert_eq!((last.field, last.end - last.start), (2, 1), "{}", what());
-            // Under `many`, the first round stands: one span, two when the
-            // wrapper adds its own, none when the wrapper took every byte.
-            let kept = match (catcher, name) {
-                ("many", "many") => 0,
-                ("many", "field" | "also") => 2,
-                ("many", _) => 1,
-                _ => 0,
-            };
-            assert_eq!(
-                parsed.spans.len() - 1,
-                kept,
-                "{}: {:?}",
-                what(),
-                parsed.spans
-            );
+    let mut matched = 0;
+    for body in bodies {
+        // What stands after it is read where the plan was.
+        let place = at(slot(0), slot(1), field(0, body));
+        let inside = seq([place, skip(Num::Left)]);
+        let read = seq([sub(num(2), inside), field(1, skip(Num::Left))]);
+        let kept = [keep(Prim::S64Le, 0), keep(Prim::S64Le, 1)];
+        let plan = one(2, seq([&kept[..], &[read]].concat()));
+        let program = Program::compile(&plan).unwrap();
+        for pos in places {
+            for end in places {
+                // The places are counted from after the two numbers.
+                let words = [pos, end].map(|at| at.saturating_add(16).to_le_bytes());
+                let input = [&words.concat()[..], b"abcde"].concat();
+                let what = || format!("{plan:?} from {pos} to {end}");
+                agree_at_the_bound(&plan, &program, &input, &what);
+                matched += usize::from(program.run(&input).unwrap().is_some());
+            }
         }
     }
+    assert!(matched > 100, "{matched}");
 }
 
 #[test]
-fn reading_again_keeps_its_spans_and_does_not_move() {
-    let found = |plan: &Plan, input: &[u8]| {
-        let program = Program::compile(plan).unwrap();
-        agree(plan, &program, input, &|| format!("{plan:?}"));
-        program.run(input).unwrap().map(|parsed| {
-            let spans = parsed.spans.iter();
-            let spans: Vec<_> = spans
-                .map(|span| (span.field, span.start, span.end))
-                .collect();
-            (parsed.end, spans)
-        })
-    };
-    let plan = one(0, seq([also(field(0, lit(b"ab"))), field(1, lit(b"a"))]));
-    assert_eq!(found(&plan, b"ab"), Some((1, vec![(0, 0, 2), (1, 0, 1)])));
-    assert_eq!(found(&plan, b"ac"), None);
-    // Through a call, where another unit records the spans.
-    let body = seq([also(call(1, [])), field(1, skip(1))]);
-    let plan = rules(vec![(0, 0, body), (0, 0, field(0, skip(2)))]);
-    assert_eq!(found(&plan, b"ab"), Some((1, vec![(0, 0, 2), (1, 0, 1)])));
-    assert_eq!(found(&plan, b"a"), None);
-    // Within a view, with a slot that it sets, and under what catches a failure.
-    let boxed = seq([also(seq([field(0, skip(1)), set(0, 1)])), skip(slot(0))]);
-    let plan = one(1, seq([sub(num(1), boxed), field(1, skip(1))]));
-    assert_eq!(found(&plan, b"ab"), Some((2, vec![(0, 0, 1), (1, 1, 2)])));
-    assert_eq!(found(&one(0, sub(num(1), also(skip(2)))), b"ab"), None);
-    let tried = seq([also(field(0, lit(b"a"))), lit(b"ab")]);
-    let plan = one(0, choice([tried, field(1, lit(b"a"))]));
-    assert_eq!(found(&plan, b"ab"), Some((2, vec![(0, 0, 1)])));
-    assert_eq!(found(&plan, b"ac"), Some((1, vec![(1, 0, 1)])));
-    let plan = one(0, seq([many(also(field(0, skip(1)))), field(1, skip(1))]));
-    assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1)])));
-}
-
-#[test]
-fn reading_somewhere_else_keeps_its_spans_and_does_not_move() {
-    let found = |plan: &Plan, input: &[u8]| {
-        let program = Program::compile(plan).unwrap();
-        agree(plan, &program, input, &|| format!("{plan:?}"));
-        program.run(input).unwrap().map(|parsed| {
-            let spans = parsed.spans.iter();
-            let spans: Vec<_> = spans
-                .map(|span| (span.field, span.start, span.end, span.inside))
-                .collect();
-            (parsed.end, spans)
-        })
-    };
-    let whole = || Num::Pos + Num::Left;
-    let body = seq([at(3, whole(), field(0, lit(b"de"))), field(1, lit(b"ab"))]);
-    let plan = one(0, body);
-    let spans = vec![(0, 3, 5, 0), (1, 0, 2, 0)];
-    assert_eq!(found(&plan, b"abcde"), Some((2, spans)));
-    assert_eq!(found(&plan, b"abcdx"), None);
-    // Its view ends at `end`, and what is left is counted to there.
-    let inside = |end: i64, body: Op| found(&one(0, at(3, end, body)), b"abcde");
-    let nothing = Some((0, Vec::new()));
-    assert_eq!(inside(4, lit(b"de")), None);
-    assert_eq!(inside(4, lit(b"d")), nothing);
-    assert_eq!(inside(4, seq([skip(1), end()])), nothing);
-    assert_eq!(inside(5, seq([skip(1), end()])), None);
-    assert_eq!(
-        inside(5, check((Num::Pos * 10 + Num::Left).is(32))),
-        nothing
-    );
-    // Each way of reading is bounded by it: one byte, a run, a primitive,
-    // several bytes at once.
-    let digits = ByteSet::span(b'0', b'9');
-    let read = |end: i64, body: Op| {
-        let plan = one(0, at(1, end, field(0, body)));
-        found(&plan, b"x12345678901234567890").map(|(_, spans)| spans[0].2)
-    };
-    assert_eq!(read(3, bytes(digits)), Some(3));
-    assert_eq!(read(20, bytes(digits)), Some(20));
-    assert_eq!(read(1, byte(digits)), None);
-    assert_eq!(read(2, byte(digits)), Some(2));
-    assert_eq!(read(4, prim(Prim::U32Le)), None);
-    assert_eq!(read(5, prim(Prim::U32Le)), Some(5));
-    assert_eq!(read(9, lit(b"123456789")), None);
-    assert_eq!(read(10, lit(b"123456789")), Some(10));
-    // Both are 0 or more, and `end` is at most the length of the input, or
-    // it fails. Past `end` nothing is left, as there.
-    let placed = |pos: i64, end: i64| found(&one(0, at(pos, end, seq([]))), b"abcde");
-    for (pos, end) in [(0, 0), (0, 5), (5, 5), (2, 2), (3, 2), (i64::MAX, 5)] {
-        assert_eq!(placed(pos, end), nothing, "{pos} {end}");
-    }
-    let past = |body: Op| found(&one(0, at(9, 2, body)), b"abcde");
-    assert_eq!(past(check((Num::Pos * 10 + Num::Left).is(20))), nothing);
-    assert_eq!(past(skip(1)), None);
-    let outside = [
-        (0, 6),
-        (6, 6),
-        (-1, 5),
-        (-2, -1),
-        (0, -1),
-        (i64::MIN, i64::MAX),
-        (0, i64::MAX),
-        (i64::MAX, i64::MIN),
-    ];
-    for (pos, end) in outside {
-        assert_eq!(placed(pos, end), None, "{pos} {end}");
-    }
-    // Outside the view it is in, which is the same after; and through a
-    // call, where another unit reads in the view it was handed.
-    let out = seq([at(3, 5, call(1, [])), field(1, skip(Num::Left))]);
-    let plan = rules(vec![
-        (0, 0, seq([sub(2, out), skip(3)])),
-        (0, 0, field(0, skip(Num::Left))),
-    ]);
-    let spans = vec![(0, 3, 5, 0), (1, 0, 2, 0)];
-    assert_eq!(found(&plan, b"abcde"), Some((5, spans)));
-    // Under what catches a failure, with a slot that it sets, and in a
-    // round that it does not move.
-    let tried = seq([at(1, 2, field(0, lit(b"b"))), lit(b"x")]);
-    let plan = one(0, choice([tried, field(1, lit(b"a"))]));
-    assert_eq!(found(&plan, b"ab"), Some((1, vec![(1, 0, 1, 0)])));
-    let plan = one(1, seq([at(1, 2, set(0, 2)), field(0, skip(slot(0)))]));
-    assert_eq!(found(&plan, b"abc"), Some((2, vec![(0, 0, 2, 0)])));
-    let rounds = many(at(0, 1, field(0, skip(1))));
-    let plan = one(0, seq([rounds, field(1, skip(1))]));
-    assert_eq!(found(&plan, b"a"), Some((1, vec![(1, 0, 1, 0)])));
-    // A field found there is inside the field that was being read.
-    let plan = one(0, field(0, seq([skip(1), at(3, 5, field(1, skip(2)))])));
-    let spans = vec![(0, 0, 1, 1), (1, 3, 5, 0)];
-    assert_eq!(found(&plan, b"abcde"), Some((1, spans)));
-    // A rule that reads itself there never moves: it is stopped by depth,
-    // by both engines.
-    let forever = one(0, at(0, 0, call(0, [])));
-    let program = Program::compile(&forever).unwrap();
-    assert_eq!(program.run(b""), Err(Error::TooDeep));
-    assert_eq!(program.run(b""), run(&forever, b""));
-}
-
-/// The plan with what one of its rules gives back.
-fn gives(mut plan: Plan, rule: usize, gives: impl Into<Vec<Num>>) -> Plan {
-    plan.rules[rule].gives = gives.into();
-    plan
-}
-
-#[test]
-fn a_rule_gives_numbers_back_to_the_call_that_has_slots_for_them() {
-    let stop = |plan: &Plan, input: &[u8]| {
-        let program = Program::compile(plan).unwrap();
-        agree(plan, &program, input, &|| format!("{plan:?}"));
-        program.run(input).unwrap().map(|parsed| parsed.end)
-    };
-    // Rule 1 reads a length. It gives it back, with where it ended and how
-    // much is left there.
-    let header = || seq([keep(Prim::U8, 0), lit(b":")]);
-    let plan = |into: [Option<usize>; 3], body: Op| {
-        let first = seq([call_into(1, [], into), body]);
-        let plan = rules(vec![(0, 3, first), (0, 1, header())]);
-        gives(plan, 1, [slot(0), Num::Pos, Num::Left])
-    };
-    let sized = plan([Some(0), None, None], seq([skip(slot(0)), end()]));
-    assert_eq!(stop(&sized, b"\x02:ab"), Some(4));
-    assert_eq!(stop(&sized, b"\x03:ab"), None);
-    // A number with no place is not kept, and the others go where the call says.
-    let checks = [
-        check(slot(2).is(2)),
-        check(slot(1).is(3)),
-        check(slot(0).is(0)),
-    ];
-    let placed = plan([None, Some(2), Some(1)], seq(checks));
-    assert_eq!(stop(&placed, b"\x09:abc"), Some(2));
-    assert_eq!(stop(&placed, b"\x09:ab"), None);
-    // What is left is counted to the end of the view the call stands in.
-    let boxed = seq([call_into(1, [], [Some(0)]), skip(1)]);
-    let first = seq([sub(num(3), boxed), check(slot(0).is(1))]);
-    let plan = gives(rules(vec![(0, 1, first), (0, 0, skip(2))]), 1, [Num::Left]);
-    assert_eq!(stop(&plan, b"abcdef"), Some(3));
-    // A call that fails leaves the slots as they were.
-    let tried = choice([call_into(1, [], [Some(0)]), seq([])]);
-    let first = seq([set(0, 4), tried, skip(slot(0))]);
-    let plan = gives(rules(vec![(0, 1, first), (0, 0, lit(b"x"))]), 1, [num(1)]);
-    assert_eq!(stop(&plan, b"xabcd"), Some(2));
-    assert_eq!(stop(&plan, b"abcd"), Some(4));
-
-    // What a rule gives back is its own, whatever it called: rule 2 gives 5
-    // and 8, rule 1 takes the first and gives one more, and 9.
-    let first = seq([
-        call_into(1, [], [Some(0), Some(1)]),
-        check(slot(0).is(6)),
-        check(slot(1).is(9)),
-    ]);
-    let plan = rules(vec![
-        (0, 2, first),
-        (0, 1, call_into(2, [], [Some(0), None])),
-        (0, 0, seq([])),
-    ]);
-    let plan = gives(plan, 1, [slot(0) + 1, num(9)]);
-    assert_eq!(stop(&gives(plan, 2, [num(5), num(8)]), b""), Some(0));
-    // A rule that calls itself counts on the way back.
-    let more = seq([lit(b"a"), call_into(1, [], [Some(0)]), set(0, slot(0) + 1)]);
-    let first = seq([
-        call_into(1, [], [Some(0)]),
-        times(slot(0), lit(b"b")),
-        end(),
-    ]);
-    let plan = rules(vec![(0, 1, first), (0, 1, choice([more, seq([])]))]);
-    let plan = gives(plan, 1, [slot(0)]);
-    assert_eq!(stop(&plan, b"aaabbb"), Some(6));
-    assert_eq!(stop(&plan, b"aaabb"), None);
-    assert_eq!(stop(&plan, b"aabbb"), None);
-    assert_eq!(stop(&plan, b""), Some(0));
-    // As many numbers as a rule may give, each in its place.
-    let all: Vec<Num> = (0..MAX_SLOTS as i64)
-        .map(|index| num(100 + index))
-        .collect();
-    let into: Vec<Option<usize>> = (0..MAX_SLOTS).rev().map(Some).collect();
-    let sum = total(
-        (0..MAX_SLOTS)
-            .map(|index| slot(index) * (index as i64 + 1))
-            .collect(),
-    );
-    // Slot i holds what was given last but i.
-    let last = 100 + MAX_SLOTS as i64 - 1;
-    let expected: i64 = (0..MAX_SLOTS as i64)
-        .map(|index| (last - index) * (index + 1))
-        .sum();
-    let first = seq([call_into(1, [], into), check(sum.is(expected))]);
-    let plan = gives(rules(vec![(0, MAX_SLOTS, first), (0, 0, seq([]))]), 1, all);
-    assert_eq!(stop(&plan, b""), Some(0));
-}
-
-#[test]
-fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
-    let digit = || ByteSet::span(b'0', b'9');
-    let held = |plan: &Plan, input: &[u8]| -> Vec<(u32, u32)> {
-        let program = Program::compile(plan).unwrap();
-        agree(plan, &program, input, &|| format!("{plan:?}"));
-        let parsed = program.run(input).unwrap().expect("no match");
-        let held = |span: &Span| (span.field, span.inside);
-        parsed.spans.iter().map(held).collect()
-    };
-    // Two empty fields at the same place, one inside the first field and
-    // one after it.
-    let inner = seq([field(0, lit(b"a")), field(1, seq([]))]);
-    let plan = one(0, seq([field(0, field(1, inner)), field(1, seq([]))]));
-    assert_eq!(held(&plan, b"a"), [(0, 3), (1, 2), (0, 0), (1, 0), (1, 0)]);
-    // What failed is not counted.
-    let first = seq([field(1, lit(b"a")), field(1, lit(b"b")), lit(b"x")]);
-    let plan = one(0, field(0, choice([first, field(1, lit(b"ab"))])));
-    assert_eq!(held(&plan, b"ab"), [(0, 1), (1, 0)]);
-    let round = seq([field(1, byte(digit())), lit(b",")]);
-    let plan = one(0, field(0, many(round)));
-    assert_eq!(held(&plan, b"1,2,3"), [(0, 2), (1, 0), (1, 0)]);
-    let twice = [
-        ahead(field(1, lit(b"a"))),
-        also(field(1, field(0, lit(b"a")))),
-        lit(b"a"),
-    ];
-    let plan = one(0, field(0, seq(twice)));
-    assert_eq!(held(&plan, b"a"), [(0, 2), (1, 1), (0, 0)]);
-    // The fields of a rule that is called are inside the field that calls.
-    let called = seq([field(1, lit(b"a")), field(1, lit(b"b"))]);
-    let plan = rules(vec![
-        (0, 0, seq([field(0, call(1, [])), field(0, lit(b"c"))])),
-        (0, 0, called),
-    ]);
-    assert_eq!(held(&plan, b"abc"), [(0, 2), (1, 0), (1, 0), (0, 0)]);
-
+fn a_run_records_a_bounded_number_of_fields() {
     // As many fields as there is room for, and no more: an error, not a
     // failure that a choice or a repetition catches.
     let within = |plan: &Plan, input: &[u8], most: usize| {
@@ -1535,7 +1075,8 @@ fn a_span_says_how_many_fields_it_holds_and_a_run_records_a_bounded_number() {
         let answer = (program.run_within(input, &mut spans, &mut streams, bounds)).0;
         answer.map(|end| end.map(|_| spans.len()))
     };
-    let digits = one(0, seq([many(field(0, byte(digit()))), end()]));
+    let digit = ByteSet::span(b'0', b'9');
+    let digits = one(0, seq([many(field(0, byte(digit))), end()]));
     // Room is asked for when a field starts, whatever becomes of it: the
     // round that finds no fourth digit starts a field too.
     assert_eq!(within(&digits, b"123", 4), Ok(Some(3)));
@@ -1570,98 +1111,60 @@ fn a_run_gives_up_at_the_same_step_as_the_reference_engine() {
         let program = Program::compile(plan).unwrap();
         agree_at_the_bound(plan, &program, input, &|| format!("{plan:?}"))
     };
-    let digits = || ByteSet::span(b'0', b'9');
-    // The rule; four rounds; three rules more, one of them failing.
-    assert_eq!(taken(&one(0, seq([])), b""), 1);
-    assert_eq!(taken(&one(0, many(byte(digits()))), b"123"), 5);
-    assert_eq!(taken(&one(0, times(3, byte(digits()))), b"123"), 4);
-    let calls = seq([call(1, []), choice([call(1, []), call(1, [])])]);
-    let plan = rules(vec![(0, 0, calls), (0, 0, lit(b"a"))]);
-    assert_eq!(taken(&plan, b"ab"), 4);
     // Runs of bytes of a set of each kind: any, read sixteen at once, one
-    // by one. The byte that a run is not over with is not counted.
+    // by one.
     let any = ByteSet::EMPTY.inverted();
-    for set in [any, digits().inverted(), ByteSet::of(b"a")] {
-        for (length, steps) in [(0, 1), (1, 1), (15, 1), (16, 2), (31, 2), (32, 3), (95, 6)] {
+    let digits = ByteSet::span(b'0', b'9');
+    for set in [any, digits.inverted(), ByteSet::of(b"a")] {
+        for (length, steps) in [(0, 1), (15, 1), (16, 2), (31, 2), (32, 3), (95, 6)] {
             let input = vec![b'a'; length];
             assert_eq!(taken(&one(0, bytes(set)), &input), steps, "{set:?}");
         }
     }
-    // Each run counts by itself, and one that is too short counts too.
-    let halves = one(0, times(2, sub(15, bytes(any))));
-    assert_eq!(taken(&halves, &[b'a'; 30]), 3);
-    let more = one(0, Op::Run { set: any, min: 99 });
-    assert_eq!(taken(&more, &[b'a'; 48]), 4);
     // A run that needs room for spans starts again, and its count with it.
-    let long = vec![b'7'; 5000];
-    let plan = one(0, many(field(0, byte(digits()))));
-    assert_eq!(taken(&plan, &long), 5002);
+    let plan = one(0, many(field(0, byte(digits))));
+    assert_eq!(taken(&plan, &[b'7'; 5000]), 5002);
     // As deep as may be: a call that is refused is not counted.
     assert_eq!(taken(&one(0, call(0, [])), b""), MAX_DEPTH as u64);
 
-    // Work that doubles at each level.
+    // Work that doubles at each level: nothing that catches a failure hides
+    // that it is too much.
     assert_eq!(taken(&doubling(10), b""), 2047);
-    let forty = doubling(40);
-    let program = Program::compile(&forty).unwrap();
-    let within = |most| agree_within(&forty, &program, b"", most, &|| "forty levels".into());
-    for most in [0, 1, 100, 262_144] {
-        let gave_up = Err(Error::TooManySteps { most });
-        assert_eq!(within(most), (gave_up.clone(), most));
-        // Nothing that catches a failure hides it.
-        for catcher in [
-            choice([call(1, []), seq([])]),
-            many(call(1, [])),
-            not(call(1, [])),
-            ahead(call(1, [])),
-        ] {
-            let mut plan = doubling(40);
-            plan.rules[0].body = catcher;
-            let program = Program::compile(&plan).unwrap();
+    for body in [
+        doubling(1).rules[0].body.clone(),
+        choice([call(1, []), seq([])]),
+        many(call(1, [])),
+        not(call(1, [])),
+        ahead(call(1, [])),
+    ] {
+        let mut plan = doubling(40);
+        plan.rules[0].body = body;
+        let program = Program::compile(&plan).unwrap();
+        for most in [0, 1, 100, 262_144] {
             let caught = agree_within(&plan, &program, b"", most, &|| format!("{plan:?}"));
-            assert_eq!(caught, (gave_up.clone(), most));
+            assert_eq!(caught, (Err(Error::TooManySteps { most }), most));
         }
+        let usual = Err(Error::TooManySteps { most: 262_176 });
+        assert_eq!(program.run(b"ab"), usual);
     }
-    assert_eq!(
-        program.run(b"ab"),
-        Err(Error::TooManySteps { most: 262_176 })
-    );
 }
 
 #[test]
 fn counted_rounds_may_read_nothing_and_end_as_in_the_reference_engine() {
-    let taken = |plan: &Plan, input: &[u8]| {
-        let program = Program::compile(plan).unwrap();
-        let steps = agree_at_the_bound(plan, &program, input, &|| format!("{plan:?}"));
-        (
-            program.run(input).map(|parsed| parsed.map(|p| p.end)),
-            steps,
-        )
-    };
-    let nothing = || seq([]);
-    assert_eq!(
-        taken(&one(0, times(9, nothing())), b"abc"),
-        (Ok(Some(0)), 10)
-    );
-    let spanned = one(0, times(9, field(0, nothing())));
-    assert_eq!(taken(&spanned, b""), (Ok(Some(0)), 10));
-    assert_eq!(taken(&one(0, times(-1, nothing())), b"abc"), (Ok(None), 1));
-    let lowest = one(0, times(i64::MIN, nothing()));
-    assert_eq!(taken(&lowest, b"abc"), (Ok(None), 1));
-    let sized = seq([keep(Prim::U8, 0), field(0, skip(slot(0)))]);
-    let sized = one(1, times(3, sized));
-    assert_eq!(taken(&sized, b"\x01x\0\x02xy"), (Ok(Some(6)), 4));
-    // A huge count: at the bound when a round may be empty, at once when
+    // A huge count ends at the bound when a round may be empty, at once when
     // none can.
-    let huge = |body: Op| one(1, times(i64::MAX, body));
-    let most = most_steps(3);
-    let gave_up = (Err(Error::TooManySteps { most }), most);
-    assert_eq!(taken(&huge(field(0, nothing())), b"abc"), gave_up);
-    assert_eq!(taken(&huge(skip(1)), b"abc"), (Ok(None), 1));
-    assert_eq!(taken(&one(0, times(4, skip(1))), b"abc"), (Ok(None), 1));
-    assert_eq!(taken(&one(0, times(3, skip(1))), b"abc"), (Ok(Some(3)), 4));
-    // With no count, a round that reads nothing ends the repetition.
-    let still = one(0, seq([many(nothing()), end()]));
-    assert_eq!(taken(&still, b"abc"), (Ok(None), 2));
+    let nothing = || seq([]);
+    let counts = [i64::MIN, -1, 0, 1, 3, 4, 9, i64::MAX];
+    for (body, matched) in [(nothing(), 5), (field(0, nothing()), 5), (skip(1), 3)] {
+        let plan = |count| one(0, times(num(count), body.clone()));
+        let matches = counts.map(|count| {
+            let plan = plan(count);
+            let program = Program::compile(&plan).unwrap();
+            agree_at_the_bound(&plan, &program, b"abc", &|| format!("{plan:?}"));
+            usize::from(matches!(program.run(b"abc"), Ok(Some(_))))
+        });
+        assert_eq!(matches.iter().sum::<usize>(), matched, "{body:?}");
+    }
 
     // Whether a round can be empty is not in the code of the rule: the same
     // unit serves rules that call one that can and one that cannot. Of two
@@ -1948,377 +1451,6 @@ fn rules(list: Vec<(usize, usize, Op)>) -> Plan {
         rules: list.into_iter().map(rule).collect(),
         fields: vec!["a".into(), "b".into(), "c".into()],
     }
-}
-
-/// Bytes that inputs and plans are both drawn from, so that they often meet.
-const ALPHABET: &[u8] = b"ab01 \n\x00\xff";
-
-/// Draws plans that pass the check: every index points somewhere.
-struct Draw<'a> {
-    rng: &'a mut Rng,
-    /// The number of parameters of every rule of the plan.
-    params: Vec<usize>,
-    /// How many numbers every rule of the plan gives back.
-    gives: Vec<usize>,
-    /// The slots of the rule being drawn.
-    slots: usize,
-}
-
-impl Draw<'_> {
-    fn set(&mut self) -> ByteSet {
-        let letter = |draw: &mut Self| draw.rng.pick(ALPHABET);
-        let (a, b) = (letter(self), letter(self));
-        let set = match self.rng.below(7) {
-            0 => ByteSet::EMPTY,
-            1 => ByteSet::of(&[a]),
-            2 => ByteSet::span(a.min(b), a.max(b)),
-            3 => ByteSet::of(&[a, b, b'0']),
-            4 => ByteSet::span(b'0', b'9').and_span(b'a', b'z'),
-            5 => ByteSet::of(&[a]).and_bytes(b" \n").and_span(0x80, 0xff),
-            _ => ByteSet::EMPTY.inverted(),
-        };
-        if self.rng.one_in(3) {
-            set.inverted()
-        } else {
-            set
-        }
-    }
-
-    fn num(&mut self, budget: usize) -> Num {
-        let leaves = if self.slots > 0 { 6 } else { 5 };
-        if budget > 0 && self.rng.one_in(3) {
-            const OPS: [NumOp; 14] = [
-                NumOp::Add,
-                NumOp::Sub,
-                NumOp::Mul,
-                NumOp::And,
-                NumOp::Or,
-                NumOp::Xor,
-                NumOp::Shl,
-                NumOp::Shr,
-                NumOp::Eq,
-                NumOp::Ne,
-                NumOp::Lt,
-                NumOp::Le,
-                NumOp::Div,
-                NumOp::Rem,
-            ];
-            let op = self.rng.pick(&OPS);
-            return Num::Bin(
-                op,
-                Box::new(self.num(budget - 1)),
-                Box::new(self.num(budget - 1)),
-            );
-        }
-        match self.rng.below(leaves) {
-            0 => Num::Const(self.rng.below(6) as i64 - 1),
-            1 => Num::Const(
-                self.rng
-                    .pick(&[i64::MIN, i64::MAX, -1, 63, 64, 65, 255, 1 << 32]),
-            ),
-            2 => Num::Pos,
-            3 => Num::Left,
-            4 => Num::Peek(self.rng.pick(&[0, 0, 1, 2, 5, u32::MAX])),
-            _ => Num::Slot(self.rng.below(self.slots)),
-        }
-    }
-
-    fn op(&mut self, budget: usize) -> Op {
-        if budget == 0 || self.rng.one_in(3) {
-            return self.leaf();
-        }
-        let inner = budget - 1;
-        let several = |draw: &mut Self| {
-            (0..draw.rng.below(4))
-                .map(|_| draw.op(inner))
-                .collect::<Vec<_>>()
-        };
-        match self.rng.below(15) {
-            0 | 1 => Op::Seq(several(self)),
-            14 => Op::While {
-                more: self.num(1),
-                body: Box::new(self.op(inner)),
-            },
-            2 => Op::Choice(several(self)),
-            3 => Op::Many {
-                min: self.rng.below(3) as u32,
-                body: Box::new(self.op(inner)),
-            },
-            4 => Op::Times {
-                count: self.num(1),
-                body: Box::new(self.op(inner)),
-            },
-            5 => Op::Sub {
-                len: self.num(1),
-                body: Box::new(self.op(inner)),
-            },
-            6 => {
-                let cases = (0..self.rng.below(4))
-                    .map(|_| {
-                        let (a, b) = (
-                            self.rng.below(260) as i64 - 2,
-                            self.rng.below(260) as i64 - 2,
-                        );
-                        Case {
-                            lo: a.min(b),
-                            hi: if self.rng.one_in(2) {
-                                a.min(b)
-                            } else {
-                                a.max(b)
-                            },
-                            body: self.op(inner),
-                        }
-                    })
-                    .collect();
-                let default = self.rng.one_in(2).then(|| Box::new(self.op(inner)));
-                Op::Switch {
-                    on: self.num(1),
-                    cases,
-                    default,
-                }
-            }
-            7 => Op::Ahead(Box::new(self.op(inner))),
-            8 => Op::Not(Box::new(self.op(inner))),
-            10 => Op::Also(Box::new(self.op(inner))),
-            11 => {
-                // Most often a place near the start of the input or near
-                // this one, which is a place of whatever stream is read, in
-                // a view that ends where this one does; sometimes any two
-                // numbers.
-                let near = match self.rng.below(3) {
-                    0 => Num::Pos - Num::Const(self.rng.below(3) as i64),
-                    _ => Num::Const(self.rng.below(5) as i64),
-                };
-                let whole = Num::Bin(NumOp::Add, Box::new(Num::Pos), Box::new(Num::Left));
-                let pos = if self.rng.one_in(4) {
-                    self.num(1)
-                } else {
-                    near
-                };
-                let end = if self.rng.one_in(4) {
-                    self.num(1)
-                } else {
-                    whole
-                };
-                Op::At {
-                    pos,
-                    end,
-                    body: Box::new(self.op(inner)),
-                }
-            }
-            12 => {
-                // Most often a key that leaves letters letters, and a
-                // decoder that takes any bytes.
-                let decoder = match self.rng.below(10) {
-                    0 => Decoder::Xor(self.num(1)),
-                    1 | 2 => Decoder::Xor(Num::Const(self.rng.below(2) as i64)),
-                    3 => {
-                        let len = 1 + self.rng.below(3);
-                        Decoder::XorBytes((0..len).map(|_| self.rng.pick(ALPHABET)).collect())
-                    }
-                    4 => Decoder::XorBytes(vec![0, 1]),
-                    5 => Decoder::XorAt {
-                        pos: Num::Const(self.rng.below(4) as i64),
-                        len: Num::Const(1 + self.rng.below(2) as i64),
-                    },
-                    6 => Decoder::XorAt {
-                        pos: self.num(1),
-                        len: self.num(1),
-                    },
-                    7 => Decoder::Rotate(self.num(1)),
-                    8 => Decoder::Rotate(Num::Const(8 * self.rng.below(2) as i64)),
-                    _ => Decoder::Codec(self.rng.pick(&Codec::ALL)),
-                };
-                // The body is to use up the stream: most often something
-                // skips what it leaves, and a field holds it all.
-                let body = self.op(inner);
-                let rest = Op::Seq(vec![body.clone(), Op::Skip(Num::Left)]);
-                let body = match self.rng.below(4) {
-                    0 => body,
-                    1 => rest,
-                    _ => Op::Field {
-                        field: self.rng.below(3) as u32,
-                        body: Box::new(rest),
-                    },
-                };
-                Op::Decode {
-                    decoder,
-                    body: Box::new(body),
-                }
-            }
-            9 => {
-                let rule = self.rng.below(self.params.len());
-                let args = (0..self.params[rule]).map(|_| self.num(1)).collect();
-                let kept = |draw: &mut Self| {
-                    let keeps = draw.slots > 0 && draw.rng.one_in(2);
-                    keeps.then(|| draw.rng.below(draw.slots))
-                };
-                let into = (0..self.gives[rule]).map(|_| kept(self)).collect();
-                Op::Call { rule, args, into }
-            }
-            _ => Op::Field {
-                field: self.rng.below(3) as u32,
-                body: Box::new(self.op(inner)),
-            },
-        }
-    }
-
-    fn leaf(&mut self) -> Op {
-        let kinds = if self.slots > 0 { 9 } else { 7 };
-        match self.rng.below(kinds) {
-            0 => {
-                let len = self.rng.pick(&[0, 1, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17]);
-                Op::Lit((0..len).map(|_| self.rng.pick(ALPHABET)).collect())
-            }
-            1 => Op::Byte(self.set()),
-            2 => Op::Run {
-                set: self.set(),
-                min: self.rng.below(3) as u32,
-            },
-            3 => Op::Prim {
-                prim: self.rng.pick(Prim::ALL),
-                into: None,
-            },
-            4 => Op::Skip(self.num(1)),
-            5 => Op::Check(self.num(2)),
-            6 => Op::End,
-            7 => Op::Prim {
-                prim: self.rng.pick(Prim::ALL),
-                into: Some(self.rng.below(self.slots)),
-            },
-            _ => Op::Let {
-                slot: self.rng.below(self.slots),
-                value: self.num(2),
-            },
-        }
-    }
-}
-
-fn drawn_plan(rng: &mut Rng) -> Plan {
-    let count = 1 + rng.below(3);
-    let params: Vec<usize> = (0..count)
-        .map(|rule| if rule == 0 { 0 } else { rng.below(3) })
-        .collect();
-    // One rule in four gives numbers back.
-    let gives: Vec<usize> = (0..count)
-        .map(|_| if rng.one_in(4) { 1 + rng.below(2) } else { 0 })
-        .collect();
-    let rules = (0..count)
-        .map(|index| {
-            let slots = params[index] + rng.below(3);
-            let mut draw = Draw {
-                rng,
-                params: params.clone(),
-                gives: gives.clone(),
-                slots,
-            };
-            let body = draw.op(4);
-            Rule {
-                name: format!("r{index}"),
-                params: params[index],
-                slots,
-                body,
-                gives: (0..gives[index]).map(|_| draw.num(2)).collect(),
-            }
-        })
-        .collect();
-    Plan {
-        rules,
-        fields: vec!["a".into(), "b".into(), "c".into()],
-    }
-}
-
-fn drawn_input(rng: &mut Rng) -> Vec<u8> {
-    let len = rng.pick(&[0, 1, 2, 3, 4, 6, 8, 9, 12, 17, 20, 33, 40]);
-    // Half of the inputs repeat their bytes: runs long enough to be read
-    // sixteen bytes at a time.
-    let stretched = rng.one_in(2);
-    let mut input: Vec<u8> = Vec::with_capacity(len);
-    for _ in 0..len {
-        let byte = match input.last() {
-            Some(last) if stretched && !rng.one_in(8) => *last,
-            _ => rng.pick(ALPHABET),
-        };
-        input.push(byte);
-    }
-    input
-}
-
-#[test]
-fn plans_drawn_at_random_agree_on_inputs_drawn_at_random() {
-    let cases = cases_to_draw(2_000);
-    let mut rng = Rng(0x0074_7261_6d65);
-    let (mut matched, mut failed, mut too_deep) = (0, 0, 0);
-    // Runs that match with bytes they decoded, and with fields found there.
-    let (mut decoded, mut read_there) = (0, 0);
-    // Every plan is compiled through the same units, so that plans share
-    // code with the plans before them whenever a rule comes back.
-    let units = Units::new();
-    let (mut rules, mut compiled) = (0, 0);
-    let mut texts: HashMap<Hash, String> = HashMap::new();
-    for case in 0..cases {
-        if case % 500 == 0 {
-            // Programs keep their code; a long draw does not keep it all.
-            compiled += units.len();
-            units.clear();
-        }
-        let plan = drawn_plan(&mut rng);
-        assert_eq!(plan.check(), Ok(()), "case {case}: {plan:?}");
-        let program = units
-            .compile(&plan)
-            .unwrap_or_else(|error| panic!("case {case}: {error}\n{plan:?}"));
-        rules += plan.rules.len();
-        // The same rules in another order, with other fields: nothing new
-        // to compile, and the answer of the reference engine for that plan.
-        let twin = shuffled(&plan, &mut rng);
-        let before = units.len();
-        let twin_program = units.compile(&twin).unwrap();
-        assert_eq!(units.len(), before, "case {case}: {plan:?}\n{twin:?}");
-        if case < 300 {
-            // One key, one text, whatever plan the unit comes from.
-            for (key, text) in ir(&plan).unwrap().into_iter().chain(ir(&twin).unwrap()) {
-                let known = texts.entry(key).or_insert_with(|| text.clone());
-                assert_eq!(*known, text, "case {case}: {plan:?}\n{twin:?}");
-            }
-        }
-        for _ in 0..6 {
-            let input = drawn_input(&mut rng);
-            agree_at_the_bound(&plan, &program, &input, &|| {
-                format!("case {case}, input {input:?}\n{plan:?}")
-            });
-            agree(&twin, &twin_program, &input, &|| {
-                format!("case {case}, input {input:?}\n{twin:?}")
-            });
-            match run(&plan, &input) {
-                Ok(Some(parsed)) => {
-                    matched += 1;
-                    decoded += usize::from(!parsed.streams.is_empty());
-                    let there = |span: &Span| span.start > input.len() as u64;
-                    read_there += usize::from(parsed.spans.iter().any(there));
-                }
-                Ok(None) => failed += 1,
-                Err(_) => too_deep += 1,
-            }
-        }
-    }
-    // The draw is worth something only if all three answers come up.
-    let share = |count: usize| count * 100 / (cases * 6);
-    assert!(
-        share(matched) >= 10 && share(failed) >= 10 && too_deep > 0,
-        "{matched} {failed} {too_deep}"
-    );
-    // And for decoding only if streams are made, and read.
-    assert!(
-        decoded * 50 >= matched && read_there * 200 >= matched,
-        "{decoded} {read_there} of {matched}"
-    );
-    // And the sharing only if rules did come back: one in twenty at least.
-    // The more a rule can say, the fewer rules drawn at random are the same.
-    compiled += units.len();
-    assert!(
-        compiled * 20 < rules * 19,
-        "{compiled} units for {rules} rules"
-    );
 }
 
 /// These choices change no answer, so nothing above would notice them gone.

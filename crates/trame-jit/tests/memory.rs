@@ -14,14 +14,14 @@ fn resident() -> usize {
 /// Search compiles structures by the million: a program gives its code back.
 #[test]
 fn a_dropped_program_gives_its_memory_back() {
-    let plan = known::json();
+    let plan = known::ascii_lines();
     let compile_and_drop =
         |count: usize| (0..count).for_each(|_| drop(Program::compile(&plan).unwrap()));
     // The first programs settle what the allocator keeps for itself.
-    compile_and_drop(200);
+    compile_and_drop(100);
     let before = resident();
-    compile_and_drop(600);
+    compile_and_drop(300);
     let grown = resident().saturating_sub(before);
-    // Measured: about 13 KiB a program when they are kept, so 8 MiB here.
-    assert!(grown < 2048, "{grown} KiB more after 600 programs");
+    // Measured: 6.5 KiB a program when they are kept, so 2 MiB here.
+    assert!(grown < 768, "{grown} KiB more after 300 programs");
 }

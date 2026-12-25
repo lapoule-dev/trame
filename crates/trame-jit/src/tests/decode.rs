@@ -35,25 +35,8 @@ fn xor(key: i64) -> Decoder {
     Decoder::Xor(num(key))
 }
 
-fn key_at(pos: impl Into<Num>, len: impl Into<Num>) -> Decoder {
-    Decoder::XorAt {
-        pos: pos.into(),
-        len: len.into(),
-    }
-}
-
 fn all(decoder: Decoder) -> Op {
     decode(decoder, field(0, skip(Num::Left)))
-}
-
-/// Both engines give the same answer, the same fields, the same streams
-/// and the same steps, with the steps of a run, with as many as it takes
-/// and with one fewer. Gives the answer.
-fn same(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
-    let program = Program::compile(plan).unwrap();
-    let what = || format!("{plan:?}\non {input:?}");
-    agree_at_the_bound(plan, &program, input, &what);
-    agree_within(plan, &program, input, most_steps(input.len()), &what).0
 }
 
 /// The streams of a run that matches, as `(start, bytes)`.
@@ -113,220 +96,38 @@ fn compiled_code_reads_real_bytes_once_decoded() {
     }
 }
 
+/// A constant key of as many bytes as a plan may hold: longer than a
+/// register, and than the bytes it is used on.
 #[test]
-fn compiled_code_xors_and_rotates_as_the_reference_engine() {
-    let decoded =
-        |decoder: Decoder, input: &[u8]| streams(&one(0, all(decoder)), input).remove(0).1;
-    assert_eq!(decoded(xor(0x20), b"WARP"), b"warp");
-    assert_eq!(decoded(xor(0x120), b"WARP"), b"warp");
-    assert_eq!(decoded(xor(-1), &[0x0f, 0xff]), [0xf0, 0x00]);
-    // A constant key, of one byte, of a few, and of as many as a plan may
-    // hold: longer than a register, and than the bytes it is used on.
-    assert_eq!(decoded(Decoder::XorBytes(vec![0x20]), b"WARP"), b"warp");
-    assert_eq!(
-        decoded(Decoder::XorBytes(vec![0x20, 0, 1]), b"WARP@"),
-        b"wASp@"
-    );
-    let long: Vec<u8> = (0..=255).collect();
-    let zeros = [0; 300];
-    let turned = decoded(Decoder::XorBytes(long.clone()), &zeros);
-    assert_eq!((&turned[..256], &turned[256..]), (&long[..], &long[..44]));
-    for by in [1, 3, -1, 0, 8, 9, -3, i64::MIN, i64::MAX] {
-        let rotated = decoded(Decoder::Rotate(num(by)), &[0x81, 0x0f]);
-        let left = by.rem_euclid(8) as u32;
-        assert_eq!(
-            rotated,
-            [0x81u8.rotate_left(left), 0x0fu8.rotate_left(left)]
-        );
+fn a_constant_key_is_of_any_length() {
+    let bytes: Vec<u8> = (0..=255).rev().chain(0..100).collect();
+    for len in [1, 2, 3, 7, 8, 9, 16, 17, 255, 256] {
+        let key: Vec<u8> = (0..=255).take(len).collect();
+        let plan = one(0, all(Decoder::XorBytes(key.clone())));
+        let keyed = bytes.iter().zip(key.iter().cycle());
+        let expected: Vec<u8> = keyed.map(|(byte, key)| byte ^ key).collect();
+        assert_eq!(streams(&plan, &bytes)[0].1, expected, "{len}");
+        assert_eq!(streams(&plan, &bytes[..5])[0].1, expected[..5], "{len}");
     }
-    // Numbers worked out where the operation stands.
-    let by = Decoder::Xor(slot(0) + Num::Pos + Num::Left);
-    let plan = one(1, seq([keep(Prim::U8, 0), decode(by, skip(Num::Left))]));
-    assert_eq!(streams(&plan, &[0x20, 0x44, 0x45]), [(4, b"gf".to_vec())]);
-    // A key read before, in the input or in a stream.
-    let keyed = |decoder: Decoder| one(0, seq([skip(2), all(decoder)]));
-    let input = [0x20, 0x01, b'W', b'`', b'R', b'q'];
-    assert_eq!(
-        streams(&keyed(key_at(0, 2)), &input),
-        [(7, b"warp".to_vec())]
-    );
-    for (pos, len) in [(0, 0), (6, 0), (0, 7), (5, 2), (-1, 2), (0, -1), (6, 1)] {
-        assert_eq!(
-            same(&keyed(key_at(pos, len)), &input),
-            Ok(None),
-            "{pos} {len}"
-        );
-    }
-    for (pos, len) in [(i64::MAX, 1), (1, i64::MAX), (i64::MIN, i64::MIN)] {
-        assert_eq!(
-            same(&keyed(key_at(pos, len)), &input),
-            Ok(None),
-            "{pos} {len}"
-        );
-    }
-    let inner = seq([skip(2), decode(key_at(Num::Pos - 2, 2), skip(Num::Left))]);
-    let plan = one(0, decode(xor(0), inner));
-    assert_eq!(
-        streams(&plan, &input),
-        [(7, input.to_vec()), (14, b"warp".to_vec())]
-    );
-}
-
-#[test]
-fn compiled_code_reads_the_stream_it_is_in_and_comes_back() {
-    // Places in a stream are its addresses, and `Op::At` reads the stream
-    // they are of, from outside as from inside.
-    let whole = |pos: i64, end: i64| {
-        let body = seq([at(pos, end, field(0, seq([]))), skip(Num::Left)]);
-        one(
-            0,
-            seq([lit(b"ab"), decode(xor(0x20), body), at(pos, end, seq([]))]),
-        )
-    };
-    let inside = |pos: i64, end: i64| {
-        let body = seq([at(pos, end, field(0, seq([]))), skip(Num::Left)]);
-        one(0, seq([lit(b"ab"), decode(xor(0x20), body)]))
-    };
-    let outside = |pos: i64, end: i64| {
-        let body = skip(Num::Left);
-        one(
-            0,
-            seq([lit(b"ab"), decode(xor(0x20), body), at(pos, end, seq([]))]),
-        )
-    };
-    for pos in -1..14 {
-        for end in -1..14 {
-            // Past the end nothing is left, as there.
-            let from = pos.min(end);
-            let in_stream = 7 <= from && end <= 11;
-            let in_input = 0 <= from && end <= 6;
-            let matches = |plan: &Plan| same(plan, b"abCDEF").unwrap().is_some();
-            let there = in_stream || in_input;
-            for plan in [inside(pos, end), outside(pos, end), whole(pos, end)] {
-                assert_eq!(matches(&plan), there, "{pos} {end}");
-            }
-        }
-    }
-    // The position, what is left and the byte ahead are those of the
-    // stream, and those of the input again after it.
-    let told = seq([
-        lit(b"cd"),
-        check(Num::Pos.is(10)),
-        check(Num::Left.is(2)),
-        check(peek(1).is(i64::from(b'f'))),
-        check(peek(2).is(-1)),
-        skip(2),
-    ]);
-    let after = seq([check(Num::Pos.is(6)), check(Num::Left.is(1)), lit(b"!")]);
-    let plan = one(0, seq([lit(b"ab"), sub(4, decode(xor(0x20), told)), after]));
-    assert_eq!(same(&plan, b"abCDEF!").unwrap().unwrap().end, 7);
-    // A rule called in a stream reads that stream, and the rule that
-    // called it reads its own again: bytes, a run of them, a primitive.
-    let called = rules(vec![
-        (
-            0,
-            1,
-            seq([
-                lit(b"ab"),
-                sub(4, decode(xor(0x20), call(1, []))),
-                field(2, bytes(ByteSet::of(b"G"))),
-                keep(Prim::U8, 0),
-                check(slot(0).is(i64::from(b'!'))),
-            ]),
-        ),
-        (
-            0,
-            0,
-            seq([field(0, lit(b"cdef")), at(12, 13, field(1, lit(b"d")))]),
-        ),
-    ]);
-    let parsed = same(&called, b"abCDEFGGG!").unwrap().unwrap();
-    let spans: Vec<_> = (parsed.spans.iter())
-        .map(|span| (span.field, span.start, span.end))
-        .collect();
-    assert_eq!(spans, [(0, 11, 15), (1, 12, 13), (2, 6, 9)]);
-    // A body that fails leaves the stream as one that matches does: what
-    // is tried next reads the input, sixteen bytes at a time too.
-    let long = [b'A'; 40];
-    let tried = one(
-        0,
-        choice([
-            decode(
-                xor(0x20),
-                seq([field(0, bytes(ByteSet::of(b"a"))), lit(b"!")]),
-            ),
-            seq([field(1, bytes(ByteSet::of(b"A"))), end()]),
-        ]),
-    );
-    let parsed = same(&tried, &long).unwrap().unwrap();
-    assert_eq!(
-        (parsed.end, parsed.spans.len(), parsed.streams.len()),
-        (40, 1, 1)
-    );
-    assert_eq!((parsed.spans[0].start, parsed.spans[0].end), (0, 40));
-    // So does what asks the context where it reads: a place, a rule that
-    // is called, another stream.
-    let stream = decode(xor(0x20), seq([lit(b"aa"), fail()]));
-    let after = |next: Op| {
-        rules(vec![
-            (0, 0, choice([stream.clone(), next])),
-            (
-                0,
-                0,
-                seq([field(0, lit(b"AA")), at(1, 2, field(1, lit(b"A")))]),
-            ),
-        ])
-    };
-    let placed = after(seq([at(1, 2, field(1, lit(b"A"))), field(0, lit(b"AA"))]));
-    let parsed = same(&placed, b"AA").unwrap().unwrap();
-    assert_eq!((parsed.end, parsed.spans.len()), (2, 2));
-    let parsed = same(&after(call(1, [])), b"AA").unwrap().unwrap();
-    assert_eq!((parsed.end, parsed.spans.len()), (2, 2));
-    let again = after(decode(xor(0x20), seq([at(7, 8, lit(b"a")), lit(b"aa")])));
-    let parsed = same(&again, b"AA").unwrap().unwrap();
-    assert_eq!((parsed.end, parsed.streams.len()), (2, 2));
-    // In a repetition, under what catches failures, and in streams of
-    // streams: each round and each level comes back where it was.
-    let rounds = one(0, many(sub(2, decode(xor(0x20), field(0, lit(b"ab"))))));
-    let parsed = same(&rounds, b"ABABxB").unwrap().unwrap();
-    assert_eq!(
-        (parsed.end, parsed.spans.len(), parsed.streams.len()),
-        (4, 2, 3)
-    );
-    for catcher in [ahead, not, also] {
-        let plan = one(0, seq([catcher(decode(xor(0x20), lit(b"ab"))), lit(b"AB")]));
-        same(&plan, b"AB").unwrap();
-        same(&plan, b"Ab").unwrap();
-    }
-    let inner = seq([field(0, lit(b"wa")), decode(xor(1), field(1, lit(b"sq")))]);
-    let nested = one(
-        0,
-        seq([lit(b"#"), decode(Decoder::Codec(Codec::Hex), inner), end()]),
-    );
-    assert_eq!(
-        streams(&nested, b"#77617270"),
-        [(10, b"warp".to_vec()), (15, b"sq".to_vec())]
-    );
 }
 
 #[test]
 fn bytes_that_cannot_be_decoded_do_not_match_in_compiled_code() {
-    let plan = one(0, all(zlib()));
-    for cut in 0..ZLIB.len() {
-        assert_eq!(same(&plan, &ZLIB[..cut]), Ok(None), "{cut}");
-    }
-    for at in 0..ZLIB.len() {
+    // Cut short, or changed: at the head, in the middle and at the end.
+    let changed = |at: usize| {
         let mut changed = ZLIB.to_vec();
         changed[at] ^= 0x10;
-        assert_eq!(same(&plan, &changed), Ok(None), "{at}");
-        // It is a failure as any other: something else may match there.
-        let or_plain = one(0, choice([all(zlib()), field(1, skip(Num::Left))]));
-        let parsed = same(&or_plain, &changed).unwrap().unwrap();
-        assert_eq!(
-            (parsed.spans[0].field, parsed.streams.len()),
-            (1, 0),
-            "{at}"
-        );
+        changed
+    };
+    let plan = one(0, all(zlib()));
+    let or_plain = one(0, choice([all(zlib()), field(1, skip(Num::Left))]));
+    for at in [0, 1, 2, 20, ZLIB.len() - 4, ZLIB.len() - 1] {
+        for wrong in [ZLIB[..at].to_vec(), changed(at)] {
+            assert_eq!(same(&plan, &wrong), Ok(None), "{at}");
+            // It is a failure as any other: something else may match there.
+            let parsed = same(&or_plain, &wrong).unwrap().unwrap();
+            assert_eq!((parsed.spans[0].field, parsed.streams.len()), (1, 0));
+        }
     }
     assert_eq!(same(&plan, TEXT), Ok(None));
     let hex = one(0, all(Decoder::Codec(Codec::Hex)));

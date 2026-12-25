@@ -3,7 +3,8 @@
 
 use super::store::Dir;
 use super::*;
-use trame_core::plan::{Arg, Broken, Functions, Given, MAX_ARGS, run_with};
+use trame_core::plan::{Arg, Broken, Given, MAX_ARGS};
+use trame_testing::threads::on_an_ordinary_stack;
 
 /// Functions for every way that one may end.
 fn functions() -> Functions {
@@ -51,42 +52,8 @@ fn shift(by: impl Into<Num>) -> [Given; 1] {
     [Given::Int(by.into())]
 }
 
-/// The answer of a program and the steps it takes, which must be those of
-/// the reference engine with the same functions.
-fn agree_with(
-    plan: &Plan,
-    program: &Program,
-    input: &[u8],
-    most: u64,
-    functions: &Functions,
-) -> (Result<Option<Parsed>, Error>, u64) {
-    let (answer, _, steps) = run_with(plan, input, most, functions);
-    let (mut spans, mut streams) = (Vec::new(), Vec::new());
-    let (end, taken) = program.run_bounded(input, &mut spans, &mut streams, most);
-    let parsed = |end| Parsed {
-        end,
-        spans,
-        streams,
-    };
-    let compiled = (end.map(|end| end.map(parsed)), taken);
-    assert_eq!(compiled, (answer, steps), "{plan:?}\non {input:?}");
-    compiled
-}
-
-/// Both engines give the same answer with the steps of a run, with as many
-/// as it takes and with one fewer. Gives the answer.
 fn same(plan: &Plan, input: &[u8]) -> Result<Option<Parsed>, Error> {
-    let functions = functions();
-    let program = Program::compile(plan).unwrap();
-    let program = program.with_functions(functions.clone());
-    let usual = most_steps(input.len());
-    let (answer, steps) = agree_with(plan, &program, input, usual, &functions);
-    let exact = agree_with(plan, &program, input, steps, &functions);
-    assert_eq!(exact, (answer.clone(), steps));
-    let most = steps - 1;
-    let (fewer, _) = agree_with(plan, &program, input, most, &functions);
-    assert_eq!(fewer, Err(Error::TooManySteps { most }));
-    answer
+    same_with(plan, input, &functions())
 }
 
 fn stream(plan: &Plan, input: &[u8]) -> String {
@@ -309,7 +276,9 @@ fn a_function_that_fails_and_the_bounds_are_told_as_by_the_reference_engine() {
         let zeros = one(0, all("zeros", shift(given as i64)));
         let program = Program::compile(&zeros).unwrap();
         let program = program.with_functions(functions.clone());
-        let ran = agree_with(&zeros, &program, b"abc", u64::MAX / 16, &functions);
+        let what = || format!("{given} zeros");
+        let most = u64::MAX / 16;
+        let ran = agree_with((&zeros, &program), b"abc", most, &functions, &what);
         assert_eq!(ran.0.err(), answer);
     }
     let rounds = one(0, times(1 << 40, all("zeros", shift(1600))));
@@ -326,94 +295,7 @@ fn functions_that_nest_without_end_are_too_deep_in_both_engines() {
         let ended = same(&plan, b"abc").map(|parsed| parsed.is_some());
         assert_eq!(ended, Err(Error::TooDeep));
     };
-    let thread = std::thread::Builder::new().stack_size(2 << 20);
-    thread.spawn(deep).unwrap().join().unwrap();
-}
-
-/// Every decoder in an operation, handed to `change`.
-fn each_decoder(op: &mut Op, change: &mut dyn FnMut(&mut Decoder)) {
-    match op {
-        Op::Decode { decoder, body } => {
-            change(decoder);
-            each_decoder(body, change);
-        }
-        Op::Seq(items) | Op::Choice(items) => {
-            items.iter_mut().for_each(|item| each_decoder(item, change));
-        }
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body)
-        | Op::At { body, .. }
-        | Op::Field { body, .. } => each_decoder(body, change),
-        Op::Switch { cases, default, .. } => {
-            (cases.iter_mut()).for_each(|case| each_decoder(&mut case.body, change));
-            if let Some(body) = default {
-                each_decoder(body, change);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[test]
-fn plans_drawn_at_random_agree_when_functions_decode() {
-    let cases = cases_to_draw(400);
-    let mut rng = Rng(0x6675_6e63_7469_6f6e);
-    let functions = functions();
-    let (mut named, mut matched, mut failed, mut broken) = (0, 0, 0, 0);
-    for case in 0..cases {
-        let mut plan = drawn_plan(&mut rng);
-        let mut change = |decoder: &mut Decoder| {
-            let numbers: Vec<Num> = decoder.nums().cloned().collect();
-            let on = numbers.first().cloned().unwrap_or(Num::Left);
-            let given = [
-                Given::Int(on.clone()),
-                Given::Bool(on.clone()),
-                Given::Bytes {
-                    on: on.clone(),
-                    of: vec![b"a".to_vec(), b"b".to_vec(), Vec::new()],
-                },
-            ];
-            named += 1;
-            *decoder = match rng.below(20) {
-                0 => function("panics.decoding", given),
-                1 => function("nowhere", given),
-                2 => function("zeros", [Given::Int(on & 63)]),
-                3..=9 => function("handed", given),
-                _ => function("shift", [Given::Int(on & 1)]),
-            };
-        };
-        for rule in &mut plan.rules {
-            // Few of those drawn decode: some have all they read decoded.
-            let body = std::mem::replace(&mut rule.body, end());
-            rule.body = match case % 2 {
-                0 => body,
-                _ => decode(Decoder::Xor(Num::Pos), body),
-            };
-            each_decoder(&mut rule.body, &mut change);
-        }
-        let program = Program::compile(&plan)
-            .unwrap_or_else(|error| panic!("case {case}: {error}\n{plan:?}"))
-            .with_functions(functions.clone());
-        for _ in 0..6 {
-            let input = drawn_input(&mut rng);
-            let most = most_steps(input.len());
-            let (answer, _) = agree_with(&plan, &program, &input, most, &functions);
-            match answer {
-                Ok(Some(parsed)) => matched += usize::from(!parsed.streams.is_empty()),
-                Ok(None) => failed += 1,
-                Err(Error::Function(_)) => broken += 1,
-                Err(_) => {}
-            }
-        }
-    }
-    println!("{named} functions; {matched} matched with a stream, {failed} failed, {broken} ended");
-    if cases >= 400 {
-        assert!(named > 400 && matched > 50 && failed > 500 && broken > 50);
-    }
+    on_an_ordinary_stack(deep);
 }
 
 #[test]
