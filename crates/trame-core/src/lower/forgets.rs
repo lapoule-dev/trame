@@ -20,11 +20,13 @@
 //! That is done of what a field of the sequence asks of the instances of its
 //! own type: before it reads anything, in its `if`, its count and what it
 //! chooses a type by, and once it has, in its `valid` and its `repeat-until`
-//! ([`Moves`]). Anywhere else where a byte may be begun, asking is refused:
-//! in what a type is handed, in what is worked out whether it is used or not,
-//! for an instance of another structure of the stream, for one that another
-//! structure or another instance may have asked for before, for one in
-//! another stream and for one that depends on where the stream is.
+//! ([`Moves`]). It is done too of what a structure asks of the instances of
+//! those above it in the stream: whether something asked before is told from
+//! one to the other ([`super::asked_before`]). Anywhere else where a byte may
+//! be begun, asking is refused: in what a type is handed, in what is worked
+//! out whether it is used or not, for one that another instance may have asked
+//! for before, for one in another stream and for one that depends on where the
+//! stream is.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -35,15 +37,14 @@ use crate::model::{Attr, Endian, InstanceBody, Type};
 use crate::plan::build::{case, set, skip, slot, switch_or};
 use crate::plan::{Num, Op};
 
+use super::asked_before::{One, Sites};
 use super::bits::Taken;
-use super::casts::seen;
 use super::fields::nothing;
 use super::scope::Scope;
 use super::unplaced::{Said, said};
-use super::values::Sort;
 use super::{Key, Lowerer};
 
-const BEFORE: &str = "bits/before an instance that an expression needs";
+pub(super) const BEFORE: &str = "bits/before an instance that an expression needs";
 
 /// When a field may ask for an instance that is read elsewhere.
 #[derive(Clone, Copy, Default)]
@@ -106,11 +107,16 @@ pub(super) struct Known {
     moves: RefCell<HashMap<*const Attr, Moves>>,
     /// The instances that a rule may ask for where a byte is begun.
     asked: RefCell<HashMap<Key, Rc<BTreeSet<usize>>>>,
+    /// What the types ask for while their sequences are read.
+    pub(super) sites: OnceCell<Sites>,
+    /// The instances of which it is told from one structure to another
+    /// whether something asked for them.
+    pub(super) followed: BTreeSet<One>,
 }
 
 /// The name under which a rule keeps whether something asked for an
 /// instance. No field has such a name.
-fn asked_as(id: &str) -> String {
+pub(super) fn asked_as(id: &str) -> String {
     format!("{id} was asked for")
 }
 
@@ -192,7 +198,12 @@ impl Lowerer<'_> {
         if !seq.any(|one| std::ptr::eq(one, attr)) {
             return Moves::default();
         }
-        let [before, each, after] = self.may_ask(ty, attr).map(|asked| !asked.is_empty());
+        let [before, each, after] = [
+            &[Said::Cond, Said::Count][..],
+            &[Said::On],
+            &[Said::Until, Said::Valid],
+        ]
+        .map(|when| self.asks_placed(ty, attr, when));
         let moves = Moves {
             before,
             each,
@@ -229,7 +240,12 @@ impl Lowerer<'_> {
     pub(super) fn asks_from_a_byte(&mut self, scope: &mut Scope, index: usize, before: bool) {
         // Nothing goes on from the bits left once the sequence is read, and
         // an element that is read again was read before.
-        let ty = self.nodes[scope.ty].ty;
+        let (ty, one) = (self.nodes[scope.ty].ty, (scope.ty, index));
+        // Whoever is handed one that is followed says when it asks for it.
+        let followed = self.follows(one);
+        if followed && scope.doubt.is_some() {
+            return;
+        }
         if scope.read >= ty.seq.len() || scope.again.is_some() || !self.may_forget() {
             return;
         }
@@ -243,14 +259,14 @@ impl Lowerer<'_> {
             return;
         };
         let begun = scope.taken != Num::Const(0);
-        let known = self.asked_in_a_byte(scope.key).contains(&index);
+        let known = followed || self.asked_in_a_byte(scope.key).contains(&index);
         let another = self.other_stream(scope.ty, (pos.as_ref(), io.as_ref()));
         let another = another.is_some();
         if !(begun || known) || before && another {
             return;
         }
         let id = &ty.instances[index].id;
-        let others = self.members().contains(id);
+        let others = known && self.members().contains(id) && !self.follow(one);
         // Where it is asked for has to be known, and that it is the first
         // time or not.
         let sure = known && scope.reading.is_none() && scope.doubt.is_none() && !others;
@@ -264,9 +280,16 @@ impl Lowerer<'_> {
             self.refuse(scope, BEFORE);
             return;
         }
-        let asked = scope.hold(Some(&asked_as(id)));
+        self.asks_followed(scope, one, begun);
+    }
+
+    /// Says that something asks for an instance here. The first time that
+    /// something does, the byte that is begun is passed when the stream
+    /// `forgets` it.
+    pub(super) fn asks_followed(&mut self, scope: &mut Scope, one: One, forgets: bool) {
+        let asked = self.asked_already(scope, one);
         let mut first = vec![set(asked, 1)];
-        if begun {
+        if forgets {
             scope.moved = true;
             self.ends_known(scope);
             first.push(scope.forget_byte());
@@ -284,74 +307,55 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Refuses a field that asks, where a byte is begun, for an instance of
-    /// another structure of the stream: whether something asked before is
-    /// not known here.
+    /// Whether what a field says in one of these ways may ask for an instance
+    /// that a structure of its stream reads at a position.
+    fn asks_placed(&self, ty: usize, attr: &Attr, when: &[Said]) -> bool {
+        let said = said(attr).into_iter();
+        let exprs = said.filter(|(said, _)| when.contains(said));
+        let asked = self.asked_in(ty, exprs.map(|(_, expr)| expr).collect());
+        let mut others = asked.above.union(&asked.lost);
+        !asked.own.is_empty() || others.any(|one| self.may_share(ty, one.0))
+    }
+
+    /// Looks at what a field asks for of the other structures of its stream
+    /// where a byte is begun: whether something asked for it before has to be
+    /// told from one to the other ([`asked_before`](super::asked_before)). It
+    /// is refused where that cannot be.
     pub(super) fn asks_no_other(&mut self, scope: &Scope, attr: &Attr, [starts, ends]: [bool; 2]) {
         if !(starts || ends) || !self.may_forget() {
             return;
         }
-        let said = said(attr).into_iter().filter(|(when, _)| match when {
-            Said::Cond | Said::Count | Said::Args => starts,
-            Said::On => starts || ends,
-            Said::Until | Said::Valid => ends,
-            Said::Size | Said::Later => false,
-        });
-        let exprs = said.map(|(_, expr)| expr).collect();
-        if self.asks_another(scope.ty, exprs) {
-            self.refuse(scope, BEFORE);
-        }
-    }
-
-    /// Whether these expressions of a type may ask for an instance that a
-    /// structure of the same stream reads at a position, but for those of
-    /// the structure itself.
-    fn asks_another(&self, ty: usize, exprs: Vec<&Expr>) -> bool {
-        let streams = self.forgets.streams.get_or_init(|| self.same_stream());
-        // Each with the type that writes it, and whether that is the
-        // structure itself.
-        let mut left: Vec<_> = exprs.into_iter().map(|expr| (ty, true, expr)).collect();
-        let mut known = HashSet::new();
-        while let Some((from, itself, expr)) = left.pop() {
-            left.extend(expr.parts().into_iter().map(|part| (from, itself, part)));
-            let (of, itself, name) = match expr {
-                Expr::Name(name) => (Some(from), itself, name),
-                Expr::Member(base, name) if self.is_itself(from, base) => {
-                    (Some(from), itself, name)
-                }
-                Expr::Member(base, name) if seen(name).is_none() => {
-                    match self.sort_in_type(from, base) {
-                        Sort::Structure(of) => (Some(of), false, name),
-                        Sort::Text | Sort::Bytes | Sort::Many(_) => continue,
-                        // Of which structure it is not known.
-                        Sort::Other => (None, false, name),
-                    }
-                }
-                _ => continue,
+        for (when, expr) in said(attr) {
+            let begun = match when {
+                Said::Cond | Said::Count | Said::Args => starts,
+                Said::On => starts || ends,
+                Said::Until | Said::Valid => ends,
+                Said::Size | Said::Later => false,
             };
-            let types = of.map_or(0..self.nodes.len(), |of| of..of + 1);
-            for of in types {
-                let mut instances = self.nodes[of].ty.instances.iter();
-                let Some(instance) = instances.find(|one| one.id == *name) else {
-                    continue;
-                };
-                if !known.insert((of, itself, name)) {
-                    continue;
-                }
-                if let InstanceBody::Value { value, cond, .. } = &instance.body {
-                    let parts = [value].into_iter().chain(cond);
-                    left.extend(parts.map(|part| (of, itself, part)));
-                }
-                if !itself && elsewhere(&instance.body) && streams[of] == streams[ty] {
-                    return true;
-                }
+            if !begun {
+                continue;
+            }
+            let asked = self.asked_in(scope.ty, vec![expr]);
+            let shares = |one: &&One| self.may_share(scope.ty, one.0);
+            let mut lost = asked.lost.iter().any(|one| shares(&one));
+            let above: Vec<One> = asked.above.iter().filter(shares).copied().collect();
+            for one in above {
+                lost |= !self.follow(one);
+            }
+            if lost {
+                self.refuse(scope, BEFORE);
+                return;
             }
         }
-        false
     }
 
     /// For each type, one of those that may be read in the same stream: the
-    /// same for all of them. An instance that names its stream is taken to
+    /// same for all of them.
+    pub(super) fn streams_shared(&self) -> &[usize] {
+        self.forgets.streams.get_or_init(|| self.same_stream())
+    }
+
+    /// The same, found once. An instance that names its stream is taken to
     /// be read in that of its type.
     fn same_stream(&self) -> Vec<usize> {
         let mut one: Vec<usize> = (0..self.nodes.len()).collect();
@@ -402,7 +406,7 @@ impl Lowerer<'_> {
 }
 
 /// Whether an instance is read at a position.
-fn elsewhere(body: &InstanceBody) -> bool {
+pub(super) fn elsewhere(body: &InstanceBody) -> bool {
     matches!(body, InstanceBody::Read { pos: Some(_), .. })
 }
 

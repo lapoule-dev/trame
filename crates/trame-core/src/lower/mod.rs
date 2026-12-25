@@ -299,9 +299,9 @@
 //! - Kaitai goes to an instance when an expression first names it, and its
 //!   stream then forgets the byte it had not finished. A plan reads the
 //!   instance before the field that names it, and passes that byte where
-//!   the instance is first named and reached (see `forgets`). Where it is
-//!   not known whether something named it before, or the bits were handed
-//!   to another structure by then, the description is refused.
+//!   the instance is first named and reached (see `forgets`). Whether
+//!   another structure named it before is told from one to the other (see
+//!   `asked_before`). Where that is not known, the description is refused.
 //! - A structure that an instance puts inside itself, as a list whose last
 //!   element points back at its first, is read once: the instance is the
 //!   structure that is being read ([`Reading::Same`]), found by its type,
@@ -312,6 +312,7 @@ mod again;
 mod any;
 mod array_values;
 mod arrays;
+mod asked_before;
 mod asked_next;
 mod at_last;
 mod awaited;

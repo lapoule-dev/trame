@@ -230,11 +230,9 @@ instances:
   near: {pos: far - 116, type: b4}
   perhaps: {pos: 3, type: u1, if: x == 1}
   here: {pos: _io.pos, type: u1}
-  above: {pos: 3, type: u1}
 types:
   kid: {params: [{id: k, type: u1}], seq: [{id: a, type: b2}, {id: b, type: b3, if: k == 119}]}
-  first: {seq: [{id: a, type: u1, if: _parent.above == 119}]}
-  child: {seq: [{id: a, type: b2}, {id: b, type: b3, if: _parent.above == 1}], instances: {own: {pos: 1, type: u1}}}
+  child: {seq: [{id: a, type: b2}], instances: {own: {pos: 1, type: u1}}}
 ",
         "
         # Asked for by another instance, which is the first to be asked for.
@@ -245,15 +243,10 @@ types:
         # Handed to a structure of the stream, which starts in the byte.
         {id: z, type: kid(far)} => t/z: bits/before an instance that an expression needs
         {id: z, type: kid(far)}, {id: y, type: b2, if: far == 119} => t/z: bits/before an instance that an expression needs
-        # Another structure may have asked for it before.
-        {id: f, type: first}, {id: y, type: b4}, {id: z, type: b4, if: above == 119}
-            => t/f: bits/before an instance that an expression needs; t/z: bits/before an instance that an expression needs; t::first/a: bits/before an instance that an expression needs
         # Beside whether the stream ends, which it does not before.
         {id: z, type: b5, if: _io.eof or far == 119} => t/z: bits/before an instance that an expression needs
-        # Asked for from a structure of the stream, or of one.
-        {id: z, type: child} => t/z: bits/before an instance that an expression needs; t::child/b: bits/before an instance that an expression needs
-        {id: z, type: child}, {id: y, type: b2, if: z.own == 1} =>
-            t/y: bits/before an instance that an expression needs; t/z: bits/before an instance that an expression needs; t::child/b: bits/before an instance that an expression needs
+        # Asked for of a structure of the stream.
+        {id: z, type: child}, {id: y, type: b2, if: z.own == 1} => t/y: bits/before an instance that an expression needs
         ",
     );
 }

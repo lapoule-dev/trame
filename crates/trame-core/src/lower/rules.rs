@@ -135,6 +135,7 @@ impl<'a> Lowerer<'a> {
             wanders: Where::default(),
         };
         self.enter(&mut scope, entered);
+        let told = self.told_first(&mut scope, key);
         let mut body = match &ty.endian {
             // The order is computed here: the sequence is written once for
             // each order, and the number chooses.
@@ -186,6 +187,9 @@ impl<'a> Lowerer<'a> {
             };
             scope.flush(&mut whole);
             body = Op::Seq(whole);
+        }
+        if !told.is_empty() {
+            body = Op::Seq(told.into_iter().chain([body]).collect());
         }
         body = self.own_place_kept(&mut scope, body);
         body = self.ahead_first(&mut scope, params, body);

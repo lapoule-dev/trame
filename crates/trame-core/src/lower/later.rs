@@ -521,6 +521,9 @@ impl Lowerer<'_> {
     /// A value that the rule being written gives back, worked out where the
     /// rule ends.
     pub(super) fn giving(&mut self, scope: &mut Scope, value: &Expr) -> Num {
+        if let Some(told) = self.tells_back(scope, value) {
+            return told;
+        }
         let ty = scope.ty;
         let for_good = self.later.given.contains(&(ty, value.to_string()));
         self.later.giving_again = wanted(value).filter(|_| !for_good);

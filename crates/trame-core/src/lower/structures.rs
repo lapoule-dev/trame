@@ -72,7 +72,9 @@ impl Lowerer<'_> {
         if attr.extent.is_some() || decodes(attr) {
             let key = self.key(callee, scope.order, None);
             return self.around_a_call(scope, attr, (key, args), |own, scope, before, call| {
-                own.fitted(scope, attr, id, before, call)
+                let mut ops = own.fitted(scope, attr, id, before, call);
+                ops.extend(own.told_by(scope, callee));
+                ops
             });
         }
         let calling = std::mem::replace(&mut scope.calling, true);
@@ -81,6 +83,7 @@ impl Lowerer<'_> {
             let key = self.key(callee, scope.order, way.entered);
             let write = |own: &mut Self, scope: &mut Scope, mut ops: Vec<Op>, call| {
                 ops.extend(own.crossed_by(scope, callee, (id, call), way));
+                ops.extend(own.told_by(scope, callee));
                 ops
             };
             let ops = self.around_a_call(scope, attr, (key, args), write);
@@ -171,6 +174,7 @@ impl Lowerer<'_> {
             let outer = std::mem::replace(&mut scope.alone, idle);
             let value = match anchor(&need) {
                 FOR_VALUES => self.for_values(scope),
+                _ if let Some(told) = self.tells(scope, &need) => told,
                 _ if let Some(asked) = asked => asked,
                 _ if at_last && narrowed => none_handed(&need),
                 // What an element uses in no value it gives back, it has
@@ -584,6 +588,7 @@ impl Lowerer<'_> {
     /// The slot of a value the rule is given. Asking for a new one is what
     /// makes callers pass it, the next time everything is written.
     pub(super) fn need(&mut self, scope: &mut Scope, value: Expr) -> Num {
+        self.asks_one_above(scope, &value);
         let value = self.asks(scope, value);
         self.hand_on(scope, scope.ty, &value);
         if self.doubtful.contains(&(scope.ty, value.to_string())) {
