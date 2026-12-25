@@ -23,9 +23,34 @@ Readings of the decision of
   the first type, given when the file is parsed. That makes the
   parameters of the first type part of trame, not of the extractor.
 
-Looked for in the repository: no description of Parquet or of the
-compact protocol of Thrift, which its metadata are written in; the
-gallery has the variable-length integers (`vlq_base128_le`); no
-Parquet file in the corpus. `trame-codec` has gzip, Zstandard and
-LZ4, and no Snappy; a codec chosen by a value of the file is not
-possible yet: it is step 4 of 11.1.
+As built (2026-12-25), to confirm. `crates/trame-parquet` is a library and
+a command:
+
+```sh
+trame-parquet FILE [--column NAME] [--column-index N] [--row-group N]
+```
+
+- Trame reads the metadata: `thrift_compact.ksy` describes a structure of
+  the compact protocol of Thrift, which is what the footer and the header of
+  each page are. The parser is compiled, as that of a known format.
+- The selection is made from what the parser gives, not by the parameters
+  of the first type: this departs from the reading above. A description that
+  took the selection as parameters was built first, and gave the same
+  values. It read each structure of the footer again for every value that it
+  looked for by its number, and took 50 ms for a footer of 4.6 KB, where the
+  structure read once, and looked up in Rust, takes 0.2 ms. What
+  descriptions lack for this is a way to find the element of a list that has
+  a given number.
+- Of a file on disk, the footer and the chunks selected are read, and
+  nothing else.
+- Pages are decompressed by `trame-codec`, which now has Snappy (`snap`),
+  and their values are read in Rust into one array for each column.
+- A row group is told by its position. A name and an index given together
+  must be those of the same column.
+
+Refused by name: the encodings other than PLAIN, RLE and dictionaries, LZ4,
+repeated columns, encryption, a chunk kept in another file.
+
+Tests hold it to the `parquet` crate: on tables drawn at random, written by
+that crate, the values are the ones it reads, and what is not selected may
+be spoilt without a change.

@@ -1,0 +1,227 @@
+//! A selective reader of Parquet, as a demonstration of trame.
+//!
+//! The metadata of a Parquet file are structures of Thrift. The parser that
+//! trame makes from `thrift_compact.ksy`, compiled, reads them: the footer,
+//! then the header of each page. This crate finds there the chunks that are
+//! selected, reads them and no other, decompresses their pages with
+//! `trame-codec`, and gives each column as one array of its type.
+//!
+//! Read: PLAIN, RLE and dictionary encodings, pages of both versions, no
+//! compression, Snappy, gzip and Zstandard, every physical type, with
+//! nulls. Refused by name: every other encoding and codec, a repeated
+//! column, encryption, and a chunk kept in another file.
+
+#![forbid(unsafe_code)]
+
+mod chunk;
+mod schema;
+mod source;
+mod thrift;
+mod values;
+
+use std::fmt;
+
+use trame_cli::{Event, Kind};
+use trame_core::contents::Json;
+
+pub use source::Source;
+pub use values::{Value, Values};
+
+use schema::Leaf;
+use thrift::{Fields, bad, int, list};
+
+/// The most values a chunk may hold.
+const MOST_VALUES: usize = 1 << 26;
+
+/// What to extract. What is not said selects all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The whole path of a column in the schema, joined by dots.
+    pub column: Option<String>,
+    /// The number of a column among those of the schema, from 0.
+    pub index: Option<usize>,
+    /// The number of a row group, from 0.
+    pub row_group: Option<usize>,
+}
+
+/// The values of one column in one row group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub index: usize,
+    pub name: String,
+    /// For each row, whether it has a value. Nothing when the schema says
+    /// that every row has one.
+    pub present: Option<Vec<bool>>,
+    /// The values that are there.
+    pub values: Values,
+}
+
+impl Column {
+    /// The value of each row, nulls in their place.
+    pub fn rows(&self) -> impl Iterator<Item = Value<'_>> {
+        let rows = self.present.as_ref().map_or(self.values.len(), Vec::len);
+        let mut next = 0;
+        (0..rows).map(move |row| {
+            if self.present.as_ref().is_some_and(|present| !present[row]) {
+                return Value::Null;
+            }
+            next += 1;
+            self.values.get(next - 1).unwrap_or(Value::Null)
+        })
+    }
+}
+
+/// What is selected of one row group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowGroup {
+    pub index: usize,
+    pub columns: Vec<Column>,
+}
+
+/// Why nothing is extracted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The values selected of a Parquet file, by row group. Of the file, the
+/// footer and the chunks selected are read.
+pub fn extract(
+    file: &(impl Source + ?Sized),
+    selection: &Selection,
+) -> Result<Vec<RowGroup>, Error> {
+    let none = || bad("not a Parquet file: no PAR1 at both ends");
+    let size = i64::try_from(file.size()?).map_err(|_| none())?;
+    if size < 12 {
+        return Err(none());
+    }
+    let end = file.at(size - 8, 8)?;
+    if end.ends_with(b"PARE") {
+        return Err(bad("refused: an encrypted footer (PARE)"));
+    }
+    if !end.ends_with(b"PAR1") || *file.at(0, 4)? != *b"PAR1" {
+        return Err(none());
+    }
+    let length = end.iter().take(4).rev();
+    let length = length.fold(0, |all, byte| all << 8 | i64::from(*byte));
+    let footer = file.at(size - 8 - length, length)?;
+    thrift::structure(&footer, |meta, _| read(file, &meta, selection))
+}
+
+/// The row groups that are selected, from the metadata of the file.
+fn read(
+    file: &(impl Source + ?Sized),
+    meta: &Fields,
+    selection: &Selection,
+) -> Result<Vec<RowGroup>, Error> {
+    if meta.has(8) {
+        return Err(bad("refused: an encrypted file"));
+    }
+    let leaves = schema::leaves(meta.need(2)?)?;
+    let wanted = wanted(&leaves, selection)?;
+    let groups = list(meta.need(4)?)?;
+    let there = groups.len();
+    if let Some(group) = selection.row_group.filter(|group| *group >= there) {
+        return Err(bad(format!("no row group {group}: the file has {there}")));
+    }
+    let groups = groups.enumerate();
+    let groups = groups.filter(|(at, _)| selection.row_group.is_none_or(|wanted| wanted == *at));
+    let groups = groups.map(|(index, group)| {
+        let group = Fields::of(group)?;
+        let chunks = list(group.need(1)?)?;
+        if chunks.len() != leaves.len() {
+            return Err(bad("a row group without a chunk for each column"));
+        }
+        let rows = usize::try_from(int(group.need(3)?)?).ok();
+        let rows = rows.filter(|rows| *rows <= MOST_VALUES);
+        let rows = rows.ok_or_else(|| bad("refused: a row group of too many rows"))?;
+        let columns = chunks.enumerate().filter(|(at, _)| wanted.contains(at));
+        let columns = columns.map(|(column, chunk)| {
+            let leaf = &leaves[column];
+            let read = Fields::of(chunk).and_then(|chunk| chunk::read(file, &chunk, leaf, rows));
+            let (present, values) = read.map_err(|error| {
+                let at = format!("column {}, row group {index}", leaf.name);
+                bad(format!("{at}: {error}"))
+            })?;
+            Ok(Column {
+                index: column,
+                name: leaf.name.clone(),
+                present,
+                values,
+            })
+        });
+        let columns = columns.collect::<Result<_, Error>>()?;
+        Ok(RowGroup { index, columns })
+    });
+    groups.collect()
+}
+
+/// The numbers of the columns selected.
+fn wanted(leaves: &[Leaf], selection: &Selection) -> Result<Vec<usize>, Error> {
+    let selected = |(index, leaf): &(usize, &Leaf)| {
+        selection.index.is_none_or(|wanted| wanted == *index)
+            && selection
+                .column
+                .as_ref()
+                .is_none_or(|name| *name == leaf.name)
+    };
+    let wanted: Vec<usize> = leaves
+        .iter()
+        .enumerate()
+        .filter(selected)
+        .map(|(index, _)| index)
+        .collect();
+    if wanted.is_empty() && !leaves.is_empty() {
+        let mut said = "no such column: the file has".to_string();
+        for (index, leaf) in leaves.iter().enumerate() {
+            said.push_str(&format!("\n  {index}: {}", leaf.name));
+        }
+        return Err(bad(said));
+    }
+    Ok(wanted)
+}
+
+/// A row group as one line of JSON.
+pub fn to_json(group: &RowGroup) -> String {
+    let mut json = Json::default();
+    let mut tell = |event| json.write(event);
+    let number = |n: usize| Event::Value(Kind::Int(n as i128));
+    tell(Event::Map);
+    tell(Event::Key(Kind::Str("row_group")));
+    tell(number(group.index));
+    tell(Event::Key(Kind::Str("columns")));
+    tell(Event::List);
+    for column in &group.columns {
+        tell(Event::Map);
+        tell(Event::Key(Kind::Str("index")));
+        tell(number(column.index));
+        tell(Event::Key(Kind::Str("name")));
+        tell(Event::Value(Kind::Str(&column.name)));
+        tell(Event::Key(Kind::Str("values")));
+        tell(Event::List);
+        for value in column.rows() {
+            tell(Event::Value(match value {
+                Value::Null => Kind::Null,
+                Value::Boolean(value) => Kind::Bool(value),
+                Value::Int32(value) => Kind::Int(value.into()),
+                Value::Int64(value) => Kind::Int(value.into()),
+                Value::Int96(value) => Kind::Bytes(value),
+                Value::Float(value) => Kind::Single(value),
+                Value::Double(value) => Kind::Float(value),
+                Value::Bytes(value) => Kind::Bytes(value),
+                Value::Text(value) => Kind::Str(value),
+            }));
+        }
+        tell(Event::Close);
+        tell(Event::Close);
+    }
+    tell(Event::Close);
+    tell(Event::Close);
+    json.finish()
+}
