@@ -3,9 +3,7 @@
 //! many bytes the field `x` takes.
 
 use trame_core::lower::MAX_KEPT;
-use trame_core::plan::build::{
-    ahead, at, check, field, keep, num, prim as number, set, skip, slot, times,
-};
+use trame_core::plan::build::{ahead, at, check, field, keep, num, seq, set, skip, slot};
 use trame_core::plan::{self, Num, Op};
 use trame_core::prim::Prim;
 use trame_testing::lowering::{
@@ -57,11 +55,11 @@ fn an_element_of_one_size_is_read_again_where_it_is() {
         a[0x7fff_ffff_ffff_ffff] => -
         ",
     );
-    // The place is computed: nothing else is read again, and an element is
-    // recorded once, where the array is read.
+    // The place is computed: nothing else is read again, and the array is
+    // recorded once, where it is read.
     let plan = lowered(&only_read().replace('$', "a[n - 2]")).plan;
     let place = slot(1) + (slot(0) - 2) * 2;
-    let numbers = times(slot(0), Op::Seq(vec![field(2, number(Prim::U16Le))]));
+    let numbers = seq([check(slot(0).u_below(1 << 56)), skip(slot(0) * 2)]);
     let again = Op::Seq(vec![keep(Prim::U16Le, 2)]);
     let expected = Op::Seq(vec![
         field(0, keep(Prim::U8, 0)),
@@ -75,7 +73,7 @@ fn an_element_of_one_size_is_read_again_where_it_is() {
     assert_eq!(plan.rules[0].body, expected);
     places(
         NUMBERS,
-        "a[n - 2] => 03 0500 0200 0700 'abc' => 10: t/n 0..1, t/a 1..7, t/a 1..3, t/a 3..5, t/a 5..7, t/x 7..9, t/rest 9..10",
+        "a[n - 2] => 03 0500 0200 0700 'abc' => 10: t/n 0..1, t/a 1..7, t/x 7..9, t/rest 9..10",
     );
 }
 
@@ -216,8 +214,8 @@ types:
         "
         type: u1, if: 'a[0] == 1' => 1
         type: u1, if: 'a[1] == 1' =>
-        # Numbers that nothing names are found as one field.
-        type: u1, repeat: expr, repeat-expr: 'a[1]' => 2,2
+        # The numbers of an array are found as one field.
+        type: u1, repeat: expr, repeat-expr: 'a[1]' => 2
         type: u1, repeat: until, repeat-until: '_ == 96 + a[1]' => 2,1,1
         size: 'a[_index]', repeat: expr, repeat-expr: 2 => 3,1,2
         type: {switch-on: 'a[2]', cases: {3: u2, 4: u1}} => 2
@@ -740,10 +738,10 @@ types:
         type: other => 17
         ",
     );
-    // The array is read once, where it is, and an element is recorded once.
+    // The arrays are read once, where they are.
     let plan = lowered(&source.replace('$', "size: 'a[at - 39]'")).plan;
     let found = spans(&plan, &trame_testing::tables::bytes(input));
-    for once in ["t/a 40..43,", "t/a 41..42,", "t/w 46..52,"] {
+    for once in ["t/a 40..43,", "t/w 46..52,"] {
         assert_eq!(found.matches(once).count(), 1, "{once} {found}");
     }
     // One that is in an instance that nothing else names.

@@ -499,8 +499,8 @@ fn a_value_is_written_out_where_keeping_it_would_be_another_number() {
         # One that names an element of an array: the element is read again
         # before the field that names the value.
         , {id: arr, type: u1, repeat: expr, repeat-expr: 2}, {id: x, size: w}, {id: y, size: w}], instances: {w: {value: '(arr[1] & 3) + HEAVY(n)'}}
-          => 000703 => 9: t/n 0..1, t/arr 1..3, t/arr 1..2, t/arr 2..3, t/x 3..6, t/y 6..9
-        => 010702 => 137: t/n 0..1, t/arr 1..3, t/arr 1..2, t/arr 2..3, t/x 3..70, t/y 70..137
+          => 000703 => 9: t/n 0..1, t/arr 1..3, t/x 3..6, t/y 6..9
+        => 010702 => 137: t/n 0..1, t/arr 1..3, t/x 3..70, t/y 70..137
         # Two structures have a heavy value of the same name. The one that holds
         # the other names both, then the one that is held: each is its own.
         , {id: in, type: s}, {id: x, size: in.w}, {id: y, size: w}], instances: {w: {value: 'HEAVY(n)'}}, types: {s: {seq: [{id: m, type: u1}], instances: {w: {value: 'HEAVY(m)'}}}}

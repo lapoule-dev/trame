@@ -943,7 +943,7 @@ mod tests {
 
     #[test]
     fn each_reason_is_told_from_a_description() {
-        let cases: [(&str, &[u8], &[&str]); 11] = [
+        let cases: [(&str, &[u8], &[&str]); 12] = [
             (
                 "seq:\n  - id: magic\n    contents: AB\n",
                 b"AC",
@@ -999,6 +999,12 @@ mod tests {
                 "seq:\n  - id: all\n    type: u2\n    repeat: eos\n",
                 b"abcde",
                 &["at byte 4, in all: the end comes too soon: 2 bytes wanted, 1 left"],
+            ),
+            // One that a number ends: none does.
+            (
+                "seq:\n  - id: all\n    type: u1\n    repeat: until\n    repeat-until: _ == 0\n",
+                b"ab",
+                &["at byte 2, in all: the end comes too soon: 1 byte wanted, 0 left"],
             ),
             // Where an instance is read, and in what.
             (

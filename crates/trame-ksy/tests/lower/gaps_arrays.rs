@@ -77,7 +77,7 @@ fn an_array_of_a_number_of_elements_that_is_written_out_keeps_no_count() {
     // 34 bytes of arrays, 17 sizes of two bytes each, and then three.
     let read = spans(&found.plan, &[7; 34 + 34 + 3 + 5]);
     for span in [
-        "71: t/a0 0..2, t/a0 0..1, ",
+        "71: t/a0 0..2, t/a1 2..4, ",
         "t/s0 34..36",
         "t/s16 66..68",
         "t/x 68..71",

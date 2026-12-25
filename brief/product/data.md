@@ -111,9 +111,14 @@ As built, to confirm. An array of numbers of one type took 24 bytes for
 where each is and 24 more for its value, whatever its size: 48 for a
 sample of two bytes. It is now found as one field, whatever its length,
 and its numbers stay where they are in the file.
-- That holds for an array that is read a number of times or up to the end,
-  that no expression names, and whose numbers are not checked one by one
-  and have no name of an enum. The others are found one by one, as before.
+- That holds however the array ends: a number of times, at the end of the
+  stream, or on a number that says so, as a number of variable length does.
+  It holds when expressions name the array or an element: the evaluator
+  finds a number by its place in the bytes. An array of which nothing is
+  kept while it is read is also read at once.
+- The numbers that are checked one by one, or that have a name of an enum,
+  are found one by one, as before; so are those of an array whose end asks
+  for more than the numbers just read, as another element of an array.
 - Whoever goes through the list sees no difference, and the JSON is the
   same. Whoever wants the numbers takes them all at once, in the type that
   they are of (`Column::numbers`), in vector code.

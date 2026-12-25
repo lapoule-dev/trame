@@ -2,7 +2,7 @@
 
 use super::mean::{constant, number};
 use super::walk::Wrong;
-use super::{Builder, Kind, Node};
+use super::{Builder, Column, Kind, Node};
 use crate::encoding::{Charset, Encoding};
 use crate::lower::{Cut, Field, Lowered, Reading, Worth};
 use crate::model::Meaning;
@@ -103,6 +103,7 @@ pub(super) fn value_of<'a>(
                 None => to.undecoded(encoding.map(Charset::name), bytes),
             }
         }
+        Reading::Column { of, .. } => to.column(Column::new(*of, bytes)),
         // Their bytes always say what they are.
         Reading::Number(_) | Reading::Bits { .. } | Reading::Bytes(_) => {}
         Reading::Means(Meaning::Is(value)) => constant(to, value),
@@ -112,7 +113,6 @@ pub(super) fn value_of<'a>(
         Reading::Structure | Reading::Array | Reading::Opaque | Reading::Means(_) => {
             return Err(malformed("holds fields"));
         }
-        Reading::Column(_) => return Err(malformed("numbers of no array")),
         Reading::Found => return Err(malformed("what was found of no type")),
         Reading::Same => return Err(malformed("what stands elsewhere")),
         Reading::LeftOut(_) => return Err(malformed("was left out")),

@@ -18,7 +18,7 @@ pub(super) enum Does {
     Leaf,
     Structure,
     Array,
-    /// The elements of an array, as one field.
+    /// The numbers of an array, as one field.
     Column(Prim),
     /// What the plan worked out, and an integer of those that may have a
     /// name.
@@ -41,7 +41,7 @@ impl Does {
             Reading::LeftOut(_) => Does::Nothing,
             Reading::Structure => Does::Structure,
             Reading::Array => Does::Array,
-            Reading::Column(prim) => Does::Column(prim),
+            Reading::Column { of, .. } => Does::Column(of),
             Reading::Number(prim) if !named && prim.kind() == prim::Kind::Unsigned => {
                 Does::Unsigned(prim)
             }
