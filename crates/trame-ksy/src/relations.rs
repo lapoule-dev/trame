@@ -26,7 +26,9 @@
 //!   those from one to another (`first: type`, `last: body`), by one of the
 //!   algorithms of [`Algorithm::ALL`]. With `self: 0` the region may hold the
 //!   field of the checksum, whose bytes count for so many of this one, and
-//!   with `self: skipped` they count for nothing.
+//!   with `self: skipped` they count for nothing. `checksum: unknown` is one
+//!   that trame cannot work out: that is told, and what it is over is not
+//!   changed.
 //!
 //! `decoded: deflate`, beside the ends of a region, measures what its bytes
 //! decode to. `_io` is a stream: from its start, or to its end.

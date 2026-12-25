@@ -66,6 +66,13 @@ pub enum Algorithm {
     Sha1,
     Sha256,
     Sha512,
+    /// The first 16 bytes of the one before: zchunk. It is not one of
+    /// SHA-512/t, which start from other numbers.
+    Sha512Start,
+    /// One that is not worked out here: its algorithm is not known, or it is
+    /// over something else than bytes that stand together. A description
+    /// that says so has it told, where nothing would be otherwise.
+    Unknown,
 }
 
 /// What a checksum is worth.
@@ -73,6 +80,7 @@ pub enum Algorithm {
 pub enum Sum {
     Number(u128),
     Bytes(Vec<u8>),
+    Unknown,
 }
 
 type Crc32 = Crc<u32, Table<16>>;
@@ -93,7 +101,7 @@ static CRC16_X25: Crc16 = Crc16::new(&crc::CRC_16_IBM_SDLC);
 
 impl Algorithm {
     /// Every algorithm with its name, each at the index that is its number.
-    pub const ALL: [(Algorithm, &str); 27] = [
+    pub const ALL: [(Algorithm, &str); 29] = [
         (Algorithm::Crc32, "crc32"),
         (Algorithm::Adler32, "adler32"),
         (Algorithm::Sum, "sum"),
@@ -121,6 +129,8 @@ impl Algorithm {
         (Algorithm::Sha1, "sha1"),
         (Algorithm::Sha256, "sha256"),
         (Algorithm::Sha512, "sha512"),
+        (Algorithm::Sha512Start, "sha512-start16"),
+        (Algorithm::Unknown, "unknown"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -137,10 +147,10 @@ impl Algorithm {
         Some(Algorithm::ALL.get(usize::from(number))?.0)
     }
 
-    /// Whether it gives bytes, and no number.
+    /// Whether it may give bytes, and no number.
     pub fn is_digest(self) -> bool {
-        use Algorithm::{Md5, Sha1, Sha256, Sha512};
-        matches!(self, Md5 | Sha1 | Sha256 | Sha512)
+        use Algorithm::{Md5, Sha1, Sha256, Sha512, Sha512Start, Unknown};
+        matches!(self, Md5 | Sha1 | Sha256 | Sha512 | Sha512Start | Unknown)
     }
 }
 
@@ -180,6 +190,10 @@ pub fn sum(algorithm: Algorithm, bytes: &[u8]) -> Sum {
         Algorithm::Sha1 => return Sum::Bytes(sha1::Sha1::digest(bytes).to_vec()),
         Algorithm::Sha256 => return Sum::Bytes(sha2::Sha256::digest(bytes).to_vec()),
         Algorithm::Sha512 => return Sum::Bytes(sha2::Sha512::digest(bytes).to_vec()),
+        Algorithm::Sha512Start => {
+            return Sum::Bytes(sha2::Sha512::digest(bytes)[..16].to_vec());
+        }
+        Algorithm::Unknown => return Sum::Unknown,
     };
     Sum::Number(number)
 }

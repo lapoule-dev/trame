@@ -251,7 +251,9 @@ impl<'a> Values<'a, Spans<'a>> {
                     let long = range.map(|range| i128::from(range.end - range.start));
                     number(long)
                 }
-                Some(_) => self.over(region, one, None, |bytes| Value::Int(bytes.len() as i128)),
+                Some(_) => self.over(region, one, None, |bytes| {
+                    Ok(Value::Int(bytes.len() as i128))
+                }),
             },
             Quantity::Checksum {
                 algorithm,
@@ -259,8 +261,9 @@ impl<'a> Values<'a, Spans<'a>> {
                 own,
             } => self.over(region, one, *own, |bytes| {
                 match sums::sum(*algorithm, bytes) {
-                    Sum::Number(number) => Value::Int(number as i128),
-                    Sum::Bytes(bytes) => Value::Bytes(bytes),
+                    Sum::Number(number) => Ok(Value::Int(number as i128)),
+                    Sum::Bytes(bytes) => Ok(Value::Bytes(bytes)),
+                    Sum::Unknown => unsupported("checksum: nothing here says how to work it out"),
                 }
             }),
         }
@@ -289,7 +292,7 @@ impl<'a> Values<'a, Spans<'a>> {
         region: &'a Region,
         one: &Related<'a>,
         own: Option<Own>,
-        of: impl Fn(&[u8]) -> Value,
+        of: impl Fn(&[u8]) -> Evaluated,
     ) -> (Evaluated, Measured) {
         let bytes = self.region(region, one.place);
         let bytes = match bytes.and_then(|range| self.without_own(&range, one, own)) {
@@ -297,8 +300,8 @@ impl<'a> Values<'a, Spans<'a>> {
             Err(error) => return (Err(error.clone()), Measured::Not(error)),
         };
         let value = match region.decoded {
-            None => Ok(of(&bytes)),
-            Some(codec) => self.decoded(codec, &bytes).map(|bytes| of(&bytes)),
+            None => of(&bytes),
+            Some(codec) => self.decoded(codec, &bytes).and_then(|bytes| of(&bytes)),
         };
         (value, Measured::Bytes(Hash::of(&bytes)))
     }

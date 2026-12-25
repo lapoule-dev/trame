@@ -9,6 +9,7 @@ fn shown(sum: Sum) -> String {
     match sum {
         Sum::Number(number) => format!("{number:x}"),
         Sum::Bytes(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        Sum::Unknown => "unknown".into(),
     }
 }
 
@@ -55,6 +56,9 @@ fn an_algorithm_gives_the_values_that_are_known() {
         sha1 => 'abc' => a9993e364706816aba3e25717850c26c9cd0d89d
         sha256 => 'abc' => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
         sha512 => 'abc' => ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+        sha512-start16 => 'abc' => ddaf35a193617abacc417349ae204131
+        ## One that is said not to be known.
+        unknown => 'abc' => unknown
         ",
         |cells| {
             let algorithm = Algorithm::named(cells[0]).expect("a name");
@@ -70,7 +74,7 @@ fn each_algorithm_has_its_number_and_its_name() {
         assert_eq!(Algorithm::numbered(number as u8), Some(algorithm));
         assert_eq!(Algorithm::named(name), Some(algorithm));
         assert_eq!(algorithm.name(), name);
-        let digest = matches!(sum(algorithm, b""), Sum::Bytes(_));
+        let digest = !matches!(sum(algorithm, b""), Sum::Number(_));
         assert_eq!(algorithm.is_digest(), digest, "{name}");
     }
     assert_eq!(Algorithm::named("crc"), None);
