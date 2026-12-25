@@ -23,8 +23,8 @@
 //! on what is left; what they hold is what the calls give, one after the
 //! other. A skippable frame of LZ4 or Zstandard is taken, and gives nothing.
 //!
-//! Base64, hex and a block of Snappy have no end of their own: the whole
-//! input is taken, or it is an error.
+//! Base64, hex and a block of Snappy or of LZ4 have no end of their own: the
+//! whole input is taken, or it is an error.
 //!
 //! # What encoding gives
 //!
@@ -36,7 +36,7 @@
 //! | base64, hex | the same bytes as any encoder, once the settings are known: lines all of one width with nothing after the last, unused bits at zero, hex of one case |
 //! | zlib, gzip, deflate | the bytes of this version of `zlib-rs`. They are not those of zlib, but for some settings (see [`Settings::effort`]) |
 //! | gzip | besides, a header with no name and no date |
-//! | LZ4 | the bytes of this version of `lz4_flex`: not those of the reference encoder |
+//! | LZ4, frame or block | the bytes of this version of `lz4_flex`: not those of the reference encoder |
 //! | Zstandard | the bytes of this version of `ruzstd`: not those of the reference encoder |
 //! | Snappy | the bytes of this version of `snap` |
 
@@ -75,11 +75,13 @@ pub enum Codec {
     Zstd,
     /// One block of Snappy, with no frame around it.
     Snappy,
+    /// One block of LZ4, with no frame around it.
+    Lz4Block,
 }
 
 impl Codec {
     /// Every codec, each at the index that is its number.
-    pub const ALL: [Codec; 9] = [
+    pub const ALL: [Codec; 10] = [
         Codec::Base64,
         Codec::Base64Url,
         Codec::Hex,
@@ -89,6 +91,7 @@ impl Codec {
         Codec::Lz4,
         Codec::Zstd,
         Codec::Snappy,
+        Codec::Lz4Block,
     ];
 }
 
@@ -170,6 +173,7 @@ pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Resu
         Codec::Lz4 => lz4::decode(input, max, out),
         Codec::Zstd => zstd::decode(input, max, out),
         Codec::Snappy => snappy::decode(input, max, out),
+        Codec::Lz4Block => lz4::decode_block(input, max, out),
     };
     if used.is_err() {
         out.clear();
@@ -194,6 +198,7 @@ pub fn encode(
         Codec::Lz4 => lz4::encode(input, out),
         Codec::Zstd => zstd::encode(input, out),
         Codec::Snappy => snappy::encode(input, out),
+        Codec::Lz4Block => lz4::encode_block(input, out),
     }
     Ok(())
 }

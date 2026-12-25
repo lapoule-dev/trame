@@ -20,7 +20,7 @@ use super::{Lowered, Reading};
 use crate::hash::Hash;
 use std::fmt;
 
-const VERSION: &[u8] = b"trame lowered 2\n";
+const VERSION: &[u8] = b"trame lowered 3\n";
 
 /// How many bytes the hash at the end takes.
 const HASH: usize = 32;
