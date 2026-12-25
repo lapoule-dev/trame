@@ -573,9 +573,7 @@ fn what_a_value_made_of_a_field_read_later_cannot_be_made_of_is_refused() {
     // plan does not write where the value is asked for: the fields, `v`, and
     // the field that is refused.
     let lines = "
-        # An array: 122 in Kaitai, once it is read whole. Of its size as it is read, Kaitai keeps the first.
-        {id: x, type: p}, {id: l, type: u1, repeat: expr, repeat-expr: 3}, {id: z, type: u1, if: x.v == 122}
-            => value: _root.l.size + _root.l.last - 1 => t/x
+        # Of the size of an array as it is read, Kaitai keeps the first.
         {id: x, type: p}, {id: l, type: e, repeat: expr, repeat-expr: 3}, {id: z, type: u1, if: x.v == 3}
             => value: _root.l.size => t/x
         # Asked for before the field is read, or before the structure is: Kaitai has nothing there, whatever the value.
@@ -584,8 +582,6 @@ fn what_a_value_made_of_a_field_read_later_cannot_be_made_of_is_refused() {
         {id: z, type: u1, if: x.v == 5}, {id: x, type: p}, {id: m, type: u1} => value: '1 == 2 ? _root.m : 5' => t/z
         # Or by the sequence of the structure itself.
         {id: x, type: b}, {id: m, type: u1} => value: _root.m => t/x
-        # Under a condition: 121 in Kaitai, or nothing where it says no.
-        {id: x, type: p}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 121} => value: _root.m, if: a == 122 => t/x
         # Where the structure may not be read, itself or one around it.
         {id: x, type: p, if: _io.size == 8}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 121} => value: _root.m => t/x
         {id: x, type: o}, {id: m, type: u1}, {id: z, type: u1, if: x.p.v == 121} => value: _root.m => t/x
@@ -593,26 +589,11 @@ fn what_a_value_made_of_a_field_read_later_cannot_be_made_of_is_refused() {
         {id: x, type: p}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 2} => value: _io.pos + _root.m - _root.m
             => t/x t/z: instance/that depends on where the stream is, asked for from another structure once it moved
         {id: x, type: p}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 122} => pos: _root.m - 121, type: u1 => t/x
-        # The last of an array: 241 in Kaitai.
-        {id: x, type: p, repeat: expr, repeat-expr: 2}, {id: m, type: u1}, {id: z, type: u1, if: x.last.v == 241}
-            => value: _root.m + a => t/x
         # A structure whose parent is said, one structure further up too.
         {id: k, type: h}, {id: x, type: p, parent: k}, {id: m, type: u1}, {id: z, type: u1, if: x.v == 122}
             => value: _parent.m + _root.m - _root.m => t/x
         {id: k, type: h}, {id: x, type: o, parent: k}, {id: m, type: u1}, {id: z, type: u1, if: x.p.v == 242}
             => value: _parent._parent.m + _root.m => t/x
-        # One that the first type reads outside and inside itself.
-        {id: x, type: p}, {id: m, type: u1}, {id: t, type: t, if: _io.size == 9}, {id: z, type: u1, if: x.v == 121}
-            => value: _root.m => t/x
-        {id: x, type: p}, {id: m, type: u1}, {id: t, type: t, if: _io.size == 9}, {id: z, type: u1, if: x.v == 121}
-            => value: _parent.m => t/x
-        # A structure as the value: 121 in Kaitai.
-        {id: x, type: p}, {id: s, type: h}, {id: z, type: u1, if: x.v.m == 121} => value: _root.s => t/x
-        # One that is read twice, before the field and after it.
-        {id: x, type: p}, {id: m, type: u1}, {id: y, type: p}, {id: z, type: u1, if: 'x.v == 121 and y.v == 121'}
-            => value: _root.m => t/x
-        # Beside one that is, both are named: nothing is lifted in part.
-        {id: x, type: g}, {id: y, type: p}, {id: m, type: u1}, {id: z, type: u1, if: x.v == y.v} => value: _root.m, if: a == 1 => t/x t/y
         ";
     table(lines, |cells| {
         let source = format!(

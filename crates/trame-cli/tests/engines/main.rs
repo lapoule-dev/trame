@@ -3,6 +3,7 @@
 mod ahead_inside;
 mod array_values;
 mod asked;
+mod awaited;
 mod batch;
 mod bits_inside;
 mod bytes_compared;
