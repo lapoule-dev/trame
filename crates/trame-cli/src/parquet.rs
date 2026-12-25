@@ -13,16 +13,21 @@
 //! (BIT_PACKED), encryption, and a chunk kept in another file.
 //!
 //! Written, from columns as they are read ([`write()`]): the same encodings,
-//! pages and codecs, with statistics, checksums and the page index. A file is
-//! read again before it is given. Not written: Bloom filters.
+//! pages and codecs, with statistics, checksums and the page index. A file that
+//! is there is written with other values and other rows ([`change()`]). What is
+//! written is read again before it is given. Not written: Bloom filters.
 
+mod change;
 mod chunk;
 mod dictionary;
 mod encode;
 mod field;
+mod found;
 mod meaning;
+mod moves;
 mod order;
 mod pages;
+mod rows;
 mod schema;
 mod shape;
 mod source;
@@ -40,8 +45,10 @@ use trame_core::model::Library;
 
 use crate::{Event, Kind};
 
+pub use change::{Added, Changes, Set, change};
 pub use field::{Field, Logical, Physical, Schema, Unit};
 pub use pages::{Codec, Dictionaries, Encoding, Pages};
+pub use rows::Cell;
 pub use source::Source;
 pub use values::{Value, Values};
 pub use write::{File, Settings, write};
@@ -204,13 +211,37 @@ fn read(
     }
     let leaves = schema::leaves(meta.need(2)?)?;
     let wanted = wanted(&leaves, selection)?;
-    let groups = list(meta.need(4)?)?;
-    let there = groups.len();
+    let there = list(meta.need(4)?)?.len();
     if let Some(group) = selection.row_group.filter(|group| *group >= there) {
         return Err(bad(format!("no row group {group}: the file has {there}")));
     }
-    let groups = groups.enumerate();
-    let groups = groups.filter(|(at, _)| selection.row_group.is_none_or(|wanted| wanted == *at));
+    let is_wanted = |group| selection.row_group.is_none_or(|wanted| wanted == group);
+    let is_one = |_, column: usize| wanted.contains(&column);
+    groups(file, meta, &leaves, is_wanted, is_one)
+}
+
+/// Every row group of a file, with those of its columns that are chosen by
+/// the numbers of both.
+fn chosen(
+    file: &(impl Source + ?Sized),
+    is_one: impl Fn(usize, usize) -> bool,
+) -> Result<Vec<RowGroup>, Error> {
+    let (_, bytes) = last(file)?;
+    thrift::structure(&bytes, |meta, _| {
+        let leaves = schema::leaves(meta.need(2)?)?;
+        groups(file, &meta, &leaves, |_| true, is_one)
+    })
+}
+
+fn groups(
+    file: &(impl Source + ?Sized),
+    meta: &Fields,
+    leaves: &[Leaf],
+    is_wanted: impl Fn(usize) -> bool,
+    is_one: impl Fn(usize, usize) -> bool,
+) -> Result<Vec<RowGroup>, Error> {
+    let groups = list(meta.need(4)?)?.enumerate();
+    let groups = groups.filter(|(at, _)| is_wanted(*at));
     let groups = groups.map(|(index, group)| {
         let group = Fields::of(group)?;
         let chunks = list(group.need(1)?)?;
@@ -220,7 +251,7 @@ fn read(
         let rows = usize::try_from(int(group.need(3)?)?).ok();
         let rows = rows.filter(|rows| *rows <= MOST_VALUES);
         let rows = rows.ok_or_else(|| bad("refused: a row group of too many rows"))?;
-        let columns = chunks.enumerate().filter(|(at, _)| wanted.contains(at));
+        let columns = chunks.enumerate().filter(|(at, _)| is_one(index, *at));
         let columns = columns.map(|(column, chunk)| {
             let leaf = &leaves[column];
             let read = Fields::of(chunk).and_then(|chunk| chunk::read(file, &chunk, leaf, rows));

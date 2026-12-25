@@ -169,6 +169,11 @@ impl Struct {
         self.get(id)?.as_struct()
     }
 
+    /// The numbers of the fields that are there.
+    pub fn ids(&self) -> impl Iterator<Item = i64> {
+        self.0.iter().map(|field| field.0)
+    }
+
     /// The structures of a list of them: none when it is not there.
     pub fn list(&self, id: i64) -> impl ExactSizeIterator<Item = &Struct> {
         const NONE: &Struct = &Struct(Vec::new());

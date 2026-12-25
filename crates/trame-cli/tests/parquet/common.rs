@@ -9,6 +9,7 @@ use parquet::column::writer::ColumnWriter;
 use parquet::data_type::*;
 use parquet::file::properties::{WriterProperties, WriterPropertiesPtr, WriterVersion};
 use parquet::file::reader::{FileReader, SerializedFileReader};
+use parquet::file::serialized_reader::ReadOptionsBuilder;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::record::{Field, Row};
 use parquet::schema::types::{ColumnPath, Type, TypePtr};
@@ -335,7 +336,15 @@ fn of_field(field: &Field) -> Value {
 
 /// What the `parquet` crate reads of what is selected.
 pub fn reference(table: &Table, file: &[u8], selection: &Selection) -> Vec<RowGroup> {
-    let reader = SerializedFileReader::new(Bytes::copy_from_slice(file)).unwrap();
+    // Where all the columns have a page index, it says where the pages are.
+    let bytes = Bytes::copy_from_slice(file);
+    let mut reader = SerializedFileReader::new(bytes.clone()).unwrap();
+    let groups = reader.metadata().row_groups().iter();
+    let mut columns = groups.flat_map(|group| group.columns());
+    if columns.all(|column| column.offset_index_offset().is_some()) {
+        let options = ReadOptionsBuilder::new().with_page_index().build();
+        reader = SerializedFileReader::new_with_options(bytes, options).unwrap();
+    }
     let mut out = Vec::new();
     for index in 0..reader.num_row_groups() {
         if selection.row_group.is_some_and(|wanted| wanted != index) {
@@ -412,7 +421,7 @@ pub const PHYSICAL: [Physical; 8] = [
     Physical::FIXED_LEN_BYTE_ARRAY,
 ];
 
-fn value(c: &mut Choices, kind: &Kind, path: &[Repetition]) -> Value {
+pub fn value(c: &mut Choices, kind: &Kind, path: &[Repetition]) -> Value {
     match path.split_first() {
         Some((Repetition::OPTIONAL, _)) if c.one_in(4) => return Value::Null,
         Some((Repetition::REPEATED, path)) => {

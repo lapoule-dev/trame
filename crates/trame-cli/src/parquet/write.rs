@@ -369,7 +369,7 @@ fn again(
     Ok(())
 }
 
-fn other(what: &str) -> Error {
+pub fn other(what: &str) -> Error {
     bad(format!(
         "{what}: what is read again is not what was written: no file is given"
     ))

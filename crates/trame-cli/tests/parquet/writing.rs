@@ -92,7 +92,7 @@ fn what_is_written_is_read_as_what_it_was_made_of() {
     });
 }
 
-fn metadata(file: &[u8]) -> ParquetMetaData {
+pub fn metadata(file: &[u8]) -> ParquetMetaData {
     let reader = ParquetMetaDataReader::new().with_page_index_policy(PageIndexPolicy::Required);
     let bytes = Bytes::copy_from_slice(file);
     reader.parse_and_finish(&bytes).unwrap()
