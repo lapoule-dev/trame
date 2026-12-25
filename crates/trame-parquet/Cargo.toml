@@ -21,3 +21,7 @@ trame-ksy = { path = "../trame-ksy" }
 parquet = { version = "60.2.0", default-features = false, features = ["flate2-zlib-rs", "lz4", "snap", "zstd"] }
 trame-testing = { path = "../trame-testing" }
 bytes = "1.11"
+
+[[bench]]
+name = "extract"
+harness = false
