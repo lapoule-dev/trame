@@ -58,11 +58,11 @@ fn an_element_of_one_size_is_read_again_where_it_is() {
         ",
     );
     // The place is computed: nothing else is read again, and an element is
-    // recorded once.
+    // recorded once, where the array is read.
     let plan = lowered(&only_read().replace('$', "a[n - 2]")).plan;
     let place = slot(1) + (slot(0) - 2) * 2;
     let numbers = times(slot(0), Op::Seq(vec![field(2, number(Prim::U16Le))]));
-    let again = Op::Seq(vec![field(2, keep(Prim::U16Le, 2))]);
+    let again = Op::Seq(vec![keep(Prim::U16Le, 2)]);
     let expected = Op::Seq(vec![
         field(0, keep(Prim::U8, 0)),
         set(1, Num::Pos),

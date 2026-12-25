@@ -505,7 +505,7 @@ impl Plan {
 impl Op {
     /// The operation with what is inside each field in place of the field,
     /// and nothing in place of one that is worth a number.
-    fn bare(mut self) -> Op {
+    pub(crate) fn bare(mut self) -> Op {
         match self {
             Op::Field { body, .. } => body.bare(),
             Op::Worth { .. } => Op::Seq(Vec::new()),
