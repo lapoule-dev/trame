@@ -119,6 +119,9 @@ pub(crate) trait Computes<'a> {
     fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum>;
     /// What a name is in a type.
     fn member(&self, ty: usize, name: &str) -> Option<Member>;
+    /// Whether a computed instance of a type is the same whenever it is
+    /// asked for.
+    fn is_settled(&self, ty: usize, index: usize) -> bool;
 }
 
 impl<'a> Computes<'a> for Values<'a, Spans<'a>> {
@@ -136,6 +139,10 @@ impl<'a> Computes<'a> for Values<'a, Spans<'a>> {
         self.table(ty)
             .get(name)
             .filter(|_| !self.known.comes_later(name))
+    }
+
+    fn is_settled(&self, ty: usize, index: usize) -> bool {
+        !self.known.is_so_far(ty, index)
     }
 }
 
@@ -286,6 +293,9 @@ impl<'v, 'a> Making<'v, 'a> {
         }
         // One that needs itself is not worked out here.
         self.seen[index] = Some(None);
+        if !self.of.is_settled(self.ty, index) {
+            return None;
+        }
         let InstanceBody::Value {
             value,
             cond,

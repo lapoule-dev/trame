@@ -3,13 +3,13 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::quick::Numbers;
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::{Lowered, Reading, asked_anew, bytes_for, names_one};
+use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
@@ -34,6 +34,9 @@ pub struct Known {
     /// The instances that are read and may be nothing when the sequence
     /// asks for them, and something later.
     later: HashSet<String>,
+    /// The computed instances of each type that keep what an array was when
+    /// one of its keys first asked for them, by their places there.
+    so_far: Vec<BTreeSet<usize>>,
     /// Those that reading an instance at a position may ask for once its
     /// stream has moved there, in the same way.
     moved: HashMap<String, bool>,
@@ -130,6 +133,9 @@ impl Known {
             known
                 .computed
                 .push(computed.map(|(index, _)| index).collect());
+            known
+                .so_far
+                .push(kept_so_far(node.ty, node.parent.is_none()));
             asked.extend(node.ty.seq.iter().flat_map(|attr| asked_by(attr).all()));
             for one in &node.ty.instances {
                 instances.entry(&one.id).or_default().push(one);
@@ -220,6 +226,12 @@ impl Known {
     /// later than it was asked for.
     pub(super) fn comes_later(&self, name: &str) -> bool {
         self.later.contains(name)
+    }
+
+    /// Whether a computed instance of a type is what an array was when one
+    /// of its keys first asked for it.
+    pub(super) fn is_so_far(&self, ty: usize, index: usize) -> bool {
+        self.so_far.get(ty).is_some_and(|all| all.contains(&index))
     }
 
     /// Whether an expression names an instance that is there by the end,
