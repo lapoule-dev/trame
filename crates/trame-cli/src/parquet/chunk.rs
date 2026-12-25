@@ -436,20 +436,23 @@ fn hadoop(mut packed: &[u8], size: usize, out: &mut Vec<u8>) -> Option<()> {
         Some(u32::from_be_bytes(*length) as usize)
     }
     let mut part = Vec::new();
-    while out.len() < size {
+    // Of no data there is a block all the same, unless there is nothing.
+    let mut is_none = size == 0 && !packed.is_empty();
+    while out.len() < size || is_none {
         let end = out.len() + length(&mut packed)?;
         if end > size {
             return None;
         }
-        while out.len() < end {
+        while out.len() < end || is_none {
             let long = length(&mut packed)?;
             let (block, rest) = packed.split_at_checked(long)?;
             packed = rest;
             decode(Codec::Lz4Block, block, end - out.len(), &mut part).ok()?;
-            if part.is_empty() {
+            if part.is_empty() && !is_none {
                 return None;
             }
             out.extend_from_slice(&part);
+            is_none = false;
         }
     }
     packed.is_empty().then_some(())
@@ -571,6 +574,7 @@ mod tests {
         assert_eq!(unpacked(&[&size(9), &warp, &weft], 9), whole);
         assert_eq!(unpacked(&[&size(5), &warp, &size(4), &weft], 9), whole);
         assert_eq!(unpacked(&[&[]], 0), Ok(Vec::new()));
+        assert_eq!(unpacked(&[&size(0), &block(b"")], 0), Ok(Vec::new()));
         // What others wrote under the same name: a block alone, and a frame.
         assert_eq!(unpacked(&[&weft[4..]], 4), Ok(b"weft".to_vec()));
         let mut frame = Vec::new();
