@@ -137,7 +137,8 @@ formats lists the formats that need no description: the name, the licence
 
 --format NAME   a format of that list, in place of DESCRIPTION
 --column NAME   of Parquet, whose every row and column is printed by default:
-                only the column of this name, a.b.c for one that is nested
+                only the column of this name, a.b.c for one that is nested,
+                or those of the group of this name
 --column-index N
                 of Parquet: only the column of this number, from 0
 --row-group N   of Parquet: only the row group of this number, from 0

@@ -58,9 +58,20 @@ otherwise: a small file takes 2 ms for the whole process against 12.
 - A row group is told by its position. A name and an index given together
   must be those of the same column.
 
-Refused by name: the encodings other than PLAIN, RLE and dictionaries, LZ4,
-repeated columns, encryption, a chunk kept in another file.
+- Everything is given by default. Columns in lists, LZ4 and the encodings by
+  differences were added for that (2026-12-25, asked by the maintainer): one
+  column that is not read refuses the file, unless others are selected.
+- A column in lists gives, for each depth, which lists are there and where
+  each ends, as Arrow does, and nested lists in JSON. The name of a group
+  selects every column in it, so that `tags` stands for `tags.list.element`.
+- `LZ4` is read as Hadoop writes it, or as a frame, or as one block: writers
+  did the three under that name.
+
+Refused by name: Brotli and LZO, the encoding ALP, levels in BIT_PACKED, which
+nothing writes any more, encryption, a chunk kept in another file.
 
 Tests hold it to the `parquet` crate: on tables drawn at random, written by
 that crate, the values are the ones it reads, and what is not selected may
-be spoilt without a change.
+be spoilt without a change. The files of `apache/parquet-testing` (commit
+dd09f35, not kept here) were read beside pyarrow 27.0.0 once: see the pull
+request.
