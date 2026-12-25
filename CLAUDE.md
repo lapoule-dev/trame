@@ -312,8 +312,9 @@ crates/
                 where and why a file does not match; the instances left
                 out of a file, which checking keeps the fields of:
                 `marks`; a parser as what reads a type of another
-                description: `types`) and the `trame` command: `parse`,
-                `check`
+                description: `types`; the known formats that a build
+                carries, compiled: `formats`) and the `trame` command:
+                `parse`, `check`, `formats`
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
@@ -330,7 +331,10 @@ crates/
                 them again, what forms have in common, the page
   trame-testing what the tests share: a description, its plan or what is
                 refused of it, its data by every engine, the samples
-  xtask         the commands of the repository: `cargo xtask`
+  xtask         the commands of the repository: `cargo xtask`, checks and
+                the pack of known formats: `cargo xtask formats
+                kaitai/formats formats FILE`, then `TRAME_FORMATS=FILE` for
+                the build of trame-cli that carries it
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 formats/        descriptions of formats that the gallery does not have, and
                 `inside.tsv`: formats that are another one with more

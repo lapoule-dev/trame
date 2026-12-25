@@ -116,3 +116,32 @@ runs code in the process.
 Still to do in step 6: the cache over the network, removing entries
 (point 20), the rule of tiers on a first input (point 18), the object
 file if kept (point 16).
+
+## Point 118. Known formats in the app (5.8)
+
+What the decision of 2026-12-25 became. `cargo xtask formats
+<directories> <file>` makes a pack from descriptions: for each, what the
+lowering gives, and the machine code of its units, shared between formats.
+A build of the command with `TRAME_FORMATS=<file>` carries it, and reads
+`--format image/png` with nothing lowered and nothing compiled. From the
+gallery and the descriptions of this repository: 222 formats, 7.4 MB.
+
+Readings, to confirm:
+- a known format is one that the pack holds, and is asked for by its name.
+  A description given by its path is not known, whatever it describes;
+- left out for their licence: descriptions under a GNU licence, whole or
+  in part, and those that state none. Left out too: those that take
+  parameters, or a function;
+- the code asks for nothing beyond what every x86-64 has. One pack is for
+  one kind of machine: an ARM one is to be made on ARM;
+- `--engine` still gives another engine to whoever asks for it by name.
+
+To settle before a build is given to anyone: the notices that the licences
+of the descriptions ask to go with the copies. The command tells the name
+of each licence and where the description is, not the text.
+
+On ARM: 804 of the 807 tests of the core, the codecs and the generated
+code pass under an emulator (2026-12-25). Two of the others start a second
+program, which the emulator could not; the last measures memory, which
+does not grow over 2 000 programs when measured apart. No speed was
+measured there.
