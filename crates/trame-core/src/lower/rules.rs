@@ -244,6 +244,7 @@ impl<'a> Lowerer<'a> {
         scope.bits = None;
         scope.read = ty.seq.len();
         scope.is_read();
+        self.left_by_run(scope);
         for (index, instance) in ty.instances.iter().enumerate() {
             let InstanceBody::Read { .. } = instance.body else {
                 continue;

@@ -220,6 +220,7 @@ impl<'a> Lowerer<'a> {
             ops.extend(read);
             return self.placed_or_not(scope, attr, stands, (away, cond), (placed, first, ops));
         }
+        scope.wanders.rounds.each = attr.repeat.is_some() && crossing.is_none();
         // One element, with what is checked of it.
         let mut one = match (text(sort), &attr.what) {
             // Each type of a choice looks where its own string ends.
@@ -237,6 +238,7 @@ impl<'a> Lowerer<'a> {
         self.carry(scope, &mut one);
         scope.settle(&attr.what);
         scope.ahead = false;
+        scope.wanders.rounds.each = false;
         scope.added = true;
         match (&attr.valid, value, sort) {
             (Some(valid), Some(value), None) => {
@@ -267,6 +269,7 @@ impl<'a> Lowerer<'a> {
         let counter = scope.index.take().flatten();
         let next = counter.map(|counter| set(counter, slot(counter) + 1));
 
+        ops.extend(scope.asked_first(attr, &count));
         ops.extend(counter.map(|counter| set(counter, 0)));
         match &attr.repeat {
             None => ops.extend(one),
@@ -316,6 +319,7 @@ impl<'a> Lowerer<'a> {
         (placed, mut first, mut ops): (Vec<Op>, Vec<Op>, Vec<Op>),
     ) -> Vec<Op> {
         (scope.stream, scope.ahead, scope.perhaps) = (None, true, false);
+        scope.wanders.known.clear();
         ops.append(&mut scope.wanders.once_over);
         if let Some(Away { in_line: true, .. }) = &away {
             ops.splice(0..0, placed);

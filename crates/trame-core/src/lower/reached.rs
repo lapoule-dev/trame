@@ -43,7 +43,7 @@ use super::sides::computed;
 use super::wandering::is_where;
 
 /// What is refused of an instance that depends on where the stream is.
-const UNSETTLED: &str =
+pub(super) const UNSETTLED: &str =
     "instance/that depends on where the stream is, asked for before by a field that may not ask";
 
 /// What is refused of an instance that is a list, or one of two arrays or
@@ -147,8 +147,12 @@ impl Lowerer<'_> {
         write: impl FnOnce(&mut Self, &mut Scope) -> T,
     ) -> T {
         let around = std::mem::replace(&mut scope.perhaps, true);
+        let each = std::mem::take(&mut scope.wanders.rounds.each);
+        let known = scope.wanders.known.clone();
         let written = write(self, scope);
         scope.perhaps = around;
+        scope.wanders.rounds.each = each;
+        scope.wanders.known = known;
         written
     }
 

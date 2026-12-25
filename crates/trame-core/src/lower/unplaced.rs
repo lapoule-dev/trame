@@ -65,7 +65,7 @@ use super::cases::may_stand;
 use super::instances::Away;
 use super::paths::chain;
 use super::scope::Scope;
-use super::{Lowerer, Node};
+use super::{Instances, Lowerer, Node};
 
 const TAKES: &str = "instance/with no position";
 
@@ -575,7 +575,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn path_of(&self, ty: usize, index: usize) -> String {
+    pub(super) fn path_of(&self, ty: usize, index: usize) -> String {
         let node = &self.nodes[ty];
         format!("{}/{}", node.path, node.ty.instances[index].id)
     }
@@ -607,6 +607,61 @@ impl<'a> Lowerer<'a> {
         };
         self.unplaced.asks = Some(Rc::clone(&asks));
         asks
+    }
+
+    /// Which of the instances left aside may ask for one from where their
+    /// bytes are: in a key of their own, or in what is read there. With
+    /// `anywhere`, those that ask for it to know their place too. How much
+    /// was gone through to know.
+    pub(super) fn asked_by_aside(
+        &mut self,
+        (ty, index): (usize, usize),
+        anywhere: bool,
+    ) -> (Instances, usize) {
+        let asks = self.who_asks();
+        let seen = asks.seen.get();
+        let (mut keys, mut inside) = (Instances::new(), HashSet::new());
+        for (of, asker) in asks.askers(&self.nodes, ty, index) {
+            let of = self.first_of(of);
+            match asker {
+                Asker::Place(index) if anywhere => _ = keys.insert((of, index)),
+                Asker::Place(_) | Asker::Value(_) => {}
+                Asker::Placed(index) => _ = (keys.insert((of, index)), inside.insert(of)),
+                Asker::Field(_) | Asker::Reading(_) | Asker::Order => _ = inside.insert(of),
+            }
+        }
+        let asking = |&&(of, index): &&(usize, usize)| {
+            let place = self.nodes[of].ty.seq.len() + index;
+            let below = asks.below(of, false, |one| one == place);
+            keys.contains(&(of, index))
+                || below.iter().any(|ty| inside.contains(&self.first_of(*ty)))
+        };
+        let found = self.aside.iter().filter(asking).copied().collect();
+        (found, asks.seen.get() - seen)
+    }
+
+    /// Which instances of a type read structures that may ask for this one of
+    /// it. Counts what it goes through.
+    pub(super) fn asked_inside(
+        &self,
+        ty: usize,
+        index: usize,
+        steps: &mut usize,
+    ) -> BTreeSet<usize> {
+        let Some(asks) = self.unplaced.asks.as_deref() else {
+            return BTreeSet::new();
+        };
+        let (seen, after) = (asks.seen.get(), self.nodes[ty].ty.seq.len());
+        let askers = asks.askers(&self.nodes, ty, index);
+        let askers: HashSet<usize> = askers.iter().map(|(of, _)| self.first_of(*of)).collect();
+        let asks_inside = |one: &usize| {
+            let below = asks.below(ty, false, |place| place == after + one);
+            below.iter().any(|ty| askers.contains(&self.first_of(*ty)))
+        };
+        let all = 0..self.nodes[ty].ty.instances.len();
+        let found = all.filter(asks_inside).collect();
+        *steps += asks.seen.get() - seen;
+        found
     }
 
     /// Whether a structure above a type, as these names lead to it from the
@@ -1046,6 +1101,28 @@ impl<'a> Lowerer<'a> {
             reads.extend(types.map(|ty| Reads { place, ty, shared }));
         }
         reads
+    }
+
+    /// The types that something reads in bytes of their own, and those read in
+    /// the same as one of these: a structure above may have another stream.
+    pub(super) fn apart(&self) -> HashSet<usize> {
+        let mut left = Vec::new();
+        let mut inside: HashMap<usize, Vec<usize>> = HashMap::new();
+        for ty in 0..self.nodes.len() {
+            for read in self.reads_of(ty) {
+                match read.shared {
+                    true => inside.entry(ty).or_default().push(read.ty),
+                    false => left.push(read.ty),
+                }
+            }
+        }
+        let mut apart = HashSet::new();
+        while let Some(ty) = left.pop() {
+            if apart.insert(ty) {
+                left.extend(inside.get(&ty).into_iter().flatten());
+            }
+        }
+        apart
     }
 
     /// Whether an instance may end inside a byte.

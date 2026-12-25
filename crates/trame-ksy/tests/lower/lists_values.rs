@@ -920,16 +920,15 @@ fn an_instance_is_worked_out_where_it_is_first_reached() {
         &zeros,
         "size: 1 => 1 -",
     );
-    // One that is read is read in any case: where, for another field, is not
-    // known. It is `by` that asks for `far`, where `x` first names it.
-    let unsettled = "instance/that depends on where the stream is, asked for before by a field that may not ask";
-    for (asked, at) in [("far", "by"), ("by", "x")] {
+    // One that is read is so where the first of them is that the file has
+    // ask for it: `by` is what asks for `far`, where `x` first names it.
+    let inputs = [0, 1].map(|flag| of(flag, "00*4 02 00*3")).join("|");
+    for asked in ["far", "by"] {
         let source = |first: &str| source(&format!("if: '{first}'"), "wide", "0");
-        refuses(
+        shows(
             &source(&format!("flag == 1 and {asked} == 3")),
-            &format!(
-                "size: far => t/x: {unsettled}\nsize: by => t/{at}: {unsettled}\nsize: 1 => lowered"
-            ),
+            &inputs,
+            "size: far => 5 3\nsize: by => 2 0",
         );
         // One that the first field asks for in any case is known.
         refuses(

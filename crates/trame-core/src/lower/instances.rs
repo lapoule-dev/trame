@@ -12,7 +12,7 @@ use super::divisions::{divides, under};
 use super::fields::nothing;
 use super::once::{either, kept_once};
 use super::paths::chain;
-use super::reached::{asks_for_one, known_as};
+use super::reached::{UNSETTLED, asks_for_one, known_as};
 use super::refusals::EITHER_THERE;
 use super::scope::{It, Scope};
 use super::wandering::BEGUN;
@@ -50,7 +50,8 @@ impl Away {
 /// What reads an instance, taken apart: `first`, then at `pos` in a
 /// stream that ends at `end`, `body`. Under a condition, `cond` chooses,
 /// and `placed` comes after it and before the place is gone to.
-struct Written {
+#[derive(Clone)]
+pub(super) struct Written {
     first: Vec<Op>,
     cond: Option<(Num, Vec<Case>)>,
     placed: Vec<Op>,
@@ -84,6 +85,9 @@ impl Lowerer<'_> {
         let InstanceBody::Read { pos, io, attr } = &instance.body else {
             unreachable!("only what is read is reached");
         };
+        if named && scope.is_known(index) {
+            return;
+        }
         if scope.done.contains(&index) {
             if named {
                 self.asked_again(scope, index);
@@ -110,29 +114,50 @@ impl Lowerer<'_> {
         }
         let turn = self.turn(scope, index);
         let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
+        // Whether it is the same wherever it is first asked for from now on,
+        // and whether the run says that this is where.
+        let still = self.still_wanders(scope.ty, index, &scope.done);
+        if still && scope.is_over() && !self.reads_late(scope, index) {
+            return;
+        }
+        let by_run = self.is_by_run(scope, index) && (still || scope.is_once(index));
+        let runs = by_run && named && still && !self.is_all_the_same(scope);
+        let unsure = scope.perhaps || scope.tried || scope.wanders.runs;
+        // A value worked out whether it is used or not asks for nothing:
+        // whoever uses it does. So does one that may not be reached.
+        let used = !scope.leaving && scope.is_used(by_run);
+        if runs && !self.may_run(scope) {
+            self.refuse(scope, UNSETTLED);
+            return;
+        }
         let here = match named {
-            true => self.read_in_place(scope, index, in_line),
-            false => Ok(false),
+            true if still && (runs || !by_run) => {
+                self.read_in_place(scope, in_line, by_run.then_some(used))
+            }
+            _ => Ok(false),
         };
         let here = match here {
             Ok(here) => here,
             Err(construct) => {
-                self.refuse(scope, construct);
+                // The run may say so, where it is not in a round.
+                let once = construct == BEGUN && unsure && scope.index.is_none();
+                if !(once && self.may_run(scope) && self.read_by_run(scope, index)) {
+                    self.refuse(scope, construct);
+                }
                 return;
             }
         };
         // An instance starts at a whole byte, and nothing goes on after it.
         let bits = self.alone(scope.ty, attr);
-        // A value worked out whether it is used or not asks for nothing:
-        // whoever uses it does. So does one that may not be reached.
-        let unsure = scope.leaving || scope.perhaps || scope.doubt.is_some();
-        let leaving = !named || unsure;
-        let asks = named || self.flagged.contains(&(scope.ty, index));
+        let leaving = !named || !used || unsure && !runs;
+        let flagged = self.flagged.contains(&(scope.ty, index));
         let flag = match scope.flags.get(&index) {
             Some(&flag) => Some(flag),
-            None if leaving && asks => {
+            None if leaving && (named || flagged) || runs && flagged => {
                 let flag = scope.take();
                 scope.flags.insert(index, flag);
+                // Whatever read it before this says so too.
+                self.changed |= by_run && self.flagged.insert((scope.ty, index));
                 Some(flag)
             }
             None => None,
@@ -157,8 +182,8 @@ impl Lowerer<'_> {
             early: Vec::new(),
             needed: Some(Vec::new()),
             leaving,
-            perhaps: attr.cond.is_some(),
-            tried: scope.perhaps || scope.tried,
+            perhaps: attr.cond.is_some() || runs && (unsure || here),
+            tried: !runs && (scope.perhaps || scope.tried),
             unsettled: std::mem::take(&mut scope.unsettled),
             left: std::mem::take(&mut scope.left),
             flags: std::mem::take(&mut scope.flags),
@@ -201,21 +226,39 @@ impl Lowerer<'_> {
         };
         let outer = std::mem::replace(scope, inner);
         let begun = std::mem::replace(&mut scope.wanders.begun, begun);
+        let around = scope.wanders.runs;
+        scope.wanders.runs |= runs && (unsure || here);
+        let rounds = std::mem::take(&mut scope.wanders.rounds);
+        let known = scope.wanders.known.clone();
         let mut once_over = std::mem::take(&mut scope.wanders.once_over);
+        let mut first = Vec::new();
+        let around_turn = scope.wanders.turn;
+        if !named {
+            scope.wanders.turn = Some(index);
+        }
+        if let Some(now) = scope.wanders.turn {
+            first = self.asked_in_turn(scope, index, now);
+        }
         scope.expanding.push(instance.id.clone());
         scope.away = self.away(scope, pos.as_ref(), io.as_ref(), attr, turn);
         scope.perhaps = false;
         let next = scope.away.as_ref().and_then(|away| away.next);
-        let place = scope
-            .away
-            .as_ref()
-            .map(|away| (away.pos.clone(), away.end.clone()));
         let mut ops = Vec::new();
-        if let Some(place) = place {
+        if let Some(away) = scope.away.take() {
             // What it is known to be read as, where nothing says otherwise.
             ops.extend(flag.map(|flag| set(flag, 1)));
             // What the instance needs was put aside: this is what reads it.
-            let mut own = self.attr(scope, attr);
+            let (mut own, place) = match by_run {
+                true => self.once(scope, attr, index, away),
+                false => {
+                    let place = (away.pos.clone(), away.end.clone());
+                    scope.away = Some(away);
+                    (self.attr(scope, attr), place)
+                }
+            };
+            if by_run && !named {
+                self.once_at_last(scope, index);
+            }
             if here && outer.index.is_some() {
                 let alone = is_plain(attr) && scope.needed.as_ref().is_none_or(Vec::is_empty);
                 own = match Written::of(own, place.clone()).filter(|_| alone) {
@@ -239,11 +282,16 @@ impl Lowerer<'_> {
             }
         }
         scope.expanding.pop();
-        scope.done.insert(index);
-        match leaving {
-            true => scope.left.insert(index),
-            false => scope.left.remove(&index),
-        };
+        scope.wanders.turn = around_turn;
+        scope.done.extend(first);
+        // One that may not have been asked for is still looked at.
+        if !(runs && unsure) {
+            scope.done.insert(index);
+            match leaving {
+                true => scope.left.insert(index),
+                false => scope.left.remove(&index),
+            };
+        }
         scope.release();
         let needed = scope.needed.take().unwrap_or_default();
         let inner = std::mem::replace(scope, outer);
@@ -264,13 +312,30 @@ impl Lowerer<'_> {
         scope.wanders = inner.wanders;
         scope.wanders.once_over = once_over;
         scope.wanders.begun = begun;
+        scope.wanders.runs = around;
+        scope.wanders.rounds = rounds;
+        scope.wanders.known = known;
+        if by_run {
+            // What it needs is the same wherever it is asked for, or is with
+            // its place.
+            scope.first(needed);
+            let once = self.if_unread(scope, index, ops);
+            match runs && (unsure || here) {
+                true => scope.reads_once(index, once),
+                false => scope.first([once]),
+            }
+            if named && leaving {
+                self.there(scope, index);
+            }
+            return;
+        }
         // What it needs is read first and stands by itself: it is there
         // whether this one is or not.
         match here {
             true => self.first_here(scope, needed.into_iter().chain(ops)),
             false => scope.first(needed.into_iter().chain(ops)),
         }
-        if named && (scope.perhaps || scope.tried || scope.wanders.unused()) {
+        if named && still && (unsure || scope.wanders.unused()) {
             self.asked_perhaps(scope, index);
         }
         if named && leaving {
@@ -454,11 +519,20 @@ impl Lowerer<'_> {
             self.asked_again(scope, index);
             return kept;
         }
+        let still =
+            |this: &Self, scope: &Scope, index| this.still_wanders(scope.ty, index, &scope.done);
+        if let Some(index) = index.filter(|index| !scope.is_over() && still(self, scope, *index)) {
+            let sure = scope.surely() && !scope.wanders.runs;
+            *scope.wanders.in_sequence.entry(index).or_default() |= sure;
+        }
         let (mark, casts) = (scope.mark(), self.casts);
         let value = self.expanded(scope, &instance.id, written, cond.as_ref());
         let moved = || scope.before[mark.0..].iter().any(moved);
         let late = scope.held.contains_key(&known_as(&instance.id));
-        let wanders = moves(&value) || moved();
+        // Once everything is read, it may be a number that the type is handed.
+        let last = index.is_some_and(|index| still(self, scope, index));
+        let last = last && scope.is_over() && scope.ahead;
+        let wanders = moves(&value) || moved() || last;
         if wanders && let Some(construct) = self.first_named(scope) {
             return self.bad(scope, construct);
         }
@@ -470,8 +544,10 @@ impl Lowerer<'_> {
         let used = scope.doubt.is_none() || scope.wanders.used();
         let begun = wanders && !scope.ahead && !scope.gives_back();
         let own = scope.home.is_none() && scope.again.is_none();
+        // So is what an instance asks for that the run says when it is read.
+        let unsure = scope.perhaps || made || scope.wanders.runs;
         if let Some(index) = index
-            && (late || begun && own || kept && (scope.perhaps || made) && used)
+            && (late || begun && own || kept && unsure && used)
         {
             return self.kept_when_reached(scope, (index, &instance.id), value, mark);
         }
@@ -482,7 +558,7 @@ impl Lowerer<'_> {
             let parts = self.casts == casts && self.in_full(scope, written);
             let ops = &scope.before[mark.0..];
             let filled = scope.doubt.is_none() && ops.iter().all(|op| fills(op, false));
-            if !(ops.is_empty() || parts && filled) {
+            if divides(&value) || !(ops.is_empty() || parts && filled) {
                 // What may be no match is worked out where it is reached.
                 if let Some(index) = index.filter(|_| used && own) {
                     return self.kept_when_reached(scope, (index, &instance.id), value, mark);
@@ -537,10 +613,10 @@ impl Lowerer<'_> {
         }
         scope.expanding.push(id.to_string());
         let mark = scope.mark();
-        let around = scope.perhaps;
-        scope.perhaps |= cond.is_some();
-        let mut value = self.num(scope, value);
-        scope.perhaps = around;
+        let mut value = match cond {
+            Some(_) if !scope.perhaps => self.perhaps(scope, |this, scope| this.num(scope, value)),
+            _ => self.num(scope, value),
+        };
         // Kaitai does not divide, nor look for an element, when the `if` of
         // the instance says no.
         if let Some(cond) = cond
@@ -689,7 +765,7 @@ fn together(mut ops: Vec<Op>) -> Op {
 impl Written {
     /// Takes apart what reads an instance at this place. Nothing when it
     /// is not written as an instance is.
-    fn of(mut own: Vec<Op>, place: (Num, Num)) -> Option<Written> {
+    pub(super) fn of(mut own: Vec<Op>, place: (Num, Num)) -> Option<Written> {
         // The body alone is less deep than a sequence of one.
         let found = |last: Option<Op>| match last {
             Some(Op::At { pos, end, body }) if (&pos, &end) == (&place.0, &place.1) => {
@@ -734,6 +810,16 @@ impl Written {
         let mut found = vec![set(pos, self.pos.clone()), set(end, self.end.clone())];
         found.push(ahead(there.clone()));
         (self.with(found), there)
+    }
+
+    /// The whole of it once more, with this to work its place out.
+    pub(super) fn there(mut self, placed: Vec<Op>, (pos, end): &(Num, Num)) -> Vec<Op> {
+        // With no condition nothing else comes first.
+        match self.cond {
+            Some(_) => self.placed = placed,
+            None => self.first = placed,
+        }
+        self.with(vec![at(pos.clone(), end.clone(), self.body.clone())])
     }
 
     /// The same with this in place of what is read at the place. Where

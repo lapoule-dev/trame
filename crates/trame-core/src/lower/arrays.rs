@@ -244,7 +244,8 @@ impl<'a> Lowerer<'a> {
         }
         let after = self.nodes[scope.ty].ty.seq.len();
         let read = match array.field.checked_sub(after) {
-            Some(instance) => scope.done.contains(&instance),
+            // One that the run says when it is read is by whoever arrives.
+            Some(instance) => scope.done.contains(&instance) || scope.is_once(instance),
             None => array.field < scope.read,
         };
         read.then_some(Stage::Past)

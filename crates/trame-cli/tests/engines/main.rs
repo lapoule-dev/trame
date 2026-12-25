@@ -4,6 +4,8 @@ mod ahead_inside;
 mod array_values;
 mod asked;
 mod asked_at_last;
+mod asked_from_bytes;
+mod asked_in_the_run;
 mod awaited;
 mod batch;
 mod bits_inside;
