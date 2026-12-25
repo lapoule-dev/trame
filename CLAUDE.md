@@ -294,8 +294,8 @@ crates/
     typing      what each value of a library is, and all that is wrong
                 with how it is used, by its place
   trame-codec   byte codecs behind one interface: base64, hex, deflate,
-                zlib, gzip, LZ4, Zstandard; each a proven crate, next to a
-                bench that measures it against what trame wrote
+                zlib, gzip, LZ4, Zstandard, Snappy; each a proven crate, next
+                to a bench that measures it against what trame wrote
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
                 and when that pays (tiers), kept on disk for other
                 processes (store), checked against the reference engine;
@@ -315,6 +315,9 @@ crates/
                 description: `types`; the known formats that a build
                 carries, compiled: `formats`) and the `trame` command:
                 `parse`, `check`, `formats`
+  trame-parquet a selective reader of Parquet, the demonstration of trame
+                (brief, 11.2): its metadata by a description, its values in
+                Rust, and the `trame-parquet` command
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
