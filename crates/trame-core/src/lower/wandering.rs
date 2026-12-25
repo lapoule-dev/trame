@@ -30,6 +30,7 @@ use crate::model::{Instance, InstanceBody, What};
 use crate::plan::{Num, Op};
 
 use super::arrays::Array;
+use super::at_last::Asks;
 use super::process::decodes;
 use super::scope::Scope;
 use super::unplaced::{Said, said};
@@ -58,6 +59,10 @@ pub(super) struct Wandering {
     /// What a type gives back that is so where its sequence ends, and
     /// nothing asked for before: as the type and the value it writes.
     late: HashSet<(usize, String)>,
+    /// The streams of structures above that a value which a type gives back
+    /// says the place of, each by the names that lead from the type to the
+    /// structure: as the type and the value it writes.
+    above: HashMap<(usize, String), BTreeSet<Vec<String>>>,
     /// What a rule is given and asks for first once it has read something:
     /// as the rule and the place of the value among those it is given.
     once_moved: HashSet<(Key, usize)>,
@@ -86,6 +91,9 @@ pub(super) struct Where {
     /// Whether what is being given back is so where the sequence ends, and
     /// nothing asked for it before.
     late: bool,
+    /// The value being given back, and the streams above that it says the
+    /// place of.
+    giving: Option<(Expr, BTreeSet<Vec<String>>)>,
     /// What was asked of structures right where they ended, each with its
     /// field, and whether it was of every element of an array.
     settled: Vec<(usize, Asked, bool)>,
@@ -101,6 +109,9 @@ pub(super) struct Where {
     /// What writes the instances that a round of the repetition being
     /// written read, once it is over.
     pub(super) once_over: Vec<Op>,
+    /// What says where the sequence ended, for a structure that is read in an
+    /// instance: it comes before the plan goes to the place of that.
+    ended_at: Vec<Op>,
     /// For a value handed to a structure: whether that asks for it whatever
     /// the file says.
     used: Option<bool>,
@@ -128,6 +139,23 @@ impl Scope {
     /// Whether what is being written is what the rule gives back.
     pub(super) fn gives_back(&self) -> bool {
         self.wanders.ended.is_some() && self.reading.is_none()
+    }
+
+    /// Whether the sequence of the type is read.
+    pub(super) fn is_over(&self) -> bool {
+        self.wanders.ended.is_some()
+    }
+
+    /// Puts something before the plan goes to the place of the instance that
+    /// is being written, whatever is written of it by then.
+    pub(super) fn goes_elsewhere(&mut self, op: Op) {
+        self.wanders.ended_at.push(op);
+    }
+
+    /// Writes what was put aside so.
+    pub(super) fn has_gone_elsewhere(&mut self) {
+        let ops = std::mem::take(&mut self.wanders.ended_at);
+        self.first(ops);
     }
 
     /// Says that the sequence of the type starts: for each byte order that
@@ -185,7 +213,7 @@ fn by_name(nodes: &[Node]) -> HashSet<String> {
 /// it does for whoever asks: in the position and the condition, and in every
 /// key of one that is read in another stream, as `_io` is still that of its
 /// type.
-fn written_with(one: &Instance) -> Vec<(&Expr, bool)> {
+pub(super) fn written_with(one: &Instance) -> Vec<(&Expr, bool)> {
     match &one.body {
         InstanceBody::Value { value, cond, .. } => {
             let both = [value].into_iter().chain(cond);
@@ -280,7 +308,7 @@ impl Lowerer<'_> {
 
     /// The instance of a type that a name is, when no parameter and no field
     /// has it.
-    fn instance_named(&self, ty: usize, name: &str) -> Option<usize> {
+    pub(super) fn instance_named(&self, ty: usize, name: &str) -> Option<usize> {
         let this = self.nodes[ty].ty;
         let shadowed = this.params.iter().any(|param| param.id == name)
             || this.seq.iter().any(|attr| attr.id.as_deref() == Some(name));
@@ -290,7 +318,7 @@ impl Lowerer<'_> {
 
     /// The type of the structure that names lead to, through fields that
     /// hold one each: nothing when that is not known.
-    fn struct_named(&self, ty: usize, named: &Expr) -> Option<usize> {
+    pub(super) fn struct_named(&self, ty: usize, named: &Expr) -> Option<usize> {
         let (of, name) = match named {
             Expr::Name(name) => (ty, name),
             Expr::Member(of, name) => (self.struct_named(ty, of)?, name),
@@ -370,8 +398,10 @@ impl Lowerer<'_> {
 
     /// Whether the value that the structure of a field gave back is the one
     /// that Kaitai has here.
-    pub(super) fn is_still_so(&self, scope: &mut Scope, field: usize, asked: &Asked) -> bool {
-        if !self.is_late(scope.ty, field, asked) || is_settled(scope, field, asked, false) {
+    pub(super) fn is_still_so(&mut self, scope: &mut Scope, field: usize, asked: &Asked) -> bool {
+        let moves = self.asks_above(scope, field, asked);
+        let late = moves || self.is_late(scope.ty, field, asked);
+        if !late || is_settled(scope, field, asked, false) {
             return true;
         }
         let own = field == scope.place() && scope.index.is_some();
@@ -389,6 +419,8 @@ impl Lowerer<'_> {
         let elsewhere = scope.home.is_some() || scope.again.is_some();
         let moved = scope.wanders.when != When::Here || self.takes_unplaced(scope.ty);
         if !there || elsewhere || moved {
+            // It is refused: where the instance is read is of no use.
+            self.asked_at_its_end((scope.ty, field), asked, Asks::Surely);
             return false;
         }
         if giving {
@@ -396,18 +428,58 @@ impl Lowerer<'_> {
         } else if scope.surely() && (!own || scope.added) {
             scope.wanders.settled.push((field, asked.clone(), own));
         }
+        self.asked_now(scope, field, asked);
         true
+    }
+
+    /// Notes that a value is asked of the structure of a field where it is
+    /// what it was where that ended.
+    fn asked_now(&mut self, scope: &Scope, field: usize, asked: &Asked) {
+        let sure = scope.surely() && (field != scope.place() || scope.added);
+        let asks = match &scope.wanders.giving {
+            Some((value, _)) if sure => Asks::For(value.clone()),
+            _ if sure => Asks::Surely,
+            _ => Asks::Perhaps,
+        };
+        self.asked_at_its_end((scope.ty, field), asked, asks);
+    }
+
+    /// Looks at the streams above the structure of a field that a value which
+    /// it gives back says the place of. Gives whether the type that has the
+    /// field may still read one: it is where the structure left it only right
+    /// after that. Another stands still, and is there wherever it is asked.
+    fn asks_above(&mut self, scope: &mut Scope, field: usize, (callee, value): &Asked) -> bool {
+        let known = self.wandering.above.get(&(*callee, value.to_string()));
+        let Some(known) = known.cloned() else {
+            return false;
+        };
+        let from: Vec<&[String]> = known.iter().map(|names| Self::from_above(names)).collect();
+        if let Some((_, above)) = &mut scope.wanders.giving {
+            let named = from.iter().filter(|names| !names.is_empty());
+            above.extend(named.map(|names| names.to_vec()));
+        }
+        let moves = from.iter().any(|names| self.may_move(scope, names));
+        if !moves {
+            self.asked_now(scope, field, &(*callee, value.clone()));
+        }
+        moves
     }
 
     /// The same for an element of an array that is read again, seen as one
     /// type or as the only one it can be: `member` is what it is asked for.
-    pub(super) fn is_element_so(&self, scope: &Scope, array: &Array, member: &Expr) -> bool {
+    pub(super) fn is_element_so(
+        &mut self,
+        scope: &mut Scope,
+        array: &Array,
+        member: &Expr,
+    ) -> bool {
         let Some(asked) = self.asked_of(array.owner, array.field, member) else {
             return true;
         };
         let here = array.of.is_none();
+        let moves = here && self.asks_above(scope, array.field, &asked);
         let mut all = array.all().into_iter();
-        !all.any(|(owner, field)| self.is_late(owner, field, &asked))
+        !(moves || all.any(|(owner, field)| self.is_late(owner, field, &asked)))
             || here && is_settled(scope, array.field, &asked, true)
     }
 
@@ -457,9 +529,25 @@ impl Lowerer<'_> {
     /// whether nothing asked for it before.
     pub(super) fn given_back(&mut self, scope: &mut Scope, ty: usize, give: &Expr) -> Num {
         scope.wanders.late = false;
+        let above = match self.wandering.names.is_empty() {
+            true => BTreeSet::new(),
+            false => self.places_above(ty, give),
+        };
+        scope.wanders.giving = Some((give.clone(), above));
         let value = self.handed(scope, ty, give, give);
+        let given = (ty, give.to_string());
+        if let Some((_, above)) = scope
+            .wanders
+            .giving
+            .take()
+            .filter(|(_, above)| !above.is_empty())
+        {
+            let known = self.wandering.above.entry(given.clone()).or_default();
+            let before = known.len();
+            known.extend(above);
+            self.changed |= known.len() > before;
+        }
         if scope.wanders.late {
-            let given = (ty, give.to_string());
             self.changed |= self.wandering.late.insert(given);
         }
         value

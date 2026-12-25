@@ -151,8 +151,11 @@ impl Lowerer<'_> {
         }
         scope.stream.as_ref()?;
         let stream = scope.stream.take();
+        // It is worked out before the plan goes to the other stream.
+        let ahead = scope.ahead;
+        scope.ahead |= scope.is_over();
         let value = self.member(scope, whole, base, name);
-        scope.stream = stream;
+        (scope.stream, scope.ahead) = (stream, ahead);
         if !reads_here(&value) {
             return Some(value);
         }

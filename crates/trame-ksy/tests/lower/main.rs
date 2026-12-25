@@ -4,6 +4,7 @@
 mod again;
 mod array_values;
 mod arrays;
+mod at_last;
 mod bits;
 mod bytes_compared;
 mod casts;

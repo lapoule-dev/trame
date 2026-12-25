@@ -312,6 +312,7 @@ mod again;
 mod any;
 mod array_values;
 mod arrays;
+mod at_last;
 mod awaited;
 mod bits;
 mod bytes;
@@ -968,6 +969,8 @@ struct Lowerer<'a> {
     /// The instances that depend on where a stream is, and what asks for
     /// them from another structure.
     wandering: wandering::Wandering,
+    /// What fields ask of the structures they read, right where these end.
+    at_last: at_last::AtLast,
     /// Types that hand a structure, or several, to a function.
     hand: BTreeSet<usize>,
     changed: bool,
@@ -1100,6 +1103,7 @@ impl<'a> Lowerer<'a> {
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
             wandering,
+            at_last: at_last::AtLast::default(),
             hand: BTreeSet::new(),
             changed: false,
             left: MAX_TRY,
@@ -1221,6 +1225,7 @@ impl<'a> Lowerer<'a> {
         }
         self.tell_between();
         self.tell_ahead();
+        self.changed |= self.asked_otherwise(!self.changed);
         if !self.changed {
             self.tell_those_found();
         }

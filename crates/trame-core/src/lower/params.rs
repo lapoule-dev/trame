@@ -69,6 +69,7 @@ use crate::plan::Num;
 use crate::plan::build::num;
 
 use super::arrays::Array;
+use super::at_last::while_read;
 use super::casts::seen;
 use super::compared::BEGIN;
 use super::paths::{START, WHICH, anchor, chain, members, named_in, of_io};
@@ -76,6 +77,7 @@ use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
 use super::text::read;
+use super::unplaced::MOVED;
 use super::values::{Sort, said};
 use super::{Lowerer, PASSES};
 
@@ -249,8 +251,14 @@ impl Lowerer<'_> {
         if moves(asked) && scope.expanding.iter().any(|one| one == PLACED) {
             return Some(self.bad(scope, MOVING));
         }
-        let whole = self.takes_whole(scope.ty, anchor(asked));
-        whole.then(|| self.of_parameter(scope, asked))
+        if !self.takes_whole(scope.ty, anchor(asked)) {
+            return None;
+        }
+        let moved = stands(asked).is_some_and(|stream| self.is_moved_there(scope, stream));
+        Some(match moved {
+            true => self.bad(scope, MOVED),
+            false => self.of_parameter(scope, asked),
+        })
     }
 
     /// A number asked of a parameter that is handed whole, in the type
@@ -311,7 +319,7 @@ impl Lowerer<'_> {
         let (above, own) = names.split_at(stream);
         match self.is_in_stream_of(scope, above) {
             Some(true) => Some(self.num(scope, &members(own))),
-            Some(false) => None,
+            Some(false) => self.above_once_all_is_read(scope, asked),
             None => Some(self.bad(scope, MOVING)),
         }
     }
@@ -325,7 +333,12 @@ impl Lowerer<'_> {
         field: usize,
         names: &[&str],
     ) -> Num {
-        let Some(([.., "_io"], "pos" | "eof")) = names.split_last().map(|(last, of)| (of, *last))
+        // Once everything is read of it, or where it stands by now.
+        let (at_last, whole) = match names.last().and_then(|name| while_read(name)) {
+            Some(name) => (true, [&names[..names.len() - 1], &[name]].concat()),
+            None => (false, names.to_vec()),
+        };
+        let Some(([.., "_io"], "pos" | "eof")) = whole.split_last().map(|(last, of)| (of, *last))
         else {
             return self.bad(scope, PAST);
         };
@@ -335,8 +348,10 @@ impl Lowerer<'_> {
             Err(construct) => return self.bad(scope, construct),
         };
         match (apart, through.iter().rposition(|name| seen(name).is_none())) {
+            // What nothing says is that an instance with no position moved it.
+            (true, _) if at_last && self.any_unplaced() => self.bad(scope, MOVED),
             // Its stream is where its sequence left it.
-            (true, _) => self.given_as(scope, field, members(names)),
+            (true, _) => self.given_as(scope, field, members(&whole)),
             // Which type was read is said with what the structure gives
             // back, and here it gives nothing.
             (false, _) if chosen => self.bad(scope, CHOSEN),
@@ -346,7 +361,9 @@ impl Lowerer<'_> {
                 self.where_it_stands(scope, field, &shorter)
             }
             // It reads from the stream of this type, which is where it is.
-            (false, None) if scope.doubt.is_none() => self.num(scope, &of_io(None, asked[1])),
+            (false, None) if at_last || scope.doubt.is_none() => {
+                self.num(scope, &of_io(None, asked[1]))
+            }
             (false, None) => self.bad(scope, MOVING),
         }
     }

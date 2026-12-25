@@ -79,6 +79,7 @@ use crate::model::{Extent, InstanceBody, Repeat, Size, What};
 use crate::plan::build::{ahead, call_into, case, num, set, slot, switch_or};
 use crate::plan::{Case, Num, Op};
 
+use super::at_last::is_at_last;
 use super::compared::{BEGIN, BYTES};
 use super::fields::nothing;
 use super::paths::{THERE, there};
@@ -328,6 +329,10 @@ impl Lowerer<'_> {
     /// changes while it is read is asked for as it is in the end.
     pub(super) fn asks(&mut self, scope: &Scope, value: Expr) -> Expr {
         let asked = (scope.ty, value.to_string());
+        if is_at_last(&value) {
+            self.changed |= self.later.used.insert(asked);
+            return value;
+        }
         let varies = self.later.varies.contains(&asked);
         let value = match self.when(scope) {
             When::Now => {
@@ -572,7 +577,7 @@ impl Lowerer<'_> {
     /// Whether what is being worked out is a value handed to a rule that
     /// asks for it later. An element that is read again is read as it
     /// was.
-    fn for_later(&self, scope: &Scope) -> bool {
+    pub(super) fn for_later(&self, scope: &Scope) -> bool {
         let again = scope.home.is_some() || scope.again.is_some();
         scope.doubt.is_some() && !again && !self.now(scope)
     }
