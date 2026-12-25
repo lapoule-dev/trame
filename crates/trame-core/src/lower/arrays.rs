@@ -871,10 +871,12 @@ impl<'a> Lowerer<'a> {
         // before it was read as.
         let told = kind.map(|(kind, _)| kind).or(sign);
         scope.before.extend(told.map(|kind| set(kind, 0)));
-        // Its fields were recorded when the array was read.
+        // Its fields were recorded when the array was read. Nothing asks for
+        // them here: what hands a structure to a function is not read again.
+        let read = ahead(read.bare());
         match certain {
-            true => scope.before.push(ahead(read)),
-            false => scope.demand(there, vec![ahead(read)]),
+            true => scope.before.push(read),
+            false => scope.demand(there, vec![read]),
         }
         if let Some((kind, code)) = kind {
             self.casts += 1;
