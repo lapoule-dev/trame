@@ -85,6 +85,53 @@ fn the_stream_of_a_structure_above_goes_on_too() {
 }
 
 #[test]
+fn an_instance_says_from_its_own_bytes_where_a_stream_above_stands() {
+    // The plan is elsewhere by then, and that stream is where it was.
+    reads(
+        r#"
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, size: _parent._io.pos % 3}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":"0401"},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, type: u1, valid: {expr: _parent._io.pos == 5}}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":4},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, type: b}}}, b: {seq: [{id: a1, type: u1, if: _root._io.pos == 5}]}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":{"a1":4}},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, type: b}}}, b: {seq: [{id: a1, type: u1, if: _parent._parent._io.pos == 5}]}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":{"a1":4}},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, size: _parent._io.pos % 3}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":""},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 2, size: _parent._io.pos % 3}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":"0401"},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {i: {value: _parent._io.pos}, l: {pos: 0, size: i % 3}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":"0401"},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1, if: y0.l.size > 0}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, size: _parent._io.pos % 3}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":"04"},"t":1}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], instances: {l: {pos: 0, size: y0._io.pos}}, types: {pa: {seq: [{id: a0, type: u1}]}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4},"t":1,"l":"05"}
+        seq: [{id: q, type: u1}, {id: s, type: u1}, {id: y0, type: pa, size: 2}, {id: t, type: u1}], types: {pa: {seq: [{id: a0, type: u1}], instances: {l: {pos: 0, size: _parent._io.pos % 3, if: a0 == 4}}}} => 05 04 04 01 01 02 01 02 03 00 => {"q":5,"s":4,"y0":{"a0":4,"l":"0401"},"t":1}
+        "#,
+    );
+}
+
+#[test]
+fn one_asked_for_by_then_keeps_where_a_stream_above_stood() {
+    // Another instance may ask for it from its own bytes. What a file may not
+    // ask for is where that stream stands at last in the files that do not.
+    reads(
+        r#"
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: h, type: u1, if: i2 > 2}], instances: {i0: {value: _parent._io.pos % 6}, i1: {pos: i0 % 6, type: u1}, i2: {pos: 3, type: u1, valid: {expr: i0 < 9 and q < 9}}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i1":2,"i2":1},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: h, type: u1, if: i0 > 2}], instances: {i0: {value: _parent._io.pos % 6}, i1: {pos: i0 % 6, type: u1}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i1":2},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: h, type: u1, if: i2.size > 2}], instances: {i0: {value: _parent._io.pos % 6}, i1: {pos: i0 % 6, type: u1}, i2: {pos: 3, size: i0}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i1":2,"i2":""},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: h, type: u1, if: i2 > 2}], instances: {i0: {pos: _parent._io.pos % 6, type: u1}, i1: {pos: i0 % 6, type: u1}, i2: {pos: 3, type: u1, valid: {expr: i0 < 9}}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i0":2,"i1":3,"i2":1},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: h, type: u1, if: q > 2 and i0 > 2}, {id: k, type: u1, if: i0 > 9}], instances: {i0: {value: _parent._io.pos % 6}, i1: {pos: i0 % 6, type: u1}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i1":2},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: k, type: u1, if: i3 > 9}], instances: {i0: {value: _parent._io.pos % 6}, i3: {value: i0 + 1}, i1: {pos: i0 % 6, type: u1}, i2: {pos: i3 % 6, type: u1}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i1":2,"i2":1},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}, {id: k, type: u1, if: i3 > 9}], instances: {i0: {value: _parent._io.pos % 6}, i3: {value: 'q > 1 ? i0 : 1'}, i2: {pos: i3 % 6, type: u1}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i2":2},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: c}], instances: {i0: {value: _parent._io.pos % 6}, i2: {pos: i0 % 6, type: u1}}}, c: {seq: [{id: r, type: u1, if: _parent.i0 < 9}]}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":{"r":1},"i2":2},"g1":0}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1, if: g0.j > 1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}], instances: {i0: {value: _parent._io.pos % 6}, i2: {pos: i0 % 6, type: u1}, j: {pos: 1, type: u1, valid: {expr: i0 < 9}}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i2":2,"j":1}}
+        seq: [{id: g0, type: p, size: 6}, {id: g1, type: u1, if: g0.j > 1}], types: {p: {seq: [{id: q, type: u1}, {id: f0, type: u1}], instances: {i2: {pos: _parent._io.pos % 6, type: u1}, j: {pos: 1, type: u1, valid: {expr: i2 < 9}}}}} => 02 01 03 01 02 02 00 02 04 04 01 02 04 => {"g0":{"q":2,"f0":1,"i2":2,"j":1}}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 1}], instances: {w: {pos: _root._io.pos % 3, type: u1}}}} => 02 01 03 02 00 04 00 => {"g":{"n":2,"w":1},"b":0}
+        => 03 01 03 02 00 04 00 => {"g":{"n":3,"z":1,"w":3},"b":0}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 1}], instances: {w: {pos: k % 5, type: u1}, k: {pos: _root._io.pos % 3, type: u1}}}} => 02 01 03 02 00 04 00 => {"g":{"n":2,"w":1,"k":1},"b":0}
+        => 03 01 03 02 00 04 00 => {"g":{"n":3,"z":1,"w":2,"k":3},"b":0}
+        seq: [{id: g, type: p, size: 6}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and w > 1}], instances: {w: {pos: 2, type: u1, if: _root._io.pos == 6}}}} => 02 01 03 02 00 04 00 => {"g":{"n":2,"w":3}}
+        => 03 01 03 02 00 04 00 => {"g":{"n":3,"z":1,"w":3}}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: w.size > 1}], instances: {w: {pos: 2, size: _root._io.pos % 5}}}} => 02 01 03 02 00 04 00 => {"g":{"n":2,"w":"03"},"b":0}
+        seq: [{id: g, type: p, size: 6}, {id: b, type: u1, if: g.w.size > 0}], types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1}], instances: {w: {pos: 2, size: _root._io.pos % 5}}}} => 02 01 03 02 00 04 00 => {"g":{"n":2,"z":1,"w":"03"},"b":0}
+        "#,
+    );
+}
+
+#[test]
 fn what_is_not_known_when_a_structure_ends_is_refused() {
     let types = |place: &str| {
         format!(
@@ -125,4 +172,22 @@ fn what_is_not_known_when_a_structure_ends_is_refused() {
         );
         assert_eq!(told.matches(elsewhere).count(), 1, "{seq}: {told}");
     }
+}
+
+#[test]
+fn a_place_that_divides_by_zero_leaves_out_what_is_read_there_alone() {
+    // The place is worked out where the instance is: a file is read all the
+    // same, as it is where the value does not say where a stream stands.
+    reads(
+        r#"
+        seq: [{id: q, type: u1}, {id: t, type: u1}], instances: {i: {value: _io.pos / q}, k: {pos: i, type: u1}, l: {pos: 0, type: u1}} => 00 02 03 04 => {"q":0,"t":2,"l":0}
+        => 01 02 03 04 => {"q":1,"t":2,"i":2,"k":3,"l":1}
+        seq: [{id: q, type: u1}, {id: t, type: u1}], instances: {i: {value: 4 % q}, k: {pos: 1, size: i}, l: {pos: 0, type: u1}} => 00 02 03 04 => {"q":0,"t":2,"l":0}
+        => 03 02 03 04 => {"q":3,"t":2,"i":1,"k":"02","l":3}
+        seq: [{id: q, type: u1}, {id: t, type: u1}], instances: {i: {value: 6 / q}, j: {value: i + 1}, k: {pos: j, type: u1}, l: {pos: 0, type: u1}} => 00 02 03 04 => {"q":0,"t":2,"l":0}
+        => 03 02 03 04 => {"q":3,"t":2,"i":2,"j":3,"k":4,"l":3}
+        seq: [{id: g, type: p}, {id: t, type: u1}], types: {p: {seq: [{id: q, type: u1}], instances: {i: {value: _io.pos / q}, k: {pos: i, type: u1}, l: {pos: 0, type: u1}}}} => 00 02 03 04 => {"g":{"q":0,"l":0},"t":2}
+        => 01 02 03 04 => {"g":{"q":1,"k":3,"l":1},"t":2}
+        "#,
+    );
 }

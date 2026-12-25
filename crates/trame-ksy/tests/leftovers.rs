@@ -236,8 +236,9 @@ fn an_instance_is_asked_for_by_itself_or_by_a_field_that_is_begun() {
         ",
     );
     // An instance that is read where the stream stands, once its field is
-    // begun: in a round it is one number, that is asked for in any case. A
-    // key is worked out once the bytes are passed over.
+    // begun: in a round it is one number, that is asked for in any case. Out
+    // of one, the run says whether it is asked for. A key is worked out once
+    // the bytes are passed over.
     asks(
         "instances: {r: {pos: _io.pos, type: u1}, s: {pos: _io.pos, size: 1}, o: {pos: _io.pos, type: u1, if: a == 0}}",
         "
@@ -246,7 +247,7 @@ fn an_instance_is_asked_for_by_itself_or_by_a_field_that_is_begun() {
         {id: a, type: u1}, {id: x, type: u1, repeat: until, repeat-until: '_ == s[0]'} => t/x: BEGUN
         {id: a, type: u1}, {id: x, type: u1, repeat: until, repeat-until: _ == o} => t/x: BEGUN
         {id: a, type: u1}, {id: x, type: u1, valid: {expr: x == r}} => lowered
-        {id: a, type: u1}, {id: x, type: u1, valid: {expr: x == 3 or x == r}} => t/x: BEGUN
+        {id: a, type: u1}, {id: x, type: u1, valid: {expr: x == 3 or x == r}} => lowered
         {id: a, type: u1}, {id: x, size: 2, process: xor(r)} => t/x: BEGUN
         ",
     );
@@ -288,31 +289,32 @@ fn what_an_element_may_not_ask_for_is_not_known_by_the_next() {
     );
     // What a field may ask for before it is read is not what it asks for once
     // its bytes are: Kaitai keeps it from where the stream stands at the first
-    // of the two that asks.
+    // of the two that asks. The run says which, but where the bytes are passed
+    // over, and in another structure.
     let types = "types: {i: {seq: [{id: d, type: u1}, {id: e, size: _parent.r}]}}";
     asks(
         &format!("instances: {{r: {{pos: _io.pos, type: u1}}, f: {{pos: 5, type: u1}}}}, {types}"),
         "
-        {id: a, type: u1}, {id: b, size: 'a == 1 ? r : 2', process: xor(r)}, {id: d, type: u1} => t/b: UNSETTLED
-        {id: a, type: u1}, {id: b, type: u1, if: a == 0 or r == 1, valid: {expr: r == 2}}, {id: d, type: u1} => t/b: UNSETTLED
-        {id: a, type: u1}, {id: b, size: 1, repeat: expr, repeat-expr: 'a == 1 ? r : 2', process: xor(r)}, {id: d, type: u1} => t/b: UNSETTLED
-        {id: a, type: u1}, {id: b, type: i, if: a == 0 or r == 1}, {id: d, type: u1} => t/b: UNSETTLED
-        {id: a, type: u1}, {id: b, type: i, size: 4, if: a == 0 or r == 1}, {id: d, type: u1} => t/b: UNSETTLED
+        {id: a, type: u1}, {id: b, size: 'a == 1 ? r : 2', process: xor(r)}, {id: d, type: u1} => t/b: BEGUN
+        {id: a, type: u1}, {id: b, type: u1, if: a == 0 or r == 1, valid: {expr: r == 2}}, {id: d, type: u1} => lowered
+        {id: a, type: u1}, {id: b, size: 1, repeat: expr, repeat-expr: 'a == 1 ? r : 2', process: xor(r)}, {id: d, type: u1} => t/b: BEGUN
+        {id: a, type: u1}, {id: b, type: i, if: a == 0 or r == 1}, {id: d, type: u1} => t/b: ELSEWHERE
+        {id: a, type: u1}, {id: b, type: i, size: 4, if: a == 0 or r == 1}, {id: d, type: u1} => t/b: BEGUN
         # What follows one is asked for as it would be without it.
-        {id: a, type: u1}, {id: b, type: u1, valid: {expr: f == 5}}, {id: c, type: u1, if: a == 0 or r == 1, valid: {expr: r == 1}}, {id: d, type: u1} => t/c: UNSETTLED
+        {id: a, type: u1}, {id: b, type: u1, valid: {expr: f == 5}}, {id: c, type: u1, if: a == 0 or r == 1, valid: {expr: r == 1}}, {id: d, type: u1} => lowered
         ",
     );
-    // An instance that is read asks from its own place.
+    // An instance that is read asks from its own place, where it is read.
     asks(
         "instances: {r: {value: _io.pos}, f: {pos: 5, type: u1, valid: {expr: r > 0}}, g: {pos: 7, type: u1, valid: {expr: r > 0}}}",
         "
-        {id: a, type: u1}, {id: b, type: u1, if: (a == 1 and f == 5) or (a == 0 and g == 7)}, {id: d, type: u1} => t/g: UNSETTLED
-        {id: a, type: u1}, {id: b, type: u1, if: (a == 1 and f == 5) or r == 1}, {id: d, type: u1} => t/b: UNSETTLED
+        {id: a, type: u1}, {id: b, type: u1, if: (a == 1 and f == 5) or (a == 0 and g == 7)}, {id: d, type: u1} => lowered
+        {id: a, type: u1}, {id: b, type: u1, if: (a == 1 and f == 5) or r == 1}, {id: d, type: u1} => lowered
         ",
     );
     asks(
         "instances: {r: {value: _io.pos}, g: {pos: r, type: u1}, f: {pos: r, type: u1}}",
-        "{id: a, type: u1}, {id: b, type: u1, if: a == 0 or g == 1, valid: {expr: f == 2}}, {id: d, type: u1} => t/f: UNSETTLED",
+        "{id: a, type: u1}, {id: b, type: u1, if: a == 0 or g == 1, valid: {expr: f == 2}}, {id: d, type: u1} => lowered",
     );
 }
 

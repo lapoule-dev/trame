@@ -128,7 +128,7 @@ impl Lowerer<'_> {
         let (early, needed) = (std::mem::take(&mut scope.early), scope.needed.take());
         let (mut before, mut given) = (Vec::new(), Vec::new());
         for (arg, param) in args.iter().zip(&self.nodes[callee].ty.params) {
-            let around = self.hands(scope, None, narrowed);
+            let around = self.hands(scope, None, (narrowed, true));
             let value = self.argument(scope, (callee, param), arg);
             self.has_handed(scope, around);
             scope.flush(&mut before);
@@ -149,7 +149,8 @@ impl Lowerer<'_> {
             // What a string or bytes that are an argument are asked is
             // worked out as any argument is.
             let of = self.may_wander(&need).then_some((key, place));
-            let around = self.hands(scope, of, narrowed);
+            let now = self.uses_now(callee, &need);
+            let around = self.hands(scope, of, (narrowed, now));
             let of_io = anchor(&need) == "_io";
             let at_last = is_own_at_last(&need);
             let asked = match of_io {
@@ -371,12 +372,14 @@ impl Lowerer<'_> {
             let outer = scope.doubt.replace(None);
             let rested = std::mem::replace(&mut scope.rested, scope.given_back.len());
             let around = self.looking();
+            let read = scope.wanders.known.clone();
             let written = self.written(expr);
             let value = self.handed_out(scope, written);
             self.handed_whole_number(scope, (ty, key), written);
             let beside = self.beside_it(scope, expr);
             let late = self.found_late(around);
             let sure = std::mem::replace(&mut scope.doubt, outer).flatten();
+            scope.wanders.known = read;
             scope.rested = scope.rested.min(rested);
             let ops = std::mem::replace(&mut scope.before, outer_ops);
             let (value, sure) = match (late, sure) {

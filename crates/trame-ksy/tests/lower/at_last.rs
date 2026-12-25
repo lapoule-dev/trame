@@ -92,6 +92,22 @@ fn what_no_plan_says_is_left_unread() {
 }
 
 #[test]
+fn where_a_stream_above_stands_is_not_known_where_a_field_may_not_ask() {
+    unreads(
+        &described(
+            "seq: [{id: g, type: p, size: 6}, {id: b, type: u1}]
+types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and i > 2}], instances: {$}}}",
+        ),
+        "
+        i: {value: _parent._io.pos}, l: {pos: i % 6, type: u1} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for before by a field that may not ask
+        i: {value: j + 1}, j: {value: _parent._io.pos}, l: {pos: j % 6, type: u1} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for before by a field that may not ask
+        i: {value: n}, l: {pos: _parent._io.pos % 6, type: u1} => all read
+        i: {value: n}, l: {io: _root._io, pos: 1, size: _parent._io.pos} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for from another structure once it moved
+        ",
+    );
+}
+
+#[test]
 fn the_place_of_another_stream_that_an_instance_moves_by_then_is_refused() {
     // `far` has an instance with no position, which nothing asks for while
     // its sequence is read: it moves the stream before those written after

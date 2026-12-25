@@ -1213,33 +1213,34 @@ instances: {k: {value: '_io.pos == 3 ? a : b'}}
         r#"01 02 10 20 => {"a":"01","b":"02","x":"11","y":"21"}"#,
     );
     // A number that asks something of such a value is kept in the same way.
+    // `k` itself is asked for by nothing before its turn, once all is read.
     reads(
         &source
             .replace(", {id: rest, size: 2}, {id: last, size: k.to_i}", "")
             .replace('K', "value: _io.pos.to_s"),
-        r#"{id: x, size: m}, {id: y, size: 8}, {id: z, size: m} => 01 'abcdefghijkl' => {"n":1,"x":"61","y":"6263646566676869","z":"6a","far":"65"}"#,
+        r#"{id: x, size: m}, {id: y, size: 8}, {id: z, size: m} => 01 'abcdefghijkl' => {"n":1,"x":"61","y":"6263646566676869","z":"6a","far":"6566"}"#,
     );
 }
 
 #[test]
-fn an_instance_that_is_read_asks_for_one_that_moves_in_any_case() {
-    // Whether `far` is reached or not, what it needs is read: where `k` is
-    // then asked first is not known.
+fn an_instance_that_is_read_asks_for_one_that_moves_where_it_is_read() {
+    // Only where `far` is reached, or by the end, is what it needs read: the
+    // run says where `k` is asked first.
     let source = "
 meta: {id: t, encoding: UTF-8}
 seq: [{id: n, type: u1}, {id: x, size: 1, if: 'n == 1 and far == [101]'}, {id: same, size: 0$}]
 instances: {k: {value: _io.pos.to_s}, far: {pos: 5, size: k.length}}
 ";
-    refuses(
+    places(
         source,
         r#"
-        , if: 'k == "1"'
-            => t/same: instance/that depends on where the stream is, asked for before by a field that may not ask
+        , if: 'k == "1"' => 01 'abcdefg' => 2: t/n 0..1, t/far 5..6, t/x 1..2
+        , if: 'k == "1"' => 02 'abcdefg' => 1: t/n 0..1, t/same 1..1, t/far 5..6
         "#,
     );
     places(
         source,
-        "=> 01 'abcdefg' => 2: t/n 0..1, t/far 5..6, t/x 1..2, t/same 2..2\n=> 02 'abcdefg' => 1: t/n 0..1, t/far 5..6, t/same 1..1",
+        "=> 01 'abcdefg' => 2: t/n 0..1, t/far 5..6, t/x 1..2, t/same 2..2\n=> 02 'abcdefg' => 1: t/n 0..1, t/same 1..1, t/far 5..6",
     );
 }
 

@@ -28,16 +28,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::expr::{BinOp, Expr};
+use crate::expr::Expr;
 use crate::model::InstanceBody;
 use crate::plan::Num;
 use crate::plan::build::{num, set, slot};
 
 use super::once::either;
-use super::paths::{THERE, chain, named_in, of_io};
+use super::paths::{THERE, anchor, named_in, of_io};
+use super::reached::UNSETTLED;
+use super::reached_by::Reached;
 use super::scope::Scope;
 use super::unplaced::MOVED;
-use super::wandering::{ELSEWHERE, is_where, written_with};
+use super::wandering::{ELSEWHERE, is_where};
 use super::{Asked, Lowerer};
 
 /// The member of `_io` that is what `_io.pos` is once everything is read of
@@ -82,7 +84,7 @@ pub(super) enum Asks {
 /// When an instance is first asked for, of those that nothing asks for where
 /// the sequence of their type is read.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum First {
+pub(super) enum First {
     /// Where that sequence ended.
     AtItsEnd,
     /// Once everything is read.
@@ -90,6 +92,8 @@ enum First {
     /// One or the other, as the field that reads the structure says.
     AsRead,
     Unsure,
+    /// It may be from the bytes of another instance, before that.
+    Elsewhere,
 }
 
 /// What each field asks of the structure that it reads, right where that
@@ -198,9 +202,14 @@ impl Lowerer<'_> {
     /// Whether the plan stands elsewhere than what is being written says that
     /// the stream of the type does.
     pub(super) fn is_once_all_is_read(&mut self, scope: &Scope) -> bool {
-        self.is_after(scope)
-            && !self.ends_the_stream(scope, scope.ty, false)
-            && self.first_asked_for(scope, false).1 != First::AtItsEnd
+        Self::is_after(scope) && scope.ahead && {
+            let ends = self.ends_the_stream(scope, scope.ty, false);
+            let (_, when) = self.first_asked_for(scope, (ends, false));
+            match ends {
+                true => when == First::Elsewhere,
+                false => when != First::AtItsEnd,
+            }
+        }
     }
 
     /// The same for the stream of a structure above, that the type does not
@@ -210,6 +219,7 @@ impl Lowerer<'_> {
         scope: &mut Scope,
         asked: &Expr,
     ) -> Option<Num> {
+        scope.wanders.above = true;
         let mut last = asked.clone();
         last.put(&|part| match part {
             Expr::Member(of, name) if is_where(of, name) => {
@@ -236,10 +246,26 @@ impl Lowerer<'_> {
         first: impl FnOnce(&mut Self, &mut Scope) -> Num,
         last: impl FnOnce(&mut Self, &mut Scope) -> Num,
     ) -> Option<Num> {
-        if !self.is_after(scope) || self.ends_the_stream(scope, scope.ty, above) {
+        // A stream above stands still while the plan is at that place.
+        if !(Self::is_after(scope) && (above || scope.ahead)) {
             return None;
         }
-        let (index, when) = self.first_asked_for(scope, above);
+        if above {
+            // One that was asked for while the sequence was read is where the
+            // stream was then: it stood still.
+            match self.asked_in_sequence(scope) {
+                Some(true) => return None,
+                Some(false) => return Some(self.bad(scope, UNSETTLED)),
+                None if self.may_be_there(scope) => return Some(self.bad(scope, ELSEWHERE)),
+                None => {}
+            }
+        }
+        if self.ends_the_stream(scope, scope.ty, above) {
+            // It is the same place, unless the stream was elsewhere.
+            let (_, when) = self.first_asked_for(scope, (true, above));
+            return (when == First::Elsewhere).then(|| self.bad(scope, ELSEWHERE));
+        }
+        let (index, when) = self.first_asked_for(scope, (above, above));
         if when == First::AtItsEnd {
             return None;
         }
@@ -248,7 +274,7 @@ impl Lowerer<'_> {
             return None;
         }
         Some(match when {
-            First::AtItsEnd | First::Unsure => self.bad(scope, ELSEWHERE),
+            First::AtItsEnd | First::Unsure | First::Elsewhere => self.bad(scope, ELSEWHERE),
             First::AtLast => last(self, scope),
             First::AsRead => {
                 let id = &self.nodes[scope.ty].ty.instances[index].id;
@@ -277,16 +303,30 @@ impl Lowerer<'_> {
         let mut instances = self.nodes[callee].ty.instances.iter();
         let index = instances.position(|one| one.id == id)?;
         let reader = (scope.ty, scope.place());
-        let (first, steps) = self.first_of_all(callee, index, above, &[reader]);
+        let (first, steps) = self.first_of_all(callee, index, (above, above), &[reader]);
         self.spend(&scope.at, steps);
         Some(num(i64::from(first == First::AtItsEnd)))
     }
 
     /// Whether what is being written is said by an instance of the type
-    /// that is read once the sequence is, before the plan goes to its place.
-    fn is_after(&self, scope: &Scope) -> bool {
+    /// that is read once the sequence is.
+    fn is_after(scope: &Scope) -> bool {
         let own = scope.home.is_none() && scope.again.is_none();
-        own && scope.is_over() && scope.reading.is_some() && scope.ahead
+        own && scope.is_over() && scope.reading.is_some()
+    }
+
+    /// Whether the plan is at the place of an instance that is read in a
+    /// stream above, which may be the one that is asked about.
+    fn may_be_there(&self, scope: &Scope) -> bool {
+        let this = self.nodes[scope.ty].ty;
+        let instance = scope.reading.filter(|_| scope.stream.is_some());
+        let instance = instance.map(|place| &this.instances[place - this.seq.len()].body);
+        match instance {
+            Some(InstanceBody::Read { io: Some(io), .. }) => {
+                matches!(anchor(io), "_parent" | "_root")
+            }
+            _ => false,
+        }
     }
 
     /// What `_io.pos` or `_io.eof` is in the type being written once
@@ -350,9 +390,22 @@ impl Lowerer<'_> {
         there
     }
 
+    /// Whether a computed instance that is being worked out was asked for
+    /// while the sequence was read, and whether that was whatever the file
+    /// says.
+    fn asked_in_sequence(&self, scope: &Scope) -> Option<bool> {
+        let instances = &self.nodes[scope.ty].ty.instances;
+        let named = |id: &String| instances.iter().position(|one| one.id == *id);
+        let before = scope.expanding.iter().filter_map(named);
+        let before = before.filter_map(|index| scope.wanders.in_sequence.get(&index));
+        before.copied().reduce(|one, other| one || other)
+    }
+
     /// The instance that is being worked out, and when it is first asked for:
-    /// with `above`, by whatever reads the type, in its own stream or not.
-    fn first_asked_for(&mut self, scope: &Scope, above: bool) -> (usize, First) {
+    /// with `above`, by whatever reads the type, in its own stream or not,
+    /// and with `still`, for a stream that is not moved by what the type
+    /// reads.
+    fn first_asked_for(&mut self, scope: &Scope, (above, still): (bool, bool)) -> (usize, First) {
         let this = self.nodes[scope.ty].ty;
         let named = |id: &String| this.instances.iter().position(|one| one.id == *id);
         let read = scope.reading.map(|place| place - this.seq.len());
@@ -361,7 +414,7 @@ impl Lowerer<'_> {
             return (0, First::Unsure);
         };
         let readers = self.readers_of(scope.ty, above);
-        let (first, steps) = self.first_of_all(scope.ty, index, above, &readers);
+        let (first, steps) = self.first_of_all(scope.ty, index, (above, still), &readers);
         self.spend(&scope.at, steps);
         (index, first)
     }
@@ -372,32 +425,55 @@ impl Lowerer<'_> {
         &self,
         ty: usize,
         index: usize,
-        above: bool,
+        (above, still): (bool, bool),
         readers: &[(usize, usize)],
     ) -> (First, usize) {
         let mut steps = 1;
+        let inside = self.asked_inside(ty, index, &mut steps);
         let asked = |this: &Self, value: &Expr, steps: &mut usize| {
-            let (found, _) = this.reached_by(ty, value, steps);
-            found.get(&index).copied()
+            let (found, _) = this.reached_by(ty, value, (index, &inside), steps);
+            let how = found.get(&index)?;
+            Some(Reached {
+                here: how.here || still,
+                ..*how
+            })
         };
         let first = self.agreed((ty, above), readers, &asked, THROUGH, &mut steps);
         (first, steps)
     }
 
+    /// Whether an instance of a type is asked for once the structure is read
+    /// and before everything is, whatever reads it, and how much was gone
+    /// through.
+    pub(super) fn is_asked_at_its_end(&self, ty: usize, index: usize) -> (bool, usize) {
+        let (first, steps) = self.asked_outside(ty, index);
+        (first == First::AtItsEnd, steps)
+    }
+
+    /// When the fields that read a type ask for an instance of it: once
+    /// everything is read where none does.
+    pub(super) fn asked_outside(&self, ty: usize, index: usize) -> (First, usize) {
+        let readers = self.readers_of(ty, true);
+        match readers.is_empty() {
+            // Nothing asks the first type of all for anything.
+            true => (First::AtLast, 1),
+            false => self.first_of_all(ty, index, (true, false), &readers),
+        }
+    }
+
     /// What the fields that read a type agree on. `asked` says whether a
-    /// value of the type asks for what is looked for, and then whether it
-    /// does whatever the file says.
+    /// value of the type asks for what is looked for, and then how.
     fn agreed(
         &self,
         (ty, above): (usize, bool),
         readers: &[(usize, usize)],
-        asked: &dyn Fn(&Self, &Expr, &mut usize) -> Option<bool>,
+        asked: &dyn Fn(&Self, &Expr, &mut usize) -> Option<Reached>,
         through: usize,
         steps: &mut usize,
     ) -> First {
         let mut agreed = None;
         for reader in readers {
-            let mut first = First::AtLast;
+            let (mut first, mut moved) = (First::AtLast, false);
             let of_field = self.at_last.known.get(reader).into_iter().flatten();
             for ((_, value), asks) in of_field.filter(|((of, _), _)| *of == ty) {
                 *steps += 1;
@@ -405,7 +481,7 @@ impl Lowerer<'_> {
                 if *steps > self.left {
                     return First::Unsure;
                 }
-                let Some(sure) = asked(self, value, steps) else {
+                let Some(how) = asked(self, value, steps) else {
                     continue;
                 };
                 let one = match asks {
@@ -419,15 +495,18 @@ impl Lowerer<'_> {
                         }
                     }
                 };
+                moved |= !how.here && one != First::AtLast;
                 first = match (one, first) {
-                    (First::AtItsEnd, _) if sure => First::AtItsEnd,
                     (_, First::AtItsEnd) => First::AtItsEnd,
+                    _ if moved => First::Elsewhere,
+                    (First::AtItsEnd, _) if how.sure => First::AtItsEnd,
                     (First::AtLast, first) => first,
                     _ => First::Unsure,
                 };
             }
             agreed = Some(match agreed {
-                Some(First::Unsure) => First::Unsure,
+                Some(known @ (First::Unsure | First::Elsewhere)) => known,
+                _ if first == First::Elsewhere => first,
                 Some(known) if known != first && first != First::Unsure => First::AsRead,
                 _ => first,
             });
@@ -448,76 +527,16 @@ impl Lowerer<'_> {
             return First::Unsure;
         };
         let readers = self.readers_of(ty, above);
-        let asked = |_: &Self, value: &Expr, _: &mut usize| (value == given).then_some(true);
+        let asked =
+            |_: &Self, value: &Expr, _: &mut usize| (value == given).then_some(Reached::SURELY);
         self.agreed((ty, above), &readers, &asked, through, steps)
-    }
-
-    /// The instances of its type that working a value out asks for, each
-    /// with whether it does whatever the file says, and the streams of
-    /// structures above that these and the value say the place of, each by
-    /// the names that lead to its structure. Counts what it goes through.
-    fn reached_by(
-        &self,
-        ty: usize,
-        value: &Expr,
-        steps: &mut usize,
-    ) -> (BTreeMap<usize, bool>, BTreeSet<Vec<String>>) {
-        let this = self.nodes[ty].ty;
-        let (mut found, mut above) = (BTreeMap::new(), BTreeSet::new());
-        let mut left = vec![(value, true)];
-        while let Some((expr, sure)) = left.pop() {
-            *steps += 1;
-            match expr {
-                Expr::Member(of, name) if is_where(of, name) => {
-                    if let Some([names @ .., _]) = chain(of).as_deref()
-                        && !names.is_empty()
-                        && names
-                            .iter()
-                            .all(|name| matches!(*name, "_parent" | "_root"))
-                    {
-                        above.insert(names.iter().map(|name| name.to_string()).collect());
-                    }
-                }
-                Expr::Name(name) => {
-                    let Some(index) = self.instance_named(ty, name) else {
-                        continue;
-                    };
-                    if found.get(&index).is_some_and(|known| *known || !sure) {
-                        continue;
-                    }
-                    found.insert(index, sure);
-                    let one = &this.instances[index];
-                    let (cond, first) = match &one.body {
-                        InstanceBody::Value { value, cond, .. } => (cond, vec![value]),
-                        InstanceBody::Read { pos, io, attr } => {
-                            (&attr.cond, pos.iter().chain(io).collect())
-                        }
-                    };
-                    for (part, _) in written_with(one) {
-                        let is = |one: &Expr| std::ptr::eq(one, part);
-                        let sure = match cond {
-                            Some(cond) => is(cond),
-                            None => first.iter().any(|one| is(one)),
-                        };
-                        left.push((part, sure && found[&index]));
-                    }
-                }
-                Expr::Binary(BinOp::And | BinOp::Or, one, other) => {
-                    left.extend([(&**one, sure), (other, false)]);
-                }
-                Expr::Ternary(cond, one, other) => {
-                    left.extend([(&**cond, sure), (one, false), (other, false)]);
-                }
-                _ => left.extend(expr.parts().into_iter().map(|part| (part, sure))),
-            }
-        }
-        (found, above)
     }
 
     /// The streams of structures above a type that a value it gives back says
     /// the place of, as its own expressions do.
     pub(super) fn places_above(&self, ty: usize, value: &Expr) -> BTreeSet<Vec<String>> {
-        self.reached_by(ty, value, &mut 0).1
+        let none = (0, &BTreeSet::new());
+        self.reached_by(ty, value, none, &mut 0).1
     }
 
     /// The same names from the structure that reads the one they start from:

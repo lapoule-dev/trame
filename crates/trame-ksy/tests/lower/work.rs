@@ -503,9 +503,9 @@ fn a_value_is_written_out_where_keeping_it_would_be_another_number() {
         , {id: x, type: u1, valid: {expr: own == 130}}], instances: {own: {value: 'HEAVY(x)'}} => 0002 => 2: t/n 0..1, t/x 1..2
         => 0206 => 2: t/n 0..1, t/x 1..2
         => 0201 => no match
-        # One that depends on where the stream is, named where an instance is
-        # read: it is worked out there, not before.
-        ], instances: {p: {value: 'HEAVY(_io.pos)'}, at: {pos: 6, size: p}} => 00 => 1: t/n 0..1, t/at 6..136
+        # One that depends on where the stream is, named by the bytes of an
+        # instance: it is asked for in its turn, before the plan goes there.
+        ], instances: {p: {value: 'HEAVY(_io.pos)'}, at: {pos: 6, size: p}} => 00 => 1: t/n 0..1, t/at 6..71
         # One that divides by what may be zero is worked out only where it is
         # used: a file in which the field is not read matches.
         , {id: x, size: d, if: n != 0}], instances: {d: {value: 'HEAVY(6 / n)'}} => 00 => 1: t/n 0..1

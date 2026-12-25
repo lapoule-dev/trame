@@ -42,7 +42,7 @@ use super::fields::nothing;
 use super::paths::there;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
-use super::{Aside, Instances, Lowered, Lowerer, MAX_TRY, Source, Worth, settled};
+use super::{Aside, Chosen, Instances, Lowered, Lowerer, MAX_TRY, Source, Worth, settled};
 
 impl<'a> Computes<'a> for Lowerer<'a> {
     fn ty(&self, ty: usize) -> &'a Type {
@@ -120,7 +120,7 @@ impl Known<'_> {
 /// that is not enough.
 pub(super) fn recorded(
     source: Source,
-    read: &Instances,
+    chosen: &Chosen,
     (lowered, aside): (Lowered, Aside),
 ) -> (Lowered, Aside) {
     let rules: Vec<&Rule> = lowered.plan.rules.iter().collect();
@@ -132,11 +132,11 @@ pub(super) fn recorded(
             without: std::mem::take(&mut without),
             ..Known::default()
         };
-        let Ok(mut lowerer) = settled(source, read, &mut { MAX_TRY }, known) else {
+        let Ok((mut lowerer, spoilt)) = settled(source, chosen, &mut { MAX_TRY }, known) else {
             break;
         };
         if lowerer.worths.fit() {
-            return lowerer.finish().unwrap_or((lowered, aside));
+            return lowerer.finish(spoilt).unwrap_or((lowered, aside));
         }
         without = lowerer.worths_too_many();
     }

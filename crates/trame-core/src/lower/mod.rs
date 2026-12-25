@@ -315,6 +315,7 @@ mod arrays;
 mod at_last;
 mod awaited;
 mod bits;
+mod by_run;
 mod bytes;
 mod carried;
 mod cases;
@@ -338,11 +339,13 @@ mod functions;
 mod given;
 mod handed_arrays;
 mod holders;
+mod in_turn;
 mod index_of;
 mod instances;
 mod items;
 mod keys;
 mod later;
+mod left_first;
 mod left_out;
 mod lists;
 mod lists_compared;
@@ -360,6 +363,7 @@ mod parents;
 mod paths;
 mod process;
 mod reached;
+mod reached_by;
 mod refusals;
 mod roots;
 mod rules;
@@ -705,7 +709,7 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
         *work = work.saturating_sub(steps);
         return Ok(lowered);
     }
-    let mut read = Instances::new();
+    let mut chosen = Chosen::default();
     // The instances that are left out, each with what was refused when it
     // was added alone to those that are read.
     let mut out: BTreeMap<(usize, usize), Vec<Unsupported>> = BTreeMap::new();
@@ -719,9 +723,9 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
         written.as_ref().map(Rewritten::source)
     };
     let mut now = source;
-    let first = settle(now, &read, work).or_else(|refused| {
+    let first = settle(now, &chosen, work).or_else(|refused| {
         now = written_out(&refused).ok_or_else(|| refused.clone())?;
-        settle(now, &read, work).map_err(|_| refused)
+        settle(now, &chosen, work).map_err(|_| refused)
     });
     let (mut lowered, mut aside) = first?;
     // Each instance is kept or left out once. One that is kept may bring
@@ -729,29 +733,38 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // together, and by halves where that fails.
     loop {
         let untried = |one: &&(usize, usize)| !out.contains_key(*one);
-        let left: Vec<_> = aside.keys().filter(untried).copied().collect();
+        let left: Vec<_> = aside.names.keys().filter(untried).copied().collect();
+        if left.is_empty() && !aside.spoilt.is_empty() {
+            // Everything is tried again without them, but for what is known
+            // not to be read.
+            chosen.read.clear();
+            chosen.barred.append(&mut aside.spoilt);
+            (lowered, aside) = settle(now, &chosen, work)?;
+            continue;
+        }
         if left.is_empty() {
-            (lowered, aside) = worth::recorded(now, &read, (lowered, aside));
+            (lowered, aside) = worth::recorded(now, &chosen, (lowered, aside));
             // What is left unread, sorted by name, each with its refusals.
             let why = |(one, name)| (name, out.remove(&one).unwrap_or_default());
-            let mut unread: Vec<(String, Vec<Unsupported>)> = aside.into_iter().map(why).collect();
+            let names = aside.names.into_iter();
+            let mut unread: Vec<(String, Vec<Unsupported>)> = names.map(why).collect();
             unread.sort();
             (lowered.unread, lowered.why_unread) = unread.into_iter().unzip();
             return Ok(lowered);
         }
         let mut groups = vec![&left[..]];
         while let Some(group) = groups.pop() {
-            let mut more = read.clone();
-            more.extend(group);
+            let mut more = chosen.clone();
+            more.read.extend(group);
             match settle(now, &more, work) {
-                Ok(found) => ((lowered, aside), read) = (found, more),
+                Ok(found) => ((lowered, aside), chosen) = (found, more),
                 Err(refused) if group.len() == 1 => {
                     let other = written_out(&refused);
                     let found =
                         other.and_then(|other| Some((other, settle(other, &more, work).ok()?)));
                     match found {
                         Some((other, found)) => {
-                            (now, (lowered, aside), read) = (other, found, more)
+                            (now, (lowered, aside), chosen) = (other, found, more)
                         }
                         None => drop(out.insert(group[0], refused)),
                     }
@@ -795,16 +808,35 @@ fn reading_all(source: Source) -> Option<Lowerer> {
 /// The plan of these rules, when it leaves nothing out.
 fn whole(mut lowerer: Lowerer) -> Option<Lowered> {
     lowerer.look_over();
-    let (lowered, aside) = lowerer.finish().ok()?;
-    aside.is_empty().then_some(lowered)
+    let spoilt = lowerer.spoilt();
+    if lowerer.is_stopped() {
+        return None;
+    }
+    let (lowered, aside) = lowerer.finish(spoilt).ok()?;
+    let all = aside.names.is_empty() && aside.spoilt.is_empty();
+    all.then_some(lowered)
 }
 
 /// Instances, each as a type and its place among the instances of the type.
 type Instances = BTreeSet<(usize, usize)>;
 
-/// The instances that a plan leaves aside, each with its name:
-/// `type/instance`.
-type Aside = BTreeMap<(usize, usize), String>;
+/// What a try is asked for.
+#[derive(Clone, Default)]
+struct Chosen {
+    /// The instances that it reads beside those that expressions need.
+    read: Instances,
+    /// Those that it does not read once everything is.
+    barred: Instances,
+}
+
+/// The instances that a plan leaves aside.
+struct Aside {
+    /// Each with its name: `type/instance`.
+    names: BTreeMap<(usize, usize), String>,
+    /// Those that it does not, and that are not where it reads them when one
+    /// that it does is left out for good.
+    spoilt: Instances,
+}
 
 /// The plan that reads these instances and those that expressions need, with
 /// the instances it leaves aside. Its `unread` is empty: [`lower`] writes it
@@ -814,20 +846,22 @@ type Aside = BTreeMap<(usize, usize), String>;
 /// `work` when that is less, and `work` is left with as many fewer.
 fn settle(
     source: Source,
-    read: &Instances,
+    chosen: &Chosen,
     work: &mut usize,
 ) -> Result<(Lowered, Aside), Vec<Unsupported>> {
-    settled(source, read, work, worth::Known::default())?.finish()
+    let (lowerer, spoilt) = settled(source, chosen, work, worth::Known::default())?;
+    lowerer.finish(spoilt)
 }
 
-/// The same, before it is known whether something is refused. The plan
-/// records the numbers that these say.
+/// The same, before it is known whether something is refused, with the
+/// instances that are spoilt ([`Aside`]). The plan records the numbers that
+/// these say.
 fn settled<'a>(
     source: Source<'a>,
-    read: &Instances,
+    chosen: &Chosen,
     work: &mut usize,
     worths: worth::Known<'a>,
-) -> Result<Lowerer<'a>, Vec<Unsupported>> {
+) -> Result<(Lowerer<'a>, Instances), Vec<Unsupported>> {
     let granted = MAX_TRY.min(*work);
     if granted == 0 {
         let at = source.library.roots.first().map_or("", |root| &root.id);
@@ -839,7 +873,7 @@ fn settled<'a>(
         return Err(vec![unsupported("", "library/no description")]);
     };
     lowerer.left = granted;
-    let mut settled = lowerer.passes(root, read);
+    let mut settled = lowerer.passes(root, chosen);
     // What is refused may be lifted by writing the elements of some arrays
     // down: all is then learnt again, with those written down. Each time adds
     // one array at least, within the steps of the try.
@@ -851,14 +885,15 @@ fn settled<'a>(
         lowerer = Lowerer::new(source);
         (lowerer.left, lowerer.worths) = (left, worths);
         lowerer.write_down(arrays);
-        settled = lowerer.passes(root, read);
+        settled = lowerer.passes(root, chosen);
     }
+    let spoilt = lowerer.spoilt();
     *work -= granted - lowerer.left;
     if let Some(at) = &lowerer.stopped {
         return Err(vec![out_of_work(at, granted)]);
     }
     if settled {
-        return Ok(lowerer);
+        return Ok((lowerer, spoilt));
     }
     let at = &lowerer.nodes[root].path;
     Err(vec![unsupported(at, "type/values that do not settle")])
@@ -969,6 +1004,8 @@ struct Lowerer<'a> {
     /// The instances that depend on where a stream is, and what asks for
     /// them from another structure.
     wandering: wandering::Wandering,
+    /// The instances that are read when the run first asks for them.
+    by_run: by_run::ByRun,
     /// What fields ask of the structures they read, right where these end.
     at_last: at_last::AtLast,
     /// Types that hand a structure, or several, to a function.
@@ -1000,6 +1037,8 @@ struct Lowerer<'a> {
     refused: BTreeSet<Unsupported>,
     /// Instances that are not read.
     aside: Instances,
+    /// What is known of those that are read once everything is.
+    late: left_first::Late,
     /// The rules that read an element again: see [`ReadAgain`].
     again: BTreeSet<ReadAgain>,
     /// How many casts were written that may be no match.
@@ -1103,6 +1142,7 @@ impl<'a> Lowerer<'a> {
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
             wandering,
+            by_run: by_run::ByRun::new(),
             at_last: at_last::AtLast::default(),
             hand: BTreeSet::new(),
             changed: false,
@@ -1119,6 +1159,7 @@ impl<'a> Lowerer<'a> {
             enum_ids: HashMap::new(),
             refused: BTreeSet::new(),
             aside: Instances::new(),
+            late: left_first::Late::default(),
             again: BTreeSet::new(),
             casts: 0,
             texts: text::Texts::default(),
@@ -1148,8 +1189,9 @@ impl<'a> Lowerer<'a> {
 
     /// Writes every rule, with these instances, until nothing more is asked
     /// for. Says whether it came to that.
-    fn passes(&mut self, root: usize, read: &Instances) -> bool {
-        self.wanted.clone_from(read);
+    fn passes(&mut self, root: usize, chosen: &Chosen) -> bool {
+        self.wanted.clone_from(&chosen.read);
+        self.late.barred.clone_from(&chosen.barred);
         let settled = (0..PASSES).any(|_| self.pass(root) || self.is_stopped());
         if settled && !self.is_stopped() {
             self.look_over();
@@ -1249,7 +1291,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn finish(self) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+    fn finish(self, spoilt: Instances) -> Result<(Lowered, Aside), Vec<Unsupported>> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }
@@ -1264,7 +1306,8 @@ impl<'a> Lowerer<'a> {
             let node: &Node = &self.nodes[ty];
             format!("{}/{}", node.path, node.ty.instances[index].id)
         };
-        let aside = self.aside.iter().map(|one| (*one, named(one))).collect();
+        let names = self.aside.iter().map(|one| (*one, named(one))).collect();
+        let aside = Aside { names, spoilt };
         let lowered = Lowered {
             plan,
             fields: self.shapes,

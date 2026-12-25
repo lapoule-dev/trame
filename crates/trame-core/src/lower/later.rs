@@ -85,6 +85,7 @@ use super::fields::nothing;
 use super::paths::{THERE, there};
 use super::refusals::{LATER_INSIDE, SO_FAR};
 use super::scope::Scope;
+use super::wandering::ELSEWHERE;
 use super::{Key, Lowerer, ReadAgain, unsupported};
 
 /// What a rule is handed to know that it is read for the values it gives
@@ -716,6 +717,11 @@ impl Lowerer<'_> {
         if let Some(construct) = self.not_read_for(ty, value) {
             return (self.bad(scope, construct), num(1));
         }
+        // It is as nothing asked for it before the end, and not as it is for
+        // who does from elsewhere.
+        if scope.wanders.is_from_bytes() && self.may_wander(value) {
+            return (self.bad(scope, ELSEWHERE), num(1));
+        }
         let alone = self.need(scope, Expr::Name(FOR_VALUES.into()));
         let known = self.late_slot(scope, value);
         // The run ahead works the value out as this rule asks for it: it
@@ -765,7 +771,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether a rule uses a value it asks for where its sequence is read.
-    fn uses_now(&self, callee: usize, need: &Expr) -> bool {
+    pub(super) fn uses_now(&self, callee: usize, need: &Expr) -> bool {
         self.later.eager.contains(&(callee, need.to_string()))
     }
 
