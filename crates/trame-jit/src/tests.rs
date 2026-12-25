@@ -31,6 +31,7 @@ mod made;
 mod numbers;
 mod opaque;
 mod outside;
+mod pack;
 mod room;
 mod same;
 mod side_by_side;

@@ -49,7 +49,7 @@ impl Drop for Dir {
     }
 }
 
-fn counts(compiled: u64, taken: u64, damaged: u64, unsaved: u64) -> Counts {
+pub(super) fn counts(compiled: u64, taken: u64, damaged: u64, unsaved: u64) -> Counts {
     Counts {
         compiled,
         taken,

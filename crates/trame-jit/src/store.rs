@@ -101,21 +101,27 @@ pub(crate) struct Loose {
     pub tables: Vec<u8>,
 }
 
+/// The name of the entry of the unit `key`, whose code was made by the
+/// [`Maker`] of this hash.
+pub(crate) fn entry_name(maker: &Hash, key: &Hash) -> Hash {
+    Hash::of(&[&maker.bytes()[..], key.bytes()].concat())
+}
+
 /// Adds a length and that many bytes.
-fn chunk(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(bytes);
 }
 
 /// Takes `len` bytes off the front of `rest`.
-fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
     let (taken, after) = rest.split_at_checked(len)?;
     *rest = after;
     Some(taken)
 }
 
 /// Takes what [`chunk`] wrote off the front of `rest`.
-fn take_chunk<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn take_chunk<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let len = u64::from_le_bytes(take(rest, 8)?.try_into().ok()?);
     take(rest, usize::try_from(len).ok()?)
 }
@@ -184,7 +190,7 @@ impl Store {
 
     /// The name of the entry of the unit `key`.
     pub fn name(&self, key: &Hash) -> Hash {
-        Hash::of(&[&self.maker.bytes()[..], key.bytes()].concat())
+        entry_name(&self.maker, key)
     }
 
     pub fn path(&self, key: &Hash) -> PathBuf {

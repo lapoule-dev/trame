@@ -23,6 +23,7 @@ use std::io::Cursor;
 
 use base64::Engine;
 use trame_core::plan::{Plan, Span, known, run};
+use trame_jit::pack::Packing;
 use trame_jit::{Program, Units, ir};
 
 mod inputs;
@@ -67,6 +68,17 @@ fn jpeg_by_hand(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+/// The program that a plan is from a pack: made for any processor of this
+/// kind, where compiled code is made for this one.
+fn packed(plan: &Plan) -> Program {
+    let packing = Packing::new().unwrap();
+    packing.add(plan).unwrap();
+    let units = Units::new().with_pack(packing.bytes().leak());
+    let program = units.compile(plan).unwrap();
+    assert_eq!(units.counts().compiled, 0);
+    program
+}
+
 /// Opens a table with the two engines of this repository, after checking
 /// that they give the same answer and that it is a match.
 fn opened<'a>(timer: &'a Timer, title: &str, plan: &Plan, input: &'a [u8]) -> Table<'a> {
@@ -85,6 +97,10 @@ fn opened<'a>(timer: &'a Timer, title: &str, plan: &Plan, input: &'a [u8]) -> Ta
     let mut spans: Vec<Span> = Vec::with_capacity(reference.spans.len());
     let mut streams = Vec::new();
     table.row("**trame, compiled**", "delimits", move || {
+        program.run_into(input, &mut spans, &mut streams).unwrap()
+    });
+    let (program, mut spans, mut streams) = (packed(plan), Vec::new(), Vec::new());
+    table.row("trame, compiled, from a pack", "delimits", move || {
         program.run_into(input, &mut spans, &mut streams).unwrap()
     });
     let plan = plan.clone();
