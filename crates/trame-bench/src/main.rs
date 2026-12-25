@@ -7,6 +7,7 @@
 //! corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
 //! corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
 //! corpus make MANIFEST STORE DESCRIPTIONS
+//! corpus each MANIFEST STORE DESCRIPTIONS
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -31,6 +32,10 @@
 //! bytes that they had ([`trame_bench::made`]). It ends with 1 when one was
 //! not made, or has other bytes than those that no value says.
 //!
+//! `each` reads each file element by element, in pieces, when the format can
+//! be read so ([`trame_bench::each`]). It ends with 1 when the elements are
+//! not those of the whole file.
+//!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
 //! right; for `read`, both engines read every file and agree, whether or not
@@ -48,6 +53,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use trame_bench::each;
 use trame_bench::made;
 use trame_bench::manifest::{self, Entry};
 use trame_bench::read;
@@ -62,6 +68,7 @@ usage: corpus fetch MANIFEST STORE
        corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
        corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
        corpus make MANIFEST STORE DESCRIPTIONS
+       corpus each MANIFEST STORE DESCRIPTIONS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
@@ -73,6 +80,8 @@ read    reads each file of STORE with the description of its type, found
 write   writes each file back with no change, then with COUNT changes drawn
         from SEED, and reports in Markdown
 make    makes each file again from its values alone, and reports in Markdown
+each    reads each file element by element, as it would come from a network,
+        when its format can be read so, and reports in Markdown
 ";
 
 enum Command {
@@ -86,6 +95,10 @@ enum Command {
         dirs: Vec<PathBuf>,
     },
     Make {
+        store: PathBuf,
+        descriptions: PathBuf,
+    },
+    Each {
         store: PathBuf,
         descriptions: PathBuf,
     },
@@ -128,6 +141,13 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
             };
             (command, manifest)
         }
+        ("each", [manifest, store, descriptions]) => {
+            let command = Command::Each {
+                store: store.into(),
+                descriptions: descriptions.into(),
+            };
+            (command, manifest)
+        }
         ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
         ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
         ("list", [manifest]) => (Command::List, manifest),
@@ -159,9 +179,11 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
             Err(error) => failed(&error),
         },
         // Not of one file at a time: see `report`.
-        Command::List | Command::Read { .. } | Command::Make { .. } | Command::Write { .. } => {
-            (None, true)
-        }
+        Command::List
+        | Command::Read { .. }
+        | Command::Make { .. }
+        | Command::Each { .. }
+        | Command::Write { .. } => (None, true),
     }
 }
 
@@ -251,6 +273,15 @@ fn main() -> ExitCode {
             let all = made::corpus(&entries, store, descriptions);
             let right = all.values().all(|tally| tally.not_whole.is_empty());
             let told = out.write_all(made::render(&all).as_bytes());
+            told.map(|()| right)
+        }
+        Command::Each {
+            store,
+            descriptions,
+        } => {
+            let all = each::corpus(&entries, store, descriptions);
+            let right = all.values().all(|tally| tally.other.is_empty());
+            let told = out.write_all(each::render(&all).as_bytes());
             told.map(|()| right)
         }
         Command::Write {
