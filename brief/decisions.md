@@ -55,3 +55,5 @@ gives no other date.
 | No test rests on how fast the code runs: that depends on the machine (2026-12-24) | point 113 |
 | The known formats are in one graph under any array of bytes, computed from their descriptions (2026-12-24) | `brief/formats.md` |
 | A file that a format reads is read by all that is above it in the graph, and what a description checks at a position is followed (2026-12-24) | `brief/formats.md` |
+| Kaitai is finished first, with floats, when a plan is compiled, the README and the demonstration on Parquet; the rest waits for January 2027 (2026-12-25) | 11.3 |
+| A format that is known always runs compiled, and its compiled code is packaged in the app (2026-12-25) | 5.8 |
