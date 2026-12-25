@@ -57,7 +57,7 @@ use super::{Lowerer, Rewritten, Source};
 
 /// How many parts of expressions may be looked at, all together: a value
 /// made of others that are made of others grows with each.
-const MAX_PARTS: usize = 1 << 16;
+pub(super) const MAX_PARTS: usize = 1 << 16;
 
 /// Who asks for a value: a type, and the field of its sequence that does.
 /// Nothing for an instance.
@@ -158,7 +158,7 @@ fn asks_a_member(expr: &Expr) -> bool {
 }
 
 /// Takes one from what is left. Nothing when nothing is.
-fn take(left: &mut usize) -> Option<()> {
+pub(super) fn take(left: &mut usize) -> Option<()> {
     *left = left.checked_sub(1)?;
     Some(())
 }

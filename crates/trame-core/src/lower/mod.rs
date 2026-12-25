@@ -376,6 +376,7 @@ mod sizes;
 mod skipped;
 pub mod stored;
 mod streams;
+mod streams_around;
 mod strings;
 mod structures;
 mod text;
@@ -705,6 +706,8 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // More is known of a parameter that is no longer of any type.
     let written = handed.as_ref().and_then(|_| simpler(source));
     let source = written.as_ref().map_or(source, Rewritten::source);
+    let named = streams_around::named_from_within(source);
+    let source = named.as_ref().map_or(source, Rewritten::source);
     if let Some((lowered, steps)) = at_once(source) {
         *work = work.saturating_sub(steps);
         return Ok(lowered);

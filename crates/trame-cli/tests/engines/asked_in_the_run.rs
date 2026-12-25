@@ -153,3 +153,54 @@ fn a_type_of_either_byte_order_reads_it_in_the_one_it_has() {
         "#,
     );
 }
+
+#[test]
+fn the_size_of_a_type_asks_before_what_it_is_handed() {
+    // Its bytes are found first, and what it is handed is worked out past
+    // them: what both ask for is what it is where the bytes start.
+    reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: w + 1}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: w * 2}, {id: y, size: w}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"y":"04","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: v}], instances: {w: {value: _io.pos}, v: {value: w + 1}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1,"v":2}
+        seq: [{id: n, type: u1}, {id: z, type: pa(v), size: w + 1}], instances: {w: {value: _io.pos}, v: {value: w}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1,"v":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(v), size: w + 1}], instances: {w: {value: _io.pos}, v: {value: _io.pos - 2}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1,"v":1}
+        seq: [{id: n, type: u1}, {id: z, type: pb, size: w + 1}], instances: {w: {value: _io.pos}}, types: {pb: {seq: [{id: v, size: _parent.w}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: w + 1, if: n == 4}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: w + 1, if: n == 4}, {id: y, size: w}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"y":"04","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(w), size: w + 1, if: n == 5}, {id: y, size: w}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"y":"02","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pc(w), size: w + 1, repeat: expr, repeat-expr: 2}], instances: {w: {value: _io.pos}}, types: {pc: {params: [{id: p, type: u4}], seq: [{id: v, type: u1, if: p == 2}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":[{},{}],"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pc(w), size: 2, repeat: expr, repeat-expr: w}], instances: {w: {value: _io.pos}}, types: {pc: {params: [{id: p, type: u4}], seq: [{id: v, type: u1, if: p == 2}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":[{}],"w":1}
+        seq: [{id: n, type: u1}, {id: z, size: w + 1, type: {switch-on: n, cases: {4: pa(w), 5: pc(w)}}}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}, pc: {params: [{id: p, type: u4}], seq: [{id: v, type: u1, if: p == 2}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k}], instances: {k: {pos: _io.pos, type: u1}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"0203"},"k":2}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k + 1}, {id: y, size: k}], instances: {k: {pos: _io.pos, type: u1}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"0203"},"y":"0506","k":2}
+        seq: [{id: n, type: u1}, {id: z, type: pa(_io.pos - 2), size: w + 1}], instances: {w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: u4}], seq: [{id: v, size: p}]}} => 04 02 03 04 05 06 07 08 => {"n":4,"z":{"v":"02"},"w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pb, size: k + 1, if: n < 5}, {id: x, type: u1}], instances: {v: {value: _io.pos % 3 + 1}, k: {pos: _io.pos + 1, type: u1}}, types: {pb: {seq: [{id: q, type: u1, if: _parent.v > 1}]}} => 04 02 02 03 01 01 04 => {"n":4,"z":{"q":2},"x":1,"v":2,"k":2}
+        seq: [{id: n, type: u1}, {id: x, type: u1, if: n == 4 and k == 2}, {id: z, type: pb, size: k + 1}], instances: {v: {value: _io.pos % 3 + 1}, k: {pos: _io.pos, type: u1}}, types: {pb: {seq: [{id: q, type: u1, if: _parent.v > 1}]}} => 04 02 02 03 01 01 04 => {"n":4,"x":2,"z":{"q":2},"v":3,"k":2}
+        "#,
+    );
+}
+
+#[test]
+fn the_size_of_a_type_asks_first_for_strings_and_lists_too() {
+    // A string and a list that are worked out, or read, are once as well.
+    reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"61","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length + 1}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"62","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.to_i}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"61","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: "pd(w, k)", size: k.length + w}, {id: y, size: "k.to_i + w"}], instances: {k: {value: _io.pos.to_s}, w: {value: _io.pos}}, types: {pd: {params: [{id: p, type: u4}, {id: q, type: str}], seq: [{id: v, size: "q.length + p - 1"}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"6263","k":"1","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: "pd(w, k)", size: w + 1}, {id: y, size: "k.to_i"}], instances: {k: {value: _io.pos.to_s}, w: {value: _io.pos}}, types: {pd: {params: [{id: p, type: u4}, {id: q, type: str}], seq: [{id: v, size: "q.length + p - 1"}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"626364","k":"3","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: w + 1}, {id: y, size: "k.to_i"}], instances: {k: {value: _io.pos.to_s}, w: {value: k.length}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"62","k":"1","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: w + 1}, {id: y, size: "k.to_i"}], instances: {k: {value: w.to_s}, w: {value: _io.pos}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"62","k":"1","w":1}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length}, {id: y, size: k.length}], instances: {k: {pos: _io.pos, type: str, encoding: ASCII, size: 2}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"0261"},"y":"6263","k":"\u0002a"}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length + 1}, {id: y, size: k.length}], instances: {k: {pos: _io.pos, type: str, encoding: ASCII, size: 2}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"0261"},"y":"6364","k":"\u0002a"}
+        seq: [{id: n, type: u1}, {id: z, type: pb(l), size: "l[0] + 1"}, {id: y, size: "l[1]"}], instances: {l: {value: "[_io.pos, _io.pos + 1]"}}, types: {pb: {params: [{id: p, type: "u1[]"}], seq: [{id: v, size: p.first}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"6263","l":[1,2]}
+        seq: [{id: n, type: u1}, {id: z, type: pb(l), size: "l.first + 1"}, {id: y, size: "l.last"}], instances: {l: {pos: _io.pos, type: u1, repeat: expr, repeat-expr: 1}}, types: {pb: {params: [{id: p, type: "u1[]"}], seq: [{id: v, size: p.first}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"0261"},"y":"6364","l":[2]}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length, if: n == 4}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":{"v":"02"},"y":"61","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.length, if: n == 5}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"y":"02","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: pa(k), size: k.to_i, repeat: expr, repeat-expr: 2}, {id: y, size: k.to_i}], instances: {k: {value: _io.pos.to_s}}, types: {pa: {params: [{id: p, type: str}], seq: [{id: v, size: p.length}]}} => 04 02 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f => {"n":4,"z":[{"v":"02"},{"v":"61"}],"y":"62","k":"1"}
+        seq: [{id: n, type: u1}, {id: z, type: pe(s), size: s.a + 1}, {id: y, size: s.a}], instances: {s: {pos: _io.pos, type: q}}, types: {pe: {params: [{id: p, type: q}], seq: [{id: v, size: p.a}]}, q: {seq: [{id: a, type: u1}]}} => 04 02 61 62 63 64 65 => {"n":4,"z":{"v":"0261"},"y":"6364","s":{"a":2}}
+        "#,
+    );
+}

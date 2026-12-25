@@ -572,7 +572,6 @@ fn a_cast_that_is_not_lowered_is_refused_by_what_it_is_to() {
         body.as<two>.list => IN two: an array as a value
         body.as<two>.nope => IN two: name not found
         nope.as<one>.a => name not found
-        body.as<one>._io.pos => stream of one type of a choice, with no bytes of its own
         kind.as<u1>.foo => method: foo
         kind.as<u1>[0] => element of a number
         kind.as<u1> == "a" ? 1 : 2 => a number compared with a string

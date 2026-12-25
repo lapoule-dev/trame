@@ -1,6 +1,5 @@
 # expr/stream of a structure, other than its size
 # gives z: "7a"
-# missing
 seq:
   - {id: x, type: p, size: 8}
   - {id: z, size: x.w._io.pos}

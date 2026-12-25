@@ -77,16 +77,18 @@ impl Lowerer<'_> {
                 }
             };
             match expr {
-                Expr::Member(of, name) if is_where(of, name) => {
-                    if let Some([names @ .., _]) = chain(of).as_deref()
-                        && !names.is_empty()
-                        && names
+                Expr::Member(of, name) if is_where(of, name) => match chain(of).as_deref() {
+                    Some([names @ .., _])
+                        if names
                             .iter()
-                            .all(|name| matches!(*name, "_parent" | "_root"))
+                            .all(|name| matches!(*name, "_parent" | "_root")) =>
                     {
-                        above.insert(names.iter().map(|name| name.to_string()).collect());
+                        let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+                        above.extend(Some(names).filter(|names| !names.is_empty()));
                     }
-                }
+                    // The structure that has the stream is asked for.
+                    _ => left.push((Step::Value(of), how)),
+                },
                 Expr::Name(_) | Expr::Member(..)
                     if let Some((name, same)) = self.own_name(ty, expr)
                         && let Some(index) = self.instance_named(ty, name) =>

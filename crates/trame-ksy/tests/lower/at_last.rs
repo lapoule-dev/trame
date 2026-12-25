@@ -79,7 +79,8 @@ fn what_no_plan_says_is_left_unread() {
         &format!(
             "
         seq: [{{id: a, type: n, size: 9}}, {{id: b, type: u1}}], types: {{n: {{seq: [{{id: m, type: n, size-eos: true, if: _io.pos > 0}}, {{id: a, type: p}}, {{id: z, type: u1}}]}}, {here}}} => all read
-        seq: [{{id: a, type: 'p(_io)'}}, {{id: b, type: u1}}], types: {{p: {{params: [{{id: s, type: io}}], seq: [{{id: q, type: u1}}], instances: {{i: {{pos: s.pos, type: u1}}}}}}}} => t::p/i <- t/a: {handed}
+        seq: [{{id: a, type: 'p(_io)'}}, {{id: b, type: u1}}], types: {{p: {{params: [{{id: s, type: io}}], seq: [{{id: q, type: u1}}], instances: {{i: {{pos: s.pos, type: u1}}}}}}}} => all read
+        seq: [{{id: a, type: 'p(_io)'}}, {{id: c, type: 'p(_io)', size: 1}}], types: {{p: {{params: [{{id: s, type: io}}], seq: [{{id: q, type: u1}}], instances: {{i: {{pos: s.pos, type: u1}}}}}}}} => t::p/i <- t::p/i: {handed}
         # Read before it: an instance that leaves the stream where it ends.
         seq: [{{id: b, type: u1}}], instances: {{w: {{type: u1}}, k: {{pos: 0, type: p}}}}, types: {{{here}}} => t::p/i <- t/k: {moved}
         seq: [{{id: b, type: u1}}], instances: {{k: {{pos: 0, type: p}}, w: {{type: u1}}}}, types: {{{here}}} => all read

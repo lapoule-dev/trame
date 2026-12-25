@@ -64,7 +64,7 @@
 //! gives back nothing that says which type was read.
 
 use crate::expr::Expr;
-use crate::model::{Attr, Param, ValueType, What};
+use crate::model::{Attr, InstanceBody, Param, ValueType, What};
 use crate::plan::Num;
 use crate::plan::build::num;
 
@@ -111,7 +111,7 @@ pub(super) fn undeclared(param: &Param) -> bool {
     matches!(param.ty, None | Some(ValueType::Any))
 }
 
-impl Lowerer<'_> {
+impl<'a> Lowerer<'a> {
     /// Whether a parameter of a type is handed whole, and not as a number:
     /// a structure, a stream, an array, bytes or a string.
     fn is_whole(&self, ty: usize, param: &Param) -> bool {
@@ -345,16 +345,26 @@ impl Lowerer<'_> {
         let (through, asked) = names.split_at(names.len() - 2);
         let (apart, chosen) = match self.own_stream(scope.ty, field, through) {
             Ok(found) => found,
-            Err(construct) => return self.bad(scope, construct),
+            Err(construct) => {
+                let Some((other, there)) = self.stream_named(scope.ty, field, through) else {
+                    return self.bad(scope, construct);
+                };
+                // Read at a place of that stream, it left it where it was.
+                // It is no match where it cannot be read.
+                self.given_as(scope, field, members(&[through, &["_io", "size"]].concat()));
+                return self.where_it_stands(scope, other, &[&there[..], asked].concat());
+            }
         };
+        if chosen && !apart {
+            // It is no match where another type was read. Which one was is
+            // said with what the structure gives back.
+            self.given_as(scope, field, members(&[through, &["_io", "size"]].concat()));
+        }
         match (apart, through.iter().rposition(|name| seen(name).is_none())) {
             // What nothing says is that an instance with no position moved it.
             (true, _) if at_last && self.any_unplaced() => self.bad(scope, MOVED),
             // Its stream is where its sequence left it.
             (true, _) => self.given_as(scope, field, members(&whole)),
-            // Which type was read is said with what the structure gives
-            // back, and here it gives nothing.
-            (false, _) if chosen => self.bad(scope, CHOSEN),
             // It reads from the stream of the structure that holds it.
             (false, Some(last)) => {
                 let shorter = [&through[..last], asked].concat();
@@ -366,6 +376,47 @@ impl Lowerer<'_> {
             }
             (false, None) => self.bad(scope, MOVING),
         }
+    }
+
+    /// The stream that an instance names, which is read at a place of it
+    /// with no bytes of its own: `through` leads to the instance as in
+    /// [`Lowerer::own_stream`], and so does what is given to the structure
+    /// that has the stream. That one has bytes of its own, or its stream is
+    /// not told so, and neither is that of an instance that may be left out.
+    fn stream_named<'n>(
+        &self,
+        owner: usize,
+        field: usize,
+        through: &[&'n str],
+    ) -> Option<(usize, Vec<&'n str>)>
+    where
+        'a: 'n,
+    {
+        let (mut ty, mut place) = (owner, field);
+        for name in through {
+            (ty, place) = self.place_below(self.read_by(ty, place)?, name)?;
+        }
+        let this = self.nodes[ty].ty;
+        let instance = this.instances.get(place.checked_sub(this.seq.len())?)?;
+        let InstanceBody::Read {
+            pos: Some(_),
+            io,
+            attr,
+        } = &instance.body
+        else {
+            return None;
+        };
+        let names = chain(io.as_ref()?)?;
+        let [first, rest @ .., "_io"] = &names[..] else {
+            return None;
+        };
+        let there = match through.split_last() {
+            Some((_, holder)) => (field, [holder, &[*first], rest].concat()),
+            None => (self.place_below(ty, first)?.1, rest.to_vec()),
+        };
+        let apart = matches!(self.own_stream(owner, there.0, &there.1), Ok((true, _)));
+        let one = attr.repeat.is_none() && attr.cond.is_none();
+        (one && apart).then_some(there)
     }
 
     /// The same for one element of an array: what is asked of the structure
@@ -423,12 +474,16 @@ impl Lowerer<'_> {
                 let apart = self.reads_apart(ty, place, one).ok_or(PAST)?;
                 return Ok((apart, chosen));
             };
-            ty = next.ok_or(PAST)?;
-            let mut fields = self.nodes[ty].ty.seq.iter();
-            let found = fields.position(|attr| attr.id.as_deref() == Some(*name));
-            place = found.or_else(|| self.instance_at(ty, name)).ok_or(PAST)?;
+            (ty, place) = self.place_below(next.ok_or(PAST)?, name).ok_or(PAST)?;
             one = false;
         }
+    }
+
+    /// A field or an instance of a type, by its name.
+    fn place_below(&self, ty: usize, name: &str) -> Option<(usize, usize)> {
+        let mut fields = self.nodes[ty].ty.seq.iter();
+        let found = fields.position(|attr| attr.id.as_deref() == Some(name));
+        Some((ty, found.or_else(|| self.instance_at(ty, name))?))
     }
 
     /// Whether what a field reads has bytes of its own: nothing for what
