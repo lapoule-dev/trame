@@ -17,7 +17,9 @@ pub struct Leaf {
     pub width: i64,
     /// The level of a value that is there.
     pub defined: u32,
-    pub repeated: bool,
+    /// The lists that hold it, the outermost first: for each, the level of
+    /// an element that is there.
+    pub lists: Vec<u32>,
     pub text: bool,
 }
 
@@ -40,16 +42,16 @@ pub fn leaves(schema: Item) -> Result<Vec<Leaf>, Error> {
     let root = Fields::of(elements.next().ok_or_else(wrong)?)?;
     let mut leaves = Vec::new();
     // For each group that is open: how many are still to come, the path, the
-    // level and whether one of them repeats.
+    // level and the lists that hold it.
     let children = root.number(5)?.unwrap_or(0);
-    let mut open = vec![(children, String::new(), 0, false)];
+    let mut open = vec![(children, String::new(), 0, Vec::new())];
     while let Some(group) = open.last_mut() {
         if group.0 <= 0 {
             open.pop();
             continue;
         }
         group.0 -= 1;
-        let (path, defined, repeated) = (group.1.clone(), group.2, group.3);
+        let (path, defined, mut lists) = (group.1.clone(), group.2, group.3.clone());
         let element = Fields::of(elements.next().ok_or_else(wrong)?)?;
         let name = text(element.need(4)?)?;
         let name = match open.len() {
@@ -59,10 +61,12 @@ pub fn leaves(schema: Item) -> Result<Vec<Leaf>, Error> {
         // 0 required, 1 optional, 2 repeated.
         let repetition = element.number(3)?.unwrap_or(0);
         let defined = defined + u32::from(repetition != 0);
-        let repeated = repeated || repetition == 2;
+        if repetition == 2 {
+            lists.push(defined);
+        }
         match element.number(5)?.filter(|children| *children > 0) {
             Some(children) if open.len() < MOST_DEPTH => {
-                open.push((children, name, defined, repeated));
+                open.push((children, name, defined, lists));
             }
             Some(_) => return Err(bad("refused: a schema too deep")),
             None => {
@@ -79,7 +83,7 @@ pub fn leaves(schema: Item) -> Result<Vec<Leaf>, Error> {
                     physical,
                     width: element.number(2)?.unwrap_or(0),
                     defined,
-                    repeated,
+                    lists,
                     text: physical == 6 && (converted || matches!(logical, Some(1 | 4 | 12))),
                 });
             }

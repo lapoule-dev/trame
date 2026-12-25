@@ -147,6 +147,100 @@ impl Values {
         }
     }
 
+    /// Adds `count` values, one or more, written as what differs from one to
+    /// the next.
+    pub fn delta(
+        &mut self,
+        how: Delta,
+        data: &[u8],
+        count: usize,
+        width: Option<usize>,
+    ) -> Result<(), Error> {
+        fn lengths(data: &[u8], count: usize) -> Result<(Vec<usize>, &[u8]), Error> {
+            let mut lengths = Vec::new();
+            let length = |number| usize::try_from(number).unwrap_or(usize::MAX);
+            let data = deltas(data, count, &mut lengths, length)?;
+            Ok((lengths, data))
+        }
+        match (self, how) {
+            // The numbers wrap around: the low half is the same whatever the
+            // size they are computed in.
+            (Values::Int32(out), Delta::Numbers) => {
+                deltas(data, count, out, |number| number as i32)?;
+            }
+            (Values::Int64(out), Delta::Numbers) => {
+                deltas(data, count, out, |number| number)?;
+            }
+            (Values::Bytes { ends, all }, Delta::Lengths) => {
+                let (lengths, mut data) = lengths(data, count)?;
+                for length in lengths {
+                    let (value, rest) = data.split_at_checked(length).ok_or_else(short)?;
+                    data = rest;
+                    all.extend_from_slice(value);
+                    ends.push(all.len());
+                }
+                bounded(all.len())?;
+            }
+            // Each keeps so many bytes of the one before, then has its own.
+            (Values::Bytes { ends, all }, Delta::Prefixes) => {
+                let (prefixes, data) = lengths(data, count)?;
+                let (lengths, mut data) = lengths(data, count)?;
+                // Known before anything is copied.
+                let more = prefixes.iter().chain(&lengths);
+                bounded(more.fold(all.len(), |all, more| all.saturating_add(*more)))?;
+                let mut before = all.len();
+                for (prefix, length) in prefixes.into_iter().zip(lengths) {
+                    let start = all.len();
+                    if prefix > start - before {
+                        return Err(bad("a prefix longer than the value before"));
+                    }
+                    let (value, rest) = data.split_at_checked(length).ok_or_else(short)?;
+                    data = rest;
+                    if width.is_some_and(|width| width != prefix + length) {
+                        return Err(bad("bytes of another length than the schema says"));
+                    }
+                    all.extend_from_within(before..before + prefix);
+                    all.extend_from_slice(value);
+                    ends.push(all.len());
+                    before = start;
+                }
+            }
+            _ => return Err(other_type()),
+        }
+        Ok(())
+    }
+
+    /// Adds `count` values whose first bytes come first, then the second
+    /// ones (BYTE_STREAM_SPLIT).
+    pub fn split(&mut self, data: &[u8], count: usize, width: Option<usize>) -> Result<(), Error> {
+        fn fixed<const N: usize, T>(
+            out: &mut Vec<T>,
+            data: &[u8],
+            count: usize,
+            value: impl Fn([u8; N]) -> T,
+        ) -> Result<(), Error> {
+            let data = data.get(..count.saturating_mul(N)).ok_or_else(short)?;
+            let of = |at: usize| std::array::from_fn(|byte| data[byte * count + at]);
+            out.extend((0..count).map(|at| value(of(at))));
+            Ok(())
+        }
+        match (self, width) {
+            (Values::Int32(out), _) => fixed(out, data, count, i32::from_le_bytes),
+            (Values::Int64(out), _) => fixed(out, data, count, i64::from_le_bytes),
+            (Values::Float(out), _) => fixed(out, data, count, f32::from_le_bytes),
+            (Values::Double(out), _) => fixed(out, data, count, f64::from_le_bytes),
+            (Values::Bytes { ends, all }, Some(width)) => {
+                let data = data.get(..count.saturating_mul(width)).ok_or_else(short)?;
+                for at in 0..count {
+                    all.extend(data[at..].iter().step_by(count));
+                    ends.push(all.len());
+                }
+                bounded(all.len())
+            }
+            _ => Err(other_type()),
+        }
+    }
+
     /// Adds the values of a dictionary that stand at these places.
     pub fn picked(&mut self, dictionary: &Values, places: &[u32]) -> Result<(), Error> {
         let most = places.iter().copied().max();
@@ -192,6 +286,111 @@ impl Values {
             }
             other => Ok(other),
         }
+    }
+}
+
+fn other_type() -> Error {
+    bad("an encoding that is not for the type of its column")
+}
+
+/// What is written as differences.
+#[derive(Clone, Copy, Debug)]
+pub enum Delta {
+    /// Numbers (DELTA_BINARY_PACKED).
+    Numbers,
+    /// The lengths of values that stand end to end after them
+    /// (DELTA_LENGTH_BYTE_ARRAY).
+    Lengths,
+    /// How much of the value before each one starts with, then the rest of
+    /// each as above (DELTA_BYTE_ARRAY).
+    Prefixes,
+}
+
+/// A number in groups of seven bits, the lowest first, of which the last
+/// starts at bit `most` or before.
+fn varint(data: &mut &[u8], most: u32) -> Result<u64, Error> {
+    let mut number = 0;
+    for shift in (0..=most).step_by(7) {
+        let (&byte, rest) = data.split_first().ok_or_else(short)?;
+        *data = rest;
+        number |= u64::from(byte & 127) << shift;
+        if byte < 128 {
+            return Ok(number);
+        }
+    }
+    Err(bad("a number too long"))
+}
+
+/// Adds what `each` makes of `count` numbers, one or more, written as what
+/// differs from one to the next (DELTA_BINARY_PACKED). Gives what comes
+/// after.
+///
+/// They are in blocks: the least of its differences, then what each has
+/// above it, packed in parts that have each their own width.
+fn deltas<'a, T>(
+    mut data: &'a [u8],
+    count: usize,
+    out: &mut Vec<T>,
+    mut each: impl FnMut(i64) -> T,
+) -> Result<&'a [u8], Error> {
+    let zigzag = |number: u64| (number >> 1) as i64 ^ -((number & 1) as i64);
+    let mut size = || Ok(usize::try_from(varint(&mut data, 63)?).unwrap_or(usize::MAX));
+    let (block, parts, there): (usize, usize, usize) = (size()?, size()?, size()?);
+    if there != count {
+        return Err(bad("another number of values than the page says"));
+    }
+    let of_part = block.checked_div(parts).unwrap_or(0);
+    if of_part == 0 || of_part % 8 != 0 || of_part * parts != block {
+        return Err(bad("blocks of a size that cannot be"));
+    }
+    let mut last = zigzag(varint(&mut data, 63)?);
+    out.push(each(last));
+    let mut left = count - 1;
+    while left > 0 {
+        let least = zigzag(varint(&mut data, 63)?);
+        let (widths, rest) = data.split_at_checked(parts).ok_or_else(short)?;
+        data = rest;
+        for width in widths.iter().map(|width| usize::from(*width)) {
+            // The parts that nothing needs are not there.
+            if left == 0 {
+                break;
+            }
+            if width > 64 {
+                return Err(bad("numbers of more than 64 bits"));
+            }
+            let size = (of_part / 8).saturating_mul(width);
+            let (part, rest) = data.split_at_checked(size).ok_or_else(short)?;
+            data = rest;
+            let values = of_part.min(left);
+            wide(part, width, values, |above| {
+                last = last.wrapping_add(least).wrapping_add(above as i64);
+                out.push(each(last));
+            });
+            left -= values;
+        }
+    }
+    Ok(data)
+}
+
+/// Gives `each` `count` numbers of `width` bits, at most 64, packed with the
+/// lowest bits first. They are all there.
+fn wide(data: &[u8], width: usize, count: usize, mut each: impl FnMut(u64)) {
+    let mask = ((1u128 << width) - 1) as u64;
+    // Eight bytes hold the bits of a number wherever it starts in the first
+    // one, up to this width.
+    let narrow = width <= 57;
+    for at in 0..count {
+        let bit = at * width;
+        let from = &data[bit / 8..];
+        let word = match from.first_chunk() {
+            Some(word) if narrow => u64::from_le_bytes(*word) >> (bit % 8),
+            _ => {
+                let all = from.iter().take(16).rev();
+                let all = all.fold(0, |all, byte| all << 8 | u128::from(*byte));
+                (all >> (bit % 8)) as u64
+            }
+        };
+        each(word & mask);
     }
 }
 
@@ -241,18 +440,7 @@ pub fn hybrid<T: Copy>(
     }
     let width = width as usize;
     while count > 0 {
-        let mut header = 0u64;
-        for shift in (0..).step_by(7) {
-            let (&byte, rest) = data.split_first().ok_or_else(short)?;
-            data = rest;
-            if shift > 28 {
-                return Err(bad("a run too long"));
-            }
-            header |= u64::from(byte & 127) << shift;
-            if byte < 128 {
-                break;
-            }
-        }
+        let header = varint(&mut data, 28)?;
         let number = (header >> 1) as usize;
         // A run repeats one value, on the bytes its width needs; packed bits
         // are by groups of 8 values.
@@ -336,6 +524,170 @@ mod tests {
             let more = numbers.len() + 8;
             assert!(hybrid(&data, width as u32, more, &mut out, |n| n).is_err());
         });
+    }
+
+    /// `numbers` as DELTA_BINARY_PACKED, in blocks of `parts` parts of 32.
+    fn differences(numbers: &[i64], parts: usize) -> Vec<u8> {
+        fn long(mut number: u64, out: &mut Vec<u8>) {
+            while number > 127 {
+                out.push(number as u8 | 128);
+                number >>= 7;
+            }
+            out.push(number as u8);
+        }
+        let zigzag = |number: i64| (number << 1 ^ number >> 63) as u64;
+        let mut out = Vec::new();
+        for size in [32 * parts, parts, numbers.len()] {
+            long(size as u64, &mut out);
+        }
+        long(zigzag(numbers[0]), &mut out);
+        let above: Vec<i64> = numbers
+            .windows(2)
+            .map(|two| two[1].wrapping_sub(two[0]))
+            .collect();
+        for block in above.chunks(32 * parts) {
+            let least = *block.iter().min().unwrap();
+            long(zigzag(least), &mut out);
+            let block: Vec<u64> = block
+                .iter()
+                .map(|one| one.wrapping_sub(least) as u64)
+                .collect();
+            let width =
+                |part: &[u64]| 64 - part.iter().fold(0, |all, one| all | one).leading_zeros();
+            let widths: Vec<u32> = block.chunks(32).map(width).collect();
+            out.extend((0..parts).map(|part| widths.get(part).map_or(0, |width| *width as u8)));
+            for (part, width) in block.chunks(32).zip(widths) {
+                let mut bits = vec![0; 4 * width as usize];
+                for (at, number) in part.iter().enumerate() {
+                    for bit in (0..width).filter(|bit| number >> bit & 1 == 1) {
+                        let to = at * width as usize + bit as usize;
+                        bits[to / 8] |= 1 << (to % 8);
+                    }
+                }
+                out.extend(bits);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn differences_are_read_whatever_their_width() {
+        drawn(300, 400, |c| {
+            let shift = c.below(64);
+            let mut number = || i64::from_le_bytes(std::array::from_fn(|_| c.byte())) >> shift;
+            let few: Vec<i64> = (0..9).map(|_| number()).collect();
+            let count = 1 + c.pick(&[0, 1, 31, 32, 33, 128, 300]);
+            let numbers: Vec<i64> = (0..count).map(|_| c.pick(&few)).collect();
+            let mut data = differences(&numbers, 1 + c.below(4));
+            let end = data.len();
+            data.extend(b"weft");
+            let mut out = vec![7];
+            let rest = deltas(&data, count, &mut out, |number| number);
+            assert_eq!(rest, Ok(&b"weft"[..]));
+            assert_eq!(out[1..], numbers);
+            for count in [count + 1, count + 32] {
+                assert!(deltas(&data, count, &mut out, |number| number).is_err());
+            }
+            let cut = &data[..c.below(end)];
+            assert_eq!(deltas(cut, count, &mut out, |number| number), Err(short()));
+            // The numbers of 32 bits are the low half of these.
+            let mut low = Values::none(1).unwrap();
+            low.delta(Delta::Numbers, &data, count, None).unwrap();
+            let expected = numbers.iter().map(|number| *number as i32).collect();
+            assert_eq!(low, Values::Int32(expected));
+        });
+    }
+
+    #[test]
+    fn differences_that_say_what_cannot_be_are_an_error() {
+        let mut out = Vec::new();
+        for (data, why) in [
+            (&[32, 0, 2, 0][..], "blocks of a size that cannot be"),
+            (&[33, 1, 2, 0], "blocks of a size that cannot be"),
+            (&[4, 1, 2, 0], "blocks of a size that cannot be"),
+            (&[65, 2, 2, 0], "blocks of a size that cannot be"),
+            (
+                &[32, 1, 3, 0],
+                "another number of values than the page says",
+            ),
+            (&[32, 1, 2, 0, 0, 65], "numbers of more than 64 bits"),
+            (&[0x80; 11], "a number too long"),
+        ] {
+            let read = deltas(data, 2, &mut out, |number| number);
+            assert_eq!(read.map(|_| ()), Err(bad(why)), "{data:?}");
+        }
+        // So many parts of so many numbers of no bit.
+        let huge = [vec![0xff; 9], vec![1], vec![1, 2, 0, 0, 0]].concat();
+        assert!(deltas(&huge, 2, &mut out, |number| number).is_err());
+    }
+
+    #[test]
+    fn prefixes_are_of_the_value_before_in_the_same_page() {
+        let page = |prefixes: &[i64], lengths: &[i64], rest: &[u8]| {
+            [
+                differences(prefixes, 1),
+                differences(lengths, 1),
+                rest.to_vec(),
+            ]
+            .concat()
+        };
+        let mut values = Values::none(6).unwrap();
+        let mut read = |page: &[u8], count, width| {
+            let read = values.delta(Delta::Prefixes, page, count, width);
+            read.map(|()| {
+                (0..values.len())
+                    .filter_map(|at| match values.get(at)? {
+                        Value::Bytes(value) => Some(String::from_utf8(value.to_vec()).unwrap()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let first = page(&[0, 3, 0], &[4, 1, 0], b"wefts");
+        assert_eq!(read(&first, 3, None).unwrap(), ["weft", "wefs", ""]);
+        let longer = Err(bad("a prefix longer than the value before"));
+        assert_eq!(read(&page(&[1], &[1], b"a"), 1, None), longer);
+        assert_eq!(read(&page(&[0, 2], &[1, 1], b"ab"), 2, None), longer);
+        let many = Err(bad("refused: a chunk of too many bytes"));
+        assert_eq!(read(&page(&[-1], &[1], b"a"), 1, None), many);
+        let width = Err(bad("bytes of another length than the schema says"));
+        assert_eq!(read(&page(&[0, 1], &[2, 2], b"abcd"), 2, Some(2)), width);
+        assert_eq!(read(&page(&[0], &[2], b"a"), 1, None), Err(short()));
+    }
+
+    #[test]
+    fn prefixes_give_no_more_than_the_bound() {
+        let (long, times) = (1 << 20, MOST_BYTES >> 20);
+        let prefixes: Vec<i64> = (0..=times as i64).map(|at| at.min(1) * long).collect();
+        let lengths: Vec<i64> = prefixes.iter().map(|prefix| long - prefix).collect();
+        let mut page = [differences(&prefixes, 1), differences(&lengths, 1)].concat();
+        page.resize(page.len() + long as usize, b'x');
+        let mut values = Values::none(6).unwrap();
+        let error = values
+            .delta(Delta::Prefixes, &page, times + 1, None)
+            .unwrap_err();
+        assert_eq!(error.0, "refused: a chunk of too many bytes");
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn an_encoding_of_another_type_is_an_error() {
+        for (physical, how) in [
+            (5, Delta::Numbers),
+            (6, Delta::Numbers),
+            (1, Delta::Lengths),
+            (2, Delta::Prefixes),
+        ] {
+            let mut values = Values::none(physical).unwrap();
+            let read = values.delta(how, &differences(&[1], 1), 1, None);
+            assert_eq!(read, Err(other_type()), "{physical} {how:?}");
+        }
+        for physical in [0, 3, 6] {
+            let mut values = Values::none(physical).unwrap();
+            assert_eq!(values.split(&[0; 16], 1, None), Err(other_type()));
+        }
+        let mut values = Values::none(1).unwrap();
+        assert_eq!(values.split(&[0; 7], 2, None), Err(short()));
     }
 
     #[test]

@@ -103,6 +103,11 @@ struct Change {
     path: Option<&'static str>,
     /// How many rows more than there are the row group says.
     rows_more: i64,
+    /// Whether the column is a list, and how many values more than there are
+    /// its chunk says.
+    list: Option<i64>,
+    /// Whether the page of data is of version 2, with levels of repetition.
+    version_two: bool,
     /// How many bytes more than there are the pages say.
     bytes_more: i64,
     /// How many times more the chunk stands in the row group.
@@ -132,14 +137,21 @@ fn file(change: Change) -> Vec<u8> {
     let index = page(1, None, b"index");
     // The width of an index, then a group of packed bits.
     let head = structure(&[int(1, 2), int(2, 8), int(3, 3)]);
-    let data = page(0, Some((5, STRUCT, head)), &[1, 3, 0b10]);
+    let data = match change.version_two {
+        false => page(0, Some((5, STRUCT, head)), &[1, 3, 0b10]),
+        true => {
+            let of = [(1, 2), (2, 0), (3, 2), (4, 8), (5, 0), (6, 2)];
+            let head = structure(&of.map(|(id, n)| int(id, n)));
+            page(3, Some((8, STRUCT, head)), &[9, 9, 1, 3, 0b10])
+        }
+    };
     let start = 4 + dictionary.len() + index.len();
     let size = (dictionary.len() + index.len() + data.len()) as i64;
     let meta = shuffled(vec![
         int(1, 1),
         (3, LIST, list(BINARY, &[text(change.path.unwrap_or("a"))])),
         int(4, 0),
-        (5, I64, zigzag(2)),
+        (5, I64, zigzag(2 + change.list.unwrap_or(0))),
         (7, I64, zigzag(size)),
         (9, I64, zigzag(start as i64)),
         (11, I64, zigzag(4)),
@@ -155,7 +167,11 @@ fn file(change: Change) -> Vec<u8> {
         (3, I64, zigzag(2 + change.rows_more)),
     ]);
     let root = structure(&[(4, BINARY, text("m")), int(5, 1)]);
-    let leaf = shuffled(vec![int(1, 1), int(3, 0), (4, BINARY, text("a"))]);
+    let leaf = shuffled(vec![
+        int(1, 1),
+        int(3, if change.list.is_some() { 2 } else { 0 }),
+        (4, BINARY, text("a")),
+    ]);
     let group_of = structure(&[(4, BINARY, text("g")), int(5, 1)]);
     let mut schema = vec![root];
     schema.extend(std::iter::repeat_n(group_of, change.groups));
@@ -187,6 +203,23 @@ fn fields_are_found_by_their_numbers_whatever_their_order() {
         groups[0].columns[0].values,
         [Value::Int32(5), Value::Int32(6)]
     );
+}
+
+/// The levels of repetition of a column that does not repeat, and the pages
+/// of a row group that has no row.
+#[test]
+fn what_says_nothing_is_passed_over() {
+    let of = |change| extract(&file(change), &Selection::default()).unwrap();
+    let two = of(Change {
+        version_two: true,
+        ..Change::default()
+    });
+    assert_eq!(two, of(Change::default()));
+    let none = of(Change {
+        rows_more: -2,
+        ..Change::default()
+    });
+    assert_eq!(none[0].columns[0].values, []);
 }
 
 #[test]
@@ -238,14 +271,14 @@ fn metadata_that_do_not_agree_are_an_error() {
                 rows_more: 1,
                 ..Change::default()
             },
-            "column a, row group 0: fewer values than the row group has rows",
+            "column a, row group 0: fewer values than there should be",
         ),
         (
             Change {
                 rows_more: -1,
                 ..Change::default()
             },
-            "column a, row group 0: a page says more values than there are rows",
+            "column a, row group 0: a page says more values than there are",
         ),
         (
             Change {
@@ -253,6 +286,13 @@ fn metadata_that_do_not_agree_are_an_error() {
                 ..Change::default()
             },
             "refused: a row group of too many rows",
+        ),
+        (
+            Change {
+                list: Some(1 << 26),
+                ..Change::default()
+            },
+            "column a, row group 0: refused: a chunk of too many values",
         ),
         (
             Change {

@@ -2,14 +2,14 @@
 //!
 //! The metadata of a Parquet file are structures of Thrift. The parser that
 //! trame makes from `thrift_compact.ksy`, compiled, reads them: the footer,
-//! then the header of each page. The rest is written here: it finds there the chunks that are
-//! selected, reads them and no other, decompresses their pages with
-//! `trame-codec`, and gives each column as one array of its type.
+//! then the header of each page. The rest is written here: it finds there the
+//! chunks that are selected, reads them and no other, decompresses their pages
+//! with `trame-codec`, and gives each column as one array of its type.
 //!
-//! Read: PLAIN, RLE and dictionary encodings, pages of both versions, no
-//! compression, Snappy, gzip and Zstandard, every physical type, with
-//! nulls. Refused by name: every other encoding and codec, a repeated
-//! column, encryption, and a chunk kept in another file.
+//! Read: every encoding of values, pages of both versions, no compression,
+//! Snappy, gzip, LZ4 and Zstandard, every physical type, with nulls and
+//! lists. Refused by name: Brotli and LZO, levels written before 2013
+//! (BIT_PACKED), encryption, and a chunk kept in another file.
 
 mod chunk;
 mod schema;
@@ -49,7 +49,8 @@ const MOST_VALUES: usize = 1 << 26;
 /// What to extract. What is not said selects all of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// The whole path of a column in the schema, joined by dots.
+    /// The path of a column in the schema, joined by dots, or that of a group:
+    /// it selects every column in it.
     pub column: Option<String>,
     /// The number of a column among those of the schema, from 0.
     pub index: Option<usize>,
@@ -62,16 +63,31 @@ pub struct Selection {
 pub struct Column {
     pub index: usize,
     pub name: String,
-    /// For each row, whether it has a value. Nothing when the schema says
-    /// that every row has one.
+    /// The lists that its values are in, the outermost first: none for a
+    /// column that has one value in each row.
+    pub lists: Vec<List>,
+    /// For each row, or each element of the innermost lists, whether it has a
+    /// value. Nothing when the schema says that every one has.
     pub present: Option<Vec<bool>>,
     /// The values that are there.
     pub values: Values,
 }
 
+/// Lists that are at the same depth: one for each row, or for each element of
+/// those that hold them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List {
+    /// For each, whether it is there: it may be null, or what holds it may
+    /// be.
+    pub present: Vec<bool>,
+    /// For each, where its elements end among those of all.
+    pub ends: Vec<usize>,
+}
+
 impl Column {
-    /// The value of each row, nulls in their place.
-    pub fn rows(&self) -> impl Iterator<Item = Value<'_>> {
+    /// The value of each row, nulls in their place. Of a column in lists, that
+    /// of each element of the innermost ones.
+    pub fn items(&self) -> impl Iterator<Item = Value<'_>> {
         let rows = self.present.as_ref().map_or(self.values.len(), Vec::len);
         let mut next = 0;
         (0..rows).map(move |row| {
@@ -158,13 +174,14 @@ fn read(
         let columns = columns.map(|(column, chunk)| {
             let leaf = &leaves[column];
             let read = Fields::of(chunk).and_then(|chunk| chunk::read(file, &chunk, leaf, rows));
-            let (present, values) = read.map_err(|error| {
+            let (lists, present, values) = read.map_err(|error| {
                 let at = format!("column {}, row group {index}", leaf.name);
                 bad(format!("{at}: {error}"))
             })?;
             Ok(Column {
                 index: column,
                 name: leaf.name.clone(),
+                lists,
                 present,
                 values,
             })
@@ -175,6 +192,12 @@ fn read(
     groups.collect()
 }
 
+/// Whether a column is the one of this name, or is in the group of this name.
+fn within(name: &str, column: &str) -> bool {
+    let rest = column.strip_prefix(name);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// The numbers of the columns selected.
 fn wanted(leaves: &[Leaf], selection: &Selection) -> Result<Vec<usize>, Error> {
     let selected = |(index, leaf): &(usize, &Leaf)| {
@@ -182,7 +205,7 @@ fn wanted(leaves: &[Leaf], selection: &Selection) -> Result<Vec<usize>, Error> {
             && selection
                 .column
                 .as_ref()
-                .is_none_or(|name| *name == leaf.name)
+                .is_none_or(|name| within(name, &leaf.name))
     };
     let wanted: Vec<usize> = leaves
         .iter()
@@ -227,23 +250,54 @@ fn write_group(group: &RowGroup, tell: &mut Json) {
         tell.write(Event::Key(Kind::Str("name")));
         tell.write(Event::Value(Kind::Str(&column.name)));
         tell.write(Event::Key(Kind::Str("values")));
+        let mut items = column.items();
         tell.write(Event::List);
-        for value in column.rows() {
-            tell.write(Event::Value(match value {
-                Value::Null => Kind::Null,
-                Value::Boolean(value) => Kind::Bool(value),
-                Value::Int32(value) => Kind::Int(value.into()),
-                Value::Int64(value) => Kind::Int(value.into()),
-                Value::Int96(value) => Kind::Bytes(value),
-                Value::Float(value) => Kind::Single(value),
-                Value::Double(value) => Kind::Float(value),
-                Value::Bytes(value) => Kind::Bytes(value),
-                Value::Text(value) => Kind::Str(value),
-            }));
+        match column.lists.first() {
+            None => items.for_each(|value| write_value(value, tell)),
+            Some(rows) => write_lists(&column.lists, 0..rows.ends.len(), &mut items, tell),
         }
         tell.write(Event::Close);
         tell.write(Event::Close);
     }
     tell.write(Event::Close);
     tell.write(Event::Close);
+}
+
+/// These elements of the lists of `of`, which hold one another. No more than
+/// the groups of a schema do: that is their bound.
+fn write_lists<'a>(
+    of: &[List],
+    elements: std::ops::Range<usize>,
+    items: &mut impl Iterator<Item = Value<'a>>,
+    tell: &mut Json,
+) {
+    let Some((lists, inner)) = of.split_first() else {
+        return items
+            .take(elements.len())
+            .for_each(|value| write_value(value, tell));
+    };
+    for at in elements {
+        if !lists.present[at] {
+            tell.write(Event::Value(Kind::Null));
+            continue;
+        }
+        let start = at.checked_sub(1).map_or(0, |before| lists.ends[before]);
+        tell.write(Event::List);
+        write_lists(inner, start..lists.ends[at], items, tell);
+        tell.write(Event::Close);
+    }
+}
+
+fn write_value(value: Value, tell: &mut Json) {
+    tell.write(Event::Value(match value {
+        Value::Null => Kind::Null,
+        Value::Boolean(value) => Kind::Bool(value),
+        Value::Int32(value) => Kind::Int(value.into()),
+        Value::Int64(value) => Kind::Int(value.into()),
+        Value::Int96(value) => Kind::Bytes(value),
+        Value::Float(value) => Kind::Single(value),
+        Value::Double(value) => Kind::Float(value),
+        Value::Bytes(value) => Kind::Bytes(value),
+        Value::Text(value) => Kind::Str(value),
+    }));
 }

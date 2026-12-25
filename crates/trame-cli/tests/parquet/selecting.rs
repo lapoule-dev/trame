@@ -7,12 +7,9 @@ use crate::common::{
     Kind, RowGroup, Table, Value, extract, properties, reference, selection, table,
 };
 use bytes::Bytes;
-use parquet::basic::{Compression, Encoding, Type as Physical};
-use parquet::data_type::Int32Type;
-use parquet::file::properties::{WriterProperties, WriterVersion};
+use parquet::basic::{Compression, Repetition, Type as Physical};
+use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use parquet::file::writer::SerializedFileWriter;
-use parquet::schema::parser::parse_message_type;
 use trame_cli::parquet::{Selection, to_json};
 use trame_testing::command::directory;
 use trame_testing::drawn::drawn;
@@ -21,9 +18,12 @@ use trame_testing::drawn::drawn;
 fn small() -> Table {
     let kind = |physical, optional| Kind {
         physical,
-        optional,
         text: physical == Physical::BYTE_ARRAY,
-        nested: false,
+        path: vec![if optional {
+            Repetition::OPTIONAL
+        } else {
+            Repetition::REQUIRED
+        }],
     };
     let group = |n: i32| {
         vec![
@@ -215,60 +215,83 @@ fn a_spoilt_file_is_answered() {
     });
 }
 
-/// A file of one column, `a`, with the pages of these settings.
-fn one_column(schema: &str, properties: WriterProperties) -> Vec<u8> {
-    let schema = Arc::new(parse_message_type(schema).unwrap());
-    let mut writer = SerializedFileWriter::new(Vec::new(), schema, Arc::new(properties)).unwrap();
-    let mut rows = writer.next_row_group().unwrap();
-    let mut column = rows.next_column().unwrap().unwrap();
-    let levels = [0, 0];
-    let repeats = column.typed::<Int32Type>().get_descriptor().max_rep_level() > 0;
-    let definitions = repeats.then_some([1, 1]);
-    column
-        .typed::<Int32Type>()
-        .write_batch(
-            &[1, 2],
-            definitions.as_ref().map(|d| &d[..]),
-            repeats.then_some(&levels[..]),
-        )
-        .unwrap();
-    column.close().unwrap();
-    rows.close().unwrap();
-    writer.into_inner().unwrap()
+/// Lists of lists, among them those that are null and those that are empty.
+#[test]
+fn lists_are_written_as_lists() {
+    let (some, all) = (|n| Value::Text(format!("t{n}")), Value::List);
+    let table = Table {
+        kinds: vec![Kind {
+            physical: Physical::BYTE_ARRAY,
+            text: true,
+            path: vec![
+                Repetition::OPTIONAL,
+                Repetition::REPEATED,
+                Repetition::OPTIONAL,
+                Repetition::REPEATED,
+                Repetition::OPTIONAL,
+            ],
+        }],
+        groups: vec![vec![vec![
+            all(vec![
+                all(vec![some(1), Value::Null]),
+                Value::Null,
+                all(vec![]),
+            ]),
+            Value::Null,
+            all(vec![]),
+            all(vec![all(vec![some(2)])]),
+        ]]],
+    };
+    let file = written(&table);
+    let name = "g0_1.g0_2.g0_3.g0_4.c0";
+    // By its name, or by that of a group that holds it.
+    for selected in [name, "g0_1.g0_2", "g0_1"] {
+        let groups = trame_cli::parquet::extract(&file[..], &column(selected)).unwrap();
+        let expected = format!(
+            r#"{{"row_groups":[{{"index":0,"columns":[{{"index":0,"name":"{name}","values":[[["t1",null],null,[]],null,[],[["t2"]]]}}]}}]}}"#
+        );
+        assert_eq!(to_json(&groups), expected);
+    }
+    // A part of a name is not one.
+    let there = format!("no such column: the file has\n  0: {name}");
+    assert_eq!(said(&file, &column("g0")), there);
+    assert_eq!(said(&file, &column("g0_1.")), there);
+}
+
+/// Which elements have a value is not said when each has.
+#[test]
+fn elements_that_are_all_there_are_not_marked() {
+    let (one, all) = (|n| Value::Int32(n), Value::List);
+    let table = Table {
+        kinds: vec![Kind {
+            physical: Physical::INT32,
+            text: false,
+            path: vec![Repetition::REPEATED],
+        }],
+        groups: vec![vec![vec![all(vec![one(1), one(2)]), all(vec![])]]],
+    };
+    let groups = trame_cli::parquet::extract(&written(&table)[..], &Selection::default());
+    let column = &groups.unwrap()[0].columns[0];
+    assert_eq!(column.present, None);
+    assert_eq!(column.lists[0].present, [true, true]);
+    assert_eq!(column.lists[0].ends, [2, 2]);
 }
 
 #[test]
 fn what_is_not_read_is_refused_by_name() {
-    let required = "message m { required int32 a; }";
-    let plain = || WriterProperties::builder().set_dictionary_enabled(false);
-    let cases = [
-        (
-            plain().set_encoding(Encoding::DELTA_BINARY_PACKED),
-            "refused: the encoding DELTA_BINARY_PACKED",
-        ),
-        (
-            plain().set_encoding(Encoding::BYTE_STREAM_SPLIT),
-            "refused: the encoding BYTE_STREAM_SPLIT",
-        ),
-        (
-            plain()
-                .set_writer_version(WriterVersion::PARQUET_2_0)
-                .set_compression(Compression::LZ4_RAW),
-            "refused: the codec LZ4_RAW",
-        ),
-        (
-            plain().set_compression(Compression::LZ4),
-            "refused: the codec LZ4",
-        ),
-    ];
-    for (properties, expected) in cases {
-        let file = one_column(required, properties.build());
-        let expected = format!("column a, row group 0: {expected}");
+    // The number of its codec is after that of the path, where nothing else
+    // is so: Snappy, that becomes LZO, and Brotli.
+    let properties = WriterProperties::builder().set_compression(Compression::SNAPPY);
+    let file = small().write(Arc::new(properties.build()));
+    let (path, codec) = (b"\x19\x18\x02c0\x15", file.len());
+    let at = (0..codec).find(|at| file[*at..].starts_with(path)).unwrap() + path.len();
+    assert_eq!(file[at], 2);
+    for (codec, name) in [(3, "LZO"), (4, "BROTLI"), (8, "8")] {
+        let mut file = file.clone();
+        file[at] = 2 * codec;
+        let expected = format!("column c0, row group 0: refused: the codec {name}");
         assert_eq!(said(&file, &Selection::default()), expected);
     }
-    let file = one_column("message m { repeated int32 a; }", plain().build());
-    let expected = "column a, row group 0: refused: a repeated column";
-    assert_eq!(said(&file, &Selection::default()), expected);
 
     let mut file = written(&small());
     let end = file.len();

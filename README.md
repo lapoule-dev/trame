@@ -149,11 +149,15 @@ trame parse --format parquet crates/trame-cli/tests/data/prices.parquet
 {"row_groups":[{"index":0,
                 "columns":[{"index":0,"name":"symbol","values":["ABC","DEF","ABC"]},
                            {"index":1,"name":"price","values":[101.5,null,102.25]},
-                           {"index":2,"name":"volume","values":[300,120,80]}]},
+                           {"index":2,"name":"volume","values":[300,120,80]},
+                           {"index":3,"name":"tags.list.element",
+                            "values":[["tech","fr"],null,[]]}]},
                {"index":1,
                 "columns":[{"index":0,"name":"symbol","values":["DEF","GHI","ABC"]},
                            {"index":1,"name":"price","values":[47.1,9.75,103]},
-                           {"index":2,"name":"volume","values":[50,1000,210]}]}]}
+                           {"index":2,"name":"volume","values":[50,1000,210]},
+                           {"index":3,"name":"tags.list.element",
+                            "values":[["bank"],["tech",null],[]]}]}]}
 ```
 
 Options choose less: a column by its name or by its number, and a row group by
@@ -169,21 +173,22 @@ trame parse --format parquet --column price --row-group 1 crates/trame-cli/tests
 
 | Option | |
 |---|---|
-| `--column NAME` | the column of this name, `a.b.c` for one that is nested |
+| `--column NAME` | the column of this name, `a.b.c` for one that is nested; or every column of a group, such as `tags` above |
 | `--column-index N` | the column of this number, from 0 |
 | `--row-group N` | the row group of this number, from 0 |
 
 The JSON of a file is written on one line, whatever the number of its rows. A
-value that a row does not have is `null`, text is a string, and other bytes
-are in hexadecimal. When a file has no such column, the command says which
-ones it has, prints `null` for that file, goes on with the others and exits
-with 1. `trame check --format parquet` only says whether what is selected can
-be read.
+value that a row does not have is `null`, text is a string, other bytes are in
+hexadecimal, and a column in lists gives lists, those that are null and those
+that are empty told apart. When a file has no such column, the command says
+which ones it has, prints `null` for that file, goes on with the others and
+exits with 1. `trame check --format parquet` only says whether what is
+selected can be read.
 
 Its metadata are read by a parser that trame makes from a description of 120
-lines; the rest is a thousand lines of Rust, its tests aside, over the codecs
-of trame. Repeated columns, encryption, LZ4 and the encodings other than
-plain, run lengths and dictionaries are refused by name.
+lines; the rest is fifteen hundred lines of Rust, its tests aside, over the
+codecs of trame. Every encoding of the format is read but the newest, ALP,
+and every codec but Brotli and LZO; these and encryption are refused by name.
 
 Only the footer and what is chosen are read from the disk. Next to it, the
 `parquet` crate of Apache Arrow, on one thread, from bytes in memory to
