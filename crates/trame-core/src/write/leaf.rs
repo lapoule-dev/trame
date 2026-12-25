@@ -79,18 +79,14 @@ fn alone(lowered: &Lowered, field: &Field, value: &Put) -> Result<Vec<u8>, Strin
     Ok(match &field.reading {
         Reading::Number(prim) => number(lowered, field, *prim, value)?,
         Reading::Bytes(_) => as_bytes(value).ok_or(match value {
-            Put::Said(_) => "bytes are written in hexadecimal",
+            Put::Said(_) | Put::Word(_) => "bytes are written in hexadecimal",
             _ => "bytes are asked for",
         })?,
         Reading::Text { encoding, .. } => {
             let name = encoding.as_ref().map_or("no encoding", Charset::name);
-            let text = match value {
-                Put::Str(text) | Put::Said(text) => text,
+            let Some(text) = value.as_text() else {
                 // One that is not text in its encoding.
-                Put::Map(_) => {
-                    return undecoded(value).ok_or("a text is asked for".into());
-                }
-                _ => return Err("a text is asked for".into()),
+                return undecoded(value).ok_or("a text is asked for".into());
             };
             let known = encoding.as_ref().and_then(Charset::known);
             known
@@ -131,15 +127,13 @@ pub(super) fn undecoded(value: &Put) -> Option<Vec<u8>> {
 
 /// A value as bytes.
 pub(super) fn as_bytes(value: &Put) -> Option<Vec<u8>> {
-    match value {
-        Put::Bytes(bytes) => Some(bytes.clone()),
-        Put::Said(text) => {
-            let mut bytes = Vec::new();
-            let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
-            hex.ok().map(|_| bytes)
-        }
-        _ => None,
+    if let Put::Bytes(bytes) = value {
+        return Some(bytes.clone());
     }
+    let text = value.written()?;
+    let mut bytes = Vec::new();
+    let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
+    hex.ok().map(|_| bytes)
 }
 
 /// A value as a whole number, when it takes no name: that of one that is
@@ -148,7 +142,7 @@ pub(super) fn as_int(value: &Put) -> Option<i128> {
     match value {
         Put::Int(number) => Some(*number),
         Put::Bool(truth) => Some(i128::from(*truth)),
-        Put::Said(text) => match text.as_str() {
+        Put::Said(text) | Put::Word(text) => match text.as_str() {
             "true" => Some(1),
             "false" => Some(0),
             text => match text.strip_prefix("0x") {
@@ -166,8 +160,7 @@ pub(super) fn as_float(value: &Put) -> Option<f64> {
     match value {
         Put::Float(number) => Some(*number),
         Put::Int(number) => Some(*number as f64),
-        Put::Said(text) => text.parse().ok(),
-        _ => None,
+        value => value.written()?.parse().ok(),
     }
 }
 
@@ -223,22 +216,17 @@ pub(super) fn whole(lowered: &Lowered, field: &Field, value: &Put) -> Result<i12
     };
     let is_truth = match value {
         Put::Bool(_) => true,
-        Put::Said(text) => matches!(&text[..], "true" | "false"),
-        _ => false,
+        value => matches!(value.written(), Some("true" | "false")),
     };
     let one_bit = matches!(field.reading, Reading::Bits { width: 1, .. });
     let number = as_int(value).filter(|_| !is_truth || one_bit);
-    let text = |value: &Put| match value {
-        Put::Str(text) | Put::Said(text) => Some(text.clone()),
-        _ => None,
-    };
-    let name = text(value).or_else(|| part(value, "name").and_then(text));
-    match (number, name.as_deref().map(|name| (name, named(name)))) {
+    let name = (value.as_text()).or_else(|| part(value, "name").and_then(Put::as_text));
+    match (number, name.map(|name| (name, named(name)))) {
         (Some(number), Some((name, Some(is)))) if is != number => Err(format!(
             "{name} is {is}, and its value is said to be {number}"
         )),
         (Some(number), Some((_, Some(_))) | None) => Ok(number),
-        (Some(number), _) if matches!(value, Put::Str(_) | Put::Said(_)) => Ok(number),
+        (Some(number), _) if value.as_text().is_some() => Ok(number),
         (None, Some((_, Some(number)))) => Ok(number),
         (_, Some((name, None))) if names.is_some() => {
             Err(format!("no value of it is named {name}"))

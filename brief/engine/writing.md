@@ -94,6 +94,24 @@ file:
 - Decimal text gives the float next to it, as everywhere. One that would be
   infinite, or that would be zero and is not, is refused.
 
+**Texts.** A text with a meaning (JSON, YAML, lines) is written by its
+description followed the other way round. As built, to confirm:
+
+- each piece of the description is asked to be worth a value, and gives the
+  bytes that are. Where there is a choice, what is read back as another value
+  is passed over, then the shortest is taken, and of the several that are as
+  short the first;
+- white space that a description lets stand anywhere is left out, and a level
+  of YAML is two spaces in;
+- a number is written as the shortest that gives it back. A float that is a
+  whole number is written as one, and one that is not finite, which the
+  command prints as a string, is written as a string from that;
+- a name that is no text, `true` or `7`, is printed as text and is one from
+  then on;
+- what the description has no way to write is refused, by its path. The block
+  style of YAML has none for an empty list or map, nor for a value alone;
+- a text inside a file that is not one, and a composite node, are not written.
+
 **What the values do not say.** A file may have bytes in no field, and what is
 compressed may be compressed in other ways. `Writer::rest` gives both
 (`Rest`): the bytes that are missing, and the compressed ones, by the hash of
@@ -122,6 +140,8 @@ are refused.
 - `corpus make` prints the values of each file of the corpus as JSON, and
   makes the file again from that text: with `_rest`, where it has to be the
   same to the last byte, and without, where it has to give the same values.
+- Texts drawn at random in JSON, YAML and lines are written again: the same to
+  the last byte with `_rest`, and worth the same without.
 - The same files drawn at random are made again from their values without
   their sizes, counts and positions: they have to come out the same.
 
@@ -129,7 +149,6 @@ What it does not do:
 
 - A checksum is not worked out again: no description of Kaitai says that a
   field is one. It comes with the relations of the model (5.2).
-- A field of a text with a meaning (JSON, YAML) is not written.
 - Bytes that a function given in Rust decodes are not encoded again.
 - A size that is divided, as `n / 2`, is not turned round, and neither is a
   number of variable length that needs one more byte.
@@ -137,7 +156,7 @@ What it does not do:
   values are printed, changed and made into a file.
 - A Parquet file is not written.
 
-To come, in this order: the texts with a meaning; elements added and taken
+To come, in this order: elements added and taken
 away; what cannot be turned round yet; checksums; Parquet; the writer
 compiled unit by unit, checked against the one of reference on the whole
 corpus.

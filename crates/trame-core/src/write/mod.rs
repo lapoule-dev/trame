@@ -46,10 +46,13 @@ mod given;
 mod layout;
 mod leaf;
 mod make;
+mod rest;
 mod same;
+mod text;
 
 pub use given::DEEPEST;
 use layout::{Patch, Source};
+pub use rest::{Piece, Rest};
 
 /// How many times what follows from a change is worked out at most: each
 /// time, something that the time before moved asks for another number.
@@ -72,6 +75,10 @@ pub enum Put {
     /// read: a number, `true` or `false`, the name of a value of an enum,
     /// bytes in hexadecimal, or the text.
     Said(String),
+    /// The same without quotes around it. For what has no type of its own, as
+    /// a value of JSON, it is what the core schema of YAML has it: a number,
+    /// a truth, nothing, or else a text.
+    Word(String),
     /// The elements of a repeated field.
     List(Vec<Put>),
     /// What a structure holds, by the names of its fields. A number may be
@@ -82,22 +89,22 @@ pub enum Put {
     Null,
 }
 
-/// What the values of a file do not say of it: with it, the file that is made
-/// from them is the same to the last byte.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rest {
-    /// The hash of the file that the values make before `bytes` are put in
-    /// it. It is another when a value is, and these bytes are then of
-    /// another file: they are refused.
-    pub of: Hash,
-    /// How long the file is.
-    pub long: usize,
-    /// What decodes to other bytes, and that encoding these does not give
-    /// back: the hash of what it decodes to, then the bytes of the file.
-    pub encoded: Vec<(Hash, Vec<u8>)>,
-    /// The bytes that are others than those that were made, by where they
-    /// are.
-    pub bytes: Vec<(usize, Vec<u8>)>,
+impl Put {
+    /// What is written, for one that is.
+    fn written(&self) -> Option<&str> {
+        match self {
+            Put::Said(text) | Put::Word(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The same, or a text.
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Put::Str(text) => Some(text),
+            value => value.written(),
+        }
+    }
 }
 
 /// A field, by its place in [`Parsed::spans`], and its new value.
@@ -187,6 +194,8 @@ pub struct Made {
     pub unsaid: Option<(usize, usize)>,
     /// The values that were given and that follow from others.
     follow: HashSet<At>,
+    /// Whether it is a text: no field is said of it.
+    is_text: bool,
 }
 
 pub use same::Other;
@@ -196,6 +205,9 @@ impl Made {
     /// was made from: the first that is not. Those that follow from others
     /// and are not what was given are told apart.
     pub fn same(&self, data: &Put, read: Item<'_>) -> Result<Vec<Other>, Box<Other>> {
+        if self.is_text {
+            return text::other(data, read).map_or(Ok(Vec::new()), Err);
+        }
         let given = given::Given::new(data).expect("values that a file was made from");
         let mut same = same::Same {
             given: &given,
@@ -218,35 +230,18 @@ pub struct Unmade {
 impl Unmade {
     /// Before its fields are known.
     fn early(refused: Refused) -> Box<Unmade> {
-        let fields = Parsed {
-            end: 0,
-            spans: Vec::new(),
-            streams: Vec::new(),
-        };
+        let fields = no_fields(0);
         Box::new(Unmade { refused, fields })
     }
 }
 
-/// How many bytes that are the same may stand between two that are not in
-/// what is kept of them.
-const BETWEEN: usize = 16;
-
-/// The bytes that a file has where another has others, or none: a zero that
-/// it lacks is no difference.
-fn others(made: &[u8], file: &[u8]) -> Vec<(usize, Vec<u8>)> {
-    let mut all: Vec<std::ops::Range<usize>> = Vec::new();
-    for (at, byte) in file.iter().enumerate() {
-        if made.get(at).copied().unwrap_or(0) == *byte {
-            continue;
-        }
-        match all.last_mut() {
-            Some(last) if at - last.end <= BETWEEN => last.end = at + 1,
-            _ => all.push(at..at + 1),
-        }
+/// A file of so many bytes, of which no field is said.
+fn no_fields(end: usize) -> Parsed {
+    Parsed {
+        end,
+        spans: Vec::new(),
+        streams: Vec::new(),
     }
-    let kept = all.into_iter();
-    kept.map(|range| (range.start, file[range].to_vec()))
-        .collect()
 }
 
 /// What writes the files of a description.
@@ -255,6 +250,8 @@ pub struct Writer<'a> {
     library: &'a Library,
     lowered: &'a Lowered,
     known: Arc<Known>,
+    /// Whether what it writes is a text, and nothing else.
+    is_text: bool,
 }
 
 /// Why a field has other bytes.
@@ -302,6 +299,7 @@ impl<'a> Writer<'a> {
             library,
             lowered,
             known,
+            is_text: text::is_text(library),
         }
     }
 
@@ -347,20 +345,8 @@ impl<'a> Writer<'a> {
         let Some(rest) = rest else {
             return Ok(made);
         };
-        let bytes = &mut made.written.bytes;
-        if Hash::of(bytes) != rest.of {
-            return Err(Unmade::early(Refused::OtherRest));
-        }
-        bytes.resize(rest.long, 0);
-        for (at, new) in &rest.bytes {
-            let there = at
-                .checked_add(new.len())
-                .and_then(|end| bytes.get_mut(*at..end));
-            match there {
-                Some(old) => old.copy_from_slice(new),
-                None => return Err(Unmade::early(Refused::OtherRest)),
-            }
-        }
+        let file = rest.put_in(&made.written.bytes);
+        made.written.bytes = file.ok_or_else(|| Unmade::early(Refused::OtherRest))?;
         made.unsaid = None;
         Ok(made)
     }
@@ -396,11 +382,30 @@ impl<'a> Writer<'a> {
         };
         let made = self.made(data, Some(&rest))?.written.bytes;
         rest.of = Hash::of(&made);
-        rest.bytes = others(&made, input);
+        rest.bytes = match self.is_text {
+            true => rest::of_text(self.lowered, &made, input, parsed),
+            false => rest::others(&made, input),
+        };
         Ok(rest)
     }
 
     fn made(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
+        if self.is_text {
+            // What goes with the values goes with them once they are printed.
+            let printed = rest.map(|_| text::printed(data));
+            let data = printed.as_ref().unwrap_or(data);
+            let bytes = text::write(self.library, data).map_err(Unmade::early)?;
+            return Ok(Made {
+                written: Written {
+                    fields: no_fields(bytes.len()),
+                    bytes,
+                    followed: Vec::new(),
+                },
+                unsaid: None,
+                follow: HashSet::new(),
+                is_text: true,
+            });
+        }
         let made = make::make(self, data, rest).map_err(Unmade::early)?;
         let unmade = |refused| {
             Box::new(Unmade {
@@ -430,6 +435,7 @@ impl<'a> Writer<'a> {
             written,
             unsaid,
             follow,
+            is_text: false,
         })
     }
 

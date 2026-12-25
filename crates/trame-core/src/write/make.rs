@@ -903,8 +903,8 @@ impl<'a> Maker<'_, 'a> {
         let is_field = |place| self.values.name_at(self.values.type_at(at).0, place) == "path";
         match self.values.source().get(at) {
             Some(Put::Map(items)) if items.len() == 1 => {
-                let is_way =
-                    matches!(&items[0], (name, Put::Str(_) | Put::Said(_)) if name == "path");
+                let (name, way) = &items[0];
+                let is_way = name == "path" && way.as_text().is_some();
                 is_way && !(0..of.seq.len() + of.instances.len()).any(is_field)
             }
             _ => false,
@@ -1115,7 +1115,8 @@ impl<'a> Maker<'_, 'a> {
     /// Says which number was given by its name, for the expressions that ask
     /// for it.
     fn named(&self, value: Option<At>, of: &crate::lower::Field, to: &Put) {
-        if let (Some(at), Put::Str(_) | Put::Said(_) | Put::Map(_)) = (value, to)
+        if let Some(at) = value
+            && (to.as_text().is_some() || matches!(to, Put::Map(_)))
             && of.names.is_some()
             && let Ok(number) = leaf::whole(self.writer.lowered, of, to)
         {

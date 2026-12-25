@@ -163,7 +163,7 @@ impl Source for Given<'_> {
                 None => return unsupported(NOT),
             },
             What::Str { .. } => match value {
-                Put::Str(text) | Put::Said(text) => Value::Str(text.clone()),
+                Put::Str(text) | Put::Said(text) | Put::Word(text) => Value::Str(text.clone()),
                 // It is no text of its encoding, and so none that it is
                 // compared with.
                 value => match leaf::undecoded(value) {
@@ -237,13 +237,11 @@ impl Source for Given<'_> {
             Put::Bool(truth) => Some(Value::Bool(*truth)),
             Put::Float(number) => Some(Value::Float(*number)),
             Put::Bytes(bytes) => Some(Value::Bytes(bytes.clone())),
-            Put::Said(text) if matches!(&text[..], "true" | "false") => {
-                Some(Value::Bool(text == "true"))
-            }
-            value => match (leaf::as_int(value), value) {
-                (Some(number), _) => Some(Value::Int(number)),
-                (None, Put::Str(text) | Put::Said(text)) => Some(Value::Str(text.clone())),
-                _ => None,
+            value => match (value.written(), leaf::as_int(value)) {
+                (Some("true"), _) => Some(Value::Bool(true)),
+                (Some("false"), _) => Some(Value::Bool(false)),
+                (_, Some(number)) => Some(Value::Int(number)),
+                _ => value.as_text().map(|text| Value::Str(text.into())),
             },
         }
     }

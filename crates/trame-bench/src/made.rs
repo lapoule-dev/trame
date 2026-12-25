@@ -91,7 +91,7 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], to: &mut Tally) {
     });
     let whole = rest.and_then(|rest| {
         let rest = rest.expect("what no value says, as it was written");
-        let beside = rest.bytes.iter().map(|(_, bytes)| bytes.len());
+        let beside = rest.bytes.iter().map(|one| one.bytes.len());
         let beside = beside.chain(rest.encoded.iter().map(|(_, bytes)| bytes.len()));
         to.beside += beside.sum::<usize>() as u64;
         let how = Making {

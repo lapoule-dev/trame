@@ -120,7 +120,7 @@ pub(super) fn print(out: &mut impl Write, item: Item, style: Style) -> Result {
 
 /// The key of a map as text. JSON has none but strings: a number, a truth or
 /// a null is the text it is written as.
-pub(super) fn name(key: Kind<'_>) -> Cow<'_, str> {
+pub(crate) fn name(key: Kind<'_>) -> Cow<'_, str> {
     if let Kind::Str(text) = key {
         return text.into();
     }
@@ -183,7 +183,7 @@ fn leaf(out: &mut impl Write, kind: Kind, style: Style) -> Result {
 }
 
 /// What JSON is given for a float that is not finite.
-fn name_of(value: f64) -> Option<&'static str> {
+pub(crate) fn name_of(value: f64) -> Option<&'static str> {
     match value {
         value if value.is_finite() => None,
         value if value.is_nan() => Some("NaN"),

@@ -2,6 +2,7 @@
 //! why.
 
 use trame_cli::{Making, Parser, Put, given};
+use trame_core::write::Piece;
 use trame_testing::engines::parsers;
 use trame_testing::tables::{bytes, table};
 
@@ -250,7 +251,12 @@ fn what_no_value_says_is_as_it_is_printed_or_refused() {
     let one = |rest: &str| given::values(&format!("{{a: 1, _rest: {rest}}}"));
     let good = format!("{{of: '{hash}', size: 3, encoded: [], bytes: [{{at: 1, bytes: ff}}]}}");
     let rest = one(&good).unwrap().rest.unwrap();
-    assert_eq!((rest.long, &rest.bytes[..]), (3, &[(1, vec![0xff])][..]));
+    let piece = Piece {
+        at: 1,
+        over: 1,
+        bytes: vec![0xff],
+    };
+    assert_eq!((rest.long, rest.bytes), (3, vec![piece]));
     for (from, to) in [
         ("size: 3, ", ""),
         ("ff", "f"),
