@@ -1,0 +1,1297 @@
+//! A file made from its values: the bytes, and the fields as a run finds
+//! them.
+//!
+//! The description is followed along the values. Each value gives its bytes
+//! where its field stands: after those before it, or for an instance at the
+//! position that is said. A field with a size of its own, or that something
+//! decodes, is a window: it is written apart, and put in what holds it once
+//! all that stands in it is there.
+//!
+//! What is not given is worked out: a field that is always the same is what
+//! it is, and a number that is not given is zero until what it says of the
+//! file, a size, a number of elements or a position, says otherwise.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use super::given::{DEEPEST, Given};
+use super::{Put, Refused, Rest, Undo, Writer, leaf};
+use crate::computed::{At, FIRST, Known, Slot, Values, most_work};
+use crate::expr::Value;
+use crate::hash::Hash;
+use crate::lower::{Reading, ender_width};
+use crate::model::tree::Tree;
+use crate::model::{Extent, InstanceBody, Number, Process, Repeat, Size, Terminator, What};
+use crate::plan::{Parsed, Span, Stream};
+use crate::prim::Order;
+
+/// How many bytes of a file may be said by no value: the room that a size or
+/// a position leaves.
+const ROOM: usize = 1 << 28;
+
+/// How many times a file is made to find how long it is, when positions are
+/// counted from its end.
+const SIZED: usize = 8;
+
+/// The fields of a plan that a field of the description may be, by its type
+/// and its place there.
+pub(super) type Fields = HashMap<(usize, usize), Vec<u32>>;
+
+/// A file as it is made.
+pub(super) struct Made {
+    pub bytes: Vec<u8>,
+    pub fields: Parsed,
+    /// The numbers that were not given, by their places among the fields.
+    pub free: Vec<usize>,
+    /// Where each field is among the values, when it was given.
+    pub given: Vec<Option<At>>,
+    /// The values that were given and that the description works out.
+    pub computed: HashSet<At>,
+    /// How many bytes of the file no value says, and where the first is.
+    pub unsaid: Option<(usize, usize)>,
+}
+
+/// Where instances are, from their start to their end, by what holds each and
+/// its place there.
+type Placed = HashMap<(At, usize), std::ops::Range<usize>>;
+
+/// What a file is made with, but for its values.
+#[derive(Default)]
+struct With<'r> {
+    /// How long the file is, when that is known before it is made.
+    long: Option<usize>,
+    /// Where each instance was, when it was put after all the rest because
+    /// its position asks how long the file is.
+    placed: Placed,
+    /// The bytes that decode to others, by the hash of these.
+    encoded: HashMap<Hash, &'r [u8]>,
+    /// How long some windows are at least, by their places: something is put
+    /// in them once what follows them is written.
+    rooms: Rooms,
+}
+
+type Rooms = HashMap<usize, usize>;
+
+/// Bytes that are written apart from those around them.
+struct Window {
+    bytes: Vec<u8>,
+    /// The bits that a value says.
+    said: Vec<u8>,
+    /// What holds it, and where it is there: nothing for the file itself.
+    stands: Option<(usize, usize)>,
+    /// How many bytes it takes there.
+    long: usize,
+    /// Where what is read in sequence ends.
+    end: usize,
+    /// What they are decoded with, for a stream of its own.
+    undo: Option<Undo>,
+    closed: bool,
+    /// The instances that stand in it, which come after all the rest.
+    later: VecDeque<Later>,
+}
+
+/// An instance that is read at a position.
+struct Later {
+    by: At,
+    place: usize,
+    at: At,
+    holder: usize,
+}
+
+/// A field that was written, where it is in its window.
+struct Node {
+    window: usize,
+    start: usize,
+    end: usize,
+    field: u32,
+    /// Those that it holds.
+    kids: Vec<usize>,
+    holder: usize,
+    at: Option<At>,
+}
+
+/// Where the next field stands.
+#[derive(Clone, Copy)]
+struct Cursor {
+    window: usize,
+    at: usize,
+    /// How many bits of the byte there are taken, and from which end.
+    taken: u8,
+    order: Order,
+}
+
+impl Cursor {
+    fn start(window: usize, at: usize) -> Cursor {
+        let (taken, order) = (0, Order::Big);
+        Cursor {
+            window,
+            at,
+            taken,
+            order,
+        }
+    }
+
+    /// Passes the byte that bits left unfinished.
+    fn align(&mut self) {
+        self.at += usize::from(self.taken != 0);
+        self.taken = 0;
+    }
+
+    /// The end of what stands before it.
+    fn end(&self) -> usize {
+        self.at + usize::from(self.taken != 0)
+    }
+}
+
+/// The holder of the fields of the first structure.
+const NONE: usize = usize::MAX;
+
+struct Maker<'m, 'a> {
+    writer: &'m Writer<'a>,
+    values: Values<'a, Given<'m>>,
+    fields: Fields,
+    windows: Vec<Window>,
+    nodes: Vec<Node>,
+    /// Those of the first structure.
+    first: Vec<usize>,
+    free: Vec<usize>,
+    computed: HashSet<At>,
+    /// The place of the next thing that was not given.
+    next: At,
+    room: usize,
+    with: With<'m>,
+    /// The instances that are put after all the rest, as in
+    /// [`With::placed`].
+    last: Placed,
+    /// How many bytes the file has to be longer for them to stand there.
+    short: usize,
+    /// The windows that had to be longer, as [`With::rooms`].
+    more: &'m mut Rooms,
+}
+
+/// The fields of a plan, by the fields of the description.
+pub(super) fn fields(writer: &Writer<'_>) -> Fields {
+    let tree = Tree::with_opaque(writer.library);
+    let holders = Known::holders(&tree, writer.lowered);
+    let mut all = Fields::new();
+    for (id, (field, ty)) in writer.lowered.fields.iter().zip(holders).enumerate() {
+        let Some(ty) = ty else {
+            continue;
+        };
+        let of = tree.nodes()[ty].ty;
+        let place = match field.instance {
+            Some(index) => Some(of.seq.len() + index),
+            None => {
+                (0..of.seq.len()).find(|place| crate::computed::is_name(of, *place, &field.name))
+            }
+        };
+        if let Some(place) = place {
+            all.entry((ty, place)).or_default().push(id as u32);
+        }
+    }
+    all
+}
+
+/// The file of these values, with what they do not say when it is given.
+///
+/// It is made again when it is found, once it is there, that it had to be
+/// longer, or that something in it had to be.
+pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Result<Made, Refused> {
+    let encoded = rest.into_iter().flat_map(|rest| &rest.encoded);
+    let encoded: HashMap<Hash, &[u8]> = encoded.map(|(of, bytes)| (*of, &bytes[..])).collect();
+    let (mut long, mut placed) = (rest.map(|rest| rest.long), HashMap::new());
+    let (mut rooms, mut deep) = (Rooms::new(), 0);
+    let mut again = SIZED;
+    while again > 0 {
+        let encoded = encoded.clone();
+        let with = With {
+            long,
+            placed: placed.clone(),
+            encoded,
+            rooms: rooms.clone(),
+        };
+        let held = with
+            .placed
+            .values()
+            .map(|at| at.end - at.start)
+            .sum::<usize>();
+        let mut more = Rooms::new();
+        let made = once(writer, data, with, &mut more);
+        // Each time, one that is inside those of before at most.
+        if !more.is_empty() && deep < DEEPEST {
+            deep += 1;
+            rooms.extend(more);
+            continue;
+        }
+        again -= 1;
+        let (made, last, short) = match made {
+            // They stand on others, which are at the end too.
+            Err(_) if rest.is_none() && held > 0 && again > 0 => {
+                long = long.map(|long| long + held);
+                continue;
+            }
+            made => made?,
+        };
+        let now = made.bytes.len() + short;
+        // Nothing asks how long it is, or it is what was said.
+        let is_settled = long.map_or(last.is_empty(), |long| now == long);
+        if is_settled || rest.is_some() {
+            return Ok(made);
+        }
+        (long, placed) = (Some(now), last);
+    }
+    Err(Refused::Endless)
+}
+
+/// Makes a file: where the instances that come after all the rest are, and
+/// how many bytes it lacks for them. When `more` has windows, it is to be
+/// made again with these rooms.
+fn once(
+    writer: &Writer<'_>,
+    data: &Put,
+    with: With<'_>,
+    more: &mut Rooms,
+) -> Result<(Made, Placed, usize), Refused> {
+    let given = Given::new(data).ok_or(Refused::Given {
+        path: String::new(),
+        why: format!("values nest deeper than {DEEPEST}"),
+    })?;
+    let count = given.len();
+    let known = std::sync::Arc::clone(&writer.known);
+    let steps = most_work(count * 8, count);
+    let values = Values::new(writer.library, known, given, &writer.lowered.unread, steps);
+    let mut maker = Maker {
+        writer,
+        values,
+        fields: fields(writer),
+        windows: Vec::new(),
+        nodes: Vec::new(),
+        first: Vec::new(),
+        free: Vec::new(),
+        computed: HashSet::new(),
+        next: At::MAX / 2,
+        room: ROOM,
+        last: with.placed.clone(),
+        with,
+        short: 0,
+        more,
+    };
+    let long = maker.with.long;
+    let file = maker.open(None, None, long);
+    if !matches!(data, Put::Map(_)) {
+        let why = "the values of a file are given by the names of its fields".into();
+        let path = String::new();
+        return Err(Refused::Given { path, why });
+    }
+    let mut cursor = Cursor::start(file, 0);
+    maker.structure(FIRST, NONE, &mut cursor, DEEPEST)?;
+    let end = cursor.end();
+    maker.windows[file].end = end;
+    maker.reach(file, end.max(long.unwrap_or(0)), NONE)?;
+    maker.close(file, NONE, DEEPEST)?;
+    let (last, short) = (std::mem::take(&mut maker.last), maker.short);
+    Ok((maker.laid_out(end), last, short))
+}
+
+impl<'a> Maker<'_, 'a> {
+    /// Refuses a field, by the names that lead to it.
+    fn no<T>(&self, holder: usize, slot: Slot<'a>, why: impl Into<String>) -> Result<T, Refused> {
+        let ty = self.values.type_at(slot.by()).0;
+        let mut path = self.values.name_at(ty, slot.place()).into_owned();
+        if let Some(index) = slot.index() {
+            path = match holder {
+                NONE => format!("{path}[{index}]"),
+                holder => return self.at(holder, &format!("[{index}]"), why),
+            };
+        }
+        self.at(holder, &path, why)
+    }
+
+    /// The same for what has this name in a field.
+    fn at<T>(&self, holder: usize, last: &str, why: impl Into<String>) -> Result<T, Refused> {
+        Err(Refused::Given {
+            path: join(&self.path(holder), last),
+            why: why.into(),
+        })
+    }
+
+    /// The names that lead to a field that was written.
+    fn path(&self, node: usize) -> String {
+        let mut steps = Vec::new();
+        let mut next = node;
+        while next != NONE {
+            let holder = self.nodes[next].holder;
+            let is_array = |one: usize| {
+                let field = self.nodes[one].field as usize;
+                matches!(self.writer.lowered.fields[field].reading, Reading::Array)
+            };
+            steps.push(match holder != NONE && is_array(holder) {
+                true => {
+                    let kids = &self.nodes[holder].kids;
+                    let place = kids.iter().position(|one| *one == next);
+                    format!("[{}]", place.unwrap_or(kids.len()))
+                }
+                false => {
+                    let field = self.nodes[next].field as usize;
+                    self.writer.lowered.fields[field].name.clone()
+                }
+            });
+            next = holder;
+        }
+        steps
+            .iter()
+            .rev()
+            .fold(String::new(), |all, one| join(&all, one))
+    }
+
+    fn open(
+        &mut self,
+        stands: Option<(usize, usize)>,
+        undo: Option<Undo>,
+        long: Option<usize>,
+    ) -> usize {
+        self.values.source().add_stream(long);
+        self.windows.push(Window {
+            bytes: Vec::new(),
+            said: Vec::new(),
+            stands,
+            long: 0,
+            end: 0,
+            undo,
+            closed: false,
+            later: VecDeque::new(),
+        });
+        self.windows.len() - 1
+    }
+
+    /// Makes a window as long as this at least.
+    fn reach(&mut self, window: usize, long: usize, node: usize) -> Result<(), Refused> {
+        let one = &mut self.windows[window];
+        let more = long.saturating_sub(one.bytes.len());
+        if more == 0 {
+            return Ok(());
+        }
+        // What stands in it could be there only once what follows it was.
+        if one.closed && one.stands.is_some() {
+            let room = self.more.entry(window).or_insert(0);
+            *room = long.max(*room);
+        }
+        match self.room.checked_sub(more) {
+            Some(room) => self.room = room,
+            None => return self.at(node, "", "there is no room for it where it stands"),
+        }
+        one.bytes.resize(long, 0);
+        one.said.resize(long, 0);
+        Ok(())
+    }
+
+    /// Writes bytes in a window, and in those that have it in them already.
+    fn put(
+        &mut self,
+        window: usize,
+        at: usize,
+        bytes: &[u8],
+        mask: Option<&[u8]>,
+        node: usize,
+    ) -> Result<(), Refused> {
+        let end = at.saturating_add(bytes.len());
+        self.room = self.room.saturating_add(bytes.len());
+        self.reach(window, end, node)?;
+        let one = &mut self.windows[window];
+        let (old, said) = (&mut one.bytes[at..end], &mut one.said[at..end]);
+        let mut is_new = false;
+        for (index, new) in bytes.iter().enumerate() {
+            let mask = mask.map_or(0xff, |mask| mask[index]);
+            if (old[index] ^ new) & mask & said[index] != 0 {
+                let why = format!(
+                    "another value says {:#04x} where it says {new:#04x}, at {}",
+                    old[index],
+                    at + index
+                );
+                return self.at(node, "", why);
+            }
+            is_new |= (old[index] ^ new) & mask != 0 || mask & !said[index] != 0;
+            old[index] = old[index] & !mask | new & mask;
+            said[index] |= mask;
+        }
+        if !one.closed || !is_new || self.more.contains_key(&window) {
+            return Ok(());
+        }
+        match (one.stands, &one.undo) {
+            (_, Some(_)) => self.at(node, "", "it stands in bytes that are encoded already"),
+            (Some((window, from)), None) => self.put(window, from + at, bytes, mask, node),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// Writes what is left of a window, and puts it where it stands: its
+    /// instances first.
+    fn close(&mut self, window: usize, node: usize, deep: usize) -> Result<(), Refused> {
+        while let Some(later) = self.windows[window].later.pop_front() {
+            self.instance(later, window, deep)?;
+        }
+        let one = &mut self.windows[window];
+        one.closed = true;
+        let Some((into, at)) = one.stands else {
+            return Ok(());
+        };
+        let (bytes, mask) = match &one.undo {
+            None => (one.bytes.clone(), one.said.clone()),
+            Some(undo) => {
+                let known = match self.with.encoded.is_empty() {
+                    true => None,
+                    false => self.with.encoded.get(&Hash::of(&one.bytes)),
+                };
+                let bytes = match known {
+                    Some(bytes) => Ok(Some(bytes.to_vec())),
+                    None => undo.encode(&[], &[], Some(&one.bytes), node),
+                };
+                let Ok(Some(bytes)) = bytes else {
+                    return self.at(
+                        node,
+                        "",
+                        "nothing encodes it: what decodes it has no way back",
+                    );
+                };
+                let mask = vec![0xff; bytes.len()];
+                (bytes, mask)
+            }
+        };
+        one.long = bytes.len();
+        self.put(into, at, &bytes, Some(&mask), node)
+    }
+
+    /// Adds a field to what holds it.
+    fn add(&mut self, holder: usize, node: Node) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(node);
+        match holder {
+            NONE => self.first.push(index),
+            holder => self.nodes[holder].kids.push(index),
+        }
+        index
+    }
+
+    /// The field of the plan that this is, when `is` says so of one.
+    fn field(&self, slot: Slot<'a>, is: impl Fn(&Reading) -> bool) -> Option<u32> {
+        let ty = self.values.type_at(slot.by()).0;
+        let all = self.fields.get(&(ty, slot.place()))?;
+        let fields = &self.writer.lowered.fields;
+        all.iter()
+            .copied()
+            .find(|id| is(&fields[*id as usize].reading))
+    }
+
+    fn structure(
+        &mut self,
+        at: At,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let Some(deep) = deep.checked_sub(1) else {
+            return self.at(holder, "", format!("structures nest deeper than {DEEPEST}"));
+        };
+        self.values.source().is_in(at, cursor.window);
+        self.values.hand(at);
+        let (ty, of) = self.values.type_at(at);
+        self.all_known(at, ty, holder)?;
+        for place in 0..of.seq.len() {
+            let slot = self
+                .values
+                .slot(at, place)
+                .expect("a field of the sequence");
+            let name = self.values.name_at(ty, place);
+            let value = self.values.source().under(at, &name);
+            self.attr(slot, value, holder, cursor, deep)?;
+        }
+        for (index, one) in of.instances.iter().enumerate() {
+            let place = of.seq.len() + index;
+            let value = self.values.source().under(at, &one.id);
+            let (InstanceBody::Read { pos, io, .. }, Some(value)) = (&one.body, value) else {
+                continue;
+            };
+            let slot = self
+                .values
+                .slot(at, place)
+                .expect("an instance that is read");
+            if pos.is_none() && io.is_none() {
+                let mut from = *cursor;
+                self.attr(slot, Some(value), holder, &mut from, deep)?;
+                continue;
+            }
+            // It is written with what is left of the stream that it is of.
+            let (by, at) = (at, value);
+            // One that is closed already is looked at no more.
+            let open = self.open_around(Some(cursor.window));
+            self.windows[open.expect("the file, closed last")]
+                .later
+                .push_back(Later {
+                    by,
+                    place,
+                    at,
+                    holder,
+                });
+        }
+        Ok(())
+    }
+
+    /// Refuses a value under a name that the type does not have.
+    fn all_known(&mut self, at: At, ty: usize, holder: usize) -> Result<(), Refused> {
+        let of = self.values.type_at(at).1;
+        let Some(Put::Map(given)) = self.values.source().get(at) else {
+            return Ok(());
+        };
+        for (index, (name, _)) in given.iter().enumerate() {
+            if given[..index].iter().any(|(one, _)| one == name) {
+                return self.at(holder, name, "it is given twice");
+            }
+            let mut fields = 0..of.seq.len() + of.instances.len();
+            let is_read = |place: usize| match place.checked_sub(of.seq.len()) {
+                Some(index) => matches!(of.instances[index].body, InstanceBody::Read { .. }),
+                None => true,
+            };
+            match fields.find(|place| self.values.name_at(ty, *place) == *name) {
+                Some(place) if is_read(place) => {}
+                None if !of.params.iter().any(|param| param.id == *name) => {
+                    return self.at(holder, name, "the description has no such field");
+                }
+                _ => {
+                    let at = self.values.source().held(at)[index];
+                    self.computed.insert(at);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The first window that is not closed, of one and of those around it.
+    fn open_around(&self, mut window: Option<usize>) -> Option<usize> {
+        while let Some(one) = window
+            .map(|one| &self.windows[one])
+            .filter(|one| one.closed)
+        {
+            window = one.stands.map(|(window, _)| window);
+        }
+        window
+    }
+
+    /// Writes an instance that is read at a position, or leaves it to a
+    /// window around `within`, the one that is being closed.
+    fn instance(&mut self, later: Later, within: usize, deep: usize) -> Result<(), Refused> {
+        let of = self.values.type_at(later.by).1;
+        let slot = self.values.slot(later.by, later.place);
+        let slot = slot.expect("an instance that is read");
+        let InstanceBody::Read { pos, io, .. } = &of.instances[later.place - of.seq.len()].body
+        else {
+            return Ok(());
+        };
+        let stream = match io {
+            Some(io) => self.values.stream_said(slot, io),
+            None => Some(later.by),
+        };
+        let window = stream.and_then(|of| self.values.source().stream_of(of));
+        // What it stands in may be written after this one is.
+        let around = self.windows[within].stands.map(|(window, _)| window);
+        let open = self.open_around(window.or(around));
+        let window = match (window, open) {
+            (_, Some(open)) if open != within => {
+                self.windows[open].later.push_back(later);
+                return Ok(());
+            }
+            (Some(window), _) => window,
+            (None, _) => {
+                return self.no(
+                    later.holder,
+                    slot,
+                    "the stream that it stands in is not known",
+                );
+            }
+        };
+        let said = pos.as_ref().and_then(|pos| self.number(slot, pos));
+        let at = match said.map(usize::try_from) {
+            Some(Ok(at)) => at,
+            // After what is read in sequence.
+            None if pos.is_none() => self.windows[window].end,
+            Some(Err(_)) => return self.no(later.holder, slot, "its position is not one"),
+            // After all that is there, as it was when the file was not as
+            // long.
+            None => {
+                let placed = self.with.placed.get(&(later.by, later.place));
+                let end = placed.map_or(self.windows[window].bytes.len(), |at| at.start);
+                if self.windows[window].stands.is_none() && self.with.long.is_none() {
+                    self.last.insert((later.by, later.place), end..end);
+                }
+                end
+            }
+        };
+        // The file is made again, longer.
+        let placed = self.with.placed.get(&(later.by, later.place));
+        if let Some(short) = placed
+            .and_then(|placed| placed.start.checked_sub(at))
+            .filter(|by| *by > 0)
+        {
+            self.short = self.short.max(short);
+            return Ok(());
+        }
+        let mut cursor = Cursor::start(window, at);
+        let key = (later.by, later.place);
+        self.attr(slot, Some(later.at), later.holder, &mut cursor, deep)?;
+        if let Some(placed) = self.last.get_mut(&key) {
+            placed.end = cursor.end();
+        }
+        Ok(())
+    }
+
+    /// The whole number that an expression is, when what it needs is given.
+    fn number(&self, slot: Slot<'a>, expr: &'a crate::expr::Expr) -> Option<i128> {
+        match self.values.said(slot, expr).ok()? {
+            Value::Int(number) | Value::Enum { value: number, .. } => Some(number),
+            _ => None,
+        }
+    }
+
+    fn attr(
+        &mut self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let attr = slot.attr();
+        self.values.source().stand(cursor.window, cursor.at);
+        if let Some(cond) = &attr.cond {
+            let holds = match self.values.said(slot, cond) {
+                Ok(Value::Bool(holds)) => Some(holds),
+                Ok(Value::Int(number)) => Some(number != 0),
+                _ => None,
+            };
+            match (value, holds) {
+                (None, Some(false) | None) => return Ok(()),
+                (Some(_), Some(false)) => {
+                    return self.no(holder, slot, "it is given, and its condition does not hold");
+                }
+                _ => {}
+            }
+        }
+        let Some(repeat) = &attr.repeat else {
+            return self.one(slot, value, holder, cursor, deep);
+        };
+        let items: Vec<At> = match value.map(|at| (at, self.values.source().get(at))) {
+            Some((at, Some(Put::List(_)))) => self.values.source().held(at).to_vec(),
+            Some(_) => return self.no(holder, slot, "a list is asked for"),
+            None => match repeat {
+                Repeat::Times(times) if self.number(slot, times) != Some(0) => {
+                    return self.no(holder, slot, "it is not given");
+                }
+                _ => Vec::new(),
+            },
+        };
+        let is_array = |of: &Reading| matches!(of, Reading::Array | Reading::Column { .. });
+        let Some(field) = self.field(slot, is_array) else {
+            return self.no(holder, slot, "no file that is read gives it");
+        };
+        let start = cursor.at;
+        let node = Node {
+            window: cursor.window,
+            start,
+            end: start,
+            field,
+            kids: Vec::new(),
+            holder,
+            at: value,
+        };
+        let fields = &self.writer.lowered.fields;
+        if let Reading::Column { each, .. } = fields[field as usize].reading {
+            cursor.align();
+            let node = self.add(
+                holder,
+                Node {
+                    start: cursor.at,
+                    ..node
+                },
+            );
+            for (index, at) in items.iter().enumerate() {
+                let given = self.values.source().get(*at).unwrap_or(&Put::Null);
+                let of = &fields[each as usize];
+                let bytes = match leaf::fresh(self.writer.lowered, of, given, None) {
+                    Ok(bytes) => bytes,
+                    Err(why) => return self.at(node, &format!("[{index}]"), why),
+                };
+                self.put(cursor.window, cursor.at, &bytes, None, node)?;
+                cursor.at += bytes.len();
+            }
+            self.nodes[node].end = cursor.at;
+            return Ok(());
+        }
+        let node = self.add(holder, node);
+        for (index, at) in items.into_iter().enumerate() {
+            let at = Some(at).filter(|at| self.values.source().get(*at).is_some());
+            self.one(slot.element(index), at, node, cursor, deep)?;
+        }
+        // Where the first starts, which may be past bits.
+        if let Some(first) = self.nodes[node]
+            .kids
+            .first()
+            .map(|first| &self.nodes[*first])
+            && first.window == cursor.window
+        {
+            self.nodes[node].start = first.start;
+        }
+        self.nodes[node].end = cursor.end();
+        Ok(())
+    }
+
+    /// Writes a field that is not repeated, or an element.
+    fn one(
+        &mut self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        self.values.source().stand(cursor.window, cursor.at);
+        let at = value.unwrap_or_else(|| {
+            self.next += 1;
+            self.next
+        });
+        let what = match (self.values.read_as(at, slot), value) {
+            (Ok(Some(what)), _) => what,
+            // With no case, it is the bytes that it takes.
+            (Ok(None), _) if slot.attr().extent.is_some() => &What::Bytes,
+            (Ok(None), None) => return Ok(()),
+            (Ok(None), Some(_)) => return self.no(holder, slot, "no case of its choice is taken"),
+            (Err(why), _) => {
+                return self.no(holder, slot, format!("its type is not known: {why}"));
+            }
+        };
+        match what {
+            What::User { .. } => self.held(slot, at, value, holder, cursor, deep),
+            What::Bits { width, order } => {
+                let order = order.or(self.bit_order(slot)).unwrap_or(Order::Big);
+                self.bits(slot, value, (*width, order), holder, cursor)
+            }
+            What::Composite { .. } | What::TypeParam(_) | What::Text(_) => {
+                self.no(holder, slot, "it is not written from its values yet")
+            }
+            what => self.leaf(slot, value, what, holder, cursor),
+        }
+    }
+
+    /// The order of the bits of a field that says none.
+    fn bit_order(&self, slot: Slot<'a>) -> Option<Order> {
+        self.values.bit_order_at(slot.by())
+    }
+
+    /// How many bytes a field takes, when that is said by what is given.
+    fn size(&self, slot: Slot<'a>) -> Option<usize> {
+        match &slot.attr().extent {
+            Some(Extent::Sized {
+                size: Size::Bytes(size),
+                ..
+            }) => usize::try_from(self.number(slot, size)?).ok(),
+            _ => None,
+        }
+    }
+
+    /// What undoes the decoding of a field.
+    fn undo(&self, slot: Slot<'a>, holder: usize) -> Result<Option<Undo>, Refused> {
+        let Some(process) = &slot.attr().process else {
+            return Ok(None);
+        };
+        let key = |key: &'a crate::expr::Expr| match self.values.said(slot, key) {
+            Ok(Value::Int(number)) => Ok(vec![number as u8]),
+            Ok(Value::Bytes(bytes)) if !bytes.is_empty() => Ok(bytes),
+            Ok(Value::Array(all)) if !all.is_empty() => {
+                let byte = |one: &Value| match one {
+                    Value::Int(number) => Some(*number as u8),
+                    _ => None,
+                };
+                match all.iter().map(byte).collect() {
+                    Some(bytes) => Ok(bytes),
+                    None => self.no(holder, slot, "its key is no bytes"),
+                }
+            }
+            _ => self.no(holder, slot, "its key is not known"),
+        };
+        Ok(Some(match process {
+            Process::Zlib => Undo::Zlib,
+            Process::Xor(by) => Undo::Xor(key(by)?),
+            Process::Rol(by) => Undo::Rotate(key(by)?[0] & 7),
+            Process::Ror(by) => Undo::Rotate(key(by)?[0].wrapping_neg() & 7),
+            Process::Custom { name, .. } => Undo::Function(name.clone()),
+        }))
+    }
+
+    /// Writes a field that is a structure.
+    fn held(
+        &mut self,
+        slot: Slot<'a>,
+        at: At,
+        value: Option<At>,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        if let Some(given) = value.and_then(|at| self.values.source().get(at))
+            && !matches!(given, Put::Map(_))
+        {
+            return self.no(holder, slot, "it holds others: they are asked for");
+        }
+        if let Err(why) = self.values.opened(at, slot) {
+            return self.no(holder, slot, format!("its type is not known: {why}"));
+        }
+        if self.is_elsewhere(at) {
+            return Ok(());
+        }
+        let Some(field) = self.field(slot, |of| *of == Reading::Structure) else {
+            return self.no(holder, slot, "it is not written from its values yet");
+        };
+        let attr = slot.attr();
+        let mut node = Node {
+            window: cursor.window,
+            start: cursor.at,
+            end: cursor.at,
+            field,
+            kids: Vec::new(),
+            holder,
+            at: value,
+        };
+        if attr.extent.is_none() && attr.process.is_none() {
+            let node = self.add(holder, node);
+            self.structure(at, node, cursor, deep)?;
+            self.nodes[node].end = cursor.end();
+            return Ok(());
+        }
+        cursor.align();
+        let undo = self.undo(slot, holder)?;
+        let is_decoded = undo.is_some();
+        let size = self.size(slot).filter(|_| !is_decoded);
+        let long = match &attr.extent {
+            // All that is left of what holds it.
+            Some(Extent::Sized {
+                size: Size::ToEnd, ..
+            }) if !is_decoded => self.values.source().left(cursor.window, cursor.at),
+            _ => size,
+        };
+        let room = self.with.rooms.get(&self.windows.len()).copied();
+        let long = long.max(room);
+        let window = self.open(Some((cursor.window, cursor.at)), undo, long);
+        let mut inner = Cursor::start(window, 0);
+        (node.window, node.start) = (window, 0);
+        let node = self.add(holder, node);
+        self.structure(at, node, &mut inner, deep)?;
+        self.windows[window].end = inner.end();
+        self.reach(window, inner.end(), node)?;
+        if let Some(long) = long {
+            self.fill(attr.extent.as_ref(), window, long, node)?;
+        }
+        self.close(window, node, deep)?;
+        self.nodes[node].end = self.windows[window].bytes.len();
+        cursor.at += self.windows[window].long;
+        if let Some(Extent::Terminated(ender)) = &attr.extent {
+            self.ended(ender, 1, cursor, node)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a value is the way to a structure that stands elsewhere, as
+    /// an instance that is one read around it gives: it is written there.
+    fn is_elsewhere(&self, at: At) -> bool {
+        let of = self.values.type_at(at).1;
+        let is_field = |place| self.values.name_at(self.values.type_at(at).0, place) == "path";
+        match self.values.source().get(at) {
+            Some(Put::Map(items)) if items.len() == 1 => {
+                let is_way =
+                    matches!(&items[0], (name, Put::Str(_) | Put::Said(_)) if name == "path");
+                is_way && !(0..of.seq.len() + of.instances.len()).any(is_field)
+            }
+            _ => false,
+        }
+    }
+
+    /// Fills the room that a size leaves after what a structure holds.
+    fn fill(
+        &mut self,
+        extent: Option<&Extent>,
+        window: usize,
+        size: usize,
+        node: usize,
+    ) -> Result<(), Refused> {
+        let Some(Extent::Sized {
+            terminator,
+            pad_right,
+            ..
+        }) = extent
+        else {
+            return Ok(());
+        };
+        let long = self.windows[window].bytes.len();
+        if long >= size {
+            return Ok(());
+        }
+        let mut rest = vec![pad_right.unwrap_or(0); size - long];
+        if let Some(ender) = terminator {
+            rest[0] = ender.byte;
+        }
+        match terminator.is_some() || pad_right.is_some() {
+            true => self.put(window, long, &rest, None, node),
+            false => self.reach(window, size, node),
+        }
+    }
+
+    /// Writes the end of a field that stops at a terminator of so many
+    /// bytes.
+    fn ended(
+        &mut self,
+        ender: &Terminator,
+        width: usize,
+        cursor: &mut Cursor,
+        node: usize,
+    ) -> Result<(), Refused> {
+        // It may lack at the end of what holds it.
+        let is_end = self.values.source().left(cursor.window, cursor.at) == Some(0);
+        if !ender.eos_error && is_end {
+            return Ok(());
+        }
+        if ender.consume && !ender.include {
+            self.put(
+                cursor.window,
+                cursor.at,
+                &vec![ender.byte; width],
+                None,
+                node,
+            )?;
+            cursor.at += width;
+        }
+        // What follows reads the end again.
+        if ender.include && !ender.consume {
+            cursor.at -= width;
+        }
+        Ok(())
+    }
+
+    /// What ends a field that holds no other, and how wide it is, when it
+    /// is read up to that.
+    fn ender(slot: Slot<'a>, what: &What) -> Option<(Terminator, usize)> {
+        let (encoding, zero_ended) = match what {
+            What::Str {
+                encoding,
+                zero_ended,
+            } => (encoding.as_deref(), *zero_ended),
+            _ => (None, false),
+        };
+        let ender = match &slot.attr().extent {
+            Some(Extent::Terminated(ender)) => *ender,
+            None if zero_ended => Terminator::new(0),
+            _ => return None,
+        };
+        let width = ender_width(ender.byte, encoding, zero_ended);
+        Some((ender, width.into()))
+    }
+
+    /// The value of a field that is not given: nothing when only a file says
+    /// it. The second says that it is to be worked out.
+    fn missing(&self, slot: Slot<'a>, what: &What) -> Option<(Put, bool)> {
+        if let What::Magic(bytes) = what {
+            return Some((Put::Bytes(bytes.clone()), false));
+        }
+        let is = slot
+            .attr()
+            .valid
+            .as_ref()
+            .and_then(|valid| valid.eq.as_ref());
+        let is = is.and_then(|is| self.values.said(slot, is).ok());
+        let is = is.and_then(|is| match is {
+            Value::Int(number) | Value::Enum { value: number, .. } => Some(Put::Int(number)),
+            Value::Float(number) => Some(Put::Float(number)),
+            Value::Bool(truth) => Some(Put::Bool(truth)),
+            Value::Str(text) => Some(Put::Str(text)),
+            Value::Bytes(bytes) => Some(Put::Bytes(bytes)),
+            Value::Array(all) => {
+                let byte = |one: &Value| match one {
+                    Value::Int(number) => u8::try_from(*number).ok(),
+                    _ => None,
+                };
+                all.iter()
+                    .map(byte)
+                    .collect::<Option<Vec<u8>>>()
+                    .map(Put::Bytes)
+            }
+            _ => None,
+        });
+        if let Some(is) = is {
+            return Some((is, false));
+        }
+        match what {
+            What::Number(_) | What::Bits { .. } => Some((Put::Int(0), true)),
+            What::Bytes | What::Opaque if self.size(slot) == Some(0) => {
+                Some((Put::Bytes(Vec::new()), false))
+            }
+            What::Str { .. } if self.size(slot) == Some(0) => {
+                Some((Put::Str(String::new()), false))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of a field that holds no other, and whether it is to be
+    /// worked out.
+    fn worth(
+        &self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        what: &What,
+        holder: usize,
+    ) -> Result<(Put, bool), Refused> {
+        match value.and_then(|at| self.values.source().get(at)) {
+            Some(value) => Ok((value.clone(), false)),
+            None => match self.missing(slot, what) {
+                Some(value) => Ok(value),
+                None => self.no(holder, slot, "it is not given"),
+            },
+        }
+    }
+
+    /// Writes bits, which may share their first and their last byte with
+    /// others.
+    fn bits(
+        &mut self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        (width, order): (u8, Order),
+        holder: usize,
+        cursor: &mut Cursor,
+    ) -> Result<(), Refused> {
+        if cursor.taken != 0 && cursor.order != order {
+            cursor.align();
+        }
+        cursor.order = order;
+        let is = |of: &Reading| {
+            matches!(of, Reading::Bits { taken, width: wide, order: way }
+                if (*taken, *wide, *way) == (cursor.taken, width, order))
+        };
+        let Some(field) = self.field(slot, is) else {
+            return self.no(holder, slot, "no file that is read has its bits there");
+        };
+        let what = What::Bits {
+            width,
+            order: Some(order),
+        };
+        let (to, is_free) = self.worth(slot, value, &what, holder)?;
+        let bits = usize::from(cursor.taken) + usize::from(width);
+        let old = vec![0; bits.div_ceil(8)];
+        let lowered = self.writer.lowered;
+        let of = &lowered.fields[field as usize];
+        let (bytes, mask) = match leaf::bytes(lowered, of, &old, &to) {
+            Ok(bytes) => bytes,
+            Err(why) => return self.no(holder, slot, why),
+        };
+        self.named(value, of, &to);
+        let start = cursor.at;
+        let end = start + bytes.len();
+        let node = self.add(
+            holder,
+            Node {
+                window: cursor.window,
+                start,
+                end,
+                field,
+                kids: Vec::new(),
+                holder,
+                at: value,
+            },
+        );
+        self.put(cursor.window, start, &bytes, mask.as_deref(), node)?;
+        cursor.at += bits / 8;
+        cursor.taken = (bits % 8) as u8;
+        if is_free {
+            self.free.push(node);
+        }
+        Ok(())
+    }
+
+    /// Says which number was given by its name, for the expressions that ask
+    /// for it.
+    fn named(&self, value: Option<At>, of: &crate::lower::Field, to: &Put) {
+        if let (Some(at), Put::Str(_) | Put::Said(_) | Put::Map(_)) = (value, to)
+            && of.names.is_some()
+            && let Ok(number) = leaf::whole(self.writer.lowered, of, to)
+        {
+            self.values.source().is_named(at, number);
+        }
+    }
+
+    /// Writes a field that holds no other, on whole bytes.
+    fn leaf(
+        &mut self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        what: &What,
+        holder: usize,
+        cursor: &mut Cursor,
+    ) -> Result<(), Refused> {
+        cursor.align();
+        let order = self.values.order_at(slot.by());
+        let is = |of: &Reading| match (what, of) {
+            (What::Magic(_) | What::Bytes | What::Opaque, Reading::Bytes(_)) => true,
+            (What::Str { encoding, .. }, Reading::Text { encoding: is, .. }) => {
+                let same = |name: &String| {
+                    is.as_ref()
+                        .is_some_and(|is| is.name().eq_ignore_ascii_case(name))
+                };
+                encoding.as_ref().is_none_or(same)
+            }
+            (What::Number(Number::Exact(prim)), Reading::Number(is)) => prim == is,
+            (What::Number(number), Reading::Number(is)) => match order {
+                Some(order) => number.prim(order) == *is,
+                None => true,
+            },
+            _ => false,
+        };
+        let Some(field) = self.field(slot, is) else {
+            return self.no(holder, slot, "no file that is read gives it");
+        };
+        let (to, is_free) = self.worth(slot, value, what, holder)?;
+        let of = &self.writer.lowered.fields[field as usize];
+        // What is a number stands as it is, whatever is said of its bytes.
+        let is_number = matches!(of.reading, Reading::Number(_));
+        let undo = match is_number {
+            true => None,
+            false => self.undo(slot, holder)?,
+        };
+        let room = match &slot.attr().extent {
+            Some(Extent::Sized {
+                size: Size::ToEnd, ..
+            }) => self.values.source().left(cursor.window, cursor.at),
+            _ => self.size(slot),
+        };
+        let room = room.filter(|_| undo.is_none());
+        let bytes = match leaf::fresh(self.writer.lowered, of, &to, room) {
+            Ok(bytes) => bytes,
+            Err(why) => return self.no(holder, slot, why),
+        };
+        self.named(value, of, &to);
+        let mut node = Node {
+            window: cursor.window,
+            start: cursor.at,
+            end: cursor.at + bytes.len(),
+            field,
+            kids: Vec::new(),
+            holder,
+            at: value,
+        };
+        if undo.is_some() {
+            let window = self.open(Some((cursor.window, cursor.at)), undo, None);
+            (node.window, node.start, node.end) = (window, 0, bytes.len());
+            let node = self.add(holder, node);
+            self.put(window, 0, &bytes, None, node)?;
+            self.close(window, node, 0)?;
+            cursor.at += self.windows[window].long;
+            if let Some((ender, width)) = Self::ender(slot, what) {
+                self.ended(&ender, width, cursor, node)?;
+            }
+            return Ok(());
+        }
+        let node = self.add(holder, node);
+        self.put(cursor.window, cursor.at, &bytes, None, node)?;
+        cursor.at += bytes.len();
+        if let Some((ender, width)) = Self::ender(slot, what) {
+            self.ended(&ender, width, cursor, node)?;
+        }
+        if is_free {
+            self.free.push(node);
+        }
+        Ok(())
+    }
+
+    /// The bytes and the fields, in the order of a walk from the root. A
+    /// window that is decoded is a stream, after those that hold it.
+    fn laid_out(mut self, end: usize) -> Made {
+        let unsaid = |mask: &u8| *mask != 0xff;
+        let said = &self.windows[0].said;
+        let first = said.iter().position(unsaid);
+        let unsaid = first.map(|first| {
+            (
+                said.iter().copied().filter(|mask| unsaid(mask)).count(),
+                first,
+            )
+        });
+        let mut bases = Vec::with_capacity(self.windows.len());
+        let mut streams: Vec<Stream> = Vec::new();
+        let mut next = self.windows[0].bytes.len() as u64 + 1;
+        for one in &mut self.windows {
+            let stands = one.stands.map(|(window, at)| bases[window] + at as u64);
+            bases.push(match (stands, &one.undo) {
+                (None, _) => 0,
+                (Some(at), None) => at,
+                (Some(at), Some(_)) => {
+                    let start = next;
+                    next += one.bytes.len() as u64 + 1;
+                    streams.push(Stream {
+                        start,
+                        bytes: std::mem::take(&mut one.bytes),
+                        read: at..at + one.long as u64,
+                    });
+                    start
+                }
+            });
+        }
+        let mut spans = Vec::with_capacity(self.nodes.len());
+        let mut given = Vec::with_capacity(self.nodes.len());
+        let mut places = vec![0; self.nodes.len()];
+        // Those that are left to do, the next one last, and those whose end
+        // is come to once all that they hold is there.
+        enum Step {
+            Start(usize),
+            End(usize),
+        }
+        let start = |all: &[usize]| all.iter().rev().map(|one| Step::Start(*one)).collect();
+        let mut left: Vec<Step> = start(&self.first);
+        while let Some(step) = left.pop() {
+            match step {
+                Step::Start(index) => {
+                    let node = &self.nodes[index];
+                    let base = bases[node.window];
+                    places[index] = spans.len();
+                    spans.push(Span {
+                        start: base + node.start as u64,
+                        end: base + node.end as u64,
+                        field: node.field,
+                        inside: 0,
+                    });
+                    given.push(node.at);
+                    if !node.kids.is_empty() {
+                        left.push(Step::End(index));
+                        left.extend::<Vec<Step>>(start(&node.kids));
+                    }
+                }
+                Step::End(index) => {
+                    let inside = spans.len() - places[index] - 1;
+                    spans[places[index]].inside = inside as u32;
+                }
+            }
+        }
+        Made {
+            bytes: std::mem::take(&mut self.windows[0].bytes),
+            fields: Parsed {
+                end,
+                spans,
+                streams,
+            },
+            free: self.free.iter().map(|node| places[*node]).collect(),
+            given,
+            computed: self.computed,
+            unsaid,
+        }
+    }
+}
+
+/// A path and one step more.
+pub(super) fn join(path: &str, step: &str) -> String {
+    match path.is_empty() || step.is_empty() || step.starts_with('[') {
+        true => format!("{path}{step}"),
+        false => format!("{path}.{step}"),
+    }
+}
