@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use trame_cli::{Arg, Engine, Found, Functions, Parser};
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -356,6 +357,7 @@ fn a_real_file_is_checked_by_a_function_that_is_handed_its_chunks() {
 
 /// A structure costs the steps that putting its data together takes, those
 /// of what it computes included: with too few, every engine gives up.
+#[tag(slow)]
 #[test]
 fn a_structure_that_holds_too_much_ends_the_run() {
     let source = "

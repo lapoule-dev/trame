@@ -20,6 +20,7 @@ mod formats;
 #[path = "../../trame-jit/benches/inputs/mod.rs"]
 mod inputs;
 use formats::Format;
+use trame_testing::tag;
 
 fn format(title: &str) -> Format {
     let mut all = formats::all(true);
@@ -262,6 +263,7 @@ enum Alike {
     LeftOut,
 }
 
+#[tag(drawn)]
 #[test]
 fn yaml_drawn_at_random_is_what_saphyr_gives() {
     let format = format("YAML, block style");

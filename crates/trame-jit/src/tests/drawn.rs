@@ -10,6 +10,7 @@ use trame_testing::plans::{self, AGAIN, Kind, PAST};
 
 use super::store::Dir;
 use super::*;
+use trame_testing::tag;
 
 /// The most steps of a run: fewer than there are by default, which many of
 /// the plans drawn would take.
@@ -130,12 +131,14 @@ fn agree_on<const N: usize>(kinds: &[Kind], of: [(&'static str, usize); N]) {
     seen.enough(CASES as usize, of.map(|(_, once_in)| once_in));
 }
 
+#[tag(drawn)]
 #[test]
 fn both_engines_agree_on_plans_of_every_kind() {
     let kinds = [Kind::Seq, Kind::Field, Kind::Seq, Kind::Field];
     agree_on(&kinds, [("matched", 1), ("failed", 1), ("ended", 10)]);
 }
 
+#[tag(drawn)]
 #[test]
 fn both_engines_agree_on_plans_that_go_from_stream_to_stream() {
     let kinds = [Kind::Decode, Kind::At, Kind::Make, Kind::Decode, Kind::At];
@@ -148,12 +151,14 @@ fn both_engines_agree_on_plans_that_go_from_stream_to_stream() {
     agree_on(&kinds, of);
 }
 
+#[tag(drawn)]
 #[test]
 fn both_engines_agree_on_plans_that_go_past_a_bound_or_come_back() {
     let kinds = [Kind::Call, Kind::Tried, Kind::Again, Kind::Times];
     agree_on(&kinds, [("matched", 1), ("past", 10), ("again", 10)]);
 }
 
+#[tag(drawn)]
 #[test]
 fn both_engines_agree_on_plans_that_name_what_they_do_not_hold() {
     let kinds = [Kind::Function, Kind::Type, Kind::Seq];
@@ -191,6 +196,7 @@ pub(super) fn shuffled(plan: &Plan, c: &mut Choices) -> Plan {
     moved
 }
 
+#[tag(drawn)]
 #[test]
 fn a_rule_has_one_code_wherever_it_stands_and_however_it_came() {
     let functions = plans::functions();
@@ -252,6 +258,7 @@ fn worth(value: &Num, slots: &[i64]) -> i64 {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn a_number_is_worth_the_same_in_compiled_code() {
     const CASES: u32 = 700;

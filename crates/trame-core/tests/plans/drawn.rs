@@ -10,6 +10,7 @@ use trame_core::plan::{
 use trame_testing::drawn::drawn;
 use trame_testing::files::sample;
 use trame_testing::plans;
+use trame_testing::tag;
 
 /// How many operations the largest rule of a plan has.
 fn largest(plan: &Plan) -> usize {
@@ -63,6 +64,7 @@ fn explained(
     (plain, true)
 }
 
+#[tag(drawn)]
 #[test]
 fn the_explaining_run_answers_as_the_plain_one_on_any_plan() {
     let functions = plans::functions();
@@ -82,6 +84,7 @@ fn the_explaining_run_answers_as_the_plain_one_on_any_plan() {
 }
 
 /// Slots that nothing names change nothing but how deep a rule counts for.
+#[tag(drawn)]
 #[test]
 fn a_plan_answers_the_same_with_more_slots_than_it_uses() {
     let functions = plans::functions();
@@ -109,6 +112,7 @@ fn a_plan_answers_the_same_with_more_slots_than_it_uses() {
 }
 
 /// The files, whole, cut short or with one byte changed.
+#[tag(drawn)]
 #[test]
 fn the_explaining_run_answers_as_the_plain_one_on_known_plans() {
     let plans = [

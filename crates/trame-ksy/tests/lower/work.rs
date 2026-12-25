@@ -17,6 +17,7 @@ use trame_core::lower::{Lowered, MAX_TRY, MAX_WORK, lower_counted};
 use trame_ksy::import::import;
 use trame_testing::lowering::{library, numbered, rule, shows, spans, unread};
 use trame_testing::tables::{bytes, table};
+use trame_testing::tag;
 
 /// How long a lowering may take before it is said not to end: several times
 /// what the one that takes all its steps takes on a busy machine.
@@ -203,6 +204,7 @@ fn placed(count: usize, length: usize, shape: &str) -> String {
     )
 }
 
+#[tag(slow)]
 #[test]
 fn what_is_past_the_bound_is_refused_by_name_or_left_unread() {
     // A try may take an eighth of what a lowering may.

@@ -11,6 +11,7 @@ use std::cell::Cell;
 use trame_core::lower::MAX_KEPT;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::parsers;
+use trame_testing::tag;
 
 /// A float: a small one that may count bytes, one at an edge of what an
 /// integer or a float holds, or any bits.
@@ -152,6 +153,7 @@ fn on_a_line(line: &str) -> (&str, String) {
     (layout, of(fields, more))
 }
 
+#[tag(drawn)]
 #[test]
 fn floats() {
     for line in [
@@ -204,6 +206,7 @@ fn floats() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn numbers_on_both_sides_of_the_sign() {
     // `ABC` stands for three numbers of eight bytes, the last with a sign.
@@ -257,6 +260,7 @@ fn numbers_on_both_sides_of_the_sign() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn bit_fields() {
     for line in [
@@ -298,6 +302,7 @@ fn sized(size: &str) -> String {
 }
 
 /// What was once a power of its lines to write as a plan.
+#[tag(drawn)]
 #[test]
 fn conditions_and_values_inside_one_another() {
     let ifs = |from: usize, count: usize| -> String {
@@ -334,6 +339,7 @@ fn conditions_and_values_inside_one_another() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn a_value_kept_for_the_fields_that_name_it() {
     // Heavy enough to be kept before the first field that names it.
@@ -351,6 +357,7 @@ fn a_value_kept_for_the_fields_that_name_it() {
     held("b*", &of("id: n, type: u1", &placed));
 }
 
+#[tag(drawn)]
 #[test]
 fn as_many_values_as_a_type_keeps_or_gives_back() {
     let each = |count: usize, of: &dyn Fn(usize) -> String| -> String {
@@ -380,6 +387,7 @@ fn as_many_values_as_a_type_keeps_or_gives_back() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn numbers_that_nest_deep() {
     // A number written seven bits a byte, as long as the high bit of one is
@@ -399,6 +407,7 @@ fn numbers_that_nest_deep() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn bytes_that_are_decoded() {
     for line in [

@@ -11,6 +11,7 @@ use trame_testing::drawn::drawn;
 use trame_testing::lowering::{
     data_of, held, holds, library, lowered, made, numbered, reads, refuses, rule, shows,
 };
+use trame_testing::tag;
 
 /// A count, as many elements of a type, and a number.
 const COUNTED: &str = "
@@ -29,6 +30,7 @@ fn of_array(ty: &str, lines: &str) {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn an_array_of_integers_gives_its_least_and_its_greatest() {
     // However it is repeated: to a count that is read or written, to the

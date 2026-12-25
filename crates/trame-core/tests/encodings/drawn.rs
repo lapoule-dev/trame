@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 use trame_core::encoding::Encoding;
 use trame_testing::drawn::{Choices, drawn};
+use trame_testing::tag;
 
 /// The ranges that a character is drawn from: ASCII first, then those of
 /// one table or another, then those that few have or none.
@@ -85,6 +86,7 @@ const ORDERS: [(Encoding, &[u8], Encoding); 6] = [
     (Encoding::Utf32, &[0xff, 0xfe, 0, 0], Encoding::Utf32Le),
 ];
 
+#[tag(drawn)]
 #[test]
 fn bytes_are_one_text_or_none_and_the_text_is_written_as_these_bytes() {
     const CASES: u32 = 1500;
@@ -147,6 +149,7 @@ fn bytes_are_one_text_or_none_and_the_text_is_written_as_these_bytes() {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn a_text_is_written_when_each_of_its_characters_is() {
     const CASES: u32 = 1500;

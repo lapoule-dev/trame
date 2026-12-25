@@ -9,6 +9,7 @@ use trame_core::lower::MAX_KEPT;
 use trame_core::plan::{self, LEVEL_SLOTS, MAX_NESTING, SHALLOW};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{data_of, lowered, numbered, refused, shown};
+use trame_testing::tag;
 
 /// The numbers of slots tried: on both sides of what a plan once allowed and
 /// of each level that slots count for, up to the bound.
@@ -119,6 +120,7 @@ fn a_type_gives_back_as_many_values_as_its_callers_ask_for() {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn numbers_nest_as_deep_as_values_defined_by_one_another_ask_for() {
     // A number written seven bits a byte, lowest first, as long as the high

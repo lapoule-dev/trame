@@ -9,7 +9,9 @@ use trame_ksy::import::import;
 use trame_testing::descriptions::description;
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{library, made};
+use trame_testing::tag;
 
+#[tag(drawn)]
 #[test]
 fn what_a_description_gives_is_stored_and_read_back_the_same() {
     drawn(400, 96, |c| {
@@ -62,6 +64,7 @@ fn otherwise(source: &str) -> String {
     parts.collect::<Vec<_>>().join("'")
 }
 
+#[tag(drawn)]
 #[test]
 fn a_description_means_the_same_however_it_is_written() {
     let planned = Cell::new(0);
@@ -101,6 +104,7 @@ const SIGNS: &[&str] = &[
     "", "{}", "}", "'", ".pos", ".first", "(", " + ", "\n", "  ", ": ",
 ];
 
+#[tag(drawn)]
 #[test]
 fn what_is_wrong_in_a_description_is_refused_by_a_name() {
     // A name is a category, then a construct: `type/not found`.

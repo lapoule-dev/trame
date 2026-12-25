@@ -12,6 +12,7 @@ use trame_testing::lowering::{
     computes, described, library, lowered, numbered, worked_out, written,
 };
 use trame_testing::tables::bytes;
+use trame_testing::tag;
 
 /// The data with what is computed, or that it is too much.
 fn both(description: &str, input: &[u8]) -> Result<Written, Unwritten> {
@@ -304,6 +305,7 @@ fn chain(first: &str, next: &str, times: usize) -> String {
     format!("seq: [{{id: a, type: u1}}]\ninstances: {{x0: {{value: '{first}'}}{all}}}\n")
 }
 
+#[tag(slow)]
 #[test]
 fn what_takes_more_steps_than_a_file_is_given_is_an_error() {
     // Each is twice the one before.
@@ -365,6 +367,7 @@ types: {one: {params: [{id: i, type: u4}], seq: [{id: v, type: u1}], instances: 
     assert!(found.ends_with(r#"{"v":3,"sum":3}],"sum":30000}"#));
 }
 
+#[tag(slow)]
 #[test]
 fn values_nest_as_deep_as_an_expression_does() {
     // Each list holds the one before it: written, they would nest as deep

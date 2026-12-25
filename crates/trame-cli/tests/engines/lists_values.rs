@@ -8,6 +8,7 @@ use std::cell::Cell;
 use trame_testing::agreement::json;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::parsers;
+use trame_testing::tag;
 
 /// A float of four bytes: a small one for the most part, and now and then an
 /// edge or what is no number.
@@ -79,6 +80,7 @@ fn decided(conds: &[&str]) {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn floats_of_arrays_and_of_lists_are_what_the_data_says() {
     decided(&[
@@ -96,6 +98,7 @@ fn floats_of_arrays_and_of_lists_are_what_the_data_says() {
     ]);
 }
 
+#[tag(drawn)]
 #[test]
 fn lists_are_compared_as_the_data_says() {
     decided(&[
@@ -112,6 +115,7 @@ fn lists_are_compared_as_the_data_says() {
     ]);
 }
 
+#[tag(drawn)]
 #[test]
 fn a_byte_is_where_the_data_says() {
     decided(&[
@@ -124,6 +128,7 @@ fn a_byte_is_where_the_data_says() {
     ]);
 }
 
+#[tag(drawn)]
 #[test]
 fn a_choice_between_two_things_is_what_the_data_says() {
     decided(&[
@@ -164,6 +169,7 @@ types:
     )
 }
 
+#[tag(drawn)]
 #[test]
 fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
     let choices: [(&str, &[&str]); 9] = [
@@ -207,6 +213,7 @@ fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
 type Keyed = (&'static str, fn(&[u8]) -> Vec<u8>);
 
 /// Bytes decoded with a key that is made, or that is one of two.
+#[tag(drawn)]
 #[test]
 fn bytes_are_decoded_with_the_key_that_the_file_gives() {
     let keys: [Keyed; 5] = [
@@ -264,6 +271,7 @@ type Reaches = (&'static str, fn(&[u8]) -> Option<bool>);
 
 /// Conditions that name what the file may not have, which is asked for only
 /// where it is reached: what each engine reads is what the bytes say.
+#[tag(drawn)]
 #[test]
 fn what_is_not_reached_is_not_looked_for() {
     fn part(file: &[u8], at: usize) -> Option<u8> {

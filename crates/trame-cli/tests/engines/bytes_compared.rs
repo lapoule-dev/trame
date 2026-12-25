@@ -9,6 +9,7 @@ use trame_testing::agreement::{json as agreed, of_corpus};
 use trame_testing::engines::{self, parsers};
 use trame_testing::inputs::words;
 use trame_testing::lowering::described_in;
+use trame_testing::tag;
 
 /// The fields of no byte that the data has, of those that say how two
 /// values stand: `lt`, `le`, `eq`, `ne`, `ge`, `gt`.
@@ -225,6 +226,7 @@ fn the_engines_look_at_a_byte_where_a_number_says() {
     assert_eq!(agreed(&parsers, b"\x03abcd"), None);
 }
 
+#[tag(slow)]
 #[test]
 fn the_engines_read_elements_of_no_byte_the_same() {
     // Words up to a `.` that is not taken, until one has as many letters

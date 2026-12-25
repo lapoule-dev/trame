@@ -7,6 +7,7 @@ use trame_cli::{Engine, Parser};
 use trame_testing::descriptions::{Drawing, Sort, file};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::library;
+use trame_testing::tag;
 
 /// The data that the reference engine reads, or nothing when it does not
 /// match: what one engine reads the others do. A plan may not say what is
@@ -55,6 +56,7 @@ fn alike(
 /// only thing that was written another way.
 const SAME: [fn(String) -> Option<String>; 2] = [Some; 2];
 
+#[tag(drawn, slow)]
 #[test]
 fn types_in_another_order_and_under_other_names() {
     let both = |choices: &mut Choices| {
@@ -67,6 +69,7 @@ fn types_in_another_order_and_under_other_names() {
     alike((800, 5), both, SAME);
 }
 
+#[tag(drawn, slow)]
 #[test]
 fn an_instance_put_in_place_of_its_name() {
     let both = |choices: &mut Choices| {
@@ -87,6 +90,7 @@ fn an_instance_put_in_place_of_its_name() {
     alike((800, 5), both, SAME);
 }
 
+#[tag(drawn, slow)]
 #[test]
 fn fields_in_a_type_of_their_own() {
     let both = |choices: &mut Choices| {
@@ -113,6 +117,7 @@ const VALID: &[(&str, &str)] = &[
     ("{min: 'ONE', max: 'TWO'}", "IT >= ONE and IT <= TWO"),
 ];
 
+#[tag(drawn)]
 #[test]
 fn what_a_field_must_be_is_a_condition_on_it() {
     let both = |choices: &mut Choices| {
@@ -160,6 +165,7 @@ fn what_a_field_must_be_is_a_condition_on_it() {
     alike((400, 8), both, [text, held]);
 }
 
+#[tag(drawn, slow)]
 #[test]
 fn a_type_that_is_chosen_is_that_of_the_first_case_that_is_the_value() {
     let both = |choices: &mut Choices| {
@@ -319,6 +325,7 @@ fn values(data: String) -> Option<String> {
 
 /// Kaitai keeps the bits left of a byte with the stream: fields that are
 /// put in types of the same stream read what they read without them.
+#[tag(drawn, slow)]
 #[test]
 fn types_of_one_stream_read_as_if_their_fields_were_there() {
     let inside = Cell::new(0);

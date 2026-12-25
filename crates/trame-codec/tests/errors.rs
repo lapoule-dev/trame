@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use common::{data, decoded, encoded, error, in_time, noise, rows};
 use trame_codec::{Codec, Error, Knob, Refused, Settings, Wrong, decode, encode};
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 
 const COMPRESSED: [Codec; 5] = [
     Codec::Zlib,
@@ -284,6 +285,7 @@ fn data_that_means_nothing_is_corrupt() {
 }
 
 /// Damage is an error or other data, never a crash, and never without end.
+#[tag(drawn)]
 #[test]
 fn damaged_streams_do_not_crash() {
     let files = files();

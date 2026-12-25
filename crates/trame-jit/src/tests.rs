@@ -20,6 +20,7 @@ use trame_core::plan::{
 };
 use trame_core::prim::Prim;
 use trame_testing::drawn::Choices;
+use trame_testing::tag;
 
 mod decode;
 mod drawn;
@@ -236,6 +237,7 @@ fn damaged(c: &mut Choices, sample: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[tag(drawn)]
 #[test]
 fn the_known_plans_agree_on_damaged_files() {
     let known = known_plans().map(|(plan, own)| {

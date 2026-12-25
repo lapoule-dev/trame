@@ -18,6 +18,7 @@ use trame_bench::store;
 use trame_core::model::Library;
 use trame_ksy::import::import;
 use trame_testing::drawn::{Choices, drawn};
+use trame_testing::tag;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -643,6 +644,7 @@ fn described_at_random(choices: &mut Choices) -> String {
 
 /// A form is no less than its description: what the description reads, with
 /// nothing left out, the form reads.
+#[tag(drawn, slow)]
 #[test]
 fn a_form_reads_what_its_description_reads() {
     let (files, placed) = (Cell::new(0), Cell::new(0));
@@ -902,6 +904,7 @@ fn fills(proof: &Proof) -> Filled {
 
 /// What an arrow says, on forms and files drawn at random: once it is
 /// proven, no file that the lower one reads is refused by the upper one.
+#[tag(drawn, slow)]
 #[test]
 fn no_file_contradicts_a_proof() {
     let (proven, not, files) = (Cell::new(0), Cell::new(0), Cell::new(0));

@@ -8,6 +8,7 @@ use std::cell::Cell;
 use trame_core::lower::{Cut, Ender, Reading};
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{found, holds, lowered, places, reads};
+use trame_testing::tag;
 
 /// The value of bytes as Kaitai's test suite shows it: up to the first
 /// terminator, or without the padding when there is no terminator. The
@@ -52,6 +53,7 @@ fn utf_16(bytes: &[u8]) -> (String, String) {
     (format!("\"{text}\""), written)
 }
 
+#[tag(drawn)]
 #[test]
 fn counted_bytes_are_cut_at_their_terminator_then_at_their_padding() {
     let (cut, same) = (Cell::new(0), Cell::new(0));

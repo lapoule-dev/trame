@@ -232,6 +232,7 @@ impl Prim {
 mod tests {
     use super::*;
     use trame_testing::drawn::{Choices, drawn};
+    use trame_testing::tag;
 
     /// The start of a PNG written by `zlib` and `struct` in Python 3:
     /// signature, then the length, type and first fields of `IHDR`.
@@ -332,6 +333,7 @@ mod tests {
         }
     }
 
+    #[tag(drawn)]
     #[test]
     fn a_word_is_read_and_written_as_it_is_defined() {
         drawn(500, 40, |c| {
@@ -375,6 +377,7 @@ mod tests {
         });
     }
 
+    #[tag(drawn)]
     #[test]
     fn a_column_is_what_each_record_reads() {
         drawn(300, 80, |c| {

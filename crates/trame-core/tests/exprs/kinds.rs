@@ -116,6 +116,7 @@ enum To {
     Enum,
 }
 use To::*;
+use trame_testing::tag;
 const ALL: [To; 9] = [Int, Float, Bool, Str, Bytes, Ints, Floats, Strs, Enum];
 
 /// An expression of a kind, or of another one now and then.
@@ -257,6 +258,7 @@ fn fits(kind: &Kind, value: &Value) -> bool {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn an_expression_gives_what_its_kind_says() {
     let library = library();

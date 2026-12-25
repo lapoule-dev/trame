@@ -17,6 +17,7 @@ use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::Prim;
 use trame_testing::drawn::drawn;
 use trame_testing::model::{lowered, named, refused, sized, ty};
+use trame_testing::tag;
 use trame_testing::texts::{self, Syntax};
 
 // Structures.
@@ -761,6 +762,7 @@ fn the_structures_of_text_are_plans() {
     }
 }
 
+#[tag(drawn)]
 #[test]
 fn text_from_the_model_reads_what_the_plan_by_hand_reads() {
     assert_eq!(json().agree_on(&texts::JSON), (18, 32));

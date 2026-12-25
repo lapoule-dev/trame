@@ -8,6 +8,7 @@ use trame_core::model::Repeat;
 use trame_core::plan::{self, Error};
 use trame_testing::lowering::{found, library, lowered, made, read, refused};
 use trame_testing::tables::table;
+use trame_testing::tag;
 
 /// Holds the data that a description gives of the eight bytes `zyxwvuts`,
 /// 122 to 115, for each part that stands for `$`; or why it is refused:
@@ -505,6 +506,7 @@ types:
     }
 }
 
+#[tag(slow)]
 #[test]
 fn elements_of_a_byte_are_written_down_until_a_run_holds_too_many_bytes() {
     // An element that is written down is as long as what it reads and 40

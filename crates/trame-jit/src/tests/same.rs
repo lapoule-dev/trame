@@ -3,6 +3,7 @@
 
 use super::*;
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 
 fn nothing() -> Op {
     seq([])
@@ -36,6 +37,7 @@ fn node(rule: usize, slots: usize) -> (usize, usize, Op) {
     (0, slots, open(rule, [], body))
 }
 
+#[tag(drawn)]
 #[test]
 fn compiled_code_follows_nodes_until_one_that_is_being_read() {
     let plan = rules(vec![(0, 0, field(0, call(1, []))), node(1, 2)]);

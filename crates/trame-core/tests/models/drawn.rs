@@ -13,8 +13,10 @@ use trame_core::model::store::{parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::plan::run_bounded;
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 use trame_testing::{libraries, plans};
 
+#[tag(drawn)]
 #[test]
 fn a_library_is_stored_and_read_again_the_same_with_the_same_hashes() {
     let (read, refused) = (Cell::new(0), Cell::new(0));
@@ -58,6 +60,7 @@ fn a_library_is_stored_and_read_again_the_same_with_the_same_hashes() {
     );
 }
 
+#[tag(drawn)]
 #[test]
 fn the_check_of_a_library_ends_within_its_bound() {
     let (sound, short) = (Cell::new(0), Cell::new(0));
@@ -82,6 +85,7 @@ fn the_check_of_a_library_ends_within_its_bound() {
     assert!(sound.get() > 100 && short.get() > 50, "{sound:?} {short:?}");
 }
 
+#[tag(drawn)]
 #[test]
 fn what_is_lowered_of_a_library_is_a_plan_that_runs() {
     let (lowered, read) = (Cell::new(0), Cell::new(0));

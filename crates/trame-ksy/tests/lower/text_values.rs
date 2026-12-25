@@ -11,6 +11,7 @@ use trame_testing::files::kaitai;
 use trame_testing::lowering::{data_of, holds, lowered, places, reads, refused, refuses, slots};
 
 use super::terminators::value_of;
+use trame_testing::tag;
 
 /// The number that a string writes in a radix, as Kaitai's suite has it:
 /// a sign, digits, and nothing else.
@@ -20,6 +21,7 @@ fn number(text: &str, radix: u32) -> Option<i64> {
     written.then(|| i64::from_str_radix(text, radix).unwrap())
 }
 
+#[tag(drawn)]
 #[test]
 fn what_is_asked_of_bytes_and_strings_is_worked_out_on_their_value() {
     let [none, same] = [(); 2].map(|()| Cell::new(0));

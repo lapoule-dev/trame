@@ -579,6 +579,7 @@ mod tests {
     use crate::plan::{Decoder, Error, Plan, run_bounded};
     use std::cell::Cell;
     use trame_testing::drawn::{Choices, drawn};
+    use trame_testing::tag;
 
     const FIELDS: usize = 4;
     const SLOTS: usize = 2;
@@ -707,6 +708,7 @@ mod tests {
 
     /// It finds the same fields as before, where it is not stopped: one that
     /// nests or goes on without end is, at another place at times.
+    #[tag(drawn)]
     #[test]
     fn a_plan_written_again_reads_the_same() {
         let inputs = inputs();

@@ -23,6 +23,7 @@ use trame_core::model::{
 };
 use trame_core::plan::{self, Plan};
 use trame_testing::drawn::drawn;
+use trame_testing::tag;
 use trame_testing::texts::{JSON, LINES, Syntax, YAML};
 
 // Stored and hashed.
@@ -522,6 +523,7 @@ fn whole(library: &Library, input: &[u8]) -> bool {
 const JSON_FILE: &[u8] = include_bytes!("../data/sample.json");
 const YAML_FILE: &[u8] = include_bytes!("../data/sample.yaml");
 
+#[tag(drawn)]
 #[test]
 fn json_says_what_its_plan_says() {
     let (library, plan) = (known::json(), plan::known::json());
@@ -538,6 +540,7 @@ fn json_says_what_its_plan_says() {
     assert!(!whole(&library, b"[10, 01]"));
 }
 
+#[tag(drawn)]
 #[test]
 fn yaml_is_lowered_to_what_it_says() {
     let library = known::yaml();
@@ -554,6 +557,7 @@ fn yaml_is_lowered_to_what_it_says() {
     assert!(whole(&library, YAML_FILE));
 }
 
+#[tag(drawn)]
 #[test]
 fn lines_say_what_their_plan_says() {
     let (library, plan) = (known::lines(), plan::known::ascii_lines());

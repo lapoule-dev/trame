@@ -42,3 +42,7 @@ pub mod plans;
 pub mod tables;
 pub mod texts;
 pub mod threads;
+
+/// Puts a word in the path of a test, which chooses it: `drawn` for one that
+/// draws what it tries, `slow` for one that takes seconds.
+pub use test_tag::tag;

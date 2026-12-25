@@ -9,6 +9,7 @@ use trame_core::plan;
 use trame_testing::drawn::drawn;
 use trame_testing::lowering::{lowered, reads, refused, same, whether};
 use trame_testing::tables::{bytes, table};
+use trame_testing::tag;
 
 /// A string that is all the bytes there are, with these keys beside.
 const HELD: &str =
@@ -162,6 +163,7 @@ const LETTERS: &str = "
     UTF-32 => 00000041 0000007a 0000feff fffe0000 41000000 0001f600 41
 ";
 
+#[tag(drawn)]
 #[test]
 fn a_string_is_compared_and_counted_as_its_characters_are() {
     let encodings = LETTERS.trim().lines().map(|line| {

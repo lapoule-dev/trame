@@ -32,6 +32,7 @@ use trame_testing::drawn::{Choices, drawn};
 use trame_testing::threads::in_time;
 
 use crate::written::{path, structure as user};
+use trame_testing::tag;
 
 // Structures.
 
@@ -553,6 +554,7 @@ fn path_to_one(c: &mut Choices, tree: &Tree) -> Vec<String> {
     path
 }
 
+#[tag(drawn)]
 #[test]
 fn the_tree_finds_what_the_lookup_one_by_one_finds() {
     // How many lookups, how many found a type, how many by a path of several
