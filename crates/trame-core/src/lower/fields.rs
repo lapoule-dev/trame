@@ -120,13 +120,6 @@ impl<'a> Lowerer<'a> {
         if attr.parent.is_some() && otherwise(&attr.what) {
             self.refuse(scope, "attr/parent");
         }
-        if let Some(relation) = &attr.relation {
-            let sum = relation.is_checksum();
-            self.refuse(
-                scope,
-                ["enrich/relation", "enrich/checksum"][usize::from(sum)],
-            );
-        }
         if !attr.layers.is_empty() {
             self.refuse(scope, "enrich/layer");
         }

@@ -243,3 +243,30 @@ fn a_text_and_bytes_have_a_relation_when_it_gives_one() {
         },
     );
 }
+
+/// What a relation says is looked at once a file is read: the plan is the
+/// one of the same description without it.
+#[test]
+fn a_relation_changes_nothing_of_how_a_file_is_read() {
+    for rest in [
+        "seq: [{id: a, size: 2}, {id: n, type: u4, -relation: {checksum: crc32, field: a}}]",
+        // Of a list and of its elements, of a choice, of what is there or not.
+        "seq:
+           - {id: n, type: b4, -relation: {count: list}}
+           - {id: list, type: u1, repeat: expr, repeat-expr: n, -relation: {value: n}}
+           - {id: text, type: str, size: 4, if: n > 1, -relation: {offset: list, base: 10}}
+           - id: chosen
+             type: {switch-on: n, cases: {1: u1, 2: u2}}
+             -relation: {len: list}",
+        // An instance with no position is read when it is first asked for.
+        "seq: [{id: a, type: u1, -relation: {len: b}}, {id: b, type: str, size: next + a}]
+instances: {next: {type: u1, -relation: {len: b}}}",
+    ] {
+        let source = format!("meta: {{id: t, endian: le, encoding: ASCII}}\n{rest}");
+        let with = trame_testing::lowering::lowered(&source);
+        assert_eq!(
+            with,
+            trame_testing::lowering::lowered(&source.replace(" -relation:", " -other:"))
+        );
+    }
+}

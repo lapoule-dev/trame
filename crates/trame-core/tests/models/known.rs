@@ -285,18 +285,15 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         names
     };
     for (name, expected) in [
-        (
-            "png",
-            &["enrich/checksum", "enrich/layer", "enrich/relation"][..],
-        ),
+        ("png", &["enrich/layer"][..]),
         ("json", &[]),
         ("yaml", &[]),
         ("lines", &[]),
         ("record in json", &["enrich/layer"]),
-        ("names", &["enrich/relation"]),
+        ("names", &[]),
         ("part known", &["enrich/opaque"]),
-        ("lists", &["enrich/relation"]),
-        ("records", &["enrich/relation"]),
+        ("lists", &[]),
+        ("records", &[]),
     ] {
         let all = known::all();
         let (_, library) = all.iter().find(|(known, _)| *known == name).unwrap();

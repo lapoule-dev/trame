@@ -828,33 +828,13 @@ fn a_composite_that_nothing_uses_has_nothing_to_give_its_own() {
     );
 }
 
+/// Their relations are no part of a plan.
 #[test]
-fn the_composites_of_the_model_are_refused_for_their_relations_only() {
-    for (name, expected) in [
-        (
-            "names",
-            &["string_after_length/length: enrich/relation"][..],
-        ),
-        (
-            "lists",
-            &[
-                "list_after_count<string_after_length(0)>/count: enrich/relation",
-                "list_after_count<u4be>/count: enrich/relation",
-                "string_after_length/length: enrich/relation",
-            ],
-        ),
-        (
-            "records",
-            &[
-                "list_after_count<u1>/count: enrich/relation",
-                "tag_length_value<list_after_count<u1>>/length: enrich/relation",
-                "tag_length_value<records::point>/length: enrich/relation",
-            ],
-        ),
-    ] {
+fn the_composites_of_the_model_are_lowered() {
+    for name in ["names", "lists", "records"] {
         let all = known::all();
         let (_, library) = all.iter().find(|(known, _)| *known == name).unwrap();
-        assert_eq!(refused(library), expected, "{name}");
+        assert!(lower(library).is_ok(), "{name}");
     }
 }
 

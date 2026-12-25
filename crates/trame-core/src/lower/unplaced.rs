@@ -298,7 +298,7 @@ fn is_other(attr: &Attr) -> bool {
             _ => {}
         }
     }
-    attr.relation.is_some() || !attr.layers.is_empty()
+    !attr.layers.is_empty()
 }
 
 impl<'a> Asks<'a> {

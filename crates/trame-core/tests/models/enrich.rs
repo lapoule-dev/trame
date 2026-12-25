@@ -133,21 +133,19 @@ fn an_unknown_quantity_or_checksum_is_refused() {
     unknown_tag(what, &own(Own::Byte(0)), &own(Own::LeftOut));
 }
 
+/// What a relation says is looked at once a file is read.
 #[test]
-fn the_lowering_refuses_a_relation_by_name() {
-    let relation = with_relation(Relation::is(Quantity::Len(Region::field("n"))));
-    assert_eq!(refused(&relation), ["t/n: enrich/relation"]);
-}
-
-#[test]
-fn the_lowering_refuses_a_checksum_by_name() {
-    let of = vec![
-        Quantity::Len(Region::field("n")),
-        Quantity::checksum(Algorithm::Sum, Region::field("n")),
-    ];
-    let value = expr("_[1] - _[0]");
-    let checksum = with_relation(Relation::worth(of, value));
-    assert_eq!(refused(&checksum), ["t/n: enrich/checksum"]);
+fn a_relation_changes_nothing_of_the_plan() {
+    let plain = lower(&holding(vec![number()])).unwrap();
+    let len = Quantity::Len(Region::field("n"));
+    let sum = Quantity::checksum(Algorithm::Sum, Region::field("n"));
+    for relation in [
+        Relation::is(len.clone()),
+        Relation::is(sum.clone()),
+        Relation::worth(vec![len, sum], expr("_[1] - _[0]")),
+    ] {
+        assert_eq!(lower(&with_relation(relation)).unwrap(), plain);
+    }
 }
 
 /// The writing of what is hashed: it changes only on purpose.

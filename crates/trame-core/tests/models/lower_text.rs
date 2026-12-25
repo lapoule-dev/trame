@@ -10,8 +10,8 @@ use trame_core::expr::parse;
 use trame_core::lower::{Field, Lowered, Reading, lower};
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::{
-    Attr, Extent, Instance, InstanceBody, Library, Number, Process, Size, Text, Type, Valid, What,
-    known,
+    Attr, Extent, Instance, InstanceBody, Library, Number, Process, Quantity, Region, Relation,
+    Size, Text, Type, Valid, What, known,
 };
 use trame_core::plan::{self, ByteSet, Error, MAX_DEPTH, Plan, Span};
 use trame_core::prim::Prim;
@@ -510,6 +510,14 @@ fn what_text_cannot_say_yet_is_refused_by_name() {
     assert_eq!(
         one(named("x", choice([checked]))),
         ["t/x: valid/on an alternative"]
+    );
+    let measured = Attr {
+        relation: Some(Relation::is(Quantity::Len(Region::field("x")))),
+        ..plain(byte())
+    };
+    assert_eq!(
+        one(named("x", choice([measured]))),
+        ["t/x: text/alternative that has a relation"]
     );
     // Counts that a plan does not hold.
     let wide = u64::from(u32::MAX) + 1;
