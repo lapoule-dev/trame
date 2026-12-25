@@ -5,6 +5,7 @@
 //! corpus check MANIFEST STORE
 //! corpus list MANIFEST
 //! corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
+//! corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -20,6 +21,10 @@
 //! directory given with `-I` is one where an import that starts with `/`
 //! is looked for before DESCRIPTIONS, as for the commands of `trame-ksy`
 //! and for `suite` ([`trame_bench::args`]).
+//!
+//! `write` writes each file back with no change, then with COUNT changes drawn
+//! at random from SEED, one at a time, and says what that gave
+//! ([`trame_bench::written`]). It ends with 1 when something is wrong.
 //!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
@@ -41,6 +46,7 @@ use std::process::ExitCode;
 use trame_bench::manifest::{self, Entry};
 use trame_bench::read;
 use trame_bench::store::{self, State};
+use trame_bench::written;
 use trame_ksy::gallery;
 
 const USAGE: &str = "\
@@ -48,6 +54,7 @@ usage: corpus fetch MANIFEST STORE
        corpus check MANIFEST STORE
        corpus list MANIFEST
        corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
+       corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
@@ -56,6 +63,8 @@ read    reads each file of STORE with the description of its type, found
         under DESCRIPTIONS, with both engines, and reports in Markdown;
         text that the model knows needs no description; an import that
         starts with / is looked for in each DIRECTORY, then in DESCRIPTIONS
+write   writes each file back with no change, then with COUNT changes drawn
+        from SEED, and reports in Markdown
 ";
 
 enum Command {
@@ -67,6 +76,12 @@ enum Command {
         descriptions: PathBuf,
         /// The directories given with `-I`.
         dirs: Vec<PathBuf>,
+    },
+    Write {
+        store: PathBuf,
+        descriptions: PathBuf,
+        seed: u64,
+        count: usize,
     },
 }
 
@@ -85,6 +100,15 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
         }
         // No other command reads a description.
         _ if !dirs.is_empty() => return None,
+        ("write", [manifest, store, descriptions, seed, count]) => {
+            let command = Command::Write {
+                store: store.into(),
+                descriptions: descriptions.into(),
+                seed: seed.to_str()?.parse().ok()?,
+                count: count.to_str()?.parse().ok()?,
+            };
+            (command, manifest)
+        }
         ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
         ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
         ("list", [manifest]) => (Command::List, manifest),
@@ -116,7 +140,7 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
             Err(error) => failed(&error),
         },
         // Not of one file at a time: see `report`.
-        Command::List | Command::Read { .. } => (None, true),
+        Command::List | Command::Read { .. } | Command::Write { .. } => (None, true),
     }
 }
 
@@ -198,6 +222,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             report(manifest, &entries, store, descriptions, dirs, out)
+        }
+        Command::Write {
+            store,
+            descriptions,
+            seed,
+            count,
+        } => {
+            let all = written::corpus(&entries, store, descriptions, *seed, *count);
+            let right = all.values().all(|tally| tally.wrong.is_empty());
+            let told = out.write_all(written::render(&all).as_bytes());
+            told.map(|()| right)
         }
         _ => run(&command, &entries, out),
     };
