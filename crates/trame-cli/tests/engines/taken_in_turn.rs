@@ -148,3 +148,20 @@ fn one_that_is_asked_for_through_another_structure_is_the_next() {
         "#,
     );
 }
+
+#[test]
+fn what_is_computed_inside_asks_for_the_first() {
+    // It is read before the turn of any, and is the first of them anyway.
+    reads(
+        r#"
+        seq: [{id: b, type: u1}, {id: f1, type: p1, size: 4}], instances: {q: {type: u2be}, f0: {type: u1}}, types: {p1: {seq: [{id: z, type: u1}], instances: {i: {value: "_parent.q"}}}} => 00 02 01 02 02 03 01 03 02 01 04 01 03 01 01 04 01 02 => {"b":0,"f1":{"z":2,"i":769},"q":769,"f0":3}
+        seq: [{id: b, type: u1}, {id: f0, type: p0, size: 4}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: z, type: u1}], instances: {w: {value: "_parent.s"}}}} => 02 02 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"b":2,"f0":{"z":2,"w":4},"s":4,"f1":0}
+        seq: [{id: f0, type: p0, size: 1}], instances: {k: {pos: 0, type: p0, size: 1}, s: {type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: "_parent.s"}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"f0":{"w":3},"k":{"w":3},"s":3,"f1":1}
+        seq: [{id: a, type: u1}], instances: {k: {pos: 0, type: p0, size: 1}, s: {type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: "_parent.s"}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"a":2,"k":{"w":3},"s":3,"f1":1}
+        seq: [{id: f0, type: p0, size: 1}], instances: {s: {type: u1, if: a == 1}, a: {pos: 0, type: u1}, f1: {type: u1}}, types: {p0: {instances: {w: {value: "_parent.s"}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"f0":{},"a":2,"f1":3}
+        seq: [{id: f0, type: p0, size: 1}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: a, type: u1}], instances: {w: {value: "a == 1 ? _parent.s : 0"}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"f0":{"a":2,"w":0},"s":3,"f1":1}
+        seq: [{id: l, type: p0, size: 1, repeat: expr, repeat-expr: 2}], instances: {s: {type: u1}, f1: {type: u1}}, types: {p0: {seq: [{id: a, type: u1}], instances: {w: {value: "a == 1 ? _parent.s : 0"}}}} => 02 01 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"l":[{"a":2,"w":0},{"a":1,"w":1}],"s":1,"f1":0}
+        seq: [{id: x, type: p}], instances: {w: {type: u1}, u: {type: u1}}, types: {p: {seq: [{id: a, type: u1}], instances: {k: {value: _parent.w}}}} => 02 03 01 00 05 04 00 05 00 03 05 01 02 01 05 02 05 03 02 03 01 05 04 => {"x":{"a":2,"k":3},"w":3,"u":1}
+        "#,
+    );
+}

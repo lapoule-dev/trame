@@ -204,3 +204,25 @@ fn what_a_structure_gives_back_of_a_stream_above_is_so_while_that_stands() {
         "#,
     );
 }
+
+#[test]
+fn what_moves_another_stream_or_later_changes_nothing() {
+    // `w` is left out here, for Kaitai alone reads it: it has its turn after
+    // `y`, or it names another stream than the one that `y` asks about.
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: x, type: q}, {id: m, type: p, size: 2}], types: {q: {instances: {y: {pos: _io.pos, type: u1}}}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => 01 02 03 04 05 => {"a":1,"x":{"y":4},"m":{"b":2}}
+        seq: [{id: a, type: u1}], instances: {y: {pos: _io.pos, type: u1}, m: {pos: 1, size: 2, type: p}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => 01 02 03 04 05 => {"a":1,"y":2,"m":{"b":2}}
+        seq: [{id: a, type: u1}, {id: x, type: q, size: 2}, {id: m, type: p, size: 2}], instances: {y: {pos: _io.pos, type: u1}}, types: {q: {seq: [{id: a, type: u1}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root.x._io, type: u1}}}} => 01 02 03 04 05 06 07 08 => {"a":1,"x":{"a":2},"m":{"b":4},"y":6}
+        seq: [{id: a, type: u1}, {id: x, type: q, size: 2}, {id: m, type: p, size: 2}], instances: {y: {pos: x._io.pos, type: u1}}, types: {q: {seq: [{id: a, type: u1}]}, p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => 01 02 03 04 05 06 07 08 => {"a":1,"x":{"a":2},"m":{"b":4},"y":2}
+        seq: [{id: a, type: u1}], instances: {y: {pos: _io.pos, type: u1}, k: {value: m.w}, m: {pos: 1, size: 2, type: p}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, type: u1}}}} => 01 02 03 04 05 => {"a":1,"y":2,"m":{"b":2}}
+        "#,
+    );
+    // It takes no byte, or goes back to where it was.
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: m, type: p, size: 2}], instances: {y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, size: 0}}}} => 01 02 03 04 05 => {"a":1,"m":{"b":2,"w":""},"y":4}
+        seq: [{id: a, type: u1}, {id: m, type: p, size: 2}], instances: {y: {pos: _io.pos, type: u1}}, types: {p: {seq: [{id: b, type: u1}], instances: {w: {io: _root._io, pos: 1, type: u1}}}} => 01 02 03 04 05 => {"a":1,"m":{"b":2,"w":2},"y":4}
+        "#,
+    );
+}

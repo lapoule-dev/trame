@@ -312,6 +312,7 @@ mod again;
 mod any;
 mod array_values;
 mod arrays;
+mod asked_next;
 mod at_last;
 mod awaited;
 mod bits;
@@ -390,6 +391,7 @@ mod until;
 mod valid;
 mod values;
 mod wandering;
+mod went_on;
 mod work;
 mod worth;
 
