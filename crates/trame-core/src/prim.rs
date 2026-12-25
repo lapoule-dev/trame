@@ -11,6 +11,7 @@
 //! exactly as it was read.
 
 use crate::expr::Value;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// What the bits of a primitive mean.
@@ -22,7 +23,7 @@ pub enum Kind {
 }
 
 /// Byte order of a primitive wider than one byte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Order {
     Little,
     Big,
@@ -135,7 +136,9 @@ fn field<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {
 macro_rules! primitives {
     ($($variant:ident, $name:literal, $carrier:ty, $kind:ident, $order:expr, $decode:ident, $encode:ident;)*) => {
         /// A fixed-width integer or float. Names are those of Kaitai Struct.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+        )]
         pub enum Prim {
             $(#[doc = concat!("`", $name, "`")] $variant,)*
         }

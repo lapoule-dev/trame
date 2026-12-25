@@ -21,6 +21,10 @@ multiversion = "0.8.1"
 zmij = "1.0.23"
 # Whether bytes are UTF-8.
 simdutf8 = "0.1.5"
+# What the lowering gives, as bytes. Every number is short in postcard, and
+# most of a plan is small numbers.
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.230", features = ["derive"] }
 trame-codec = { path = "../trame-codec" }
 
 [dev-dependencies]

@@ -32,6 +32,7 @@ mod process;
 mod quick_numbers;
 mod recorded;
 mod shifts;
+mod stored;
 mod strings_values;
 mod struct_values;
 mod terminators;

@@ -7,6 +7,7 @@
 use super::{Attr, What};
 use crate::expr::{BinOp, Expr};
 use crate::plan::ByteSet;
+use serde::{Deserialize, Serialize};
 
 /// The value of a field, stated as following from the structure, so that a
 /// writer works it out again and a reader can check it.
@@ -158,7 +159,7 @@ pub enum Text {
 /// then one value in the data, whatever it is made of, and it needs no name:
 /// a structure that holds one value without a name, and nothing else, is
 /// that value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Meaning {
     /// This value, whatever is written.
     Is(Constant),
@@ -184,7 +185,7 @@ pub enum Meaning {
 }
 
 /// A value that a [`Meaning`] states.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Constant {
     Null,
     Bool(bool),

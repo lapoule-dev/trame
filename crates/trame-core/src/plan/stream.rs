@@ -11,6 +11,7 @@ use super::reader::{Left, Made, NotRead};
 use super::run::{Recorded, Span};
 use super::{Num, RUN_STEP};
 use crate::found::MAX_NESTED;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 pub use trame_codec::Codec;
 
@@ -32,7 +33,7 @@ const INPUT_BYTES: u64 = 16;
 
 /// How [`Op::Decode`](super::Op::Decode) gets the bytes of its stream from
 /// those of its view.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decoder {
     /// Each byte xored with the low eight bits of a number.
     Xor(Num),
@@ -48,7 +49,7 @@ pub enum Decoder {
     Rotate(Num),
     /// One stream of a codec, read at the start of the view. What the view
     /// holds after the end of that stream is not read.
-    Codec(Codec),
+    Codec(#[serde(with = "super::stored::codec")] Codec),
     /// What a function that is not in the plan makes of all the bytes of
     /// the view: the engine is given it by this name, in [`Functions`]. It
     /// is handed [`MAX_ARGS`](super::MAX_ARGS) arguments at most.

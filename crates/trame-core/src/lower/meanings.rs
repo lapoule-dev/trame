@@ -22,12 +22,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{Constant, Meaning};
 use crate::plan::{Op, Rule};
+use serde::{Deserialize, Serialize};
 
 use super::{Lowerer, Reading, unsupported};
 
 /// How a structure of a text is given, where its fields alone do not say
 /// it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gathered {
     /// It holds one value, without a name, and is that value.
     pub value: bool,
