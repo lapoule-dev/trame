@@ -6,6 +6,7 @@
 //! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
 //!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! trame parse|check --format NAME [--engine NAME] [--jobs COUNT] FILE...
+//! trame write [the same options] --set PATH=VALUE... DESCRIPTION FILE
 //! trame formats
 //! ```
 //!
@@ -45,6 +46,14 @@
 //! where it ends. For a file that is not what the description says,
 //! standard error says where it stopped, in which field and why, one line
 //! for each thing that could not go on at that place.
+//!
+//! `write` prints one file again, with other values: `--set` names a field by
+//! its path in the data (`chunks[2].body.width`, and `[-1]` for the last), and
+//! gives its value as `--param` does. The sizes, the numbers of elements and
+//! the positions that depend on it are changed too, and standard error names
+//! each. The bytes are printed once they were read again and gave the same
+//! fields with these values: nothing is printed otherwise, and standard error
+//! says why.
 //!
 //! An instance read at a position that cannot be read in a file, and
 //! that nothing the file needs asks for, is left out of its data: the
@@ -95,10 +104,10 @@
 //! what decodes those bytes or reads those types: it says which are missing,
 //! and that the library takes them.
 //!
-//! Both write to standard output and to no file: the shell sends that
+//! They write to standard output and to no file: the shell sends that
 //! where it is wanted. What failed, and why, goes to standard error.
 //!
-//! Both end with 0 when every file is what the description says, with 1
+//! They end with 0 when every file is what the description says, with 1
 //! when one is not or could not be read, and with 2 when nothing was run:
 //! arguments that make no command, or a description that gives no parser,
 //! for the values given to its parameters or without them.
@@ -127,15 +136,22 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
        trame parse|check --format parquet [--column NAME]
                    [--column-index N] [--row-group N] [--jobs COUNT]
                    FILE...
+       trame write [the options of parse] --set PATH=VALUE...
+                   DESCRIPTION FILE
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
+write   prints a file again with other values, and with the sizes, counts and
+        positions that follow from them
 formats lists the formats that need no description: the name, the licence
         and the source of each. With --licences: the text of each licence,
         and what the descriptions say of a copyright
 
 --format NAME   a format of that list, in place of DESCRIPTION
+--set PATH=VALUE
+                of write: the new value of a field, once for each, as
+                chunks[2].body.width=640; written as for --param
 --column NAME   of Parquet, whose every row and column is printed by default:
                 only the column of this name, a.b.c for one that is nested,
                 or those of the group of this name
@@ -167,8 +183,17 @@ enum By {
     Parquet(Selection),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Parse,
+    Check,
+    Write,
+}
+
 struct Args {
-    check: bool,
+    command: Command,
+    /// The path and the new value of each field that is to change.
+    set: Vec<(String, String)>,
     /// Nothing when none was said.
     engine: Option<Engine>,
     /// How many files are read at the same time.
@@ -183,6 +208,12 @@ struct Args {
     files: Vec<PathBuf>,
 }
 
+impl Args {
+    fn check(&self) -> bool {
+        self.command == Command::Check
+    }
+}
+
 /// The number that is given to an option.
 fn number(option: &str, given: Option<OsString>) -> Result<usize, String> {
     let given = given.ok_or(format!("{option}: no number"))?;
@@ -193,16 +224,31 @@ fn number(option: &str, given: Option<OsString>) -> Result<usize, String> {
     ))
 }
 
+/// The name and the value that are given to an option.
+fn named(option: &str, given: Option<OsString>) -> Result<(String, String), String> {
+    let given = given.ok_or(format!("{option}: no name"))?;
+    let shown = given.display();
+    let text = given
+        .to_str()
+        .ok_or(format!("{option}: not UTF-8: {shown}"))?;
+    let (name, value) = text
+        .split_once('=')
+        .ok_or(format!("{option}: no value: {shown}"))?;
+    Ok((name.to_string(), value.to_string()))
+}
+
 fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let command = given.next().ok_or("no command")?;
-    let check = match command.to_str() {
-        Some("parse") => false,
-        Some("check") => true,
+    let command = match command.to_str() {
+        Some("parse") => Command::Parse,
+        Some("check") => Command::Check,
+        Some("write") => Command::Write,
         Some("formats") => return Err("formats: it takes --licences and nothing else".into()),
         _ => return Err(format!("unknown command: {}", command.display())),
     };
     let (mut engine, mut root, mut paths) = (None, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
+    let mut set = Vec::new();
     let (mut jobs, mut format, mut selection) = (None, None, Selection::default());
     while let Some(arg) = given.next() {
         match arg.to_str() {
@@ -236,16 +282,10 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 jobs = Some(known.ok_or_else(wrong)?);
             }
             Some("--param") => {
-                let param = given.next().ok_or("--param: no name")?;
-                let shown = param.display();
-                let text = param
-                    .to_str()
-                    .ok_or(format!("--param: not UTF-8: {shown}"))?;
-                let (name, value) = text
-                    .split_once('=')
-                    .ok_or(format!("--param: no value: {shown}"))?;
-                params.push((name.to_string(), Value::from(value)));
+                let (name, value) = named("--param", given.next())?;
+                params.push((name, Value::from(&value[..])));
             }
+            Some("--set") => set.push(named("--set", given.next())?),
             // A file whose name starts with a dash is given as `./-name`.
             Some(option) if option.starts_with('-') => {
                 return Err(format!("unknown option: {option}"));
@@ -278,8 +318,20 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     if files.is_empty() {
         return Err("no file".into());
     }
+    match (command, set.is_empty()) {
+        (Command::Write, true) => return Err("write: nothing to change, --set says what".into()),
+        (Command::Write, false) if files.len() > 1 => {
+            return Err("write: one file at a time".into());
+        }
+        (Command::Write, false) if matches!(by, By::Parquet(_)) => {
+            return Err("--format parquet: it is not written".into());
+        }
+        (Command::Parse | Command::Check, false) => return Err("--set is for write".into()),
+        _ => {}
+    }
     Ok(Args {
-        check,
+        command,
+        set,
         engine,
         jobs: jobs.unwrap_or_else(batch::cores),
         warnings,
@@ -439,7 +491,7 @@ fn main() -> ExitCode {
         By::Description(description) => described(&args, description),
         By::Format(name) => Parser::known_with(name, args.engine.unwrap_or(Engine::Compiled)),
         By::Parquet(selection) => {
-            return print(&args, |file| selected(selection, args.check, file));
+            return print(&args, |file| selected(selection, args.check(), file));
         }
     };
     let parser = match parser {
@@ -455,7 +507,10 @@ fn main() -> ExitCode {
         }
     };
     told_first(&args, &parser);
-    print(&args, |file| line(&parser, args.check, file))
+    match args.command {
+        Command::Write => written(&args, &parser),
+        _ => print(&args, |file| line(&parser, args.check(), file)),
+    }
 }
 
 /// What is said of a description before any file is read.
@@ -465,12 +520,43 @@ fn told_first(args: &Args, parser: &Parser) {
             eprintln!("trame: {warning}");
         }
     }
-    if !args.check && !parser.unread().is_empty() {
+    if args.command == Command::Parse && !parser.unread().is_empty() {
         let unread = parser.unread().join(", ");
         eprintln!("trame: instances read at a position are not printed: {unread}");
     }
     let size = |file: &PathBuf| fs::metadata(file).map_or(0, |file| file.len());
     parser.expect(args.files.iter().map(size).sum());
+}
+
+/// Prints the one file again, with the values that are given.
+fn written(args: &Args, parser: &Parser) -> ExitCode {
+    let file = &args.files[0];
+    let set: Vec<(&str, &str)> = args
+        .set
+        .iter()
+        .map(|(path, to)| (&path[..], &to[..]))
+        .collect();
+    let read = fs::read(file).map_err(|error| error.to_string());
+    let written = read.and_then(|input| {
+        let written = parser.write(&input, &set);
+        written.map_err(|error| error.to_string())
+    });
+    let written = match written {
+        Ok(written) => written,
+        Err(why) => {
+            eprintln!("trame: {}: {why}", file.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    for field in written.followed {
+        let path = parser.path_of(&written.fields, field);
+        eprintln!("trame: {}: changed too: {path}", file.display());
+    }
+    // It fails where nobody reads any more.
+    match io::stdout().lock().write_all(&written.bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// Prints the line of each file, in the order they are given.
@@ -493,7 +579,7 @@ fn print(args: &Args, line: impl Fn(&Path) -> Line + Sync) -> ExitCode {
                 for why in reasons {
                     eprintln!("trame: {}: {why}", file.display());
                 }
-                match args.check {
+                match args.check() {
                     true => writeln!(out, "{}: no", file.display()),
                     false => writeln!(out, "null"),
                 }

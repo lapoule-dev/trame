@@ -289,6 +289,7 @@ a command:
 ```sh
 trame parse format.ksy file...   # what each file holds, as JSON: the fields and their data
 trame check format.ksy file...   # only whether each file is what the description says
+trame write --set path=value format.ksy file   # the file again, with other values
 ```
 
 On a real PNG of 3 by 2 pixels, with a description kept in this repository:
@@ -500,6 +501,32 @@ trame parse --format yaml crates/trame-cli/tests/data/notes.yaml
 ```
 
 Parquet is [above](#a-demonstration-parquet-by-column).
+
+### Writing a file back
+
+A field is named by its path in the data, and what depends on it follows: the
+sizes, the numbers of elements and the positions, wherever the description
+says how they are used. Two more samples for the sound above:
+
+```sh
+trame write --format media/wav --set subchunks[1].chunk_data.data=0000e803000018fce803e803 \
+  crates/trame-cli/tests/data/tone.wav > longer.wav
+```
+
+```
+trame: crates/trame-cli/tests/data/tone.wav: changed too: chunk.len
+trame: crates/trame-cli/tests/data/tone.wav: changed too: subchunks[1].chunk.len
+```
+
+The new file is read again before it is given. When it would not be what was
+asked, nothing is given, and the reason is told:
+
+```
+trame: crates/trame-cli/tests/data/tone.wav: chunk.len is asked to be 44 by the size of chunk.data_slot, and to be something else
+```
+
+What the description does not say cannot follow: a checksum, as the one of
+each chunk of a PNG, is not worked out again.
 
 ## Roadmap
 

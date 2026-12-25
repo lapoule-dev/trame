@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 18] = [
+    let cases: [(&[&str], &str); 24] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -354,6 +354,27 @@ fn arguments_that_make_no_command_are_refused() {
         (
             &["parse", "--format", "json", "--param", "a=1", &png],
             "--format: -I, --root, --param and --warnings are for a description",
+        ),
+        (
+            &["write", &format, &png],
+            "write: nothing to change, --set says what",
+        ),
+        (&["write", &format, &png, "--set"], "--set: no name"),
+        (
+            &["write", &format, &png, "--set", "a"],
+            "--set: no value: a",
+        ),
+        (
+            &["write", "--set", "a=1", &format, &png, &png],
+            "write: one file at a time",
+        ),
+        (
+            &["parse", "--set", "a=1", &format, &png],
+            "--set is for write",
+        ),
+        (
+            &["write", "--format", "parquet", "--set", "a=1", &png],
+            "--format parquet: it is not written",
         ),
         (
             &["formats", "json"],
@@ -653,4 +674,44 @@ fn a_format_that_is_carried_needs_no_description() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// A chunk that takes one byte: its size, the padding after it and the size
+/// of the whole file change with it.
+#[test]
+fn write_prints_a_file_with_other_values() {
+    let (riff, wav) = (description("riff.ksy"), sample("tiny.wav"));
+    let write = |set: &str| {
+        let args = ["write", "--set", set, &riff, &wav];
+        command::run_bytes(TRAME, Path::new("."), &args)
+    };
+    let old = fs::read(&wav).unwrap();
+    let (code, new, told) = write("body.chunks[-1].data=07");
+    assert_eq!(code, Some(0), "{told}");
+    // The sizes, at 4 and at 40, are 14 and 15 bytes less: a byte of padding.
+    let mut expected = old[..46].to_vec();
+    expected[4] -= 14;
+    expected[40] = 1;
+    expected[44..].copy_from_slice(&[7, 0]);
+    assert_eq!(new, expected);
+    let changed = ["size", "body.chunks[1].size", "body.chunks[1].pad"];
+    let changed = changed.map(|path| format!("trame: {wav}: changed too: {path}\n"));
+    assert_eq!(told, changed.concat());
+
+    let refused = |set: &str, why: &str| {
+        let (code, out, told) = write(set);
+        assert_eq!((code, &out[..]), (Some(1), &b""[..]), "{told}");
+        assert_eq!(told, format!("trame: {wav}: {why}\n"));
+    };
+    refused("body.chunk=1", "body.chunk: body has no chunk");
+    refused(
+        "body.chunks[0].size=3",
+        "body.chunks[0].size is asked to be 16 by the size of body.chunks[0].data, and to be something else",
+    );
+    let (code, out, told) = run(&["write", "--set", "size=1", &riff, &sample("tiny.png")]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(
+        told.ends_with(": not what the description says\n"),
+        "{told}"
+    );
 }

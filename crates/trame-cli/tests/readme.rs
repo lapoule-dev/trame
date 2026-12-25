@@ -6,7 +6,7 @@ use std::path::Path;
 use trame_cli::Engine;
 use trame_cli::formats::Formats;
 use trame_cli::formats::make::make;
-use trame_testing::command::run;
+use trame_testing::command::{run, run_bytes};
 
 const COMMAND: &str = env!("CARGO_BIN_EXE_trame");
 
@@ -51,4 +51,34 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(printed, (Some(0), json + "\n", String::new()), "{args:?}");
     }
     assert_eq!((parquet, others), (2, 1));
+}
+
+/// The command that writes a file, and what it says of one that it refuses.
+#[test]
+fn the_readme_shows_what_a_file_that_is_written_changes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("kaitai/formats/media/wav.ksy").is_file() {
+        return;
+    }
+    let text = fs::read_to_string(root.join("README.md")).unwrap();
+    let (_, part) = text
+        .split_once("```sh\ntrame write --format media/wav ")
+        .unwrap();
+    let mut blocks = part.split("```").step_by(2);
+    let given = blocks.next().unwrap().replace("\\\n", "");
+    let (given, _) = given.split_once(" >").unwrap();
+    let write = |given: &str| {
+        let how = "write --root kaitai/formats kaitai/formats/media/wav.ksy ";
+        let all = format!("{how}{given}");
+        let args: Vec<&str> = all.split_whitespace().collect();
+        run_bytes(COMMAND, &root, &args)
+    };
+    let (code, bytes, told) = write(given);
+    assert_eq!((code, bytes.len()), (Some(0), 56));
+    let mut shown = part.split("```\n\n```\n").skip(1);
+    assert_eq!(shown.next().unwrap().split("```").next().unwrap(), told);
+    let refused = part.split("told:\n\n```\n").nth(1).unwrap();
+    let (code, bytes, told) = write("--set chunk.len=45 crates/trame-cli/tests/data/tone.wav");
+    assert_eq!((code, bytes.len()), (Some(1), 0));
+    assert_eq!(refused.split("```").next().unwrap(), told);
 }
