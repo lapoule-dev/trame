@@ -719,7 +719,8 @@ impl Lowerer<'_> {
         }
         // It is as nothing asked for it before the end, and not as it is for
         // who does from elsewhere.
-        if scope.wanders.is_from_bytes() && self.may_wander(value) {
+        let bytes = scope.wanders.is_from_bytes() && self.may_wander(value);
+        if bytes || self.has_gone_on_above(scope, value) {
             return (self.bad(scope, ELSEWHERE), num(1));
         }
         let alone = self.need(scope, Expr::Name(FOR_VALUES.into()));

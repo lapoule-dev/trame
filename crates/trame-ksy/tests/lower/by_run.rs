@@ -163,6 +163,67 @@ types: {{q: {{seq: [{{id: a, type: p}}]}}, p: {{seq: [{{id: n, type: u1}}, {{id:
     assert_eq!(times_of(keys, seq), 1);
 }
 
+#[test]
+fn nor_is_one_whose_bytes_ask_for_what_a_field_outside_did() {
+    // `w` asks for `k` from its own bytes, once everything is read, unless
+    // something asked for `k` by then: it is where the stream stood for that.
+    let of = |after: &str, seq: &str, w: &str| {
+        refused(&described(&format!(
+            "seq: [{{id: g, type: p, size: 6}}, {{id: b, type: u1{after}}}]
+types: {{p: {{seq: [{{id: n, type: u1}}, {seq}], instances: {{w: {{pos: 0, type: u1, {w}}}, k: {{pos: _io.pos, type: u1}}, c: {{value: _io.pos}}}}}}}}"
+        )))
+    };
+    let (z, bytes) = (
+        "{id: z, type: u1, if: n > 2 and w > 0}",
+        "valid: {expr: k < 9}",
+    );
+    let construct = "instance/that depends on where the stream is, asked for from another structure once it moved";
+    let lowered = vec![String::from("lowered")];
+    for (after, seq, w, wanted) in [
+        // Nothing outside does.
+        ("", z, bytes, &lowered),
+        (", if: g.n > 0", z, bytes, &lowered),
+        (
+            ", if: g.k > 0",
+            z,
+            bytes,
+            &vec![format!("t::p/w: {construct}")],
+        ),
+        // It may, or not.
+        (
+            ", if: g.n == 3 and g.k > 0",
+            z,
+            bytes,
+            &vec![format!("t::p/w: {construct}")],
+        ),
+        (
+            ", if: g.k > 0",
+            z,
+            "valid: {expr: n > 4 or k < 9}",
+            &vec![format!("t::p/w: {construct}")],
+        ),
+        // What the sequence asks for in any case is known by then, and so is
+        // what the place of `w` asks for.
+        (
+            ", if: g.k > 0",
+            "{id: z, type: u1, if: k > 0 and w > 0}",
+            bytes,
+            &lowered,
+        ),
+        (
+            ", if: g.k > 0",
+            "{id: z, type: u1, if: n > 2 and w > 0}, {id: y, type: u1, if: k > 0}",
+            bytes,
+            &lowered,
+        ),
+        (", if: g.k > 0", z, "if: k < 9", &lowered),
+        // A computed one is worked out in its turn.
+        (", if: g.c > 0", z, "valid: {expr: c < 9}", &lowered),
+    ] {
+        assert_eq!(&of(after, seq, w), wanted, "{after} {seq} {w}");
+    }
+}
+
 #[tag(slow)]
 #[test]
 fn what_each_of_two_ways_asks_for_is_bounded() {

@@ -26,7 +26,7 @@
 //! way. It is further on once everything is read than right past the bytes
 //! of the structure that asks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::expr::Expr;
 use crate::model::InstanceBody;
@@ -185,6 +185,14 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Whether something asks a value of the structure of a field right where
+    /// that ended, whatever the file says, as the last pass found.
+    pub(super) fn is_asked_there(&self, owner: (usize, usize), asked: &Asked) -> bool {
+        let known = self.at_last.known.get(&owner);
+        let mut known = known.into_iter().flatten();
+        known.any(|(one, asks)| one == asked && *asks == Asks::Surely)
+    }
+
     /// Where the stream of the type stands, for an instance that says it
     /// once the sequence is read and before it goes to its own place, or
     /// whether it is at its end, as `name` says. Nothing where the plan
@@ -234,6 +242,14 @@ impl Lowerer<'_> {
             |own, scope| own.need(scope, asked.clone()),
             |own, scope| own.outside(scope, &last),
         )
+    }
+
+    /// Whether what is being written may be asked for only once everything is
+    /// read, when a stream above may have moved since the type was read.
+    pub(super) fn may_be_afterwards(&mut self, scope: &Scope) -> bool {
+        scope.wanders.is_afterwards()
+            || Self::is_after(scope)
+                && self.first_asked_for(scope, (true, true)).1 != First::AtItsEnd
     }
 
     /// What `first` writes for an instance that is asked for right where the
@@ -533,10 +549,25 @@ impl Lowerer<'_> {
     }
 
     /// The streams of structures above a type that a value it gives back says
-    /// the place of, as its own expressions do.
+    /// the place of, as its own expressions do: also what it asks for of
+    /// these structures.
     pub(super) fn places_above(&self, ty: usize, value: &Expr) -> BTreeSet<Vec<String>> {
         let none = (0, &BTreeSet::new());
-        self.reached_by(ty, value, none, &mut 0).1
+        let (mut found, mut seen) = (BTreeSet::new(), HashSet::new());
+        let mut left = vec![(ty, Vec::new(), value.clone())];
+        while let Some((ty, from, value)) = left.pop() {
+            for (above, one) in self.reached_by(ty, &value, none, &mut 0).1 {
+                let names = [&from[..], &above].concat();
+                if let Some(one) = one
+                    && let Some(around) = self.structure_above(ty, &above)
+                    && seen.insert((around, one.clone()))
+                {
+                    left.push((around, names.clone(), Expr::Name(one)));
+                }
+                found.insert(names);
+            }
+        }
+        found
     }
 
     /// The same names from the structure that reads the one they start from:

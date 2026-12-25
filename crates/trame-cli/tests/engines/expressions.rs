@@ -1072,20 +1072,28 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
              types: {s: {instances: {x: {io: _parent._io, type: u1}}}}",
             format!("t/w: {elsewhere}; t::s/x: {}", said("")),
         ),
+        // The run says whether a field asks for it, where the structure has
+        // its stream for itself by the end.
         (
             "seq: [{id: n, type: u1}, {id: f, type: u1, if: n == 1 and w == 1}]\n\
              instances: {w: {type: u1}}",
-            format!("t/w: {perhaps}"),
+            String::new(),
         ),
         (
             "seq: [{id: n, type: u1}, {id: f, type: u1, if: 'n == 1 ? w == 1 : false'}]\n\
              instances: {w: {type: u1}}",
-            format!("t/w: {perhaps}"),
+            String::new(),
         ),
         (
             "seq: [{id: n, type: u1}, {id: f, size: w, if: n == 1}]\n\
              instances: {w: {type: u1}}",
-            format!("t/w: {perhaps}"),
+            String::new(),
+        ),
+        (
+            "seq: [{id: a, type: s}, {id: b, type: u1}]\n\
+             types: {s: {seq: [{id: n, type: u1}, {id: f, type: u1, if: n == 1 and w == 1}], \
+             instances: {w: {type: u1}}}}",
+            format!("t::s/w: {perhaps}"),
         ),
         (
             "seq: [{id: n, type: u1, valid: w}]\ninstances: {w: {type: u1}}",
@@ -1094,10 +1102,15 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
         (
             "seq: [{id: n, type: u1, if: _io.pos == 0 and w == 1}]\n\
              instances: {w: {type: u1}}",
-            format!("t/w: {perhaps}"),
+            String::new(),
         ),
         (
             "seq: [{id: n, type: u1, if: w == _io.pos}]\ninstances: {w: {type: u1}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: w == y}]\n\
+             instances: {w: {type: u1}, y: {value: _io.pos}}",
             format!("t/w: {whose}"),
         ),
         (
@@ -1114,10 +1127,16 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
              instances: {w: {type: b3}, x: {type: b3}}",
             format!("t/w: {in_a_byte}; t/x: {in_a_byte}"),
         ),
-        // `x` is not where the sequence ended.
+        // `x` is where `w` ended, but where `y` may have asked for `w`.
         (
             "seq: [{id: n, type: u1}]\n\
              instances: {w: {type: u1}, x: {pos: _io.pos, type: u1}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {y: {pos: 0, type: u1, if: n == 2 and w == 2}, \
+             x: {pos: _io.pos, type: u1}, w: {type: u1}}",
             format!("t/x: {moved}"),
         ),
         (
@@ -1130,16 +1149,26 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
              types: {s: {instances: {x: {pos: _parent._io.pos, type: u1}}}}",
             format!("t/w: {whose}"),
         ),
-        // `y` asks for the second first.
+        // `y` asks for the second first, or may.
         (
             "seq: [{id: n, type: u1}]\n\
              instances: {y: {pos: x, type: u1}, w: {type: u1}, x: {type: u1}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: n, type: u1}]\n\
+             instances: {y: {value: 'n == 2 ? x : 0'}, w: {type: u1}, x: {type: u1}}",
             format!("t/w: {several}; t/x: {several}"),
         ),
         // One is asked for, and the other perhaps.
         (
             "seq: [{id: n, type: u1, if: w == 1 or x == 1}]\n\
              instances: {w: {type: u1}, x: {type: u1}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: n, type: u1, if: w == 1 or x == 1}]\n\
+             instances: {w: {type: u1}, x: {type: b3}}",
             format!("t/x: {perhaps}"),
         ),
     ] {

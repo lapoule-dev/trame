@@ -54,6 +54,9 @@ pub(super) struct Wandering {
     /// The names of those that may, whichever type they are of. None in a
     /// description that never asks where a stream is.
     pub(super) names: HashSet<String>,
+    /// Those with no position that are read when the run asks for them, by
+    /// their types and their places there.
+    placed: HashSet<(usize, usize)>,
     /// Whether an instance does, by its type and its place in it.
     known: RefCell<HashMap<(usize, usize), bool>>,
     /// The types that may be read in another stream than a structure above
@@ -76,6 +79,9 @@ pub(super) struct Wandering {
     /// What a rule is given and asks for, once its sequence is read, from
     /// the bytes of an instance.
     from_bytes: HashSet<(Key, usize)>,
+    /// What a rule is given and may ask for only once everything is read, for
+    /// what gives back the place of a stream above.
+    afterwards: HashSet<(Key, usize)>,
 }
 
 /// When what is being written is worked out.
@@ -132,6 +138,9 @@ pub(super) struct Where {
     /// For the same: whether it is asked for once a sequence is read, from
     /// the bytes of an instance. The stream does not stand where it ended.
     from_bytes: bool,
+    /// For the same: whether it may be asked for only once everything is
+    /// read.
+    afterwards: bool,
     /// What reads the instances that are read when the run asks for them,
     /// by their places among those of the type.
     pub(super) once: HashMap<usize, Once>,
@@ -149,6 +158,9 @@ pub(super) struct Where {
     pub(super) runs: bool,
     /// What the rounds of the repetition being written ask of them.
     pub(super) rounds: Rounds,
+    /// The last instance with no position that is read once the sequence
+    /// is.
+    pub(super) after: Option<usize>,
 }
 
 impl Where {
@@ -160,13 +172,18 @@ impl Where {
 
     /// When what is being written is worked out, and whether it is used.
     pub(super) fn around(&self) -> Around {
-        Around(self.when, self.used, self.from_bytes)
+        Around(self.when, self.used, self.from_bytes, self.afterwards)
     }
 
     /// Whether it is a value handed to a structure whose bytes, or those of
     /// one that reads it, are those of an instance that is read by then.
     pub(super) fn is_from_bytes(&self) -> bool {
         self.from_bytes
+    }
+
+    /// Whether it is one that may be asked for only once everything is read.
+    pub(super) fn is_afterwards(&self) -> bool {
+        self.afterwards
     }
 
     /// Whether it is a value handed to a structure that asks for it.
@@ -179,6 +196,12 @@ impl Scope {
     /// Whether what is being written is what the rule gives back.
     pub(super) fn gives_back(&self) -> bool {
         self.wanders.ended.is_some() && self.reading.is_none()
+    }
+
+    /// The instances that were asked for while the sequence was read,
+    /// whatever the file says, once it is read.
+    pub(super) fn in_the_sequence(&self) -> Option<&BTreeSet<usize>> {
+        self.wanders.ended.as_ref()
     }
 
     /// Whether the sequence of the type is read.
@@ -202,6 +225,7 @@ impl Scope {
     /// it may be read in.
     pub(super) fn is_begun(&mut self) {
         self.wanders.ended = None;
+        self.wanders.after = None;
         self.wanders.once.clear();
     }
 
@@ -230,9 +254,10 @@ impl Scope {
 
 /// The names of the instances that may depend on where a stream is: those
 /// that say so, and those that name one of them, whatever its type.
-fn by_name(nodes: &[Node]) -> HashSet<String> {
+fn by_name(nodes: &[Node], placed: &HashSet<(usize, usize)>) -> HashSet<String> {
     let mut namers: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut left = Vec::new();
+    let one = |&(ty, index): &(usize, usize)| nodes[ty].ty.instances[index].id.as_str();
+    let mut left: Vec<&str> = placed.iter().map(one).collect();
     for one in nodes.iter().flat_map(|node| &node.ty.instances) {
         let parts = written_with(one).into_iter();
         let mut parts: Vec<&Expr> = parts.map(|(part, _)| part).collect();
@@ -279,7 +304,7 @@ pub(super) fn written_with(one: &Instance) -> Vec<(&Expr, bool)> {
 impl Wandering {
     pub(super) fn of(nodes: &[Node]) -> Wandering {
         Wandering {
-            names: by_name(nodes),
+            names: by_name(nodes, &HashSet::new()),
             ..Wandering::default()
         }
     }
@@ -304,6 +329,14 @@ impl Wandering {
 }
 
 impl Lowerer<'_> {
+    /// Says that an instance depends on where the stream is when it is first
+    /// asked for: it has no position.
+    pub(super) fn wander_too(&mut self, ty: usize, index: usize) {
+        self.wandering.placed.insert((ty, index));
+        self.wandering.names = by_name(&self.nodes, &self.wandering.placed);
+        self.wandering.known.take();
+    }
+
     /// Whether an instance depends on where the stream is when it is first
     /// asked for: by its value, by its position or its condition, or by
     /// another instance that does, of its type or of a structure that its
@@ -332,6 +365,9 @@ impl Lowerer<'_> {
         let of = ty;
         let (mut left, mut seen) = (vec![(ty, index)], HashSet::from([(ty, index)]));
         while let Some((ty, index)) = left.pop() {
+            if self.wandering.placed.contains(&(ty, index)) {
+                return true;
+            }
             let mut parts = written_with(&self.nodes[ty].ty.instances[index]);
             while let Some((part, before)) = parts.pop() {
                 let one = match part {
@@ -467,6 +503,10 @@ impl Lowerer<'_> {
     /// Whether the value that the structure of a field gave back is the one
     /// that Kaitai has here.
     pub(super) fn is_still_so(&mut self, scope: &mut Scope, field: usize, asked: &Asked) -> bool {
+        if self.has_gone_on(scope, asked) {
+            // A field may have asked for it by then.
+            return self.is_asked_there((scope.ty, field), asked);
+        }
         let moves = self.asks_above(scope, field, asked);
         let late = moves || self.is_late(scope.ty, field, asked);
         if !late {
@@ -552,6 +592,23 @@ impl Lowerer<'_> {
         moves
     }
 
+    /// Whether the stream above whose place a structure gave back may have
+    /// moved since: it stands still only while the type is read, and what
+    /// asks may do so once everything is.
+    fn has_gone_on(&mut self, scope: &Scope, (callee, value): &Asked) -> bool {
+        let known = (*callee, value.to_string());
+        self.wandering.above.contains_key(&known)
+            && self.may_be_afterwards(scope)
+            && !self.ends_the_stream(scope, scope.ty, true)
+    }
+
+    /// The same for what the type gives back to itself: what asks for it does
+    /// so by then, or it would not be there.
+    pub(super) fn has_gone_on_above(&mut self, scope: &Scope, value: &Expr) -> bool {
+        let known = (scope.key.0, value.to_string());
+        self.wandering.above.contains_key(&known) && !self.ends_the_stream(scope, scope.ty, true)
+    }
+
     /// The same for an element of an array that is read again, seen as one
     /// type or as the only one it can be: `member` is what it is asked for.
     pub(super) fn is_element_so(
@@ -563,6 +620,9 @@ impl Lowerer<'_> {
         let Some(asked) = self.asked_of(array.owner, array.field, member) else {
             return true;
         };
+        if self.has_gone_on(scope, &asked) {
+            return false;
+        }
         let here = array.of.is_none();
         let moves = here && self.asks_above(scope, array.field, &asked);
         let mut all = array.all().into_iter();
@@ -651,6 +711,9 @@ impl Lowerer<'_> {
         if own || scope.wanders.from_bytes {
             self.changed |= self.wandering.from_bytes.insert(known);
         }
+        if !self.wandering.above.is_empty() && self.may_be_afterwards(scope) {
+            self.changed |= self.wandering.afterwards.insert(known);
+        }
         let sure = scope.surely() && scope.wanders.ended.is_none();
         if sure {
             self.changed |= self.wandering.sure.insert(known);
@@ -690,12 +753,15 @@ impl Lowerer<'_> {
         scope.wanders.used = Some(sure && !unused);
         let below = given.is_some_and(|given| self.wandering.from_bytes.contains(&given));
         scope.wanders.from_bytes = below || now && scope.is_in_bytes();
+        scope.wanders.afterwards |=
+            given.is_some_and(|given| self.wandering.afterwards.contains(&given));
         around
     }
 
     pub(super) fn has_handed(&self, scope: &mut Scope, around: Around) {
         let wanders = &mut scope.wanders;
         (wanders.when, wanders.used, wanders.from_bytes) = (around.0, around.1, around.2);
+        wanders.afterwards = around.3;
     }
 
     /// What `write` writes, worked out once the bytes of the field are
@@ -720,10 +786,11 @@ impl Lowerer<'_> {
     }
 }
 
-/// When what was being written was worked out, whether it is used, and
-/// whether it is asked for from the bytes of an instance.
+/// When what was being written was worked out, whether it is used, whether it
+/// is asked for from the bytes of an instance, and whether it may be only once
+/// everything is read.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Around(When, Option<bool>, bool);
+pub(super) struct Around(When, Option<bool>, bool, bool);
 
 /// Whether a value was asked of the structure of a field where it ended:
 /// of each of them when it is an array and `every` says so.

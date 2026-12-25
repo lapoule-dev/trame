@@ -352,6 +352,7 @@ mod lists_compared;
 mod lists_handed;
 mod made;
 mod meanings;
+mod moved;
 mod names;
 mod noted;
 mod numbers;
@@ -381,6 +382,7 @@ mod strings;
 mod structures;
 mod text;
 mod tighten;
+mod turns;
 mod under_if;
 mod unplaced;
 mod unsigned;
@@ -823,13 +825,16 @@ fn whole(mut lowerer: Lowerer) -> Option<Lowered> {
 /// Instances, each as a type and its place among the instances of the type.
 type Instances = BTreeSet<(usize, usize)>;
 
+/// Instances that are not to be read, each with what it is refused as.
+type Barred = BTreeMap<(usize, usize), &'static str>;
+
 /// What a try is asked for.
 #[derive(Clone, Default)]
 struct Chosen {
     /// The instances that it reads beside those that expressions need.
     read: Instances,
     /// Those that it does not read once everything is.
-    barred: Instances,
+    barred: Barred,
 }
 
 /// The instances that a plan leaves aside.
@@ -838,7 +843,7 @@ struct Aside {
     names: BTreeMap<(usize, usize), String>,
     /// Those that it does not, and that are not where it reads them when one
     /// that it does is left out for good.
-    spoilt: Instances,
+    spoilt: Barred,
 }
 
 /// The plan that reads these instances and those that expressions need, with
@@ -864,7 +869,7 @@ fn settled<'a>(
     chosen: &Chosen,
     work: &mut usize,
     worths: worth::Known<'a>,
-) -> Result<(Lowerer<'a>, Instances), Vec<Unsupported>> {
+) -> Result<(Lowerer<'a>, Barred), Vec<Unsupported>> {
     let granted = MAX_TRY.min(*work);
     if granted == 0 {
         let at = source.library.roots.first().map_or("", |root| &root.id);
@@ -1294,7 +1299,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn finish(self, spoilt: Instances) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+    fn finish(self, spoilt: Barred) -> Result<(Lowered, Aside), Vec<Unsupported>> {
         if !self.refused.is_empty() {
             return Err(self.refused.into_iter().collect());
         }

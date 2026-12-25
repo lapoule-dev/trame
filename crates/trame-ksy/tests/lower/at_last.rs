@@ -209,3 +209,60 @@ fn what_so_many_ways_lead_to_is_stopped_by_the_bound_on_the_work() {
     let refused = in_time(move || refused(&deep).join(", "));
     assert!(refused.contains("steps in one try"), "{refused}");
 }
+
+#[test]
+fn where_a_stream_above_stood_is_not_where_it_does_once_all_is_read() {
+    // A structure gives back where a stream above stands, and what asks for
+    // it does so once everything is read.
+    unreads(
+        "{meta: {id: t}, $}",
+        "
+        # The stream of `t` goes on once `f1` or `m` is read.
+        seq: [{id: f0, type: p0}, {id: f1, type: p1, size: 4}, {id: f2, type: u1}], types: {p0: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.f1.h, type: u1}}}, p1: {instances: {h: {value: _parent.q}}}}, instances: {s: {value: _io.pos}, q: {value: s}} => t::p0/x <- t: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: f1, type: p1, size: 4}, {id: f0, type: u1}, {id: f2, type: u1}], types: {p1: {instances: {h: {value: _parent.q}}}}, instances: {s: {value: _io.pos}, q: {value: s}, k: {pos: f1.h, type: u1}} => t/k <- t/k: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 4}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::m/x <- t::m/x: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 2, repeat: eos}], instances: {x: {pos: 'g[0].h', type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::m/x <- t::m/x: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 4}], instances: {q: {value: _parent._io.pos}, x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _parent.q}}}} => t::m/x <- t::m/x: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: f2, type: u1}], instances: {s: {value: _io.pos}}, types: {m: {seq: [{id: f0, type: p0}, {id: f1, type: p1, size: 4}], instances: {q: {value: _parent.s}}}, p0: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.f1.h % 9, type: u1, io: _root._io}}}, p1: {seq: [{id: z, type: u1}], instances: {h: {value: _parent.q}}}} => t::p0/x <- t::m/f0: instance/that depends on where the stream is, asked for from another structure once it moved
+        # It does not where these are the last of it.
+        seq: [{id: f0, type: p0}, {id: f1, type: p1, size: 4}], types: {p0: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.f1.h, type: u1}}}, p1: {instances: {h: {value: _parent.q}}}}, instances: {s: {value: _io.pos}, q: {value: s}} => all read
+        seq: [{id: m, type: m, size: 6}], types: {m: {seq: [{id: g, type: p, size: 4}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 6}], types: {m: {seq: [{id: n, type: n}, {id: g, type: p, size: 2}]}, n: {seq: [{id: k, type: k}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent._parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        # What the sequence asks for in any case was asked for by then: not
+        # what a field may ask for.
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 4}, {id: k, type: u1, if: g.h == 6}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: z, type: u1}, {id: g, type: p, size: 4}, {id: k, type: u1, if: z == 4 and g.h == 6}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::m/x <- t::m/x: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1, if: m.x == 0}], types: {m: {seq: [{id: g, type: p, size: 4}], instances: {x: {pos: g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: z, type: u1}, {id: g, type: p, size: 4}, {id: k, type: u1, if: c == 6}], instances: {c: {value: g.h}, x: {pos: c, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 7}, {id: b, type: u1, if: m.k.x == 7}], types: {m: {seq: [{id: g, type: p, size: 2}, {id: k, type: k}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 7}, {id: b, type: u1, if: m.n.k.x == 7}], types: {m: {seq: [{id: g, type: p, size: 2}, {id: n, type: n}]}, n: {seq: [{id: k, type: k}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent._parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        # Asked by what is read beside it, by the time it is.
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 2}, {id: k, type: k}]}, k: {seq: [{id: z, type: u1}, {id: a, type: u1, if: _parent.g.h == 6}]}, p: {instances: {h: {value: _root._io.pos}}}} => all read
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: g, type: p, size: 2}, {id: k, type: k}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::k/x <- t::m/k: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: k, type: k}], instances: {q: {value: _parent._io.pos}}}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.q, type: u1, io: _root._io}}}} => t::k/x <- t::m/k: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: k, type: k}, {id: g, type: p, size: 2}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::k/x <- t::m/k: instance/that depends on where the stream is, asked for from another structure once it moved
+        seq: [{id: m, type: m, size: 6}, {id: b, type: u1}], types: {m: {seq: [{id: n, type: n}, {id: g, type: p, size: 2}]}, n: {seq: [{id: k, type: k}]}, k: {seq: [{id: z, type: u1}], instances: {x: {pos: _parent._parent.g.h, type: u1, io: _root._io}}}, p: {instances: {h: {value: _root._io.pos}}}} => t::k/x <- t::m/n: instance/that depends on where the stream is, asked for from another structure once it moved
+        ",
+    );
+}
+
+#[test]
+fn the_structures_above_that_say_it_are_gone_through_once() {
+    // Each says so by two others of the one around it.
+    let around = |at: usize| {
+        let (inner, says) = (at + 1, "{value: _parent.a + _parent.b}");
+        format!(
+            "r{at}: {{seq: [{{id: x, type: r{inner}, size: 1}}], instances: {{a: {says}, b: {says}}}}}"
+        )
+    };
+    let mut types: Vec<String> = (0..40).map(around).collect();
+    types.push("r40: {seq: [{id: q, type: u1}], instances: {h: {value: _parent.a}}}".into());
+    types.push("m: {seq: [{id: x, type: r0, size: 1}], instances: {a: {value: _parent._io.pos}, b: {value: a}}}".into());
+    let source = format!(
+        "seq: [{{id: m, type: m, size: 1}}, {{id: z, type: u1, if: m.x{}.h > 0}}]\ntypes: {{{}}}",
+        ".x".repeat(40),
+        types.join(", ")
+    );
+    let refused = in_time(move || refused(&described(&source)));
+    assert_eq!(refused, ["lowered"]);
+}

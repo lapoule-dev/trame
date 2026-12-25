@@ -41,6 +41,20 @@ impl Reached {
     }
 }
 
+/// What a value says of a structure above, by the names that lead to it: where
+/// its stream stands, or an instance of it that may.
+type Above = BTreeSet<(Vec<String>, Option<String>)>;
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// Whether names lead to a structure above, and to nothing in it.
+fn all_above(names: &[&str]) -> bool {
+    let mut names = names.iter();
+    names.all(|name| matches!(*name, "_parent" | "_root"))
+}
+
 /// What working a value out goes through.
 enum Step<'e> {
     Value(&'e Expr),
@@ -51,16 +65,15 @@ enum Step<'e> {
 impl Lowerer<'_> {
     /// The instances of its type that working a value out asks for, in turn,
     /// each with how, and the streams of structures above that these and the
-    /// value say the place of, each by the names that lead to its structure.
-    /// `inside` are those that read structures which may ask for this one of
-    /// the type. Counts what it goes through.
+    /// value say the place of. `inside` are those that read structures which
+    /// may ask for this one of the type. Counts what it goes through.
     pub(super) fn reached_by(
         &self,
         ty: usize,
         value: &Expr,
         (wanted, inside): (usize, &BTreeSet<usize>),
         steps: &mut usize,
-    ) -> (BTreeMap<usize, Reached>, BTreeSet<Vec<String>>) {
+    ) -> (BTreeMap<usize, Reached>, Above) {
         let this = self.nodes[ty].ty;
         let (mut found, mut above) = (BTreeMap::new(), BTreeSet::new());
         // What is worked out next comes last.
@@ -78,13 +91,9 @@ impl Lowerer<'_> {
             };
             match expr {
                 Expr::Member(of, name) if is_where(of, name) => match chain(of).as_deref() {
-                    Some([names @ .., _])
-                        if names
-                            .iter()
-                            .all(|name| matches!(*name, "_parent" | "_root")) =>
-                    {
-                        let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
-                        above.extend(Some(names).filter(|names| !names.is_empty()));
+                    Some([names @ .., _]) if all_above(names) => {
+                        let named = Some(owned(names)).filter(|names| !names.is_empty());
+                        above.extend(named.map(|names| (names, None)));
                     }
                     // The structure that has the stream is asked for.
                     _ => left.push((Step::Value(of), how)),
@@ -136,6 +145,13 @@ impl Lowerer<'_> {
                         };
                         (Step::Value(part), how.and(there, sure))
                     }));
+                }
+                // One of a structure above may say it too.
+                Expr::Member(of, name)
+                    if self.wandering.names.contains(name)
+                        && let Some(names) = chain(of).filter(|names| all_above(names)) =>
+                {
+                    above.insert((owned(&names), Some(name.clone())));
                 }
                 Expr::Binary(BinOp::And | BinOp::Or, one, other) => {
                     let less = how.and(true, false);
@@ -200,9 +216,24 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The same for the names alone.
+    pub(super) fn structure_above(&self, ty: usize, names: &[String]) -> Option<usize> {
+        names.iter().try_fold(ty, |ty, name| match name.as_str() {
+            "_root" => Some(self.top(ty)),
+            _ => self.above[ty],
+        })
+    }
+
+    /// The type of the structure that an expression of a type names, inside
+    /// it or around it.
+    pub(super) fn structure_at(&self, ty: usize, named: &Expr) -> Option<usize> {
+        let inside = self.struct_named(ty, named);
+        inside.or_else(|| self.led_to(ty, named))
+    }
+
     /// Whether there is one structure of a type at most: one field reads it,
     /// once, and the same is so of each type that is around it.
-    fn is_read_once(&self, ty: usize) -> bool {
+    pub(super) fn is_read_once(&self, ty: usize) -> bool {
         let (mut ty, mut seen) = (ty, BTreeSet::new());
         while seen.insert(ty) {
             match self.readers_of(ty, true).as_slice() {

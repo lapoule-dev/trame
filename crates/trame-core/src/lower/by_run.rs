@@ -34,11 +34,12 @@ use crate::plan::build::{case, num, set, slot, switch_or};
 use crate::plan::{Num, Op};
 
 use super::Lowerer;
+use super::at_last::First;
 use super::fields::nothing;
 use super::instances::{Away, Written};
 use super::reached::{UNSETTLED, known_as, says_where};
 use super::scope::Scope;
-use super::wandering::written_with;
+use super::wandering::{ELSEWHERE, written_with};
 
 /// The instances that are read so, each by the first type that reads the
 /// same bytes as its own and by its place there.
@@ -133,6 +134,18 @@ impl<'a> Lowerer<'a> {
         self.by_run.insert((self.first_of(scope.ty), index));
         self.changed = true;
         true
+    }
+
+    /// Says that these instances of a type, which have no position, are read
+    /// so: each is where the stream stands when it is first asked for.
+    pub(super) fn wait_for_the_run(&mut self, ty: usize, all: impl IntoIterator<Item = usize>) {
+        let first = self.first_of(ty);
+        for index in all {
+            if self.by_run.insert((first, index)) {
+                self.wander_too(ty, index);
+                self.changed = true;
+            }
+        }
     }
 
     /// The same of those that something may have asked for, once the
@@ -239,5 +252,26 @@ impl<'a> Lowerer<'a> {
         if elsewhere {
             self.refuse(scope, UNSETTLED);
         }
+        if self.asks_second(scope, index) {
+            self.refuse(scope, ELSEWHERE);
+        }
+    }
+    /// Whether one that is read once everything is asks from its own bytes for
+    /// another that is read so, when a field outside may have asked for that
+    /// by then: it is where the stream stood for the field.
+    fn asks_second(&mut self, scope: &Scope, index: usize) -> bool {
+        self.how_read(scope.ty);
+        let mut others = 0..self.nodes[scope.ty].ty.instances.len();
+        others.any(|other| {
+            if !self.is_by_run(scope, other) || scope.done.contains(&other) {
+                return false;
+            }
+            let mut steps = 1;
+            let inside = self.asked_inside(scope.ty, other, &mut steps);
+            let how = self.reaches(scope.ty, index, (other, &inside), &mut steps);
+            let (first, more) = self.asked_outside(scope.ty, other);
+            self.spend(&scope.at, steps + more);
+            how.is_some_and(|how| !how.here) && first != First::AtLast
+        })
     }
 }

@@ -22,8 +22,9 @@ use crate::model::InstanceBody;
 
 use super::reached_by::Reached;
 use super::scope::Scope;
+use super::unplaced::MOVED;
 use super::wandering::written_with;
-use super::{Instances, Lowerer};
+use super::{Barred, Instances, Lowerer};
 
 const LEFT_FIRST: &str =
     "instance/that depends on where the stream is, asked for before by one that is not read";
@@ -35,7 +36,7 @@ pub(super) struct Late {
     /// Those that a pass read so.
     read: Instances,
     /// Those that are not to be read then.
-    pub(super) barred: Instances,
+    pub(super) barred: Barred,
 }
 
 impl Lowerer<'_> {
@@ -43,10 +44,10 @@ impl Lowerer<'_> {
     /// may be: it is refused otherwise.
     pub(super) fn reads_late(&mut self, scope: &mut Scope, index: usize) -> bool {
         let one = (self.first_of(scope.ty), index);
-        if self.late.barred.contains(&one) {
+        if let Some(&construct) = self.late.barred.get(&one) {
             // Whatever asks for it.
             let at = std::mem::replace(&mut scope.at, self.path_of(scope.ty, index));
-            self.refuse(scope, LEFT_FIRST);
+            self.refuse(scope, construct);
             scope.at = at;
             return false;
         }
@@ -55,13 +56,15 @@ impl Lowerer<'_> {
     }
 
     /// The instances read so that one of those left aside asks for before
-    /// they are, or a computed one that nothing works out in its turn.
-    pub(super) fn spoilt(&mut self) -> Instances {
-        let mut spoilt = Instances::new();
+    /// they are, or a computed one that nothing works out in its turn; and
+    /// those that say where a stream stands that has moved by then.
+    pub(super) fn spoilt(&mut self) -> Barred {
+        let mut spoilt = Barred::new();
         if self.late.read.is_empty() {
             return spoilt;
         }
         let (late, mut steps) = (self.late.read.clone(), 1);
+        let moving = self.any_unplaced();
         for (ty, index) in late {
             self.how_read(ty);
             for (of, one) in self.stood_on(ty, index) {
@@ -72,9 +75,16 @@ impl Lowerer<'_> {
                 }
                 let before = if of == ty { index } else { usize::MAX };
                 if self.passed_by(of, one, before, &mut steps)
-                    || self.passed_outside(of, one, &mut steps)
+                    || self.passed_outside((ty, index), (of, one), &mut steps)
                 {
-                    spoilt.insert((ty, index));
+                    spoilt.insert((ty, index), LEFT_FIRST);
+                }
+                if moving {
+                    let (moved, seen) = self.is_moved_by_turn((ty, index), (of, one));
+                    steps += seen;
+                    if moved {
+                        spoilt.insert((ty, index), MOVED);
+                    }
                 }
             }
         }
@@ -89,7 +99,8 @@ impl Lowerer<'_> {
     fn passed_by(&self, ty: usize, index: usize, before: usize, steps: &mut usize) -> bool {
         let inside = self.asked_inside(ty, index, steps);
         let all = self.nodes[ty].ty.instances.iter().enumerate();
-        for (at, one) in all.take(before) {
+        // By its own turn it was asked for where it is.
+        for (at, one) in all.take(before.min(index)) {
             let computed = matches!(one.body, InstanceBody::Value { .. });
             let read = !computed && !self.aside.contains(&(ty, at));
             match self.reaches(ty, at, (index, &inside), steps) {
@@ -104,18 +115,25 @@ impl Lowerer<'_> {
 
     /// Whether one that is left aside in another type may be the first to ask
     /// for an instance where the stream has gone elsewhere: from its own
-    /// bytes, or from those of a third that it asks for.
-    fn passed_outside(&mut self, ty: usize, index: usize, steps: &mut usize) -> bool {
+    /// bytes, or from those of a third that it asks for. `by` is the one
+    /// whose turn it is, and those of the same structure have theirs after.
+    fn passed_outside(
+        &mut self,
+        by: (usize, usize),
+        (ty, index): (usize, usize),
+        steps: &mut usize,
+    ) -> bool {
         if self.aside.is_empty() {
             return false;
         }
         let inside = self.asked_inside(ty, index, steps);
+        let after = |(of, one): (usize, usize)| of == by.0 && one > by.1;
         (0..self.nodes[ty].ty.instances.len()).any(|one| {
             let how = self.reaches(ty, one, (index, &inside), steps);
             how.is_some_and(|how| {
                 let (askers, seen) = self.asked_by_aside((ty, one), !how.here);
                 *steps += 1 + seen;
-                askers.iter().any(|&(at, _)| at != ty)
+                askers.iter().any(|one| one.0 != ty && !after(*one))
             })
         })
     }
@@ -129,13 +147,16 @@ impl Lowerer<'_> {
             let one = &self.nodes[ty].ty.instances[index];
             let mut parts: Vec<&Expr> = written_with(one).iter().map(|(part, _)| *part).collect();
             while let Some(part) = parts.pop() {
-                let named = match part {
-                    Expr::Name(name) => self.instance_named(ty, name).map(|at| (ty, at)),
-                    Expr::Member(of, name) => self
-                        .struct_named(ty, of)
-                        .and_then(|ty| Some((ty, self.instance_named(ty, name)?))),
-                    _ => None,
+                let (among, name) = match part {
+                    Expr::Name(name) => (ty..ty + 1, name),
+                    Expr::Member(of, name) => match self.structure_at(ty, of) {
+                        Some(ty) => (ty..ty + 1, name),
+                        // It may be of any.
+                        None => (0..self.nodes.len(), name),
+                    },
+                    _ => (0..0, &self.nodes[ty].ty.id),
                 };
+                let named = among.filter_map(|ty| Some((ty, self.instance_named(ty, name)?)));
                 let named = named.filter(|&(ty, at)| self.wanders(ty, at));
                 left.extend(named.filter(|one| found.insert(*one)));
                 parts.extend(part.parts());

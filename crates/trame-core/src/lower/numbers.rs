@@ -4,7 +4,7 @@
 use crate::expr::{self, BinOp, Expr, UnOp};
 use crate::model::{Attr, InstanceBody, Param, ValueType};
 use crate::plan::Num;
-use crate::plan::build::{float, num, slot};
+use crate::plan::build::{float, num, set, slot};
 
 use super::Lowerer;
 use super::arrays::Array;
@@ -459,12 +459,25 @@ impl Lowerer<'_> {
                 return value;
             }
             if matches!(name, "pos" | "eof") {
+                if let Some(value) = self.where_one_ended(scope, name) {
+                    return value;
+                }
                 if self.was_moved(scope) {
                     return self.bad(scope, MOVED);
                 }
                 self.stands_there(scope);
                 if let Some(at_last) = self.once_all_is_read(scope, name) {
                     return at_last;
+                }
+                // What is asked for after it moves the stream.
+                if self.moves_as_it_asks(scope) {
+                    let stands = match name {
+                        "eof" => scope.at_end(),
+                        _ => Num::Pos - self.start(scope),
+                    };
+                    let kept = scope.borrow();
+                    scope.before.push(set(kept, stands));
+                    return slot(kept);
                 }
             }
             return match name {

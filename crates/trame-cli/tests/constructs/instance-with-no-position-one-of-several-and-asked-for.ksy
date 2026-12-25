@@ -1,6 +1,5 @@
 # instance/with no position, one of several and asked for by an expression
 # gives y: 65
-# missing
 seq:
   - {id: z, type: u1}
 instances:
