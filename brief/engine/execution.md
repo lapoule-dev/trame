@@ -113,6 +113,25 @@ times). Kernels remain the plan for decoding whole columns. Cranelift
 generates 128-bit vector code only: wider vectors would come from
 kernels or from a second code generator.
 
+The maintainer suggested kernels for AVX2 and AVX-512 (2026-12-25).
+Measured first, in GB/s, on 4 KiB in cache, the same loops compiled for
+every x86-64, for AVX2 and for AVX-512, by a program that is not in the
+repository, on a machine that others were using:
+
+| | every x86-64 | AVX2 | AVX-512 | another way |
+|---|---:|---:|---:|---|
+| numbers of 4 bytes, first byte first | 15 | 42 | 42 | |
+| numbers of 8 bytes, first byte first | 12 | 41 | 44 | |
+| whether text with accents is UTF-8 | 2.0 | 1.6 | 1.5 | `simdutf8`: 13 to 16 |
+| bytes in hexadecimal | 5.0 | 8.0 | 12 | `faster-hex`: 26 |
+| what JSON has to escape | 9.2 | 7.7 | 8.9 | blocks of 64 bytes with AVX2: 36 |
+
+So: AVX2 where it was measured to win, chosen when the program runs
+(`multiversion`), proven crates where their way is the better one, and no
+AVX-512, which adds little. Nothing is written for one processor: on ARM
+the compiler gives the vectors it has. Left for later: a kernel called for
+long runs of bytes, which the generated code reads sixteen at a time.
+
 ## Numbers in generated code (5.8)
 
 As built, to confirm. Cranelift works a number out where it is first used,
