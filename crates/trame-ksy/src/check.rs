@@ -7,7 +7,8 @@
 //! 1. the text of each file: keys and the values they are given;
 //! 2. what the importer refuses, and what is imported and is not there;
 //! 3. what the names and the expressions mean, over all the files
-//!    ([`trame_core::typing`]).
+//!    ([`trame_core::typing`]), and what the relations of the fields are
+//!    stated of ([`crate::relations`]).
 //!
 //! A thing may be wrong and refuse nothing: it is a warning. The name of an
 //! encoding that nobody else writes so is one.
@@ -18,11 +19,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use trame_core::model::tree::Tree;
 use trame_core::model::{Library, Type};
 use trame_core::typing::{self, Kind, Scope, Typing, Wrong};
 
 use crate::import::{ImportError, import_read};
 use crate::load::{LoadError, walk};
+use crate::relations;
 use crate::shape::{Shape, Shown, Step, look, path};
 use crate::yaml::{self, Yaml, YamlError};
 
@@ -326,6 +329,18 @@ fn meant(library: &Library, files: &[Read], shapes: &[Shape]) -> Vec<Fault> {
             said: fault.wrong.to_string(),
         });
     }
+    faults.extend(relations::faults(&Tree::new(library)).filter_map(|fault| {
+        let read = files.get(fault.file)?;
+        let (at, line) = place(&read.doc, &fault.at);
+        Some(Fault {
+            file: read.file.clone(),
+            line,
+            column: 0,
+            at: Some(at),
+            warning: false,
+            said: fault.said,
+        })
+    }));
     for (index, (read, shape)) in files.iter().zip(shapes).enumerate() {
         let wrong = |shown| Some((shown, not_shown(&typing, index, shown)?));
         faults.extend(shape.shown.iter().filter_map(wrong).map(|(shown, wrong)| {

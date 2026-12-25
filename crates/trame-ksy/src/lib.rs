@@ -17,6 +17,7 @@ pub mod gallery;
 pub mod import;
 pub mod kst;
 pub mod load;
+pub mod relations;
 pub mod report;
 mod scalar;
 pub mod scan;
