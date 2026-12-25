@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
+use super::quick::Numbers;
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::{Lowered, bytes_for};
@@ -38,6 +40,10 @@ pub struct Known {
     /// The sides of a `?:` that are floats where the other is an integer,
     /// each with the type that writes it.
     floats: HashSet<(usize, String)>,
+    /// How the instances of each type that are numbers are worked out, once
+    /// a structure of it was met.
+    numbers: Vec<OnceLock<Arc<Numbers>>>,
+    by_name: bool,
 }
 
 impl Known {
@@ -78,6 +84,19 @@ impl Known {
         }
     }
 
+    /// The same, with every value worked out by the evaluator, as those that
+    /// are not numbers are: the values are the same, and take longer.
+    pub fn by_name_only(self) -> Known {
+        Known {
+            by_name: true,
+            ..self
+        }
+    }
+
+    pub(super) fn by_name(&self) -> bool {
+        self.by_name
+    }
+
     /// What is given for the parameter of the first structure at this place.
     pub(super) fn given_for(&self, index: usize) -> Option<&Value> {
         self.given.get(index)
@@ -86,6 +105,7 @@ impl Known {
     fn named_in(library: &Library, tree: &Tree) -> Known {
         let mut known = Known {
             floats: float_sides(library, tree),
+            numbers: vec![OnceLock::new(); tree.nodes().len()],
             ..Known::default()
         };
         let mut instances: HashMap<&str, Vec<&Instance>> = HashMap::new();
@@ -120,6 +140,11 @@ impl Known {
     /// float where the other is an integer.
     fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
         !self.floats.is_empty() && self.floats.contains(&(ty, expr.to_string()))
+    }
+
+    /// How the instances of a type that are numbers are worked out.
+    pub(super) fn numbers(&self, ty: usize, of: impl FnOnce() -> Numbers) -> &Numbers {
+        self.numbers[ty].get_or_init(|| Arc::new(of()))
     }
 
     pub(super) fn computes(&self, ty: usize) -> bool {

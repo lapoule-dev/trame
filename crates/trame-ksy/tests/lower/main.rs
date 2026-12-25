@@ -27,6 +27,7 @@ mod nav;
 mod numbers;
 mod plans;
 mod process;
+mod quick_numbers;
 mod shifts;
 mod strings_values;
 mod struct_values;

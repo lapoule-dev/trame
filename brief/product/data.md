@@ -68,6 +68,20 @@ Readings, to confirm:
 - a parameter of the first type (point 85) is no field of the file
   and is not in the data; what is computed from it is.
 
+A computed instance that is a number, or true or false, is worked out
+without a name looked for: what each name of its expression stands for
+is found once for all the structures of a type
+(`trame_core::computed::quick`). It is so when the expression names
+fields, parameters and such instances of its own type, and asks numbers,
+elements and counts of them. The evaluator is asked for every other, and
+for each value that such an expression does not give: a division by zero,
+a field that was not read, a number past 64 bits. The two give the same,
+which a test holds on descriptions drawn at random. The structures around
+one are known only when a value needs them.
+
+To confirm: the steps counted are not the same this way. They are one for
+each part of the expressions of a type, for each of its structures.
+
 A plan and the evaluator work out the same numbers, past 64 bits too
 (point 87), as the reader that Kaitai writes in Python. Where the plan has
 no such number there is no match. Kaitai leaves it to the language it
