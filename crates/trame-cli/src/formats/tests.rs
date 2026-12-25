@@ -200,14 +200,23 @@ fn two_formats_have_two_names() {
 }
 
 #[test]
-fn what_is_not_known_is_said() {
+fn what_is_not_known_says_how_to_know() {
     let known = formats(&pack(vec![source("a/b", library(NUMBER))]).unwrap());
     for name in ["a", "a/b.ksy", "a/bc", ""] {
         let Err(error) = known.parser(name, Engine::Compiled) else {
             panic!("a parser of {name}");
         };
         assert!(matches!(&error, Error::NotKnown(of) if of == name));
-        assert!(error.to_string().ends_with(&format!(": {name}")), "{error}");
+        assert!(error.to_string().contains("trame formats"), "{error}");
+    }
+    let Err(error) = Parser::known("no/such/format") else {
+        panic!("a parser");
+    };
+    assert!(matches!(error, Error::NotKnown(_)));
+    // Compiled is what a name alone gives.
+    let carried = Formats::carried().unwrap();
+    if let Some(first) = carried.list().first() {
+        assert!(Parser::known(&first.name).unwrap().compiled());
     }
 }
 

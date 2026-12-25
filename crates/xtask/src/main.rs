@@ -130,6 +130,8 @@ fn formats(root: &Path, from: &[&str], to: &str) -> Outcome {
     let example = ["run", "--release", "--quiet", "--package", "trame-cli"];
     let mut make = cargo(root, &example);
     make.args(["--example", "formats", "--", &to]);
+    // What makes a pack carries none.
+    make.env_remove("TRAME_FORMATS");
     for dir in from {
         let dir = whole(dir)?;
         let source = source(Path::new(&dir));
@@ -139,6 +141,7 @@ fn formats(root: &Path, from: &[&str], to: &str) -> Outcome {
     if !made.success() {
         return Err("no pack was made".into());
     }
+    println!("TRAME_FORMATS={to} cargo build --release --package trame-cli");
     Ok(())
 }
 

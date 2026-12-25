@@ -80,7 +80,8 @@
 //! [`Parser::type_of`]).
 //!
 //! A program may carry formats that are ready: their descriptions are lowered
-//! and compiled when it is built ([`formats`]).
+//! and compiled when it is built ([`formats`]). [`Parser::known`] gives the
+//! parser of one by its name.
 
 #![forbid(unsafe_code)]
 
@@ -255,7 +256,10 @@ impl fmt::Display for Error {
         match self {
             Error::Load(error) => write!(f, "{error}"),
             Error::Carried(error) => write!(f, "{error}"),
-            Error::NotKnown(name) => write!(f, "not a format that this program knows: {name}"),
+            Error::NotKnown(name) => write!(
+                f,
+                "not a format that this program knows: {name} (`trame formats` lists them)"
+            ),
             Error::Faults { faults, .. } => {
                 write!(f, "wrong in the description:")?;
                 faults.iter().try_for_each(|one| write!(f, "\n  {one}"))
