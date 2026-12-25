@@ -21,8 +21,18 @@ pub fn directory(test: &str, files: &[(&str, impl AsRef<[u8]>)]) -> PathBuf {
 /// The exit code, standard output and standard error of a run in a
 /// directory.
 pub fn run(program: &str, dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    let (code, out, err) = run_bytes(program, dir, args);
+    (code, String::from_utf8(out).unwrap(), err)
+}
+
+/// The same for one that prints bytes.
+pub fn run_bytes(
+    program: &str,
+    dir: &Path,
+    args: &[impl AsRef<OsStr>],
+) -> (Option<i32>, Vec<u8>, String) {
     let ran = Command::new(program).args(args).current_dir(dir).output();
     let ran = ran.unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    let told = String::from_utf8(ran.stderr).unwrap();
+    (ran.status.code(), ran.stdout, told)
 }
