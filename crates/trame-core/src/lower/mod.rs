@@ -471,9 +471,15 @@ pub struct Field {
 pub enum Reading {
     /// A structure: it holds the fields found inside it.
     Structure,
-    /// A repeated field: its elements are the fields found inside it, or are
-    /// all in the one that is ([`Reading::Column`]).
+    /// A repeated field: its elements are the fields found inside it.
     Array,
+    /// An array of numbers of one type, found as one field, however many there
+    /// are: they follow one another in its bytes. `each` is what each would be
+    /// as a field of its own, which no run finds.
+    Column {
+        of: crate::prim::Prim,
+        each: u32,
+    },
     /// What a function read of a type that the description names and does
     /// not define. It holds one field, [`Reading::Found`]: what it is.
     Opaque,
@@ -484,10 +490,6 @@ pub enum Reading {
     /// itself.
     Found,
     Number(crate::prim::Prim),
-    /// All the elements of an array, one after the other, which are numbers of
-    /// this type: the one field that is in the array, however many there are.
-    /// So are found those that no expression names.
-    Column(crate::prim::Prim),
     /// Bits of the bytes of the field: `width` of them, after the `taken`
     /// first bits of the first byte, counted from the highest bit down
     /// when the order is big and from the lowest up when it is little.

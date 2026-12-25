@@ -7,11 +7,11 @@
 
 use std::cell::OnceCell;
 
-use super::{Entered, Holds, Open, Unwritten, Walk, column};
+use super::{Entered, Holds, Open, Unwritten, Walk};
 use crate::computed::{At, Needs};
 use crate::contents::does::Does;
 use crate::contents::leaf::value_of;
-use crate::contents::{Builder, Opened};
+use crate::contents::{Builder, Column, Opened};
 use crate::lower::{Field, Lowered};
 use crate::plan::MAX_DEPTH;
 
@@ -172,12 +172,8 @@ impl<'a> Walk<'a, '_> {
                 break;
             };
             let start = to.here() + usize::from(frame.named);
-            let column = match step.does {
-                Does::Array => column(lowered, parsed, input, index),
-                _ => None,
-            };
-            let named = matches!(step.does, Does::Structure);
-            if named || column.is_none() && matches!(step.does, Does::Array) {
+            if let Does::Structure | Does::Array = step.does {
+                let named = step.does == Does::Structure;
                 let needs = match &self.computing {
                     Some(computing) if named => {
                         // It is of the type that its first field says.
@@ -216,13 +212,13 @@ impl<'a> Walk<'a, '_> {
                 self.index += 1;
                 continue;
             }
-            match (step.does, column) {
-                (_, Some(column)) => {
-                    frame.name(to, step);
-                    to.column(column);
-                }
+            match step.does {
                 _ if span.inside != 0 => break,
-                (Does::Leaf, _) => {
+                Does::Column(prim) => {
+                    frame.name(to, step);
+                    to.column(Column::new(prim, bytes));
+                }
+                Does::Leaf => {
                     frame.name(to, step);
                     let field = &lowered.fields[span.field as usize];
                     value_of(to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;

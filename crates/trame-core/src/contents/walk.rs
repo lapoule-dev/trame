@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use self::plain::{Frame, Step};
 use super::leaf::{named, value_of, worth};
-use super::{Builder, Column, Contents, Opened};
+use super::{Builder, Contents, Opened};
 use crate::computed::{
     At, FIRST, Known, Needs, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief,
     deeper, most_work, of_the_file, same,
@@ -620,13 +620,7 @@ impl<'a> Walk<'a, '_> {
         let start = self.to.here();
         let holds = match &field.reading {
             Reading::Structure => Some(Holds::Named),
-            Reading::Array => match column(lowered, parsed, input, index) {
-                Some(column) => {
-                    self.to.column(column);
-                    None
-                }
-                None => Some(Holds::Array),
-            },
+            Reading::Array => Some(Holds::Array),
             Reading::Means(Meaning::List) => Some(Holds::List),
             Reading::Means(Meaning::Map) => Some(Holds::Map),
             Reading::Means(Meaning::Text | Meaning::Char) if span.inside != 0 => {
@@ -725,21 +719,6 @@ impl Room<'_> {
             **left = less.ok_or(Unwritten::TooMuch(TooMuch { steps }))?;
         }
         Ok(())
-    }
-}
-
-/// The elements of the array at this place, when they are found as one field:
-/// numbers that follow one another ([`Lowered::fields`]).
-fn column<'a>(
-    lowered: &Lowered,
-    parsed: Recorded<'a>,
-    input: &'a [u8],
-    index: usize,
-) -> Option<Column<'a>> {
-    let inside = parsed.spans.get(index + 1)?;
-    match lowered.fields.get(inside.field as usize)?.reading {
-        Reading::Column(prim) => Some(Column::new(prim, parsed.bytes(input, inside)?)),
-        _ => None,
     }
 }
 

@@ -17,7 +17,7 @@ use crate::json::bits;
 use crate::lower::{Lowered, Reading};
 use crate::model::{Attr, Enum, InstanceBody, Type, ValueType, What};
 use crate::plan::float_remainder;
-use crate::prim;
+use crate::prim::{self, Prim};
 
 /// The most parts that the expressions of a type are made of, for them to be
 /// worked out here. It bounds what each structure takes.
@@ -636,8 +636,14 @@ impl Running<'_, '_> {
             Node::Field(field, kind) => self.read(self.at(*field)?, *kind)?,
             Node::Element(field, kind, index) => {
                 let index = usize::try_from(self.number(index)?).ok()?;
-                let element = self.spans.leaf(self.at(*field)?, index)?;
-                self.read(element, *kind)?
+                let array = self.at(*field)?;
+                match self.spans.column(array) {
+                    Some((prim, bytes)) => {
+                        let from = bytes.get(index.checked_mul(prim.size())?..)?;
+                        of_kind(prim, prim.read(from)?, *kind)?
+                    }
+                    None => self.read(self.spans.leaf(array, index)?, *kind)?,
+                }
             }
             Node::Count(field) => self.count(*field)? as i64,
             Node::Bytes(field) => self.bytes(*field)?.len() as i64,
@@ -708,15 +714,7 @@ impl Running<'_, '_> {
         let field = self.spans.field(at)?;
         let bytes = self.spans.field_bytes(at)?;
         match &field.reading {
-            Reading::Number(prim) => {
-                let word = prim.read(bytes)?;
-                match (prim.kind(), kind) {
-                    (prim::Kind::Float, Kind::Float) if prim.size() == 8 => Some(word as i64),
-                    (prim::Kind::Signed, Kind::Int | Kind::Enum(_)) => Some(word as i64),
-                    (prim::Kind::Unsigned, Kind::Int | Kind::Enum(_)) => i64::try_from(word).ok(),
-                    _ => None,
-                }
-            }
+            Reading::Number(prim) => of_kind(*prim, prim.read(bytes)?, kind),
             Reading::Bits {
                 taken,
                 width,
@@ -729,6 +727,17 @@ impl Running<'_, '_> {
             }
             _ => None,
         }
+    }
+}
+
+/// What a number of this type is worth, read as this word, when it is one of
+/// this kind.
+fn of_kind(prim: Prim, word: u64, kind: Kind) -> Option<i64> {
+    match (prim.kind(), kind) {
+        (prim::Kind::Float, Kind::Float) if prim.size() == 8 => Some(word as i64),
+        (prim::Kind::Signed, Kind::Int | Kind::Enum(_)) => Some(word as i64),
+        (prim::Kind::Unsigned, Kind::Int | Kind::Enum(_)) => i64::try_from(word).ok(),
+        _ => None,
     }
 }
 

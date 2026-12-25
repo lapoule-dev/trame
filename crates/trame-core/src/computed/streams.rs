@@ -780,8 +780,7 @@ enum Part<'a> {
 /// Whether a field is a number or bits. One that a choice takes stands by
 /// itself in its stream, whatever is said of the bytes of its field.
 fn is_number(reading: &Reading) -> bool {
-    use Reading::{Bits, Column, Number};
-    matches!(reading, Number(_) | Column(_) | Bits { .. })
+    matches!(reading, Reading::Number(_) | Reading::Bits { .. })
 }
 
 /// Whether a field that a choice took is read as its bytes stand, though

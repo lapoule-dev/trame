@@ -161,8 +161,10 @@ fn bit_by_bit(
                 }
             }
             // A choice passes the byte that is not finished with its first
-            // element: which type that is, is known there.
-            if elements.is_empty() && !item.chosen {
+            // element: which type that is, is known there, unless all are
+            // bytes.
+            let mut types = item.types.iter().chain(&item.default);
+            if elements.is_empty() && (!item.chosen || types.all(|one| matches!(one, One::Byte))) {
                 start = at / 8;
             }
             numbers[index].push(value);
@@ -178,12 +180,11 @@ fn bit_by_bit(
             continue;
         }
         let (mut each, values): (Vec<_>, Vec<_>) = elements.into_iter().unzip();
-        // Bytes that nothing is asked of are found as one field.
+        // Bytes that are not checked are found as one field.
         let (none, checked) = (values.is_empty(), (1..=3).contains(&values.len()));
-        let counted = !matches!(item.repeated, Repeated::No | Repeated::Until);
         let bytes = !item.chosen && matches!(item.types[0], One::Byte);
-        if counted && bytes && !checked {
-            each = vec![format!("f{index} {start}..{}", start + values.len())];
+        if item.repeated != Repeated::No && bytes && !checked {
+            each.clear();
         }
         let mut values = values.join(",");
         if item.repeated != Repeated::No {
@@ -581,7 +582,7 @@ fn whole_bytes_drop_the_bits_left_only_when_they_are_read() {
         => 00 ab => 2: n 0..1, a 1..2 {"n":0,"a":10}
         # A stream is not at its end while a byte is unfinished: a field read to the end has one more element, which must be there.
         {id: r, type: u1, repeat: eos} => 00 ab => no match
-        => 00 ab 07 => 3: n 0..1, a 1..2, r 2..3, r 2..3 {"n":0,"a":10,"r":[7]}
+        => 00 ab 07 => 3: n 0..1, a 1..2, r 2..3 {"n":0,"a":10,"r":[7]}
         "#,
     );
     // What is checked of a field that leaves its byte unfinished is told

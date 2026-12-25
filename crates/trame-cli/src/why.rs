@@ -128,8 +128,8 @@ pub(crate) fn path(lowered: &Lowered, steps: &[Step]) -> String {
     for step in steps {
         let field = &lowered.fields[step.field as usize];
         // What was found of a type is no other field than the one that it
-        // is in, nor are the numbers of an array that are found at once.
-        if matches!(field.reading, Reading::Found | Reading::Column(_)) {
+        // is in.
+        if field.reading == Reading::Found {
             break;
         }
         let nth = step.nth;
@@ -231,14 +231,12 @@ fn outside(name: &str, [pos, end]: [i64; 2], these: Range<u64>, whole: &str) -> 
 /// found at once, as if they were read one by one.
 fn in_column(lowered: &Lowered, one: &Try) -> Option<String> {
     let field = lowered.fields.get(one.fields.last()?.field as usize)?;
-    let Reading::Column(prim) = field.reading else {
+    let Reading::Column { of, .. } = field.reading else {
         return None;
     };
-    let size = prim.size() as u64;
+    let size = of.size() as u64;
     match one.why {
-        Reason::Short { wanted, left } if size == 1 || wanted != size => {
-            Some(rounds(wanted / size, left))
-        }
+        Reason::Short { wanted, left } if wanted != size => Some(rounds(wanted / size, left)),
         Reason::Check => Some("more elements are asked for than there are bytes".into()),
         _ => None,
     }

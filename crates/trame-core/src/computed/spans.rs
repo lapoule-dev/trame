@@ -13,12 +13,15 @@ use crate::json::{bits, kept};
 use crate::lower::{Field, Lowered, Reading};
 use crate::model::What;
 use crate::plan::{Parsed, Recorded, Span, Stream, stream_at};
-use crate::prim::Kind;
+use crate::prim::{Kind, Prim};
 
 /// What an engine found in an input with the plan of a lowering.
 ///
 /// The place of a field is one more than its place in the list of the
-/// fields: the first structure is no field and holds them all.
+/// fields: the first structure is no field and holds them all. The numbers of
+/// an array that is one field ([`Reading::Column`]) are no fields of the run:
+/// they are given places after all of its own once one is asked for, and are
+/// then as fields.
 pub struct Spans<'r> {
     lowered: &'r Lowered,
     run: Recorded<'r>,
@@ -26,6 +29,21 @@ pub struct Spans<'r> {
     known: Arc<Known>,
     /// The elements of the arrays that were asked for some.
     elements: RefCell<Places<At, Rc<Elements>>>,
+    /// Those of them that are one field, by the places of their numbers.
+    numbers: RefCell<Vec<Numbers>>,
+}
+
+/// The numbers of an array that is one field, once they have places.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// The place of the first, and the one after the last.
+    first: At,
+    end: At,
+    /// Where the first starts, and how many bytes each takes.
+    start: u64,
+    size: u32,
+    /// The field that each would be.
+    each: u32,
 }
 
 /// The place of the structure that an instance is, from the bytes that say
@@ -35,8 +53,9 @@ pub(crate) fn same(bytes: &[u8]) -> Option<At> {
 }
 
 enum Elements {
-    /// So many, none of which holds a field: they follow one another.
-    Leaves(usize),
+    /// So many, none of which holds a field: they follow one another, from
+    /// this place on.
+    Leaves(At, usize),
     Listed(Vec<At>),
 }
 
@@ -63,12 +82,65 @@ impl<'r> Spans<'r> {
             input,
             known,
             elements: RefCell::default(),
+            numbers: RefCell::default(),
         }
     }
 
     /// The field at a place, which is not the first structure.
-    fn span(&self, at: At) -> Option<&'r Span> {
-        self.run.spans.get((at as usize).checked_sub(1)?)
+    #[inline]
+    fn span(&self, at: At) -> Option<Span> {
+        match self.run.spans.get((at as usize).checked_sub(1)?) {
+            Some(span) => Some(*span),
+            None => self.number(at),
+        }
+    }
+
+    /// The field that a number of an array would be.
+    fn number(&self, at: At) -> Option<Span> {
+        let all = self.numbers.borrow();
+        let after = all.partition_point(|numbers| numbers.first <= at);
+        let numbers = all.get(after.checked_sub(1)?)?;
+        let nth = u64::from(at - numbers.first);
+        let start = numbers.start + nth * u64::from(numbers.size);
+        Some(Span {
+            start,
+            end: start + u64::from(numbers.size),
+            field: numbers.each,
+            inside: 0,
+        })
+    }
+
+    /// Gives places to so many numbers of an array that is one field: that of
+    /// the first. There may be fewer places than numbers, past four billion
+    /// in all: these have none.
+    fn placed(&self, array: At, count: usize) -> Option<At> {
+        let span = self.span(array)?;
+        let Reading::Column { of, each } = self.field(array)?.reading else {
+            return None;
+        };
+        let mut all = self.numbers.borrow_mut();
+        let first = match all.last() {
+            Some(last) => last.end,
+            None => At::try_from(self.run.spans.len()).ok()?.checked_add(1)?,
+        };
+        all.push(Numbers {
+            first,
+            end: first.checked_add(At::try_from(count).ok()?)?,
+            start: span.start,
+            size: of.size() as u32,
+            each,
+        });
+        Some(first)
+    }
+
+    /// The type and the bytes of the numbers of an array that is one field.
+    #[inline]
+    pub(super) fn column(&self, array: At) -> Option<(Prim, &'r [u8])> {
+        let span = self.span(array)?;
+        match self.lowered.fields.get(span.field as usize)?.reading {
+            Reading::Column { of, .. } => Some((of, self.run.bytes(self.input, &span)?)),
+            _ => None,
+        }
     }
 
     /// What the field at a place is.
@@ -78,7 +150,7 @@ impl<'r> Spans<'r> {
 
     /// The bytes of the field at a place.
     pub(crate) fn field_bytes(&self, at: At) -> Option<&'r [u8]> {
-        self.run.bytes(self.input, self.span(at)?)
+        self.run.bytes(self.input, &self.span(at)?)
     }
 
     pub(crate) fn lowered(&self) -> &'r Lowered {
@@ -87,7 +159,7 @@ impl<'r> Spans<'r> {
 
     /// Whether the field at a place is still being read.
     pub(super) fn is_open(&self, at: At) -> bool {
-        self.span(at).is_some_and(Span::is_open)
+        self.span(at).is_some_and(|span| span.is_open())
     }
 
     /// The addresses of the field at a place, or of the input for the first
@@ -143,7 +215,7 @@ impl<'r> Spans<'r> {
     }
 
     /// The same, each with its field.
-    pub(super) fn of_structure(&self, at: At) -> impl Iterator<Item = (At, &'r Span)> {
+    pub(super) fn of_structure(&self, at: At) -> impl Iterator<Item = (At, Span)> {
         let field = |at| Some((at, self.span(at)?));
         self.held_by(at).filter_map(field)
     }
@@ -157,7 +229,10 @@ impl<'r> Spans<'r> {
     /// How many elements an array has, for who asks once: where they are is
     /// not kept.
     pub(super) fn elements_of(&self, array: At) -> usize {
-        self.held_by(array).count()
+        match self.column(array) {
+            Some((of, bytes)) => bytes.len() / of.size(),
+            None => self.held_by(array).count(),
+        }
     }
 
     fn elements(&self, array: At) -> Rc<Elements> {
@@ -165,16 +240,14 @@ impl<'r> Spans<'r> {
             return Rc::clone(known);
         }
         let inside = self.span(array).map_or(0, |span| span.inside as usize);
-        let count = self.held_by(array).count();
-        // Nothing asks for a number of those that are found at once, but where
-        // the last one ends: all are as one, and none when there is none.
-        let column = |field: &Field| matches!(field.reading, Reading::Column(_));
-        let none = inside == 1
-            && self.range(array + 1).is_empty()
-            && self.field(array + 1).is_some_and(column);
-        let found = Rc::new(match count == inside {
-            true => Elements::Leaves(if none { 0 } else { count }),
-            false => Elements::Listed(self.held_by(array).collect()),
+        let count = self.elements_of(array);
+        let found = Rc::new(match self.column(array) {
+            Some(_) => match self.placed(array, count) {
+                Some(first) => Elements::Leaves(first, count),
+                None => Elements::Listed(Vec::new()),
+            },
+            None if count == inside => Elements::Leaves(array + 1, count),
+            None => Elements::Listed(self.held_by(array).collect()),
         });
         self.elements.borrow_mut().insert(array, Rc::clone(&found));
         found
@@ -240,15 +313,18 @@ impl Source for Spans<'_> {
     }
 
     fn count(&self, array: At) -> usize {
+        if let Some((of, bytes)) = self.column(array) {
+            return bytes.len() / of.size();
+        }
         match &*self.elements(array) {
-            Elements::Leaves(count) => *count,
+            Elements::Leaves(_, count) => *count,
             Elements::Listed(elements) => elements.len(),
         }
     }
 
     fn element(&self, array: At, index: usize) -> Option<At> {
         match &*self.elements(array) {
-            Elements::Leaves(count) => (index < *count).then(|| array + 1 + index as At),
+            Elements::Leaves(first, count) => (index < *count).then(|| first + index as At),
             Elements::Listed(elements) => elements.get(index).copied(),
         }
     }

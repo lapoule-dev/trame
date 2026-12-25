@@ -211,23 +211,22 @@ impl Pass {
                     tell(Event::Map);
                     open
                 }
-                Does::Array => match self.column(parsed, input, inside.clone()) {
-                    Some(column) => {
-                        tell(Event::Column(column));
-                        continue;
+                Does::Array => {
+                    tell(Event::List);
+                    Frame {
+                        end: inside.end,
+                        named: false,
+                        computes: 0,
+                        waits: waiting.len(),
+                        turn: waiting.len(),
                     }
-                    None => {
-                        tell(Event::List);
-                        Frame {
-                            end: inside.end,
-                            named: false,
-                            computes: 0,
-                            waits: waiting.len(),
-                            turn: waiting.len(),
-                        }
-                    }
-                },
+                }
                 _ if !inside.is_empty() => return None,
+                Does::Column(prim) => {
+                    let bytes = run.bytes(input, span)?;
+                    tell(Event::Column(Column::new(prim, bytes)));
+                    continue;
+                }
                 Does::Unsigned(prim) => {
                     let word = prim.read(run.bytes(input, span)?)?;
                     tell(Event::Value(Kind::Int(word.into())));
@@ -272,23 +271,6 @@ impl Pass {
             }
             around.push(std::mem::replace(&mut frame, open));
             index = inside.start;
-        }
-    }
-
-    /// The elements of an array that holds these fields, when they are one.
-    #[inline]
-    fn column<'a>(
-        &self,
-        parsed: &'a Parsed,
-        input: &'a [u8],
-        inside: Range<usize>,
-    ) -> Option<Column<'a>> {
-        let span = parsed.spans.get(inside.start)?;
-        match self.steps.get(span.field as usize)?.does {
-            Does::Column(prim) if inside.len() == 1 => {
-                Some(Column::new(prim, parsed.bytes(input, span)?))
-            }
-            _ => None,
         }
     }
 
