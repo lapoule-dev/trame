@@ -52,7 +52,7 @@ for each subject. Read the pages that your task is about, and no others.
 ### A parser from a description
 
 - [product/parser.md](brief/product/parser.md): the library and the command (section 5.9; points 16, 17, 27, 85).
-- [product/data.md](brief/product/data.md): the data as JSON and in memory (points 26, 86, 101, 115).
+- [product/data.md](brief/product/data.md): the data as JSON and in memory (points 26, 86, 101, 115 to 117, 119).
 - [product/parquet.md](brief/product/parquet.md): a selective reader (section 11.2; point 83).
 
 ### The rest

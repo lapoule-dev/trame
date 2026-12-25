@@ -8,6 +8,7 @@
 //! trame parse|check --format NAME [--engine NAME] [--jobs COUNT] FILE...
 //! trame write [the same options] --set PATH=VALUE... DESCRIPTION FILE
 //! trame parse --whole [the same options] DESCRIPTION FILE...
+//! trame parse --each FIELD [the same options] DESCRIPTION FILE
 //! trame write [the same options] --from VALUES [--adjust] DESCRIPTION
 //! trame formats
 //! ```
@@ -43,6 +44,14 @@
 //! `parse` prints the data of each file as JSON, one line for each file in
 //! the order they are given. A file that is not what the description says
 //! is the line `null`, with the reason on standard error.
+//!
+//! `parse --each` prints a line for each element of the last field of a file,
+//! as soon as the element is there, and forgets it: for a file that is long,
+//! or that is still being written, as `tcpdump -U -w -` does. The field is
+//! named, `packets` for a capture, and what is before it is not printed. A
+//! format whose elements cannot be read without the whole file is refused,
+//! with what needs it. A file that ends within an element, or that has bytes
+//! that are none, is told once what is before was printed.
 //!
 //! `check` builds no data. It prints one line for each file: how many of
 //! its bytes the description reads, or that it is not what the description
@@ -153,6 +162,7 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
        trame parse|check --format parquet [--column NAME]
                    [--column-index N] [--row-group N] [--jobs COUNT]
                    FILE...
+       trame parse --each FIELD [the options of parse] DESCRIPTION FILE
        trame write [the options of parse] --set PATH=VALUE...
                    DESCRIPTION FILE
        trame write [the options of parse] [--adjust] --from VALUES DESCRIPTION
@@ -179,6 +189,9 @@ formats lists the formats that need no description: the name, the licence
                 follows from the rest, and tell it
 --whole         of parse: print what no value says of the file too, under
                 _rest, for write --from to give every byte of it back
+--each FIELD    of parse: print a line for each element of FIELD, the last
+                field of the file, as soon as it is there: for a file that is
+                still being written, or that is long
 --column NAME   of Parquet, whose every row and column is printed by default:
                 only the column of this name, a.b.c for one that is nested,
                 or those of the group of this name
@@ -227,6 +240,8 @@ struct Args {
     adjust: bool,
     /// Whether what no value says is printed.
     whole: bool,
+    /// The field whose elements are printed while the file comes.
+    each: Option<String>,
     /// Nothing when none was said.
     engine: Option<Engine>,
     /// How many files are read at the same time.
@@ -283,6 +298,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
     let (mut set, mut from) = (Vec::new(), None);
     let (mut adjust, mut whole) = (false, false);
+    let mut each = None;
     let (mut jobs, mut format, mut selection) = (None, None, Selection::default());
     while let Some(arg) = given.next() {
         match arg.to_str() {
@@ -322,6 +338,10 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--from") => from = Some(given.next().ok_or("--from: no file")?.into()),
             Some("--adjust") => adjust = true,
             Some("--whole") => whole = true,
+            Some("--each") => {
+                let field = given.next().ok_or("--each: no field")?;
+                each = Some(field.to_str().ok_or("--each: not a field")?.to_owned());
+            }
             Some("--set") => set.push(named("--set", given.next())?),
             // A file whose name starts with a dash is given as `./-name`.
             Some(option) if option.starts_with('-') && option != STDIN => {
@@ -375,6 +395,14 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     if whole && (command != Command::Parse || matches!(by, By::Parquet(_))) {
         return Err("--whole is for parse, and not for --format parquet".into());
     }
+    if each.is_some() {
+        if command != Command::Parse || matches!(by, By::Parquet(_)) || whole {
+            return Err("--each is for parse, without --whole nor --format parquet".into());
+        }
+        if files.len() > 1 {
+            return Err("--each: one file at a time".into());
+        }
+    }
     match (command, set.is_empty()) {
         (Command::Write, true) if from.is_none() => {
             return Err("write: nothing to change, --set says what".into());
@@ -394,6 +422,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         from,
         adjust,
         whole,
+        each,
         engine,
         jobs: jobs.unwrap_or_else(batch::cores),
         warnings,
@@ -488,6 +517,80 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
     // Checked by the plan that keeps no field, which goes deeper.
     let not_told = |error| one(format!("what was left out is not told: {error}"));
     Ok((line, checked.left_out.map_or_else(not_told, left)))
+}
+
+/// How many bytes are read at once, and how many are read ahead: what is
+/// there is read together when it comes faster than it is printed.
+const PIECE: usize = 1 << 16;
+const AHEAD: usize = 16;
+
+/// Prints the elements of a file while it comes.
+fn elements(field: &str, parser: &Parser, file: &Path) -> ExitCode {
+    let fail = |why: &dyn std::fmt::Display| {
+        eprintln!("trame: {}: {why}", file.display());
+        ExitCode::FAILURE
+    };
+    let mut each = match parser.each(Some(field)) {
+        Ok(each) => each,
+        Err(why) => return fail(&format!("--each {field}: {why}")),
+    };
+    let mut from: Box<dyn Read + Send> = match is_stdin(file) {
+        true => Box::new(io::stdin()),
+        false => match fs::File::open(file) {
+            Ok(open) => Box::new(open),
+            Err(why) => return fail(&why),
+        },
+    };
+    let (to, pieces) = std::sync::mpsc::sync_channel(AHEAD);
+    // It is not waited for: it may be reading what never comes.
+    std::thread::spawn(move || {
+        loop {
+            let mut piece = vec![0; PIECE];
+            let read = match from.read(&mut piece) {
+                Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
+                read => read,
+            };
+            let is_last = !matches!(read, Ok(1..));
+            let piece = read.map(|long| {
+                piece.truncate(long);
+                piece
+            });
+            if to.send(piece).is_err() || is_last {
+                return;
+            }
+        }
+    });
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    while let Ok(piece) = pieces.recv() {
+        let mut bytes = Vec::new();
+        let mut failed = None;
+        for piece in std::iter::once(piece).chain(pieces.try_iter().take(AHEAD)) {
+            match piece {
+                Ok(piece) => bytes.extend(piece),
+                Err(why) => failed = Some(why),
+            }
+        }
+        let read = each.more(&bytes);
+        let mut lines = read.elements.iter();
+        let written = lines.try_for_each(|element| writeln!(out, "{}", element.json));
+        // Nobody reads any more: there is nothing more to do.
+        if written.and_then(|()| out.flush()).is_err() {
+            return ExitCode::FAILURE;
+        }
+        for line in &read.told {
+            eprintln!("trame: {}: {line}", file.display());
+        }
+        if let Some(why) = read.stopped {
+            return fail(&why);
+        }
+        if let Some(why) = failed {
+            return fail(&why);
+        }
+    }
+    match each.end() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(why) => fail(&why),
+    }
 }
 
 /// What no value says of a file, as JSON.
@@ -607,8 +710,9 @@ fn main() -> ExitCode {
         }
     };
     told_first(&args, &parser);
-    match args.command {
-        Command::Write => written(&args, &parser),
+    match (args.command, &args.each) {
+        (Command::Write, _) => written(&args, &parser),
+        (_, Some(field)) => elements(field, &parser, &args.files[0]),
         _ => print(&args, |file| line(&args, &parser, file)),
     }
 }

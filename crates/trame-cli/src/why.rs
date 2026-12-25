@@ -31,6 +31,10 @@ pub struct Why {
     pub made: bool,
     /// What could not go on there: at least one.
     pub tries: Vec<Tried>,
+    /// How long the file has to be, at least, for the run to go on, when it
+    /// may be that it is not all there: nothing when no more bytes would
+    /// change what stopped it.
+    pub wants: Option<usize>,
 }
 
 /// One thing that could not go on.
@@ -76,13 +80,34 @@ impl Why {
                 },
             }
         };
+        // So many bytes were left: up to the end of the file, or of a window
+        // that is there.
+        let to_end = |left: &u64| at as u64 + left == input.len() as u64;
+        let more = input.len() + 1;
+        let wants = |one: &Try| match &one.why {
+            Reason::Short { wanted, left } if to_end(left) => {
+                Some(at.saturating_add(usize::try_from(*wanted).unwrap_or(usize::MAX)))
+            }
+            Reason::Rounds { left, .. } if to_end(left) => Some(more),
+            Reason::NotBytes(constant) if constant.starts_with(input.get(at..)?) => {
+                Some(at + constant.len())
+            }
+            // It is about what was read.
+            Reason::Check | Reason::NoCase(_) | Reason::BadLength(_) | Reason::Stuck => None,
+            _ => (at >= input.len()).then_some(more),
+        };
         let stream = stopped.stream.as_ref();
+        let wants = match stream {
+            None => stopped.tries.iter().filter_map(wants).min(),
+            Some(_) => None,
+        };
         let decoded = stream.filter(|stream| !stream.is_made());
         Why {
             at,
             decoded: decoded.map(|stream| (stream.read.start, stream.read.end)),
             made: stream.is_some_and(|stream| stream.is_made()),
             tries: stopped.tries.iter().map(tried).collect(),
+            wants: wants.map(|wants| wants.max(more)),
         }
     }
 

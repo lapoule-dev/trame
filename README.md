@@ -251,9 +251,23 @@ trame parse --format network/pcap ipv4frags.pcap |
 1442	ipv4	02010101	02010102	64	echo_reply
 ```
 
-What it is not: it reads a capture once that has ended, as from
-`tcpdump -c 100 -w -`, and does not follow one. It does not tell what a packet
-carries from its port, nor put the segments of a TCP stream together.
+With `--each packets` it follows a capture that goes on: a packet is printed
+on a line of its own as soon as it is whole, then forgotten. This shows what
+is asked of name servers while it is asked:
+
+```sh
+sudo tcpdump --immediate-mode -U -w - udp port 53 |
+  trame parse --each packets --format network/pcap - |
+  jq -r --unbuffered '[.ts_sec, (.body.body | .src_ip_addr, .dst_ip_addr), .incl_len] | @tsv'
+```
+
+`--each` takes the last field of a file, when each of its elements can be read
+without those that follow: 28 of the formats that the program carries are such,
+the pages of an Ogg file and the records of an event log among them. For any
+other it is refused, with what needs the whole file.
+
+What it is not: it does not tell what a packet carries from its port, nor put
+the segments of a TCP stream together, and `trame write` takes a file whole.
 `ipv4frags.pcap` is a file of the corpus, which `corpus/manifest.tsv` names.
 
 ## Checked, not trusted
