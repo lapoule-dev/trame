@@ -10,6 +10,10 @@
 //! program that carries it would be under its terms. The texts of the others
 //! are put in the pack, with what the descriptions say of a copyright.
 //!
+//! A format has the relations that `formats/relations.tsv` says of its
+//! fields, a checksum among others, beside those that its description does.
+//! One that they do not fit is left out.
+//!
 //! The same descriptions, from the same place, give the same bytes.
 
 use std::ops::ControlFlow;
@@ -22,6 +26,7 @@ use trame_core::model::{Library, known, store};
 use trame_core::plan::Functions;
 use trame_jit::pack::Packing;
 use trame_ksy::check::check_from;
+use trame_ksy::relations::table;
 
 use super::licences::{self, Licences};
 use super::{Format, HASH, Index, Slice, VERSION};
@@ -95,10 +100,16 @@ pub fn make(from: &[Directory]) -> Result<Made, String> {
 pub fn read(from: &[Directory]) -> Result<(Vec<Source>, LeftOut), String> {
     let dirs: Vec<&Path> = from.iter().map(|of| of.path.as_path()).collect();
     let (mut sources, mut left_out) = (Vec::new(), Vec::new());
+    let known = table::known().map_err(|error| error.to_string())?;
     for of in from {
         for file in files(&of.path)? {
             let name = name(&of.path, &file);
             let checked = check_from(&file, &dirs).map_err(|error| error.to_string());
+            let checked = checked.and_then(|mut checked| {
+                let formats = table::formats(&checked.files, &dirs);
+                let given = table::give(&mut checked.library, &formats, &known);
+                given.map_err(|error| error.to_string()).map(|_| checked)
+            });
             let taken = checked.and_then(|of| Ok((licence(&of.licences)?, of)));
             match taken {
                 Ok((licence, checked)) => sources.push(Source {

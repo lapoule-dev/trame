@@ -555,7 +555,7 @@ impl<'a> Writer<'a> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
-        let not_held = self.not_held(input, parsed);
+        let (_, not_held) = self.not_held(input, parsed);
         // The last field that its relation changed.
         let mut related = None;
         let mut now = self.laid_out(input, parsed, &edits, &keys)?;

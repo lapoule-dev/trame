@@ -51,6 +51,8 @@ use trame_core::typing;
 use crate::import::{Res, byte, expression, integer, key_text, mapping, refuse, text};
 use crate::yaml::Yaml;
 
+pub mod table;
+
 /// The key of a field that says its relation.
 pub(crate) const KEY: &str = "-relation";
 

@@ -45,25 +45,33 @@ impl Writer<'_> {
     /// file, in the order of its fields: [`Unheld`]. The file is what the
     /// description says all the same.
     pub fn unheld(&self, input: &[u8], parsed: &Parsed) -> Vec<Unheld> {
-        let all = self.not_held(input, parsed).into_iter();
-        all.map(|(unheld, _)| unheld).collect()
+        self.relations(input, parsed).1
+    }
+
+    /// How many of the relations that the description states hold in a file,
+    /// and those that do not.
+    pub fn relations(&self, input: &[u8], parsed: &Parsed) -> (usize, Vec<Unheld>) {
+        let (held, unheld) = self.not_held(input, parsed);
+        (held, unheld.into_iter().map(|(unheld, _)| unheld).collect())
     }
 
     /// The same, each with what was worked out.
-    pub(super) fn not_held(&self, input: &[u8], parsed: &Parsed) -> Vec<(Unheld, Worked)> {
+    pub(super) fn not_held(&self, input: &[u8], parsed: &Parsed) -> (usize, Vec<(Unheld, Worked)>) {
         if !self.library.has_relations() {
-            return Vec::new();
+            return (0, Vec::new());
         }
         self.look(input, parsed, |values, reads| {
-            let related = values.related(reads);
+            let (related, mut held) = (values.related(reads), 0);
             let wrong = related.iter().filter_map(|one| {
                 let worked = values.wanted(one);
                 let wanted = worked.wanted.clone().transpose()?;
                 let is = values.is_worth(one);
                 let holds = is.is_ok() && is == wanted;
+                held += usize::from(holds);
                 (!holds).then(|| (told(one, values.text_said(one), is, wanted), worked))
             });
-            wrong.collect()
+            let wrong = wrong.collect();
+            (held, wrong)
         })
     }
 

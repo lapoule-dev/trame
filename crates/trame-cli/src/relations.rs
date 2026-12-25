@@ -34,19 +34,35 @@ impl fmt::Display for Unheld {
     }
 }
 
+/// The relations that a description states of the fields of a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relations {
+    /// How many hold.
+    pub held: usize,
+    /// Those that do not, in the order of the fields.
+    pub unheld: Vec<Unheld>,
+}
+
 impl Parser {
-    /// The relations that the description states of its fields and that do
-    /// not hold in a file, from the fields that were found in it
-    /// ([`Parser::fields`]). The file is what the description says all the
-    /// same.
-    pub fn unheld(&self, input: &[u8], parsed: &Parsed) -> Result<Vec<Unheld>, Damaged> {
+    /// The relations that the description states of the fields that were
+    /// found in a file ([`Parser::fields`]). The file is what the
+    /// description says whether they hold or not.
+    pub fn relations(&self, input: &[u8], parsed: &Parsed) -> Result<Relations, Damaged> {
         let library = self.described()?;
         if !library.has_relations() {
-            return Ok(Vec::new());
+            return Ok(Relations::default());
         }
-        let found = self.writer(library).unheld(input, parsed);
+        let (held, found) = self.writer(library).relations(input, parsed);
         let named = found.into_iter().map(|one| self.named(parsed, one));
-        Ok(named.collect())
+        Ok(Relations {
+            held,
+            unheld: named.collect(),
+        })
+    }
+
+    /// Those that do not hold ([`Parser::relations`]).
+    pub fn unheld(&self, input: &[u8], parsed: &Parsed) -> Result<Vec<Unheld>, Damaged> {
+        Ok(self.relations(input, parsed)?.unheld)
     }
 
     /// Whether the description states relations: a checksum of a field, a
