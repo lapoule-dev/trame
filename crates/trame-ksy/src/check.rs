@@ -66,6 +66,9 @@ impl fmt::Display for Fault {
 pub struct Checked {
     pub library: Library,
     pub warnings: Vec<Fault>,
+    /// The licence that each description of the library states
+    /// (`meta/license`), in the order of its roots.
+    pub licences: Vec<Option<String>>,
 }
 
 /// Why a description is refused.
@@ -171,9 +174,18 @@ pub fn check_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Checked, Re
         .into_iter()
         .partition(|fault| fault.warning);
     match faults.is_empty() {
-        true => Ok(Checked { library, warnings }),
+        true => Ok(Checked {
+            library,
+            warnings,
+            licences: files.iter().map(|read| licence(&read.doc)).collect(),
+        }),
         false => Err(Refused::Faults { faults, load: None }),
     }
+}
+
+fn licence(doc: &Yaml) -> Option<String> {
+    let stated = doc.get("meta")?.get("license")?.text()?;
+    Some(stated.trim().to_string()).filter(|stated| !stated.is_empty())
 }
 
 /// Imports one description, and says what is wrong in it: what those it

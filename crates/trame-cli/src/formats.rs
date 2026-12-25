@@ -1,0 +1,159 @@
+//! The formats that a program knows without being given their description.
+//!
+//! A pack of formats is one block of bytes, made ahead of time from a
+//! directory of descriptions ([`make`]). It holds for each what a parser
+//! starts from, the lowering already done ([`lowered`]), and, for all of
+//! them together, the machine code of their units ([`trame_jit::pack`]): two
+//! formats that have a rule in common have its code once. The program that
+//! carries a pack reads a file at once: it lowers nothing and compiles
+//! nothing.
+//!
+//! ```sh
+//! cargo xtask formats kaitai/formats /tmp/formats
+//! ```
+//!
+//! The first line of a pack is its version. Then come the length of the
+//! index, its hash and the index itself: the name, the licence and the
+//! source of each format, and where the rest of it is. Reading one format
+//! reads the index and that, and nothing of the others. What is damaged is
+//! found by its hash, or, for the code of a unit, is compiled again. **The
+//! code is run, and nothing checks what it does**: a pack is trusted as the
+//! program that carries it.
+//!
+//! [`lowered`]: trame_core::lower::stored
+
+pub mod make;
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use trame_core::hash::Hash;
+use trame_core::lower::{Lowered, stored};
+use trame_core::model::{Library, store};
+use trame_jit::Units;
+
+use crate::{Engine, Error, Functions, Parser, batch};
+
+/// The first line of a pack: another way of writing one has another line.
+const VERSION: &[u8] = b"trame formats 1\n";
+
+/// How many bytes a length and a hash take.
+const WORD: usize = 8;
+const HASH: usize = 32;
+
+/// A format of a pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Format {
+    /// The path of its description without `.ksy`: `image/png`.
+    pub name: String,
+    /// The licence that its description states, and those of the
+    /// descriptions that it imports.
+    pub licence: String,
+    /// Where its description is.
+    pub source: String,
+    held: Slice,
+}
+
+/// Bytes of a pack, counted from the end of the index. What is in them holds a
+/// hash of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Slice {
+    at: u64,
+    len: u64,
+}
+
+/// Bytes that are no pack of formats, or that are damaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Damaged;
+
+impl fmt::Display for Damaged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the formats that this program carries are damaged, or of another version")
+    }
+}
+
+impl std::error::Error for Damaged {}
+
+/// The index of a pack.
+#[derive(Serialize, Deserialize)]
+struct Index {
+    /// In the order of their names.
+    formats: Vec<Format>,
+    /// Where the code of the units starts, after the index. It goes to the
+    /// end.
+    units: u64,
+}
+
+/// A pack of formats.
+pub struct Formats {
+    list: Vec<Format>,
+    /// What comes after the index.
+    held: &'static [u8],
+    /// The code of the units.
+    units: &'static [u8],
+}
+
+impl Formats {
+    /// The formats of a pack. It reads the index only.
+    pub fn of(bytes: &'static [u8]) -> Result<Formats, Damaged> {
+        let read = || {
+            let rest = bytes.strip_prefix(VERSION)?;
+            let (len, rest) = rest.split_first_chunk::<WORD>()?;
+            let (hash, rest) = rest.split_first_chunk::<HASH>()?;
+            let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
+            let (index, held) = rest.split_at_checked(len)?;
+            let index: Index = match Hash::of(index).bytes() == hash {
+                true => postcard::from_bytes(index).ok()?,
+                false => return None,
+            };
+            Some(Formats {
+                units: held.get(usize::try_from(index.units).ok()?..)?,
+                list: index.formats,
+                held,
+            })
+        };
+        read().ok_or(Damaged)
+    }
+
+    /// Each format, in the order of their names.
+    pub fn list(&self) -> &[Format] {
+        &self.list
+    }
+
+    /// The parser of the format of this name, run by this engine. Compiled
+    /// code is taken from the pack where the processor has what it was made
+    /// for, and compiled here where it has not.
+    pub fn parser(&self, name: &str, engine: Engine) -> Result<Parser, Error> {
+        let found = (self.list).binary_search_by_key(&name, |format| &format.name);
+        let format = match found {
+            Ok(at) => &self.list[at],
+            Err(_) => return Err(Error::NotKnown(name.into())),
+        };
+        let held = self.held(format.held).ok_or(Error::Carried(Damaged))?;
+        let units = Units::new().side_by_side(batch::cores());
+        let units = units.with_pack(self.units);
+        Parser::start(held, Vec::new(), engine, &Functions::new(), units)
+    }
+
+    /// What a parser of a format starts from.
+    fn held(&self, slice: Slice) -> Option<(Library, Lowered)> {
+        let (at, len) = (
+            usize::try_from(slice.at).ok()?,
+            usize::try_from(slice.len).ok()?,
+        );
+        let bytes = self.held.get(at..at.checked_add(len)?)?;
+        let (len, rest) = bytes.split_first_chunk::<WORD>()?;
+        let len = usize::try_from(u64::from_le_bytes(*len)).ok()?;
+        let (lowered, library) = rest.split_at_checked(len)?;
+        let library = match library {
+            [] => Library {
+                roots: Vec::new(),
+                imports: Vec::new(),
+            },
+            library => store::parse(library).ok()?,
+        };
+        Some((library, stored::parse(lowered).ok()?))
+    }
+}

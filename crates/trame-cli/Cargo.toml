@@ -11,6 +11,9 @@ name = "trame"
 path = "src/main.rs"
 
 [dependencies]
+# The index of a pack of formats.
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.230", features = ["derive"] }
 trame-core = { path = "../trame-core" }
 trame-jit = { path = "../trame-jit" }
 trame-ksy = { path = "../trame-ksy" }

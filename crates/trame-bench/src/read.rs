@@ -444,6 +444,10 @@ fn refusal(descriptions: &Path, error: Error) -> NotRun {
         Error::Compile(error) => NotRun::NotCompiled(error.to_string()),
         // The corpus gives none: a type that needs one is not read.
         Error::NotGiven(missing) => NotRun::Refused(not_given(missing)),
+        // Only what asks for a format by its name is told these.
+        error @ (Error::NotKnown(_) | Error::Carried(_)) => {
+            NotRun::BadDescription(error.to_string())
+        }
     }
 }
 
