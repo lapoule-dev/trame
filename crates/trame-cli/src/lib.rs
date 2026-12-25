@@ -87,6 +87,7 @@
 
 pub mod batch;
 pub mod formats;
+pub mod given;
 mod marks;
 pub mod parquet;
 mod told;
@@ -100,10 +101,10 @@ pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, Function, Functions, Left, NotRead, Reader};
-pub use trame_core::write::{Change, Put};
+pub use trame_core::write::{Change, Other, Put, Rest};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
-pub use write::{NotWritten, Rewritten};
+pub use write::{Made, Making, NotWritten, Rewritten};
 
 use std::fmt;
 use std::path::{Path, PathBuf};

@@ -10,11 +10,15 @@ use trame_testing::command::{run, run_bytes};
 
 const COMMAND: &str = env!("CARGO_BIN_EXE_trame");
 
-/// The commands `trame parse --format` of the README, with the JSON that
-/// follows each, on one line as the command gives it.
+/// The commands `trame parse --format` of the README that stand alone, with
+/// the JSON that follows each, on one line as the command gives it.
 fn examples(text: &str) -> Vec<(Vec<&str>, String)> {
     let mut found = Vec::new();
     for part in text.split("```sh\ntrame parse --format ").skip(1) {
+        // What it prints goes to another command.
+        if part.lines().next().unwrap().ends_with('|') {
+            continue;
+        }
         let (args, rest) = part.split_once("\n```\n\n```json\n").unwrap();
         let (json, _) = rest.split_once("\n```\n").unwrap();
         let json = json.lines().map(str::trim_start).collect();

@@ -6,8 +6,9 @@ use std::fmt;
 use trame_core::lower::Lowered;
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
-use trame_core::write::{Change, Put, Refused, Said, Writer};
+use trame_core::write::{Change, Other, Put, Refused, Rest, Said, Unmade, Writer};
 
+use crate::given::REST;
 use crate::{Failed, Parser, why};
 
 /// Why a file is not written.
@@ -24,6 +25,10 @@ pub enum NotWritten {
     /// Once written, the file would not be read as the same fields: the
     /// first that is another, or nothing when it would not be read at all.
     ReadsAnother(Option<String>),
+    /// The file that was made is not what the description says, and why.
+    NotSo(String),
+    /// The file that was made is not worth these values, which were given.
+    NotWorth(Vec<Other>),
     /// The description that the program carries cannot be read.
     Damaged,
 }
@@ -36,6 +41,20 @@ impl fmt::Display for NotWritten {
             NotWritten::Change(path, why) => write!(f, "{path}: {why}"),
             NotWritten::Refused(why) => f.write_str(why),
             NotWritten::Damaged => crate::formats::Damaged.fmt(f),
+            NotWritten::NotSo(why) => write!(
+                f,
+                "with these values the file would not be what the description says: {why}"
+            ),
+            NotWritten::NotWorth(others) => {
+                for (index, Other { path, given, is }) in others.iter().enumerate() {
+                    let and = if index == 0 { "" } else { "; " };
+                    write!(
+                        f,
+                        "{and}{path}: {given} is given, and {is} follows from the rest"
+                    )?;
+                }
+                Ok(())
+            }
             NotWritten::ReadsAnother(None) => {
                 f.write_str("with these values the file would not be what the description says")
             }
@@ -61,6 +80,30 @@ pub struct Rewritten {
     /// The fields that changed because of those that were asked for: a
     /// size, a count or a position ([`Parser::path_of`]).
     pub followed: Vec<usize>,
+}
+
+/// A file that was made from its values, and read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub bytes: Vec<u8>,
+    pub fields: Parsed,
+    /// The values that are not what was given, as they follow from others:
+    /// sizes, numbers of elements, positions, and what the description
+    /// computes. None unless this was asked for ([`Making::adjust`]).
+    pub others: Vec<Other>,
+    /// How many of its bytes no value says, and where the first is: they
+    /// are zeros.
+    pub unsaid: Option<(usize, usize)>,
+}
+
+/// How a file is made from its values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Making<'r> {
+    /// What the values do not say of the file ([`Parser::rest`]).
+    pub rest: Option<&'r Rest>,
+    /// Whether what is given and is not what follows from the rest is worked
+    /// out again, and told ([`Made::others`]). It is refused if not.
+    pub adjust: bool,
 }
 
 impl Parser {
@@ -122,6 +165,79 @@ impl Parser {
     /// them: that of the end for one past the last.
     pub fn path_of(&self, parsed: &Parsed, field: usize) -> String {
         path(&self.lowered, parsed, field)
+    }
+
+    /// A file made from its values, a map of the fields of the first
+    /// structure by their names, as those that [`Parser::data`] gives. What
+    /// is not given and follows from the rest is worked out
+    /// ([`Writer::make`]), and what is given and is not what follows from it
+    /// is refused.
+    ///
+    /// The file was read again, and its values are those that were given.
+    ///
+    /// ```
+    /// use trame_cli::{Engine, Parser, given};
+    /// # use trame_core::model::Library;
+    /// # let source = "
+    /// # meta: {id: t, encoding: ASCII}
+    /// # seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
+    /// # ";
+    /// # let library = Library::alone(trame_ksy::import::import(source).unwrap());
+    /// // seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
+    /// let parser = Parser::new(&library, Engine::Tiered).unwrap();
+    /// let values = given::values("{name: trame}").unwrap().values;
+    /// assert_eq!(parser.make(&values).unwrap().bytes, b"\x05trame");
+    ///
+    /// let values = given::values("{size: 4, name: trame}").unwrap().values;
+    /// let why = parser.make(&values).unwrap_err().to_string();
+    /// assert_eq!(why, "size: 4 is given, and 5 follows from the rest");
+    /// ```
+    pub fn make(&self, data: &Put) -> Result<Made, NotWritten> {
+        self.make_with(data, &Making::default())
+    }
+
+    /// The same, as it is said to be made.
+    pub fn make_with(&self, data: &Put, how: &Making<'_>) -> Result<Made, NotWritten> {
+        let library = self.described()?;
+        let made = self.writer(&library).make(data, how.rest);
+        let made = made.map_err(|why| self.unmade(&why))?;
+        let bytes = &made.written.bytes;
+        let parsed = self.fields(bytes).map_err(failed)?;
+        let parsed = parsed.ok_or_else(|| self.not_so(bytes))?;
+        let values = self.values(bytes, &parsed).map_err(NotWritten::Failed)?;
+        let others = made.same(data, values.contents.root());
+        drop(values);
+        let others = others.map_err(|other| NotWritten::NotWorth(vec![*other]))?;
+        if !others.is_empty() && !how.adjust {
+            return Err(NotWritten::NotWorth(others));
+        }
+        Ok(Made {
+            unsaid: made.unsaid,
+            bytes: made.written.bytes,
+            fields: parsed,
+            others,
+        })
+    }
+
+    /// What the values of a file that was read do not say of it: given with
+    /// them ([`Making::rest`]), it makes the same file to the last byte.
+    pub fn rest(&self, input: &[u8], parsed: &Parsed) -> Result<Rest, NotWritten> {
+        let values = self.values(input, parsed).map_err(NotWritten::Failed)?;
+        let data = Put::from(values.contents.root());
+        let library = self.described()?;
+        let rest = self.writer(&library).rest(input, parsed, &data);
+        rest.map_err(|why| self.unmade(&why))
+    }
+
+    fn unmade(&self, Unmade { refused, fields }: &Unmade) -> NotWritten {
+        NotWritten::Refused(told(&self.lowered, fields, refused))
+    }
+
+    /// A file that was made and is not what the description says.
+    fn not_so(&self, bytes: &[u8]) -> NotWritten {
+        let why = self.explain(bytes).ok().flatten();
+        let lines = why.map_or(Vec::new(), |why| why.lines());
+        NotWritten::NotSo(lines.join(", "))
     }
 
     /// The description, which one of the program is not read for before.
@@ -232,7 +348,10 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
                 path(field)
             )
         }
-        Refused::OtherRest => "what no value says of the file goes with other values".into(),
+        Refused::OtherRest => format!(
+            "what no value says of the file ({REST}) goes with other values: change one in the \
+             file itself, or leave {REST} out"
+        ),
         Refused::Endless => "sizes and positions that never settle".into(),
     }
 }

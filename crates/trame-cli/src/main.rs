@@ -7,6 +7,8 @@
 //!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! trame parse|check --format NAME [--engine NAME] [--jobs COUNT] FILE...
 //! trame write [the same options] --set PATH=VALUE... DESCRIPTION FILE
+//! trame parse --whole [the same options] DESCRIPTION FILE...
+//! trame write [the same options] --from VALUES [--adjust] DESCRIPTION
 //! trame formats
 //! ```
 //!
@@ -54,6 +56,19 @@
 //! each. The bytes are printed once they were read again and gave the same
 //! fields with these values: nothing is printed otherwise, and standard error
 //! says why.
+//!
+//! With `--from`, `write` prints a file that is made from its values: those
+//! of a file of JSON or of YAML, or of the standard input for `-`, as `parse`
+//! prints them. What is left out and follows from the rest is worked out:
+//! sizes, numbers of elements, positions, and the fields that are always the
+//! same. One that is there and is not so is an error, which says both values:
+//! nothing is printed. With `--adjust` it is worked out again, and standard
+//! error names it. What no value says is zero, and standard error says how
+//! many bytes that is.
+//!
+//! `parse --whole` adds what the values of a file do not say, under the name
+//! `_rest`: the bytes that are in no field, and those that were compressed,
+//! as they were. `write --from` then gives the same file, to the last byte.
 //!
 //! An instance read at a position that cannot be read in a file, and
 //! that nothing the file needs asks for, is left out of its data: the
@@ -114,7 +129,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::num::NonZero;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -122,7 +137,7 @@ use std::process::ExitCode;
 
 use trame_cli::formats::{Format, Formats};
 use trame_cli::parquet::{self, Selection};
-use trame_cli::{Engine, Error, LeftOut, Parser, Value, batch};
+use trame_cli::{Engine, Error, LeftOut, Making, Other, Parser, Value, batch, given};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
@@ -138,12 +153,13 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    FILE...
        trame write [the options of parse] --set PATH=VALUE...
                    DESCRIPTION FILE
+       trame write [the options of parse] [--adjust] --from VALUES DESCRIPTION
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
-write   prints a file again with other values, and with the sizes, counts and
-        positions that follow from them
+write   prints a file again with other values, or a file made from its values,
+        with the sizes, counts and positions that follow from them
 formats lists the formats that need no description: the name, the licence
         and the source of each. With --licences: the text of each licence,
         and what the descriptions say of a copyright
@@ -152,6 +168,14 @@ formats lists the formats that need no description: the name, the licence
 --set PATH=VALUE
                 of write: the new value of a field, once for each, as
                 chunks[2].body.width=640; written as for --param
+--from VALUES   of write: the values that the file is made from, in a file of
+                JSON or YAML as parse prints them (- for standard input); a
+                size, a count or a position may be left out, and one that is
+                not what follows from the rest is refused
+--adjust        of write --from: work out again what is given and is not what
+                follows from the rest, and tell it
+--whole         of parse: print what no value says of the file too, under
+                _rest, for write --from to give every byte of it back
 --column NAME   of Parquet, whose every row and column is printed by default:
                 only the column of this name, a.b.c for one that is nested,
                 or those of the group of this name
@@ -194,6 +218,12 @@ struct Args {
     command: Command,
     /// The path and the new value of each field that is to change.
     set: Vec<(String, String)>,
+    /// The file of the values that a file is made from.
+    from: Option<PathBuf>,
+    /// Whether what is given and is not so is worked out again.
+    adjust: bool,
+    /// Whether what no value says is printed.
+    whole: bool,
     /// Nothing when none was said.
     engine: Option<Engine>,
     /// How many files are read at the same time.
@@ -248,7 +278,8 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     };
     let (mut engine, mut root, mut paths) = (None, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
-    let mut set = Vec::new();
+    let (mut set, mut from) = (Vec::new(), None);
+    let (mut adjust, mut whole) = (false, false);
     let (mut jobs, mut format, mut selection) = (None, None, Selection::default());
     while let Some(arg) = given.next() {
         match arg.to_str() {
@@ -285,6 +316,9 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 let (name, value) = named("--param", given.next())?;
                 params.push((name, Value::from(&value[..])));
             }
+            Some("--from") => from = Some(given.next().ok_or("--from: no file")?.into()),
+            Some("--adjust") => adjust = true,
+            Some("--whole") => whole = true,
             Some("--set") => set.push(named("--set", given.next())?),
             // A file whose name starts with a dash is given as `./-name`.
             Some(option) if option.starts_with('-') => {
@@ -315,15 +349,30 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         return Err(format!("{options} are for --format parquet"));
     }
     let files: Vec<PathBuf> = paths.collect();
-    if files.is_empty() {
+    if from.is_some() {
+        if command != Command::Write {
+            return Err("--from is for write".into());
+        }
+        if !set.is_empty() || !files.is_empty() {
+            return Err("--from: it takes no file and no --set".into());
+        }
+    } else if files.is_empty() {
         return Err("no file".into());
     }
+    if adjust && from.is_none() {
+        return Err("--adjust is for write --from".into());
+    }
+    if whole && (command != Command::Parse || matches!(by, By::Parquet(_))) {
+        return Err("--whole is for parse, and not for --format parquet".into());
+    }
     match (command, set.is_empty()) {
-        (Command::Write, true) => return Err("write: nothing to change, --set says what".into()),
+        (Command::Write, true) if from.is_none() => {
+            return Err("write: nothing to change, --set says what".into());
+        }
         (Command::Write, false) if files.len() > 1 => {
             return Err("write: one file at a time".into());
         }
-        (Command::Write, false) if matches!(by, By::Parquet(_)) => {
+        (Command::Write, _) if matches!(by, By::Parquet(_)) => {
             return Err("--format parquet: it is not written".into());
         }
         (Command::Parse | Command::Check, false) => return Err("--set is for write".into()),
@@ -332,6 +381,9 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     Ok(Args {
         command,
         set,
+        from,
+        adjust,
+        whole,
         engine,
         jobs: jobs.unwrap_or_else(batch::cores),
         warnings,
@@ -367,14 +419,14 @@ fn selected(selection: &Selection, check: bool, file: &Path) -> Line {
     Ok((line, Vec::new()))
 }
 
-fn line(parser: &Parser, check: bool, file: &Path) -> Line {
+fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
     let one = |why: String| vec![why];
     let left = |left_out: Vec<LeftOut>| {
         let told = left_out.iter().map(|left| format!("left out: {left}"));
         told.collect::<Vec<_>>()
     };
     let input = fs::read(file).map_err(|error| one(error.to_string()))?;
-    if !check {
+    if !args.check() {
         let data = parser
             .data(&input)
             .map_err(|error| one(error.to_string()))?;
@@ -382,7 +434,19 @@ fn line(parser: &Parser, check: bool, file: &Path) -> Line {
         let mut told = left(data.left_out);
         let uncomputed = data.uncomputed.iter();
         told.extend(uncomputed.map(|one| format!("not computed: {one}")));
-        return Ok((data.json, told));
+        let mut json = data.json;
+        if args.whole {
+            let rest = whole(parser, &input)
+                .map_err(|why| one(format!("what no value says is not told: {why}")))?;
+            if json.pop() != Some('}') {
+                return Err(one(
+                    "--whole: its values have no name to be told beside".into()
+                ));
+            }
+            let and = if json.ends_with('{') { "" } else { "," };
+            json += &format!("{and}\"{}\":{rest}}}", given::REST);
+        }
+        return Ok((json, told));
     }
     let checked = parser
         .check_told(&input)
@@ -398,6 +462,16 @@ fn line(parser: &Parser, check: bool, file: &Path) -> Line {
     // Checked by the plan that keeps no field, which goes deeper.
     let not_told = |error| one(format!("what was left out is not told: {error}"));
     Ok((line, checked.left_out.map_or_else(not_told, left)))
+}
+
+/// What no value says of a file, as JSON.
+fn whole(parser: &Parser, input: &[u8]) -> Result<String, String> {
+    let parsed = parser.fields(input).map_err(|error| error.to_string())?;
+    let parsed = parsed.ok_or(NOT)?;
+    let rest = parser
+        .rest(input, &parsed)
+        .map_err(|error| error.to_string())?;
+    Ok(given::rest(&rest))
 }
 
 /// That a file is not what the description says, then where and why.
@@ -509,7 +583,7 @@ fn main() -> ExitCode {
     told_first(&args, &parser);
     match args.command {
         Command::Write => written(&args, &parser),
-        _ => print(&args, |file| line(&parser, args.check(), file)),
+        _ => print(&args, |file| line(&args, &parser, file)),
     }
 }
 
@@ -530,6 +604,9 @@ fn told_first(args: &Args, parser: &Parser) {
 
 /// Prints the one file again, with the values that are given.
 fn written(args: &Args, parser: &Parser) -> ExitCode {
+    if let Some(from) = &args.from {
+        return made(from, args.adjust, parser);
+    }
     let file = &args.files[0];
     let set: Vec<(&str, &str)> = args
         .set
@@ -554,6 +631,48 @@ fn written(args: &Args, parser: &Parser) -> ExitCode {
     }
     // It fails where nobody reads any more.
     match io::stdout().lock().write_all(&written.bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// Prints a file that is made from its values.
+fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
+    let mut text = String::new();
+    let read = match from == Path::new("-") {
+        true => io::stdin().lock().read_to_string(&mut text).map(|_| ()),
+        false => fs::read_to_string(from).map(|read| text = read),
+    };
+    let made = read.map_err(|error| error.to_string()).and_then(|()| {
+        let given = given::values(&text)?;
+        let rest = given.rest.as_ref();
+        let made = parser.make_with(&given.values, &Making { rest, adjust });
+        made.map_err(|error| error.to_string())
+    });
+    let made = match made {
+        Ok(made) => made,
+        Err(why) => {
+            eprintln!("trame: {}: {why}", from.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    for Other { path, given, is } in made.others {
+        eprintln!(
+            "trame: {}: worked out again: {path}: {given} is given, and it is {is}",
+            from.display()
+        );
+    }
+    if let Some((count, first)) = made.unsaid {
+        let are = match count {
+            1 => "1 byte is",
+            count => &format!("{count} bytes are"),
+        };
+        eprintln!(
+            "trame: {}: {are} said by no value, and zero: from {first} on",
+            from.display()
+        );
+    }
+    match io::stdout().lock().write_all(&made.bytes) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
