@@ -372,7 +372,7 @@ fn parser(
         true => {
             let mut from: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
             from.push(descriptions);
-            Parser::load_from(&file, &from, engine)
+            Parser::load_format(&file, &from, engine)
         }
         false => match text(kind) {
             Some((_, library)) => Parser::new(&library, engine),
