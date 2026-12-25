@@ -153,7 +153,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether an expression is the type that writes it, as its root.
-    fn is_itself(&self, ty: usize, expr: &Expr) -> bool {
+    pub(super) fn is_itself(&self, ty: usize, expr: &Expr) -> bool {
         self.nodes[ty].parent.is_none() && matches!(expr, Expr::Name(name) if name == "_root")
     }
 

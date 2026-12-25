@@ -282,7 +282,7 @@ pub(super) struct Asked<'e> {
 }
 
 impl<'e> Asked<'e> {
-    fn all(self) -> Vec<&'e Expr> {
+    pub(super) fn all(self) -> Vec<&'e Expr> {
         self.cond.into_iter().chain(self.once_there()).collect()
     }
 
@@ -657,7 +657,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             },
             Handle::Stream(at) => values.of_stream(at, name, self.at),
             Handle::Array(at) => {
-                let count = values.source.count(at);
+                let count = values.count_for(at, self.at)?;
                 match name {
                     "size" | "length" => Ok(Value::Int(count as i128)),
                     "first" | "last" if count > 0 => {

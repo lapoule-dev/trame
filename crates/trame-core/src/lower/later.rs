@@ -318,7 +318,7 @@ impl Lowerer<'_> {
 
     /// Whether what is being written has to be known where the sequence of
     /// the rule is read.
-    fn now(&self, scope: &Scope) -> bool {
+    pub(super) fn now(&self, scope: &Scope) -> bool {
         self.when(scope) == When::Now
     }
 

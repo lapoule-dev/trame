@@ -320,6 +320,7 @@ impl Lowerer<'_> {
             }
             _ => (false, key, expr),
         };
+        self.handed_so_far(scope, expr);
         let among_floats = self.among_floats(scope, (ty, key), expr);
         let expr = among_floats.as_ref().unwrap_or(expr);
         self.handed_as(scope, (ty, key), expr);

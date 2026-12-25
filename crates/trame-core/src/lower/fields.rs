@@ -175,6 +175,9 @@ impl<'a> Lowerer<'a> {
         let bits = (float && attr.valid.is_some()).then(|| scope.borrow());
 
         scope.index = attr.repeat.as_ref().map(|_| counter);
+        if attr.repeat.is_some() {
+            self.asked_at_each(scope, attr);
+        }
         if in_rounds {
             // Bit fields are read several to a round.
             scope.ahead = false;

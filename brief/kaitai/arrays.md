@@ -122,6 +122,16 @@ time.
 - What an element asks of the size or of the last of its own array, for a value
   worked out later, is refused by name: a plan would hand it the array as it
   was so far.
+- So is a computed instance of the structure that has the array, when it says
+  how many elements there are or what the last one is, and is asked for at each
+  element (`lower/first_asked.rs`): Kaitai keeps the value of the first that
+  asked, and which one that is, the file says. It was worked out again at each,
+  which is another value. It is refused even where the first value happens to be
+  the right one.
+- In the data, what an element is handed of its array (`type: p(x.size)`) is
+  what the array was then: 0, 1, 2 for three elements, and no longer 3 for each
+  (`computed/growing.rs`). An instance that something may have asked for while
+  the array was read is told as not computed.
 - A value that a structure computes from a field read after it is written where
   it is asked for (`lower/awaited.rs`), when what it is made of no longer
   changes by then: constants, parameters, fields, instances that another
