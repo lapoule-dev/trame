@@ -24,6 +24,11 @@
 //! to that directory can run code in this process**: it is trusted as the
 //! program itself is.
 //!
+//! They can also come with the program: a [`pack`] is one block of bytes made
+//! when the program is built, for the processors it is meant for, and
+//! [`Units::with_pack`] takes units up from there. It is trusted in the same
+//! way.
+//!
 //! A plan may name functions that decode and are not in it. The code names
 //! them too, and a program is given them apart
 //! ([`Program::with_functions`]): no code that is kept or that travels holds
@@ -35,6 +40,7 @@
 mod emit;
 mod function;
 mod make;
+pub mod pack;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -43,15 +49,18 @@ pub mod tier;
 pub use tier::Tiered;
 
 use cranelift_codegen::Context as Compiler;
+use cranelift_codegen::MachReloc;
 use cranelift_codegen::ir::{Function, Signature};
-use cranelift_codegen::isa::OwnedTargetIsa;
+use cranelift_codegen::isa::{self, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, default_libcall_names};
 use emit::{Context, decoding, record};
+use pack::Pack;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::iter;
 use std::mem::MaybeUninit;
 use std::num::NonZero;
 use std::panic::resume_unwind;
@@ -97,27 +106,33 @@ impl fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// The code generator for a kind of machine, which verifies what it is given
+/// or not.
+fn generator(isa: isa::Builder, verified: bool) -> Result<OwnedTargetIsa, String> {
+    let mut flags = settings::builder();
+    let verified = verified.to_string();
+    for (name, value) in [("opt_level", "speed"), ("enable_verifier", &verified)] {
+        flags.set(name, value).map_err(|error| error.to_string())?;
+    }
+    let isa = isa
+        .finish(settings::Flags::new(flags))
+        .map_err(|error| error.to_string())?;
+    match isa.pointer_bytes() {
+        8 => Ok(isa),
+        bytes => Err(format!("pointers of {bytes} bytes")),
+    }
+}
+
 /// The code generator for the machine this process runs on.
 fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
     static MACHINE: OnceLock<Result<OwnedTargetIsa, String>> = OnceLock::new();
     let build = || {
-        let mut flags = settings::builder();
+        let isa = cranelift_native::builder().map_err(str::to_string)?;
         // Cranelift verifies its input before it compiles it, in two fifths
         // of the time. `emit` writes the same function for a rule every time,
         // so that is for tests; code that came as text is verified always
         // (`Units::learn`).
-        let verified = cfg!(debug_assertions).to_string();
-        for (name, value) in [("opt_level", "speed"), ("enable_verifier", &verified)] {
-            flags.set(name, value).map_err(|error| error.to_string())?;
-        }
-        let isa = cranelift_native::builder().map_err(str::to_string)?;
-        let isa = isa
-            .finish(settings::Flags::new(flags))
-            .map_err(|error| error.to_string())?;
-        match isa.pointer_bytes() {
-            8 => Ok(isa),
-            bytes => Err(format!("pointers of {bytes} bytes")),
-        }
+        generator(isa, cfg!(debug_assertions))
     };
     MACHINE
         .get_or_init(build)
@@ -187,6 +202,24 @@ fn codegen(error: impl fmt::Debug) -> CompileError {
     CompileError::Codegen(format!("{error:?}"))
 }
 
+/// The machine code of a unit, and what it refers to outside itself: no unit
+/// does, but that is for Cranelift to say.
+fn generate(
+    machine: &dyn TargetIsa,
+    compiler: &mut Compiler,
+    tables: Vec<u8>,
+) -> Result<(Loose, Vec<MachReloc>), CompileError> {
+    let compiled = compiler
+        .compile(machine, &mut Default::default())
+        .map_err(|error| codegen(error.inner))?;
+    let loose = Loose {
+        align: compiled.buffer.min_alignment,
+        code: compiled.code_buffer().to_vec(),
+        tables,
+    };
+    Ok((loose, compiled.buffer.relocs().to_vec()))
+}
+
 /// A module for one unit alone, and the unit in it: its code names no other
 /// function, so it is freed by itself.
 fn module(signature: &Signature) -> Result<(JITModule, FuncId), CompileError> {
@@ -202,20 +235,11 @@ fn module(signature: &Signature) -> Result<(JITModule, FuncId), CompileError> {
 
 impl Code {
     /// Compiles a unit and places its code. The code also comes back as it
-    /// can be placed again, unless it refers to something outside itself:
-    /// no unit does, but that is for Cranelift to say.
+    /// can be placed again, unless it refers to something outside itself.
     fn build(function: Function, tables: Vec<u8>) -> Result<(Code, Option<Loose>), CompileError> {
         let (module, id) = module(&function.signature)?;
         let mut compiler = Compiler::for_function(function);
-        let compiled = compiler
-            .compile(module.isa(), &mut Default::default())
-            .map_err(|error| codegen(error.inner))?;
-        let loose = Loose {
-            align: compiled.buffer.min_alignment,
-            code: compiled.code_buffer().to_vec(),
-            tables,
-        };
-        let found = compiled.buffer.relocs().to_vec();
+        let (loose, found) = generate(module.isa(), &mut compiler, tables)?;
         let outside: Vec<ModuleReloc> = (found.iter())
             .map(|reloc| ModuleReloc::from_mach_reloc(reloc, &compiler.func, id))
             .collect();
@@ -266,13 +290,15 @@ impl Drop for Code {
 /// the `Units` takes nothing from it.
 ///
 /// With a store ([`Units::with_store`]), what is compiled is also kept on
-/// disk, and a unit that is there is not compiled.
+/// disk, and a unit that is there is not compiled. Nor is one that is in the
+/// pack, when there is one ([`Units::with_pack`]).
 #[derive(Default)]
 pub struct Units {
     known: Mutex<HashMap<Hash, Arc<Code>>>,
     /// How many times what is kept has changed: a plan that waits to be
     /// compiled works its cost out again when this moves.
     changes: AtomicU64,
+    pack: Option<Pack>,
     store: Option<Store>,
     /// How many threads compile a plan: one when it was not said.
     threads: Option<NonZero<usize>>,
@@ -288,9 +314,9 @@ pub struct Units {
 pub struct Counts {
     /// Units compiled here.
     pub compiled: u64,
-    /// Units taken from the store.
+    /// Units taken from the pack or from the store.
     pub taken: u64,
-    /// Entries of the store that could not be used: their units were
+    /// Entries of the pack or of the store that could not be used: their units were
     /// compiled.
     pub damaged: u64,
     /// Units compiled that the store could not take: the disk is full, say.
@@ -331,6 +357,23 @@ impl Units {
         })
     }
 
+    /// The same, that take up units from a pack too: what
+    /// [`Packing`](pack::Packing) made. The pack is looked in first, and
+    /// nothing is added to it. When this processor lacks a feature that the
+    /// code was made for, when the code was made for another kind of machine
+    /// or by another version of this crate, and when these bytes are no pack,
+    /// it is as if there were none.
+    ///
+    /// The code found there is run, and nothing checks what it does: **trust
+    /// the bytes as the program itself.** An entry that is only damaged is
+    /// found out, and its unit is compiled.
+    pub fn with_pack(self, pack: &'static [u8]) -> Units {
+        // Without a code generator nothing is run at all.
+        let host = machine().ok();
+        let pack = host.and_then(|host| Pack::open(pack, host.as_ref()));
+        Units { pack, ..self }
+    }
+
     /// The same, that compile a plan on so many threads at most, the one
     /// that calls among them. Without this, that one works alone.
     pub fn side_by_side(self, threads: NonZero<usize>) -> Units {
@@ -338,7 +381,7 @@ impl Units {
         Units { threads, ..self }
     }
 
-    /// What was compiled and what was taken from the store since this
+    /// What was compiled and what was taken from elsewhere since this
     /// `Units` was made. When two threads compile the same unit at the same
     /// time, both count.
     pub fn counts(&self) -> Counts {
@@ -379,12 +422,14 @@ impl Units {
         known.entry(key).or_insert_with(|| Arc::new(code)).clone()
     }
 
-    /// The code of a unit that is not kept yet: from the store if it is
-    /// there, compiled and stored if not.
+    /// The code of a unit that is not kept yet: from the pack or from the
+    /// store if it is there, compiled and stored if not.
     fn make(&self, rule: &Rule, unit: &Unit) -> Result<Code, CompileError> {
         let machine = machine()?;
-        if let Some(store) = &self.store {
-            match store.get(&unit.key) {
+        let packed = self.pack.as_ref().map(|pack| pack.get(&unit.key));
+        let stored = || self.store.as_ref().map(|store| store.get(&unit.key));
+        for found in packed.into_iter().chain(iter::once_with(stored).flatten()) {
+            match found {
                 Found::Code(loose) => {
                     let signature = emit::signature(machine.default_call_conv(), rule.params);
                     let code = Code::place(&loose, &signature)?;
@@ -437,13 +482,16 @@ impl Units {
             }
             Ok(made)
         };
-        let threads = self.threads.map_or(1, NonZero::get).min(left.len());
+        // Taking a unit from the pack ends before a thread has started.
+        let packed = |unit: &Unit| self.pack.as_ref().is_some_and(|pack| pack.has(&unit.key));
+        let others = left.iter().filter(|(_, unit)| !packed(unit)).count();
+        let threads = self.threads.map_or(1, NonZero::get).min(others);
         thread::scope(|scope| {
             // Where the system gives no thread, the others do its work.
             let start = |_| thread::Builder::new().spawn_scoped(scope, work).ok();
-            let others: Vec<_> = (1..threads).filter_map(start).collect();
+            let started: Vec<_> = (1..threads).filter_map(start).collect();
             codes.extend(work()?);
-            for other in others {
+            for other in started {
                 codes.extend(other.join().unwrap_or_else(|panic| resume_unwind(panic))?);
             }
             Ok(())
@@ -454,7 +502,7 @@ impl Units {
 
     /// How long compiling this plan is expected to take: nothing for the
     /// units that are kept, the same time for each of those that are in the
-    /// store ([`tier::taking`]), and for each of the others a time that
+    /// pack or in the store ([`tier::taking`]), and for each of the others a time that
     /// follows its size ([`tier::compiling`]). It is computed, not measured:
     /// the same plan with the same units kept and stored always costs the
     /// same.
@@ -476,7 +524,10 @@ impl Units {
             .collect();
         // The store is asked outside the lock: other threads go on meanwhile.
         drop(known);
-        let stored = |key: &Hash| self.store.as_ref().is_some_and(|store| store.has(key));
+        let stored = |key: &Hash| {
+            self.pack.as_ref().is_some_and(|pack| pack.has(key))
+                || self.store.as_ref().is_some_and(|store| store.has(key))
+        };
         missing
             .iter()
             .map(|(key, size)| match stored(key) {
